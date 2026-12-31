@@ -351,3 +351,32 @@ fn a_color_scale_reads_two_or_three_stops_with_a_color_each() {
         assert_eq!(kinds(&min.repeat(stops), colors), None, "{stops} {colors}");
     }
 }
+
+#[test]
+fn rules_are_read_wherever_the_sheet_names_them_and_nowhere_else() {
+    let rules = |body: &str| {
+        let sheet = format!("<sheetData/>{body}");
+        parse_workbook(&parts(&sheet, None)).unwrap().sheets[0]
+            .conditional_formats
+            .clone()
+    };
+    let rule = |prefix: &str| {
+        format!(
+            r#"<{prefix}conditionalFormatting sqref="A1"><{prefix}cfRule type="expression" priority="1"><{prefix}formula>A1&gt;1</{prefix}formula></{prefix}cfRule></{prefix}conditionalFormatting>"#
+        )
+    };
+    assert!(rules("").is_empty());
+    assert!(rules("<!-- conditionalFormatting -->").is_empty());
+    assert!(rules("<![CDATA[<conditionalFormatting sqref=\"A1\"/>]]>").is_empty());
+    assert!(rules(r#"<extLst><conditionalFormatting sqref="A1"/></extLst>"#).is_empty());
+    for body in [
+        rule(""),
+        rule("x:"),
+        format!("<!-- conditionalFormatting -->{}", rule("")),
+    ] {
+        let found = rules(&body);
+        assert_eq!(found.len(), 1, "{body}");
+        assert_eq!(found[0].sqref, "A1");
+        assert_eq!(found[0].rules[0].formulas, ["A1>1"]);
+    }
+}

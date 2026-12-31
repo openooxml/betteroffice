@@ -140,6 +140,23 @@ describe('a table inserted into a document without a bordered table style', () =
     }
   });
 
+  it('drops a selection of its cells and leaves the caret', async () => {
+    const session = await createYrsSession({ clientId: 51010 });
+    try {
+      session.seedFromDocx(blankDocx());
+      const { paraId } = session.paragraphs('body')[0]!;
+      const { table } = session.insertTable({ story: 'body', paraId, offset: 0 }, 2, 2);
+      const caret = { story: 'body', paraId, offset: 0 };
+      session.setSelection(caret);
+      expect(session.clearCellSelection()).toBeNull();
+      session.setCellSelection({ anchor: { ...table, row: 0, column: 0 }, head: { ...table, row: 1, column: 1 } });
+      expect(session.cellSelection()).not.toBeNull();
+      expect(session.clearCellSelection()).toMatchObject({ story: 'body' });
+      expect(session.cellSelection()).toBeNull();
+      expect(session.selection()?.head).toMatchObject(caret);
+    } finally { session.destroy(); }
+  });
+
   it('saves with the Table Grid style of the document, looks the same once reopened and undoes at once', async () => {
     const bytes = blankDocx(GRID_STYLES);
     type Cell = { padding: { left: number }; borders?: unknown; blocks: { attrs: { spacing?: unknown } }[] };

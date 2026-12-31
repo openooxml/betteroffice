@@ -1,4 +1,4 @@
-import { inputConventions, writtenConventions, type FormatConventions } from './formatLocale';
+import { useInputConventions, writtenConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
 import { ConnectionEnded } from '../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
@@ -447,6 +447,7 @@ function useSyncedState<T>(initial: T) {
 }
 
 export interface XlsxInThreadHostFunctions {
+  isOpen(): boolean;
   afterInput<T>(operation: () => T): Promise<T>;
   saveWithWarnings(): SaveResult;
   recalculate(): Promise<CalculationStatus>;
@@ -495,12 +496,14 @@ export function XlsxEditorContent({
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
 }) {
   const { t, lang } = useTranslation();
-  const conventions = useMemo(() => inputConventions(formatLocale, formulaLocale), [formatLocale, formulaLocale]);
+  const conventions = useInputConventions(formatLocale, formulaLocale, file);
+  const conventionsRef = useRef(conventions);
+  conventionsRef.current = conventions;
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
   const collaborationOnReplica = collaboration?.onReplica;
-  const collaborationProvider = collaboration?.provider;
+  const collaborationProvider = collaboration?.presence ?? collaboration?.provider;
   const [commandController] = useState(createXlsxCommandController);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -1062,6 +1065,7 @@ export function XlsxEditorContent({
           handle = openWorkbook(file, {
             collaborative: collaborationEnabled,
             clientId: collaborationClientId,
+            ...conventionsRef.current?.formulaLocale && { formulaLocale: conventionsRef.current.formulaLocale },
           });
           if (collaborationInitialUpdate) {
             handle.applyUpdate(collaborationInitialUpdate.slice());
@@ -1173,6 +1177,7 @@ export function XlsxEditorContent({
               if (disposed || handleRef.current !== opened) return;
               try {
                 if (asyncHostRef) asyncHostRef.current = {
+                  isOpen: () => !disposed,
                   afterInput: (operation) => afterInput(opened, operation),
                   saveWithWarnings: () => save(() => opened.saveWithWarnings()),
                   recalculate: async () => {
@@ -1198,12 +1203,15 @@ export function XlsxEditorContent({
                   },
                 };
                 const cleanup = onReadyRef.current?.(api);
-                if (typeof cleanup === 'function') cleanupReady = cleanup;
+                if (typeof cleanup === 'function') {
+                  if (disposed) cleanup();
+                  else cleanupReady = cleanup;
+                }
               } catch (e) {
                 failOpen(e);
                 return;
               }
-              setOpenedHandle(opened);
+              if (!disposed) setOpenedHandle(opened);
             },
           };
         } catch (e) {
@@ -2929,13 +2937,16 @@ export function XlsxEditorContent({
   const requestSave = useSaveRequest({
     document: () => handleRef.current,
     onSaveRequest,
-    fail(error) {
-      const cause = error instanceof Error ? error : new Error(String(error));
-      if (isEngineTrap(error)) {
+    fail(value) {
+      const cause = value instanceof Error ? value : new Error(String(value));
+      if (isEngineTrap(value)) {
         setError(cause.message);
         return commandReason('command-failed', { translate: t }).message;
       }
-      try { onErrorRef.current?.(cause); } catch {}
+      try {
+        if (asyncHostRef && !error && !renderError) onErrorRef.current?.(cause, { recoverable: true });
+        else onErrorRef.current?.(cause);
+      } catch {}
       const message = t('editor.failedToSave' as string as TranslationKey);
       setRefusal({ code: 'command-failed', message });
       return message;

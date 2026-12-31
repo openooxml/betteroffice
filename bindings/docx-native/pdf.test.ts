@@ -27,12 +27,17 @@ const raw = require('./index.js') as typeof import('./index.js');
 const fontBytes = new Uint8Array(readFileSync(new URL('../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf', import.meta.url)));
 const encoder = new TextEncoder();
 
-function docx(body: string): Uint8Array {
-  return raw.rezip_docx({
+function docx(body: string, language?: string): Uint8Array {
+  const parts: Record<string, Uint8Array> = {
     '[Content_Types].xml': encoder.encode('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
     '_rels/.rels': encoder.encode('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
     'word/document.xml': encoder.encode(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr/></w:body></w:document>`),
-  });
+  };
+  if (language) {
+    parts['word/styles.xml'] = encoder.encode(`<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="${language}"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>`);
+    parts['word/_rels/document.xml.rels'] = encoder.encode('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  }
+  return raw.rezip_docx(parts);
 }
 
 const onePage = docx('<w:p><w:r><w:t>Engine text</w:t></w:r></w:p>');
@@ -103,6 +108,91 @@ test('native package session and PDF paginate the final empty paragraph', async 
       const pdf = await session.exportPdf!(list, '{}');
       expect(pageCount(pdf.bytes)).toBe(pages);
     } finally { session.destroy(); }
+  }
+});
+
+test('native PDF uses the session language, bookmarks and outline without changing its display list', async () => {
+  const session = await createYrsSession({ clientId: 511 });
+  try {
+    session.openDocx(docx(
+      '<w:p><w:fldSimple w:instr="REF Spot \\h"><w:r><w:t>Link</w:t></w:r></w:fldSimple></w:p>' +
+      '<w:p><w:pPr><w:pageBreakBefore/><w:outlineLvl w:val="0"/></w:pPr>' +
+      '<w:bookmarkStart w:id="1" w:name="Spot"/><w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>',
+      'de-CH',
+    ), true);
+    const fontChains = { 'calibri|0|0': [session.registerFont(fontBytes)] };
+    const layout = JSON.parse(session.layoutDocumentWithRegionsJson(pdfLayoutRequest(fontChains, {})));
+    const input = JSON.stringify({ ...layout, fontChains });
+    const list = session.buildDisplayListJson(input);
+    const result = await session.exportPdf!(list, '{}');
+    const pdf = Buffer.from(result.bytes).toString('latin1');
+    expect(pdf).toContain('/Lang (de-CH)');
+    expect(pdf).toContain('/S /GoTo');
+    expect(pdf).toContain('/Title (Chapter)');
+    expect(session.buildDisplayListJson(input)).toBe(list);
+    const first = await session.exportPdf!(list, '{"pages":[0]}');
+    expect(Buffer.from(first.bytes).toString('latin1')).not.toContain('/Subtype /Link');
+    expect(first.warnings.filter(({ kind }) => kind === 'destination_missing')).toEqual([
+      { page: 0, kind: 'destination_missing', name: 'Spot' },
+    ]);
+  } finally {
+    session.destroy();
+  }
+});
+
+test('native PDF takes places from the edited document, and only for pages of its current layout', async () => {
+  const session = await createYrsSession({ clientId: 512 });
+  try {
+    session.openDocx(docx(
+      '<w:p><w:bookmarkStart w:id="3" w:name="Late"/><w:r><w:t>Above</w:t></w:r><w:bookmarkEnd w:id="3"/></w:p>' +
+      '<w:p><w:fldSimple w:instr="REF Spot \\h"><w:r><w:t>Link</w:t></w:r></w:fldSimple></w:p>' +
+      '<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:bookmarkStart w:id="1" w:name="Spot"/><w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>' +
+      '<w:p><w:hyperlink w:anchor="Late"><w:r><w:t>Go on</w:t></w:r></w:hyperlink></w:p>' +
+      '<w:p><w:hyperlink w:anchor="Inside"><w:r><w:t>Go</w:t></w:r></w:hyperlink></w:p>' +
+      '<w:p><w:hyperlink w:anchor="Spot"><w:r><w:t>In </w:t></w:r><w:bookmarkStart w:id="2" w:name="Inside"/>' +
+      '<w:r><w:t>here</w:t></w:r><w:bookmarkEnd w:id="2"/></w:hyperlink></w:p>' +
+      '<w:p><w:sdt><w:sdtContent><w:r><w:t>Tag</w:t></w:r></w:sdtContent></w:sdt><w:bookmarkStart w:id="4" w:name="Late"/>' +
+      '<w:r><w:t>\u0645\u0631\u062d\u0628\u0627</w:t></w:r><w:bookmarkEnd w:id="4"/></w:p>',
+    ), true);
+    const fontChains = { 'calibri|0|0': [session.registerFont(fontBytes)] };
+    const paginate = () => JSON.parse(session.layoutDocumentWithRegionsJson(pdfLayoutRequest(fontChains, {})));
+    const build = (layout = paginate()) => session.buildDisplayListJson(JSON.stringify({ ...layout, fontChains }));
+    const places = async (list: string) => {
+      const { bytes, warnings } = await session.exportPdf!(list, '{}');
+      const pdf = Buffer.from(bytes).toString('latin1');
+      // A link has one area for each word.
+      const links = [...pdf.matchAll(/\/Rect \[([^\]]+)\][\s\S]*?\/S \/GoTo\s+\/D \((b\d+)\)/g)];
+      expect(new Set(links.map(([, area]) => area)).size).toBe(links.length);
+      return {
+        targets: new Set(links.map(([, , target]) => target)).size,
+        titles: pdf.match(/\/Title \(/g)?.length ?? 0,
+        tops: [...pdf.matchAll(/\((b\d+)\) \[\d+ 0 R \/XYZ \S+ (\S+)/g)].map(([, name, top]) => ({ name, top: Number(top) })),
+        missing: warnings.filter(({ kind }) => kind === 'destination_missing').map(({ name }) => name).sort(),
+      };
+    };
+    const early = paginate();
+    const opened = build(early);
+    const before = await places(opened);
+    expect(before).toMatchObject({ targets: 3, titles: 1, missing: [] });
+    const last = Math.min(...before.tops.map(({ top }) => top));
+    expect(before.tops).toHaveLength(3);
+
+    session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 0 },
+      'These words are long enough to need a second line of their own. ');
+    const edited = build();
+    const none = { targets: 0, titles: 0, tops: [], missing: ['Inside', 'Late', 'Spot'] };
+    expect(await places(opened)).toEqual(none);
+    const after = await places(edited);
+    expect(after).toMatchObject({ targets: 3, titles: 1, missing: [] });
+    expect(after.tops[0]!.top).toBeLessThan(before.tops[0]!.top - 5);
+    expect(Math.min(...after.tops.map(({ top }) => top))).toBeLessThan(last - 5);
+    expect(await places(build(early))).toEqual(none);
+
+    const inside = session.paragraphs('body').find(({ text }) => text.startsWith('In '))!;
+    session.insertText({ story: 'body', paraId: inside.paraId, offset: 0 }, 'x');
+    expect(await places(build())).toMatchObject({ targets: 2, missing: ['Inside'] });
+  } finally {
+    session.destroy();
   }
 });
 
@@ -282,3 +372,100 @@ test('native docx PDF reports a dropped picture with a known warning kind', asyn
     session.free();
   }
 });
+
+test('native PDF leaves out a link when a table cell shows other text by now, on lines of any length', async () => {
+  const session = await createYrsSession({ clientId: 513 });
+  try {
+    session.openDocx(docx(
+      '<w:p><w:hyperlink w:anchor="Cell"><w:r><w:t>Go</w:t></w:r></w:hyperlink></w:p>' +
+      '<w:tbl><w:tblPr><w:tblW w:w="1300" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>' +
+      '<w:tblGrid><w:gridCol w:w="1300"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="1300" w:type="dxa"/></w:tcPr>' +
+      '<w:p><w:r><w:t xml:space="preserve">iiii </w:t></w:r><w:bookmarkStart w:id="1" w:name="Cell"/>' +
+      '<w:r><w:t>Target tail</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p></w:tc></w:tr></w:tbl><w:p/>',
+    ), true);
+    const fontChains = { 'calibri|0|0': [session.registerFont(fontBytes)] };
+    const paginate = () => JSON.parse(session.layoutDocumentWithRegionsJson(pdfLayoutRequest(fontChains, {})));
+    const missing = async (layout: object) => {
+      const list = session.buildDisplayListJson(JSON.stringify({ ...layout, fontChains }));
+      const { warnings } = await session.exportPdf!(list, '{}');
+      return warnings.filter(({ kind }) => kind === 'destination_missing').map(({ name }) => name);
+    };
+    const early = paginate();
+    expect(await missing(early)).toEqual([]);
+    const { rows } = session.tablePayload('body', 0) as { rows: { cells: { story: string }[] }[] };
+    const story = rows[0]!.cells[0]!.story;
+    const paraId = session.paragraphs(story)[0]!.paraId;
+    session.deleteRange({ story, start: { paraId, offset: 0 }, end: { paraId, offset: 4 } });
+    session.insertText({ story, paraId, offset: 0 }, 'WWWW');
+    const now = paginate();
+    expect(await missing(early)).toEqual(['Cell']);
+    expect(await missing(now)).toEqual([]);
+
+    // The same number of characters on every line, and other words.
+    session.deleteRange({ story, start: { paraId, offset: 0 }, end: { paraId, offset: 4 } });
+    session.insertText({ story, paraId, offset: 0 }, 'WWWM');
+    paginate();
+    expect(await missing(now)).toEqual(['Cell']);
+  } finally {
+    session.destroy();
+  }
+});
+
+async function navigation(body: string, use: (tools: {
+  session: Awaited<ReturnType<typeof createYrsSession>>;
+  paginate: () => object;
+  list: (extra?: object) => string;
+  places: (list: string) => Promise<{ targets: number; titles: number; missing: number }>;
+}) => Promise<void>, clientId: number) {
+  const session = await createYrsSession({ clientId });
+  try {
+    session.openDocx(docx(body), true);
+    const font = session.registerFont(fontBytes);
+    const fontChains = { 'calibri|0|0': [font] };
+    const request = pdfLayoutRequest(fontChains, {});
+    const paginate = () => JSON.parse(session.layoutDocumentWithRegionsJson(request)) as object;
+    const list = (extra = {}) => {
+      const built = session.buildDisplayListJson(JSON.stringify({ ...paginate(), fontChains, ...extra }));
+      return JSON.stringify({ ...JSON.parse(built), fontChains });
+    };
+    const places = async (json: string) => {
+      const { bytes, warnings } = await session.exportPdf!(json, '{}');
+      const pdf = Buffer.from(bytes).toString('latin1');
+      return {
+        targets: pdf.match(/\(b\d+\) \[\d+ 0 R \/XYZ/g)?.length ?? 0,
+        titles: pdf.match(/\/Title \(/g)?.length ?? 0,
+        missing: warnings.filter(({ kind }) => kind === 'destination_missing').length,
+      };
+    };
+    await use({ session, paginate, list, places });
+  } finally {
+    session.destroy();
+  }
+}
+
+const go = '<w:p><w:hyperlink w:anchor="Spot"><w:r><w:t>Go</w:t></w:r></w:hyperlink></w:p>';
+const chapter = '<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:bookmarkStart w:id="1" w:name="Spot"/>' +
+  '<w:r><w:t xml:space="preserve">Chapter </w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>';
+const found = { targets: 1, titles: 1, missing: 0 };
+
+test('native PDF keeps links beside justified East Asian text and a watermark', async () => {
+  const justified = `<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>${'\u4e2d\u6587\u65e5\u672c\u8a9e'.repeat(14)}</w:t></w:r></w:p>`;
+  await navigation(go + chapter + justified, async ({ list, places }) => {
+    expect(await places(list())).toMatchObject(found);
+    const drafts = list({ headersFooters: { watermark: { kind: 'text', text: 'DRAFT' } } });
+    expect(await places(drafts)).toMatchObject(found);
+  }, 515);
+});
+
+test('native PDF gives a kept page no links after its text was typed again', () => navigation(
+  go + chapter,
+  async ({ session, paginate, list, places }) => {
+    const kept = list();
+    expect(await places(kept)).toMatchObject(found);
+    const { paraId } = session.paragraphs('body')[1]!;
+    session.deleteRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 8 } });
+    session.insertText({ story: 'body', paraId, offset: 0 }, 'Chapter ');
+    paginate();
+    expect(await places(kept)).toMatchObject({ targets: 0, titles: 0, missing: 1 });
+    expect((await places(list())).titles).toBe(1);
+  }, 517));

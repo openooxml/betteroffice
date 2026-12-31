@@ -833,6 +833,299 @@ fn a_picture_ends_under_another_cell_with_the_same_value() {
     }
 }
 
+/// [`cell_pictures`] with another picture in B3, a number beside each, and no drawing.
+fn two_cell_pictures() -> Vec<u8> {
+    let mut parts = ooxml_opc::unzip_parts(&cell_pictures()).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet1.xml" {
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            let text = text
+                .replace(r#"<drawing r:id="rIdDrawing"/>"#, "")
+                .replace(r#"<c r="B2""#, r#"<c r="A2"><v>1</v></c><c r="B2""#)
+                .replace(
+                    r#"<c r="B3" t="e" vm="1""#,
+                    r#"<c r="A3"><v>2</v></c><c r="B3" t="e" vm="2""#,
+                );
+            *bytes = text.into_bytes();
+        }
+    }
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// The `vm` each of `cells` has in the saved file, which names its picture.
+fn saved_pictures<const N: usize>(workbook: &Workbook, cells: [&str; N]) -> [Option<String>; N] {
+    let parts = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();
+    let sheet = parts
+        .iter()
+        .find(|(name, _)| name == "xl/worksheets/sheet1.xml");
+    let sheet = String::from_utf8(sheet.unwrap().1.clone()).unwrap();
+    cells.map(|at| {
+        let (_, rest) = sheet.split_once(&format!(r#"<c r="{at}""#))?;
+        let (tag, _) = rest.split_once('>')?;
+        let (_, value) = tag.split_once(r#" vm=""#)?;
+        Some(value.split_once('"')?.0.to_owned())
+    })
+}
+
+fn steps(workbook: &mut Workbook, steps: serde_json::Value) {
+    let request = serde_json::json!({ "expectVersion": workbook.version(), "steps": steps });
+    let request: EditRequest = serde_json::from_value(request).unwrap();
+    workbook.apply_edits(&request).unwrap().unwrap();
+}
+
+fn on(a1: &str) -> serde_json::Value {
+    serde_json::json!({ "sheetId": "sheet:0", "range": { "kind": "a1", "a1": a1 } })
+}
+
+fn bold(workbook: &mut Workbook, a1: &str) {
+    let step =
+        serde_json::json!([{ "op": "patchStyle", "target": on(a1), "patch": { "bold": true } }]);
+    steps(workbook, step);
+}
+
+fn mark(of: &str) -> Option<String> {
+    Some(of.to_owned())
+}
+
+#[test]
+fn a_formatted_cell_keeps_its_picture_in_the_saved_file() {
+    use serde_json::json;
+    let book = two_cell_pictures();
+    let both = [mark("1"), mark("2")];
+    for step in [
+        json!({ "op": "patchStyle", "target": on("B2"), "patch": { "bold": true } }),
+        json!({ "op": "patchStyle", "target": on("B2:B3"), "patch": { "fillColor": "#FF0000" } }),
+        json!({ "op": "patchStyle", "target": on("A1:C4"), "patch": { "border": { "preset": "all", "style": "solid" } } }),
+        json!({ "op": "setNumberFormat", "target": on("B2"), "format": { "type": "percent" } }),
+    ] {
+        let mut workbook = Workbook::open(&book).unwrap();
+        let source = workbook.save().unwrap();
+        steps(&mut workbook, json!([step]));
+        assert_ne!(workbook.save().unwrap(), source, "{step}");
+        assert_eq!(saved_pictures(&workbook, ["B2", "B3"]), both, "{step}");
+        // The painted format of another cell, then none of its own.
+        bold(&mut workbook, "A2");
+        steps(
+            &mut workbook,
+            json!([{ "op": "applyFormat", "target": on("B2"), "source": on("A2") }]),
+        );
+        assert_eq!(saved_pictures(&workbook, ["B2", "B3"]), both, "{step}");
+        steps(
+            &mut workbook,
+            json!([{ "op": "patchStyle", "target": on("B2"), "patch": { "clear": ["bold", "borders"] } }]),
+        );
+        assert_eq!(saved_pictures(&workbook, ["B2", "B3"]), both, "{step}");
+    }
+}
+
+#[test]
+fn a_formatted_cell_keeps_its_picture_through_undo_a_save_and_a_row_above() {
+    let options = CalculationOptions::default();
+    let both = [mark("1"), mark("2")];
+    let mut workbook = Workbook::open(&two_cell_pictures()).unwrap();
+    assert_eq!(images(&workbook.display_list(&VIEWPORT).unwrap()).len(), 1);
+    bold(&mut workbook, "B2:B3");
+    assert_eq!(images(&workbook.display_list(&VIEWPORT).unwrap()).len(), 1);
+    let mut opened = Workbook::open(&workbook.save().unwrap()).unwrap();
+    bold(&mut opened, "A1:B9");
+    assert_eq!(saved_pictures(&opened, ["B2", "B3"]), both);
+    workbook.undo(options).unwrap();
+    assert_eq!(saved_pictures(&workbook, ["B2", "B3"]), both);
+    workbook.redo(options).unwrap();
+    let above = Op::InsertRows {
+        sheet: SheetId(0),
+        at: 0,
+        count: 2,
+    };
+    workbook.apply_ops(vec![above], options).unwrap();
+    assert_eq!(saved_pictures(&workbook, ["B4", "B5"]), both);
+}
+
+/// Pictures in cells all have the same value, so a formatted cell that got another one must not
+/// name its old picture, whichever way it was written and whatever else that changed.
+#[test]
+fn a_cell_written_over_another_keeps_no_old_picture() {
+    use serde_json::json;
+    let options = CalculationOptions::default();
+    let cell = |a1: &str| CellRef::parse_a1(a1).unwrap();
+    let after = |edit: &dyn Fn(&mut Workbook)| {
+        let mut workbook = Workbook::open(&two_cell_pictures()).unwrap();
+        bold(&mut workbook, "B2:B3");
+        edit(&mut workbook);
+        saved_pictures(&workbook, ["B2", "B3"])
+    };
+    let [first, second] = [mark("1"), mark("2")];
+    let batch = |step: serde_json::Value| after(&|workbook| steps(workbook, json!([step])));
+    let fill = |to: &str| json!({ "op": "fillRange", "source": on("B2"), "target": on(to) });
+    // Alone the fill puts a cell of the same look over B3; with B4 it changes one more.
+    assert_eq!(batch(fill("B2:B3")), [first.clone(), None]);
+    assert_eq!(batch(fill("B2:B4")), [first.clone(), None]);
+    let moved = json!({ "op": "moveRange", "source": on("B3"), "target": on("B2") });
+    assert_eq!(batch(moved), [None, None]);
+    let inputs =
+        |to: &str, inputs| json!({ "op": "setCellInputs", "target": on(to), "inputs": inputs });
+    let beside = inputs("B3:C3", json!([["#VALUE!", "x"]]));
+    assert_eq!(batch(beside), [first.clone(), None]);
+    // Opened and left as it was, or pasted over itself, a cell is as it was.
+    let both = [first.clone(), second.clone()];
+    assert_eq!(after(&|workbook| set(workbook, "B2", "#VALUE!")), both);
+    assert_eq!(batch(inputs("B3", json!([["#VALUE!"]]))), both);
+    let pasted = after(&|workbook| {
+        let edits = ["B2", "B3"].map(|at| CellInput {
+            cell: cell(at),
+            input: "#VALUE!".into(),
+        });
+        workbook
+            .edit_pasted_cells(SheetId(0), &edits, &[], options)
+            .unwrap();
+    });
+    assert_eq!(pasted, both);
+    let typed = after(&|workbook| {
+        set(workbook, "B2", "typed");
+        set(workbook, "A3", "typed");
+    });
+    assert_eq!(typed, [None, second.clone()]);
+    // A cleared cell that comes back by undo has its own picture again.
+    let undone = after(&|workbook| {
+        set(workbook, "B2", "");
+        workbook.undo(options).unwrap();
+    });
+    assert_eq!(undone, both);
+
+    // Rows 2 and 3 in each other's place, as a sort writes them.
+    let mut workbook = Workbook::open(&two_cell_pictures()).unwrap();
+    bold(&mut workbook, "A2:B2");
+    let sheet = workbook.sheet(SheetId(0)).unwrap();
+    let sorted =
+        [("A2", "A3"), ("B2", "B3"), ("A3", "A2"), ("B3", "B2")].map(|(at, from)| Op::SetCell {
+            sheet: SheetId(0),
+            at: cell(at),
+            cell: sheet.cell(cell(from)).unwrap().clone().into(),
+        });
+    workbook.apply_ops(sorted.into(), options).unwrap();
+    assert_eq!(saved_pictures(&workbook, ["B3"]), [None]);
+}
+
+/// A picture leaves the screen with the fill that covers it, also where that changes nothing else,
+/// and stays when its cell is opened, or pasted over itself.
+#[test]
+fn a_picture_leaves_the_screen_with_the_fill_that_covers_it() {
+    let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+    let shown = |workbook: &Workbook| images(&workbook.display_list(&VIEWPORT).unwrap()).len();
+    assert_eq!(shown(&workbook), 2);
+    set(&mut workbook, "B2", "#VALUE!");
+    let edits = ["B2", "B3"].map(|at| CellInput {
+        cell: CellRef::parse_a1(at).unwrap(),
+        input: "#VALUE!".into(),
+    });
+    let options = CalculationOptions::default();
+    workbook
+        .edit_pasted_cells(SheetId(0), &edits, &[], options)
+        .unwrap();
+    assert_eq!(shown(&workbook), 2);
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    workbook
+        .fill_range(SheetId(0), range("B2"), range("B2:B3"), options)
+        .unwrap();
+    assert_eq!(shown(&workbook), 1);
+}
+
+/// A proposal that puts the value of a picture into a cell with one writes that cell; one that only
+/// formats it, or changes nothing, does not.
+#[test]
+fn an_accepted_proposal_ends_the_picture_it_writes_and_keeps_the_one_it_formats() {
+    let options = CalculationOptions::default();
+    let edit = |a1: &str, input: &str, number_format| ProposalEditInput {
+        sheet: SheetId(0),
+        cell: CellRef::parse_a1(a1).unwrap(),
+        input: input.into(),
+        number_format,
+    };
+    let percent = Some(betteroffice_xlsx::NumberFormatMutation::Percent);
+    let beside = Some(edit("D9", "x", None));
+    for (format, beside, picture) in [
+        (None, beside.clone(), None),
+        (None, None, mark("1")),
+        (percent, beside, mark("1")),
+    ] {
+        let mut workbook = Workbook::open(&two_cell_pictures()).unwrap();
+        bold(&mut workbook, "B2:B3");
+        let request = ProposalRequest {
+            agent_id: "agent".into(),
+            note: None,
+            edits: [edit("B2", "#VALUE!", format)]
+                .into_iter()
+                .chain(beside)
+                .collect(),
+        };
+        let id = workbook.propose(request, options).unwrap().id;
+        workbook.accept_proposal(&id, false, options).unwrap();
+        let saved = saved_pictures(&workbook, ["B2", "B3"]);
+        assert_eq!(saved, [picture, mark("2")]);
+    }
+}
+
+/// The cells an array fills have no formula of their own, and its next result may be another
+/// picture with the same value.
+#[test]
+fn a_formatted_cell_of_an_array_does_not_name_the_picture_of_its_last_result() {
+    let mut parts = ooxml_opc::unzip_parts(&two_cell_pictures()).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet1.xml" {
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            let array = r#"<c r="B2" t="e" vm="1"><f t="array" ref="B2:B3">D2:D3</f>"#;
+            *bytes = text
+                .replace(r#"<c r="B2" t="e" vm="1">"#, array)
+                .into_bytes();
+        }
+    }
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    let both = [mark("1"), mark("2")];
+    assert_eq!(saved_pictures(&workbook, ["B2", "B3"]), both);
+    let patch = serde_json::from_value(serde_json::json!({ "bold": true })).unwrap();
+    let range = CellRange::parse_a1("B3").unwrap();
+    workbook
+        .patch_range_style(SheetId(0), range, patch, CalculationOptions::default())
+        .unwrap();
+    assert_eq!(saved_pictures(&workbook, ["B3"]), [None]);
+}
+
+#[test]
+fn a_formatted_formula_does_not_name_the_picture_of_its_last_result() {
+    let mut parts = ooxml_opc::unzip_parts(&two_cell_pictures()).unwrap();
+    for (name, bytes) in &mut parts {
+        if name == "xl/worksheets/sheet1.xml" {
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            let formula = r#"<c r="B2" t="e" vm="1"><f>VALUE("x")</f>"#;
+            *bytes = text
+                .replace(r#"<c r="B2" t="e" vm="1">"#, formula)
+                .into_bytes();
+        }
+    }
+    let book = ooxml_opc::rezip_parts(&parts).unwrap();
+    let mut workbook = Workbook::open(&book).unwrap();
+    assert_eq!(saved_pictures(&workbook, ["B2"]), [mark("1")]);
+    bold(&mut workbook, "B2:B3");
+    assert_eq!(saved_pictures(&workbook, ["B2", "B3"]), [None, mark("2")]);
+}
+
+/// Not every write is known in a shared workbook, so a formatted cell names no picture there, also
+/// one formatted before the workbook was shared.
+#[test]
+fn a_shared_workbook_saves_a_formatted_cell_without_its_picture() {
+    let options = CalculationOptions::default();
+    let book = two_cell_pictures();
+    let mut own = Workbook::open(&book).unwrap();
+    bold(&mut own, "B2");
+    assert_eq!(saved_pictures(&own, ["B2", "B3"]), [mark("1"), mark("2")]);
+    let mut shared = Workbook::open_collaborative(&book, 7).unwrap();
+    let update = own.encode_state_as_update_v1();
+    shared.apply_update_v1(&update, options).unwrap();
+    assert_eq!(saved_pictures(&shared, ["B2", "B3"]), [None, mark("2")]);
+    bold(&mut shared, "B3");
+    assert_eq!(saved_pictures(&shared, ["B2", "B3"]), [None, None]);
+}
+
 #[test]
 fn the_pictures_of_a_sheet_are_kept_until_it_changes() {
     let mut workbook = Workbook::open(&cell_pictures()).unwrap();

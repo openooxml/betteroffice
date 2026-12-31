@@ -1011,7 +1011,7 @@ impl PreservedSheet {
     }
 }
 
-const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
+pub(crate) const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
 const DRAWING: &[&str] = &[
     "http://schemas.openxmlformats.org/drawingml/2006/main",
     "http://purl.oclc.org/ooxml/drawingml/main",
@@ -1533,7 +1533,9 @@ impl XmlTemplate {
             let before = bom + reader.buffer_position() as usize - context_len;
             let (namespace, event) = reader.read_resolved_event().map_err(xml_err)?;
             xlsx_model::progress::tick();
-            let namespace = resolved_namespace(namespace);
+            let namespace = (depth <= 1)
+                .then(|| resolved_namespace(namespace))
+                .flatten();
             let after = bom + reader.buffer_position() as usize - context_len;
             if active_child
                 .as_ref()

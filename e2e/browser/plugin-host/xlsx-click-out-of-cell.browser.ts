@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
+import { sheetKeyboard } from '../xlsx-keyboard';
 
 const EDITORS = {
   'the default editor': '/xlsx-worker-editor.html?asyncApi=1',
@@ -37,7 +38,7 @@ for (const [editor, url] of Object.entries(EDITORS)) {
         await page.keyboard.type('mine');
         await expect(field).toHaveValue(/mine$/);
         await sheet();
-        await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+        await expect(sheetKeyboard(page)).toHaveCount(1);
         await expect(stored).toHaveValue(text);
         if (text === 'first') await page.keyboard.type('second');
       }
@@ -55,7 +56,7 @@ for (const [editor, url] of Object.entries(EDITORS)) {
       test(`a click from an open cell on ${name} leaves the keyboard in the sheet`, async ({ page }) => {
         const { stored } = await typeInCell(page, url);
         await page.locator(selector).first().click();
-        await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+        await expect(sheetKeyboard(page)).toHaveCount(1);
         await expect(stored).toHaveValue('first');
       });
     }

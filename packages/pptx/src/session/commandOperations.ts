@@ -2,6 +2,7 @@ import { presentationContexts } from '../wasm/presentationContext';
 import { isDirectMutation, prepareDirectMutation, type DirectMutationMethod } from '../../../../shared/pptxCommandArguments';
 import type { PptxEditStep } from '../edits';
 import type { ProposalEdit } from '../proposals';
+import type { ShapeSnapshot } from '../types';
 import { presentationMetadata, type PresentationHandle } from '../wasm/loader';
 import type { PresentationCommandMutation } from './commandProtocol';
 import { findTopLevelShape } from './commandShapes';
@@ -20,6 +21,12 @@ export function prepareCommandOperation(handle: PresentationHandle, mutation: Pr
     return Reflect.apply(handle[direct.method], handle, direct.args);
   };
   return prepareOperation(handle, mutation);
+}
+
+/** Whether one of the shapes is a table that no file holds yet: a shared deck takes no copy of it. */
+function holdsNewTable(shapes: readonly ShapeSnapshot[]): boolean {
+  return shapes.some(({ sourceId, graphic, children }) =>
+    sourceId === 0 && (graphic as { type?: string } | null)?.type === 'table' || holdsNewTable(children));
 }
 
 function normalizeShapeColor(color: unknown): string | undefined {
@@ -63,6 +70,12 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
     }
     return admitted() ? () => handle[method](slide, shape, index) : null;
   }
+  if (method === 'setSlideSize') {
+    const [width, height] = args;
+    return args.length === 2 && !handle.isCollaborative() &&
+      [width, height].every((side) => Number.isSafeInteger(side) && side >= 914_400 && side <= 51_206_400)
+      ? () => handle.setSlideSize(width, height) : null;
+  }
   if (method === 'setCommentFlavor') return ['legacy', 'modern'].includes(args[0]) && !snapshot.comments?.length ? () => handle.setCommentFlavor(args[0]) : null;
   if (method === 'replyToComment' || method === 'setCommentStatus' || method === 'setCommentPosition' || method === 'removeComment') {
     const comment = snapshot.comments?.find((comment) => comment.id === args[0]);
@@ -86,7 +99,10 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['addShape', ['ref', 'slideId', 'draft']],
       ['addLine', ['ref', 'slideId', 'draft']],
       ['addPicture', ['ref', 'slideId', 'draft']],
+      ['addTable', ['ref', 'slideId', 'draft']],
       ['removeShape', ['slideId', 'shapeId']],
+      ['groupShapes', ['ref', 'slideId', 'shapeIds']],
+      ['ungroupShapes', ['slideId', 'shapeId']],
       ['reorderShape', ['slideId', 'shapeId', 'to']],
       ['insertTableRow', ['slideId', 'shapeId', 'index', 'position', 'cells']],
       ['deleteTableRow', ['slideId', 'shapeId', 'index']],
@@ -108,6 +124,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['setSlideLayout', ['slideId', 'layoutPartPath', 'mapping']],
       ['setSlideBackground', ['slideId', 'background']],
       ['setSlideNotes', ['slideId', 'text']],
+      ['setSlideHidden', ['slideId', 'hidden']],
     ]);
     const onlyKeys = (value: unknown, keys: readonly string[]) => Boolean(value && typeof value === 'object' &&
       !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key)));
@@ -151,7 +168,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
     const validStrokeProp = (value: unknown) => onlyKeys(value, ['color', 'widthPt', 'dash', 'headEnd', 'tailEnd']) &&
       validLineEndProp((value as Record<string, unknown>).headEnd) &&
       validLineEndProp((value as Record<string, unknown>).tailEnd);
-    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'removeShape', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
+    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'removeShape', 'groupShapes', 'ungroupShapes', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'setSlideHidden', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
     for (const candidate of edits) {
       if (!candidate || typeof candidate !== 'object') return null;
       const keys = fields.get(candidate.type);
@@ -180,8 +197,8 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
         else return null;
       } else {
         if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setShapeRotation', 'setSlideNotes'].includes(edit.type)) return null;
-        if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'removeShape' || edit.type === 'reorderShape') return null;
-        if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground') return null;
+        if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'addTable' || edit.type === 'removeShape' || edit.type === 'groupShapes' || edit.type === 'ungroupShapes' || edit.type === 'reorderShape') return null;
+        if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground' || edit.type === 'setSlideHidden') return null;
         if (edit.type === 'insertTableRow' || edit.type === 'deleteTableRow' || edit.type === 'insertTableColumn' || edit.type === 'deleteTableColumn') return null;
         if (edit.type === 'insertSlide' || edit.type === 'duplicateSlide' || edit.type === 'deleteSlide' || edit.type === 'moveSlide') return null;
         const { type, ...fields } = edit;
@@ -245,6 +262,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
   const slide = snapshot.slides.find((slide) => slide.id === args[0]);
   if (!slide) return null;
   if (method === 'setSlideNotes') return text(args[1]) ? () => handle.setSlideNotes(slide.id, args[1]) : null;
+  if (method === 'setSlideHidden') return typeof args[1] === 'boolean' ? () => handle.setSlideHidden(slide.id, args[1]) : null;
   if (method === 'addComment') {
     const draft = args[1];
     return commentDraft(draft) && (draft.xEmu === undefined || Number.isSafeInteger(draft.xEmu)) &&
@@ -258,6 +276,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
   }
   if (method === 'duplicateSlide') {
     const index = args[1];
+    if (handle.isCollaborative() && holdsNewTable(slide.shapes)) return null;
     return args.length === 2 && Number.isSafeInteger(index) && index >= 0 && index <= snapshot.slides.length
       ? () => handle.duplicateSlide(slide.id, index) : null;
   }

@@ -161,8 +161,11 @@ impl Document {
         context: &str,
         host: Host,
     ) -> Result<Self, EngineError> {
-        Self::opened(host, || Session::open_with_calculation_json(bytes, context))
-            .map_err(type_error)
+        let now_serial = (host.now_serial)()?;
+        Self::opened(host, || {
+            Session::open_with_calculation_json(bytes, context, now_serial)
+        })
+        .map_err(type_error)
     }
 
     pub fn open_recalculating_stale(
@@ -170,10 +173,7 @@ impl Document {
         context: Option<&str>,
         host: Host,
     ) -> Result<Self, EngineError> {
-        let now_serial = match context {
-            Some(_) => None,
-            None => (host.now_serial)()?,
-        };
+        let now_serial = (host.now_serial)()?;
         Self::opened(host, || {
             Session::open_recalculating_stale(bytes, now_serial, context)
         })
@@ -184,9 +184,12 @@ impl Document {
         })
     }
 
+    /// Sets the clock and the seed, and by `formulaLocale` the language criteria
+    /// are read in besides English.
     pub fn set_calculation_context_json(&mut self, context: &str) -> Result<(), EngineError> {
+        let now_serial = (self.host.now_serial)()?;
         self.session
-            .set_calculation_context_json(context)
+            .set_calculation_context_json(context, now_serial)
             .map_err(type_error)
     }
 
@@ -360,6 +363,14 @@ impl Document {
         self.session
             .range_png_display_list_json(args)
             .map_err(message)
+    }
+
+    #[cfg(feature = "pdf")]
+    pub fn export_pdf(
+        &self,
+        options: &crate::PdfOptions,
+    ) -> betteroffice_xlsx::Result<betteroffice_xlsx::PdfExport> {
+        self.session.export_pdf(options)
     }
 
     #[cfg(feature = "raster")]

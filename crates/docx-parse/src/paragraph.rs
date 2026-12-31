@@ -1920,6 +1920,16 @@ fn contains_drawing_owned_content(element: &XmlElement) -> bool {
     })
 }
 
+/// Whether `picture`, a `w:pict` of a header, is in none of its runs, but only read as the header's
+/// watermark.
+pub(crate) fn is_only_watermark(picture: &XmlElement) -> bool {
+    !crate::text_box::has_bookmarked_text_box(picture)
+        && parse_horizontal_rule(picture).is_none()
+        && !has_ole_object(picture, 0)
+        && has_vml_image_data(picture, 0)
+        && vml_image_contents(picture, None, None, None).is_empty()
+}
+
 fn has_vml_image_data(element: &XmlElement, depth: usize) -> bool {
     if depth > 64 {
         return false;

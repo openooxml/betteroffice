@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Bullets, Code, Section } from "@/components/Parts";
+import { Code, Section } from "@/components/Parts";
 import { Stage } from "@/examples/pptx/Stage";
 import { DOCS, type Site } from "@/lib/sites";
 import { Article } from "./Article";
@@ -83,20 +83,10 @@ import dynamic from "next/dynamic";
 const Presentation = dynamic(() => import("./Presentation"), { ssr: false });`}</Code>
         </div>
       </Section>
-      <Section id="limits" heading="What does not work yet">
-        <Bullets>
-          {[
-            <>The old .ppt format. Convert it to .pptx first.</>,
-            <>The numbers in a chart. The chart is drawn and kept, but its data cannot be changed in the editor.</>,
-            <>Transitions and animations. They stay in the file, but slides are shown still.</>,
-            <>The slide master. New slides can use its layouts; the master itself is kept as it is.</>,
-          ]}
-        </Bullets>
-        <p className="mt-5">
-          <a href="/compatibility" className="textlink">
-            Seven decks, edited, saved and compared part by part
-          </a>
-          , or every option in the <a href={`${DOCS}/docs/javascript`} className="textlink">documentation</a>.
+      <Section id="more" heading="Going further">
+        <p className="prose">
+          See <a href="/compatibility">seven decks, edited, saved and compared part by part</a>, or go on in the{" "}
+          <a href={`${DOCS}/docs/javascript`}>documentation</a>.
         </p>
       </Section>
     </Article>

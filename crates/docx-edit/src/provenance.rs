@@ -1,5 +1,5 @@
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -687,6 +687,12 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         }
     }
 
+    /// Whether the unit `id` was not deleted.
+    pub(crate) fn holds(&self, id: ID) -> bool {
+        let end = id.clock.checked_add(1);
+        end.is_some_and(|end| self.deleted(id.client, id.clock, end).is_empty())
+    }
+
     fn deleted(&self, client: ClientID, from: u32, to: u32) -> Vec<(u32, u32)> {
         let ranges = self.deleted.get(&client).map_or(&[][..], Vec::as_slice);
         ranges[ranges.partition_point(|(_, end)| *end <= from)..]
@@ -723,10 +729,12 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
     /// transaction that can write, so a replica is asked.
     fn index(&self, name: &str) -> Option<StoryIndex> {
         let replica = self.replica.get_or_init(|| {
-            let state =
-                crate::deterministic::encode_state_as_update_v1(self.txn, &StateVector::default());
+            // Not the changes that wait for others: the padding could let them in.
+            let state = crate::deterministic::encode_diff_v1(self.txn, &StateVector::default());
             let replica = EditingDoc::build(1, true);
             replica.apply_verbatim_v1(&state).ok()?;
+            let padding = padding(&self.txn.state_vector());
+            replica.apply_verbatim_v1(&padding).ok()?;
             Some(replica)
         });
         let mut txn = replica.as_ref()?.doc.transact_mut();
@@ -769,6 +777,28 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
     }
 }
 
+/// An update with two collected units for each client of `known` that wrote only one or two. To
+/// compare snapshots Yrs divides by the clock of a client's last unit, and looks past the end of
+/// the client's list when that is one.
+fn padding(known: &StateVector) -> Vec<u8> {
+    use crate::update_chunks::write_var;
+
+    const COLLECTED: u8 = 0;
+    let short = known.iter().filter(|(_, clock)| (1..3).contains(*clock));
+    let short: Vec<_> = short.collect();
+    let mut update = Vec::new();
+    write_var(&mut update, short.len() as u64);
+    for (client, clock) in short {
+        write_var(&mut update, 1);
+        write_var(&mut update, client.get());
+        write_var(&mut update, u64::from(*clock));
+        update.push(COLLECTED);
+        write_var(&mut update, 2);
+    }
+    write_var(&mut update, 0);
+    update
+}
+
 /// The first unit of the fill that wrote a story, after which each unit stands at its place in the
 /// source. An edit never removes a story's last pilcrow, so `last` tells it: that pilcrow and its
 /// place in the source. `kept` gives the place of each pilcrow the story still has from its source,
@@ -777,6 +807,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
 /// A pilcrow added or brought back later comes after the whole fill and tells nothing; one that
 /// does not fit for another reason gives `None`. The last one may itself be an added one, and an
 /// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs.
+/// `ends` are the places of all pilcrows the source gave the story.
 /// It comes with the last pilcrow, for the caller to ask whether that one [`ends_its_story`].
 pub(crate) fn story_fill<'a, T: ReadTxn>(
     txn: &T,
@@ -784,6 +815,7 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
     (end, last): (u32, Option<&MapRef>),
     made: usize,
     kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
+    ends: &HashSet<u32>,
 ) -> Option<Option<(ID, ID)>> {
     let id = |branch: &Branch| match branch.id() {
         BranchID::Nested(id) => Some(id),
@@ -808,7 +840,11 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
         if first.clock.checked_add(at) == Some(mark.clock) {
             fitting += usize::from(mark != last);
         } else if mark.clock <= last.clock {
-            return None;
+            // Two paragraphs joined keep the name of the first and the pilcrow of the second.
+            let place = mark.clock.checked_sub(first.clock);
+            if !place.is_some_and(|place| ends.contains(&place)) {
+                return None;
+            }
         }
     }
     Some(fill.filter(|_| fitting > made))
@@ -831,6 +867,50 @@ pub(crate) fn ends_its_story<T: ReadTxn>(txn: &T, id: ID) -> bool {
             .is_some_and(|flags| flags & HAS_RIGHT_ORIGIN == 0)
 }
 
+/// The stretches of a seeded paragraph's units its story still holds side by side: the first unit
+/// and the one behind the last, counted from the paragraph's start, and where the first stands in
+/// the story. `first` is the unit the fill wrote the paragraph's start as.
+pub(crate) fn stayed_units<T: ReadTxn>(
+    positions: &UnitPositions<'_, T>,
+    story_id: &str,
+    first: ID,
+    width: u32,
+) -> Option<Vec<(u32, u32, u32)>> {
+    let story = &crate::story_text(positions.txn, story_id)?;
+    let offset = |clock| positions.offset(story_id, story, ID::new(first.client, clock));
+    let end = first.clock.checked_add(width)?;
+    let mut deleted = positions.deleted(first.client, first.clock, end);
+    deleted.push((end, end));
+    let mut stayed = Vec::new();
+    let mut at = first.clock;
+    for (from, to) in deleted {
+        while at < from {
+            if stayed.len() > POSITIONED_EDITS {
+                return None;
+            }
+            let start = offset(at)?;
+            // Text typed between two units only moves them apart, so the search can halve.
+            let adjoins = |clock: u32| offset(clock) == start.checked_add(clock - at);
+            let (mut last, mut end) = (at, from);
+            if adjoins(end - 1) {
+                last = end - 1;
+            }
+            while end - last > 1 {
+                let middle = last + (end - last) / 2;
+                if adjoins(middle) {
+                    last = middle;
+                } else {
+                    end = middle;
+                }
+            }
+            stayed.push((at - first.clock, last + 1 - first.clock, start));
+            at = last + 1;
+        }
+        at = at.max(to);
+    }
+    Some(stayed)
+}
+
 /// The edits of a seeded paragraph, read from which of its seeded units are left and where. `mark`
 /// is the unit the fill wrote its pilcrow as.
 pub(crate) fn positioned_edits<T: ReadTxn>(
@@ -847,9 +927,7 @@ pub(crate) fn positioned_edits<T: ReadTxn>(
     let first = mark.clock.checked_sub(seed_width)?;
     let offset = |clock| positions.offset(story_id, story, ID::new(mark.client, clock));
     let start = offset(mark.clock)?.checked_sub(live_width)?;
-    let live_offset = |clock| offset(clock)?.checked_sub(start);
-    let mut deleted = positions.deleted(mark.client, first, mark.clock);
-    deleted.push((mark.clock, mark.clock));
+    let stayed = stayed_units(positions, story_id, ID::new(mark.client, first), seed_width)?;
     let mut edits = Vec::new();
     let mut previous = (0, 0);
     let mut edit = |previous: (u32, u32), from: u32, live_from: u32| {
@@ -870,29 +948,10 @@ pub(crate) fn positioned_edits<T: ReadTxn>(
         }
         Some(())
     };
-    let mut at = first;
-    for (from, to) in deleted {
-        while at < from {
-            let live = live_offset(at)?;
-            // Text typed between two units only moves them apart, so the search can halve.
-            let adjoins = |clock: u32| live_offset(clock) == live.checked_add(clock - at);
-            let (mut last, mut end) = (at, from);
-            if adjoins(end - 1) {
-                last = end - 1;
-            }
-            while end - last > 1 {
-                let middle = last + (end - last) / 2;
-                if adjoins(middle) {
-                    last = middle;
-                } else {
-                    end = middle;
-                }
-            }
-            edit(previous, at - first, live)?;
-            previous = (last + 1 - first, live + (last + 1 - at));
-            at = last + 1;
-        }
-        at = at.max(to);
+    for (from, to, offset) in stayed {
+        let live = offset.checked_sub(start)?;
+        edit(previous, from, live)?;
+        previous = (to, live + (to - from));
     }
     edit(previous, seed_width, live_width)?;
     Some(Proof {
@@ -1882,7 +1941,7 @@ mod tests {
         let (later, latest) = (line(0, "ab"), line(3, "cde"));
         let fill = |end: &MapRef, marks: &[(u32, &MapRef)], made| {
             let kept = marks.iter().map(|(at, mark)| (*at, "body", *mark));
-            story_fill(&txn, "body", (6, Some(end)), made, kept)
+            story_fill(&txn, "body", (6, Some(end)), made, kept, &HashSet::new())
                 .map(|fill| fill.map(|(first, _)| first))
         };
         let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&first).id() else {
@@ -1928,6 +1987,65 @@ mod tests {
         }
         let bold = Attrs::from([("bold".into(), true.into())]);
         story.format(&mut doc.transact_mut(), 3, 4, bold);
+        indexed_as_walked(&doc, &story);
+        // Somebody who wrote one character, two in a row or apart, and one who took theirs back.
+        type Colleague<'a> = (u64, &'a [(u32, &'a str)], Option<u32>);
+        let colleagues: [Colleague<'_>; 5] = [
+            (11, &[(1, "a")], None),
+            (12, &[(3, "bc")], None),
+            (13, &[(5, "d"), (0, "e")], None),
+            (14, &[(2, "f")], Some(2)),
+            (15, &[(7, "g"), (1, "h")], Some(1)),
+        ];
+        for (client, typed, removed) in colleagues {
+            let colleague = joined(client, &doc);
+            for (at, typed) in typed {
+                body(&colleague).insert(&mut colleague.transact_mut(), *at, typed);
+            }
+            if let Some(at) = removed {
+                body(&colleague).remove_range(&mut colleague.transact_mut(), at, 1);
+            }
+            let known = doc.transact().state_vector();
+            receive(&doc, &colleague, &known);
+            indexed_as_walked(&doc, &story);
+        }
+        // Text behind a letter that is still on its way is not in the document yet.
+        for (client, waiting) in [(21, "x"), (31, "xyz")] {
+            let first = joined(client, &doc);
+            body(&first).insert(&mut first.transact_mut(), 1, "ab");
+            let known = doc.transact().state_vector();
+            receive(&doc, &first, &known);
+            body(&first).insert(&mut first.transact_mut(), 3, "c");
+            let second = joined(client + 1, &first);
+            let known = second.transact().state_vector();
+            body(&second).insert(&mut second.transact_mut(), 4, waiting);
+            let before = story.len(&doc.transact());
+            receive(&doc, &second, &known);
+            assert!(doc.transact().store().pending_update().is_some());
+            assert_eq!(story.len(&doc.transact()), before);
+            indexed_as_walked(&doc, &story);
+        }
+    }
+
+    fn body(doc: &Doc) -> TextRef {
+        crate::story_text(&doc.transact(), "body").unwrap()
+    }
+
+    /// A participant who opens `doc` as it is.
+    fn joined(client: u64, doc: &Doc) -> Doc {
+        let colleague = EditingDoc::build(client, true).doc;
+        receive(&colleague, doc, &StateVector::default());
+        colleague
+    }
+
+    /// Gives `doc` what `from` holds beyond `known`.
+    fn receive(doc: &Doc, from: &Doc, known: &StateVector) {
+        let update = from.transact().encode_diff_v1(known);
+        let update = yrs::Update::decode_v1(&update).unwrap();
+        doc.transact_mut().apply_update(update).unwrap();
+    }
+
+    fn indexed_as_walked(doc: &Doc, story: &TextRef) {
         let txn = doc.transact();
         let positions = UnitPositions::new(&txn);
         let index = positions.index("body").unwrap();

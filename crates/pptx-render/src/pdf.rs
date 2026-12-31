@@ -1,22 +1,30 @@
 //! Vector PDF pages for laid-out slides.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_pdf::{
     Affine as PdfAffine, Cluster, Color, Dash, Document, FillRule, Font as PdfFont,
-    FontId as PdfFontId, Glyph, GlyphRun, ImageData, ImageId, ImageSource, LineJoin,
-    LinearGradient, LinkTarget, Op, Page, Paint as PdfPaint, Path as PdfPath, PathSeg, Point,
-    RadialGradient, Rect as PdfRect, Stroke as PdfStroke, TextMode,
+    FontId as PdfFontId, Glyph, GlyphRun, ImageData, ImageId, LineJoin, LinearGradient, LinkTarget,
+    Op, OutlineItem, Page, Paint as PdfPaint, Path as PdfPath, PathSeg, Point, RadialGradient,
+    Rect as PdfRect, Stroke as PdfStroke, TextMode,
 };
-use ooxml_text::{BaseDirection, FontId, FontStore, bidi_paragraphs};
+use ooxml_text::{BaseDirection, FontId, FontStore, SymbolFont, bidi_paragraphs};
+use pptx_parse::{PptxPackage, ShapeClick};
 
-use crate::RenderError;
 use crate::display_list::{
     GradientType, Paint, PositionedTextLine, PositionedTextRun, Primitive, SurfaceDisplayList,
     TextLinkTarget, TextParagraph, Transform as SlideTransform,
 };
+use crate::{RenderError, RenderedSlide};
+
+mod arrows;
+mod pictures;
+#[doc(hidden)]
+pub use ooxml_pdf::ImageSource;
+#[doc(hidden)]
+pub use pictures::SlidePictures;
 
 const PT: f32 = 72.0 / 96.0;
 const BROWSER_FONT_ID: u32 = u32::MAX;
@@ -47,7 +55,7 @@ pub enum PdfWarningKind {
     FontVariationIgnored,
     /// A font was embedded in full.
     FontEmbeddedWhole,
-    /// A link used an unsupported URI scheme.
+    /// A link used an unsupported scheme or action.
     LinkSchemeRejected,
     /// A referenced named destination was missing.
     DestinationMissing { name: String },
@@ -126,11 +134,13 @@ pub struct PdfSlide<'a> {
 /// that issued it.
 type FontKey = (u64, u64, u32);
 
-/// Turns slides into pages of one PDF document.
+/// Turns slides of one deck into pages of one PDF document. Pictures are known by their asset name
+/// in that deck.
 pub struct PdfBuilder {
     document: Document,
     fonts: HashMap<FontKey, Option<PdfFontId>>,
     images: HashMap<String, Option<ImageId>>,
+    pictures: pictures::Pictures,
     warnings: Vec<PdfWarning>,
     seen_warnings: HashSet<PdfWarning>,
     page_memory: u64,
@@ -144,12 +154,11 @@ impl PdfBuilder {
                 pages: Vec::new(),
                 fonts: Vec::new(),
                 images: Vec::new(),
-                outline: Vec::new(),
-                lang: None,
-                metadata: None,
+                ..Default::default()
             },
             fonts: HashMap::new(),
             images: HashMap::new(),
+            pictures: pictures::Pictures::default(),
             warnings: Vec::new(),
             seen_warnings: HashSet::new(),
             page_memory: 0,
@@ -187,6 +196,42 @@ impl PdfBuilder {
 
     /// Appends `slide` as the document's next page.
     pub fn add_slide(&mut self, slide: PdfSlide<'_>) -> Result<(), RenderError> {
+        self.add_slide_with_pictures(slide, None, None)
+    }
+
+    #[doc(hidden)]
+    pub fn add_slide_with_pictures<'a>(
+        &'a mut self,
+        slide: PdfSlide<'a>,
+        pictures: Option<&'a mut dyn SlidePictures>,
+        assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
+    ) -> Result<(), RenderError> {
+        let title = slide_title(slide.list);
+        self.paint_slide(slide, title, &[], pictures, assets)
+    }
+
+    /// Appends `slide`, the display list of `rendered`, with the links of its whole shapes.
+    #[doc(hidden)]
+    pub fn add_rendered_slide<'a>(
+        &'a mut self,
+        rendered: &RenderedSlide,
+        deck: &mut DeckLinks<'_>,
+        slide: PdfSlide<'a>,
+        pictures: Option<&'a mut dyn SlidePictures>,
+        assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
+    ) -> Result<(), RenderError> {
+        let links = rendered.shape_links(deck);
+        self.paint_slide(slide, rendered.title.clone(), &links, pictures, assets)
+    }
+
+    fn paint_slide<'a>(
+        &'a mut self,
+        slide: PdfSlide<'a>,
+        title: Option<String>,
+        shape_links: &[ShapeLink],
+        mut pictures: Option<&'a mut dyn SlidePictures>,
+        assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
+    ) -> Result<(), RenderError> {
         let PdfSlide {
             list,
             fonts,
@@ -210,45 +255,54 @@ impl PdfBuilder {
             ));
         };
         let bounds = [0.0, 0.0, list.width, list.height];
-        let ops = {
-            let mut paint = SlidePaint {
-                builder: self,
-                fonts,
-                media,
-                page,
-                destination,
-                ops: Vec::new(),
-                reading_index: 0,
-            };
-            paint.ops.push(Op::Dest {
-                name: format!("slide-{index}"),
-                point: Point { x: 0.0, y: 0.0 },
-            });
-            paint.fill_rect_px(0.0, 0.0, width, height, WHITE);
-            if let Some(background) = &list.background
-                && let Some(kind) = paint.paint_of(background, bounds)
-            {
-                let path = rect_path(bounds);
-                paint.ops.push(Op::FillPath {
-                    path,
-                    rule: FillRule::NonZero,
-                    paint: kind,
-                });
-            }
-            for primitive in &list.primitives {
-                paint.primitive(primitive, None)?;
-            }
-            paint.ops
-        };
-        let total = self.page_memory + size_of::<Page>() as u64 + ops_memory(&ops);
-        if total > self.max_page_memory {
-            return Err(RenderError::ResourceLimit(format!(
-                "PDF pages exceed {} bytes",
-                self.max_page_memory
-            )));
+        if let Some(pictures) = &mut pictures {
+            pictures.begin_slide(list.width, list.height);
         }
-        self.page_memory = total;
-        self.document.pages.push(Page {
+        let mut paint = SlidePaint {
+            builder: self,
+            fonts,
+            media,
+            pictures,
+            assets,
+            page,
+            slide_size: [list.width, list.height],
+            destination,
+            ops: Vec::new(),
+            memory: OpMemory::default(),
+            reading_index: 0,
+        };
+        let bookmark = OutlineItem {
+            title: title.unwrap_or_else(|| format!("Slide {}", u64::from(index) + 1)),
+            dest: format!("slide-{index}"),
+            children: Vec::new(),
+        };
+        paint.memory.payload += bookmark_memory(&bookmark);
+        paint.ops.push(Op::Dest {
+            name: bookmark.dest.clone(),
+            point: Point { x: 0.0, y: 0.0 },
+        });
+        paint.fill_rect_px(0.0, 0.0, width, height, WHITE);
+        if let Some(background) = &list.background
+            && let Some(kind) = paint.paint_of(background, bounds)
+        {
+            let path = rect_path(bounds);
+            paint.ops.push(Op::FillPath {
+                path,
+                rule: FillRule::NonZero,
+                paint: kind,
+            });
+        }
+        for link in shape_links {
+            paint.shape_link(link);
+        }
+        paint.check_memory()?;
+        for primitive in &list.primitives {
+            paint.primitive(primitive, None)?;
+        }
+        paint.builder.page_memory += paint.page_memory();
+        let SlidePaint { builder, ops, .. } = paint;
+        builder.document.outline.push(bookmark);
+        builder.document.pages.push(Page {
             width,
             height,
             label: None,
@@ -263,6 +317,72 @@ impl Default for PdfBuilder {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The title as the slide shows it, for a display list alone.
+fn slide_title(list: &SurfaceDisplayList) -> Option<String> {
+    let id = list.title_shape.as_ref()?;
+    list.primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Primitive::TextBox {
+                shape_id: Some(shape),
+                paragraphs,
+                ..
+            } if shape == id => bookmark_text(paragraphs.iter().map(|paragraph| {
+                let runs = paragraph.runs.iter();
+                runs.map(|run| (None, run.text.as_str()))
+            })),
+            _ => None,
+        })
+}
+
+pub(crate) const BOOKMARK_CHARS: usize = 1000;
+
+/// The title of a bookmark from the runs of its paragraphs, each with its symbol font: blanks
+/// joined, none at either end, and no run read behind the last character.
+pub(crate) fn bookmark_text<'a, R>(paragraphs: impl Iterator<Item = R>) -> Option<String>
+where
+    R: Iterator<Item = (Option<SymbolFont>, &'a str)>,
+{
+    let (mut title, mut chars) = (String::new(), 0);
+    let mut push = |text: &str| {
+        for ch in text.chars() {
+            if chars == BOOKMARK_CHARS {
+                break;
+            }
+            let blank = ch.is_whitespace();
+            if !blank || !title.is_empty() && !title.ends_with(' ') {
+                title.push(if blank { ' ' } else { ch });
+                chars += 1;
+            }
+        }
+        chars < BOOKMARK_CHARS
+    };
+    'title: for runs in paragraphs {
+        for (symbols, mut rest) in runs {
+            while !rest.is_empty() {
+                let end = rest.char_indices().nth(BOOKMARK_CHARS);
+                let (part, behind) = rest.split_at(end.map_or(rest.len(), |(at, _)| at));
+                let shown = symbols.and_then(|font| font.export_text(part));
+                if !push(shown.as_ref().map_or(part, |shown| &shown.text)) {
+                    break 'title;
+                }
+                rest = behind;
+            }
+        }
+        if !push(" ") {
+            break;
+        }
+    }
+    if title.ends_with(' ') {
+        title.pop();
+    }
+    (!title.is_empty()).then_some(title)
+}
+
+fn bookmark_memory(item: &OutlineItem) -> u64 {
+    (size_of::<OutlineItem>() + item.title.capacity() + item.dest.capacity()) as u64
 }
 
 fn buffer_memory<T>(values: &Vec<T>) -> u64 {
@@ -284,8 +404,14 @@ fn stroke_memory(stroke: &PdfStroke) -> u64 {
         .map_or(0, |dash| buffer_memory(&dash.array))
 }
 
-fn ops_memory(ops: &Vec<Op>) -> u64 {
-    let mut bytes = buffer_memory(ops);
+#[derive(Clone, Copy, Default)]
+struct OpMemory {
+    counted: usize,
+    payload: u64,
+}
+
+fn ops_memory(ops: &[Op]) -> u64 {
+    let mut bytes = 0;
     for op in ops {
         bytes += match op {
             Op::Clip { path, .. } => buffer_memory(&path.0),
@@ -308,7 +434,7 @@ fn ops_memory(ops: &Vec<Op>) -> u64 {
                         _ => 0,
                     }
             }
-            Op::Group { ops, .. } => ops_memory(ops),
+            Op::Group { ops, .. } => buffer_memory(ops) + ops_memory(ops),
             Op::Link { rects, target } => {
                 buffer_memory(rects)
                     + match target {
@@ -334,13 +460,33 @@ struct SlidePaint<'a> {
     builder: &'a mut PdfBuilder,
     fonts: &'a FontStore,
     media: &'a dyn Fn(&str) -> Option<Vec<u8>>,
+    pictures: Option<&'a mut dyn SlidePictures>,
+    assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
     page: u32,
+    slide_size: [f32; 2],
     destination: &'a dyn Fn(&TextLinkTarget) -> Option<String>,
     ops: Vec<Op>,
+    memory: OpMemory,
     reading_index: u32,
 }
 
 impl SlidePaint<'_> {
+    fn page_memory(&self) -> u64 {
+        size_of::<Page>() as u64 + buffer_memory(&self.ops) + self.memory.payload
+    }
+
+    fn check_memory(&mut self) -> Result<(), RenderError> {
+        self.memory.payload += ops_memory(&self.ops[self.memory.counted..]);
+        self.memory.counted = self.ops.len();
+        if self.builder.page_memory + self.page_memory() > self.builder.max_page_memory {
+            return Err(RenderError::ResourceLimit(format!(
+                "PDF pages exceed {} bytes",
+                self.builder.max_page_memory
+            )));
+        }
+        Ok(())
+    }
+
     fn warn(&mut self, kind: PdfWarningKind) {
         self.builder.add_warning(warning(Some(self.page), kind));
     }
@@ -483,9 +629,6 @@ impl SlidePaint<'_> {
         if !stroke.width.is_finite() || stroke.width <= 0.0 {
             return None;
         }
-        if stroke.head_end.is_some() || stroke.tail_end.is_some() {
-            self.warn(PdfWarningKind::OpUnsupported);
-        }
         let paint = match &stroke.paint {
             Some(paint) => self.paint_of(paint, bounds)?,
             None => match parse_color(&stroke.color) {
@@ -521,11 +664,21 @@ impl SlidePaint<'_> {
     fn primitive(
         &mut self,
         primitive: &Primitive,
+        clip: Option<LinkBounds>,
+    ) -> Result<(), RenderError> {
+        self.placed_primitive(primitive, clip, pictures::IDENTITY)
+    }
+
+    fn placed_primitive(
+        &mut self,
+        primitive: &Primitive,
         mut clip: Option<LinkBounds>,
+        mut placement: PdfAffine,
     ) -> Result<(), RenderError> {
         let affine = local_affine(primitive);
         self.ops.push(Op::PushState);
         if let Some(affine) = affine {
+            placement = pictures::compose(placement, affine);
             self.ops.push(Op::Transform(affine));
             clip = clip.map(|bounds| bounds.local(affine));
         }
@@ -535,6 +688,7 @@ impl SlidePaint<'_> {
                 y,
                 w,
                 h,
+                geometry,
                 path,
                 fill,
                 stroke,
@@ -543,13 +697,10 @@ impl SlidePaint<'_> {
                 even_odd,
                 ..
             } => {
-                if shadow.is_some() {
-                    self.warn(PdfWarningKind::EffectDropped);
-                }
                 let bounds = [*x, *y, *w, *h];
                 let Some(outline) = shape_path(path, bounds) else {
                     self.ops.push(Op::PopState);
-                    return Ok(());
+                    return self.check_memory();
                 };
                 let rule = if *even_odd {
                     FillRule::EvenOdd
@@ -566,6 +717,9 @@ impl SlidePaint<'_> {
                         rule,
                     });
                 }
+                if shadow.is_some() {
+                    self.shadow(primitive, None, placement);
+                }
                 if let Some(fill) = fill
                     && let Some(paint) = self.paint_of(fill, bounds)
                 {
@@ -578,11 +732,16 @@ impl SlidePaint<'_> {
                 if let Some(stroke) = stroke
                     && let Some((style, paint)) = self.stroke_of(stroke, bounds)
                 {
+                    let ends = crate::line_ends::line_ends(path, stroke, bounds);
+                    let ink = (!ends.is_empty()).then(|| paint.clone());
                     self.ops.push(Op::StrokePath {
                         path: outline,
                         stroke: style,
                         paint,
                     });
+                    if let Some(ink) = ink {
+                        self.line_ends(ends, stroke.width, geometry, ink);
+                    }
                 }
                 if clipped.is_some() {
                     self.ops.push(Op::PopState);
@@ -603,14 +762,16 @@ impl SlidePaint<'_> {
                 shadow,
                 ..
             } => {
-                if shadow.is_some() || !effects.is_empty() || tile.is_some() {
+                if self.pictures.is_none()
+                    && (shadow.is_some() || !effects.is_empty() || tile.is_some())
+                {
                     self.warn(PdfWarningKind::EffectDropped);
                 }
                 let frame = [*x, *y, *w, *h];
                 let (kept_x, kept_y) = crop.kept();
                 if kept_x <= 0.0 || kept_y <= 0.0 {
                     self.ops.push(Op::PopState);
-                    return Ok(());
+                    return self.check_memory();
                 }
                 let dest = destination.unwrap_or(crate::display_list::ImageDestination {
                     x: *x,
@@ -622,44 +783,51 @@ impl SlidePaint<'_> {
                     Some(commands) => shape_path(commands, frame),
                     None => Some(rect_path(frame)),
                 };
-                if let Some(asset_id) = asset_id {
-                    if let Some(image) = self.pdf_image(asset_id) {
-                        let rect = PdfRect {
+                let picture = asset_id
+                    .as_deref()
+                    .and_then(|id| self.picture(primitive, id, dest));
+                if shadow.is_some() && self.pictures.is_some() {
+                    self.shadow(primitive, picture, placement);
+                }
+                if let Some((image, opacity)) = picture {
+                    let rect = if tile.is_some() && self.pictures.is_some() {
+                        PdfRect {
+                            x: dest.x * PT,
+                            y: dest.y * PT,
+                            width: dest.w * PT,
+                            height: dest.h * PT,
+                        }
+                    } else {
+                        PdfRect {
                             x: (dest.x - crop.left * dest.w / kept_x) * PT,
                             y: (dest.y - crop.top * dest.h / kept_y) * PT,
                             width: dest.w / kept_x * PT,
                             height: dest.h / kept_y * PT,
-                        };
-                        let bounded = !crop.is_whole() || path.is_some();
+                        }
+                    };
+                    let bounded = !crop.is_whole() || path.is_some();
+                    if let Some(outline) = &outline {
                         if bounded {
-                            if let Some(outline) = outline.clone() {
-                                self.ops.push(Op::PushState);
-                                self.ops.push(Op::Clip {
-                                    path: outline,
-                                    rule: FillRule::NonZero,
-                                });
-                                self.ops.push(Op::Image {
-                                    image,
-                                    rect,
-                                    opacity: 1.0,
-                                    alt: None,
-                                });
-                                self.ops.push(Op::PopState);
-                            }
-                        } else {
-                            self.ops.push(Op::Image {
-                                image,
-                                rect,
-                                opacity: 1.0,
-                                alt: None,
+                            self.ops.push(Op::PushState);
+                            self.ops.push(Op::Clip {
+                                path: outline.clone(),
+                                rule: FillRule::NonZero,
                             });
                         }
-                    } else {
-                        self.warn(PdfWarningKind::ImageUndecodable);
+                        self.ops.push(Op::Image {
+                            image,
+                            rect,
+                            opacity,
+                            alt: None,
+                        });
+                        if bounded {
+                            self.ops.push(Op::PopState);
+                        }
                     }
-                } else if outline.is_some()
-                    && LinkBounds::frame(*x, *y, *w, *h).clipped(clip).visible()
-                    && LinkBounds::frame(dest.x, dest.y, dest.w, dest.h).visible()
+                } else if asset_id.is_some()
+                    || (outline.is_some()
+                        && LinkBounds::frame(*x, *y, *w, *h).clipped(clip).visible()
+                        && LinkBounds::frame(dest.x, dest.y, dest.w, dest.h).visible())
                 {
                     self.warn(PdfWarningKind::ImageUndecodable);
                 }
@@ -690,7 +858,7 @@ impl SlidePaint<'_> {
                 }
                 if lines.is_empty() {
                     self.ops.push(Op::PopState);
-                    return Ok(());
+                    return self.check_memory();
                 }
                 if !*overflow {
                     clip = Some(LinkBounds::frame(*x, *y, *w, *h).clipped(clip));
@@ -702,8 +870,9 @@ impl SlidePaint<'_> {
                 }
                 for line in lines {
                     for run in &line.runs {
-                        self.text_run(run, line);
+                        self.text_run(run, line)?;
                     }
+                    self.check_memory()?;
                 }
                 self.links(paragraphs, lines, clip);
                 if !*overflow {
@@ -733,7 +902,7 @@ impl SlidePaint<'_> {
                 });
                 let frame = LinkBounds::frame(*x, *y, *w, *h).clipped(clip);
                 for child in primitives {
-                    self.primitive(child, Some(frame))?;
+                    self.placed_primitive(child, Some(frame), placement)?;
                 }
                 self.ops.push(Op::PopState);
             }
@@ -744,10 +913,14 @@ impl SlidePaint<'_> {
             }
         }
         self.ops.push(Op::PopState);
-        Ok(())
+        self.check_memory()
     }
 
-    fn text_run(&mut self, run: &PositionedTextRun, line: &PositionedTextLine) {
+    fn text_run(
+        &mut self,
+        run: &PositionedTextRun,
+        line: &PositionedTextLine,
+    ) -> Result<(), RenderError> {
         if run.glyphs.is_empty() {
             if run.font_size_px.is_finite()
                 && run.font_size_px > 0.0
@@ -755,23 +928,38 @@ impl SlidePaint<'_> {
             {
                 self.decorations(run, line, color);
             }
-            return;
+            return Ok(());
         }
         if run.font_id == BROWSER_FONT_ID {
             self.warn(PdfWarningKind::FontSubstituted);
-            return;
+            return Ok(());
         }
         let Some(font) = self.pdf_font(FontId::from_u32(run.font_id)) else {
             self.warn(PdfWarningKind::FontSubstituted);
-            return;
+            return Ok(());
         };
         let Some(color) = parse_color(&run.color) else {
             self.warn(PdfWarningKind::Other);
-            return;
+            return Ok(());
         };
         if !run.font_size_px.is_finite() || run.font_size_px <= 0.0 {
             self.warn(PdfWarningKind::Other);
-            return;
+            return Ok(());
+        }
+        if let Some(fitted) = crate::fitted::fitted_run(self.fonts, run, line.baseline) {
+            self.check_memory()?;
+            let first_op = self.ops.len();
+            let first_index = self.reading_index;
+            let memory = self.memory;
+            if !self.fitted_text(run, font, color, &fitted)? {
+                self.ops.truncate(first_op);
+                self.reading_index = first_index;
+                self.memory = memory;
+                self.warn(PdfWarningKind::TextUnmapped);
+                return Ok(());
+            }
+            self.decorations(run, line, color);
+            return Ok(());
         }
         let size = run.font_size_px * PT;
         let Some(origin_x) = run
@@ -780,20 +968,20 @@ impl SlidePaint<'_> {
             .map(|glyph| glyph.x + glyph.x_offset)
             .find(|x| x.is_finite())
         else {
-            return;
+            return Ok(());
         };
         let baseline = line.baseline;
         let mut glyphs = Vec::with_capacity(run.glyphs.len());
         for glyph in &run.glyphs {
             let Ok(id) = u16::try_from(glyph.glyph_id) else {
                 self.warn(PdfWarningKind::TextUnmapped);
-                return;
+                return Ok(());
             };
             let x = glyph.x + glyph.x_offset;
             let y = glyph.y_offset;
             if !x.is_finite() || !y.is_finite() || !glyph.advance.is_finite() {
                 self.warn(PdfWarningKind::TextUnmapped);
-                return;
+                return Ok(());
             }
             glyphs.push(Glyph {
                 id,
@@ -823,6 +1011,79 @@ impl SlidePaint<'_> {
         }));
         self.reading_index += 1;
         self.decorations(run, line, color);
+        Ok(())
+    }
+
+    fn fitted_text(
+        &mut self,
+        run: &PositionedTextRun,
+        font: PdfFontId,
+        color: Color,
+        fitted: &[crate::fitted::FittedGlyph],
+    ) -> Result<bool, RenderError> {
+        let face = FontId::from_u32(run.font_id);
+        let Ok(scale) = self.fonts.advance_scale(face) else {
+            return Ok(false);
+        };
+        for piece in fitted.chunk_by(|a, b| a.source.piece == b.source.piece) {
+            let first = &piece[0];
+            let Some(text) = run.text.get(first.source.piece.clone()) else {
+                return Ok(false);
+            };
+            let stretch = scale * first.stretch;
+            let origin = Point {
+                x: first.x * PT,
+                y: first.y * PT,
+            };
+            let shift = origin.x - origin.x * stretch;
+            if !shift.is_finite() || !origin.y.is_finite() || stretch <= 0.0 {
+                return Ok(false);
+            }
+            let mut glyphs = Vec::with_capacity(piece.len());
+            for glyph in piece {
+                let x = (glyph.x - first.x) * PT / stretch;
+                let y = (glyph.y - first.y) * PT;
+                let advance = glyph.source.advance * PT / stretch;
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || !advance.is_finite()
+                    || !text.is_char_boundary(glyph.source.cluster)
+                {
+                    return Ok(false);
+                }
+                let Ok(id) = u16::try_from(glyph.glyph_id) else {
+                    return Ok(false);
+                };
+                glyphs.push(Glyph { id, x, y, advance });
+            }
+            let clusters = glyph_clusters(piece.iter().map(|g| g.source.cluster), text.len());
+            let level = bidi_paragraphs(text, BaseDirection::Auto)
+                .first()
+                .map_or(0, |paragraph| paragraph.base_level & 1);
+            if stretch != 1.0 {
+                let matrix = PdfAffine([stretch, 0.0, 0.0, 1.0, shift, 0.0]);
+                self.ops.push(Op::PushState);
+                self.ops.push(Op::Transform(matrix));
+            }
+            self.ops.push(Op::GlyphRun(GlyphRun {
+                font,
+                size: run.font_size_px * PT,
+                origin,
+                glyphs,
+                clusters,
+                text: text.to_owned(),
+                level,
+                paint: PdfPaint::Solid(color),
+                mode: TextMode::Fill,
+                reading_index: self.reading_index,
+            }));
+            self.reading_index += 1;
+            if stretch != 1.0 {
+                self.ops.push(Op::PopState);
+            }
+            self.check_memory()?;
+        }
+        Ok(true)
     }
 
     fn decorations(&mut self, run: &PositionedTextRun, line: &PositionedTextLine, color: Color) {
@@ -853,6 +1114,56 @@ impl SlidePaint<'_> {
             rule: FillRule::NonZero,
             paint: PdfPaint::Solid(color),
         });
+    }
+
+    fn link_target(&mut self, target: &TextLinkTarget) -> Option<LinkTarget> {
+        match target {
+            TextLinkTarget::Url { href } => url_target(href).or_else(|| {
+                self.warn(PdfWarningKind::LinkSchemeRejected);
+                None
+            }),
+            other => (self.destination)(other).map(LinkTarget::Dest).or_else(|| {
+                self.warn(PdfWarningKind::DestinationMissing {
+                    name: destination_name(other),
+                });
+                None
+            }),
+        }
+    }
+
+    fn shape_link(&mut self, link: &ShapeLink) {
+        let (frame, transform, target) = match link {
+            ShapeLink::Link {
+                frame,
+                transform,
+                target,
+            } => (*frame, *transform, target),
+            ShapeLink::Warning(kind) => return self.warn(kind.clone()),
+        };
+        let Some(target) = self.link_target(target) else {
+            return;
+        };
+        let [mut x, mut y, mut w, mut h] = frame;
+        if w == 0.0 && h > 0.0 {
+            x -= 3.0;
+            w = 6.0;
+        } else if h == 0.0 && w > 0.0 {
+            y -= 3.0;
+            h = 6.0;
+        }
+        let Some(rect) = LinkBounds::frame(x, y, w, h).rect() else {
+            return self.warn(PdfWarningKind::OpUnsupported);
+        };
+        // Without the state around it, the writer would join neighbours with one target.
+        self.ops.push(Op::PushState);
+        if let Some(affine) = frame_affine(frame, transform) {
+            self.ops.push(Op::Transform(affine));
+        }
+        self.ops.push(Op::Link {
+            rects: vec![rect],
+            target,
+        });
+        self.ops.push(Op::PopState);
     }
 
     fn links(
@@ -941,25 +1252,9 @@ impl SlidePaint<'_> {
             if rects.is_empty() {
                 continue;
             }
-            let target = match &link.target {
-                TextLinkTarget::Url { href } => match url_target(href) {
-                    Some(target) => target,
-                    None => {
-                        self.warn(PdfWarningKind::LinkSchemeRejected);
-                        continue;
-                    }
-                },
-                other => match (self.destination)(other) {
-                    Some(name) => LinkTarget::Dest(name),
-                    None => {
-                        self.warn(PdfWarningKind::DestinationMissing {
-                            name: destination_name(other),
-                        });
-                        continue;
-                    }
-                },
-            };
-            self.ops.push(Op::Link { rects, target });
+            if let Some(target) = self.link_target(&link.target) {
+                self.ops.push(Op::Link { rects, target });
+            }
         }
     }
 }
@@ -981,6 +1276,39 @@ fn destination_name(target: &TextLinkTarget) -> String {
         TextLinkTarget::Jump { jump } => jump.clone(),
         TextLinkTarget::Url { href } => href.clone(),
     }
+}
+
+/// Where the links of whole shapes in one deck come from. It reads each part once, for all slides.
+#[doc(hidden)]
+pub struct DeckLinks<'a> {
+    pub(crate) package: &'a PptxPackage,
+    pub(crate) slides: &'a [Option<String>],
+    pub(crate) clicks: HashMap<(String, bool), Option<ShapeClicks>>,
+}
+
+impl<'a> DeckLinks<'a> {
+    /// `slides` holds the deck's source part paths in order.
+    pub fn new(package: &'a PptxPackage, slides: &'a [Option<String>]) -> Self {
+        Self {
+            package,
+            slides,
+            clicks: HashMap::new(),
+        }
+    }
+}
+
+pub(crate) struct ShapeClicks {
+    pub part: String,
+    pub targets: BTreeMap<u32, ShapeClick>,
+}
+
+pub(crate) enum ShapeLink {
+    Link {
+        frame: [f32; 4],
+        transform: SlideTransform,
+        target: TextLinkTarget,
+    },
+    Warning(PdfWarningKind),
 }
 
 #[derive(Clone, Copy)]
@@ -1061,21 +1389,8 @@ impl LinkBounds {
     }
 }
 
-fn utf16_to_byte(text: &str) -> Vec<usize> {
-    let mut offsets = vec![0usize; text.encode_utf16().count() + 1];
-    let mut utf16 = 0usize;
-    for (byte, character) in text.char_indices() {
-        for _ in 0..character.len_utf16() {
-            offsets[utf16] = byte;
-            utf16 += 1;
-        }
-    }
-    offsets[utf16] = text.len();
-    offsets
-}
-
 fn clusters_for(run: &PositionedTextRun) -> Vec<Cluster> {
-    let offsets = utf16_to_byte(&run.text);
+    let offsets = crate::fitted::utf16_to_byte(&run.text);
     let text_len = run.text.len();
     let byte_of = |glyph: &crate::display_list::PositionedGlyph| -> usize {
         let offset = glyph.cluster.saturating_sub(run.start) as usize;
@@ -1086,37 +1401,41 @@ fn clusters_for(run: &PositionedTextRun) -> Vec<Cluster> {
         }
         byte
     };
-    let starts: Vec<usize> = run.glyphs.iter().map(byte_of).collect();
-    let mut distinct: Vec<usize> = starts.clone();
-    distinct.sort_unstable();
-    distinct.dedup();
-    let mut ends: HashMap<usize, usize> = HashMap::with_capacity(distinct.len());
-    for (index, &start) in distinct.iter().enumerate() {
-        let next = distinct.get(index + 1).copied().unwrap_or(text_len);
-        ends.insert(start, next);
-    }
-    let mut clusters = Vec::new();
-    let mut used = HashMap::<usize, usize>::new();
-    let mut before = 0u32;
-    let mut index = 0usize;
-    while index < run.glyphs.len() {
-        let start = starts[index];
-        let mut end = index + 1;
-        while end < run.glyphs.len() && starts[end] == start {
-            end += 1;
-        }
-        let mut text_end = *ends.get(&start).unwrap_or(&text_len);
-        if let Some(&seen) = used.get(&start) {
-            text_end = seen;
-        } else {
-            used.insert(start, start);
+    glyph_clusters(run.glyphs.iter().map(byte_of), text_len)
+}
+
+fn glyph_clusters(starts: impl Iterator<Item = usize>, text_len: usize) -> Vec<Cluster> {
+    let mut clusters: Vec<Cluster> = Vec::with_capacity(starts.size_hint().0);
+    for (index, start) in starts.enumerate() {
+        let index = index as u32;
+        let start = start as u32;
+        if let Some(last) = clusters.last_mut().filter(|c| c.text.start == start) {
+            last.glyphs.end = index + 1;
+            continue;
         }
         clusters.push(Cluster {
-            glyphs: before..(index as u32 + (end - index) as u32),
-            text: (start as u32)..(text_end as u32),
+            glyphs: index..index + 1,
+            text: start..start,
         });
-        before = end as u32;
-        index = end;
+    }
+    let mut end = text_len as u32;
+    if clusters
+        .windows(2)
+        .all(|c| c[0].text.start < c[1].text.start)
+    {
+        for cluster in clusters.iter_mut().rev() {
+            cluster.text.end = end;
+            end = cluster.text.start;
+        }
+    } else {
+        let mut first = vec![None; text_len + 1];
+        for (index, cluster) in clusters.iter().enumerate() {
+            first[cluster.text.start as usize].get_or_insert(index);
+        }
+        for index in first.into_iter().rev().flatten() {
+            clusters[index].text.end = end;
+            end = clusters[index].text.start;
+        }
     }
     clusters
 }
@@ -1338,6 +1657,10 @@ fn local_affine(primitive: &Primitive) -> Option<PdfAffine> {
             ..
         } => (*x, *y, *w, *h, *transform),
     };
+    frame_affine([x, y, w, h], transform)
+}
+
+fn frame_affine([x, y, w, h]: [f32; 4], transform: SlideTransform) -> Option<PdfAffine> {
     if transform.is_identity() {
         return None;
     }
@@ -1376,9 +1699,13 @@ mod tests {
             builder,
             fonts,
             media: &|_| None,
+            pictures: None,
+            assets: None,
             page: 0,
+            slide_size: [200.0, 100.0],
             destination: &|_| None,
             ops: Vec::new(),
+            memory: OpMemory::default(),
             reading_index: 0,
         }
     }
@@ -1478,6 +1805,43 @@ mod tests {
     }
 
     #[test]
+    fn a_bookmark_joins_blanks_and_reads_nothing_behind_its_last_character() {
+        let read = std::cell::Cell::new(0);
+        let text = |paragraphs: &[&[&str]]| {
+            read.set(0);
+            bookmark_text(paragraphs.iter().map(|runs| {
+                runs.iter().map(|run| {
+                    read.set(read.get() + 1);
+                    (None, *run)
+                })
+            }))
+        };
+        let long = "界".repeat(1000);
+        assert_eq!(text(&[&[" \t\n"]]), None);
+        assert_eq!(
+            text(&[&["a \t", " b"], &["", "c "]]).as_deref(),
+            Some("a b c")
+        );
+        assert_eq!(text(&[&["  ", &long, "x"], &["y"]]), Some(long.clone()));
+        assert_eq!(read.get(), 2);
+        assert_eq!(text(&[&[&long[3..]], &["x"]]).as_deref(), Some(&long[3..]));
+        assert_eq!(read.get(), 1);
+        assert_eq!(
+            text(&[&[&(long.clone() + &" ".repeat(99_000)), "x"]]),
+            Some(long)
+        );
+        assert_eq!(read.get(), 1);
+
+        // A symbol font has its blank at U+F020: blanks in front take no room.
+        let blanks = "\u{f020}".repeat(5000);
+        let runs = [(SymbolFont::named("Wingdings"), &*blanks), (None, "Title")];
+        assert_eq!(
+            bookmark_text([runs.into_iter()].into_iter()).as_deref(),
+            Some("Title")
+        );
+    }
+
+    #[test]
     fn page_limit_counts_finished_slides_and_their_gradient_stops() {
         let fonts = FontStore::new();
         let list = SurfaceDisplayList {
@@ -1540,6 +1904,30 @@ mod tests {
     }
 
     #[test]
+    fn a_single_fitted_line_stops_at_the_page_limit() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut builder = PdfBuilder::new();
+        builder.max_page_memory = 4096;
+        let mut paint = paint(&mut builder, &fonts);
+        let mut frame = linked_box(true, 0.0);
+        let Primitive::TextBox { lines, .. } = &mut frame else {
+            unreachable!()
+        };
+        lines[0] = line(&"a".repeat(4096), 0, 20.0);
+        for glyph in &mut lines[0].runs[0].glyphs {
+            glyph.advance = 8.0;
+        }
+        let Err(RenderError::ResourceLimit(message)) = paint.primitive(&frame, None) else {
+            panic!("expected the first line to exceed the limit")
+        };
+        assert_eq!(message, "PDF pages exceed 4096 bytes");
+        assert!((1..64).contains(&paint.ops.len()));
+        assert!(paint.reading_index > 0);
+        assert!(paint.builder.warnings().is_empty());
+    }
+
+    #[test]
     fn glyphless_tabs_only_paint_their_decorations() {
         let mut builder = PdfBuilder::new();
         let fonts = FontStore::new();
@@ -1561,7 +1949,7 @@ mod tests {
             tab.underline = underline;
             tab.strike = strike.map(str::to_owned);
             paint.ops.clear();
-            paint.text_run(&tab, &line);
+            paint.text_run(&tab, &line).unwrap();
             assert_eq!(paint.ops.len(), ys.len());
             for (op, &y) in paint.ops.iter().zip(ys) {
                 let Op::FillPath { path, paint, .. } = op else {
@@ -1755,6 +2143,7 @@ mod tests {
         let mut paint = paint(&mut builder, &fonts);
         let mut widths = |primitive| {
             paint.ops.clear();
+            paint.memory = OpMemory::default();
             paint.primitive(&primitive, None).unwrap();
             paint
                 .ops
@@ -1815,6 +2204,47 @@ mod tests {
     }
 
     #[test]
+    fn flipped_curves_have_filled_ends_or_an_undashed_arrow() {
+        let fonts = FontStore::new();
+        for (kind, count) in [
+            ("triangle", 4),
+            ("stealth", 5),
+            ("diamond", 5),
+            ("oval", 6),
+            ("arrow", 3),
+        ] {
+            let end = serde_json::json!({"kind": kind, "width": 6, "length": 8});
+            let shape = serde_json::from_value(serde_json::json!({
+                "kind": "shape", "objectId": 1, "name": kind, "geometry": "curvedConnector2",
+                "x": 0, "y": 0, "w": 80, "h": 40, "transform": {"flipH": true},
+                "path": [{"type":"move","x":0,"y":0},
+                         {"type":"quad","cpx":1,"cpy":0,"x":1,"y":1}],
+                "stroke": {"width": 2, "color":"#000000", "dashed":true,
+                           "headEnd":end,"tailEnd":end}
+            }))
+            .unwrap();
+            let mut builder = PdfBuilder::new();
+            let mut paint = paint(&mut builder, &fonts);
+            paint.primitive(&shape, None).unwrap();
+            assert!(paint.builder.warnings().is_empty());
+            assert!(
+                matches!(&paint.ops[2], Op::StrokePath { stroke, .. } if stroke.dash.is_some())
+            );
+            for op in &paint.ops[3..5] {
+                let path = match op {
+                    Op::StrokePath { path, stroke, .. } if kind == "arrow" => {
+                        assert!(stroke.dash.is_none());
+                        path
+                    }
+                    Op::FillPath { path, .. } if kind != "arrow" => path,
+                    _ => panic!("unexpected {kind} end"),
+                };
+                assert_eq!(path.0.len(), count);
+            }
+        }
+    }
+
+    #[test]
     fn missing_images_and_placeholders_warn_once_for_nonempty_frames() {
         let mut builder = PdfBuilder::new();
         let fonts = FontStore::new();
@@ -1839,6 +2269,294 @@ mod tests {
                 warning(Some(0), PdfWarningKind::OpUnsupported),
             ]
         );
+    }
+
+    fn text_ops(fonts: &FontStore, run: &PositionedTextRun) -> Vec<Op> {
+        let mut builder = PdfBuilder::new();
+        let mut paint = paint(&mut builder, fonts);
+        paint.text_run(run, &line("", 0, 20.0)).unwrap();
+        assert!(paint.builder.warnings().is_empty());
+        paint.ops
+    }
+
+    #[test]
+    fn rotated_text_keeps_tabs_and_letter_positions_across_fitted_pieces() {
+        let mut fonts = FontStore::new();
+        let face = fonts.register_slice(FONT).unwrap();
+        let mut builder = PdfBuilder::new();
+        for (index, text) in ["\tab", "a\tb", "ab\t", "a\tbc"].into_iter().enumerate() {
+            let mut frame = linked_box(true, 30.0);
+            let Primitive::TextBox {
+                lines,
+                paragraphs,
+                w,
+                ..
+            } = &mut frame
+            else {
+                unreachable!()
+            };
+            *w = 60.0;
+            paragraphs.clear();
+            lines[0] = line(text, 7, 20.0);
+            let run = &mut lines[0].runs[0];
+            run.glyphs
+                .retain(|g| text.as_bytes()[(g.cluster - 7) as usize] != b'\t');
+            for glyph in &mut run.glyphs {
+                let ch = char::from(text.as_bytes()[(glyph.cluster - 7) as usize]);
+                glyph.glyph_id = u32::from(fonts.glyph_id(face, ch).unwrap().unwrap());
+                glyph.advance = 8.0;
+            }
+            let list = SurfaceDisplayList {
+                contract_version: crate::CONTRACT_VERSION,
+                width: 200.0,
+                height: 100.0,
+                primitives: vec![frame],
+                background: None,
+                alt_text: Default::default(),
+                title_shape: None,
+            };
+            builder
+                .add_slide(PdfSlide {
+                    list: &list,
+                    fonts: &fonts,
+                    media: &|_| None,
+                    index: index as u32,
+                    destination: &|_| None,
+                })
+                .unwrap();
+            let page = &builder.document.pages[index];
+            let mut read = String::new();
+            let mut positions = Vec::new();
+            for op in &page.ops {
+                if let Op::GlyphRun(piece) = op {
+                    if text.starts_with('\t') && read.is_empty() {
+                        assert_eq!(piece.clusters[0].text, 1..2);
+                    }
+                    read.push_str(&piece.text);
+                    positions.extend(piece.glyphs.iter().map(|g| piece.origin.x + g.x));
+                }
+            }
+            assert_eq!(read, text);
+            let expected: Vec<_> = text
+                .bytes()
+                .enumerate()
+                .filter(|&(_, ch)| ch != b'\t')
+                .map(|(i, _)| i as f32 * 10.0 * PT)
+                .collect();
+            assert_eq!(positions, expected);
+        }
+        let expected_memory: u64 = builder
+            .document
+            .pages
+            .iter()
+            .map(|page| size_of::<Page>() as u64 + buffer_memory(&page.ops) + ops_memory(&page.ops))
+            .chain(builder.document.outline.iter().map(bookmark_memory))
+            .sum();
+        assert_eq!(builder.page_memory, expected_memory);
+        let (doc, warnings) = builder.finish();
+        assert!(warnings.is_empty());
+        let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&output.bytes);
+        assert!(pdf.contains("<00610009>"));
+        assert!(pdf.contains("<00620009>"));
+    }
+
+    #[test]
+    fn fitted_letters_match_raster_positions_and_widths() {
+        let mut fonts = FontStore::new();
+        let mono = include_bytes!("../../../packages/fonts/assets/LiberationMono-Regular.ttf");
+        let font = fonts.register_slice(mono).unwrap();
+        let mut run = run("il1.a", 7);
+        run.font_size_px = 8.0 * f32::from(fonts.metrics(font).unwrap().units_per_em)
+            / fonts.advance_width(font, 'i').unwrap().unwrap();
+        run.x = 40.0;
+        run.baseline_offset_px = 3.0;
+        run.underline = true;
+        run.strike = Some("sngStrike".into());
+        for glyph in &mut run.glyphs {
+            glyph.x += run.x;
+            glyph.advance = 8.0;
+        }
+        let ops = text_ops(&fonts, &run);
+        let mut ops = ops.iter();
+        let expected = [
+            (40.0, 10.0),
+            (50.0, 10.0),
+            (61.0, 8.0),
+            (71.0, 8.0),
+            (80.0, 10.0),
+        ];
+        for (index, (x, width)) in expected.into_iter().enumerate() {
+            let (scale, shift) = if width == 10.0 {
+                assert_eq!(ops.next(), Some(&Op::PushState));
+                let Some(Op::Transform(matrix)) = ops.next() else {
+                    panic!("expected horizontal stretch")
+                };
+                let [scale, b, c, d, shift, f] = matrix.0;
+                assert_eq!([b, c, d, f], [0.0, 0.0, 1.0, 0.0]);
+                (scale, shift)
+            } else {
+                (1.0, 0.0)
+            };
+            let Some(Op::GlyphRun(piece)) = ops.next() else {
+                panic!("expected letter")
+            };
+            assert_eq!(piece.reading_index, index as u32);
+            assert_eq!(piece.text, run.text[index..index + 1]);
+            assert_eq!(piece.glyphs.len(), 1);
+            assert_eq!(piece.clusters[0].text, 0..1);
+            let glyph = &piece.glyphs[0];
+            let left = (piece.origin.x + glyph.x) * scale + shift;
+            assert!((left - x * PT).abs() < 1e-4);
+            assert!((piece.origin.y + glyph.y - 17.0 * PT).abs() < 1e-4);
+            assert!((scale - width / 8.0).abs() < 1e-4);
+            assert!((glyph.advance * scale - width * PT).abs() < 1e-4);
+            if width == 10.0 {
+                assert_eq!(ops.next(), Some(&Op::PopState));
+            }
+        }
+        for offset in [0.08, -0.3] {
+            let Some(Op::FillPath { path, .. }) = ops.next() else {
+                panic!("expected one decoration across the run")
+            };
+            let y = 17.0 + offset * run.font_size_px;
+            assert_eq!(*path, rect_path([40.0, y, 50.0, 1.0]));
+        }
+        assert!(ops.next().is_none());
+    }
+
+    #[test]
+    fn unfitted_text_keeps_the_original_operation() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut run = run("ab", 7);
+        run.glyphs[0].x_offset = 2.0;
+        run.glyphs[1].y_offset = 19.0;
+        let glyph = |id, x, y| Glyph {
+            id,
+            x,
+            y,
+            advance: 7.5,
+        };
+        let cluster = |start| Cluster {
+            glyphs: start..start + 1,
+            text: start..start + 1,
+        };
+        assert_eq!(
+            text_ops(&fonts, &run),
+            [Op::GlyphRun(GlyphRun {
+                font: PdfFontId(0),
+                size: 12.0,
+                origin: Point { x: 1.5, y: 15.0 },
+                glyphs: vec![glyph(1, 0.0, 0.0), glyph(2, 6.0, -0.75)],
+                clusters: vec![cluster(0), cluster(1)],
+                text: "ab".into(),
+                level: 0,
+                paint: PdfPaint::Solid(parse_color("#000000").unwrap()),
+                mode: TextMode::Fill,
+                reading_index: 0,
+            })]
+        );
+    }
+
+    #[test]
+    fn fitted_ligature_uses_piece_local_utf8_and_the_substitute_pitch() {
+        let mut fonts = FontStore::new();
+        let face = include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf");
+        let base = fonts.register_slice(face).unwrap();
+        let metrics = ooxml_text::RequestedLineMetrics {
+            units_per_em: 2048,
+            hhea_ascender: 1900,
+            hhea_descender: -600,
+            hhea_line_gap: 0,
+            east_asian: false,
+            advance_scale: 1.25,
+        };
+        let font = fonts.register_substitute(base, metrics).unwrap();
+        let mut run = run("😀éfi", 7);
+        run.font_id = font.to_u32();
+        run.glyphs.retain(|g| g.glyph_id < 100);
+        run.glyphs[0].advance = 8.0;
+        let shaped = ooxml_text::shape(&fonts, font, "éfi", run.font_size_px, &[]).unwrap();
+        run.width = 10.0 + 1.25 * shaped.iter().map(|g| g.x_advance).sum::<f32>();
+        let ops = text_ops(&fonts, &run);
+        let pieces: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::GlyphRun(piece) => Some(piece),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].text, "😀");
+        assert_eq!(pieces[0].clusters[0].text, 0..4);
+        let second = pieces[1];
+        assert_eq!(second.text, "éfi");
+        assert_eq!(second.clusters.len(), 2);
+        assert_eq!(second.clusters[0].text, 0..2);
+        assert_eq!(second.clusters[1].text, 2..4);
+        assert_eq!(second.clusters[1].glyphs, 1..2);
+        let Op::Transform(matrix) = &ops[ops.len() - 3] else {
+            panic!("expected a stretched second piece")
+        };
+        assert!((matrix.0[0] - 1.25 * 1.25).abs() < 1e-4);
+        let advance = shaped[0].x_advance * PT / 1.25;
+        assert!((second.glyphs[0].advance - advance).abs() < 1e-4);
+        assert!((second.glyphs[1].x - advance).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rtl_text_keeps_logical_text_and_visual_glyph_order() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut run = run("אבג", 7);
+        run.glyphs.retain(|g| g.glyph_id < 100);
+        run.glyphs.reverse();
+        for (glyph, x) in run.glyphs.iter_mut().zip([0.0, 9.0, 18.0]) {
+            glyph.x = x;
+        }
+        let ops = text_ops(&fonts, &run);
+        let [Op::GlyphRun(rtl)] = ops.as_slice() else {
+            panic!("expected a single RTL run")
+        };
+        assert_eq!(rtl.level, 1);
+        assert_eq!(rtl.text, run.text);
+        for (index, range) in [4..6, 2..4, 0..2].into_iter().enumerate() {
+            assert_eq!(rtl.clusters[index].text, range);
+            assert_eq!(rtl.glyphs[index].id, 3 - index as u16);
+            assert_eq!(rtl.glyphs[index].x, index as f32 * 9.0 * PT);
+        }
+    }
+
+    #[test]
+    fn long_fitted_run_emits_each_letter_once() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut run = run(&"a".repeat(50_000), 7);
+        for glyph in &mut run.glyphs {
+            glyph.advance = 8.0;
+        }
+        let ops = text_ops(&fonts, &run);
+        let mut count = 0;
+        for op in ops {
+            if let Op::GlyphRun(piece) = op {
+                assert_eq!(piece.reading_index, count);
+                assert_eq!(piece.text, "a");
+                assert_eq!(piece.clusters[0].text, 0..1);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 50_000);
+    }
+
+    #[test]
+    fn a_repeated_cluster_maps_its_text_only_once() {
+        let clusters = glyph_clusters([2, 2, 0, 2].into_iter(), 4);
+        assert_eq!(clusters.len(), 3);
+        assert_eq!(clusters[0].glyphs, 0..2);
+        assert_eq!(clusters[0].text, 2..4);
+        assert_eq!(clusters[1].text, 0..2);
+        assert_eq!(clusters[2].text, 2..2);
     }
 
     #[test]

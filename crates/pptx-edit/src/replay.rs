@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::peer::{PeerError, PeerOpening};
 use crate::{
     CommentFlavor, DeckSession, EditCtx, EditRequest, LineDraft, PictureDraft, PresetShapeDraft,
-    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, TextStyle, TextStylePatch,
+    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, SlideSize, TableDraft,
+    TextStyle, TextStylePatch,
 };
 
 const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -80,11 +81,16 @@ enum Op {
     DeleteSlide(String),
     MoveSlide(String, u32),
     SetSlideNotes(String, String),
+    SetSlideSize(SlideSize),
+    SetSlideHidden(String, bool),
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
     AddShape(String, PresetShapeDraft),
     AddLine(String, Box<LineDraft>),
     AddPicture(String, PictureDraft),
+    AddTable(String, TableDraft),
+    GroupShapes(String, Vec<String>),
+    UngroupShapes(String, String),
     RemoveShape(String, String),
     MoveShape(String, String, i64, i64),
     ResizeShape(String, String, i64, i64),
@@ -506,6 +512,14 @@ impl WireOp {
                 let (id, text) = tuple(a, 2, 2)?;
                 Op::SetSlideNotes(id, text)
             }
+            "setSlideSize" => {
+                let (width, height) = tuple(a, 2, 2)?;
+                Op::SetSlideSize(SlideSize { width, height })
+            }
+            "setSlideHidden" => {
+                let (id, hidden) = tuple(a, 2, 2)?;
+                Op::SetSlideHidden(id, hidden)
+            }
             "addTextBox" => {
                 let (id, draft) = tuple(a, 2, 2)?;
                 Op::AddTextBox(id, draft)
@@ -535,6 +549,18 @@ impl WireOp {
                         media_bytes,
                     },
                 )
+            }
+            "addTable" => {
+                let (id, draft) = tuple(a, 2, 2)?;
+                Op::AddTable(id, draft)
+            }
+            "groupShapes" => {
+                let (slide, shapes) = tuple(a, 2, 2)?;
+                Op::GroupShapes(slide, shapes)
+            }
+            "ungroupShapes" => {
+                let (slide, shape) = tuple(a, 2, 2)?;
+                Op::UngroupShapes(slide, shape)
             }
             "removeShape" => {
                 let (slide, shape) = tuple(a, 2, 2)?;
@@ -700,10 +726,15 @@ impl Op {
                 session.set_slide_notes(&ctx, id, text)?;
                 Ok(Value::Null)
             }
+            Self::SetSlideSize(size) => value(session.set_slide_size(&ctx, *size)?),
+            Self::SetSlideHidden(id, hidden) => value(session.set_slide_hidden(&ctx, id, *hidden)?),
             Self::AddTextBox(id, draft) => value(session.add_text_box(&ctx, id, draft)?),
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
             Self::AddLine(id, draft) => value(session.add_line(&ctx, id, draft)?),
             Self::AddPicture(id, draft) => value(session.add_picture(&ctx, id, draft)?),
+            Self::AddTable(id, draft) => value(session.add_table(&ctx, id, draft)?),
+            Self::GroupShapes(slide, shapes) => value(session.group_shapes(&ctx, slide, shapes)?),
+            Self::UngroupShapes(slide, shape) => value(session.ungroup_shapes(&ctx, slide, shape)?),
             Self::RemoveShape(slide, shape) => value(session.remove_shape(&ctx, slide, shape)?),
             Self::MoveShape(slide, shape, x, y) => {
                 value(session.move_shape(&ctx, slide, shape, *x, *y)?)
@@ -805,7 +836,7 @@ impl Op {
             | Self::SetStoryParagraphs(id, _) => {
                 targets.insert(id.clone());
             }
-            Self::Undo | Self::Redo | Self::SetCommentFlavor(_) => {
+            Self::Undo | Self::Redo | Self::SetCommentFlavor(_) | Self::SetSlideSize(_) => {
                 targets.insert("deck".into());
             }
             _ => {}
@@ -1112,6 +1143,8 @@ mod tests {
             json!({"method":"moveSlide","args":[new_slide,0]}),
             json!({"method":"addUndoBoundary","args":[]}),
             json!({"method":"setSlideNotes","args":[slide,"speaker notes"]}),
+            json!({"method":"setSlideSize","args":[12_192_000,6_858_000]}),
+            json!({"method":"setSlideHidden","args":[slide,true]}),
             json!({"method":"addTextBox","args":[slide,{"name":"New text","rect":rect,"text":"Box","style":{}}]}),
             json!({"method":"addShape","args":[slide,{"name":"Rectangle","geometry":"rect","rect":rect,"fill":"#123456"}]}),
             json!({"method":"addPicture","args":[slide,{"name":"Image","rect":rect,"contentType":"image/png","mediaBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII="}]}),

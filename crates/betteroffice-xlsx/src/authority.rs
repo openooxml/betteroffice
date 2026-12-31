@@ -1562,6 +1562,12 @@ impl WorkbookAuthority {
         }
     }
 
+    pub(crate) fn share_text_languages(&mut self, styles: &Stylesheet) {
+        Arc::make_mut(&mut self.base)
+            .styles
+            .share_text_languages(styles);
+    }
+
     #[cfg(test)]
     pub(crate) fn clear_xf_xml_markers_for_test(&mut self) {
         let mut value = serde_json::to_value(&self.base.styles).unwrap();
@@ -1674,6 +1680,14 @@ impl WorkbookAuthority {
         self.doc.transact_mut_with(HYDRATE_ORIGIN).gc(None);
         self.clear_history();
         assert_eq!(self.next_sheet_id, 0);
+    }
+
+    pub(crate) fn structure_generation(&self) -> Result<i64, AuthorityError> {
+        let txn = self.doc.transact();
+        let meta = txn.get_map(META);
+        let meta =
+            meta.ok_or_else(|| AuthorityError::InvalidState("missing workbook metadata".into()))?;
+        structure_generation(&meta, &txn).map_err(AuthorityError::InvalidState)
     }
 
     pub(crate) fn state_vector_entries(&self) -> usize {

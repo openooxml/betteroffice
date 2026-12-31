@@ -44,11 +44,9 @@ export default function PptxProof() {
             </p>
           </div>
           <aside className="border-l-2 border-acc pl-4 text-ink">
-            <h3 className="mb-1 font-semibold text-fg">What’s missing?</h3>
-            Charts are shown, but their numbers can’t be edited here. For bars you can change, draw them as shapes, like the ones on “Plot me”.
-            The slide master can’t be edited. Animations stay in the file but don’t play.
-            The editor has no comment controls and can’t export a PDF.{" "}
-            <a className="textlink" href="/compatibility#features">See what you can edit</a>
+            <h3 className="mb-1 font-semibold text-fg">What can you edit?</h3>
+            Text, shapes, tables, pictures and speaker notes. Charts, slide masters and animations stay in the file.{" "}
+            <a className="textlink" href="/compatibility#features">Feature by feature</a>
           </aside>
         </div>
         <LightTable samples={samples} />

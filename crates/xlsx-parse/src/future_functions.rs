@@ -11,7 +11,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use xlsx_calc::FormulaLocale;
+use xlsx_calc::parser::is_formula_source;
+use xlsx_calc::{FormulaLocale, TokKind, lex};
 use xlsx_model::DefinedName;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS, SheetId};
 
@@ -694,6 +695,25 @@ pub fn excel_formula<'a>(formula: &'a str, names: FormulaNames<'_>) -> Cow<'a, s
     splice(formula, &pass.edits)
 }
 
+/// `typed` as the file stores it, where only that reads as a formula: a name of
+/// its own `LET` or `LAMBDA` begins or ends a range, as in
+/// `LET(x,A3,SUM(A1:x))`. A name that is a sheet of `typed` stays one.
+#[doc(hidden)]
+pub fn formula_with_own_names(typed: &str, names: FormulaNames<'_>) -> Option<String> {
+    let Cow::Owned(stored) = excel_formula(typed, names) else {
+        return None;
+    };
+    let sheet_ranges = |formula: &str| {
+        let tokens = lex(formula).ok()?;
+        let ranges = tokens
+            .iter()
+            .filter(|token| matches!(token.kind, TokKind::ThreeDRef { .. }));
+        Some(ranges.count())
+    };
+    let reads = sheet_ranges(typed)? == sheet_ranges(&stored)? && is_formula_source(&stored);
+    reads.then_some(stored)
+}
+
 /// `formula` as people read and type it: the storage prefixes `_xlfn.`,
 /// `_xlws.`, `_xlpm.` and `_xleta.` dropped from function names and `LET` or
 /// `LAMBDA` names, never from string literals, sheet names or structured
@@ -1017,8 +1037,8 @@ struct Pass<'a> {
     /// the language function names may be written in besides English.
     locale: Option<&'a FormulaLocale>,
     prefer_english: bool,
-    /// every function name met, in source order and without a storage prefix,
-    /// for a pass that asks for them.
+    /// every function name met, in source order, for a pass that asks for them;
+    /// for one stored under a prefix, with a locale, the prefix alone.
     functions: Option<Vec<(Range<usize>, &'static str)>>,
 }
 
@@ -1161,14 +1181,13 @@ impl<'a> Pass<'a> {
         };
         let bare = match strip_prefix(text, FUNCTION_PREFIX) {
             Some(rest) => {
-                let rest = strip_prefix(rest, WORKSHEET_PREFIX).unwrap_or(rest);
                 if self.locale.is_some()
                     && let Some(functions) = &mut self.functions
-                    && let Some(name) = canonical(rest)
                 {
-                    functions.push((token.end - rest.len()..token.end, name));
+                    let prefix = token.start..token.end - rest.len();
+                    functions.push((prefix, FUNCTION_PREFIX));
                 }
-                rest
+                strip_prefix(rest, WORKSHEET_PREFIX).unwrap_or(rest)
             }
             None => {
                 if let Some(functions) = &mut self.functions

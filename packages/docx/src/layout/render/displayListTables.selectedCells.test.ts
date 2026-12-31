@@ -17,11 +17,11 @@ function content(row: number, col: number, top: number, bottom: number, rowSpan 
     table, docStart: 5 + row * 4 + col * 2, docEnd: 6 + row * 4 + col * 2 } as DisplayPrimitive;
 }
 
-/** The same 300px to the right. */
-function beside(primitive: DisplayPrimitive): DisplayPrimitive {
+/** The same `by` px to the right. */
+function beside(primitive: DisplayPrimitive, by = 300): DisplayPrimitive {
   const moved = structuredClone(primitive) as unknown as Record<string, number> & { clipGroup?: { clip: { x: number } } };
-  for (const key of ['x', 'x1', 'x2']) if (key in moved) moved[key]! += 300;
-  if (moved.clipGroup) moved.clipGroup.clip.x += 300;
+  for (const key of ['x', 'x1', 'x2']) if (key in moved) moved[key]! += by;
+  if (moved.clipGroup) moved.clipGroup.clip.x += by;
   return moved as unknown as DisplayPrimitive;
 }
 
@@ -238,6 +238,27 @@ test('without lines, a row beside another one in a turned cell keeps its height'
 test('without lines, a cell without a box does not end the row of a merged cell', () => {
   const bar = { ...content(0, 1, 10, 14), clipGroup: undefined } as DisplayPrimitive;
   expect(buttonRows([content(0, 0, 10, 110, 2), bar, content(1, 1, 60, 110)], [45])).toEqual([0]);
+});
+
+test('each part of a table on a page has the borders the engine drew for it', () => {
+  const upright = (row: number, col: number, x: number, top: number, bottom: number) =>
+    ({ ...line(row, col, top, 1), x1: x, x2: x, y1: top, y2: bottom }) as DisplayPrimitive;
+  const box = (row: number, col: number, top: number, bottom: number) => [line(row, col, top + 0.5, 1),
+    upright(row, col, 110 + col * 100, top, bottom), line(row, col, bottom, 1), ...(col === 0 ? [upright(row, col, 10, top, bottom)] : [])];
+  const later = (primitives: DisplayPrimitive[], by: number) => primitives.map((primitive) => ({ ...beside(primitive, by), table: { ...table, place: 1 } }) as unknown as DisplayPrimitive);
+  // The short cell ended in the first text column: in the next one only its borders are drawn, before any text.
+  const short = [...box(0, 0, 700, 790), content(0, 0, 700, 790), ...box(0, 1, 700, 790), content(0, 1, 700, 790),
+    ...later([...box(0, 0, 10, 200), ...box(0, 1, 10, 200), content(0, 1, 10, 200)], 212)];
+  for (const col of [0, 1]) expect(rowsOf(short, col)).toEqual([[700.5, 790], [10.5, 200]]);
+  // Its long neighbour shows nothing in the first one.
+  const low = [...box(0, 0, 700, 790), content(0, 0, 700, 790), ...box(0, 1, 700, 790),
+    ...later([...box(0, 0, 10, 200), ...box(0, 1, 10, 200), content(0, 1, 10, 200)], 212)];
+  for (const col of [0, 1]) expect(rowsOf(low, col)).toEqual([[700.5, 790], [10.5, 200]]);
+  // One cell, no upright borders, the text columns 12px apart.
+  const lines = (top: number, bottom: number) => [line(0, 0, top + 0.5, 1), line(0, 0, bottom, 1)];
+  expect(rowsOf([...lines(700, 790), content(0, 0, 700, 790), ...later([...lines(10, 200), content(0, 0, 10, 200)], 112)], 0)).toEqual([[700.5, 790], [10.5, 200]]);
+  // A part that shows only borders leaves the other one as it is.
+  expect(rowsOf([...lines(700, 790), ...later([...lines(10, 200), content(0, 0, 10, 200)], 112)], 0)).toEqual([[10.5, 200]]);
 });
 
 test('a table split over two text columns keeps the rows of its left part', () => {

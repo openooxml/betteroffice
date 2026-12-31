@@ -1040,6 +1040,12 @@ export function wrapSession(
       recordYrsSelectionCause(facade);
     },
     cellSelection: () => JSON.parse(session.cell_selection()) as YrsTableRange | null,
+    clearCellSelection: () => {
+      const at = session.clear_cell_selection();
+      cachedSelection = undefined;
+      recordYrsSelectionCause(facade);
+      return at ? JSON.parse(at) as YrsLoc : null;
+    },
     beginUndoCapture: ensureUndo,
     addUndoBoundary: () => session.add_undo_boundary(),
     setUndoCaptureMode: (mode) => session.set_undo_capture_mode(mode),
@@ -1155,10 +1161,15 @@ export function wrapSession(
         () => markReceiptStories(JSON.parse(session.delete_column(JSON.stringify(range))) as YrsTableReceipt)
       );
     },
-    deleteTable: (table) => {
+    deleteTable: (table, suggesting) => {
       ensureUndo(table.story);
       return mutate(
-        () => markReceiptStories(JSON.parse(session.delete_table(JSON.stringify(table))) as YrsTableReceipt)
+        () =>
+          markReceiptStories(
+            JSON.parse(
+              session.delete_table(JSON.stringify(table), suggesting?.name, suggesting?.date)
+            ) as YrsTableReceipt
+          )
       );
     },
     mergeCells: (range) => {

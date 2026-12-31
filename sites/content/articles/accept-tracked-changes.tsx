@@ -91,8 +91,8 @@ ok`}</Code>
         <Bullets>
           {[
             <>
-              <strong>Look at moved paragraphs.</strong> When somebody has moved a whole paragraph, an empty paragraph stays at the old
-              place, in the sample at clause 1.3. Delete it by hand.
+              <strong>Look at moved paragraphs.</strong> When somebody has moved a whole paragraph, the old place keeps an empty one, in the
+              sample at clause 1.3.
             </>,
             <>
               <strong>Comments stay.</strong> Accepting changes does not remove them. <code>review</code> lists them with the changes.

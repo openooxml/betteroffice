@@ -26,7 +26,8 @@ use crate::xml::{
 use crate::{MAX_DEPTH, ParseError};
 
 /// A data validation as a save would write it: the cells it covers and its
-/// rule, whose relative references are read from the first cell of `ranges`.
+/// rule, whose relative references are read from the top left corner of the
+/// rectangle around `ranges`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SheetDataValidation {
     pub ranges: Vec<CellRange>,
@@ -229,21 +230,39 @@ pub(super) fn new_sheet_validations(
 #[derive(Clone)]
 struct Placed {
     ranges: Vec<CellRange>,
+    /// The cell the formulas of `rule` count from.
+    first: CellRef,
     rule: DataValidationRule,
 }
 
 impl Placed {
-    /// Whether `next` is this rule on more cells, as the blocks around a cleared cell are.
-    fn reads_as(&self, next: &Self) -> bool {
-        let (from, to) = (next.ranges[0].start, self.ranges[0].start);
-        let mut rule = next.rule.clone();
+    /// The rule as read from `cell`, `None` where it would lose a reference.
+    fn read_from(&self, cell: CellRef) -> Option<DataValidationRule> {
+        let mut rule = self.rule.clone();
         for formula in rule.formulas_mut() {
-            match rebased_formula(formula, from, to) {
+            match rebased_formula(formula, self.first, cell) {
                 Some((moved, true)) => *formula = moved,
-                _ => return false,
+                _ => return None,
             }
         }
-        rule == self.rule
+        Some(rule)
+    }
+
+    /// Takes in the cells of `next` where it is this rule on more cells, as the blocks around a
+    /// cleared cell are.
+    fn takes_in(&mut self, next: &Self) -> bool {
+        let row = self.first.row.min(next.first.row);
+        let first = CellRef::new(row, self.first.col.min(next.first.col));
+        let Some(rule) = self.read_from(first) else {
+            return false;
+        };
+        if next.read_from(first).as_ref() != Some(&rule) {
+            return false;
+        }
+        self.ranges.extend(&next.ranges);
+        lead_with(&mut self.ranges, first);
+        (self.first, self.rule) = (first, rule);
+        true
     }
 }
 
@@ -273,8 +292,10 @@ fn settled(edits: &[DataValidationEdit]) -> Result<Vec<Placed>, ParseError> {
                             *formula = moved;
                         }
                     }
+                    let first = piece.moved.map_or(placed.first, |(_, to)| to);
                     kept.push(Placed {
                         ranges: piece.ranges,
+                        first,
                         rule,
                     });
                 }
@@ -284,15 +305,15 @@ fn settled(edits: &[DataValidationEdit]) -> Result<Vec<Placed>, ParseError> {
         if let Some(rule) = &edit.rule {
             placed.push(Placed {
                 ranges: vec![edit.range],
+                first: edit.range.start,
                 rule: rule.clone(),
             });
         }
     }
     let mut joined: Vec<Placed> = Vec::with_capacity(placed.len());
     for next in placed {
-        match joined.last_mut() {
-            Some(last) if last.reads_as(&next) => last.ranges.extend(next.ranges),
-            _ => joined.push(next),
+        if !joined.last_mut().is_some_and(|last| last.takes_in(&next)) {
+            joined.push(next);
         }
     }
     Ok(joined)
@@ -322,13 +343,13 @@ fn touches(ranges: &[CellRange], cuts: &[CellRange]) -> bool {
 }
 
 /// `ranges` without the cells of `cuts`; `None` when they share none. A rule
-/// that loses the cell its relative references are read from is split, so each
+/// whose relative references are read from another corner then is split, so each
 /// piece reads them from its own first cell.
 fn carve(ranges: &[CellRange], cuts: &[CellRange], formulas: &[&str]) -> Option<Vec<Piece>> {
     if !touches(ranges, cuts) {
         return None;
     }
-    let anchor = ranges[0].start;
+    let anchor = CellRange::corner_of(ranges)?;
     let mut rest = ranges.to_vec();
     for cut in cuts {
         if rest.iter().any(|range| range.overlaps(cut)) {
@@ -341,9 +362,9 @@ fn carve(ranges: &[CellRange], cuts: &[CellRange], formulas: &[&str]) -> Option<
     if rest.is_empty() {
         return Some(Vec::new());
     }
-    if let Some(first) = rest.iter().position(|range| range.start == anchor) {
-        rest[..=first].rotate_right(1);
-    } else if formulas.iter().any(|formula| is_relative(formula)) {
+    lead_with(&mut rest, anchor);
+    let moves = CellRange::corner_of(&rest) != Some(anchor);
+    if moves && formulas.iter().any(|formula| is_relative(formula)) {
         return Some(
             rest.into_iter()
                 .map(|range| Piece {
@@ -357,6 +378,14 @@ fn carve(ranges: &[CellRange], cuts: &[CellRange], formulas: &[&str]) -> Option<
         ranges: rest,
         moved: None,
     }])
+}
+
+/// Puts the range that starts at `first`, where there is one, before the others: some programs count
+/// the formulas of a rule from the first range.
+fn lead_with(ranges: &mut [CellRange], first: CellRef) {
+    if let Some(at) = ranges.iter().position(|range| range.start == first) {
+        ranges[..=at].rotate_right(1);
+    }
 }
 
 fn is_relative(formula: &str) -> bool {

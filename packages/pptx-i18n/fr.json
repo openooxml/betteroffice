@@ -6,6 +6,9 @@
     "failed": "La modification est indisponible. Téléchargez la présentation récupérée.",
     "disabled": "Cette fonctionnalité est indisponible dans ce mode de modification.",
     "recovery": "Télécharger la présentation récupérée",
+    "recoveryFailed": "Impossible de télécharger la présentation récupérée. Réessayez.",
+    "recoveryIncomplete": "Vos dernières modifications peuvent manquer.",
+    "recoveryOlder": "Les dernières modifications n'ont pas pu être récupérées. Vous pouvez télécharger la présentation telle qu'elle était à {time}.",
     "image": "Préparation de l’image"
   },
   "toolbar": {
@@ -190,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Disposition modifiée",
     "backgroundChanged": "Arrière-plan modifié",
+    "slideHidden": "Diapositive masquée",
+    "slideShown": "Diapositive affichée",
     "rowInserted": "Ligne insérée",
     "rowDeleted": "Ligne supprimée",
     "columnInserted": "Colonne insérée",

@@ -18,6 +18,9 @@ pub(crate) mod hidden_sizes;
 mod merge_overlap;
 mod own_values;
 mod preserved_fragments;
+#[cfg(feature = "pdf")]
+#[path = "print.rs"]
+pub(crate) mod print;
 mod proposal_preview;
 mod proposals;
 pub(crate) mod reads;
@@ -75,7 +78,7 @@ use xlsx_ops::{
 };
 use xlsx_parse::{
     ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula,
-    formula_from_locale, formula_to_locale, saves_as,
+    formula_from_locale, formula_to_locale, formula_with_own_names, saves_as,
 };
 use xlsx_render::chart::chart_regions_with_geometry;
 use xlsx_render::region::{
@@ -132,21 +135,39 @@ pub const MAX_DISPLAY_CELLS: u64 = 250_000;
 pub const MAX_PIXMAP_DIM: u32 = 16_384;
 pub const MAX_PIXMAP_PIXELS: u64 = 16_777_216;
 
+fn source_part(source: &[u8], path: &str) -> Option<Vec<u8>> {
+    let mut parts =
+        ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
+            same_part(name, path)
+        })
+        .ok()?;
+    (!parts.is_empty()).then(|| parts.swap_remove(0).1)
+}
+
+fn source_styles(source: &[u8]) -> Option<Vec<u8>> {
+    let relationships = source_part(source, "xl/_rels/workbook.xml.rels");
+    source_part(
+        source,
+        &xlsx_parse::styles_part_name(relationships.as_deref()).ok()?,
+    )
+}
+
+/// The language of the program that saved `source`, as opening it reads it.
+fn source_language(source: &[u8]) -> Option<&'static str> {
+    let properties = source_part(source, xlsx_parse::PROPERTIES_PART).or_else(|| {
+        let relationships = source_part(source, "_rels/.rels");
+        source_part(
+            source,
+            &xlsx_parse::properties_part_name(relationships.as_deref())?,
+        )
+    });
+    xlsx_parse::file_language(properties.as_deref(), || {
+        source_styles(source).map(Into::into)
+    })
+}
+
 fn source_style_xml_markers(source: &[u8]) -> Option<Stylesheet> {
-    let rels =
-        ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
-            same_part(name, "xl/_rels/workbook.xml.rels")
-        })
-        .ok()?;
-    let path =
-        xlsx_parse::styles_part_name(rels.first().map(|(_, bytes)| bytes.as_slice())).ok()?;
-    let parts =
-        ooxml_opc::unzip_parts_where(source, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |name| {
-            same_part(name, &path)
-        })
-        .ok()?;
-    let (_, bytes) = parts.first()?;
-    let markers = xlsx_parse::source_style_xml_markers(bytes).ok()?;
+    let markers = xlsx_parse::source_style_xml_markers(&source_styles(source)?).ok()?;
     let mut styles = Stylesheet::default();
     for index in markers {
         styles.mark_xf_extra_xml(index);
@@ -760,6 +781,12 @@ fn missing_authority() -> Error {
     Error::CollaborativeState("the workbook's authority was not built".into())
 }
 
+struct PrintSheet {
+    geometry: GridGeometry,
+    fallback: Option<OnceLock<GridGeometry>>,
+    pictures: Arc<Vec<SheetPicture>>,
+}
+
 #[derive(Default)]
 struct PrintCache {
     conditional: crate::conditional::Cache,
@@ -826,6 +853,11 @@ impl Workbook {
         if self.edited_since_open || !self.proposals.list().is_empty() {
             return Err(Error::InvalidOperation(
                 "Peer hydration requires an unedited workbook without proposals".into(),
+            ));
+        }
+        if self.model.styles.application_language().is_some() {
+            return Err(Error::InvalidOperation(
+                "Peer hydration leaves out the language of an application".into(),
             ));
         }
         let delta = self.calculations_since_open == 1;
@@ -1025,8 +1057,23 @@ impl Workbook {
         options: CalculationOptions,
         rand_seed: Option<u32>,
     ) -> Result<Self> {
+        Self::open_recalculated_in(bytes, options, rand_seed, None)
+    }
+
+    /// [`Workbook::open_recalculated_with_seed`] for an application that shows
+    /// formulas in `formula_locale`.
+    #[doc(hidden)]
+    pub fn open_recalculated_in(
+        bytes: &[u8],
+        options: CalculationOptions,
+        rand_seed: Option<u32>,
+        formula_locale: Option<&str>,
+    ) -> Result<Self> {
         let mut workbook = Self::open_internal(bytes, false, None)?;
         workbook.set_rand_seed(rand_seed);
+        if let Some(locale) = formula_locale {
+            workbook.read_criteria_in(locale);
+        }
         workbook.recalculate(options);
         Ok(workbook)
     }
@@ -1040,13 +1087,28 @@ impl Workbook {
         options: CalculationOptions,
         rand_seed: Option<u32>,
     ) -> Result<Self> {
+        Self::open_recalculating_stale_in(bytes, options, rand_seed, None)
+    }
+
+    /// [`Workbook::open_recalculating_stale`] for an application that shows
+    /// formulas in `formula_locale`, where a criterion may read otherwise than
+    /// in the cached results.
+    #[doc(hidden)]
+    pub fn open_recalculating_stale_in(
+        bytes: &[u8],
+        options: CalculationOptions,
+        rand_seed: Option<u32>,
+        formula_locale: Option<&str>,
+    ) -> Result<Self> {
         let mut workbook = Self::open_internal(bytes, false, None)?;
         workbook.set_rand_seed(rand_seed);
+        let read_otherwise = formula_locale.is_some_and(|locale| workbook.read_criteria_in(locale));
         let full_calculation = match &workbook.source_package {
             Some(package) => package.materialize()?.requests_full_calculation(),
             None => false,
         };
         if full_calculation
+            || read_otherwise
             || workbook.has_uncached_source_formulas()
             || workbook.has_blank_formula_results()?
         {
@@ -1079,13 +1141,15 @@ impl Workbook {
         Ok(workbook)
     }
 
-    pub fn from_model(model: WorkbookModel) -> Result<Self> {
+    pub fn from_model(mut model: WorkbookModel) -> Result<Self> {
+        model.styles.detach_text_languages();
         Self::from_parts(model, None, SheetId(0), true, None)
     }
 
     /// Creates a replica from a model with a peer-unique client ID.
-    pub fn from_model_collaborative(model: WorkbookModel, client_id: u64) -> Result<Self> {
+    pub fn from_model_collaborative(mut model: WorkbookModel, client_id: u64) -> Result<Self> {
         ensure_rules_can_be_shared(&model)?;
+        model.styles.detach_text_languages();
         Self::from_parts(model, None, SheetId(0), true, Some(client_id))
     }
 
@@ -2017,6 +2081,9 @@ impl Workbook {
                         changed: self.edited_since_open,
                         moved_references: self.moved_references_since_open,
                     },
+                    self.invalidated_text_sources
+                        .as_ref()
+                        .filter(|_| !self.is_collaborative()),
                     self.active_sheet,
                     false,
                 )?;
@@ -2769,7 +2836,27 @@ impl Workbook {
         })
     }
 
+    /// The language of `conventions` goes behind the edit: a refused one leaves
+    /// the workbook as it was.
     fn edit_cell_marked(
+        &mut self,
+        address: CellAddress,
+        input: &str,
+        options: CalculationOptions,
+        protection: ProtectedSheets,
+        conventions: &FormatConventions,
+        mark: &mut dyn FnMut(EditStage),
+    ) -> Result<MutationResult> {
+        let mut result =
+            self.edit_cell_alone(address, input, options, protection, conventions, mark)?;
+        if let (true, Some(locale)) = (result.applied, &conventions.formula_locale) {
+            let reread = self.show_formulas_in(locale, options);
+            also_changed(&mut result, reread, address);
+        }
+        Ok(result)
+    }
+
+    fn edit_cell_alone(
         &mut self,
         CellAddress { sheet, cell }: CellAddress,
         input: &str,
@@ -3057,8 +3144,8 @@ impl Workbook {
     ) -> Result<MutationResult> {
         let ops = self.plan_fill_range(sheet, source, destination, ProtectedSheets::Refuse)?;
         let result = self.apply_carried_ops(ops, options)?;
-        if result.applied {
-            self.end_overwritten_pictures(sheet, destination, Some(source));
+        if self.end_overwritten_pictures(sheet, destination, Some(source)) && !result.applied {
+            self.bump_model_epoch();
         }
         Ok(result)
     }
@@ -3368,7 +3455,7 @@ impl Workbook {
 
     fn stage_ops(
         &self,
-        ops: &mut [Op],
+        ops: &mut Vec<Op>,
         entry: FormulaEntry,
         mut preview: WorkbookModel,
         allow_protected: bool,
@@ -3383,8 +3470,9 @@ impl Workbook {
         let mut names = self.sheet_names();
         let mut file_rules = FileRules::default();
         let defined = DefinedFunctionNames::for_locale(&preview.defined_names, None);
+        let mut filled = Vec::new();
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
-        for op in ops.iter_mut() {
+        for (index, op) in ops.iter_mut().enumerate() {
             keep_stored_formula(&mut batch, &defined, op);
             if entry == FormulaEntry::Introduced
                 && let Op::SetCell { sheet, at, cell } = op
@@ -3496,8 +3584,20 @@ impl Workbook {
                 _ => {}
             }
             rename_sheet_view(&mut names, op);
+            if entry == FormulaEntry::Introduced {
+                let cells = crate::table_rows::column_formulas(batch.workbook(), op);
+                for cell in &cells {
+                    batch.apply(cell)?;
+                }
+                if !cells.is_empty() {
+                    filled.push((index + 1, cells));
+                }
+            }
         }
         let inverse = batch.finish();
+        for (index, cells) in filled.into_iter().rev() {
+            ops.splice(index..index, cells);
+        }
         validate_model_sheets(&preview)?;
         validate_shared_drawings(&preview)?;
         self.ensure_charts_follow(&preview, &inverse)?;
@@ -3693,6 +3793,55 @@ impl Workbook {
             });
         }
         result
+    }
+
+    /// Reads criteria in the language an application shows formulas in, besides
+    /// English, and recalculates where a formula may hold one. Answers the
+    /// cells that changed.
+    #[doc(hidden)]
+    pub fn show_formulas_in(
+        &mut self,
+        locale: &str,
+        options: CalculationOptions,
+    ) -> Vec<CellAddress> {
+        if self.read_criteria_in(locale) {
+            return self.recalculate(options).changed;
+        }
+        if let Some(graph) = &self.graph {
+            graph.computed_with_currency_of(&self.model);
+        }
+        Vec::new()
+    }
+
+    /// Asks every sheet of the file: an undo can bring a deleted one back.
+    fn holds_alternate_cells(&self) -> bool {
+        self.source_package.as_ref().is_some_and(|package| {
+            (0..package.facts().source_sheet_count())
+                .any(|sheet| package.sheet_has_alternate_content(sheet).unwrap_or(true))
+        })
+    }
+
+    /// Whether a formula may hold a criterion that reads otherwise from now on.
+    /// A workbook whose file holds cells in two versions keeps its language:
+    /// other results would fit neither.
+    fn read_criteria_in(&mut self, locale: &str) -> bool {
+        let language = FormulaLocale::find(locale).map(FormulaLocale::language);
+        if self.model.styles.application_language() != language && self.holds_alternate_cells() {
+            return false;
+        }
+        let before = self.model.styles.text_language();
+        show_formulas_in(&self.model.styles, Some(locale));
+        let cells = self
+            .model
+            .sheets
+            .iter()
+            .flat_map(|sheet| sheet.iter_cells());
+        let names = self.model.defined_names.iter();
+        self.model.styles.text_language() != before
+            && cells
+                .filter_map(|(_, cell)| cell.formula.as_deref())
+                .chain(names.map(|name| name.formula.as_str()))
+                .any(xlsx_calc::functions::may_read_criteria)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -4204,6 +4353,7 @@ impl Workbook {
             touched,
             ops,
             inverses: per_op,
+            rewritten,
         } = self.stage_proposal(&proposal, &mut preview, options)?;
         if ops.is_empty()
             || self.with_staged_model(|model| models_semantically_equal(&preview, model))
@@ -4227,6 +4377,9 @@ impl Workbook {
         )? {
             let (mutation, update) =
                 self.commit_precalculated_cells(prepared, &touched, options, false)?;
+            for (sheet, cell) in rewritten {
+                self.end_overwritten_pictures(sheet, cell, None);
+            }
             self.proposals.remove(id);
             self.publish(update);
             return Ok(ProposalAcceptance {
@@ -4239,6 +4392,9 @@ impl Workbook {
         let tables_changed =
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared(prepared)?;
+        for (sheet, cell) in rewritten {
+            self.end_overwritten_pictures(sheet, cell, None);
+        }
         let seeds: Vec<_> = touched
             .iter()
             .map(|(sheet, cell, _)| (*sheet, *cell))
@@ -4276,21 +4432,13 @@ impl Workbook {
         self.proposals.remove(id)
     }
 
-    /// Prints one range without changing workbook data or viewport state.
-    pub fn print_display_list(
+    fn prepare_print_sheet(
         &self,
         sheet: SheetId,
-        range: CellRange,
+        sheet_ref: &Sheet,
         metrics: &PrintMetrics,
-        gridlines: bool,
-    ) -> Result<DisplayList> {
-        validate_cell_ref(range.start)?;
-        validate_cell_ref(range.end)?;
-        if range.start.row > range.end.row || range.start.col > range.end.col || !metrics.is_valid()
-        {
-            return Err(Error::InvalidViewport);
-        }
-        let sheet_ref = self.sheet(sheet)?;
+        pictures: Arc<Vec<SheetPicture>>,
+    ) -> PrintSheet {
         let index = sheet.0 as usize;
         let source_row_rules = match (
             self.source_package.as_ref(),
@@ -4309,13 +4457,63 @@ impl Workbook {
                 }),
             _ => None,
         };
-        let use_source_row_rules = source_row_rules.is_some();
-        let mut geometry = GridGeometry::for_print_with_custom_rows(
+        let fallback = source_row_rules.is_some().then(OnceLock::new);
+        let geometry = GridGeometry::for_print_with_custom_rows(
             sheet_ref,
             &self.model.styles,
             metrics,
             source_row_rules,
         );
+        PrintSheet {
+            geometry,
+            fallback,
+            pictures,
+        }
+    }
+
+    /// Prints one range without changing workbook data or viewport state.
+    pub fn print_display_list(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        metrics: &PrintMetrics,
+        gridlines: bool,
+    ) -> Result<DisplayList> {
+        self.print_range(
+            sheet,
+            range,
+            metrics,
+            gridlines,
+            None,
+            &mut Default::default(),
+        )
+    }
+
+    fn print_range(
+        &self,
+        sheet: SheetId,
+        range: CellRange,
+        metrics: &PrintMetrics,
+        gridlines: bool,
+        plan: Option<(&PrintSheet, &xlsx_parse::SheetPageSetup)>,
+        band: &mut xlsx_render::print_spill::Band<'_>,
+    ) -> Result<DisplayList> {
+        validate_cell_ref(range.start)?;
+        validate_cell_ref(range.end)?;
+        if range.start.row > range.end.row || range.start.col > range.end.col || !metrics.is_valid()
+        {
+            return Err(Error::InvalidViewport);
+        }
+        let sheet_ref = self.sheet(sheet)?;
+        let standalone;
+        let prepared = match plan {
+            Some((prepared, _)) => prepared,
+            None => {
+                standalone =
+                    self.prepare_print_sheet(sheet, sheet_ref, metrics, self.sheet_pictures(sheet));
+                &standalone
+            }
+        };
         let print_viewport = |geometry: &GridGeometry| -> Result<Viewport> {
             let x = geometry.col_x(range.start.col);
             let y = geometry.row_y(range.start.row);
@@ -4333,26 +4531,39 @@ impl Workbook {
             )?;
             Ok(viewport)
         };
-        let viewport = match print_viewport(&geometry) {
-            Err(_) if use_source_row_rules => {
-                geometry = GridGeometry::for_print(sheet_ref, &self.model.styles, metrics);
-                print_viewport(&geometry)?
+        let (geometry, viewport) = match (print_viewport(&prepared.geometry), &prepared.fallback) {
+            (Err(_), Some(fallback)) => {
+                let geometry = fallback.get_or_init(|| {
+                    GridGeometry::for_print(sheet_ref, &self.model.styles, metrics)
+                });
+                (geometry, print_viewport(geometry)?)
             }
-            result => result?,
+            (result, _) => (&prepared.geometry, result?),
         };
-        let mut frame = xlsx_render::build_frame_with_geometry(
+        let include_hidden_spans = plan.is_none();
+        let mut frame = xlsx_render::print_spill::build_range(
             &self.model,
             sheet,
             &viewport,
-            &[],
-            &self.sheet_pictures(sheet),
-            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
-            Some((metrics, gridlines)),
-            Some(&geometry),
-            None,
+            geometry,
+            metrics,
+            gridlines,
+            include_hidden_spans,
+            plan.map(|(_, setup)| setup),
+            &prepared.pictures,
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
-            &FormatConventions::default(),
-            |rows, cols| self.print_formats(sheet, sheet_ref, rows, cols),
+            band,
+            |chart| self.resolve_chart_space(&sheet_ref.name, chart),
+            |rows, cols| {
+                self.print_formats(
+                    sheet,
+                    sheet_ref,
+                    rows,
+                    cols,
+                    &sheet_ref.merges,
+                    plan.is_some(),
+                )
+            },
         )
         .map_err(Error::from)?;
         if gridlines {
@@ -4368,13 +4579,16 @@ impl Workbook {
         sheet_ref: &Sheet,
         rows: &[Range<u32>],
         cols: &[Range<u32>],
+        merges: &[CellRange],
+        pdf: bool,
     ) -> CellFormats {
         if sheet_ref.conditional_formats.is_empty() {
             return CellFormats::new();
         }
         let mut slot = self.print_cache.lock().unwrap_or_else(|e| e.into_inner());
         let cache = slot.get_or_insert_default();
-        if let Some(package) = &self.source_package
+        if !pdf
+            && let Some(package) = &self.source_package
             && let Some(&Some(origin)) = self.preserved.origins.get(sheet.0 as usize)
             && *cache.suppress_formats.entry(origin).or_insert_with(|| {
                 let setup = match package.materialized() {
@@ -4401,7 +4615,7 @@ impl Workbook {
                 .map(|run| run.start.max(start))
                 .filter(|&first| first <= end)
         };
-        for merge in &sheet_ref.merges {
+        for merge in merges {
             let at = merge.start;
             if let Some(row) = first_visible(rows, at.row, merge.end.row)
                 && let Some(col) = first_visible(cols, at.col, merge.end.col)
@@ -8585,20 +8799,17 @@ fn edit_cell_state_with_separators(
         },
         None => match parsed {
             xlsx_ops::ParsedInput::Formula(text) => {
-                if xlsx_ops::is_formula_source(&text)
-                    || xlsx_calc::parser::parse_formula_for_cell(&text, workbook, sheet).is_ok()
-                {
-                    CellState {
-                        formula: Some(text),
+                match typed_formula(workbook, sheet, &text, visible) {
+                    Some(formula) => CellState {
+                        formula: Some(formula.into_owned()),
                         ..CellState::default()
-                    }
-                } else {
-                    CellState {
+                    },
+                    None => CellState {
                         value: CellValue::Text {
                             value: input.to_owned(),
                         },
                         ..CellState::default()
-                    }
+                    },
                 }
             }
             parsed => match typed_error(input).filter(|_| !holds_text) {
@@ -8946,6 +9157,25 @@ fn proposal_alignment_value(
 
 const LEAP_YEAR_SERIAL: f64 = 45_292.0;
 
+/// Notes the language an application shows formulas in; criteria that are
+/// nothing in English are read in it.
+fn show_formulas_in(styles: &Stylesheet, formula_locale: Option<&str>) {
+    if let Some(tag) = formula_locale {
+        styles.set_application_language(FormulaLocale::find(tag).map(FormulaLocale::language));
+    }
+}
+
+/// Adds the cells `reread` that changed after the edit of `edited` to its result.
+fn also_changed(mutation: &mut MutationResult, reread: Vec<CellAddress>, edited: CellAddress) {
+    if !reread.is_empty() {
+        let at = |address: &CellAddress| (address.sheet.0, address.cell.row, address.cell.col);
+        let others = reread.into_iter().filter(|address| *address != edited);
+        mutation.changed.extend(others);
+        mutation.changed.sort_by_key(at);
+        mutation.changed.dedup_by_key(|address| at(address));
+    }
+}
+
 fn formula_locale(conventions: &FormatConventions) -> Option<&'static FormulaLocale> {
     FormulaLocale::find(conventions.formula_locale.as_deref()?)
 }
@@ -9078,9 +9308,24 @@ fn typed_formula_fails(
     matches!(
         xlsx_ops::parse_input_with_context(input, number_format, workbook.date_system, None).0,
         xlsx_ops::ParsedInput::Formula(source)
-            if !xlsx_ops::is_formula_source(&source)
-                && xlsx_calc::parser::parse_formula_for_cell(&source, workbook, sheet).is_err()
+            if typed_formula(workbook, sheet, &source, FormulaNames::default()).is_none()
     )
+}
+
+/// The formula a cell of `sheet` keeps for `text` typed without its `=`, or
+/// `None` when it is none.
+fn typed_formula<'a>(
+    workbook: &WorkbookModel,
+    sheet: SheetId,
+    text: &'a str,
+    names: FormulaNames<'_>,
+) -> Option<Cow<'a, str>> {
+    if xlsx_ops::is_formula_source(text)
+        || xlsx_calc::parser::parse_formula_for_cell(text, workbook, sheet).is_ok()
+    {
+        return Some(Cow::Borrowed(text));
+    }
+    formula_with_own_names(text, names).map(Cow::Owned)
 }
 
 /// The largest unscaled extent within `extent` whose scaled, rounded-up pixel size stays within `cap`.
@@ -9280,6 +9525,18 @@ impl Workbook {
     )> {
         let package = self.source_package.as_ref()?.materialize().ok()?;
         Some((package, &self.preserved.origins, &self.preserved.axes))
+    }
+
+    /// For betteroffice-agents, no promise: of each sheet its index in the opened file and where
+    /// the rows and columns of that sheet are now, and a number that changes with the structure.
+    #[doc(hidden)]
+    #[allow(clippy::type_complexity)]
+    pub fn opened_places(
+        &self,
+    ) -> Result<(&[Option<usize>], &[Option<xlsx_parse::SheetAxes>], i64)> {
+        let structure = self.authority()?.structure_generation();
+        let structure = structure.map_err(authority_error)?;
+        Ok((&self.preserved.origins, &self.preserved.axes, structure))
     }
 
     /// `space` with the shapes of the chart's `c:userShapes` part.

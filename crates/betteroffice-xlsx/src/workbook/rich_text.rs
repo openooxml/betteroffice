@@ -311,18 +311,19 @@ impl Workbook {
     }
 
     /// Ends the pictures in the cells of `range`, but for those in `kept`, after an edit that wrote
-    /// them. All such cells hold the same value, so no op tells of one put over another.
+    /// them. All such cells hold the same value, so no op tells of one put over another. Whether
+    /// there was one: a screen drawn before still shows it.
     pub(super) fn end_overwritten_pictures(
         &mut self,
         sheet: SheetId,
         range: CellRange,
         kept: Option<CellRange>,
-    ) {
+    ) -> bool {
         let shown = CellValue::Error {
             value: ErrorValue::Value,
         };
         let Some(cells) = self.model.sheet(sheet) else {
-            return;
+            return false;
         };
         let written: Vec<CellRef> = cells
             .cells_in_range(range)
@@ -333,9 +334,11 @@ impl Workbook {
             })
             .map(|(at, _)| at)
             .collect();
+        let ended = !written.is_empty();
         for at in written {
             self.invalidate_text_source(sheet, at);
         }
+        ended
     }
 
     /// Whether this session knows that no write reached source cell `cell`.

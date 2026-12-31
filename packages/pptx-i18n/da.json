@@ -6,6 +6,9 @@
     "failed": "Redigering er ikke tilgængelig. Download den gendannede præsentation.",
     "disabled": "Denne funktion er ikke tilgængelig i denne redigeringstilstand.",
     "recovery": "Download gendannet præsentation",
+    "recoveryFailed": "Den gendannede præsentation kunne ikke downloades. Prøv igen.",
+    "recoveryIncomplete": "Dine seneste ændringer mangler muligvis.",
+    "recoveryOlder": "De seneste ændringer kunne ikke gendannes. Du kan downloade præsentationen, som den var kl. {time}.",
     "image": "Forbereder billede"
   },
   "toolbar": {
@@ -192,6 +195,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Layout ændret",
     "backgroundChanged": "Baggrund ændret",
+    "slideHidden": "Dias skjult",
+    "slideShown": "Dias vist",
     "rowInserted": "Række indsat",
     "rowDeleted": "Række slettet",
     "columnInserted": "Kolonne indsat",

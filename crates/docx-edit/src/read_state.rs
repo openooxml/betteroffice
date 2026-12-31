@@ -24,59 +24,50 @@ enum Words {
     Field,
     /// A field whose links and simple fields stand before it.
     Whole,
-    /// What stands at `index` of the result of the field at `owner`.
-    Part {
-        owner: u32,
-        index: i64,
-    },
+    /// What stands at this place of the result of the next [`Words::Whole`]; negative for what
+    /// stands in its instruction.
+    Part(i64),
 }
 
-/// The chunks a list of changes words itself, in order. What a field shows is read only for the
-/// changes that hold it.
+/// The chunks of a change that are worded otherwise, in order.
 fn worded<'a, T: ReadTxn>(chunks: &'a [Chunk], txn: &T) -> Vec<(&'a Chunk, Words)> {
+    // The parts of a field stand right before it, and the marks begin anew in every paragraph.
+    let mut field = None;
     let mut worded = Vec::new();
-    let mut parts = BTreeMap::new();
-    for (at, chunk) in chunks.iter().enumerate() {
-        let ChunkKind::Embed(Some(map)) = &chunk.kind else {
-            continue;
-        };
-        let words = match map_string(map, txn, KIND_KEY).as_deref() {
-            Some("sdt") => match map.get(txn, "content") {
-                Some(Out::Any(content)) => Words::Control(content),
-                _ => continue,
-            },
-            Some("field") => {
-                if let Some(id) = projection_id(map, txn) {
-                    let owner = chunk.start;
-                    for part in chunks[..at].iter().rev() {
-                        let mark = part.attrs.get("fieldResult");
-                        let of = projection_number(mark, "id");
-                        if matches!(part.kind, ChunkKind::Pilcrow(_))
-                            || of.is_some_and(|of| of != id)
-                        {
-                            break;
-                        }
-                        if let Some(index) = of.and(projection_number(mark, "index")) {
-                            parts.insert(part.start, (part, Words::Part { owner, index }));
-                        }
+    for chunk in chunks.iter().rev() {
+        let mark = chunk.attrs.get("fieldResult");
+        let index = projection_number(mark, "index");
+        let held = field.is_some() && projection_number(mark, "id") == field;
+        let own = match &chunk.kind {
+            ChunkKind::Pilcrow(_) => {
+                field = None;
+                None
+            }
+            ChunkKind::Embed(Some(map)) => match map_string(map, txn, KIND_KEY).as_deref() {
+                Some("sdt") => match map.get(txn, "content") {
+                    Some(Out::Any(content)) => Some(Words::Control(content)),
+                    _ => None,
+                },
+                Some("field") => match projection_id(map, txn) {
+                    Some(id) => {
+                        field = Some(id);
+                        Some(Words::Whole)
                     }
-                    Words::Whole
-                } else {
-                    Words::Field
-                }
-            }
-            _ => continue,
+                    None => Some(Words::Field),
+                },
+                _ => None,
+            },
+            _ => None,
         };
-        worded.push((chunk, words));
+        let words = match (own, index) {
+            (None | Some(Words::Field), Some(index)) if held => Some(Words::Part(index)),
+            // What stands in an instruction is no text, also where its field is not in the change.
+            (Some(Words::Field), Some(..0)) => None,
+            (own, _) => own,
+        };
+        worded.extend(words.map(|words| (chunk, words)));
     }
-    if !parts.is_empty() {
-        for (chunk, words) in worded {
-            if !matches!(words, Words::Field) || !parts.contains_key(&chunk.start) {
-                parts.insert(chunk.start, (chunk, words));
-            }
-        }
-        return parts.into_values().collect();
-    }
+    worded.reverse();
     worded
 }
 
@@ -110,33 +101,60 @@ fn field_display<T: ReadTxn>(chunk: &Chunk, txn: &T) -> Option<Any> {
     }
 }
 
-/// What a field shows with its `parts` in their places in its result; what stands in its
-/// instruction has none.
+/// What a field shows with its `parts` in their places in its result.
 fn whole_words<T: ReadTxn>(
     chunk: &Chunk,
     parts: &[(i64, String)],
     txn: &T,
     depth: usize,
-) -> Option<Any> {
-    let ChunkKind::Embed(Some(map)) = &chunk.kind else {
-        return None;
+) -> String {
+    let display = match field_display(chunk, txn) {
+        Some(Any::String(display)) => display,
+        _ => "".into(),
     };
-    let data = map_string(map, txn, "fieldData")?;
-    let model: Value = docx_parse::json::reparse_scanned_model(&data, depth).ok()?;
-    let result = ["/structuredResult/inline", "/fieldResult"]
-        .iter()
-        .find_map(|path| model.pointer(path)?.as_array())?;
-    let mut text = String::new();
-    for (index, node) in result.iter().enumerate() {
-        if matches!(node["type"].as_str(), Some("hyperlink" | "simpleField")) {
-            for (_, part) in parts.iter().filter(|(at, _)| *at == index as i64) {
+    let shown = || parts.iter().filter(|(at, _)| *at >= 0);
+    let plain = |text: &str| text.replace(['\t', '\n'], "");
+    let model = match &chunk.kind {
+        ChunkKind::Embed(Some(map)) => map_string(map, txn, "fieldData"),
+        _ => None,
+    }
+    .and_then(|data| docx_parse::json::reparse_scanned_model::<Value>(&data, depth).ok());
+    let result = model.as_ref().and_then(|model| {
+        model["structuredResult"]["inline"]
+            .as_array()
+            .or_else(|| model["fieldResult"].as_array())
+    });
+    // The order is right where its own words are those that the field shows, which knows what a
+    // style hides: with the fields nested in it, or without them.
+    for nested in [true, false] {
+        let (mut text, mut own) = (String::new(), String::new());
+        let mut parts = shown().peekable();
+        for (index, node) in result.into_iter().flatten().enumerate() {
+            while let Some((_, part)) = parts.next_if(|(at, _)| *at <= index as i64) {
                 text.push_str(part);
             }
-        } else {
-            node_words(node, &mut text);
+            let kind = node["type"].as_str();
+            if matches!(kind, Some("hyperlink" | "simpleField"))
+                || (!nested && kind == Some("complexField"))
+            {
+                continue;
+            }
+            let mut words = String::new();
+            node_words(node, false, &mut words);
+            own.push_str(&words);
+            if kind != Some("run") || node["formatting"]["hidden"] != true {
+                text.push_str(&words);
+            }
+        }
+        if plain(&own) == plain(&display) {
+            text.extend(parts.map(|(_, part)| part.as_str()));
+            return text;
         }
     }
-    Some(Any::from(text))
+    shown()
+        .map(|(_, part)| part.as_str())
+        .chain([&*display])
+        .collect()
 }
 
 /// One toggle mark aggregated over a range: active on every text unit
@@ -780,7 +798,6 @@ impl EditingDoc {
             let bounds = crate::op::para_bounds(&story, &txn);
             let chunks = self.chunk_snapshot(story_id, &story, &txn);
             let views = crate::queries::para_views(&txn, TextView::Raw, &chunks);
-            let worded = worded(&chunks, &txn);
             for (change, _) in changes {
                 let preview = if matches!(
                     change.kind,
@@ -808,9 +825,10 @@ impl EditingDoc {
                     let mut full = String::new();
                     let mut parts: Vec<(i64, String)> = Vec::new();
                     let mut start = from;
-                    let first = worded.partition_point(|(chunk, _)| chunk.end() <= from);
-                    for (chunk, words) in &worded[first..] {
-                        if chunk.start >= to || full.len() > 4 * PREVIEW_MAX_CHARS {
+                    let held = &chunks[chunks.partition_point(|chunk| chunk.end() <= from)
+                        ..chunks.partition_point(|chunk| chunk.start < to)];
+                    for (chunk, words) in &worded(held, &txn) {
+                        if full.len() > 4 * PREVIEW_MAX_CHARS {
                             break;
                         }
                         if start < chunk.start {
@@ -826,7 +844,7 @@ impl EditingDoc {
                                 full.push_str(field_words(field_display(chunk, &txn).as_ref()));
                                 continue;
                             }
-                            Words::Part { owner, index } => {
+                            Words::Part(index) => {
                                 let mut text = String::new();
                                 if let Some(words) = field_display(chunk, &txn) {
                                     text.push_str(field_words(Some(&words)));
@@ -835,19 +853,14 @@ impl EditingDoc {
                                         para.view_slice_of_raw(from, start, &mut text);
                                     }
                                 }
-                                if *owner < to {
-                                    parts.push((*index, text));
-                                } else {
-                                    full.push_str(&text);
-                                }
+                                parts.push((*index, text));
                                 continue;
                             }
                             Words::Whole => {
                                 let depth = self.package_depth.get();
-                                let words = whole_words(chunk, &parts, &txn, depth)
-                                    .or_else(|| field_display(chunk, &txn));
+                                let words = whole_words(chunk, &parts, &txn, depth);
                                 parts.clear();
-                                full.push_str(field_words(words.as_ref()));
+                                full.push_str(field_words(Some(&Any::from(words))));
                                 continue;
                             }
                         };
@@ -1726,6 +1739,166 @@ mod tests {
             let previews: Vec<_> = listed.iter().map(|listed| &listed.preview[..]).collect();
             assert_eq!(previews, [expected], "{name}");
         }
+    }
+
+    #[test]
+    fn a_deleted_field_is_listed_with_what_it_shows() {
+        let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+        let field = |instruction: &str, result: &str| {
+            let [begin, separate, end] = ["begin", "separate", "end"]
+                .map(|kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#));
+            format!("{begin}{instruction}{separate}{result}{end}")
+        };
+        let code = |text: &str| {
+            format!(r#"<w:r><w:instrText xml:space="preserve"> {text} </w:instrText></w:r>"#)
+        };
+        let simple = |text: &str| {
+            format!(
+                r#"<w:fldSimple w:instr=" REF State ">{}</w:fldSimple>"#,
+                run(text)
+            )
+        };
+        let link =
+            |content: &str| format!(r#"<w:hyperlink w:anchor="Terms">{content}</w:hyperlink>"#);
+        let styles = concat!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+            r#"<w:style w:type="character" w:styleId="Gone"><w:name w:val="Gone"/>"#,
+            r#"<w:rPr><w:vanish/></w:rPr></w:style></w:styles>"#
+        );
+        let hidden = field(
+            &code("QUOTE"),
+            r#"<w:r><w:rPr><w:rStyle w:val="Gone"/></w:rPr><w:t>Hidden</w:t></w:r>"#,
+        );
+        let control = format!(
+            "<w:sdt><w:sdtPr/><w:sdtContent>{}</w:sdtContent></w:sdt>",
+            field(&code("QUOTE"), &run("inner"))
+        );
+        let numbers = |to: usize| (0..to).map(|number| format!("{number} "));
+        let many: String = numbers(40).collect();
+        let vanished = format!(
+            "<w:r><w:rPr><w:vanish/></w:rPr><w:t>{}</w:t></w:r>",
+            "Draft".repeat(16)
+        );
+        let (mut said, mut asked) = (Vec::new(), Vec::new());
+        for (name, body, units, expected) in [
+            (
+                "a style hides a field in it",
+                field(
+                    &code("QUOTE"),
+                    &format!(
+                        "{}{}{hidden}{}",
+                        run("see "),
+                        link(&run("Terms")),
+                        run(" now")
+                    ),
+                ),
+                None,
+                "see Terms now",
+            ),
+            (
+                "a control in a link holds a field",
+                field(
+                    &code("QUOTE"),
+                    &format!(
+                        "{}{}{}",
+                        run("see "),
+                        link(&format!("{}{control}", run("Terms"))),
+                        run(" now")
+                    ),
+                ),
+                None,
+                "Termssee inner now",
+            ),
+            (
+                "only an operand of its instruction",
+                field(
+                    &format!("{}{}{}", code("IF"), simple("Draft"), code(r#"= "x""#)),
+                    &run("Approved"),
+                ),
+                Some(1),
+                "\u{FFFC}",
+            ),
+            (
+                "very many fields",
+                field(
+                    &code("QUOTE"),
+                    &numbers(3_000)
+                        .map(|number| simple(&number))
+                        .collect::<String>(),
+                ),
+                None,
+                &many[..PREVIEW_MAX_CHARS],
+            ),
+            (
+                "a long hidden run before a link",
+                field(
+                    &code("QUOTE"),
+                    &format!("{vanished}{}", link(&run("Final"))),
+                ),
+                None,
+                "Final",
+            ),
+            (
+                "a tab in its text",
+                field(
+                    &code("QUOTE"),
+                    &format!("{}{}", run("A&#9;B"), link(&run("C"))),
+                ),
+                None,
+                "A\tBC",
+            ),
+        ] {
+            let doc = EditingDoc::new(7);
+            let bytes = crate::seed::fixture::Package::new(&format!("<w:p>{body}</w:p>"))
+                .styles(styles)
+                .bytes();
+            crate::seed_from_docx(&doc, &bytes).unwrap();
+            let length = {
+                let txn = doc.yrs_doc().transact();
+                let story = story_ref(&txn, "body").unwrap();
+                para_bounds(&story, &txn)[0].pilcrow
+            };
+            doc.delete_range(
+                &EditCtx::local("Ada", DATE).suggesting(),
+                StoryRange::new("body", 0, units.unwrap_or(length)),
+            )
+            .unwrap();
+            let listed = doc.list_revisions().unwrap();
+            let previews: Vec<_> = listed.into_iter().map(|listed| listed.preview).collect();
+            said.push((name, previews));
+            asked.push((name, vec![expected.to_owned()]));
+        }
+        assert_eq!(said, asked);
+    }
+
+    #[test]
+    fn a_part_whose_field_is_gone_stays_where_it_stands() {
+        let field = |result: &str| {
+            let [begin, separate, end] = ["begin", "separate", "end"]
+                .map(|kind| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#));
+            format!("{begin}<w:r><w:instrText> QUOTE </w:instrText></w:r>{separate}{result}{end}")
+        };
+        let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+        let link =
+            |text: &str| format!(r#"<w:hyperlink w:anchor="Top">{}</w:hyperlink>"#, run(text));
+        let first = field(&format!("{}{}", run("x"), link("A")));
+        let second = field(&format!("{}{}", run("see "), link("B")));
+        let body = format!("<w:p>{first}{second}</w:p><w:p>{}</w:p>", field(&link("C")));
+        let doc = EditingDoc::new(7);
+        let bytes = crate::seed::fixture::Package::new(&body).bytes();
+        crate::seed_from_docx(&doc, &bytes).unwrap();
+        for (start, end) in [(1, 2), (3, 4)] {
+            doc.delete_range(&local(), StoryRange::new("body", start, end))
+                .unwrap();
+        }
+        doc.delete_range(
+            &EditCtx::local("Ada", DATE).suggesting(),
+            StoryRange::new("body", 0, 5),
+        )
+        .unwrap();
+        let listed = doc.list_revisions().unwrap();
+        let previews: Vec<_> = listed.iter().map(|listed| &listed.preview[..]).collect();
+        assert_eq!(previews, ["Asee BC"]);
     }
 
     #[test]

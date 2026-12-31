@@ -11,6 +11,27 @@ pub(super) fn validate_frame_epoch(epoch: f64) -> EngineResult<u64> {
 }
 
 impl EditSessionCore {
+    #[cfg(feature = "pdf")]
+    #[doc(hidden)]
+    pub fn pdf_language(&self) -> Option<String> {
+        self.engine.doc().source_metadata()?.default_language()
+    }
+
+    /// The places for `pages` of `list`, none when they are not the pages built last from the current layout.
+    #[cfg(feature = "pdf")]
+    #[doc(hidden)]
+    pub fn pdf_navigation(
+        &self,
+        list: &docx_layout::display_list::DisplayList,
+        pages: &[u32],
+    ) -> docx_layout::pdf::Navigation {
+        if self.engine.shows_current_layout(list, pages) {
+            self.on_stack(|| self.engine.pdf_navigation(list))
+        } else {
+            Default::default()
+        }
+    }
+
     /// Makes the next display frame a full one whatever epoch its caller
     /// passes, for a host that switches to this engine from another.
     pub fn reset_frame_base(&self) {

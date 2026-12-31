@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use pptx_edit::{
     CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditError, EditFailureCode, EditRequest,
-    PresetShapeDraft, ShapeDraft, ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, TextStyle,
-    TextStylePatch,
+    PresetShapeDraft, ShapeDraft, ShapeKind, ShapeRect, ShapeSnapshot, ShapeStroke, SlideSize,
+    TextStyle, TextStylePatch,
 };
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
@@ -1163,4 +1163,463 @@ fn instantiated_rotated_flipped_placeholder_round_trips_on_save() {
             .and_then(|ph| ph.placeholder_type.as_deref()),
         Some("title")
     );
+}
+
+const PRESENTATION: &str = "ppt/presentation.xml";
+const STANDARD: SlideSize = SlideSize {
+    width: 9_144_000,
+    height: 6_858_000,
+};
+
+fn presentation_xml(bytes: &[u8]) -> String {
+    String::from_utf8(parts(bytes)[PRESENTATION].clone()).unwrap()
+}
+
+fn with_presentation(edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut entries = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    let (_, xml) = entries
+        .iter_mut()
+        .find(|(path, _)| path == PRESENTATION)
+        .unwrap();
+    *xml = edit(std::str::from_utf8(xml).unwrap()).into_bytes();
+    ooxml_opc::rezip_parts(&entries).unwrap()
+}
+
+#[test]
+fn a_new_slide_size_changes_only_the_size_element() {
+    let source = with_presentation(|xml| {
+        xml.replace(
+            r#"<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>"#,
+            "<!-- size -->\n  <p:sldSz  cy='6858000' cx='12192000' type='custom' />",
+        )
+    });
+    for (size, expected) in [
+        (
+            (9_144_000, 6_858_000),
+            "cy='6858000' cx='9144000' type='screen4x3' />",
+        ),
+        (
+            (6_858_000, 9_906_000),
+            "cy='9906000' cx='6858000' type='A4' />",
+        ),
+        ((914_400, 51_206_400), "cy='51206400' cx='914400' />"),
+    ] {
+        let session = DeckSession::open(&source, 7).unwrap();
+        let size = SlideSize {
+            width: size.0,
+            height: size.1,
+        };
+        let before = session.snapshot().unwrap();
+        let receipt = session.set_slide_size(&context(), size).unwrap();
+        assert_eq!(receipt.before.width, 12_192_000);
+        assert_eq!(receipt.after, size);
+        let saved = session.save().unwrap();
+        let mut wanted = parts(&source);
+        let xml = presentation_xml(&source)
+            .replace("cy='6858000' cx='12192000' type='custom' />", expected);
+        wanted.insert(PRESENTATION.to_owned(), xml.into_bytes());
+        assert_eq!(parts(&saved), wanted);
+        let reopened = DeckSession::open(&saved, 8).unwrap();
+        assert_eq!(reopened.slide_size().unwrap(), size);
+        assert_eq!(reopened.snapshot().unwrap().slides, before.slides);
+    }
+}
+
+#[test]
+fn a_missing_slide_size_is_added_in_schema_order() {
+    let source = with_presentation(|xml| {
+        xml.replace(
+            r#"<p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>"#,
+            "",
+        )
+    });
+    let session = DeckSession::open(&source, 7).unwrap();
+    session.set_slide_size(&context(), STANDARD).unwrap();
+    let xml = presentation_xml(&session.save().unwrap());
+    assert!(xml.contains("</p:sldIdLst><p:sldSz "));
+    assert_eq!(xml.matches("sldSz").count(), 1);
+    assert_eq!(reopen(&session).slide_size().unwrap(), STANDARD);
+}
+
+#[test]
+fn a_slide_size_undoes_syncs_and_saves_with_new_slides() {
+    let session = open_fixture();
+    let before = session.snapshot().unwrap();
+    session.set_slide_size(&context(), STANDARD).unwrap();
+    let epoch = session.version();
+    session.set_slide_size(&context(), STANDARD).unwrap();
+    assert_eq!(session.version(), epoch);
+    let changed = session.snapshot().unwrap();
+    assert!(session.undo());
+    assert!(!session.can_undo());
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(parts(&session.save().unwrap()), parts(FIXTURE));
+    assert!(session.redo());
+    assert_eq!(session.snapshot().unwrap(), changed);
+
+    let replica =
+        DeckSession::open_from_update_with_source(&session.encode_state_as_update_v1(), FIXTURE, 9)
+            .unwrap();
+    assert_eq!(replica.slide_size().unwrap(), STANDARD);
+    assert_eq!(
+        parts(&replica.save().unwrap()),
+        parts(&session.save().unwrap())
+    );
+
+    session.insert_slide(&context(), 1, None).unwrap();
+    let reopened = reopen(&session);
+    assert_eq!(reopened.slide_size().unwrap(), STANDARD);
+    assert_eq!(
+        reopened.snapshot().unwrap().slides.len(),
+        before.slides.len() + 1
+    );
+}
+
+#[test]
+fn a_shared_deck_refuses_a_slide_size_and_brings_no_earlier_one_back() {
+    for taken_back in [false, true] {
+        let session = open_fixture();
+        let file = session.slide_size().unwrap();
+        session.set_slide_size(&context(), STANDARD).unwrap();
+        assert!(!taken_back || session.undo());
+        let size = session.slide_size().unwrap();
+        assert_eq!(size == file, taken_back);
+        session.set_collaborative().unwrap();
+        let refused = EditError::CollaborativeStructureOperation.to_string();
+        for other in [file, STANDARD] {
+            let error = session.set_slide_size(&context(), other).unwrap_err();
+            assert_eq!(error.to_string(), refused);
+        }
+        let steps = serde_json::json!([{"op": "setSlideSize", "size": STANDARD}]);
+        let request = serde_json::json!({"expectVersion": session.version(), "steps": steps});
+        let request: EditRequest = serde_json::from_value(request).unwrap();
+        for refusal in [
+            session.validate_edits(&request).unwrap().unwrap_err(),
+            session.apply_edits(&request).unwrap().unwrap_err(),
+        ] {
+            assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+            assert_eq!(refusal.failure.message, refused);
+        }
+        assert!(!session.undo());
+        assert!(!session.redo());
+        assert_eq!(session.slide_size().unwrap(), size);
+    }
+}
+
+fn stored_version(session: &DeckSession) -> f64 {
+    let txn = session.yrs_doc().transact();
+    let meta = txn.get_map("pptx:meta").unwrap();
+    match meta.get(&txn, "schemaVersion") {
+        Some(yrs::Out::Any(yrs::Any::Number(version))) => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn only_a_deck_with_another_slide_size_asks_for_this_release() {
+    for batch in [false, true] {
+        let session = open_fixture();
+        let file = session.slide_size().unwrap();
+        session.set_slide_size(&context(), file).unwrap();
+        assert_eq!(stored_version(&session), 2.5);
+        if batch {
+            let steps = serde_json::json!([{"op": "setSlideSize", "size": STANDARD}]);
+            let request = serde_json::json!({"expectVersion": session.version(), "steps": steps});
+            let request: EditRequest = serde_json::from_value(request).unwrap();
+            session.apply_edits(&request).unwrap().unwrap();
+        } else {
+            session.set_slide_size(&context(), STANDARD).unwrap();
+        }
+        assert_eq!(stored_version(&session), 2.6);
+        for (step, size) in [
+            (DeckSession::undo as fn(&DeckSession) -> bool, file),
+            (DeckSession::redo, STANDARD),
+        ] {
+            assert!(step(&session));
+            assert_eq!(session.slide_size().unwrap(), size);
+            assert_eq!(stored_version(&session), 2.6);
+        }
+        assert_eq!(stored_version(&reopen(&session)), 2.5);
+    }
+}
+
+#[test]
+fn a_shared_deck_shows_and_saves_the_slide_size_it_receives() {
+    let shared = open_fixture();
+    shared.set_collaborative().unwrap();
+    let later = DeckSession::open(FIXTURE, 9).unwrap();
+    later.set_slide_size(&context(), STANDARD).unwrap();
+    let update = later.encode_state_as_update_v1();
+    let shown = shared.apply_update_v1(&update).unwrap();
+    assert_eq!((shown.width_emu, shown.height_emu), (9_144_000, 6_858_000));
+    let (_, _, story) = first_story(&shown);
+    shared
+        .insert_text(&context(), &story, 0, "Shared ", &TextStyle::default())
+        .unwrap();
+    assert_eq!(reopen(&shared).slide_size().unwrap(), STANDARD);
+    later
+        .apply_update_v1(&shared.encode_state_as_update_v1())
+        .unwrap();
+    assert_eq!(later.snapshot().unwrap(), shared.snapshot().unwrap());
+    assert_eq!(
+        parts(&later.save().unwrap()),
+        parts(&shared.save().unwrap())
+    );
+}
+
+#[test]
+fn slide_sizes_outside_the_schema_range_are_refused() {
+    let session = open_fixture();
+    for (width, height) in [(914_399, 6_858_000), (9_144_000, 51_206_401), (-1, 0)] {
+        assert!(matches!(
+            session.set_slide_size(&context(), SlideSize { width, height }),
+            Err(EditError::InvalidSlideSize { .. })
+        ));
+    }
+    let peer = open_fixture();
+    {
+        let mut txn = peer.yrs_doc().transact_mut();
+        let meta = txn.get_map("pptx:meta").unwrap();
+        meta.insert(&mut txn, "widthEmu", 5_f64);
+    }
+    let before = session.snapshot().unwrap();
+    assert!(
+        session
+            .apply_update_v1(&peer.encode_state_as_update_v1())
+            .is_err()
+    );
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn default_placeholders_follow_the_edited_slide_size() {
+    let layout = "ppt/slideLayouts/slideLayout1.xml";
+    let mut entries = ooxml_opc::unzip_parts(FIXTURE).unwrap();
+    for (path, xml) in &mut entries {
+        if path == layout {
+            *xml = br#"<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp></p:spTree></p:cSld></p:sldLayout>"#.to_vec();
+        } else if path.starts_with("ppt/slideMasters/slideMaster") {
+            let master = String::from_utf8(xml.clone()).unwrap();
+            *xml = master.replace("<p:ph ", "<p:unplaced ").into_bytes();
+        }
+    }
+    let source = ooxml_opc::rezip_parts(&entries).unwrap();
+    let session = DeckSession::open(&source, 7).unwrap();
+    let title_width = |index: u32| {
+        session
+            .insert_slide_with_placeholders(&context(), index, Some(layout))
+            .unwrap();
+        let slides = session.snapshot().unwrap().slides;
+        slides[index as usize].shapes[0].width
+    };
+    let wide = title_width(0);
+    session.set_slide_size(&context(), STANDARD).unwrap();
+    let standard = title_width(1);
+    assert!(standard < STANDARD.width);
+    assert_eq!(wide * 9_144, standard * 12_192);
+}
+
+fn slide_part(session: &DeckSession, index: usize) -> String {
+    session.snapshot().unwrap().slides[index]
+        .source_part_path
+        .clone()
+        .unwrap()
+}
+
+fn hidden_slides(session: &DeckSession) -> Vec<Option<bool>> {
+    let read = session.read_content(&Default::default()).unwrap().unwrap();
+    read.slides.iter().map(|slide| slide.hidden).collect()
+}
+
+#[test]
+fn hiding_a_slide_changes_only_its_show_attribute() {
+    let session = open_fixture();
+    let part = slide_part(&session, 0);
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+    let receipt = session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    assert_eq!((receipt.before, receipt.after), (Some(false), true));
+
+    let saved = session.save().unwrap();
+    let mut expected = parts(FIXTURE);
+    let written = parts(&saved);
+    let xml = String::from_utf8(written[&part].clone()).unwrap();
+    assert_eq!(xml.matches(" show=\"0\"").count(), 1);
+    expected.insert(part.clone(), xml.into_bytes());
+    assert_eq!(written, expected);
+    let source = String::from_utf8(parts(FIXTURE)[&part].clone()).unwrap();
+    let hidden = String::from_utf8(written[&part].clone()).unwrap();
+    assert_eq!(hidden.replacen(" show=\"0\"", "", 1), source);
+
+    let reopened = DeckSession::open(&saved, 8).unwrap();
+    assert_eq!(hidden_slides(&reopened)[0], Some(true));
+    assert!(
+        hidden_slides(&reopened)[1..]
+            .iter()
+            .all(|hidden| *hidden == Some(false))
+    );
+    let slide_id = reopened.snapshot().unwrap().slides[0].id.clone();
+    let receipt = reopened
+        .set_slide_hidden(&context(), &slide_id, false)
+        .unwrap();
+    assert_eq!((receipt.before, receipt.after), (Some(true), false));
+    assert_eq!(parts(&reopened.save().unwrap()), parts(FIXTURE));
+}
+
+#[test]
+fn hiding_and_showing_again_keeps_how_the_file_said_it() {
+    let part = slide_part(&open_fixture(), 0);
+    for (show, hidden) in [("1", false), ("true", false), ("0", true), ("false", true)] {
+        let mut source = parts(FIXTURE);
+        let xml = String::from_utf8(source[&part].clone()).unwrap();
+        let xml = xml.replacen("<p:sld ", &format!("<p:sld show=\"{show}\" "), 1);
+        source.insert(part.clone(), xml.into_bytes());
+        let entries: Vec<_> = source.clone().into_iter().collect();
+        let session = DeckSession::open(&ooxml_opc::rezip_parts(&entries).unwrap(), 8).unwrap();
+        let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+        assert_eq!(hidden_slides(&session)[0], Some(hidden));
+        session
+            .set_slide_hidden(&context(), &slide_id, !hidden)
+            .unwrap();
+        assert_eq!(hidden_slides(&reopen(&session))[0], Some(!hidden));
+        session
+            .set_slide_hidden(&context(), &slide_id, hidden)
+            .unwrap();
+        assert_eq!(parts(&session.save().unwrap()), source, "show={show}");
+    }
+}
+
+#[test]
+fn hiding_a_slide_leaves_its_namespaces_alone() {
+    const RELATIONSHIPS: &str =
+        r#" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    let part = slide_part(&open_fixture(), 0);
+    let source = String::from_utf8(parts(FIXTURE)[&part].clone()).unwrap();
+    assert_eq!(source.matches(RELATIONSHIPS).count(), 1);
+    let below_the_root = source.replacen(RELATIONSHIPS, "", 1).replacen(
+        "<p:cSld",
+        &format!("<p:cSld{RELATIONSHIPS}"),
+        1,
+    );
+    let strict = source
+        .replace(
+            "http://schemas.openxmlformats.org/presentationml/2006/main",
+            "http://purl.oclc.org/ooxml/presentationml/main",
+        )
+        .replace(
+            "http://schemas.openxmlformats.org/drawingml/2006/main",
+            "http://purl.oclc.org/ooxml/drawingml/main",
+        )
+        .replace(
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships",
+        );
+    for xml in [below_the_root, strict] {
+        assert_ne!(xml, source);
+        let mut entries = parts(FIXTURE);
+        entries.insert(part.clone(), xml.clone().into_bytes());
+        let entries: Vec<_> = entries.into_iter().collect();
+        let session = DeckSession::open(&ooxml_opc::rezip_parts(&entries).unwrap(), 8).unwrap();
+        let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+        session
+            .set_slide_hidden(&context(), &slide_id, true)
+            .unwrap();
+        let hidden = session.save().unwrap();
+        let written = String::from_utf8(parts(&hidden)[&part].clone()).unwrap();
+        assert_eq!(written.matches(" show=\"0\"").count(), 1);
+        assert_eq!(written.replacen(" show=\"0\"", "", 1), xml);
+        let reopened = DeckSession::open(&hidden, 9).unwrap();
+        reopened
+            .set_slide_hidden(&context(), &slide_id, false)
+            .unwrap();
+        let shown = parts(&reopened.save().unwrap());
+        assert_eq!(String::from_utf8(shown[&part].clone()).unwrap(), xml);
+    }
+}
+
+#[test]
+fn hiding_a_slide_undoes_syncs_and_follows_copies() {
+    let session = open_fixture();
+    let before = session.snapshot().unwrap();
+    let slide_id = before.slides[0].id.clone();
+    session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    let hidden = session.snapshot().unwrap();
+    assert!(session.undo());
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(parts(&session.save().unwrap()), parts(FIXTURE));
+    assert!(session.redo());
+    assert_eq!(session.snapshot().unwrap(), hidden);
+
+    let copy = session.duplicate_slide(&context(), &slide_id, 1).unwrap();
+    let added = session.insert_slide(&context(), 2, None).unwrap();
+    session
+        .set_slide_hidden(&context(), &added.slide_id, true)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &slide_id, false)
+        .unwrap();
+    let shown = session.duplicate_slide(&context(), &slide_id, 3).unwrap();
+    assert_eq!(
+        hidden_slides(&session)[..4],
+        [Some(false), Some(true), Some(true), Some(false)]
+    );
+    let replica = DeckSession::open_from_update(&session.encode_state_as_update_v1(), 9).unwrap();
+    assert_eq!(hidden_slides(&replica), hidden_slides(&session));
+    assert_eq!(hidden_slides(&reopen(&session)), hidden_slides(&session));
+
+    session
+        .set_slide_hidden(&context(), &copy.slide_id, false)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &shown.slide_id, true)
+        .unwrap();
+    assert_eq!(hidden_slides(&reopen(&session)), hidden_slides(&session));
+    session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &slide_id, false)
+        .unwrap();
+    assert_eq!(session.snapshot().unwrap().slides[0], before.slides[0]);
+    assert!(matches!(
+        session.set_slide_hidden(&context(), "missing", true),
+        Err(EditError::SlideNotFound(_))
+    ));
+}
+
+#[test]
+fn a_slide_hidden_with_other_edits_keeps_them_all() {
+    let session = open_fixture();
+    let (slide_id, shape_id, story_id) = first_story(&session.snapshot().unwrap());
+    session
+        .insert_text(&context(), &story_id, 0, "Hidden ", &TextStyle::default())
+        .unwrap();
+    session
+        .move_shape(&context(), &slide_id, &shape_id, 123_456, 234_567)
+        .unwrap();
+    session
+        .set_slide_hidden(&context(), &slide_id, true)
+        .unwrap();
+    let reopened = reopen(&session);
+    assert!(hidden_slides(&reopened).contains(&Some(true)));
+    let reopened = reopened.snapshot().unwrap();
+    let slide = reopened
+        .slides
+        .iter()
+        .find(|slide| slide.id == slide_id)
+        .unwrap();
+    assert!(story_text(&reopened, &story_id).starts_with("Hidden "));
+    let shape = slide
+        .shapes
+        .iter()
+        .find(|shape| shape.id == shape_id)
+        .unwrap();
+    assert_eq!((shape.x, shape.y), (123_456, 234_567));
 }

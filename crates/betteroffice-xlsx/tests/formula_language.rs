@@ -200,6 +200,8 @@ fn the_function_names_say_which_language_a_formula_is_in() {
         "=MAX(A1=TRUE,10,2)",
         "=IF(MAX(1,5)>2,3)",
         "=_xlfn.CONCAT(A1*2,0)",
+        "=_xlfn.STDEV.S(1,5)",
+        "=_xlfn._xll.FOO(1,5)",
     ] {
         assert_eq!(delocalize_formula(typed, "nl"), typed);
     }
@@ -556,13 +558,28 @@ fn a_cell_after_a_comma_is_no_exponent() {
     for (typed, english) in [
         ("=SUM(1,E2)", "=SUM(1,E2)"),
         ("=ALS(A1>1,E2,F2)", "=IF(A1>1,E2,F2)"),
+        ("=SOM(1,E2)", "=SUM(1,E2)"),
+        ("=SOM(1,e2)", "=SUM(1,e2)"),
+        ("=SOM(1,D2)", "=SUM(1,D2)"),
+        ("=ALS(A1=1,E2;0)", "=ALS(A1=1,E2;0)"),
+        ("=GEMIDDELDE(1,E2)", "=AVERAGE(1,E2)"),
+        ("=SOM(1,;2)", "=SUM(1.,2)"),
         ("=SUM(1,E-A1)", "=SUM(1,E-A1)"),
-        ("=SOM(1,E-3)", "=SUM(1.E-3)"),
-        ("=SOM(1,E+3;2)", "=SUM(1.E+3,2)"),
+        ("=SOM(1,E-3)", "=SUM(1,E-3)"),
+        ("=SOM(1,E+3;2)", "=SOM(1,E+3;2)"),
+        ("=SOM(1,5E+3;2)", "=SUM(1.5E+3,2)"),
         ("=1,5E2", "=1.5E2"),
         ("=SOM(1E2;2)", "=SUM(1E2,2)"),
     ] {
         assert_eq!(delocalize_formula(typed, "nl"), english, "{typed}");
+    }
+    let mut book = workbook(&[]);
+    enter(&mut book, "E2", "5");
+    enter(&mut book, "A1", "=SOM(1,E2)");
+    assert_eq!(english(&book, "A1"), "=SUM(1,E2)");
+    for text in ["==SUM(A1,1)", "==SOM(A1;1)"] {
+        assert_eq!(localize_formula(text, "nl"), text);
+        assert_eq!(delocalize_formula(text, "nl"), text);
     }
 }
 

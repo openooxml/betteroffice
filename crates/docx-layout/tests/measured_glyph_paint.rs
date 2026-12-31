@@ -6,7 +6,10 @@ use docx_layout::display_list::{
     build_display_list_value_from_resident_with_fonts,
 };
 use docx_layout::hit::{caret_rect, hit_test, range_rects};
-use ooxml_text::{FontId, FontStore, ShapeDirection, ShapeFeature, shape_with_direction};
+use ooxml_text::{
+    FontId, FontStore, GlyphRunWriter, ShapeDirection, ShapeFeature, shape_with_direction,
+    unpack_glyph_runs,
+};
 use serde_json::{Value, json};
 
 const LATIN: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -59,6 +62,16 @@ struct Built {
 fn build(fixture: &Fixture, runs: Value, attrs: Value, width: f64) -> Built {
     let chain = [fixture.face.to_u32(), fixture.latin.to_u32()];
     let chains = json!({ "face|0|0": chain, "face|0|1": chain });
+    build_with_chains(fixture, runs, attrs, width, chains)
+}
+
+fn build_with_chains(
+    fixture: &Fixture,
+    runs: Value,
+    attrs: Value,
+    width: f64,
+    chains: Value,
+) -> Built {
     let block = json!({ "kind": "paragraph", "id": 0, "runs": runs, "attrs": attrs, "pmStart": 1, "pmEnd": 200 });
     let mut measure_block = block.clone();
     for run in measure_block["runs"].as_array_mut().unwrap() {
@@ -2295,15 +2308,17 @@ fn carets_clicks_and_ranges_follow_the_capitals() {
 }
 
 #[test]
-fn small_capitals_and_capitals_with_an_effect_stay_with_the_browser() {
+fn capitals_with_an_effect_stay_with_the_browser() {
     let fixture = fixture(LATIN);
-    for key in ["smallCaps", "hidden", "textShadow", "textOutline", "emboss"] {
-        let mut run = text_run("Word", 1);
-        run["allCaps"] = json!(key != "smallCaps");
-        run[key] = json!(true);
-        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
-        let list = painted(&fixture, &built);
-        assert_eq!(browser_text(&list).concat(), "Word", "{key}");
+    for caps in ["allCaps", "smallCaps"] {
+        for key in ["hidden", "textShadow", "textOutline", "emboss"] {
+            let mut run = text_run("Word", 1);
+            run[caps] = json!(true);
+            run[key] = json!(true);
+            let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+            let list = painted(&fixture, &built);
+            assert_eq!(browser_text(&list).concat(), "Word", "{caps} {key}");
+        }
     }
 }
 
@@ -2516,4 +2531,412 @@ fn typed_and_made_capitals_have_one_size() {
     let runs = glyph_runs(&list);
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0].size, runs[1].size);
+}
+
+fn small_capitals(text: &str, pm_start: i64) -> Value {
+    let mut run = text_run(text, pm_start);
+    run["smallCaps"] = json!(true);
+    run
+}
+
+fn percentage(run: &GlyphRunPrimitive) -> Option<u8> {
+    run.small_caps_scale.map(|scale| scale.get())
+}
+
+/// The drawing takes the face, the glyphs, the size and the places from the measure.
+fn assert_drawn_as_measured<'a>(
+    built: &Built,
+    list: &'a DisplayList,
+) -> Vec<&'a GlyphRunPrimitive> {
+    assert_eq!(browser_text(list), Vec::<String>::new());
+    let runs = glyph_runs(list);
+    let packed = built.measure["lines"][0]["glyphRuns"].as_str().unwrap();
+    let measured = unpack_glyph_runs(packed).unwrap();
+    assert_eq!(runs.len(), measured.len());
+    for (run, piece) in runs.iter().zip(&measured) {
+        let glyphs: Vec<u32> = piece.glyphs.iter().map(|glyph| glyph.id).collect();
+        assert_eq!((run.font_id, ids(run)), (piece.head.font_id, glyphs));
+        let scale = piece.head.small_caps.then_some(80);
+        assert_eq!(percentage(run), scale, "{}", run.text);
+        assert!(run.small_caps);
+        assert!(run.echo.is_none());
+    }
+    assert_measured_places(built, &runs, FRAG_X);
+    runs
+}
+
+#[test]
+fn a_word_in_small_capitals_is_selected_in_one_piece() {
+    let fixture = fixture(LATIN);
+    for size in [9.0, 10.5, 11.0, 12.0, 14.5] {
+        let [plain, small] = [false, true].map(|small| {
+            let mut runs = [
+                text_run("the ", 1),
+                text_run("Booking", 5),
+                text_run(" end", 12),
+            ];
+            runs.iter_mut()
+                .for_each(|run| run["fontSize"] = json!(size));
+            runs[1]["smallCaps"] = json!(small);
+            painted(
+                &fixture,
+                &build(&fixture, json!(runs), json!({}), FRAG_WIDTH),
+            )
+        });
+        let text: String = glyph_runs(&small)
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect();
+        assert_eq!(text, "the Booking end");
+        for (from, to) in [(5, 12), (6, 7), (5, 8), (1, 16)] {
+            let [wanted, rects] = [&plain, &small].map(|list| range_rects(list, from, to));
+            assert_eq!(
+                (wanted.len(), rects.len()),
+                (1, 1),
+                "{size} pt, {from} to {to}"
+            );
+            assert_eq!(
+                (rects[0].y, rects[0].height),
+                (wanted[0].y, wanted[0].height)
+            );
+        }
+        for at in 1..=16 {
+            let [wanted, caret] = [&plain, &small].map(|list| caret_rect(list, at).unwrap());
+            assert_eq!(
+                (caret.y, caret.height),
+                (wanted.y, wanted.height),
+                "{size} pt, {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn small_capitals_across_a_line_end_are_selected_line_by_line() {
+    let fixture = fixture(LATIN);
+    let text = "Booking Booking Booking";
+    for size in [9.0, 11.0, 12.0] {
+        let [plain, small] = [text_run(text, 1), small_capitals(text, 1)].map(|mut run| {
+            run["fontSize"] = json!(size);
+            let built = build(&fixture, json!([run]), json!({}), size * 7.0);
+            assert_eq!(built.measure["lines"].as_array().unwrap().len(), 3);
+            painted(&fixture, &built)
+        });
+        for (from, to) in [(1, 24), (3, 20), (8, 9), (8, 12)] {
+            let boxes = |list| -> Vec<(f64, f64)> {
+                let rects = range_rects(list, from, to);
+                rects.iter().map(|rect| (rect.y, rect.height)).collect()
+            };
+            assert_eq!(boxes(&small), boxes(&plain), "{size} pt, {from} to {to}");
+        }
+    }
+}
+
+#[test]
+fn small_capitals_are_drawn_as_they_were_measured() {
+    let roboto = include_bytes!("../../../packages/fonts/assets/Roboto-Regular.ttf");
+    let carlito = include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf");
+    for (face, own) in [(LATIN, false), (carlito.as_slice(), false), (roboto, true)] {
+        let fixture = fixture(face);
+        for formatting in [
+            json!({}),
+            json!({ "letterSpacing": 3.0 }),
+            json!({ "letterSpacing": -1.0 }),
+            json!({ "kerningMinPt": 8.0 }),
+            json!({ "ligatures": "all", "contextualAlternates": true }),
+            json!({ "underline": true, "strike": true, "highlight": "#ffff00" }),
+            json!({ "superscript": true }),
+        ] {
+            let text = "Tavern fi, Cafe\u{301} \u{e9}\u{df} 13";
+            let mut run = small_capitals(text, 1);
+            let formatting = formatting.as_object().unwrap();
+            run.as_object_mut().unwrap().extend(formatting.clone());
+            let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+            let list = painted(&fixture, &built);
+            let runs = assert_drawn_as_measured(&built, &list);
+            let source: String = runs.iter().map(|run| run.text.as_str()).collect();
+            assert_eq!(source, text);
+            assert_eq!(
+                runs.iter().any(|run| run.small_caps_scale.is_some()),
+                !own,
+                "{formatting:?}"
+            );
+            assert!(runs.iter().all(|run| run.size == runs[0].size));
+        }
+    }
+}
+
+#[test]
+fn small_letters_become_capitals_of_the_same_face() {
+    let fixture = fixture(LATIN);
+    let run = small_capitals("Booking stra\u{df}e 13", 1);
+    let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    let pieces: Vec<_> = assert_drawn_as_measured(&built, &list)
+        .iter()
+        .map(|run| (run.text.as_str(), percentage(run), run.size, ids(run)))
+        .collect();
+    let capitals = |text: &str| whole_ids(&fixture, text, ShapeDirection::Ltr);
+    assert_eq!(
+        pieces,
+        [
+            ("B", None, 16.0, capitals("B")),
+            ("ooking", Some(80), 16.0, capitals("OOKING")),
+            (" ", None, 16.0, capitals(" ")),
+            ("stra\u{df}e", Some(80), 16.0, capitals("STRASSE")),
+            (" 13", None, 16.0, capitals(" 13")),
+        ]
+    );
+}
+
+#[test]
+fn a_font_with_small_capitals_for_some_letters_scales_the_others() {
+    let montserrat = include_bytes!("../../../packages/fonts/assets/Montserrat-Regular.ttf");
+    let fixture = fixture(montserrat);
+    let run = small_capitals("a\u{431}a", 1);
+    let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let list = painted(&fixture, &built);
+    let small: Vec<bool> = assert_drawn_as_measured(&built, &list)
+        .iter()
+        .map(|run| run.small_caps_scale.is_some())
+        .collect();
+    assert_eq!(small, [false, true, false]);
+}
+
+#[test]
+fn small_capitals_take_the_face_and_the_size_of_their_slot() {
+    let roboto = include_bytes!("../../../packages/fonts/assets/Roboto-Regular.ttf");
+    let fixture = fixture(roboto);
+    let chains =
+        json!({ "face|0|0": [fixture.latin.to_u32()], "other|0|0": [fixture.face.to_u32()] });
+    for (formatting, face, size) in [
+        (
+            json!({ "fontSlots": { "ascii": "Other", "hAnsi": "Other" } }),
+            fixture.face,
+            16.0,
+        ),
+        (
+            json!({ "complexScript": true, "fontSizeCs": 8.4 }),
+            fixture.latin,
+            11.2,
+        ),
+    ] {
+        let mut run = small_capitals("Word", 1);
+        run.as_object_mut()
+            .unwrap()
+            .extend(formatting.as_object().unwrap().clone());
+        let built = build_with_chains(
+            &fixture,
+            json!([run]),
+            json!({}),
+            FRAG_WIDTH,
+            chains.clone(),
+        );
+        let list = painted(&fixture, &built);
+        for run in assert_drawn_as_measured(&built, &list) {
+            assert_eq!(run.font_id, face.to_u32());
+            assert!((run.size - size).abs() < 0.001, "{}", run.size);
+        }
+    }
+}
+
+/// No supplied font has Adlam, so its measured glyphs are made up.
+#[test]
+fn small_capitals_of_a_joining_script_keep_their_measured_size() {
+    let fixture = fixture(LATIN);
+    let run = small_capitals("\u{1e922}\u{1e923}", 1);
+    let mut built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let line = &mut built.input["measured"][0]["measure"]["lines"][0];
+    let mut packed = GlyphRunWriter::default();
+    for mut run in unpack_glyph_runs(line["glyphRuns"].as_str().unwrap()).unwrap() {
+        run.glyphs.iter_mut().for_each(|glyph| glyph.id = 36);
+        packed.push(run.head, &run.glyphs);
+    }
+    line["glyphRuns"] = json!(packed.finish());
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert!(!runs.is_empty());
+    assert!(
+        runs.iter()
+            .all(|run| percentage(run) == Some(80) && ids(run)[0] == 36)
+    );
+}
+
+#[test]
+fn carets_clicks_and_ranges_follow_small_capitals() {
+    let fixture = fixture(LATIN);
+    let text = "Wim Stra\u{df}e";
+    for formatting in [
+        json!({}),
+        json!({ "horizontalScale": 150.0 }),
+        json!({ "horizontalScale": 25.0 }),
+        json!({ "letterSpacing": 4.0 }),
+    ] {
+        let mut run = small_capitals(text, 1);
+        run.as_object_mut()
+            .unwrap()
+            .extend(formatting.as_object().unwrap().clone());
+        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        assert_eq!(browser_text(&list), Vec::<String>::new());
+        let clusters = built.measure["lines"][0]["clusterAdvances"]
+            .as_array()
+            .unwrap();
+        for cluster in clusters {
+            let position = 1 + cluster["startChar"].as_i64().unwrap();
+            let x = FRAG_X + cluster["xOffset"].as_f64().unwrap();
+            let caret = caret_rect(&list, position).unwrap();
+            assert!(
+                (caret.x - x).abs() < 0.01,
+                "{formatting} {position}: {} {x}",
+                caret.x
+            );
+            assert_eq!(hit_test(&list, 0, x + 0.3, caret.y + 5.0), Some(position));
+        }
+        let end: f64 = clusters
+            .iter()
+            .map(|cluster| cluster["advance"].as_f64().unwrap())
+            .sum();
+        let caret = caret_rect(&list, 1 + text.chars().count() as i64).unwrap();
+        assert!(
+            (caret.x - FRAG_X - end).abs() < 0.05,
+            "{formatting}: {} {end}",
+            caret.x
+        );
+    }
+}
+
+#[test]
+fn a_justified_line_of_small_capitals_reaches_its_end() {
+    let fixture = fixture(LATIN);
+    let text = "The Band plays two sets of forty five minutes with a break";
+    let attrs = json!({ "alignment": "justify" });
+    let built = build(&fixture, json!([small_capitals(text, 1)]), attrs, 300.0);
+    assert!(built.measure["lines"].as_array().unwrap().len() > 1);
+    let mut input = built.input.clone();
+    input["layout"]["pages"][0]["fragments"][0]["width"] = json!(300.0);
+    let list = list_of(&fixture, &input);
+    assert_eq!(browser_text(&list).concat().trim(), "");
+    let runs = glyph_runs(&list);
+    let end = runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(move |glyph| (run, glyph)))
+        .filter(|(run, glyph)| {
+            glyph.y == runs[0].glyphs[0].y && !run.text[glyph.cluster as usize..].starts_with(' ')
+        })
+        .map(|(_, glyph)| glyph.x + glyph.advance)
+        .fold(f64::MIN, f64::max);
+    assert!((end - FRAG_X - 300.0).abs() < 0.05, "{end}");
+}
+
+#[test]
+fn capitals_win_over_small_capitals() {
+    let fixture = fixture(LATIN);
+    let field = json!({
+        "kind": "field", "fieldType": "MERGEFIELD", "fallback": "Bz", "fontFamily": "Face",
+        "fontSize": 12.0, "allCaps": true, "smallCaps": true, "pmStart": 1, "pmEnd": 2
+    });
+    let built = build(
+        &fixture,
+        json!([field, text_run("", 2)]),
+        json!({}),
+        FRAG_WIDTH,
+    );
+    let list = painted(&fixture, &built);
+    let runs = glyph_runs(&list);
+    assert_eq!(ids(runs[0]), whole_ids(&fixture, "BZ", ShapeDirection::Ltr));
+    assert_eq!(runs[0].small_caps_scale, None);
+}
+
+#[test]
+fn small_capitals_without_measured_letters_stay_with_the_browser() {
+    let fixture = fixture(NASKH);
+    let field = |text: &str| {
+        json!({
+            "kind": "field", "fieldType": "MERGEFIELD", "fallback": text, "fontFamily": "Face",
+            "fontSize": 12.0, "smallCaps": true, "pmStart": 1, "pmEnd": 2
+        })
+    };
+    for (run, bidi, stays) in [
+        (field("Bz"), false, "Bz"),
+        (field("12"), true, "12"),
+        (small_capitals("\u{645}\u{717}\u{645}", 1), false, "\u{717}"),
+    ] {
+        let built = build(&fixture, json!([run]), json!({ "bidi": bidi }), FRAG_WIDTH);
+        assert_eq!(browser_text(&painted(&fixture, &built)), [stays]);
+    }
+}
+
+#[test]
+fn a_line_without_letter_places_keeps_all_of_its_small_capitals() {
+    let fixture = fixture(LATIN);
+    let run = small_capitals("Booking", 1);
+    let mut built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+    let line = &mut built.input["measured"][0]["measure"]["lines"][0];
+    for places in ["clusterAdvances", "bidiSlices"] {
+        line.as_object_mut().unwrap().remove(places);
+    }
+    assert_eq!(browser_text(&painted(&fixture, &built)), ["Booking"]);
+}
+
+#[test]
+fn scaled_small_capitals_have_one_size() {
+    for (face, text, small) in [
+        (LATIN, "stra\u{df}e", true),
+        (NASKH, "\u{645}\u{64e}\u{631}", false),
+    ] {
+        let fixture = fixture(face);
+        let mut run = small_capitals(text, 1);
+        run["horizontalScale"] = json!(150.0);
+        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        assert_eq!(browser_text(&list), Vec::<String>::new());
+        let expected = small.then_some(80);
+        let runs = glyph_runs(&list);
+        assert!(runs.iter().all(|run| percentage(run) == expected), "{text}");
+        assert!(runs.iter().any(|run| run.glyphs.len() == 2), "{text}");
+    }
+}
+
+#[test]
+fn lines_and_marks_follow_the_size_of_small_capitals() {
+    let fixture = fixture(LATIN);
+    let decorations = |formatting: Value| -> Vec<Value> {
+        let mut run = small_capitals("Word", 1);
+        let marks = json!({ "underline": true, "strike": true, "highlight": "#ffff00" });
+        for part in [formatting, marks] {
+            run.as_object_mut()
+                .unwrap()
+                .extend(part.as_object().unwrap().clone());
+        }
+        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        let primitives = serde_json::to_value(&list.pages[0].primitives).unwrap();
+        let parts = primitives.as_array().unwrap().iter();
+        parts
+            .filter(|part| part["kind"] == "decoration")
+            .map(|part| json!([part["deco"], part["y"], part["h"], part["x"], part["w"]]))
+            .collect()
+    };
+    let complex = json!({ "complexScript": true, "fontSize": 9.0, "fontSizeCs": 36.0 });
+    let drawn = decorations(complex);
+    assert!(drawn.len() >= 3);
+    assert_eq!(drawn, decorations(json!({ "fontSize": 36.0 })));
+}
+
+#[test]
+fn small_capitals_with_a_dashed_outline_stay_with_the_browser() {
+    let fixture = fixture(LATIN);
+    for (dash, stays) in [
+        (json!("sysDash"), true),
+        (json!("solid"), false),
+        (json!(null), false),
+    ] {
+        let mut run = small_capitals("Word", 1);
+        run["modernEffects"] = json!({ "textOutline": { "width": 1.0, "dash": dash } });
+        let built = build(&fixture, json!([run]), json!({}), FRAG_WIDTH);
+        let list = painted(&fixture, &built);
+        let expected = if stays { "Word" } else { "" };
+        assert_eq!(browser_text(&list).concat(), expected, "{dash}");
+    }
 }

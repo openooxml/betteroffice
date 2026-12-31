@@ -124,6 +124,7 @@ pub(super) struct ShapedSegment {
     pub glyph_start: u32,
     pub glyph_end: u32,
     pub level: u8,
+    pub small_caps: bool,
 }
 
 /// The glyphs a run was measured with, kept only under `authoritativeShaping`.
@@ -1553,6 +1554,7 @@ fn prepare_text_run(
                 glyph_start,
                 glyph_end: measured.glyphs.len() as u32,
                 level: seg_level,
+                small_caps: seg_scale < 1.0,
             });
         }
         let mut glyph_clusters = cluster_advances(

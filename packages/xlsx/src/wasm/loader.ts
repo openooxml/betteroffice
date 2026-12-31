@@ -8,6 +8,7 @@ import type { ChartInfo, ChartMutation, ChartResizeEdges } from '../charts';
  */
 
 import type { XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from '../definedNames';
+import type { FormulaLanguageOptions } from './formulaLanguage';
 import initWasmModule, {
   XlsxDocument,
   XlsxSnapshotBuilder,
@@ -387,7 +388,7 @@ export interface DataValidationRule {
     'greaterThan' | 'lessThan' | 'greaterThanOrEqual' | 'lessThanOrEqual';
   /** Typed list entries, at most 255 characters together; otherwise a list reads `formula1`. */
   values?: string[];
-  /** A bound, a list's range or a custom formula; relative references are read from the first cell. */
+  /** A bound, a list's range or a custom formula; relative references are read from the top left corner of its cells. */
   formula1?: string;
   /** The second bound of `between` and `notBetween`. */
   formula2?: string;
@@ -756,6 +757,16 @@ export interface WorkbookHandle extends CollaborationReplica {
    * `@betteroffice/xlsx-native`.
    */
   renderPng(target: XlsxPngTarget, options?: XlsxPngOptions): Promise<Uint8Array>;
+  /** @internal */
+  exportPdf?(optionsJson: string): Promise<{
+    bytes: Uint8Array;
+    warnings: Array<{
+      page: number | null;
+      kind: 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'cell_comments_unsupported' | 'print_errors_unsupported' | 'other';
+      name: string | null;
+    }>;
+    pageSources: Array<{ sheet: number; page: number }>;
+  }>;
   /**
    * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
    * @internal
@@ -1065,7 +1076,7 @@ export function openWorkbookPeer(
 }
 
 function openWorkbookInternal(
-  bytes: Uint8Array, options: OpenWorkbookOptions, hydration?: string
+  bytes: Uint8Array, options: FormulaLanguageOptions, hydration?: string
 ): WorkbookHandle {
   if (options.calculation !== undefined) {
     validateCalculationContext(options.calculation);
@@ -1081,22 +1092,25 @@ function openWorkbookInternal(
   }
   requireInitialized();
   const collaborativeClientId = resolveCollaborativeClientId(options);
+  const { calculation, formulaLocale } = options;
+  const context = formulaLocale ? { ...calculation, formulaLocale } : calculation;
   let doc: XlsxDocument;
   try {
     if (hydration !== undefined) {
       doc = (XlsxDocument as PeerDocumentConstructor).openWithPeerHydrationJson(bytes, hydration);
     } else if (options.recalculate === 'stale') {
       doc = XlsxDocument.openRecalculatingStale(
-        bytes, options.calculation === undefined ? undefined : JSON.stringify(options.calculation)
+        bytes, context === undefined ? undefined : JSON.stringify(context)
       );
-    } else if (options.calculation !== undefined) {
+    } else if (collaborativeClientId !== undefined) {
+      doc = XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      if (context) (doc as CalculationDocument).setCalculationContextJson(JSON.stringify(context));
+    } else if (context !== undefined) {
       doc = (XlsxDocument as CalculationDocumentConstructor).openWithCalculationJson(
-        bytes, JSON.stringify(options.calculation)
+        bytes, JSON.stringify(context)
       );
     } else {
-      doc = collaborativeClientId === undefined
-        ? XlsxDocument.open(bytes)
-        : XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      doc = XlsxDocument.open(bytes);
     }
   } catch (e) {
     throw toError(e);
@@ -1694,6 +1708,11 @@ function wrapWorkbookDocument(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
+  if (engineKind === 'native') {
+    type PdfResult = Awaited<ReturnType<NonNullable<WorkbookHandle['exportPdf']>>>;
+    const native = doc as XlsxDocument & { exportPdf(optionsJson: string): PdfResult };
+    handle.exportPdf = async (optionsJson) => wasmCall(() => native.exportPdf(optionsJson));
+  }
   displayListJsonReaders.set(handle, (viewport, sheet) => {
     const json = wasmCall(() => displayListJson(viewport, sheet));
     if (!displayCapWarned && json.includes('"truncated":true')) {

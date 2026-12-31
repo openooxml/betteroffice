@@ -606,8 +606,18 @@ test('every change gives the deck as it is through random edits', async () => {
           insertSlide: () => ({ kind: 'insertSlide', payload: { ...base, index: random(now.slides.length + 1) } }),
           deleteSlide: () => now.slides.length > 1 ? invoke('deleteSlide', slide!.id) : undefined,
           moveSlide: () => slide && invoke('moveSlide', slide.id, random(now.slides.length)),
+          hideSlide: () => slide && invoke('setSlideHidden', slide.id, random(2) === 0),
+          group: () => {
+            const members = slide?.shapes.filter((item) => !item.graphic).slice(-2) ?? [];
+            return members.length > 1 ? invoke('groupShapes', slide!.id, members.map((item) => item.id)) : undefined;
+          },
+          ungroup: () => {
+            const group = slide?.shapes.find((item) => item.kind === 'group');
+            return group && invoke('ungroupShapes', slide!.id, group.id);
+          },
           duplicateSlide: () => slide && invoke('duplicateSlide', slide.id, random(now.slides.length + 1)),
           notes: () => slide && invoke('setSlideNotes', slide.id, `notes ${step}`),
+          slideSize: () => invoke('setSlideSize', pick([9144000, 9906000, 12192000]), 6858000),
           picture: () => slide && invoke('addPicture', slide.id, { name: 'Picture', rect, contentType: 'image/png',
             mediaBase64: pick([pixel, otherPixel]) }),
           textBox: () => slide && invoke('addTextBox', slide.id, draft),
@@ -635,13 +645,14 @@ test('every change gives the deck as it is through random edits', async () => {
           accept: () => proposal && invoke('acceptProposal', proposal.id, { force: true }),
           reject: () => proposal && invoke('rejectProposal', proposal.id),
           peer: () => {
-            peer ??= host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 9001);
+            peer ??= host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), pick([9001, 101])!);
             const theirs = JSON.parse(peer.snapshotJson()) as DeckSnapshot;
             const vector = peer.encodeStateVector();
             for (let edit = random(3); edit >= 0; edit -= 1) {
               const target = pick(theirs.slides)!;
               const text = pick(pick(target.shapes)?.textStories ?? [])?.id;
-              if (random(2) && text) peer.insertTextJson(JSON.stringify({ storyId: text, index: 0, text: 'peer', style: {} }));
+              if (!random(5)) peer.setSlideSizeJson(JSON.stringify({ width: pick([9144000, 9906000]), height: 6858000 }));
+              else if (random(2) && text) peer.insertTextJson(JSON.stringify({ storyId: text, index: 0, text: 'peer', style: {} }));
               else if (random(3)) peer.setSlideNotesJson(JSON.stringify({ slideId: target.id, text: `peer ${step}` }));
               else peer.addPictureJson(JSON.stringify({ slideId: target.id, name: 'Peer', rect, contentType: 'image/png', mediaBase64: pixel }));
             }
@@ -691,8 +702,8 @@ test('every change gives the deck as it is through random edits', async () => {
   if (process.env.PPTX_CHANGE_SEQUENCES) console.log('CHANGES', JSON.stringify({ first, sequences, partial, whole, committed: Object.fromEntries(committed) }));
   expect(whole).toBe(0);
   expect(partial).toBeGreaterThan(sequences);
-  if (sequences >= 25) for (const name of ['type', 'erase', 'undo', 'redo', 'insertSlide', 'deleteSlide', 'moveSlide', 'duplicateSlide', 'notes',
-    'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
+  if (sequences >= 25) for (const name of ['type', 'erase', 'undo', 'redo', 'insertSlide', 'deleteSlide', 'moveSlide', 'hideSlide', 'group',
+    'ungroup', 'duplicateSlide', 'notes', 'slideSize', 'picture', 'textBox', 'removeShape', 'rotate', 'table', 'batch', 'comment', 'accept', 'peer', 'restart']) {
     expect(committed.get(name) ?? 0, name).toBeGreaterThan(0);
   }
 }, Number(process.env.PPTX_CHANGE_SEQUENCES ?? 25) * 2000);
@@ -1191,6 +1202,29 @@ test('command frames reuse metadata until activation or topology changes', async
     expect(metadata).toHaveBeenCalledTimes(2);
     expect(activated.outcomes[0]?.status).toBe('applied');
   } finally { metadata.mockRestore(); await host.dispose(); }
+});
+
+test('a hidden slide is marked in the slide list, by a command, a batch and undo', async () => {
+  const host = await open();
+  try {
+    const slideId = host.state.slides[1]!.id;
+    const none = host.state.slides.map(() => false);
+    const only = host.state.slides.map((slide) => slide.id === slideId);
+    const hidden = (reply: PresentationCommandAck) => reply.slides?.map((slide) => slide.hidden === true);
+    const command = (basis: Parameters<typeof envelope>[0], seq: number, intent: PresentationCommandIntent) =>
+      host.rpc.call.command(envelope(basis, seq, intent));
+    const hide: PresentationCommandIntent = {
+      kind: 'invoke', payload: { ...input, method: 'setSlideHidden', args: [slideId, true] },
+    };
+    const invoked = await command(host.state, 1, hide);
+    expect(hidden(invoked)).toEqual(only);
+    const undone = await command(invoked, 2, { kind: 'undo', payload: input });
+    expect(hidden(undone)).toEqual(none);
+    const batched = await command(undone, 3, { kind: 'applyEdits', payload: { ...input, request: {
+      expectVersion: undone.version, steps: [{ op: 'setSlideHidden', target: { slideId }, hidden: true }],
+    } } });
+    expect(hidden(batched)).toEqual(only);
+  } finally { await host.dispose(); }
 });
 
 test('invoke setSlideLayout publishes slide metadata through undo and redo', async () => {

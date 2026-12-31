@@ -6,6 +6,9 @@
     "failed": "無法編輯。請下載復原的簡報。",
     "disabled": "此編輯模式無法使用此功能。",
     "recovery": "下載復原的簡報",
+    "recoveryFailed": "無法下載復原的簡報。請再試一次。",
+    "recoveryIncomplete": "您最近的變更可能遺漏。",
+    "recoveryOlder": "無法復原最近的變更。您可以下載 {time} 時的簡報。",
     "image": "正在準備圖片"
   },
   "toolbar": {
@@ -190,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "版面配置已變更",
     "backgroundChanged": "背景已變更",
+    "slideHidden": "已隱藏投影片",
+    "slideShown": "已顯示投影片",
     "rowInserted": "已插入列",
     "rowDeleted": "已刪除列",
     "columnInserted": "已插入欄",

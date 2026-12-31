@@ -1126,7 +1126,7 @@ impl FieldSpans {
         source: &XmlElement,
         table: &Table,
         edits: &SourceEdits<'_>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
     ) {
         let rows = table_part_elements(source, "tr");
         if rows.len() != table.rows.len() {
@@ -1157,7 +1157,7 @@ impl FieldSpans {
         table: &Table,
         opener: ProjectedOpening<'_>,
         edits: &SourceEdits<'_>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
     ) {
         let Some((target, run)) = table_closing_run(source) else {
             return;
@@ -1205,7 +1205,7 @@ impl FieldSpans {
         source: &[(Vec<u32>, &XmlElement)],
         model: &[BlockContent],
         edits: &SourceEdits<'_>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
         boundary: StoryBoundary,
     ) {
         let mut paragraphs: Vec<_> = source
@@ -1339,7 +1339,7 @@ impl FieldSpans {
         next: Option<usize>,
         model_groups: &[usize],
         patch: Option<&ParagraphPatchV1>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
     ) {
         let Some(owner) = matches[opening.block] else {
             return;
@@ -1404,7 +1404,7 @@ impl FieldSpans {
         text: &str,
         removed_to: Option<&XmlElement>,
         patch: Option<&ParagraphPatchV1>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
     ) {
         let removed = removed_to.is_some();
         let writes_opener = selected(source_opener, opener);

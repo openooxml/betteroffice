@@ -9,7 +9,7 @@ import {
 import { preloadEditWasm } from '../wasm/edit';
 import { compare_docx_native } from '../wasm/generated/edit/docx_edit.js';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { preloadProjectionWasm } from './projectionParity.support';
+import { preloadEditGlue } from './projectionParity.support';
 
 interface Case {
   name: string;
@@ -95,7 +95,7 @@ function differences(native: Uint8Array, typescript: Uint8Array): string[] {
 
 beforeAll(async () => {
   const wasm = (path: string) => new Uint8Array(readFileSync(resolve(import.meta.dir, path)));
-  await preloadProjectionWasm();
+  await preloadEditGlue();
   await preloadEditWasm(wasm('../wasm/generated/edit/docx_edit_bg.wasm'));
   await preloadOpcWasm(wasm('../wasm/generated/opc/ooxml_opc_bg.wasm'));
 }, 30_000);

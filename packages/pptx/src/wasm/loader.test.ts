@@ -20,6 +20,7 @@ import {
   PresentationPeerError,
   presentationPeerHydration,
   registerPresentationPeerFonts,
+  presentationMetadata,
 } from './loader';
 
 const root = resolve(import.meta.dir, '../../../..');
@@ -131,6 +132,42 @@ test('worker handles without retained source still edit and save but cannot fork
     try { expect(forked.snapshot()).toEqual(retained.snapshot()); } finally { forked.dispose(); }
     expect(retained.layouts().length).toBeGreaterThan(0);
   } finally { retained.dispose(); }
+});
+
+test('a hidden slide survives saving, and undo, redo and proposals change it back', () => {
+  const source = openPresentation(fixture, { clientId: 9304 });
+  try {
+    const before = source.snapshot();
+    const slideId = before.slides[0]!.id;
+    const hidden = (handle: typeof source) => {
+      const read = handle.readContent();
+      if (!read.ok) throw new Error(read.failure.message);
+      return read.slides[0]!.hidden;
+    };
+    expect(hidden(source)).toBe(false);
+    expect(source.setSlideHidden(slideId, true)).toEqual({ slideId, before: false, after: true });
+    const reopened = openPresentation(source.save(), { clientId: 9305 });
+    try {
+      expect(hidden(reopened)).toBe(true);
+      expect(reopened.snapshot().slides.map((slide) => slide.hidden === true).indexOf(true)).toBe(0);
+      expect(presentationMetadata(reopened).slides[0]!.hidden).toBe(true);
+      reopened.setSlideHidden(reopened.snapshot().slides[0]!.id, false);
+      expect(hidden(reopened)).toBe(false);
+      expect(reopened.snapshot().slides[0]!.hidden).toBeNull();
+      expect(presentationMetadata(reopened).slides[0]!.hidden).toBeUndefined();
+      reopened.setCollaborative();
+      expect(() => reopened.setSlideHidden(reopened.snapshot().slides[0]!.id, true)).toThrow('collaborative mode');
+    } finally { reopened.dispose(); }
+    source.undo();
+    expect(source.snapshot()).toEqual(before);
+    source.redo();
+    expect(hidden(source)).toBe(true);
+    const proposal = source.propose('agent', null, [{ type: 'setSlideHidden', slideId, hidden: false }]);
+    expect(hidden(source)).toBe(true);
+    source.acceptProposal(proposal.id);
+    expect(hidden(source)).toBe(false);
+    expect(() => source.setSlideHidden('missing', true)).toThrow('missing');
+  } finally { source.dispose(); }
 });
 
 test('ordinary text deletion refuses paragraph joins without changing state or history', () => {
@@ -952,6 +989,44 @@ function oneCallPerWord(
   return calls;
 }
 
+test('a group of shapes renders the same, synchronizes, reopens and comes apart again', () => {
+  const fonts = [{ family: 'Liberation Sans', bytes: fontBytes }];
+  const source = openPresentation(fixture, { clientId: 9421, fonts });
+  const peer = openPresentation(fixture, { clientId: 9422, fonts });
+  const top = (deck: PresentationHandle, count: number) => deck.snapshot().slides[0]!.shapes.slice(-count);
+  try {
+    const slideId = source.snapshot().slides[0]!.id;
+    const pair = [0, 1_000_000].map((x) => source.addShape(slideId, {
+      name: `Card ${x}`, geometry: 'rect', rect: { x, y: 0, width: 500_000, height: 500_000 },
+    }).shapeId);
+    const before = top(source, 2);
+    const primitives = () => JSON.parse(JSON.stringify(source.layoutSlide(0).primitives,
+      (_, value) => typeof value === 'number' ? Math.round(value * 1000) / 1000 : value));
+    const drawn = primitives();
+    const { shapeId } = source.groupShapes(slideId, pair);
+    const group = top(source, 1)[0]!;
+    expect([group.id, group.kind, group.width]).toEqual([shapeId, 'group', 1_500_000]);
+    expect(group.children.map((child) => child.id)).toEqual(pair);
+    expect(primitives()).toEqual(drawn);
+    peer.applyUpdate(source.encodeStateAsUpdate());
+    expect(peer.snapshot()).toEqual(source.snapshot());
+    const reopened = openPresentation(source.save(), { clientId: 9423, fonts });
+    try { expect(top(reopened, 1)[0]!.children.map((child) => child.name)).toEqual(['Card 0', 'Card 1000000']); }
+    finally { reopened.dispose(); }
+    expect(source.ungroupShapes(slideId, shapeId)).toEqual({ slideId, shapeId, shapeIds: pair });
+    expect(top(source, 2)).toEqual(before);
+
+    const batch = source.applyEdits({ expectVersion: source.version(), steps: [
+      { op: 'groupShapes', target: { slideId }, shapeIds: pair },
+    ] });
+    expect(batch.ok && batch.receipts[0]!.target).toEqual({ kind: 'shape', slideId, shapeId: top(source, 1)[0]!.id });
+    const proposal = source.propose('agent', null, [{ type: 'ungroupShapes', slideId, shapeId: top(source, 1)[0]!.id }]);
+    expect(source.acceptProposal(proposal.id).applied).toBe(true);
+    expect(top(source, 2)).toEqual(before);
+    expect(() => source.groupShapes(slideId, [pair[0]!])).toThrow('at least two shapes');
+  } finally { source.dispose(); peer.dispose(); }
+});
+
 test('inserted pictures render, synchronize, arrange and reopen with their bytes', () => {
   const source = openPresentation(fixture, { clientId: 9401, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }] });
   const peer = openPresentation(fixture, { clientId: 9402, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }] });
@@ -981,6 +1056,39 @@ test('inserted pictures render, synchronize, arrange and reopen with their bytes
       expect(picture.name).toBe('Shared picture');
       expect(reopened.mediaBytes(picture.mediaPartPath!)).toEqual(bytes);
     } finally { reopened.dispose(); }
+  } finally { source.dispose(); peer.dispose(); }
+});
+
+test('a new table renders, takes text and rows, synchronizes and reopens', () => {
+  const fonts = [{ family: 'Liberation Sans', bytes: fontBytes }];
+  const source = openPresentation(fixture, { clientId: 9411, fonts });
+  const peer = openPresentation(fixture, { clientId: 9412, fonts });
+  const texts = (deck: PresentationHandle) => deck.snapshot().slides[0]!.shapes.slice(-1)[0]!.textStories
+    .map((story) => story.paragraphs.map((paragraph) => paragraph.runs.map((run) => run.text).join('')).join('\n'));
+  try {
+    const slideId = source.snapshot().slides[0]!.id;
+    const rect = { x: 0, y: 0, width: 6_000_000, height: 1_000_000 };
+    const { shapeId } = source.addTable(slideId, { rect, rows: 2, columns: 2, cells: [['Region', 'Q1']] });
+    const added = source.snapshot().slides[0]!.shapes.slice(-1)[0]!;
+    expect([added.id, added.kind, added.name]).toEqual([shapeId, 'graphicFrame', 'Table']);
+    source.insertText(`story:${shapeId}:table:1:0`, 0, 'North', {});
+    expect(source.layoutSlide(0).primitives.some((primitive) => primitive.shapeId === shapeId)).toBe(true);
+    peer.applyUpdate(source.encodeStateAsUpdate());
+    expect(peer.snapshot()).toEqual(source.snapshot());
+    source.insertTableRow(slideId, shapeId, 1, 'after', ['South']);
+    expect(texts(source)).toEqual(['Region', 'Q1', 'North', '', 'South', '']);
+    const reopened = openPresentation(source.save(), { clientId: 9413, fonts });
+    try { expect(texts(reopened)).toEqual(texts(source)); } finally { reopened.dispose(); }
+
+    const batch = source.applyEdits({ expectVersion: source.version(), steps: [
+      { op: 'addTable', target: { slideId }, draft: { rect, rows: 1, columns: 1 } },
+    ] });
+    const newest = source.snapshot().slides[0]!.shapes.slice(-1)[0]!.id;
+    expect(batch.ok && batch.receipts[0]!.target).toEqual({ kind: 'shape', slideId, shapeId: newest });
+    const proposal = source.propose('agent', null, [{ type: 'addTable', slideId, draft: { rect, rows: 1, columns: 2 } }]);
+    expect(source.acceptProposal(proposal.id).applied).toBe(true);
+    expect(texts(source)).toEqual(['', '']);
+    expect(() => source.addTable(slideId, { rect, rows: 0, columns: 1 })).toThrow('1 to 75 rows');
   } finally { source.dispose(); peer.dispose(); }
 });
 
@@ -1715,5 +1823,28 @@ test('adds native lines and dashed/arrowed strokes with zero-axis resize, propos
       expect(savedEdge.outline?.style).toBe('dot');
       expect(savedEdge.outline?.tailEnd?.type).toBe('stealth');
     } finally { reopened.dispose(); }
+  } finally { source.dispose(); }
+});
+
+test('a new slide size reaches the layout, survives saving, and undoes', () => {
+  const source = openPresentation(fixture, { clientId: 9306 });
+  try {
+    const before = source.snapshot();
+    const wide = source.layoutSlide(0);
+    const size = { width: before.widthEmu, height: before.heightEmu };
+    expect(source.setSlideSize(9_144_000, 9_144_000)).toEqual({ before: size, after: { width: 9_144_000, height: 9_144_000 } });
+    const square = source.layoutSlide(0);
+    expect(square.width).toBe(square.height);
+    expect(source.snapshot().slides).toEqual(before.slides);
+    const reopened = openPresentation(source.save(), { clientId: 9307 });
+    try {
+      expect(reopened.snapshot()).toMatchObject({ widthEmu: 9_144_000, heightEmu: 9_144_000 });
+    } finally { reopened.dispose(); }
+    expect(source.historyStep('undo')).toMatchObject({ applied: true, deckSizeChanged: true });
+    expect(source.snapshot()).toEqual(before);
+    expect(source.layoutSlide(0)).toEqual(wide);
+    source.redo();
+    expect(source.snapshot().widthEmu).toBe(9_144_000);
+    expect(() => source.setSlideSize(1, 9_144_000)).toThrow('914400 to 51206400');
   } finally { source.dispose(); }
 });

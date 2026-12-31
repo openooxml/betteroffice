@@ -75,7 +75,13 @@ impl DeckSession {
             pptx_parse::slide_theme(package, source_path.as_deref(), layout_path.as_deref());
         let parents =
             SlideParents::resolve(package, source_path.as_deref(), layout_path.as_deref());
-        let shape = shape_parts(&required_map(&txn, SHAPES)?, &txn, shape_id, Some(&theme))?;
+        let mut shape = shape_parts(&required_map(&txn, SHAPES)?, &txn, shape_id, Some(&theme))?;
+        if shape.snapshot.source_id == 0 {
+            shape.snapshot.graphic = crate::deck::graphic_json(&txn, shape_id)?
+                .map(|json| serde_json::from_str(&json))
+                .transpose()
+                .map_err(|error| EditError::Json(error.to_string()))?;
+        }
         if !shape.story_ids.iter().any(|id| id == story_id) {
             return Err(EditError::StoryNotFound(story_id.to_owned()));
         }
@@ -313,16 +319,25 @@ pub(crate) fn cell_formatting<'a>(
     package: &'a PptxPackage,
     master: Option<&SlideMaster>,
     node: Option<&'a ShapeNode>,
-    shape: &crate::ShapeSnapshot,
+    shape: &'a crate::ShapeSnapshot,
     story_id: &str,
 ) -> Option<(&'a TextBody, TextBody)> {
-    let ShapeNode::GraphicFrame(frame) = node? else {
+    let (data, [row, column]) = if shape.source_id == 0 && shape.graphic.is_some() {
+        let pptx_parse::TextTarget::TableCell { row, cell } =
+            crate::save::text_target(story_id, &shape.id).ok()?
+        else {
+            return None;
+        };
+        (shape.graphic.as_ref()?, [row, cell])
+    } else {
+        let ShapeNode::GraphicFrame(frame) = node? else {
+            return None;
+        };
+        (&frame.data, crate::table::source_cell(shape, story_id)?)
+    };
+    let GraphicFrameData::Table(table) = data else {
         return None;
     };
-    let GraphicFrameData::Table(table) = &frame.data else {
-        return None;
-    };
-    let [row, column] = crate::table::source_cell(shape, story_id)?;
     let cell = table.rows.get(row)?.cells.get(column)?;
     let style = table
         .properties
@@ -772,15 +787,20 @@ pub(crate) fn is_title_placeholder(placeholder: Option<&Placeholder>) -> bool {
     })
 }
 
-pub(crate) fn slide_hidden(package: &PptxPackage, source_path: Option<&str>) -> Option<bool> {
-    match source_path {
+/// Whether a slide is left out of a slide show: `edit`, or the source part's `show`.
+pub(crate) fn slide_hidden(
+    package: &PptxPackage,
+    source_path: Option<&str>,
+    edit: Option<bool>,
+) -> Option<bool> {
+    edit.or_else(|| match source_path {
         None => Some(false),
         Some(path) => package
             .slides
             .iter()
             .find(|slide| slide.part_path == path)
             .and_then(|slide| slide.hidden),
-    }
+    })
 }
 
 pub(crate) fn shape_cascade<'a>(

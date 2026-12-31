@@ -223,6 +223,17 @@ describe('presentation sessions', () => {
     }
   });
 
+  test('a slide size batch updates the session size', async () => {
+    const worker = await session(9702);
+    try {
+      const size = { width: 9_144_000, height: 6_858_000 };
+      expect(await worker.call.applyEdits({ expectVersion: await worker.call.version(),
+        steps: [{ op: 'setSlideSize', size }] })).toMatchObject({ ok: true, applied: true });
+      expect(await worker.call.slideSize()).toEqual(size);
+      expect(worker.state).toMatchObject({ size, version: 1, dirty: true });
+    } finally { await worker.dispose(); }
+  });
+
   test('matches main-thread projections, reads, edits and saved bytes', async () => {
     const main = openPresentation(fixture, {
       clientId: 9701, fonts: [{ family: 'Liberation Sans', bytes: fontBytes }],
