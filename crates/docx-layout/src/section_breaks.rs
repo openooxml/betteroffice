@@ -145,7 +145,7 @@ fn js_math_round(x: f64) -> f64 {
 
 // Two page sizes cannot share one physical sheet. Sizes are compared after
 // rounding, matching the host's numeric semantics.
-fn page_size_differs(current: &Size, next: &Size) -> bool {
+pub(crate) fn page_size_differs(current: &Size, next: &Size) -> bool {
     js_math_round(next.w) != js_math_round(current.w)
         || js_math_round(next.h) != js_math_round(current.h)
 }

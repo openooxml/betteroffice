@@ -23,7 +23,7 @@ pub(crate) const DIRECTION_SCOPES: &str = "directionScopes";
 
 pub(crate) const PROTECTED_ATTRS: [&str; 5] = [INS, DEL, HYPERLINK, RPR_CHANGE, DIRECTION_SCOPES];
 
-const STRUCTURAL_ATTRS: [&str; 1] = ["fieldResult"];
+pub(crate) const STRUCTURAL_ATTRS: [&str; 1] = ["fieldResult"];
 
 /// Word's closed highlight palette keyed by exact uppercase hex.
 const HIGHLIGHT_HEX_TO_NAME: [(&str, &str); 16] = [

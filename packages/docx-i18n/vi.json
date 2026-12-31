@@ -654,6 +654,8 @@
       "bottom": "Đường viền dưới",
       "left": "Đường viền trái",
       "right": "Đường viền phải",
+      "diagonalDown": "Đường viền chéo xuống",
+      "diagonalUp": "Đường viền chéo lên",
       "styleAriaLabel": "Kiểu đường viền",
       "tooltip": "Đường viền"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "Nhận xét đã giải quyết",
     "comment": "Nhận xét"
   },
+  "connection": {
+    "ended": "Đã mất kết nối.",
+    "notShared": "Những người khác sẽ không thấy nội dung bạn nhập lúc này.",
+    "saveCopy": "Hãy lưu một bản sao trước.",
+    "connectAgain": "Kết nối lại"
+  },
   "editor": {
     "toggleCommentsSidebar": "Bật/tắt thanh bên nhận xét",
     "showDocumentOutline": "Hiển thị dàn ý tài liệu",
@@ -743,8 +751,9 @@
     "linkCopied": "Đã sao chép liên kết vào bảng tạm",
     "pasteFailed": "Không thể hoàn tất thao tác dán. Không có gì thay đổi.",
     "cutRefused": "Vùng chọn chứa đối tượng không thể cắt. Không có gì thay đổi.",
-    "failedToSave": "Không thể lưu tài liệu",
+    "failedToSave": "Không thể lưu tài liệu. Các thay đổi của bạn vẫn còn ở đây.",
     "documentInput": "Đầu vào tài liệu",
+    "leaveDocument": "Để chuyển tiêu điểm ra khỏi tài liệu, nhấn rồi thả phím Esc, sau đó nhấn Tab, hoặc nhấn đồng thời Shift và Tab để quay lại.",
     "documentPreview": "Xem trước tài liệu",
     "closeNote": "Đóng ghi chú",
     "recoverableText": "Văn bản tài liệu có thể khôi phục",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "Xóa mục"
   },
   "commands": {
+    "insertFootnote": "Chèn cước chú",
+    "deleteFootnote": "Xóa cước chú",
     "paragraphStyle": "Kiểu đoạn văn",
     "fontFamily": "Phông chữ",
     "imageWrap": "Bao quanh văn bản",

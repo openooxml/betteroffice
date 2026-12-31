@@ -29,6 +29,12 @@ test('validates number separators for typed input and viewport frames', () => {
   }
 });
 
+test('accepts a language tag for formulas', () => {
+  const valid = (formulaLocale: unknown) => validFormatConventions({ decimal: '.', group: ',', formulaLocale });
+  for (const tag of [undefined, 'nl', 'nl-NL']) expect(valid(tag)).toBe(true);
+  for (const tag of ['', 'n', 'nl_NL', 'x'.repeat(36), 1, null]) expect(valid(tag)).toBe(false);
+});
+
 test('bounds date patterns and names in commands', () => {
   const dates = { language: 'de', shortDate: 'dd.mm.yyyy', longDate: 'dddd, d. mmmm yyyy', time: 'hh:mm:ss' };
   const valid = (fields: unknown) => validFormatConventions({ decimal: ',', group: '.', dates: fields });

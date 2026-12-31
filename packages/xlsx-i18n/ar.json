@@ -220,6 +220,12 @@
     "moveSheetLeft": "نقل إلى اليسار",
     "moveSheetRight": "نقل إلى اليمين"
   },
+  "connection": {
+    "ended": "انقطع الاتصال.",
+    "notShared": "لن يرى الآخرون ما تكتبه الآن.",
+    "saveCopy": "احفظ نسخة أولًا.",
+    "connectAgain": "إعادة الاتصال"
+  },
   "editor": {
     "appLabel": "محرر جدول البيانات",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,13 @@
     "openErrorDescription": "قد يكون الملف تالفًا، أو يستخدم شيئًا لا يستطيع هذا المحرر قراءته بعد.",
     "stoppedError": "واجه المحرر مشكلة",
     "stoppedErrorDescription": "أعد فتح المصنف لمتابعة التحرير.",
+    "recoveryDescription": "التحرير غير متاح. قم بتنزيل المصنف المسترد للاحتفاظ بتغييراتك.",
+    "downloadRecovery": "تنزيل المصنف المسترد",
+    "recoveryIncomplete": "قد يكون آخر نص كتبته مفقودًا.",
     "loadError": "تعذر تحميل المحرر",
     "loadErrorDescription": "تحقق من اتصالك، ثم أعد تحميل الصفحة.",
+    "failedToSave": "تعذر حفظ المصنف. لا تزال تغييراتك هنا.",
+    "slowSave": "يستغرق الحفظ وقتًا أطول من المعتاد.",
     "reloadPage": "إعادة تحميل الصفحة",
     "showDetails": "إظهار التفاصيل",
     "openPrompt": "فتح ملف XLSX",

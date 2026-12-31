@@ -654,6 +654,8 @@
       "bottom": "Obramowanie dolne",
       "left": "Obramowanie lewe",
       "right": "Obramowanie prawe",
+      "diagonalDown": "Obramowanie ukośne w dół",
+      "diagonalUp": "Obramowanie ukośne w górę",
       "styleAriaLabel": "Styl obramowania",
       "tooltip": "Obramowania"
     },
@@ -729,6 +731,12 @@
     "resolvedComment": "Rozwiązany komentarz",
     "comment": "Komentarz"
   },
+  "connection": {
+    "ended": "Utracono połączenie.",
+    "notShared": "Inni nie zobaczą tego, co teraz wpiszesz.",
+    "saveCopy": "Najpierw zapisz kopię.",
+    "connectAgain": "Połącz ponownie"
+  },
   "editor": {
     "toggleCommentsSidebar": "Przełącz panel komentarzy",
     "showDocumentOutline": "Pokaż konspekt dokumentu",
@@ -743,8 +751,9 @@
     "linkCopied": "Skopiowano łącze do schowka",
     "pasteFailed": "Nie udało się ukończyć wklejania. Nic nie zostało zmienione.",
     "cutRefused": "Zaznaczenie zawiera obiekty, których nie można wyciąć. Nic nie zostało zmienione.",
-    "failedToSave": "Nie udało się zapisać dokumentu",
+    "failedToSave": "Nie udało się zapisać dokumentu. Zmiany nadal tu są.",
     "documentInput": "Dane wejściowe dokumentu",
+    "leaveDocument": "Aby przenieść fokus poza dokument, naciśnij i zwolnij klawisz Esc, a następnie naciśnij Tab, lub jednocześnie Shift i Tab, aby wrócić.",
     "documentPreview": "Podgląd dokumentu",
     "closeNote": "Zamknij przypis",
     "recoverableText": "Tekst dokumentu do odzyskania",
@@ -830,6 +839,8 @@
     "removeRepeatingItem": "Usuń element"
   },
   "commands": {
+    "insertFootnote": "Wstaw przypis dolny",
+    "deleteFootnote": "Usuń przypis dolny",
     "paragraphStyle": "Styl akapitu",
     "fontFamily": "Czcionka",
     "imageWrap": "Zawijanie tekstu",

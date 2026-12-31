@@ -1,5 +1,198 @@
 # @betteroffice/docx-react
 
+## 0.8.1
+
+### Patch Changes
+
+- c08eef2: In a shared document, resolving, deleting and answering a comment now work while somebody else is typing. An answer keeps its text until it was added, and the editor says so when a comment action could not be done.
+- 098ceb6: The first bold or italic text in a DOCX file no longer throws the line out of place while its font loads. Text typed with bold or italic already on now loads that font too.
+- c88ab3e: A picture copied from a web page keeps its alternative text when it is pasted into a DOCX document.
+- 39d9dfc: A reply that is refused after you left its document no longer shows its notice over the next one.
+- cb113ff: When the download of the editor engine fails on the network, it is tried once more. If the engine still cannot be loaded, the editor says so and offers to reload the page, instead of saying that the file may be damaged.
+- 1dd03ba: When saving by key, button or command fails, the page now says that the file could not be saved and your changes are still here. A complete translation of your own may leave the new text out; it then shows in English.
+- 1dd03ba: Inside a shadow root, for example in a web component, the menus of the Word and Excel editors take the mouse, and the Word editor's shortcuts work. A field of your own in Word's toolbar keeps its own undo, also in a web component.
+- a019540: On a line behind a table, selecting words by mouse or keys no longer takes the table along unseen. Backspace at the start of a line behind a block content control, such as a table of contents, no longer deletes the control.
+- Updated dependencies [d2a0bfd]
+- Updated dependencies [67bc0a0]
+- Updated dependencies [098ceb6]
+- Updated dependencies [37a375e]
+- Updated dependencies [451a8d0]
+- Updated dependencies [2e3a28b]
+- Updated dependencies [c7d8208]
+- Updated dependencies [aa71ffd]
+- Updated dependencies [0d9e677]
+- Updated dependencies [33ab437]
+- Updated dependencies [0bb29d8]
+- Updated dependencies [33ab437]
+- Updated dependencies [d1cea51]
+- Updated dependencies [67bc0a0]
+- Updated dependencies [cb6652d]
+- Updated dependencies [7116b2a]
+- Updated dependencies [c4e48f7]
+- Updated dependencies [cb113ff]
+- Updated dependencies [1dd03ba]
+- Updated dependencies [90d5fe4]
+- Updated dependencies [a019540]
+- Updated dependencies [cb113ff]
+  - @betteroffice/docx@0.8.1
+  - @betteroffice/docx-i18n@0.8.1
+  - @betteroffice/fonts@0.6.2
+
+## 0.8.0
+
+### Minor Changes
+
+- e126c1d: The default DOCX toolbar now starts with the Paste split button; a host that wants a toolbar without it passes its own arrangement in `toolbar`. In narrower windows superscript, subscript and clear formatting move into More first.
+- 9c88e71: Contents page numbers can be updated through `DocxEditorRef.refreshPageNumbers()` and the right-click menu, as one undoable edit. A linked contents line holds its number as one unit. Edited contents lines keep their page references when saved, and comments ending behind a one-line contents save correctly.
+- 34aa8c0: In the default Word editor, page canvases now sit beside the page boxes, no longer inside them. Code or tests that look for `.canvas-page canvas` should use `canvas[data-page-index]`; clicks land on `.canvas-page`.
+- f3611bd: The DOCX editor now accepts a single PNG or JPEG from the clipboard or an image-only HTML fragment with an embedded data URL.
+- 4aef0f8: Plugins can opt into start, center or nearest alignment with `block` and reserve a top inset in CSS pixels with `offset` on `navigation.scrollToParagraph`.
+- fe9f7d6: **Breaking:** `DocxEditStep` and `DocxEditOperation` gain `setCheckbox`, which has no `expect` or `suggest`, and `DocxContentControlValue` gains `{ kind: 'checkbox'; checked: boolean }`. Handle both in exhaustive switches, and check `value.kind === 'text'` before reading `value.text`.
+- 3642030: Italic text in DOCX files now appears slanted even when the fallback font has only an upright style. Character spacing stays the same.
+- 6f9d814: `<ToolbarCommand id="paste" />` now renders a split button with Paste and Paste text only. Its `className` now lands on the wrapper around both buttons, so CSS aimed at the button must target the inner button. **Breaking:** `LocaleStrings` gains four required keys under `pasteOptions`.
+
+### Patch Changes
+
+- 383413b: Replacing a table cell's only paragraph with simply formatted text keeps untouched content like text boxes, if nothing else in the body changed. Excluded: tables inside fields; bodies with comments, tracked changes, notes, equations, content controls, merged cells, nested tables. Rust: `SplicedPart`, `S13SplicedPart` gain `replaced`.
+- 97c7a3d: The end of a contents line is behind its whole page number again, not on the next line. Saving a long contents is faster. A heading edited after a page number update saves natively, and a new link address keeps the number a field.
+- e135df2: In the main-thread DOCX editor, Replace and Replace All no longer change the wrong letters or delete a field, picture or line break that stands before the match. A match that runs across such an item is found but not replaced.
+- e8e56db: Typed, pasted and replacement text in DOCX loses characters XML cannot hold, such as form feeds; they may stay if replaced text has some. A vertical tab still splits a paste or is refused. DOCX agent edits and CLI `replace` refuse U+FFFE and U+FFFF.
+- 732c1f9: With the WebAssembly engine, saving a DOCX with a lot of text is faster. The saved file stays byte for byte the same.
+- 36b23bd: After double-clicking to edit a header or footer, clicking again in the same table cell places the cursor without selecting the whole paragraph. A quick drag of a table border that ends before the first move is reported now resizes the table too.
+- 774d1af: In DOCX table rows that start after skipped grid columns, undo no longer stops the editor from taking further edits, and shading, borders, and row and column commands now act on the cell with the caret instead of the cell to its left.
+- f39f162: Merge Formatting now follows Word: bold, italic, underline and strikethrough stay only where they mark a part of the pasted text; text that carries them throughout takes the formatting at the caret. A paste with a table keeps them all.
+- 03e51ab: Merging table cells adds no blank lines for empty ones, splitting restores the original column widths, and a row deleted after a merge stays deleted in the saved file. Borders can no longer be dragged from inside a merged cell.
+- 3b1494c: Delete and Backspace now clear every highlighted cell of a table in the document body in one undo step, leaving the table and its cells in place. Shift+Delete over highlighted cells copies them.
+- f8030cb: Tracked changes with negative `w:id` values now keep their ids when a document is opened and saved, so each change can still be accepted or rejected on its own.
+- 0766599: The document outline now hides tracked deletions except those in host proposals and omits headings with no text left. `readOutlineHeadings` takes the revision ids of host proposals as an optional third argument.
+- 774d1af: Page Setup and the Layout controls now read and write the section holding the caret, even in a table or content control, instead of the section on the page in view.
+- f39f162: Pasting a picture that a DOCX document cannot use now shows a message, with Ctrl+V and, in the worker-based editor, from the right-click menu. Plain text beside the picture is pasted instead, as before.
+- 7f93d58: Plugin overlays keep reading anchor geometry after a zoom change with `legacySyncApi` or when the editor runs without the worker.
+- d742167: Deleting a plain paragraph between a simple table and another plain paragraph keeps untouched content such as text boxes, if nothing else in the body changed. Excluded: tables inside fields; bodies with comments, tracked changes, notes, vertically merged cells, nested tables or content controls.
+- f39f162: Selecting or typing right after a click in a footnote or endnote now keeps its place. Before, the click could finish late and undo the selection or move the caret.
+- 388a1e5: Withdrawing a host proposal no longer opens the comments sidebar.
+- 774d1af: The DOCX editor shows the caret in headers, footers, footnotes and endnotes. Typing there already went to the right place, but no caret was visible.
+- a243a4c: Typing in a document with thousands of tracked changes no longer waits while the position of every change card is measured again and again.
+- 4deee75: DOCX files keep both changes when a table row is a tracked insertion and a tracked deletion at once; the new `TableRow.structuralDeletion` holds the deletion (Rust `TableRow` literals must set `structural_deletion`). The React editor's `onSave` also receives `structureDropped` for saves in the document worker.
+- f39f162: Shared Word documents now reject inserted or pasted pictures that are too large to sync and show a message without changing the document.
+- e135df2: A document saves again after you suggest an alignment, a style or a list for a paragraph that holds an insertion you suggested before you last opened the file.
+- 03336c7: Word files with very many `&` or `{` characters now open in a time that grows with their length. When saving, a chart inside another drawing keeps its own placement.
+- f39f162: The menu of `<ToolbarCommand id="paste" />` now offers Merge Formatting in the worker-based editor: pasted text takes the font, size and colour of the text at the caret and keeps its links.
+- 76a8ead: When the document or the selection changes while the toolbar's Paste button reads the clipboard, a message now says that nothing was pasted.
+- e126c1d: Tooltips no longer run past the left edge of the window.
+- e135df2: Typing in a paragraph that holds only a page break now keeps the break in many more documents. A break directly before a table can still get lost.
+- b68bf67: Word pages stay sharp at zoom levels below 100%. Page canvases are no longer drawn through the zoomed pages host, which Safari and Chrome resampled and blurred.
+- 4aef0f8: The editor now draws the pages in view when it sits inside a container scaled with a CSS transform.
+- 4aef0f8: Plugin paragraph navigation in the worker editor now lands on the target paragraph even when its page has not been drawn yet.
+- ad80b88: Opening large files no longer spends extra time on a checksum in Chromium.
+- 0bd0e0d: When the toolbar has an overflow menu, the first menu you open no longer waits for its code after a busy start.
+- Updated dependencies [6c06b4f]
+- Updated dependencies [f3611bd]
+- Updated dependencies [774d1af]
+- Updated dependencies [05c8c57]
+- Updated dependencies [383413b]
+- Updated dependencies [87bfdb9]
+- Updated dependencies [45d6567]
+- Updated dependencies [e135df2]
+- Updated dependencies [97c7a3d]
+- Updated dependencies [caa5c52]
+- Updated dependencies [2466ae0]
+- Updated dependencies [280a33c]
+- Updated dependencies [69acf3f]
+- Updated dependencies [93bd52f]
+- Updated dependencies [f0db1eb]
+- Updated dependencies [4b0397f]
+- Updated dependencies [31dd46e]
+- Updated dependencies [c301cf8]
+- Updated dependencies [793c55e]
+- Updated dependencies [4f2b54b]
+- Updated dependencies [b209a7b]
+- Updated dependencies [7f84e0b]
+- Updated dependencies [21d8e81]
+- Updated dependencies [2ccfa45]
+- Updated dependencies [e135df2]
+- Updated dependencies [935f099]
+- Updated dependencies [50924a8]
+- Updated dependencies [e8e56db]
+- Updated dependencies [af001f3]
+- Updated dependencies [732c1f9]
+- Updated dependencies [1466455]
+- Updated dependencies [2f0d7b3]
+- Updated dependencies [f5cb90a]
+- Updated dependencies [af3bfce]
+- Updated dependencies [ae71966]
+- Updated dependencies [f40f837]
+- Updated dependencies [6c3c9ec]
+- Updated dependencies [774d1af]
+- Updated dependencies [2a15f64]
+- Updated dependencies [3652e85]
+- Updated dependencies [9c88e71]
+- Updated dependencies [739b952]
+- Updated dependencies [2a35bca]
+- Updated dependencies [b91fc31]
+- Updated dependencies [a262733]
+- Updated dependencies [601deed]
+- Updated dependencies [2a35bca]
+- Updated dependencies [03e51ab]
+- Updated dependencies [31dd46e]
+- Updated dependencies [f68e7f0]
+- Updated dependencies [3b1494c]
+- Updated dependencies [2f0d7b3]
+- Updated dependencies [f8030cb]
+- Updated dependencies [739b952]
+- Updated dependencies [0becbc6]
+- Updated dependencies [0766599]
+- Updated dependencies [0766599]
+- Updated dependencies [edf9028]
+- Updated dependencies [1eab35f]
+- Updated dependencies [87f0d7c]
+- Updated dependencies [774d1af]
+- Updated dependencies [0766599]
+- Updated dependencies [774d1af]
+- Updated dependencies [2f0d7b3]
+- Updated dependencies [d742167]
+- Updated dependencies [f39f162]
+- Updated dependencies [225e00b]
+- Updated dependencies [774d1af]
+- Updated dependencies [9957b3c]
+- Updated dependencies [3c41901]
+- Updated dependencies [4deee75]
+- Updated dependencies [aee6ff3]
+- Updated dependencies [96a3701]
+- Updated dependencies [49bcc34]
+- Updated dependencies [fe9f7d6]
+- Updated dependencies [91c173f]
+- Updated dependencies [b430dd5]
+- Updated dependencies [e135df2]
+- Updated dependencies [d0eaebf]
+- Updated dependencies [af001f3]
+- Updated dependencies [3642030]
+- Updated dependencies [61a5f4d]
+- Updated dependencies [36b23bd]
+- Updated dependencies [b91fc31]
+- Updated dependencies [e135df2]
+- Updated dependencies [f0e4371]
+- Updated dependencies [4acebfb]
+- Updated dependencies [af001f3]
+- Updated dependencies [03336c7]
+- Updated dependencies [f39f162]
+- Updated dependencies [6f9d814]
+- Updated dependencies [1ccb994]
+- Updated dependencies [e135df2]
+- Updated dependencies [cb1b5f0]
+- Updated dependencies [2ab98a4]
+- Updated dependencies [98f8688]
+- Updated dependencies [a18e167]
+- Updated dependencies [05000e6]
+- Updated dependencies [ad80b88]
+- Updated dependencies [2929668]
+- Updated dependencies [e40d305]
+- Updated dependencies [102981d]
+- Updated dependencies [3bb9cd0]
+  - @betteroffice/docx@0.8.0
+  - @betteroffice/docx-i18n@0.8.0
+  - @betteroffice/fonts@0.6.1
+
 ## 0.7.1
 
 ### Patch Changes

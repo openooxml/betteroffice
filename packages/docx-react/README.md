@@ -14,11 +14,28 @@ Peer dependencies: `react` and `react-dom` 18 or 19.
 ## Usage
 
 ```tsx
+import { useState } from 'react';
 import { DocxEditor } from '@betteroffice/docx-react';
 import '@betteroffice/docx-react/styles.css';
 
-export function Editor({ file }: { file: File }) {
-  return <DocxEditor documentBuffer={file} />;
+export function Editor({ onSave }: { onSave: (bytes: ArrayBuffer) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  return (
+    <>
+      <input type="file" accept=".docx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+      <div style={{ height: 600 }}>
+        <DocxEditor
+          file={file}
+          fileName={file?.name ?? 'report.docx'}
+          onSave={onSave}
+          onError={(error, info) => {
+            if (info?.recoverable) console.warn(error);
+            else console.error(error);
+          }}
+        />
+      </div>
+    </>
+  );
 }
 ```
 
@@ -31,20 +48,22 @@ All props below are optional. Omit the document source to show the placeholder.
 
 | prop | type | description |
 | --- | --- | --- |
-| `documentBuffer` | `ArrayBuffer \| Uint8Array \| Blob \| File \| null` | DOCX source bytes. |
-| `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| null` | Alias of `documentBuffer`, which wins when both are set. |
-| `fileName` | `string` | Alias of `documentName`, which wins when both are set. |
+| `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| null` | DOCX file to open. Passing `null` works like omitting `file`. |
+| `fileName` | `string` | Document name in the title bar. |
+| `documentBuffer` | `ArrayBuffer \| Uint8Array \| Blob \| File \| null` | Deprecated. Takes precedence over `file` when both are set. |
+| `documentName` | `string` | Deprecated. Takes precedence over `fileName` when both are set. |
+| `fonts` | `DocxAsyncEditorProps['fonts']` | Supply font faces as `{ family, data }` or `{ family, src }`. |
 | `document` | `Document \| null` | Parsed model from `@betteroffice/docx`, as an alternative source. |
 | `mode` | `'editing' \| 'suggesting' \| 'viewing'` | Direct edits, tracked changes, or viewing; defaults to `'editing'`. |
 | `readOnly` | `boolean` | Disable editing and hide the default toolbar and rulers. |
 | `author` | `string` | Author for comments and tracked changes. |
-| `onSave` | `(buffer: ArrayBuffer) => void` | Receive exported DOCX bytes. |
+| `onSave` | `DocxAsyncEditorProps['onSave']` | Called as `onSave(buffer: ArrayBuffer, info?)` with DOCX bytes and optional save information. |
 | `onSaveRequest` | `() => boolean \| void \| Promise<boolean \| void>` | Own the UI save workflow before serialization. |
-| `downloadOnSave` | `boolean` | Also download UI saves; defaults to `true`. |
-| `onDocumentChange` | `(change: DocxDocumentChange) => void` | Receive the document version after a committed change. |
+| `downloadOnSave` | `boolean` | Download a copy on UI saves. Defaults to `true` even with `onSave`. |
+| `onDocumentChange` | `(change: DocxDocumentChange) => void` | Receive `{ version }` after a committed edit. |
 | `autosave` | `boolean \| AutosavePolicy` | Save after a quiet period; omitted is off, `false` pauses. Never downloads and stores no preference. |
 | `onSaveState` | `(state: AutosaveState, info: AutosaveInfo) => void` | Receive `idle`, `dirty`, `saving`, `saved` and `error` for host chrome. |
-| `onError` | `(error: Error, info?: DocxErrorInfo) => void` | Receive errors; recoverable reports include `recoverable: true`. |
+| `onError` | `(error: Error, info?: DocxErrorInfo) => void` | `info.recoverable` is `true` when the editor can keep working. |
 | `collaboration` | `DocxEditorCollaborationOptions` | Configure the shared replica. |
 | `showToolbar` | `boolean` | Show built-in or supplied chrome; defaults to `true`. |
 | `toolbar` | `ReactNode` | Replace the toolbar; `null` hides it. The composition API can change in minor releases. |
@@ -54,7 +73,7 @@ All props below are optional. Omit the document source to show the placeholder.
 | `trackedChanges.appearance` | `'default' \| 'word'` | Set to `'word'` for Word’s All Markup view with author colors, underlined insertions, struck deletions, and margin change bars. Defaults to `'default'`. |
 | `previewFirstPage` | `boolean` | Paint a display-only first page while the document opens; off by default and ignored with collaboration. |
 | `onFirstPagePainted` | `() => void` | Called once per document when its first pages paint. |
-| `onReady` | `(api: DocxEditorRef) => void` | Worker editor: called once per document after its first page has painted, on a later turn, with the api the ref exposes, and never after the editor has unmounted or the file has changed. |
+| `onReady` | `(api: DocxEditorRef) => void \| (() => void)` | Worker editor: called once per document after its first page has painted, on a later turn, with the api the ref exposes, and never after the editor has unmounted or the file has changed. |
 | `pageMirror` | `'full' \| 'text'` | Accessible page DOM; defaults to `'full'`. |
 | `measurementFontProvider` | `BundledFontProvider` | Override the measurement font provider for this editor. |
 | `i18n` | `Translations` | Locale overrides from `@betteroffice/docx-i18n`. |
@@ -62,8 +81,10 @@ All props below are optional. Omit the document source to show the placeholder.
 | `memoryBudget` | `DocxMemoryBudget` | Memory pressure thresholds and an optional worker allocation limit. |
 | `onMemoryPressure` | `(pressure: DocxMemoryPressure) => void` | Receive memory pressure level changes. |
 
-Omit `legacySyncApi` to use the default async editor. This deprecated prop enables
-the synchronous API. It stays available through 0.x and is planned for removal in 1.0.0.
+Use `file` and `fileName` in place of `documentBuffer` and `documentName`.
+The default editor uses the async API. Set `legacySyncApi` to enable the synchronous API.
+The deprecated props `documentBuffer`, `documentName`, and `legacySyncApi` work through 0.x
+and are planned for removal in 1.0.0.
 
 `onChange` receives a full `Document` and works only with `legacySyncApi`. The default worker editor
 refuses it, shows an error in place of the document, and reports the error through `onError`. Use
@@ -120,6 +141,9 @@ when either preview or full-document pages first appear.
 
 `pageMirror="text"` keeps readable text, links, and tables with less DOM work. It omits on-page
 text positions for assistive technology and elements for plugin DOM range queries.
+
+In the default editor, Tab and Shift+Tab stay in the document while editing. Press Escape first to
+move focus out of it with them.
 
 `getTotalPages()` returns the current, possibly provisional, page count. Await
 `whenLayoutComplete()` for the final count; pages outside the viewport are built when shown.

@@ -65,6 +65,7 @@ const RUNTIME_ALLOWED = new Set([
   "/app/shared/office-session",
   "/app/shared/pptxBundledFontPolicy.ts",
   "/app/shared/pptxDefaultFonts.ts",
+  "/app/shared/readInput.ts",
   "/app/shared/safeHref.ts",
   "/manifests",
 ]);

@@ -1817,6 +1817,7 @@ record!(docx_parse::serializer::S13ParagraphIds {
     spliced_parts => "splicedParts",
     whole_parts => "wholeParts",
     touched_parts => "touchedParts",
+    opened_watermarks => "openedWatermarks",
 } skip { page_numbers });
 
 record!(docx_parse::serializer::S13PatchedPart { part, para_ids => "paraIds" });
@@ -2130,9 +2131,11 @@ record!(docx_parse::formatting::TextShadow {
 
 record!(docx_parse::scalars::UnderlineValue { style, color });
 
-record!(docx_parse::vml::WatermarkBox {
-    horizontal,
-    horizontal_relative => "horizontalRelative",
-    vertical,
-    vertical_relative => "verticalRelative",
-} skip { width_pt, height_pt, rotation });
+impl Visit for docx_parse::vml::WatermarkBox {
+    fn visit<const PATHS: bool>(&self, collector: &mut Collector<PATHS>) {
+        collector.field("horizontal", &self.horizontal);
+        collector.field("horizontalRelative", &self.horizontal_relative);
+        collector.field("vertical", &self.vertical);
+        collector.field("verticalRelative", &self.vertical_relative);
+    }
+}

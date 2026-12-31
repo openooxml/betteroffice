@@ -139,6 +139,35 @@ describe('toolbar overflow', () => {
     expect(screen().queryByTestId('toolbar-more')).toBeNull();
   });
 
+  test('puts Accept and Reject into the menu when the row is too narrow for them', () => {
+    const previousRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.style.display === 'contents' ? rect(0) : previousRect.call(this);
+    };
+    try {
+      railWidth = 1000;
+      const controller = createDocxCommandController();
+      controller.attach(testBinding().binding);
+      render(
+        <DocxCommandProvider commands={controller.store}>
+          <EditorToolbar>
+            <EditorToolbar.Toolbar>
+              <ToolbarCommandButton id="bold" />
+              <ToolbarCommandButton id="reviewAccept" />
+              <ToolbarCommandButton id="reviewReject" />
+            </EditorToolbar.Toolbar>
+          </EditorToolbar>
+        </DocxCommandProvider>
+      );
+      expect(screen().queryByTestId('toolbar-more')).toBeNull();
+      resize(40);
+      const entries = menuItems(openWithKeyboard()).map((item) => item.textContent ?? '');
+      expect(['Accept change', 'Reject change'].map((name) => entries.some((entry) => entry.includes(name)))).toEqual([true, true]);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = previousRect;
+    }
+  });
+
   test.each([
     ['converges when hidden groups measure narrower', false],
     ['converges when groups measure narrower while More takes row space', true],

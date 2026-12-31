@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import JSZip from 'jszip';
+import { deck } from './relay-fixtures';
 import { PptxEditor, type PptxAsyncEditorApi } from '@betteroffice/pptx-react';
 import { CollaborationProvider, attachCollaborationPipe, collaborationPipeFor, type AsyncCollaborationReplica, type CollaborationReplica,
   type CollaborationTransport, type CollaborationTransportEvent } from '@betteroffice/pptx/collaboration';
@@ -8,37 +8,6 @@ import { RetainedUpdateLog, classifyFrame } from '../../../apps/relay/src/retent
 import { MAX_COLLABORATION_FRAME_BYTES } from '../../../shared/collaboration-limits';
 import fontUrl from '../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf?url';
 import type { PptxRelayJoinProbe, PptxRelayJoinResult } from './pptx-relay-join-probe';
-
-async function deck() {
-  const zip = new JSZip();
-  const p = 'http://schemas.openxmlformats.org/presentationml/2006/main';
-  const a = 'http://schemas.openxmlformats.org/drawingml/2006/main';
-  const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-  const rels = (body: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${body}</Relationships>`;
-  zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-    <Default Extension="xml" ContentType="application/xml"/>
-    <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
-    <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
-  </Types>`);
-  zip.file('_rels/.rels', rels(`<Relationship Id="rId1" Type="${r}/officeDocument" Target="ppt/presentation.xml"/>`));
-  zip.file('ppt/presentation.xml', `<p:presentation xmlns:p="${p}" xmlns:r="${r}">
-    <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
-    <p:sldSz cx="9144000" cy="5143500"/><p:notesSz cx="6858000" cy="9144000"/>
-  </p:presentation>`);
-  zip.file('ppt/_rels/presentation.xml.rels', rels(`<Relationship Id="rId1" Type="${r}/slide" Target="slides/slide1.xml"/>`));
-  zip.file('ppt/slides/slide1.xml', `<p:sld xmlns:p="${p}" xmlns:a="${a}"><p:cSld>
-    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:bgPr></p:bg>
-    <p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
-    <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
-    <p:sp><p:nvSpPr><p:cNvPr id="2" name="Editable text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
-      <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="6400800" cy="1828800"/></a:xfrm>
-        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
-      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="2400"><a:solidFill><a:srgbClr val="172554"/></a:solidFill>
-        <a:latin typeface="Liberation Sans"/></a:rPr><a:t>initial</a:t></a:r><a:endParaRPr sz="2400"/></a:p></p:txBody>
-    </p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
-  return zip.generateAsync({ type: 'uint8array' });
-}
 
 const texts = new WeakMap<HTMLCanvasElement, Set<string>>();
 const drawn = new WeakMap<HTMLCanvasElement, string[]>();

@@ -20,6 +20,22 @@ updates:
           - "minor"
           - "patch"
 
+  - package-ecosystem: "bun"
+    directory: "/sites"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    ignore:
+      # These move with sites/engine.json and a new measurement.
+      - dependency-name: "@betteroffice/*"
+    groups:
+      sites-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
   - package-ecosystem: "cargo"
     directories:
       - "/"

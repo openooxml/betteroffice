@@ -560,3 +560,439 @@ fn paragraph_edits_copy_only_the_selected_paragraphs() {
         }
     }
 }
+
+#[test]
+fn what_is_typed_behind_a_block_takes_the_look_of_its_paragraph() {
+    use crate::seed::fixture::{Package, para, run};
+    let look = r#"<w:r><w:rPr><w:b/></w:rPr><w:t>Title</w:t></w:r>"#;
+    let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let column = r#"<w:r><w:br w:type="column"/></w:r>"#;
+    let cell = para("00000021", &run("cell"));
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+    );
+    let control = format!("<w:sdt><w:sdtContent>{cell}</w:sdtContent></w:sdt>");
+    let title = para("00000012", look);
+    for (name, body) in [
+        ("a paragraph", para("00000011", &run("Head")) + &title),
+        ("a page break", para("00000011", page) + &title),
+        (
+            "a column break",
+            para("00000012", &format!("{column}{look}")),
+        ),
+        ("a table", table + &title),
+        ("a control", control + &title),
+    ] {
+        for typed in ["text", "tab", "line break"] {
+            let doc = EditingDoc::new(74107);
+            crate::seed_from_docx(&doc, &Package::new(&body).bytes()).unwrap();
+            let units = |doc: &EditingDoc| -> Vec<(String, bool)> {
+                let segments = doc.story_segments("body").unwrap();
+                let unit = |segment: &crate::StorySegment| match &segment.content {
+                    crate::SegmentContent::Text(text) => text.chars().map(String::from).collect(),
+                    crate::SegmentContent::Pilcrow(_) => vec!["mark".to_owned()],
+                    crate::SegmentContent::OtherEmbed { kind, .. } => vec![kind.clone()],
+                };
+                segments
+                    .iter()
+                    .flat_map(|segment| {
+                        let bold = segment.attributes.contains_key("bold");
+                        unit(segment).into_iter().map(move |unit| (unit, bold))
+                    })
+                    .collect()
+            };
+            let at = units(&doc)
+                .iter()
+                .position(|(unit, _)| unit == "T")
+                .unwrap();
+            let place = Position::new("body", at as u32);
+            let ctx = EditCtx::local("", "");
+            let unit = match typed {
+                "text" => {
+                    doc.insert_text(&ctx, place, "q", FormatPolicy::Inherit)
+                        .unwrap();
+                    "q"
+                }
+                "tab" => {
+                    doc.insert_tab(&ctx, place).unwrap();
+                    "\t"
+                }
+                _ => {
+                    doc.insert_hard_break(&ctx, place).unwrap();
+                    crate::BREAK_KIND
+                }
+            };
+            assert_eq!(
+                units(&doc)[at],
+                (unit.to_owned(), true),
+                "{typed} behind {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn text_between_a_block_and_its_paragraph_takes_the_look_only() {
+    use crate::seed::fixture::{Package, para, run};
+    let content = r#"<w:r><w:rPr><w:b/></w:rPr><w:br/><w:t>2026</w:t></w:r>"#;
+    let link = format!(r#"<w:hyperlink w:anchor="spot">{content}</w:hyperlink>"#);
+    let field = [
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#,
+        r#"<w:r><w:instrText> REF spot </w:instrText></w:r>"#,
+        r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        &link,
+        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+    ]
+    .concat();
+    let turned = format!(r#"<w:bdo w:val="rtl">{content}</w:bdo>"#);
+    let hidden = content.replace("<w:b/>", "<w:b/><w:vanish/>");
+    let letters = r#"<w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/><w:b/>"#;
+    let pictures = content.replace("<w:b/>", letters);
+    let hidden_by_style = content.replace("<w:b/>", r#"<w:rStyle w:val="Gone"/><w:b/>"#);
+    let styles = format!(
+        r#"<w:styles {}><w:style w:type="character" w:styleId="Gone"><w:rPr><w:vanish/></w:rPr></w:style></w:styles>"#,
+        crate::seed::fixture::NS
+    );
+    let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+    let column = r#"<w:r><w:br w:type="column"/></w:r>"#;
+    let cell = para("00000021", &run("cell"));
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>"#
+    );
+    let control = format!("<w:sdt><w:sdtContent>{cell}</w:sdtContent></w:sdt>");
+    for (key, content) in [
+        ("fieldResult", field),
+        ("hyperlink", link),
+        ("directionScopes", turned),
+        ("hidden", hidden),
+        ("runStyle", hidden_by_style),
+        ("fontFamily", pictures),
+    ] {
+        let own = para("00000012", &content);
+        for (front, block, body) in [
+            ("a paragraph", false, para("00000011", &run("Head")) + &own),
+            ("a table", true, table.clone() + &own),
+            ("a control", true, control.clone() + &own),
+            ("a page break", true, para("00000011", page) + &own),
+            (
+                "a column break",
+                true,
+                para("00000012", &format!("{column}{content}")),
+            ),
+        ] {
+            for (suggested, replaced) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+                // Behind a paragraph a suggestion joins the field and is not saved: left open.
+                if !block && suggested {
+                    continue;
+                }
+                let doc = EditingDoc::new(74109);
+                let bytes = Package::new(&body).styles(&styles).bytes();
+                crate::seed_from_docx(&doc, &bytes).unwrap();
+                let segments = doc.story_segments("body").unwrap();
+                let first = segments
+                    .iter()
+                    .position(|segment| segment.attributes.contains_key(key))
+                    .unwrap();
+                let at = segments[..first]
+                    .iter()
+                    .map(|segment| match &segment.content {
+                        crate::SegmentContent::Text(text) => text.chars().count() as u32,
+                        _ => 1,
+                    })
+                    .sum::<u32>();
+                let ctx = EditCtx::local("Ada", "");
+                let ctx = if suggested { ctx.suggesting() } else { ctx };
+                doc.replace_range(&ctx, StoryRange::new("body", at, at + replaced), "q")
+                    .unwrap();
+                let segments = doc.story_segments("body").unwrap();
+                let typed = segments
+                    .iter()
+                    .find_map(|segment| match &segment.content {
+                        crate::SegmentContent::Text(text) if text.starts_with('q') => {
+                            Some(&segment.attributes)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let looks = !block || !matches!(key, "hidden" | "runStyle" | "fontFamily");
+                let joins = !block && key != "hyperlink";
+                assert_eq!(
+                    [
+                        typed.contains_key("bold"),
+                        typed.contains_key(key),
+                        typed.contains_key(INS)
+                    ],
+                    [looks, joins, suggested],
+                    "{key} behind {front}, suggested {suggested}, replaced {replaced}"
+                );
+            }
+        }
+    }
+}
+
+/// A package with a page break in a deletion.
+fn tracked_break_package() -> Vec<u8> {
+    package(
+        r#"<w:p><w:r><w:t>First </w:t></w:r><w:del w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>old</w:delText></w:r><w:r><w:br w:type="page"/></w:r></w:del></w:p><w:p><w:r><w:t>Last</w:t></w:r></w:p>"#,
+    )
+}
+
+fn package(body: &str) -> Vec<u8> {
+    let document = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+    );
+    let part = |name: &str, xml: &str| (name.to_owned(), xml.as_bytes().to_vec());
+    ooxml_opc::rezip_parts(&[
+        part("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#),
+        part("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#),
+        part("word/document.xml", &document),
+    ])
+    .unwrap()
+}
+
+/// [`tracked_break_package`], as one person has it open or as others can too.
+fn with_tracked_break(alone: bool) -> EditingDoc {
+    let bytes = tracked_break_package();
+    let doc = EditingDoc::new(71);
+    docx_parse::xml::with_fields_in_changes(alone, || {
+        crate::seed_from_docx_with_generation(&doc, &bytes, "opening")
+    })
+    .unwrap();
+    doc
+}
+
+type Held = Vec<(String, u32, BTreeMap<String, Any>)>;
+
+/// Every story, by its id, without the attributes that say nothing.
+fn whole(doc: &EditingDoc) -> BTreeMap<String, Held> {
+    let txn = doc.yrs_doc().transact();
+    let stories = txn.get_map(crate::STORIES).unwrap();
+    let ids: Vec<String> = crate::live_stories(&stories, &txn)
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    drop(txn);
+    ids.into_iter()
+        .map(|id| {
+            let mut units = held_in(doc, &id);
+            for unit in &mut units {
+                unit.2.retain(|_, value| *value != Any::Null);
+            }
+            (id, units)
+        })
+        .collect()
+}
+
+fn held(doc: &EditingDoc) -> Held {
+    held_in(doc, "body")
+}
+
+fn held_in(doc: &EditingDoc, story: &str) -> Held {
+    let txn = doc.yrs_doc().transact();
+    let story = crate::story_ref(&txn, story).unwrap();
+    let chunks = snapshot(&story, &txn).into_iter();
+    chunks
+        .map(|chunk| {
+            let kind = match &chunk.kind {
+                ChunkKind::Text(text) => text.to_string(),
+                ChunkKind::Pilcrow(_) => "pilcrow".to_owned(),
+                ChunkKind::Embed(map) => map
+                    .as_ref()
+                    .and_then(|map| crate::map_string(map, &txn, crate::KIND_KEY))
+                    .unwrap_or_default(),
+            };
+            (kind, chunk.len, chunk.attrs)
+        })
+        .collect()
+}
+
+fn holds_break(doc: &EditingDoc) -> bool {
+    held(doc).iter().any(|(kind, ..)| kind == "pageBreak")
+}
+
+#[test]
+fn a_change_settled_on_a_fork_takes_its_break_along_as_in_the_document_itself() {
+    let (direct, settled) = (with_tracked_break(true), with_tracked_break(true));
+    assert!(holds_break(&direct));
+    let change = crate::ChangeTarget::Revision("7".to_owned());
+    direct.accept_change(&EditCtx::system(""), &change).unwrap();
+    let history = crate::UndoSession::new();
+    history.track(&settled);
+    let resolved = settled.settle_revisions(&["7".to_owned()], &[], &history);
+    assert_eq!(resolved.unwrap().unwrap(), ["7"]);
+    assert!(!holds_break(&direct));
+    assert_eq!(held(&settled), held(&direct));
+}
+
+#[test]
+fn an_update_from_outside_ends_what_was_noted_at_opening() {
+    let ways: [fn(&EditingDoc, &[u8]) -> crate::EditResult<()>; 4] = [
+        EditingDoc::apply_update_v1,
+        |doc, update| doc.apply_update_chunks_v1(&[update]),
+        EditingDoc::apply_host_update_v1,
+        EditingDoc::apply_local_update_v1,
+    ];
+    for bring in ways {
+        let (alone, shared) = (with_tracked_break(true), with_tracked_break(false));
+        assert_eq!(held(&alone), held(&shared));
+        assert!(alone.own_layout().is_some() && shared.own_layout().is_none());
+        let other = EditingDoc::new(72);
+        other
+            .apply_update_v1(&shared.encode_state_as_update_v1())
+            .unwrap();
+        let at = Position::new("body", 0);
+        other
+            .insert_text(&EditCtx::system(""), at, "X", FormatPolicy::default())
+            .unwrap();
+        let update = other.encode_state_as_update_v1();
+        let change = crate::ChangeTarget::Revision("7".to_owned());
+        for doc in [&alone, &shared] {
+            bring(doc, &update).unwrap();
+            doc.accept_change(&EditCtx::system(""), &change).unwrap();
+        }
+        assert!(alone.own_layout().is_none());
+        assert_eq!(held(&alone), held(&shared));
+    }
+}
+
+#[test]
+fn a_restored_checkpoint_ends_what_was_noted_at_opening() {
+    let (edited, restored) = (with_tracked_break(true), with_tracked_break(true));
+    let base = crate::checkpoint::base_bytes(&edited);
+    edited
+        .insert_text(
+            &EditCtx::system(""),
+            Position::new("body", 0),
+            "X",
+            FormatPolicy::default(),
+        )
+        .unwrap();
+    assert!(edited.own_layout().is_some() && restored.own_layout().is_some());
+    let checkpoint = edited.checkpoint(&base).unwrap();
+    restored.restore_checkpoint(&checkpoint).unwrap();
+    assert_eq!(held(&restored), held(&edited));
+    assert!(restored.own_layout().is_none());
+}
+
+#[test]
+fn a_replica_with_the_seed_of_another_client_takes_the_source_over_with_its_notes() {
+    let bytes = tracked_break_package();
+    let limits = docx_parse::ParseLimits::default();
+    docx_parse::xml::with_fields_in_changes(true, || {
+        let seed = |doc: &EditingDoc| {
+            crate::seed_from_docx_with_generation_and_limits(doc, &bytes, "opening", &limits, false)
+        };
+        let doc = EditingDoc::new(73);
+        seed(&doc).unwrap();
+        assert!(doc.own_layout().is_some() && holds_break(&doc));
+        let change = crate::ChangeTarget::Revision("7".to_owned());
+        doc.accept_change(&EditCtx::system(""), &change).unwrap();
+        assert!(!holds_break(&doc));
+        let reserved = EditingDoc::new(crate::SEED_CLIENT_START);
+        let joined = EditingDoc::new(74);
+        joined
+            .join_seeded(&reserved, bytes.clone().into(), 5)
+            .unwrap();
+        assert!(joined.own_layout().is_none() && holds_break(&joined));
+    });
+}
+fn opened(body: &str, alone: bool) -> EditingDoc {
+    let doc = EditingDoc::new(76);
+    docx_parse::xml::with_fields_in_changes(alone, || {
+        crate::seed_from_docx_with_generation(&doc, &package(body), "opening")
+    })
+    .unwrap();
+    doc
+}
+
+/// A bold deletion of its own, as a card shows it.
+fn struck(id: usize) -> String {
+    format!(
+        r#"<w:del w:id="{id}" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:b/></w:rPr><w:delText>old{id}</w:delText></w:r></w:del>"#
+    )
+}
+
+/// A page number in a deletion of its own.
+fn struck_field(id: usize) -> String {
+    format!(
+        r#"<w:del w:id="{id}" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:delText>1</w:delText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del>"#
+    )
+}
+
+/// What each of three accepted cards in front of `fields` struck fields writes into the document.
+fn written_by_three_cards(fields: usize) -> Vec<u32> {
+    let behind: String = (900..900 + fields).map(struck_field).collect();
+    let body = format!(
+        r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Keep </w:t></w:r>{}{}{}{behind}<w:r><w:t>Last</w:t></w:r></w:p>"#,
+        struck(1),
+        struck(2),
+        struck(3)
+    );
+    let doc = opened(&body, true);
+    let marked = || {
+        let units = held(&doc);
+        let struck = |unit: &&(String, u32, BTreeMap<String, Any>)| {
+            unit.2.get(DEL).is_some_and(|stamp| *stamp != Any::Null)
+        };
+        units.iter().filter(struck).count()
+    };
+    assert_eq!(marked(), fields + 3);
+    let cards = [3, 2, 1].into_iter().zip([2, 1, 0]);
+    let written = cards.map(|(id, left)| {
+        let before = doc.own_clock();
+        let change = crate::ChangeTarget::Revision(id.to_string());
+        doc.accept_change(&EditCtx::system(""), &change).unwrap();
+        assert_eq!(marked(), fields + left);
+        doc.own_clock() - before
+    });
+    written.collect()
+}
+
+#[test]
+fn a_card_behind_another_writes_as_little_with_many_embeds_behind_it_as_with_few() {
+    let (few, many) = (written_by_three_cards(5), written_by_three_cards(50));
+    assert_eq!(few[1..], many[1..], "{few:?} {many:?}");
+}
+
+#[test]
+fn one_card_reads_the_same_alone_and_shared_and_undoes_exactly() {
+    let cell = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell </w:t></w:r>{}</w:p></w:tc></w:tr></w:tbl>"#,
+        struck(2)
+    );
+    let body = format!(
+        r#"<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Before </w:t></w:r>{}</w:p>{cell}<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Field </w:t></w:r>{}{}{}</w:p><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>End </w:t></w:r>{}</w:p>"#,
+        struck(1),
+        struck(3),
+        struck_field(31),
+        struck_field(32),
+        struck(4)
+    );
+    for id in 1..=4 {
+        let change = crate::ChangeTarget::Revision(id.to_string());
+        let alone = opened(&body, true);
+        let [shared, peer] = [(); 2].map(|()| replica(&alone.encode_state_as_update_v1(), false));
+        assert!(alone.own_layout().is_some() && shared.own_layout().is_none());
+        let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&updates);
+        let _sent = alone
+            .yrs_doc()
+            .observe_update_v1(move |_, event| seen.lock().unwrap().push(event.update.clone()))
+            .unwrap();
+        let mut history = alone.undo_manager();
+        let before = whole(&alone);
+        for doc in [&alone, &shared] {
+            doc.accept_change(&EditCtx::local("", ""), &change).unwrap();
+        }
+        let after = whole(&alone);
+        assert_eq!(after, whole(&shared), "{id}");
+        assert_ne!(before, after);
+        assert!(history.undo());
+        assert_eq!(whole(&alone), before, "{id} undone");
+        assert!(history.redo());
+        assert_eq!(whole(&alone), after, "{id} redone");
+        for update in updates.lock().unwrap().iter() {
+            peer.apply_update_v1(update).unwrap();
+        }
+        assert_eq!(whole(&peer), after, "{id} received");
+    }
+}
