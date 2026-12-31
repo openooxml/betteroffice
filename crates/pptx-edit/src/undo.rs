@@ -133,6 +133,8 @@ pub struct DeckUndoManager {
     noted: Arc<Mutex<HashSet<String>>>,
     /// Whether a step here ever regrouped shapes: without one, undo has nothing to look for.
     regrouped: Cell<bool>,
+    #[cfg(test)]
+    looked_at: Cell<usize>,
     client_id: u64,
     tables: HashMap<String, IdSet>,
     /// How many undo items may point to content that an undo or redo has since put back as new.
@@ -408,6 +410,8 @@ impl DeckUndoManager {
             kept,
             noted,
             regrouped: Cell::new(false),
+            #[cfg(test)]
+            looked_at: Cell::new(0),
             client_id,
             tables: HashMap::new(),
             replaced: None,
@@ -642,7 +646,12 @@ impl DeckUndoManager {
             true => self.inner.redo_stack(),
             false => self.inner.undo_stack(),
         };
-        steps.iter().map(|step| step.meta().clone()).collect()
+        let shapes = |step: &Step| {
+            #[cfg(test)]
+            self.looked_at.set(self.looked_at.get() + 1);
+            step.meta().clone()
+        };
+        steps.iter().map(shapes).collect()
     }
 
     /// Notes the shapes a step regrouped in the way back that its undo or redo has just left.
@@ -915,12 +924,12 @@ mod tests {
         let session = session();
         let context = crate::EditCtx::local("test");
         let slide = session.insert_slide(&context, 0, None).unwrap().slide_id;
+        let steps = |session: &crate::DeckSession| session.undo.borrow().inner.undo_stack().len();
+        // the steps that one undo looks at
         let looked_at = |session: &crate::DeckSession| {
-            let undo = session.undo.borrow();
-            (
-                undo.regrouped_steps(false).len(),
-                undo.inner.undo_stack().len(),
-            )
+            session.undo.borrow().looked_at.set(0);
+            assert!(session.undo());
+            session.undo.borrow().looked_at.get()
         };
         let shape = |name: &str| crate::PresetShapeDraft {
             name: name.to_owned(),
@@ -941,18 +950,22 @@ mod tests {
             made.unwrap().shape_id
         };
         let ids = [add("one"), add("two")];
-        session.add_undo_barrier();
-        assert!(session.undo() && session.redo());
-        let (looked, steps) = looked_at(&session);
-        assert!(looked == 0 && steps > 0, "{looked} of {steps}");
+        for _ in 0..3 {
+            add("more");
+            session.add_undo_barrier();
+        }
+        assert_eq!(steps(&session), 3);
+        assert_eq!(looked_at(&session), 0, "without a grouping");
         session.group_shapes(&context, &slide, &ids).unwrap();
-        let (looked, steps) = looked_at(&session);
-        assert_eq!(looked, steps);
-        let (looked, steps) = looked_at(&session.fork().unwrap());
-        assert!(looked == steps && steps > 0, "{looked} of {steps}");
+        let fork = session.fork().unwrap();
+        for one in [&session, &fork] {
+            let all = steps(one);
+            assert!(all > 0);
+            assert_eq!(looked_at(one), all);
+        }
         session.clear_undo_history();
         add("three");
-        assert_eq!(looked_at(&session).0, 0);
+        assert_eq!(looked_at(&session), 0);
     }
 
     #[test]
