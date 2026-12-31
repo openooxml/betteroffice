@@ -654,6 +654,8 @@
       "bottom": "아래쪽 테두리",
       "left": "왼쪽 테두리",
       "right": "오른쪽 테두리",
+      "diagonalDown": "하향 대각선 테두리",
+      "diagonalUp": "상향 대각선 테두리",
       "styleAriaLabel": "테두리 스타일",
       "tooltip": "테두리"
     },
