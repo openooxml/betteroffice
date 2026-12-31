@@ -107,6 +107,13 @@ export declare function resolveScriptFallbackFace(script: BundledFontScript, bol
  * when the substitute has a bold face. Returns undefined for other names.
  */
 export declare function resolveLightVariantFace(family: string, bold: boolean, italic: boolean): BundledFontFace | undefined;
+/**
+ * Whether the name itself leads to the last-resort face of a family without one
+ * of its own: a lighter or heavier member of a bundled family, or a stand-in
+ * with the widths of the requested one.
+ * @internal
+ */
+export declare function drawsNamedFamily(family: string, bold: boolean, italic: boolean): boolean;
 /** The Office application whose font substitution a last-resort pick follows. */
 export type LastResortOffice = 'powerpoint' | 'word';
 /**
@@ -245,6 +252,8 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
     /** Word measurement family; defaults to the requested family. */
     measureAs?: string;
     onlyIfPrimaryFails?: boolean;
+    /** @internal Whether the requested name itself leads to this face, as a lighter or heavier member of a bundled family or by its widths. */
+    ownFamily?: boolean;
     /**
      * Present for a face shipped in slices: `openSlicedFace` from
      * `@betteroffice/fonts/progressive` opens it as a face whose outlines load as
