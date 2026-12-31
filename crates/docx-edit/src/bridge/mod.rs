@@ -5712,7 +5712,7 @@ fn next_cell_paragraph<T: ReadTxn>(
     cell_text::CellParagraph::new(cell, story_id, values)
 }
 
-fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {
+pub(crate) fn pilcrow_values<T: ReadTxn>(pilcrow: &MapRef, txn: &T) -> BTreeMap<String, Any> {
     pilcrow
         .iter(txn)
         .filter_map(|(key, value)| match value {
