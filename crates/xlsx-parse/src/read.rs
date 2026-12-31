@@ -195,6 +195,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             sheets,
             date_system: meta.date_system,
             full_precision: meta.full_precision,
+            picture_media: Default::default(),
             iterate: meta.iterate,
             defined_names: meta.defined_names,
             shared_strings,

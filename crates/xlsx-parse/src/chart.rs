@@ -2196,6 +2196,7 @@ pub(crate) fn patch_drawing_anchors(
     part: &[u8],
     anchors: &[(usize, ChartAnchor)],
     axes: Option<&crate::axis::SheetAxes>,
+    pictures: Option<&crate::write::pictures::Patch>,
 ) -> Result<Vec<u8>, ParseError> {
     let source = Part::decode(part)?;
     let root = source.tree()?;
@@ -2218,9 +2219,53 @@ pub(crate) fn patch_drawing_anchors(
             push_anchor_edits(element, anchor, &mut edits)?;
         }
     }
+    if let Some(pictures) = pictures {
+        for (&index, anchor) in &pictures.anchors {
+            let element = indexed.get(index).ok_or_else(|| {
+                ParseError::UnsupportedEdit("The picture is missing or has changed.".into())
+            })?;
+            let Some(anchor) = anchor else {
+                edits.push((
+                    source.element_range(element)?,
+                    Replacement::Markup(String::new()),
+                ));
+                continue;
+            };
+            push_anchor_edits(element, anchor, &mut edits)?;
+            if let ChartAnchor::OneCell { extent, .. } = anchor
+                && let Some(ext) = element.child("ext")
+            {
+                let old = anchor_extent(Some(ext))?;
+                if old == *extent {
+                    continue;
+                }
+                let mut markup = source.element_markup(ext)?;
+                if old.cx != extent.cx {
+                    source.set_markup_attribute(ext, &mut markup, "cx", &extent.cx.to_string())?;
+                }
+                if old.cy != extent.cy {
+                    source.set_markup_attribute(ext, &mut markup, "cy", &extent.cy.to_string())?;
+                }
+                edits.push((source.element_range(ext)?, Replacement::Markup(markup)));
+            }
+        }
+        if !pictures.additions.is_empty() {
+            let (span, xml) = if let Some(content) = root.splice_target() {
+                (content.end..content.end, pictures.additions.clone())
+            } else {
+                (
+                    source.element_range(&root)?,
+                    source.element_with_content(&root, &pictures.additions)?,
+                )
+            };
+            edits.push((span, Replacement::Markup(xml)));
+        }
+    }
     if let Some(axes) = axes {
         for (index, element) in indexed.iter().enumerate() {
-            if holds_related_chart(element) || anchors.iter().any(|(claimed, _)| *claimed == index)
+            if holds_related_chart(element)
+                || anchors.iter().any(|(claimed, _)| *claimed == index)
+                || pictures.is_some_and(|patch| patch.anchors.contains_key(&index))
             {
                 continue;
             }
@@ -2374,7 +2419,7 @@ fn marker_values(cell: AnchorCell) -> [(&'static str, i64); 4] {
 
 /// A whole marker body in schema order, carrying the prefix the drawing binds
 /// the marker itself with.
-fn marker_markup(element: &Element, cell: AnchorCell) -> String {
+pub(crate) fn marker_markup(element: &Element, cell: AnchorCell) -> String {
     let prefix = element
         .name
         .rsplit_once(':')

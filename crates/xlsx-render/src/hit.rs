@@ -35,6 +35,7 @@ mod tests {
             clip,
             movable: true,
             resizable: true,
+            order: None,
         }
     }
 
