@@ -19,6 +19,7 @@ import {
   applyClipboardFragment,
   clipboardFragmentHasPictures,
   clipboardFragmentIsTextOnly,
+  DocxSectionError,
   isCellHasNoStoryRefusal,
   sameYrsSelection,
   tableBoundaryDeleteTarget,
@@ -324,10 +325,14 @@ function toRange(selection: YrsSelection, map: YrsInputPositionMap): YrsStoryRan
   };
 }
 
-/** Runs `operation`; the engine's refusal of a write into a table cell with no story is dropped when nothing was written. */
-function declineCellRefusal(session: YrsSession | null, operation: () => void | Promise<void>): void | Promise<void> {
+/**
+ * Runs `operation`; the engine's refusal of a write into a table cell with no story is dropped when
+ * nothing was written, and the refusal of a split at a section's end goes to `onSectionEnd`.
+ */
+function declineCellRefusal(session: YrsSession | null, operation: () => void | Promise<void>, onSectionEnd: () => void): void | Promise<void> {
   const version = readSessionVersion(session);
   const decline = (error: unknown): void => {
+    if (error instanceof DocxSectionError) return onSectionEnd();
     if (version === null || !isCellHasNoStoryRefusal(error) || readSessionVersion(session) !== version) throw error;
   };
   try {
@@ -575,7 +580,8 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       openingInput = kind === 'mutation'
     ): void => {
       sealInputBatches();
-      const declining = (waited: boolean) => declineCellRefusal(session, () => operation(waited));
+      const declining = (waited: boolean) => declineCellRefusal(session, () => operation(waited),
+        () => { toast(t('commands.reasons.unsupportedCommand')); });
       const replay = heldReplayBatchRef.current;
       if (replay) {
         try {
@@ -639,7 +645,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         }
       });
     },
-    [isCurrentInput, preparePendingSelections, readOnly, replicaReadyRef, requestOpeningPeer, sealInputBatches, session, watchReaderScroll]
+    [isCurrentInput, preparePendingSelections, readOnly, replicaReadyRef, requestOpeningPeer, sealInputBatches, session, t, watchReaderScroll]
   );
 
   const replaySelection = useCallback((entry: HeldSelection): void => {
@@ -1998,10 +2004,15 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
             return;
           }
           session.addUndoBoundary();
+          const version = session.version();
           try {
             const caret = applyClipboardFragment(session, range, fragment, suggestingAuthor());
             session.setSelection(caret);
             finishMutation();
+          } catch (error) {
+            if (!(error instanceof DocxSectionError)) throw error;
+            if (session.version() !== version) session.undo();
+            toast(t('editor.pasteFailed'));
           } finally {
             if (isCurrentInput(session)) session.addUndoBoundary();
           }

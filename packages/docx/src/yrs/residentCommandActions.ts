@@ -29,7 +29,7 @@ import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } 
 import { validControlValue, resolveControlHandle } from './residentControls';
 import { propertyCommand, validPropertyCommand, propertyCommandTarget, applyPropertyCommand } from './residentPropertyCommands';
 import { validSectionMargins, nativeTabStops, residentSectionPropertiesAt } from './residentSections';
-import { splitMovesSectionEnd } from './sectionEndSplit';
+import { holdsUnlistedParagraphs, splitMovesSectionEnd } from './sectionEndSplit';
 import { validFontEnvironment } from './residentFontEnvironment';
 import { resolveReservations, retainReservationOwners, validReservationsPayload } from './reservations';
 import { isAnchoredImagePayload, resolveResidentObject } from './residentObjectGeometry';
@@ -1070,8 +1070,13 @@ export function preflightDocxCommand(
   }
   if (readOnly) return refuse('read-only');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
-  if (command.kind === 'paragraphBreak' && !context.replayPreviouslyApplied &&
-    splitMovesSectionEnd(engine, { story: resolved.range.story, ...resolved.range.end })) return refuse('unsupported-section-end');
+  if (!context.replayPreviouslyApplied && resolved.range.story === 'body' &&
+    (command.kind === 'paragraphBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
+    const { story, end } = resolved.range;
+    const index = engine.geometryReader.paragraphSpans(story).findIndex((span) => span.paraId === end.paraId);
+    const segments = index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
+    if (splitMovesSectionEnd({ story, ...end }, segments) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
+  }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
   const paragraphs = PARAGRAPH_FORMATTING.has(command.kind);
   let cellRanges = (paragraphs || INLINE_FORMATTING.has(command.kind) ||

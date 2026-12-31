@@ -6,6 +6,7 @@ import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { closeCommandEngines, command, execute, openCommandEngine, selection, TIMEOUT, type CommandArm } from './residentCommandTestSupport';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
+import { createYrsSession, DocxSectionError, saveYrsDocx } from './index';
 
 let start: Awaited<ReturnType<typeof residentWorkerFactory>>;
 beforeAll(async () => {
@@ -46,8 +47,12 @@ async function openPage(closing: string, { box = BOX, before = '', after = '' } 
   const engine = worker.sessions[0]! as unknown as CommandArm['engine'];
   const arm = { engine, state: { readOnly: false, selection: null, storedMarks: null, stickyPositions: new Map() }, version: 0, seq: 0 } as unknown as CommandArm;
   const saved = async () => new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
-  return { client, engine, saved,
+  return { client, engine, bytes, saved,
     length: () => engine.geometryReader.paragraphSpans('body')[1]!.length,
+    paste(at: number, ...lines: string[]) {
+      arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
+      return execute(arm, command(arm, 'pasteFragment', { fragment: { paragraphs: lines.map((text) => ({ text })) } }));
+    },
     put(at: number) {
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
       return execute(arm, command(arm, 'insertImage', { image: { src: PIXEL, width: 20, height: 20 } }));
@@ -130,3 +135,33 @@ test('Enter in front of a picture put into such a line leaves a document that sa
     await expect(page.saved()).rejects.toThrow('section');
   } finally { page.client.destroy(); }
 }, TIMEOUT);
+
+for (const [name, held] of Object.entries(HELD)) {
+  test(`pasted lines in front of ${name} that ends a section leave a document that saves`, async () => {
+    const page = await openPage(words('Closing ') + held);
+    try {
+      const before = await page.saved();
+      for (const at of [0, 3, 8]) expect(page.paste(at, 'One', 'Two')).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+      expect(await page.saved()).toBe(before);
+      expect(page.paste(3, 'One')).toMatchObject({ status: 'applied' });
+      expect(page.paste(page.length(), 'One', 'Two')).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).toContain('Two');
+    } finally { page.client.destroy(); }
+  }, TIMEOUT);
+
+  test(`a program that splits the line in front of ${name} that ends a section is told why, and its document saves`, async () => {
+    const { client, bytes } = await openPage(words('Closing ') + held);
+    client.destroy();
+    const session = await createYrsSession({ clientId: 9702 });
+    try {
+      session.openDocx(bytes.slice(), true);
+      const { paraId } = session.paragraphs('body')[1]!, version = session.version();
+      for (const offset of [0, 3, 8]) expect(() => session.splitParagraph({ story: 'body', paraId, offset })).toThrow(DocxSectionError);
+      expect(session.version()).toBe(version);
+      const request = { op: 'insertParagraphs', target: { story: 'body', paraId }, at: 'start', paragraphs: [{ text: 'New' }] } as const;
+      expect(session.applyEdits({ expectVersion: version, steps: [request] })).toMatchObject({ ok: true });
+      session.splitParagraph({ story: 'body', paraId, offset: session.paragraphSpans('body').find((span) => span.paraId === paraId)!.length });
+      await saveYrsDocx(session);
+    } finally { session.destroy(); }
+  }, TIMEOUT);
+}
