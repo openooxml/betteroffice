@@ -1107,7 +1107,9 @@ fn restore_field_data<'a>(
                 let source = std::str::from_utf8(package.source(index)?).ok()?;
                 Some((source, std::str::from_utf8(written).ok()?))
             })
-            .filter(|(source, _)| source.contains("fldData"))
+            .filter(|(source, written)| {
+                source.contains("fldData") && !super::field_data::all_there(source, written)
+            })
         else {
             continue;
         };
