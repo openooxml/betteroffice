@@ -2420,8 +2420,24 @@ impl EditingDoc {
         let cells: HashMap<&str, usize> = (data.rows.iter().enumerate())
             .flat_map(|(at, row)| row.cells.iter().map(move |cell| (cell.story.as_str(), at)))
             .collect();
-        let rows = self.ordinals_in_rows(txn, &part, &cells, data.rows.len());
-        docx_parse::row_ranges::rows_sharing_ranges(&xml, &rows).unwrap_or_default()
+        let mut opened = vec![BTreeSet::new(); data.rows.len()];
+        for (story, ordinals) in self.seeded_ordinals_by_story() {
+            // The story of a content control or of a cell in the cell starts with the cell's.
+            let mut holders = std::iter::successors(Some(story.as_str()), |story| {
+                story.rsplit_once(':').map(|(outer, _)| outer)
+            });
+            if let Some(row) = holders.find_map(|story| cells.get(story)) {
+                opened[*row].extend(ordinals);
+            }
+        }
+        // A paragraph can leave the cell it was opened in, and it can lose its key: a range that
+        // either answer finds counts.
+        let now = self.ordinals_in_rows(txn, &part, &cells, data.rows.len());
+        [opened, now]
+            .iter()
+            .filter_map(|rows| docx_parse::row_ranges::rows_sharing_ranges(&xml, rows))
+            .flatten()
+            .collect()
     }
 
     /// Story-global position of the table embed. Used by wasm awareness state
@@ -4495,6 +4511,62 @@ mod tests {
         }
         assert_eq!(doc.table_rows_sharing_ranges(&at).unwrap(), [0, 1, 2]);
         assert!(doc.reorder_rows(&direct(), &at, &[2, 0, 1, 3]).is_err());
+    }
+
+    #[test]
+    fn a_range_keeps_its_rows_after_a_rejected_split_and_after_joined_paragraphs() {
+        let p = |inside: &str| format!("<w:p><w:r><w:t>x</w:t></w:r>{inside}</w:p>");
+        let row = |cells: &[String]| {
+            let cells = (cells.iter()).map(|cell| format!("<w:tc><w:tcPr/>{cell}</w:tc>"));
+            format!("<w:tr>{}</w:tr>", cells.collect::<String>())
+        };
+        let (start, end) = (
+            p(r#"<w:bookmarkStart w:id="4" w:name="m"/>"#),
+            p(r#"<w:bookmarkEnd w:id="4"/>"#),
+        );
+        let opened = |rows: [String; 2]| {
+            let body = format!(
+                "<w:p/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid>{}</w:tbl><w:p/>",
+                rows.concat()
+            );
+            let doc = EditingDoc::new(89);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            doc
+        };
+        let at = TableLocator::new("body", 0);
+        let story = |doc: &EditingDoc, row: usize| {
+            let txn = doc.yrs_doc().transact();
+            let (_, table, _) = table_at(&txn, &at).unwrap();
+            read_table(&table, &txn).unwrap().rows[row].cells[0]
+                .story
+                .clone()
+        };
+        let refused = |doc: &EditingDoc| {
+            let shared = doc.table_rows_sharing_ranges(&at).unwrap();
+            (shared, doc.reorder_rows(&direct(), &at, &[1, 0]).is_err())
+        };
+
+        let doc = opened([row(&[start.clone(), p("")]), row(&[end.clone(), p("")])]);
+        for at in [0, 1].map(|row| story(&doc, row)) {
+            doc.split_paragraph(&suggesting(), Position::new(at.clone(), 1), None)
+                .unwrap();
+            assert_eq!(doc.paragraphs(&at).unwrap().len(), 2);
+            let whole = crate::ChangeTarget::Range(crate::StoryRange::new(at.clone(), 0, 3));
+            doc.reject_change(&direct(), &whole).unwrap();
+            assert_eq!(doc.paragraphs(&at).unwrap().len(), 1);
+        }
+        let split = refused(&doc);
+
+        let doc = opened([row(&[start, p("")]), row(&[p("") + &end, p("")])]);
+        let below = story(&doc, 1);
+        doc.delete_range(&direct(), crate::StoryRange::new(below.clone(), 1, 2))
+            .unwrap();
+        assert_eq!(doc.paragraphs(&below).unwrap().len(), 1);
+        doc.merge_cells(&direct(), &TableRange::new(cell(0, 1), cell(1, 1)))
+            .unwrap();
+        doc.split_cell(&direct(), &cell(0, 1)).unwrap();
+        assert_eq!([split, refused(&doc)], [(); 2].map(|()| (vec![0, 1], true)));
     }
 
     #[test]

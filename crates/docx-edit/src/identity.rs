@@ -4935,6 +4935,16 @@ impl EditingDoc {
             .map_or_else(BTreeSet::new, |state| state.ordinals(&source).collect())
     }
 
+    /// [`Self::seeded_ordinals`] of every story.
+    pub(crate) fn seeded_ordinals_by_story(&self) -> HashMap<String, BTreeSet<u32>> {
+        let Some(source) = self.source_index() else {
+            return HashMap::new();
+        };
+        (source.seed_states().iter())
+            .map(|(story, state)| (story.clone(), state.ordinals(&source).collect()))
+            .collect()
+    }
+
     /// Source ordinals of the paragraphs of `part` that stand in the cells of each of `rows` rows
     /// now, at any depth. `cells` names the row of each cell's story.
     pub(crate) fn ordinals_in_rows<T: ReadTxn>(
