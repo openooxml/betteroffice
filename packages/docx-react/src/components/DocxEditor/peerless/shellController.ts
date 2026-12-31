@@ -1011,9 +1011,12 @@ export function createPeerlessShellController(initial: Options) {
         let id: string | undefined;
         const step = await untilCurrent(async (again): Promise<Awaited<ReturnType<typeof commentTicket>>> => {
           let version = '';
+          let listed: string | undefined;
           if (shown && !written) {
-            written = (await options.read({ kind: 'commentLiveness', includeComments: true })).value.comments ?? [];
+            const first = await options.read({ kind: 'commentLiveness', includeComments: true });
             if (current !== binding) return { result: replacedComment, comment: undefined };
+            written = first.value.comments ?? [];
+            listed = first.version;
           }
           if (id === undefined) {
             const target = await query({ kind: 'reviewTarget', target: { kind: 'comment', id: commentId } });
@@ -1021,7 +1024,9 @@ export function createPeerlessShellController(initial: Options) {
             if (!target.value) return { result: unknownComment, comment: undefined };
             ({ value: { id }, version } = target as typeof target & { value: { id: string } });
           }
-          if (shown && written && (again || index > 0 || current.viewStore.getSnapshot().version !== list?.version)) {
+          version = listed ?? version;
+          const older = list !== undefined && list.version !== current.viewStore.getSnapshot().version;
+          if (shown && written && (again || index > 0 || older)) {
             const now = await options.read({ kind: 'commentLiveness', includeComments: true });
             if (current !== binding) return { result: replacedComment, comment: undefined };
             const comments = now.value.comments ?? [];
