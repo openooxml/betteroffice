@@ -5385,10 +5385,17 @@ impl EditingDoc {
                                             Some((was, now)) => was.proof(now, &proof),
                                             None => proof,
                                         };
-                                        crate::paragraph_patch_plan::diff_positioned_paragraph(
-                                            seeded, live, context, &proof,
-                                        )
-                                        .map_err(|placed| by_text.err().unwrap_or(placed))
+                                        use crate::paragraph_patch_plan as plan;
+                                        // Its text decides unless a unit it keeps stood elsewhere.
+                                        if by_text.as_ref().is_ok_and(|by| plan::agrees(by, &proof))
+                                        {
+                                            by_text
+                                        } else {
+                                            plan::diff_positioned_paragraph(
+                                                seeded, live, context, &proof,
+                                            )
+                                            .map_err(|placed| by_text.err().unwrap_or(placed))
+                                        }
                                     }
                                 }
                             }

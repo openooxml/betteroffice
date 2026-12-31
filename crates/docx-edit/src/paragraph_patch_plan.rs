@@ -57,6 +57,15 @@ impl PatchContext<'_> {
                 })
     }
 
+    /// Whether the save changes a table and the paragraph holds field characters: saved on its own
+    /// then, it writes the whole part from the model.
+    fn splices_no_field(&self) -> bool {
+        self.tables_change
+            && (self.source_paragraph)
+                .and_then(|source| source())
+                .is_none_or(|xml| xml.contains("fldChar"))
+    }
+
     fn legacy(&self, code: PatchErrorCode, detail: impl Into<String>) -> LegacyParagraphV1 {
         LegacyParagraphV1 {
             ordinal: self.ordinal,
@@ -1092,7 +1101,7 @@ fn unsupported(
                     || (atom_kind == "field"
                         && closed_field(payload, context.package_depth)
                         && !(simple_field(payload)
-                            && (context.tables_change
+                            && (context.splices_no_field()
                                 || context.loose_marks.is_some_and(|holds| holds()))));
                 if !matches!(
                     atom_kind.as_str(),
@@ -1142,8 +1151,45 @@ fn unsupported(
 pub(crate) fn holds_simple_field(segments: &[StorySegment]) -> bool {
     segments.iter().any(|segment| {
         matches!(&segment.content, SegmentContent::OtherEmbed { kind, payload }
-            if kind == "field"
-                && matches!(payload.get("fieldKind"), Some(Any::String(kind)) if &**kind == "simple"))
+        if kind == "field"
+            && [("modelKind", "field"), ("fieldKind", "simple")].iter().all(|(key, is)| {
+                matches!(payload.get(*key), Some(Any::String(value)) if &**value == *is)
+            }))
+    })
+}
+
+/// Whether each unit `patch` keeps stands in `proof` where the patch has it.
+pub(crate) fn agrees(patch: &ParagraphPatchV1, proof: &Proof) -> bool {
+    let kept = |edits: &mut dyn Iterator<Item = (u32, u32, i64)>| {
+        let (mut from, mut shift, mut kept) = (0, 0, Vec::new());
+        for (start, end, width) in edits {
+            kept.push((from..start, shift));
+            from = end;
+            shift += width - i64::from(end) + i64::from(start);
+        }
+        kept.push((from..proof.seed_width, shift));
+        kept
+    };
+    let proven = kept(&mut proof.edits.iter().map(|edit| {
+        let width = i64::from(edit.live_to) - i64::from(edit.live_from);
+        (edit.from, edit.to, width)
+    }));
+    let by_text = kept(&mut patch.text_edits.iter().map(|edit| {
+        let widths = edit
+            .insert
+            .iter()
+            .map(|insert| insert.text.encode_utf16().count());
+        (edit.from, edit.to, widths.sum::<usize>() as i64)
+    }));
+    by_text.iter().all(|(units, shift)| {
+        let stands = |(proven, at): &(Range<u32>, i64)| {
+            let common = units
+                .end
+                .min(proven.end)
+                .saturating_sub(units.start.max(proven.start));
+            if at == shift { common } else { 0 }
+        };
+        proven.iter().map(stands).sum::<u32>() == units.end.saturating_sub(units.start)
     })
 }
 

@@ -224,6 +224,32 @@ const dropParagraph = (id: string): Edit => (session) => expect(session.applyEdi
 }).ok).toBe(true);
 const undo: Edit = (session) => expect(session.undo()).toBe(true);
 
+test('a citation keeps its data when letters of two formats are replaced in front of a simple field', async () => {
+  const line = text('a') + text('b', '<w:b/>') + FIELDS['a simple field'] + FIELDS['a field with data'];
+  expect(await saved(line, replace(0, 2, 'X'))).toContain('QUFB');
+});
+
+test('a citation keeps its data when a letter is replaced behind a comment', async () => {
+  const noted = '<w:commentRangeStart w:id="1"/>' + text('c') + '<w:commentRangeEnd w:id="1"/>' + run('<w:commentReference w:id="1"/>');
+  const body = await saved(noted + text('ab') + FIELDS['a field with data'], (session, story) => {
+    const at = session.paragraphs(story)[0]!.text.indexOf('b');
+    expect(at).toBeGreaterThan(0);
+    replace(at, at + 1, 'X')(session, story);
+  });
+  expect(body).toContain('QUFB');
+});
+
+test('text typed in a word beside a changed table keeps the run in a line with a simple field', async () => {
+  const cell = PARA('00000033', text('Cell'));
+  const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${cell}</w:tc></w:tr></w:tbl>`;
+  const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+  const { body } = await save(docx(paragraph(text('ab', FIT) + FIELDS['a simple field']) + table), [
+    type(1, 'X'),
+    (session) => void session.setCellShading({ anchor: at, head: at }, 'FFFF00'),
+  ]);
+  expect(body.slice(0, body.indexOf('<w:tbl>')).match(/<w:fitText/g)).toHaveLength(1);
+});
+
 test('a last paragraph brought back by an undo does not tell where the letters of the source stand', async () => {
   const source = docx(paragraph(text('a')) + PARA(LAST, text('a', FIT)));
   const { body } = await save(source, [
