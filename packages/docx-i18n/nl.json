@@ -839,6 +839,8 @@
     "removeRepeatingItem": "Item verwijderen"
   },
   "commands": {
+    "insertFootnote": "Voetnoot invoegen",
+    "deleteFootnote": "Voetnoot verwijderen",
     "paragraphStyle": "Alineastijl",
     "fontFamily": "Lettertype",
     "imageWrap": "Tekstterugloop",

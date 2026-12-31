@@ -86,7 +86,7 @@ def test_a_whole_write_without_a_save_plan_says_so(report_bytes: bytes) -> None:
     assert ">X<" in _main_part(report.bytes)
 
 
-STRUCTURE_DROPPED_BODY = (
+STRUCTURED_BODY = (
     '<w:p w14:paraId="0000000A" w14:textId="77777777"><w:r><w:t xml:space="preserve">Near </w:t></w:r>'
     f"{SMART_TAG}</w:p>"
     '<w:p w14:paraId="0000000B" w14:textId="77777777"><w:customXml w:uri="urn:pr1" w:element="tagged">'
@@ -101,15 +101,16 @@ STRUCTURE_DROPPED_BODY = (
 )
 
 
-@pytest.fixture(scope="module")
-def structure_dropped_bytes() -> bytes:
-    document = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-        '<w:document xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
-        f' xmlns:r="{R}" xmlns:w="{W}" xmlns:w14="{W14}" mc:Ignorable="w14"><w:body>'
-        f"{STRUCTURE_DROPPED_BODY}"
-        '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>'
-    )
+STRUCTURED_DOCUMENT = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    '<w:document xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    f' xmlns:r="{R}" xmlns:w="{W}" xmlns:w14="{W14}" mc:Ignorable="w14"><w:body>'
+    f"{STRUCTURED_BODY}"
+    '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>'
+)
+
+
+def _structured_package(document: str) -> bytes:
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -127,12 +128,26 @@ def structure_dropped_bytes() -> bytes:
     )
 
 
-def test_a_whole_write_in_the_save_plan_reports_the_structure_it_drops(
-    structure_dropped_bytes: bytes,
-) -> None:
-    document = Document.open(structure_dropped_bytes)
+def test_shortening_repeated_text_keeps_everything_but_the_edited_text() -> None:
+    document = Document.open(_structured_package(STRUCTURED_DOCUMENT))
     document.replace_text("0000000D", "aaa")
     report = _report(document)
+    assert report.kept_unchanged is None
+    assert report.structure_dropped is None
+    assert report.whole_model_write is False
+    assert _main_part(report.bytes) == STRUCTURED_DOCUMENT.replace(">aaaa<", ">aaa<")
+
+
+def test_a_whole_write_in_the_save_plan_reports_the_structure_it_drops() -> None:
+    source = STRUCTURED_DOCUMENT.replace("<w:body>", "<w:body><!-- a < b -->")
+    document = Document.open(_structured_package(source))
+    document.replace_text("0000000D", "aaa")
+    report = _report(document)
+    saved = _main_part(report.bytes)
+    assert ">aaa<" in saved
+    assert "<w:smartTag" not in saved
+    assert "<w:customXml" not in saved
+    assert report.whole_model_write is False
     assert report.kept_unchanged is None
     assert report.structure_dropped is not None
     assert [(s.part, s.dropped) for s in report.structure_dropped] == [
