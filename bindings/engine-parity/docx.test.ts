@@ -129,6 +129,7 @@ let effectFixture: Uint8Array;
 let embeddedFontFixture: Uint8Array;
 let pageTotalFixture: Uint8Array;
 let rawMarkFixture: Uint8Array;
+let rowStyleFixture: Uint8Array;
 let contentsFixture: Uint8Array;
 
 const SECOND_RUN = '<w:r><w:t xml:space="preserve">Second body paragraph, alpha again.</w:t></w:r>';
@@ -221,6 +222,15 @@ function embeddedFontParts(): Record<string, string | Uint8Array> {
   };
 }
 
+// The fixture table in a style that keeps every row but the first on one page.
+function rowStyleParts(): Record<string, string> {
+  return {
+    'word/styles.xml': patched('word/styles.xml', '</w:styles>', '<w:style w:type="table" w:styleId="KeptRows"><w:name w:val="Kept Rows"/><w:trPr><w:cantSplit/></w:trPr>' +
+      '<w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit w:val="0"/></w:trPr></w:tblStylePr></w:style></w:styles>'),
+    'word/document.xml': patched('word/document.xml', '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>', '<w:tbl><w:tblPr><w:tblStyle w:val="KeptRows"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:firstRow="1"/>'),
+  };
+}
+
 beforeAll(async () => {
   await initWasm({ module_or_path: readFileSync(new URL('../../packages/docx/src/wasm/generated/edit/docx_edit_bg.wasm', import.meta.url)) });
   await initPreflight({ module_or_path: readFileSync(new URL('../../packages/docx/src/wasm/generated/preflight/docx_preflight_bg.wasm', import.meta.url)) });
@@ -234,6 +244,7 @@ beforeAll(async () => {
   embeddedFontFixture = await buildFixture(embeddedFontParts());
   pageTotalFixture = await buildFixture(pageTotalParts());
   rawMarkFixture = await buildFixture(rawMarkParts());
+  rowStyleFixture = await buildFixture(rowStyleParts());
   contentsFixture = await buildFixture(contentsParts());
 });
 
@@ -1480,6 +1491,39 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.set_row_height', mutates: true, call: ({ session: s }) => s.set_row_height(cellLoc(1, 0), 400, 'atLeast') },
   { method: 'EditSession.set_table_header_rows', mutates: true, call: ({ session: s }) => s.set_table_header_rows(TABLE_LOC, 1) },
   { method: 'EditSession.set_table_width', mutates: true, call: ({ session: s }) => s.set_table_width(TABLE_LOC, 5000) },
+  { method: 'EditSession.set_column_widths', mutates: true, call: ({ session: s }) => s.set_column_widths(TABLE_LOC, '[3000,1500]') },
+  { method: 'EditSession.set_row_formats', mutates: true, call: ({ session: s }) => s.set_row_formats(TABLE_LOC, JSON.stringify([[0, 1, { height: { exact: 400 }, cantSplit: true }]])) },
+  defineRow({
+    method: 'EditSession.shown_column_widths',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const widths = s.shown_column_widths(TABLE_LOC);
+      expect(JSON.parse(widths!)).toHaveLength(2);
+      return widths;
+    },
+  }),
+  defineRow({
+    method: 'EditSession.style_cant_split',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(rowStyleFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const kept = f.style_cant_split(TABLE_LOC, 0, 1);
+      expect(kept).toBe('[false,true]');
+      return kept;
+    },
+  }),
+  defineRow({
+    method: 'EditSession.equal_row_heights',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const heights = s.equal_row_heights(TABLE_LOC, 0, 1);
+      expect(JSON.parse(heights!)).toHaveLength(2);
+      return heights;
+    },
+  }),
   {
     method: 'EditSession.set_table_properties',
     mutates: true,
