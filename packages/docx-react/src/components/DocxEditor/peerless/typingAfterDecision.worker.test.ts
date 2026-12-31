@@ -47,10 +47,16 @@ async function openEditor() {
   });
   const { initial } = connection;
   let before = () => {};
+  /** What was sent to the worker, and when a decision was answered. */
+  const sent: string[] = [];
   const { edit } = connection.client.call;
   connection.client.call.edit = async envelope => {
-    if (envelope.kind === 'acceptRevision' || envelope.kind === 'rejectRevision') before();
-    return edit(envelope);
+    sent.push(envelope.kind);
+    if (envelope.kind !== 'acceptRevision' && envelope.kind !== 'rejectRevision') return edit(envelope);
+    before();
+    const answer = await edit(envelope);
+    sent.push('answer');
+    return answer;
   };
   const present = (frame: DocxCommandFrame) => { discardCommandPresentation(frame); return true; };
   const echo = { paint() {}, drop() {}, present };
@@ -65,7 +71,7 @@ async function openEditor() {
   controller.attach({ session, viewStore, admission, commands: createPeerlessCommandBinding(admission), echoPainter,
     presentation: { hooks: echo, present, invalidate() {}, dispose() {} } });
   return {
-    admission,
+    admission, sent,
     /** Somebody else types right before the worker gets the decision, which refuses it. */
     overtakeDecisions() {
       before = () => {
@@ -76,6 +82,12 @@ async function openEditor() {
     decide: (kind: 'acceptRevision' | 'rejectRevision', revisionId: string) => controller.submit({ kind, payload: { revisionId } }),
     type: (text: string) => controller.submit({ kind: 'insertText', payload: { text } }),
     enter: () => controller.submit({ kind: 'paragraphBreak', payload: {} }),
+    send: controller.submit,
+    /** What is bold in the first line, and whether the line is centered. */
+    firstLine: () => {
+      const line = engine.paragraphSegments('body', [0])[0]!;
+      return { bold: line.flatMap((part) => part.kind === 'text' && part.attributes.bold ? [part.text] : []).join(''), centered: JSON.stringify(line.at(-1)).includes('"center"') };
+    },
     undo: () => controller.submit({ kind: 'undo', payload: {} }),
     /** Marks 'Seed' by the numbers it had when somebody looked for it. */
     mark: () => controller.submit({ kind: 'select', payload: { selection: { anchor: { ...at, offset: 0 }, focus: at } } }),
@@ -122,6 +134,35 @@ describe.each([['acceptRevision', 'One first'], ['rejectRevision', 'One ']] as c
     } finally { await editor.close(); }
   }, 20_000);
 });
+
+describe.each([['taken', false], ['refused', true]] as const)('right behind a decision that is %s', (_word, refused) => {
+  test.each([
+    ['a format', { kind: 'toggleMark', payload: { mark: { type: 'bold' } } }, 'Seedx', { bold: 'x', centered: false }],
+    ['an alignment', { kind: 'setParagraphAttrs', payload: { attrs: { alignment: 'center' } } }, 'Seedx', { bold: '', centered: true }],
+    ['an arrow key', { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } }, 'Seexd', { bold: '', centered: false }],
+  ] as const)('%s works where the caret stands, and so does what is typed next', async (_name, intent, text, shown) => {
+    const editor = await openEditor();
+    if (refused) editor.overtakeDecisions();
+    try {
+      const [decision, sent, typed] = await Promise.all([editor.decide('acceptRevision', '7'), editor.send(intent as never), editor.type('x')]);
+      expect([decision.ok, sent.ok, typed]).toEqual([!refused, true, executed]);
+      expect(editor.sent).toEqual(['acceptRevision', 'answer', intent.kind, 'insertText']);
+      expect(editor.texts()[0]).toBe(text);
+      expect(editor.firstLine()).toEqual(shown);
+    } finally { await editor.close(); }
+  }, 20_000);
+});
+
+test('a place read before a decision that is refused is not used behind what waits for it, nor what is typed there', async () => {
+  const editor = await openEditor();
+  editor.overtakeDecisions();
+  try {
+    const arrow = { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } } as never;
+    const sent = [editor.decide('acceptRevision', '7'), editor.send(arrow), editor.mark(), editor.type('X')];
+    expect((await Promise.all(sent)).map(({ ok }) => ok)).toEqual([false, true, false, false]);
+    expect(editor.texts()).toEqual(['Seed', 'One first', 'xTwo second']);
+  } finally { await editor.close(); }
+}, 20_000);
 
 test('Enter, an undo and what is typed around them keep their order behind a decision', async () => {
   const editor = await openEditor();
