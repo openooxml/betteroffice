@@ -1,6 +1,6 @@
 //! ROUND takes its operand at 15 significant digits, as excel does, then rounds
-//! half away from zero in decimal; ROUNDUP, ROUNDDOWN, TRUNC, FLOOR and CEILING
-//! take the scaled number so. expected values come from excel's cached
+//! half away from zero in decimal; INT, ROUNDUP, ROUNDDOWN and TRUNC take their
+//! number so, FLOOR and CEILING the quotient. expected values come from excel's cached
 //! results where noted, otherwise from a python decimal oracle: the exact
 //! binary value rounded half up to 15 significant digits, then half up at
 //! `digits` decimals. literals past 15 significant digits are built by
@@ -232,6 +232,50 @@ fn directional_rounding_and_multiples_match_microsofts_examples() {
 }
 
 /// microsoft: "an exact multiple of significance" is not rounded.
+/// calculated numbers that are whole, or have few decimals, only at fifteen
+/// digits. the first four are results excel gave or stored.
+#[test]
+fn a_calculated_number_is_taken_at_fifteen_digits_before_it_is_cut() {
+    exact(&[
+        ("INT((0.1+0.7)*10)", 8.0),
+        ("TRUNC(8.94-8,2)", 0.94),
+        ("ROUNDDOWN(8.94-8,2)", 0.94),
+        ("ROUNDDOWN(2-0.000000000000005,14)", 1.99999999999999),
+        ("INT((TIME(8,34,0)-TIME(7,45,0))*1440)", 49.0),
+        ("INT((TIME(7,1,15)-TIME(6,0,0))*86400)", 3675.0),
+        ("INT(-(0.1+0.2)*10)", -3.0),
+        ("INT(-8-0.000000000000002)", -8.0),
+        ("TRUNC((0.1+0.7)*10)", 8.0),
+        ("ROUNDDOWN(-(8.94-8),2)", -0.94),
+        ("ROUNDUP(8.81-8,2)", 0.81),
+        ("ROUNDUP(-(8.81-8),2)", -0.81),
+    ]);
+}
+
+/// one step lower at the fifteenth digit is a rest that counts.
+#[test]
+fn a_rest_at_the_fifteenth_digit_is_still_cut() {
+    exact(&[
+        ("INT(7.99999999999999)", 7.0),
+        ("INT(1234567890-0.00001)", 1_234_567_889.0),
+        ("INT(-8.00000000000001)", -9.0),
+        ("TRUNC(0.939999999999999,2)", 0.93),
+        ("ROUNDUP(0.940000000000001,2)", 0.95),
+        ("INT(0.00000000000001)", 0.0),
+        ("INT(-0.00000000000001)", -1.0),
+    ]);
+}
+
+/// from 10^14 on fifteen digits hold no decimals. no value excel stored shows
+/// what it does there, so INT cuts the number as it is.
+#[test]
+fn int_cuts_numbers_with_fifteen_whole_digits_as_they_are() {
+    exact(&[
+        ("INT(123456789012345+0.75)", 123_456_789_012_345.0),
+        ("INT(-123456789012345-0.25)", -123_456_789_012_346.0),
+    ]);
+}
+
 #[test]
 fn numbers_that_need_no_rounding_are_kept() {
     let mut wrong = Vec::new();
