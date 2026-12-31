@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 
+import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { unzipContainer } from '../wasm/opc';
 import { makeDocx, TARGET } from './__fixtures__/structureKeptDocx';
 import { fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
@@ -31,9 +32,20 @@ const reads = (xml: string) => [...xml.matchAll(/<w:(?:t|delText)(?: [^>]*)?>([^
 const sessions: YrsSession[] = [];
 afterEach(() => { for (const session of sessions.splice(0)) session.destroy(); });
 
+/** `file` with an ID on each paragraph of its body, as Word writes them. */
+function withIds(file: Uint8Array): Uint8Array {
+  const parts = unzipContainer(file);
+  let id = 0;
+  parts['word/document.xml'] = toBytes(new TextDecoder().decode(parts['word/document.xml'])
+    .replace('<w:document ', '<w:document xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" ')
+    .replaceAll('<w:p>', () => `<w:p w14:paraId="${(++id).toString().padStart(8, '0')}">`));
+  return new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts))));
+}
+
 /** The text after every change was decided and somebody typed in the last line. */
-async function decided(body: string, decision: 'accept' | 'reject', alone: boolean, beside: (session: YrsSession) => void = () => {}, typed = true) {
-  const bytes = makeDocx(body, `<w:comment w:id="1" w:author="Ben">${line(text('Why?'))}</w:comment>`);
+async function decided(body: string, decision: 'accept' | 'reject', alone: boolean, beside: (session: YrsSession) => void = () => {}, typed = true, ids = false) {
+  const plain = makeDocx(body, `<w:comment w:id="1" w:author="Ben">${line(text('Why?'))}</w:comment>`);
+  const bytes = ids ? withIds(plain) : plain;
   const session = await createYrsSession();
   sessions.push(session);
   if (alone) {
@@ -173,11 +185,12 @@ for (const decision of ['accept', 'reject'] as const) {
     'in a cell': gone => cell(line(text('One')) + gone + line(text('Two'))) + KEPT + UNTOUCHED + COMMENTED,
   };
   for (const [place, body] of Object.entries(places)) for (const data of ['', DATA]) {
-    test.skipIf(!readFieldsInChanges)(`${decision}ing a whole line with a field ${data && 'and its data '}${place} takes that line and nothing else`, async () => {
+    test.skipIf(!readFieldsInChanges)(`${decision}ing a whole line with a field ${data && 'and its data '}${place} takes that line and ${data ? 'no other word' : 'nothing else'}`, async () => {
       const gone = goes(decision, text('gone ') + citation(data));
       const { before, after } = await decided(body(gone), decision, true, undefined, false);
       expect(before).toContain(gone);
-      expect(after).toBe(before.replace(gone, ''));
+      if (data) expect(reads(after)).toBe(reads(before.replace(gone, '')));
+      else expect(after).toBe(before.replace(gone, ''));
     });
   }
   const reaching: Record<string, [string, string]> = {
@@ -239,12 +252,39 @@ for (const alone of [true, false]) for (const data of ['', DATA]) {
     expect(after).toContain(KEPT.slice(KEPT.indexOf('</w:p>') + 6) + UNTOUCHED + COMMENTED);
     expect(count(after, /<w:bookmark(?:Start|End) /g)).toBe(2);
   });
-  test.skipIf(alone && !readFieldsInChanges)(`joining a line with a field${how} to the one before it writes no other line`, async () => {
+  test.skipIf(alone && !readFieldsInChanges)(`joining a line with a field${how} to the one before it ${data ? 'keeps every other word' : 'writes no other line'}`, async () => {
     const { after } = await decided(line(text('One')) + line(text('two ') + citation(data)) + KEPT + UNTOUCHED + COMMENTED, 'accept', alone, (session) => {
       const { story, ...end } = at(session, 'two');
       session.deleteRange({ story, start: { paraId: at(session, 'One').paraId, offset: 3 }, end });
     }, false);
     expect(reads(after)).toBe('Onetwo (1)MarkedSectionLast (1)PlaceNoted');
-    expect(after).toContain(KEPT + UNTOUCHED);
+    if (!data) expect(after).toContain(KEPT + UNTOUCHED);
+  });
+}
+
+const FORM = mark('begin', '<w:ffData><w:name w:val="Text1"/><w:enabled/><w:calcOnExit w:val="0"/><w:textInput/></w:ffData>')
+  + run('<w:instrText xml:space="preserve"> FORMTEXT </w:instrText>') + mark('separate') + text('form') + mark('end');
+test.skipIf(!readFieldsInChanges).each(['accept', 'reject'] as const)('%sing a whole line with a form field takes that line and nothing else', async (decision) => {
+  const gone = goes(decision, text('gone ') + FORM);
+  const { before, after } = await decided(line(text('One')) + gone + KEPT + UNTOUCHED + COMMENTED, decision, true, undefined, false);
+  expect(before).toContain(gone);
+  expect(after).toBe(before.replace(gone, ''));
+});
+
+const OTHER = DATA.replace('QUFB', 'QkJC');
+// Two lines, and from where in the first to where in the second somebody deletes.
+const alike: Record<string, [string, number]> = {
+  'a line in front of one that reads the same': [line(text('See ') + citation()) + line(text('See ') + citation(OTHER)), 0],
+  'from behind the words of a line to behind those of the next': [line(text('See ') + citation()) + line(text('But ') + citation(OTHER)), 4],
+  'the same in front of words both lines end with': [line(text('See ') + citation() + text(' too')) + line(text('But ') + citation(OTHER) + text(' too')), 4],
+};
+for (const [what, [lines, offset]] of Object.entries(alike)) for (const ids of [true, false]) for (const alone of [true, false]) {
+  test.skipIf(alone && !readFieldsInChanges)(`deleting ${what} leaves no data of the citation that went, ${ids ? 'with' : 'without'} paragraph IDs, ${alone ? 'alone' : 'shared'}`, async () => {
+    const { after } = await decided(line(text('One')) + lines + line(text('End')), 'accept', alone, (session) => {
+      const [, first, second] = session.paragraphs('body').map(paragraph => paragraph.paraId) as [string, string, string];
+      session.deleteRange({ story: 'body', start: { paraId: first, offset }, end: { paraId: second, offset } });
+    }, false, ids);
+    expect(count(after, /ADDIN EN\.CITE/g)).toBe(1);
+    expect(after).not.toContain(DATA);
   });
 }
