@@ -94,6 +94,8 @@ export interface PeerlessPresentation {
   setReadOnly(readOnly: boolean): void;
   setChangeObserver(enabled: boolean): void;
   recover(): Promise<PeerlessRecoveryResult>;
+  /** The last whole file the page holds, without the changes since `at`. Throws once another presentation is open. */
+  readonly lastFile: { bytes: Uint8Array; at: number } | undefined;
 }
 
 /** An edit sent just before the worker failed whose outcome never arrived, so recovery left it out. */
@@ -223,6 +225,12 @@ export function usePeerlessPresentation(
     const signal = () => { wake(); changed = new Promise<void>((resolve) => { wake = resolve; }); };
     const currentFile = () => alive && latestFile.current === fileGeneration;
     const current = () => currentFile() && !fatal;
+    const notifyError = (error: Error) => {
+      try {
+        if (current()) callbacks.current.onError?.(error, { recoverable: true });
+        else callbacks.current.onError?.(error);
+      } catch {}
+    };
     const require = () => {
       if (!currentFile()) throw new PptxWorkerEditorDisposedError();
       if (fatal) throw fatal;
@@ -265,7 +273,7 @@ export function usePeerlessPresentation(
       signal(); notifyVisual();
       for (const listener of failureListeners) { try { listener(); } catch {} }
       setFailure(fatal);
-      try { callbacks.current.onError?.(fatal); } catch {}
+      notifyError(fatal);
       void session?.dispose().catch(() => {});
     };
     const fontsReady = installFonts(fonts, installedFonts, current, warnFonts, paintFonts.installed);
@@ -536,7 +544,7 @@ export function usePeerlessPresentation(
           paintEcho: (view) => paintLocal(view),
           restoreLine: (view) => paintLocal(view, true),
           resync: () => framePainter?.resync?.(),
-        }, { onError: (error) => callbacks.current.onError?.(error instanceof PptxCommandRefusedError ? error
+        }, { onError: (error) => notifyError(error instanceof PptxCommandRefusedError ? error
           : new PptxWorkerEditorFailedError(error)) }, allowsSelection);
         const original = base;
         const getSnapshot = original.getSnapshot.bind(original);
@@ -649,6 +657,10 @@ export function usePeerlessPresentation(
             observedChanges = enabled;
             void store.dispatch({ kind: 'setChangeObserver', payload: { enabled, inputTime: performance.now(), undoGroup: 'observer' } }).catch(report);
           },
+          get lastFile() {
+            if (!currentFile()) throw new PptxWorkerEditorDisposedError();
+            return recovery.lastFile;
+          },
           async recover() {
             if (!currentFile()) throw new PptxWorkerEditorDisposedError();
             if (!fatal) await saveCheckpoint(client);
@@ -660,10 +672,8 @@ export function usePeerlessPresentation(
               .map(({ seq, intent }) => ({ seq, kind: intent.kind, reason: 'unknown-outcome' }));
             const reported = <T extends object>(result: T): T & { unrecoveredIntents?: PeerlessUnrecoveredIntent[] } => {
               if (!unrecoveredIntents.length) return result;
-              try {
-                callbacks.current.onError?.(new Error(`Recovery left out ${unrecoveredIntents.length} edit(s) made just before the failure, `
-                  + 'because whether they were applied is unknown'));
-              } catch {}
+              notifyError(new Error(`Recovery left out ${unrecoveredIntents.length} edit(s) made just before the failure, `
+                + 'because whether they were applied is unknown'));
               return { ...result, unrecoveredIntents };
             };
             if (!recovery.hasUncheckpointedUpdates()) {

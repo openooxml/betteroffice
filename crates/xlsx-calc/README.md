@@ -56,7 +56,7 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 | `INT` | Floor, at fifteen digits below 10^14. |
 | `TRUNC(n, [digits])` | Toward zero, at fifteen digits. |
 | `MOD(n, d)` | Sign follows divisor; `d=0` → `#DIV/0!`. |
-| `POWER`, `SQRT`, `EXP` | Non-finite result → `#NUM!`; `POWER(0,0)` and `0^0` → `#NUM!`; a negative power that is too large, such as `0^-1` → `#DIV/0!`; `SQRT` of a negative → `#NUM!`. |
+| `POWER`, `SQRT`, `EXP` | Non-finite result → `#NUM!`; `POWER(0,0)` and `0^0` → `#NUM!`; a negative power that is too large, such as `0^-1` → `#DIV/0!`; an odd root of a negative number is negative, `(-8)^(1/3)` is -2; `SQRT` of a negative → `#NUM!`. |
 | `LN`, `LOG10`, `LOG(n, [base])` | Non-positive input → `#NUM!`; `LN`/`LOG10` use the dedicated libm routine. |
 | `PI` | none |
 | `TANH` | Hyperbolic tangent. |
@@ -97,7 +97,7 @@ function). Aliases map to a single implementation: `CONCAT`/`CONCATENATE`,
 | `T` | Text passes through, everything else → `""`. |
 | `CHAR(n)` / `CODE(text)` | `CHAR` for code points 1..=255; `CODE` returns the first char's code point (Unicode). |
 | `VALUE`, `NUMBERVALUE(text, [dec], [grp])` | `VALUE` handles a trailing `%`. |
-| `TEXT(value, format)` | Formats through the number-format interpreter, dates in the workbook's date system. |
+| `TEXT(value, format)` | Formats through the number-format interpreter, dates in the workbook's date system. A negative number that rounds to 0 has no sign. |
 | `FIXED(n, [decimals], [no_commas])` | Rounds half away from zero (left of the point for negative `decimals`); `decimals` > 127 → `#VALUE!`. |
 | `TEXTJOIN(delim, ignore_empty, …)` | `ignore_empty` also skips empty strings; ranges flatten row-major. |
 | `CONCAT` / `CONCATENATE` | Ranges flatten row-major. |
@@ -136,7 +136,7 @@ workbook's date system reaches the evaluator as `EvalContext::date_system`, and
 
 | Name | Notes / deviations |
 |---|---|
-| `VLOOKUP` / `HLOOKUP(value, table, index, [range_lookup])` | `range_lookup` defaults to TRUE (approximate on a sorted first column/row); FALSE reads wildcards in a text value; a blank value is 0; index out of range → `#REF!`. |
+| `VLOOKUP` / `HLOOKUP(value, table, index, [range_lookup])` | `range_lookup` defaults to TRUE (approximate on a sorted first column/row); FALSE reads wildcards in a text value; a blank value is 0; index out of range → `#REF!`. In an ordinary cell the table may be a list in braces, with one value for every other argument; so may the list of `XMATCH`. |
 | `MATCH(value, area, [type])` | Types 1 (default, ascending), 0 (exact, with wildcards in a text value), -1 (descending). A blank value is 0. |
 | `INDEX(area, row, [col])` | Single-row/column areas accept one index, or 0 or none for the other; out of range → `#REF!`, negative → `#VALUE!`. |
 | `OFFSET(reference, rows, cols, [height], [width])` | Returns a reference, so it feeds the area-taking functions. Sizes default to the reference's own; a negative size extends back from the shifted corner; a zero size or a rectangle off the sheet → `#REF!`. A multi-cell result in scalar context is `#VALUE!` (see below). |

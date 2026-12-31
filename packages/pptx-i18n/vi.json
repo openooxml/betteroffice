@@ -8,6 +8,7 @@
     "recovery": "Tải xuống bản trình bày đã khôi phục",
     "recoveryFailed": "Không thể tải xuống bản trình bày đã khôi phục. Hãy thử lại.",
     "recoveryIncomplete": "Những thay đổi gần nhất của bạn có thể bị thiếu.",
+    "recoveryOlder": "Không thể khôi phục các thay đổi mới nhất. Bạn có thể tải xuống bản trình bày như lúc {time}.",
     "image": "Đang chuẩn bị hình ảnh"
   },
   "toolbar": {

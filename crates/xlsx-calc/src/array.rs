@@ -882,7 +882,7 @@ fn lifted_positions(name: &str) -> Option<&'static [usize]> {
 
 /// scalar builtins whose every argument is a single value, so an array
 /// argument means "do this once per element".
-fn lifts(name: &str) -> bool {
+pub(crate) fn lifts(name: &str) -> bool {
     matches!(
         name,
         "ABS"

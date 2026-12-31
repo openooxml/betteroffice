@@ -123,6 +123,8 @@ fn a_time_needs_no_year_and_no_day_after_the_last() {
         ("TIMEVALUE(\"1.1.2020 12:00\")", n(0.5)),
         ("TIMEVALUE(\"2/30 12:00\")", e(ErrorValue::Value)),
         ("DATEVALUE(\"9999-12-31 24:00\")", n(2_958_465.0)),
+        ("DATEVALUE(\"1900-01-01 999999999999999999999:00\")", n(1.0)),
+        ("TIMEVALUE(\"1/1 12:00\"&REPT(\" \",250))", n(0.5)),
         ("TIMEVALUE(\"9999-12-31 24:00\")", n(0.0)),
         ("YEAR(\"9999-12-31 24:00\")", n(9999.0)),
     ]);

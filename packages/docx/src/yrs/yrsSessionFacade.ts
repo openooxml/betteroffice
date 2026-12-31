@@ -1040,6 +1040,12 @@ export function wrapSession(
       recordYrsSelectionCause(facade);
     },
     cellSelection: () => JSON.parse(session.cell_selection()) as YrsTableRange | null,
+    clearCellSelection: () => {
+      const at = session.clear_cell_selection();
+      cachedSelection = undefined;
+      recordYrsSelectionCause(facade);
+      return at ? JSON.parse(at) as YrsLoc : null;
+    },
     beginUndoCapture: ensureUndo,
     addUndoBoundary: () => session.add_undo_boundary(),
     setUndoCaptureMode: (mode) => session.set_undo_capture_mode(mode),

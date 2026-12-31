@@ -8,6 +8,7 @@
     "recovery": "下載復原的簡報",
     "recoveryFailed": "無法下載復原的簡報。請再試一次。",
     "recoveryIncomplete": "您最近的變更可能遺漏。",
+    "recoveryOlder": "無法復原最近的變更。您可以下載 {time} 時的簡報。",
     "image": "正在準備圖片"
   },
   "toolbar": {
