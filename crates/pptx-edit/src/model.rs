@@ -365,7 +365,7 @@ pub struct SlideSize {
 
 impl SlideSize {
     /// The shortest and longest side a PPTX file may store.
-    pub const RANGE: std::ops::RangeInclusive<i64> = 914_400..=51_206_400;
+    pub const RANGE: std::ops::RangeInclusive<i64> = pptx_parse::SLIDE_SIDE;
 
     pub(crate) fn is_valid(self) -> bool {
         Self::RANGE.contains(&self.width) && Self::RANGE.contains(&self.height)

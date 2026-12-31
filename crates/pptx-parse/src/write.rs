@@ -561,6 +561,12 @@ fn write_deck(
         )?;
     }
     if let Some((width, height)) = deck.slide_size {
+        if ![width, height].iter().all(|side| SLIDE_SIDE.contains(side)) {
+            return Err(write_error(
+                &package.presentation.part_path,
+                format!("a slide of {width} by {height} EMU cannot be stored"),
+            ));
+        }
         let mut sink = PartSink {
             package,
             replacements: &mut replacements,
@@ -1662,6 +1668,9 @@ fn remove_matching_descendants(element: &mut XmlElement, matches: &dyn Fn(&XmlEl
         }
     }
 }
+
+/// The shortest and longest side of a slide a PPTX file may store, in EMU.
+pub const SLIDE_SIDE: std::ops::RangeInclusive<i64> = 914_400..=51_206_400;
 
 /// Sizes the presentation schema names, in landscape EMU.
 const SLIDE_SIZE_TYPES: [(i64, i64, &str); 10] = [

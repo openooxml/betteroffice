@@ -191,7 +191,7 @@ export function createPresentationSessionHost(
         version += 1;
         dirty = true;
         host.emit('changed', { version, dirty,
-          ...(request.steps.some((step) => step.op === 'setSlideSize') ? { size: metadata().size } : {}) });
+          ...(result.receipts.some(({ target, changed }) => changed && target.kind === 'deck') ? { size: metadata().size } : {}) });
       }
       return result;
     },

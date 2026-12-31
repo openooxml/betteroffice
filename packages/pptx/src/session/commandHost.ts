@@ -1747,7 +1747,8 @@ export function registerPresentationCommandHandlers(
       admitted.result = opened.applyEdits(admitted.request);
       if (!admitted.result.ok || !admitted.result.applied) return false;
       admitted.receipt = { applied: true, changedSlideIds: admitted.result.changedSlides,
-        deckSizeChanged: admitted.request.steps.some((step) => step.op === 'setSlideSize'), slideOrderChanged: false };
+        deckSizeChanged: admitted.result.receipts.some(({ target, changed }) => changed && target.kind === 'deck'),
+        slideOrderChanged: false };
       refreshHistory(command.seq, admitted.receipt);
       selection = anchored ? resolve(anchored) : null;
       objectSelection = null;

@@ -290,6 +290,16 @@ test('a new slide size repaints every slide and reports the size', async () => {
     state = await session.command(state, state.throughSeq + 1, { kind: 'undo', payload: input });
     expect(state.size).toEqual({ width: 9_144_000, height: 9_144_000 });
     expect(painted().width).toBe(painted().height);
+    const batch = async (...before: object[]) => {
+      const notes = { op: 'setSlideNotes', target: { slideId: slideIds[0]! }, text: `${before.length} steps before` };
+      state = await session.command(state, state.throughSeq + 1, { kind: 'applyEdits', payload: { ...input,
+        request: { expectVersion: state.version, steps: [...before, notes] } } } as Parameters<typeof session.command>[2]);
+      expect(state.editResult).toMatchObject({ ok: true, applied: true });
+      return state.dirtySlideIds;
+    };
+    const alone = await batch();
+    expect(await batch({ op: 'setSlideSize', size: state.size })).toEqual(alone);
+    expect((await batch({ op: 'setSlideSize', size: { width: 9_906_000, height: 6_858_000 } })).length).toBe(slideIds.length);
   } finally { await session.dispose(); }
 });
 
