@@ -3,6 +3,7 @@ import type { DocxParagraphIdentitySnapshot } from './paragraphIdentity';
 
 const LEADING_BLOCKS = new Set(['table', 'blockSdt']);
 const DRAWN = new Set(['shape', 'image']);
+const WRAPPED = new Set(['math', 'sdt']);
 
 /** Whether the source part of the body holds paragraphs outside the stories, as a text box does, before its last one. @internal */
 export function holdsUnlistedParagraphs({ paragraphs }: DocxParagraphIdentitySnapshot): boolean {
@@ -18,10 +19,10 @@ export function holdsUnlistedParagraphs({ paragraphs }: DocxParagraphIdentitySna
 }
 
 /**
- * Whether a split of the paragraph of `segments`, after its text from `start` to `end` is replaced,
- * leaves the end of a section to a line whose picture, field, equation or content control was
- * split off or stands beside new text. With {@link holdsUnlistedParagraphs} the save has no place
- * for that section end. @internal
+ * Whether the save has no place for the end of a section once the paragraph of `segments` that ends
+ * it is split where its text from `start` to `end` was, in a body that
+ * {@link holdsUnlistedParagraphs}: the split moves a picture or field to a new line, or leaves an
+ * equation or content control in either part. @internal
  */
 export function splitMovesSectionEnd(
   segments: readonly YrsStorySegment[],
@@ -42,7 +43,7 @@ export function splitMovesSectionEnd(
     const at = offset;
     offset += size(segment);
     if (segment.kind !== 'embed' || (!suggesting && at >= start && at < end)) return false;
-    if (DRAWN.has(segment.embedKind)) return tracked || at >= end;
-    return segment.embedKind === 'math' || segment.embedKind === 'sdt' || (segment.embedKind === 'field' && segment.payload.fieldKind === 'complex');
+    if (WRAPPED.has(segment.embedKind) || (tracked && DRAWN.has(segment.embedKind))) return true;
+    return at >= end && (DRAWN.has(segment.embedKind) || (segment.embedKind === 'field' && segment.payload.fieldKind === 'complex'));
   });
 }

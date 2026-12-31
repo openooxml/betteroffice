@@ -26,7 +26,7 @@ const A = 'http://schemas.openxmlformats.org/drawingml/2006', SHAPES = 'http://s
 const BOX = run(`<w:drawing><wp:inline xmlns:wp="${A}/wordprocessingDrawing" xmlns:a="${A}/main"><wp:extent cx="900000" cy="300000"/><wp:docPr id="11" name="Box"/><a:graphic><a:graphicData uri="${SHAPES}"><wps:wsp xmlns:wps="${SHAPES}"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="300000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${line(8, words('In the box'))}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>`);
 const HELD = {
   'a text box': BOX,
-  'a field': character('begin') + run('<w:instrText> DATE </w:instrText>') + character('separate') + words('May') + character('end'),
+  'a field': character('begin') + run('<w:instrText xml:space="preserve"> DATE </w:instrText>') + character('separate') + words('May') + character('end'),
   'an equation': '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>',
   'a content control': `<w:sdt><w:sdtPr><w:id w:val="55"/></w:sdtPr><w:sdtContent>${words('held')}</w:sdtContent></w:sdt>`,
 };
@@ -175,11 +175,12 @@ for (const [name, held] of Object.entries(HELD)) test(`Enter in the words behind
   const page = await openPage(words('Closing ') + held + words(' line'));
   try {
     const before = await page.saved(), author = { name: 'Reader', date: '2026-01-01T00:00:00Z' };
-    for (const suggesting of [author, ...(held === BOX ? [] : [undefined])]) expect(page.enter(11, 11, suggesting)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    const [refused, saves] = name === 'a text box' ? [[author], true] : name === 'a field' ? [[], true] : [[author, undefined], false];
+    for (const suggesting of refused) expect(page.enter(11, 11, suggesting)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
     expect(await page.saved()).toBe(before);
-    if (held === BOX) expect(page.enter(11)).toMatchObject({ status: 'applied' });
+    if (saves) expect(page.enter(11)).toMatchObject({ status: 'applied' });
     else page.engine.splitParagraph({ story: 'body', paraId: page.engine.geometryReader.paragraphSpans('body')[1]!.paraId, offset: 11 });
-    if (held === BOX) expect(await page.saved()).toContain('In the box');
+    if (saves) expect(await page.saved()).toContain('ine</w:t>');
     else await expect(page.saved()).rejects.toThrow('section');
   } finally { page.client.destroy(); }
 }, TIMEOUT);
