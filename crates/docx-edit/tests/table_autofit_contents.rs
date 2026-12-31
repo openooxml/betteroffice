@@ -7,6 +7,9 @@ const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-
 const TEXT_WIDTH: f64 = 9026.0 / 15.0;
 const BORDERS: &str = r#"<w:tblBorders><w:left w:val="single" w:sz="8" w:color="000000"/><w:insideV w:val="single" w:sz="8" w:color="000000"/></w:tblBorders>"#;
 
+/// What follows it in a body are the columns of its section.
+const COLUMNS: &str = "<!-- columns -->";
+
 fn cell(properties: &str, text: &str) -> String {
     format!(
         r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>{properties}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#
@@ -25,8 +28,9 @@ fn table(properties: &str, rows: &[String]) -> String {
 }
 
 fn docx(body: &str) -> Vec<u8> {
+    let (body, columns) = body.split_once(COLUMNS).unwrap_or((body, ""));
     let document = format!(
-        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>{columns}</w:sectPr></w:body></w:document>"#
     );
     let parts = [
         (
@@ -480,6 +484,59 @@ fn a_column_keeps_the_stated_width_of_its_nested_table_beside_long_text() {
 }
 
 #[test]
+fn a_cell_leaves_a_nested_table_of_half_its_width_room_for_one_line() {
+    for (share, layout) in [(2500, "fixed"), (2500, "autofit"), (5000, "fixed")] {
+        let inner = table(
+            &format!(
+                r#"<w:tblW w:w="{share}" w:type="pct"/><w:tblLayout w:type="{layout}"/>{MARGINS}"#
+            ),
+            &[row(&[cell("", "Alpha beta gamma delta")])],
+        )
+        .replacen(r#"<w:gridCol w:w="3000"/>"#, "", 1);
+        let rows = [row(&[holding(&inner), cell("", "Out")])];
+        let outer = table(
+            &format!(r#"<w:tblW w:w="8000" w:type="dxa"/>{MARGINS}"#),
+            &rows,
+        )
+        .replacen(
+            r#"<w:gridCol w:w="3000"/>"#,
+            r#"<w:gridCol w:w="5000"/>"#,
+            1,
+        )
+        .replacen(
+            r#"w:w="3000" w:type="dxa""#,
+            r#"w:w="5000" w:type="dxa""#,
+            1,
+        );
+        let open = Open::new(&outer);
+        let nested = |open: &Open| open.measured()["rows"][0]["cells"][0]["blocks"][0].clone();
+        assert_eq!(lines(&nested(&open), 0, 0), 1, "{share} {layout} before");
+        open.fit(&first());
+        assert_eq!(lines(&nested(&open), 0, 0), 1, "{share} {layout}");
+        assert!(columns(&open.measured()).iter().sum::<f64>() < TEXT_WIDTH - 100.0);
+    }
+}
+
+#[test]
+fn a_nested_table_with_long_text_leaves_the_word_beside_it_whole() {
+    let prose = "word ".repeat(80);
+    for share in [2500, 5000] {
+        let inner = table(
+            &format!(r#"<w:tblW w:w="{share}" w:type="pct"/>{MARGINS}"#),
+            &[row(&[cell("", prose.trim())])],
+        )
+        .replacen(r#"<w:gridCol w:w="3000"/>"#, "", 1);
+        let rows = [row(&[holding(&inner), cell("", "UnbreakableHeaderWord")])];
+        let open = Open::new(&table(&format!("{WIDTH}{MARGINS}"), &rows));
+        assert_eq!(lines(&open.measured(), 0, 1), 1, "{share} before");
+        open.fit(&first());
+        assert_eq!(lines(&open.measured(), 0, 1), 1, "{share}");
+        let nested = open.measured()["rows"][0]["cells"][0]["blocks"][0].clone();
+        assert!(lines(&nested, 0, 0) > 1, "{share}");
+    }
+}
+
+#[test]
 fn an_indent_that_leaves_no_room_keeps_the_table_as_it_is() {
     for (indent, fits) in [(7000, true), (8900, false), (9999, false)] {
         let indent = format!(r#"{WIDTH}<w:tblInd w:w="{indent}" w:type="dxa"/>{BORDERS}"#);
@@ -498,6 +555,28 @@ fn columns_every_row_skips_keep_their_width() {
 }
 
 #[test]
+fn a_nested_table_in_a_cell_without_room_stays_as_it_is() {
+    let inner = table(WIDTH, &[row(&[cell("", "I"), cell("", "Word")])]);
+    for (width, fits) in [(1500, true), (100, false)] {
+        let outer = table(
+            &format!(r#"<w:tblW w:w="6000" w:type="dxa"/><w:tblLayout w:type="fixed"/>{MARGINS}"#),
+            &[row(&[holding("INNER"), cell("", "Out")])],
+        )
+        .replacen("\"3000\"", &format!("\"{width}\""), 1)
+        .replacen(
+            r#"<w:tcW w:w="3000""#,
+            &format!(r#"<w:tcW w:w="{width}""#),
+            1,
+        )
+        .replace("INNER", &inner);
+        let open = Open::new(&outer);
+        let nested = TableLocator::new("body:t0:r0c0", 0);
+        let widths = open.engine.fitted_column_widths(&nested).unwrap().unwrap();
+        assert_eq!(!widths.is_empty(), fits, "{width}: {widths:?}");
+    }
+}
+
+#[test]
 fn an_empty_column_without_margins_has_the_same_width_wherever_it_is() {
     for cells in [
         [cell("", ""), cell("", "Two words")],
@@ -510,6 +589,28 @@ fn an_empty_column_without_margins_has_the_same_width_wherever_it_is() {
             let widths = open.engine.fitted_column_widths(&first()).unwrap().unwrap();
             assert_eq!(widths[empty], 210.0, "{style}: {widths:?}");
             open.fit(&first());
+        }
+    }
+}
+
+#[test]
+fn a_table_fits_the_column_that_the_text_carries_it_into() {
+    let lines = "<w:p><w:r><w:t>Line</w:t></w:r></w:p>";
+    let sentence = "A sentence that is about two hundred eighty";
+    let rows = [row(&[cell("", "I"), cell("", sentence)])];
+    for (left, right) in [(2250, 6000), (6000, 2250)] {
+        let columns = format!(
+            r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="{left}" w:space="720"/><w:col w:w="{right}"/></w:cols>"#
+        );
+        let table = table(&format!("{WIDTH}{BORDERS}"), &rows);
+        for before in [2, 60] {
+            let body = format!("{}{table}{COLUMNS}{columns}", lines.repeat(before));
+            let open = Open::new(&body);
+            let widths = open.engine.fitted_column_widths(&first()).unwrap();
+            let total: f64 = widths.unwrap().iter().sum();
+            let column = f64::from(if before == 2 { left } else { right });
+            assert!(total <= column + 2.0, "{total} in {column}");
+            assert!(total > column.min(4000.0) - 200.0, "{total} in {column}");
         }
     }
 }

@@ -12,7 +12,7 @@ export default function DocxProof() {
         </h2>
         <SaveCheck first={first as Proof} />
         <p className="prose mt-part max-w-[62ch]">
-          <strong>And the pages?</strong> They can break differently from Word. On 1,776 documents the number of pages is the same as in Word for
+          <strong>And the pages?</strong> On 1,776 documents the number of pages is the same as in Word for
           1,537, with LibreOffice for 1,353 (<a href={`${BENCHMARKS}/#docx`}>figures and method</a>). Most of these documents are not public;{" "}
           <a href={CORPUS}>63 sample documents</a> are.
         </p>

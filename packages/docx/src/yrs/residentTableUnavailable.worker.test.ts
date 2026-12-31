@@ -227,6 +227,7 @@ const CARET_TABLE_COMMANDS = [
   ['deleteTableColumn', {}], ['mergeTableCells', {}], ['splitTableCell', { rows: 1, columns: 2 }],
   ['setTableCellShading', { color: 'FF0000' }], ['setTableBorders', { borders: { top: border } }],
   ['setTableProperties', { op: 'patch', patch: { justification: 'center' } }], ['setTableHeaderRows', { count: 1 }],
+  ['setTableProperties', { op: 'format', patch: { cells: { textDirection: 'btLr' } } }],
   ['autoFitTable', {}], ['deleteTable', {}],
 ] as const;
 
@@ -433,6 +434,10 @@ for (const [index, lost] of INNER_LOST.entries()) {
         expect([kind, ack.status, (ack as { reason?: string }).reason]).toEqual([kind, 'refused', 'table-unavailable']);
         expect(replica.engine.encodeState()).toEqual(untouched);
       }
+      const suggesting = { name: 'Ada', date: '2026-01-01T00:00:00Z' };
+      expect(await replica.session.submit('deleteTable', { selection, suggesting } as never).ack)
+        .toMatchObject({ status: 'refused', reason: 'table-unavailable' });
+      expect(replica.engine.encodeState()).toEqual(untouched);
 
       const removed = await replica.session.submit('deleteTable', { selection } as never).ack;
       expect([removed.status, (removed as { reason?: string }).reason]).toEqual(['applied', undefined]);

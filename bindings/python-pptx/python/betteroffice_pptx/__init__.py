@@ -7,6 +7,7 @@ import json
 from typing import Any, TypedDict, Callable, Iterator, Literal, Mapping, Sequence, Union, overload
 
 from .edits import (
+    PptxAddTableStep,
     PptxEditFailure,
     PptxEditFailureCode,
     PptxEditHistory,
@@ -27,6 +28,7 @@ from .edits import (
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxSlideSizeStep,
     PptxSlideHiddenStep,
     PptxUngroupShapesStep,
     PptxShapeTarget,
@@ -83,6 +85,8 @@ from ._betteroffice_pptx import (
     NotCollaborativeError,
     Paragraph,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RangeError,
     Rect,
@@ -122,6 +126,7 @@ __all__ = [
     "PptxShapeAdjustStep",
     "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideSizeStep",
     "PptxSlideHiddenStep",
     "PptxUngroupShapesStep",
     "CollaborativeStateError",
@@ -143,12 +148,15 @@ __all__ = [
     "NotCollaborativeError",
     "Paragraph",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "PptxError",
     "Presentation",
     "PresentationInspection",
     "PptxAnchor",
     "PptxAnchorScope",
+    "PptxAddTableStep",
     "PptxEditFailure",
     "PptxEditFailureCode",
     "PptxEditHistory",
@@ -357,6 +365,10 @@ class Presentation:
     def height_emu(self) -> int:
         return self._inner.height_emu
 
+    def set_slide_size(self, width: int, height: int) -> bool:
+        """Change the size of every slide, in EMU; shapes stay as they are. Returns whether it changed."""
+        return self._inner.set_slide_size(width, height)
+
     @property
     def layouts(self) -> "list[str]":
         """Layout part paths, as ``insert_slide`` expects them."""
@@ -435,6 +447,17 @@ class Presentation:
         return self._inner.add_picture(
             slide, _as_bytes(data), content_type=content_type,
             x=x, y=y, width=width, height=height, name=name,
+        )
+
+    def add_table(
+        self, slide: SlideKey, rows: int, columns: int, *,
+        x: int, y: int, width: int, height: int,
+        cells: "list[list[str]] | None" = None,
+        name: "str | None" = None,
+    ) -> ShapeEdit:
+        return self._inner.add_table(
+            slide, rows, columns, x=x, y=y, width=width, height=height,
+            cells=cells or [], name=name,
         )
 
     def add_text_box(
@@ -1046,6 +1069,24 @@ class Presentation:
                    background: str = "slide", max_shadow_pixels: "int | None" = None) -> Png:
         return self._inner.render_png(
             target, scale=scale, background=background, max_shadow_pixels=max_shadow_pixels
+        )
+
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = None,
+        include_hidden: bool = False,
+        title: str | None = None,
+        author: str | None = None,
+        max_bytes: int | None = None,
+    ) -> PdfExport:
+        """Export slides in deck order. Zero-based indexes count hidden slides."""
+        return self._inner.export_pdf(
+            slides=slides,
+            include_hidden=include_hidden,
+            title=title,
+            author=author,
+            max_bytes=max_bytes,
         )
 
     def save(self) -> bytes:

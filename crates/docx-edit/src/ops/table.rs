@@ -2094,6 +2094,11 @@ fn remove_row_at(
     Ok(())
 }
 
+fn rows_without_deletion(data: &TableData, rows: std::ops::Range<usize>) -> Vec<usize> {
+    rows.filter(|&row| matching_row_revision(data.rows[row].tr_pr.get(TR_DEL), None).is_none())
+        .collect()
+}
+
 pub(crate) fn table_removed_in_view<T: ReadTxn>(table: &MapRef, txn: &T, accept: bool) -> bool {
     let Ok(data) = read_table(table, txn) else {
         return false;
@@ -3027,6 +3032,35 @@ impl EditingDoc {
         receipt(locator, Some(&data), created, Vec::new(), new_para_ids)
     }
 
+    /// Marks `rows` deleted under one revision, leaving their content in place. Without rows
+    /// nothing changes and the receipt names no revision.
+    fn suggest_row_deletion(
+        &self,
+        ctx: &EditCtx,
+        txn: &mut TransactionMut<'_>,
+        locator: TableLocator,
+        table: &MapRef,
+        mut data: TableData,
+        rows: Vec<usize>,
+    ) -> OpResult<TableReceipt> {
+        if rows.is_empty() {
+            let mut unchanged = receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())?;
+            unchanged.changed_story_ids.clear();
+            return Ok(unchanged);
+        }
+        let revision_id = self.next_id(txn);
+        let revision = revision_value(&revision_id, &ctx.revision_author());
+        for row in rows {
+            data.rows[row]
+                .tr_pr
+                .insert(TR_DEL.to_owned(), revision.clone());
+        }
+        write_table(txn, table, &data);
+        let mut receipt = receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())?;
+        receipt.revision_ids.push(revision_id);
+        Ok(receipt)
+    }
+
     /// Deletes every row touched by `range`. Cells crossing the deletion band
     /// shrink; a cell anchored in a deleted row but extending below it moves to
     /// the first surviving row. Deleting every row removes the whole table.
@@ -3039,23 +3073,8 @@ impl EditingDoc {
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
         if ctx.is_suggesting() {
-            let revision_id = self.next_id(&txn);
-            let revision = revision_value(&revision_id, &ctx.revision_author());
-            let mut marked = false;
-            for row in &mut data.rows[rect.top..rect.bottom] {
-                if matching_row_revision(row.tr_pr.get(TR_DEL), None).is_none() {
-                    row.tr_pr.insert(TR_DEL.to_owned(), revision.clone());
-                    marked = true;
-                }
-            }
-            let mut receipt = receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())?;
-            if marked {
-                write_table(&mut txn, &table, &data);
-                receipt.revision_ids.push(revision_id);
-            } else {
-                receipt.changed_story_ids.clear();
-            }
-            return Ok(receipt);
+            let rows = rows_without_deletion(&data, rect.top..rect.bottom);
+            return self.suggest_row_deletion(ctx, &mut txn, locator, &table, data, rows);
         }
         if rect.top == 0 && rect.bottom == data.rows.len() {
             return delete_table_in_txn(
@@ -3097,7 +3116,11 @@ impl EditingDoc {
 
     /// Deletes every grid column touched by `range`. Colspans crossing the
     /// deletion band shrink. Deleting all columns removes the whole table.
+    /// Refused while suggesting, as no mark could bring the removed cells back.
     pub fn delete_column(&self, ctx: &EditCtx, range: &TableRange) -> OpResult<TableReceipt> {
+        if ctx.is_suggesting() {
+            return Err(invalid("a column deletion cannot be suggested"));
+        }
         let locator = range.anchor.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
@@ -3160,17 +3183,24 @@ impl EditingDoc {
     }
 
     /// Removes the structural embed and every cell story reachable beneath it.
+    /// While suggesting, every row is marked deleted instead, as Word does, except
+    /// rows with a pending deletion, which keep it as a change of its own; a table
+    /// without readable rows cannot carry the marks and is refused.
     pub fn delete_table(&self, ctx: &EditCtx, locator: &TableLocator) -> OpResult<TableReceipt> {
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let (parent_story, table, table_story_index) = table_at(&txn, locator)?;
         let data = match read_table(&table, &txn) {
-            Err(OpError::TableUnavailable) => {
+            Err(OpError::TableUnavailable) if !ctx.is_suggesting() => {
                 parent_story.remove_range(&mut txn, table_story_index, 1);
                 return receipt(locator.clone(), None, Vec::new(), Vec::new(), Vec::new());
             }
             read => read?,
         };
+        if ctx.is_suggesting() {
+            let rows = rows_without_deletion(&data, 0..data.rows.len());
+            return self.suggest_row_deletion(ctx, &mut txn, locator.clone(), &table, data, rows);
+        }
         delete_table_in_txn(&mut txn, locator, &parent_story, table_story_index, &data)
     }
 
@@ -3506,17 +3536,21 @@ impl EditingDoc {
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let selected = selected_anchors(&data, range)?;
+        let mut changed = false;
         for anchor in selected {
             let cell = &mut data.rows[anchor.row].cells[anchor.cell_index];
             for (key, value) in patch {
                 if matches!(value, Any::Null | Any::Undefined) {
-                    cell.tc_pr.remove(key);
+                    changed |= cell.tc_pr.remove(key).is_some();
                 } else {
-                    cell.tc_pr.insert(key.clone(), value.clone());
+                    changed |=
+                        cell.tc_pr.insert(key.clone(), value.clone()).as_ref() != Some(value);
                 }
             }
         }
-        write_table(&mut txn, &table, &data);
+        if changed {
+            write_table(&mut txn, &table, &data);
+        }
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
     }
 
@@ -3857,6 +3891,13 @@ impl EditingDoc {
         )
     }
 
+    /// Whether a content control around the table locks its contents.
+    pub(crate) fn table_content_locked<T: ReadTxn>(&self, txn: &T, locator: &TableLocator) -> bool {
+        crate::policy::Ownership::build(self, txn)
+            .chain(&locator.story)
+            .is_ok_and(|chain| chain.iter().any(|owner| owner.content_locked()))
+    }
+
     /// Repeats the first `count` rows at the top of every page the table runs
     /// onto (`w:tblHeader`) and stops every other row repeating. A cell merged
     /// down from these rows adds the rows it covers.
@@ -3868,10 +3909,7 @@ impl EditingDoc {
     ) -> OpResult<TableReceipt> {
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, locator)?;
-        if crate::policy::Ownership::build(self, &txn)
-            .chain(&locator.story)
-            .is_ok_and(|chain| chain.iter().any(|owner| owner.content_locked()))
-        {
+        if self.table_content_locked(&txn, locator) {
             return Err(OpError::LockedSdt);
         }
         let mut data = read_table(&table, &txn)?;
@@ -3935,21 +3973,24 @@ impl EditingDoc {
         )
     }
 
-    /// Gives the first columns of a table the grid `widths` in twips and leaves its width and the
-    /// widths of its cells to autofit.
+    /// Gives the first columns of a table the grid `widths` in twips, drops the grid columns no cell
+    /// uses and leaves the width of the table and of its cells to autofit.
     pub fn fit_table_columns(
         &self,
         ctx: &EditCtx,
         locator: &TableLocator,
         widths: &[f64],
     ) -> OpResult<TableReceipt> {
-        if !widths.iter().all(|width| width.is_finite() && *width > 0.0) {
+        if widths.is_empty() || !widths.iter().all(|width| width.is_finite() && *width > 0.0) {
             return Err(OpError::InvalidFormatValue(
                 "column widths must be positive finite twip values".to_owned(),
             ));
         }
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, locator)?;
+        if self.table_content_locked(&txn, locator) {
+            return Err(OpError::LockedSdt);
+        }
         let mut data = read_table(&table, &txn)?;
         let (cell_anchors, columns) = anchors(&data)?;
         if widths.len() > columns {
@@ -3958,7 +3999,7 @@ impl EditingDoc {
                 widths.len()
             )));
         }
-        let before = data.grid.clone();
+        complete_grid(&mut data, columns);
         data.grid.splice(
             ..widths.len().min(data.grid.len()),
             widths.iter().copied().map(Any::Number),
@@ -3975,8 +4016,25 @@ impl EditingDoc {
             cell.tc_pr.insert("widthType".to_owned(), Any::from("auto"));
         }
         let ends = row_cell_ends(data.rows.len(), &cell_anchors);
+        let mut used = widths.len();
         for (row, end) in data.rows.iter_mut().zip(ends) {
-            refresh_omission_widths(row, end, &before, &data.grid)?;
+            let end = end.max(omitted_columns(row, "gridBefore")?);
+            used = used.max(end + omitted_columns(row, "gridAfter")?);
+            refresh_omission_widths(row, end, &[], &data.grid)?;
+        }
+        // The older formatting of a tracked change can still reach into the unused columns.
+        let tracked = |properties: &HashMap<String, Any>, key: &str| {
+            let changes = properties.get(key);
+            matches!(changes, Some(Any::Array(changes)) if !changes.is_empty())
+        };
+        if !data.rows.iter().any(|row| {
+            tracked(&row.tr_pr, "trPrChange")
+                || row
+                    .cells
+                    .iter()
+                    .any(|cell| tracked(&cell.tc_pr, "tcPrChange"))
+        }) {
+            data.grid.truncate(used);
         }
         write_table(&mut txn, &table, &data);
         receipt(
@@ -4605,6 +4663,32 @@ mod tests {
     }
 
     #[test]
+    fn a_column_width_leaves_the_stated_width_of_other_skipped_columns() {
+        let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
+        let skips = r#"<w:gridBefore w:val="1"/><w:wBefore w:w="1250" w:type="pct"/>"#;
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr><w:tr><w:trPr>{skips}</w:trPr>{}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/>"#,
+            tc.repeat(3),
+            tc.repeat(2),
+        );
+        let doc = EditingDoc::new(77);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let stated = |doc: &EditingDoc| row_properties_xml(doc, 1);
+        doc.set_column_width(&direct(), &cell(0, 1), 3500.0)
+            .unwrap();
+        doc.set_column_width(&direct(), &cell(0, 2), 2500.0)
+            .unwrap();
+        let locator = TableLocator::new("body", 0);
+        doc.set_column_widths(&direct(), &locator, &[2000.0, 3000.0, 3000.0])
+            .unwrap();
+        assert_eq!(stated(&doc), format!("<w:trPr>{skips}</w:trPr>"));
+        doc.set_column_width(&direct(), &cell(0, 0), 2400.0)
+            .unwrap();
+        assert!(stated(&doc).contains(r#"<w:wBefore w:w="2400" w:type="dxa"/>"#));
+    }
+
+    #[test]
     fn fitting_columns_gives_skipped_columns_their_new_widths() {
         let locator = TableLocator::new("body", 0);
         for (before, after, cells) in [(1, 0, 3), (0, 1, 3), (1, 1, 2), (0, 2, 2), (0, 0, 4)] {
@@ -4643,29 +4727,111 @@ mod tests {
     }
 
     #[test]
-    fn a_column_width_leaves_the_stated_width_of_other_skipped_columns() {
-        let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
-        let skips = r#"<w:gridBefore w:val="1"/><w:wBefore w:w="1250" w:type="pct"/>"#;
-        let body = format!(
-            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr><w:tr><w:trPr>{skips}</w:trPr>{}</w:tr></w:tbl>",
-            r#"<w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/>"#,
-            tc.repeat(3),
-            tc.repeat(2),
-        );
-        let doc = EditingDoc::new(77);
-        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
-        let stated = |doc: &EditingDoc| row_properties_xml(doc, 1);
-        doc.set_column_width(&direct(), &cell(0, 1), 3500.0)
-            .unwrap();
-        doc.set_column_width(&direct(), &cell(0, 2), 2500.0)
-            .unwrap();
+    fn fitting_columns_refuses_no_widths_and_changes_nothing() {
+        let doc = offset_table(0, 0, 4);
+        let state = doc.encode_state_as_update_v1();
+        for widths in [&[][..], &[0.0], &[f64::NAN, 300.0]] {
+            let refused = doc.fit_table_columns(&direct(), &TableLocator::new("body", 0), widths);
+            assert!(refused.is_err(), "{widths:?}");
+        }
+        assert_eq!(doc.encode_state_as_update_v1(), state);
+    }
+
+    #[test]
+    fn fitting_columns_completes_a_grid_and_keeps_the_widths_of_other_columns() {
+        let after = |width: u32| {
+            format!(
+                r#"<w:trPr><w:gridAfter w:val="1"/><w:wAfter w:w="{width}" w:type="dxa"/></w:trPr>"#
+            )
+        };
+        let percent = r#"<w:tblW w:w="500" w:type="pct"/>"#;
+        let twips = r#"<w:tblW w:w="6000" w:type="dxa"/>"#;
+        for (table_width, stored, last) in [
+            ("", &[1500, 1500][..], 1500),
+            (percent, &[3000, 3000], 3000),
+            (twips, &[2000, 1500], 2500),
+            (twips, &[0, 1500, 900], 900),
+            (percent, &[0, 1500, 900], 900),
+        ] {
+            let grid: String = stored
+                .iter()
+                .map(|width| format!(r#"<w:gridCol w:w="{width}"/>"#))
+                .collect();
+            let body = format!(
+                r#"<w:tbl><w:tblPr>{table_width}</w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr><w:tc><w:p/></w:tc><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr><w:tr>{}<w:tc><w:p/></w:tc><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#,
+                after(900)
+            );
+            let doc = EditingDoc::new(79);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            doc.fit_table_columns(&direct(), &TableLocator::new("body", 0), &[300.0, 400.0])
+                .unwrap();
+            let grid = table_value(&doc).1;
+            let grid: Vec<_> = grid.as_array().unwrap().iter().map(Value::as_f64).collect();
+            assert_eq!(
+                grid,
+                [Some(300.0), Some(400.0), Some(f64::from(last))],
+                "{table_width} {stored:?}"
+            );
+            assert_eq!(row_properties_xml(&doc, 1), after(last));
+        }
+    }
+
+    #[test]
+    fn fitting_columns_counts_skipped_ones_in_a_row_without_cells() {
+        let doc = offset_table(2, 1, 1);
         let locator = TableLocator::new("body", 0);
-        doc.set_column_widths(&direct(), &locator, &[2000.0, 3000.0, 3000.0])
+        {
+            let mut txn = doc.transact_for(&direct());
+            let (_, table, _) = table_at(&txn, &locator).unwrap();
+            let mut data = read_table(&table, &txn).unwrap();
+            data.rows[1].cells.clear();
+            write_table(&mut txn, &table, &data);
+        }
+        doc.fit_table_columns(&direct(), &locator, &[300.0, 400.0, 500.0, 600.0])
             .unwrap();
-        assert_eq!(stated(&doc), format!("<w:trPr>{skips}</w:trPr>"));
-        doc.set_column_width(&direct(), &cell(0, 0), 2400.0)
-            .unwrap();
-        assert!(stated(&doc).contains(r#"<w:wBefore w:w="2400" w:type="dxa"/>"#));
+        assert_eq!(row_properties_xml(&doc, 1), offset_xml(2, 1, 700, 500));
+    }
+
+    #[test]
+    fn fitting_columns_drops_grid_columns_that_no_cell_uses() {
+        for (before, after, cells, kept) in [(0, 0, 4, 4), (0, 1, 3, 4), (0, 0, 2, 2)] {
+            let doc = offset_table(before, after, cells);
+            doc.delete_row(&direct(), &TableRange::cell(cell(0, 0)))
+                .unwrap();
+            doc.fit_table_columns(&direct(), &TableLocator::new("body", 0), &[300.0, 400.0])
+                .unwrap();
+            let grid = table_value(&doc).1;
+            assert_eq!(
+                grid.as_array().unwrap().len(),
+                kept,
+                "{before} {after} {cells}"
+            );
+        }
+    }
+
+    #[test]
+    fn fitting_columns_keeps_unused_grid_columns_for_tracked_formatting() {
+        let by = r#"w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z""#;
+        let row = format!(
+            r#"<w:trPr><w:trPrChange {by}><w:trPr><w:gridAfter w:val="1"/></w:trPr></w:trPrChange></w:trPr>"#
+        );
+        let cell = format!(
+            r#"<w:tcPr><w:tcPrChange {by}><w:tcPr><w:gridSpan w:val="2"/></w:tcPr></w:tcPrChange></w:tcPr>"#
+        );
+        for (row, cell, kept) in [("", "", 2), (row.as_str(), "", 3), ("", cell.as_str(), 3)] {
+            let body = format!(
+                r#"<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{row}<w:tc><w:p/></w:tc><w:tc>{cell}<w:p/></w:tc></w:tr></w:tbl>"#,
+                r#"<w:gridCol w:w="1000"/>"#.repeat(3)
+            );
+            let doc = EditingDoc::new(73);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            doc.fit_table_columns(&direct(), &TableLocator::new("body", 0), &[300.0, 400.0])
+                .unwrap();
+            let grid = table_value(&doc).1;
+            assert_eq!(grid.as_array().unwrap().len(), kept, "{row}{cell}");
+        }
     }
 
     #[test]
@@ -5148,6 +5314,157 @@ mod tests {
     }
 
     #[test]
+    fn suggested_table_deletion_marks_every_row_and_resolves_as_one_revision() {
+        for accept in [true, false] {
+            let doc = seed_table();
+            let before = table_value(&doc);
+            let deletion = doc
+                .delete_table(&suggesting(), &cell(0, 0).table())
+                .unwrap();
+            assert!(!deletion.deleted_table && deletion.deleted_story_ids.is_empty());
+            assert_eq!(deletion.revision_ids.len(), 1);
+            let (_, _, rows) = table_value(&doc);
+            assert_eq!(rows.as_array().unwrap().len(), 2);
+            for row in rows.as_array().unwrap() {
+                assert_eq!(row["trPr"][TR_DEL]["author"], "Ada");
+                assert_eq!(row["trPr"][TR_DEL], rows[0]["trPr"][TR_DEL]);
+            }
+
+            let target = crate::ChangeTarget::Revision(deletion.revision_ids[0].clone());
+            if accept {
+                doc.accept_change(&direct(), &target).unwrap();
+                assert!(
+                    project_story(&doc, "body")
+                        .unwrap()
+                        .iter()
+                        .all(|item| !matches!(item, CanonicalItem::Table { .. }))
+                );
+                assert!(matches!(
+                    doc.paragraphs("body:t0:r1c0"),
+                    Err(crate::EditError::StoryNotFound(_))
+                ));
+            } else {
+                doc.reject_change(&direct(), &target).unwrap();
+                assert_eq!(table_value(&doc), before);
+            }
+        }
+    }
+
+    #[test]
+    fn suggested_table_deletion_leaves_an_earlier_row_deletion_apart() {
+        let marks = |doc: &EditingDoc| -> Vec<Option<String>> {
+            let (_, _, rows) = table_value(doc);
+            let author = |row: &serde_json::Value| {
+                let mark = &row["trPr"][TR_DEL];
+                mark["author"].as_str().map(str::to_owned)
+            };
+            rows.as_array().unwrap().iter().map(author).collect()
+        };
+        for earlier in ["Bob", "Ada"] {
+            let suggest = |doc: &EditingDoc| {
+                doc.delete_table(&suggesting(), &cell(0, 0).table())
+                    .unwrap()
+            };
+            // Each step resolves the table's or the row's deletion; `None` is an unmarked row.
+            for (steps, expected) in [
+                (
+                    [("table", false), ("row", true)],
+                    [vec![None, Some(earlier)], vec![None]],
+                ),
+                (
+                    [("table", false), ("row", false)],
+                    [vec![None, Some(earlier)], vec![None, None]],
+                ),
+                (
+                    [("row", false), ("table", false)],
+                    [vec![Some("Ada"), None], vec![None, None]],
+                ),
+                (
+                    [("row", false), ("table", true)],
+                    [vec![Some("Ada"), None], vec![None]],
+                ),
+                (
+                    [("row", true), ("table", false)],
+                    [vec![Some("Ada")], vec![None]],
+                ),
+                (
+                    [("table", true), ("row", false)],
+                    [vec![Some(earlier)], vec![None]],
+                ),
+                (
+                    [("table", true), ("row", true)],
+                    [vec![Some(earlier)], vec![]],
+                ),
+                (
+                    [("row", true), ("table", true)],
+                    [vec![Some("Ada")], vec![]],
+                ),
+            ] {
+                let doc = seed_table();
+                let author = EditCtx::local(earlier, "2026-01-02T00:00:00Z").suggesting();
+                let row = doc
+                    .delete_row(&author, &TableRange::cell(cell(1, 0)))
+                    .unwrap();
+                let table = suggest(&doc);
+                assert_eq!(marks(&doc), [Some("Ada".into()), Some(earlier.into())]);
+                let before = table_value(&doc);
+                assert!(suggest(&doc).revision_ids.is_empty());
+                assert_eq!(table_value(&doc), before);
+
+                for ((which, accept), expected) in steps.into_iter().zip(expected) {
+                    let receipt = if which == "row" { &row } else { &table };
+                    let target = crate::ChangeTarget::Revision(receipt.revision_ids[0].clone());
+                    if accept {
+                        doc.accept_change(&direct(), &target).unwrap();
+                    } else {
+                        doc.reject_change(&direct(), &target).unwrap();
+                    }
+                    if expected.is_empty() {
+                        let items = project_story(&doc, "body").unwrap();
+                        let is_table =
+                            |item: &CanonicalItem| matches!(item, CanonicalItem::Table { .. });
+                        assert!(!items.iter().any(is_table), "{steps:?}");
+                    } else {
+                        let expected: Vec<_> = expected
+                            .iter()
+                            .map(|mark| mark.map(str::to_owned))
+                            .collect();
+                        assert_eq!(marks(&doc), expected, "{steps:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn suggested_column_deletion_is_refused_without_a_change() {
+        let doc = seed_table();
+        let before = doc.encode_state_as_update_v1();
+        for last in [0, 1] {
+            let columns = TableRange::new(cell(0, 0), cell(1, last));
+            assert!(doc.delete_column(&suggesting(), &columns).is_err());
+        }
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+    }
+
+    #[test]
+    fn suggested_table_deletion_keeps_the_mark_of_a_suggested_row() {
+        let doc = seed_table();
+        let bob = EditCtx::local("Bob", "2026-01-02T00:00:00Z").suggesting();
+        let inserted = doc.insert_row(&bob, &cell(1, 0), true).unwrap();
+        doc.delete_table(&suggesting(), &cell(0, 0).table())
+            .unwrap();
+        let (_, _, rows) = table_value(&doc);
+        assert_eq!(rows[2]["trPr"][TR_INS]["author"], "Bob");
+        assert_eq!(rows[2]["trPr"][TR_DEL]["author"], "Ada");
+        let insertion = crate::ChangeTarget::Revision(inserted.revision_ids[0].clone());
+        doc.reject_change(&direct(), &insertion).unwrap();
+        let (_, _, rows) = table_value(&doc);
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[1]["trPr"][TR_DEL]["author"], "Ada");
+    }
+
+    #[test]
     fn delete_column_removes_cell_stories_and_shrinks_grid() {
         let doc = seed_table();
         let receipt = doc
@@ -5581,12 +5898,25 @@ mod tests {
     }
 
     #[test]
-    fn set_table_header_rows_refuses_a_table_in_a_locked_control() {
-        for (lock, refused) in [
+    fn header_rows_and_a_fit_refuse_a_table_in_a_locked_control() {
+        type Command = fn(&EditingDoc, &TableLocator) -> bool;
+        let commands: [Command; 2] = [
+            |doc, held| doc.set_table_header_rows(&direct(), held, 1).is_err(),
+            |doc, held| {
+                doc.fit_table_columns(&direct(), held, &[300.0, 400.0])
+                    .is_err()
+            },
+        ];
+        for (index, (lock, refused)) in [
             ("contentLocked", true),
             ("sdtContentLocked", true),
             ("sdtLocked", false),
-        ] {
+        ]
+        .into_iter()
+        .cycle()
+        .take(6)
+        .enumerate()
+        {
             let doc = seed_table();
             doc.create_story("body:sdt0", "", "Normal", "left").unwrap();
             let held = doc
@@ -5608,8 +5938,7 @@ mod tests {
             )
             .unwrap();
             let state = doc.encode_state_as_update_v1();
-            let result = doc.set_table_header_rows(&direct(), &held, 1);
-            assert_eq!(result.is_err(), refused, "{lock}");
+            assert_eq!(commands[index / 3](&doc, &held), refused, "{index} {lock}");
             assert_eq!(doc.encode_state_as_update_v1() == state, refused, "{lock}");
         }
     }
@@ -5740,6 +6069,38 @@ mod tests {
             .filter(|attribute| attribute["name"] == "w14:paraId")
             .count();
         assert_eq!(para_ids, 1);
+    }
+
+    #[test]
+    fn the_same_cell_formatting_again_writes_nothing() {
+        let doc = seed_table();
+        let range = TableRange {
+            anchor: cell(0, 0),
+            head: cell(1, 1),
+        };
+        let turn = |value: Any| {
+            let before = doc.encode_state_vector_v1();
+            let patch = HashMap::from([("textDirection".to_owned(), value)]);
+            doc.set_cell_text_format(&direct(), &range, &patch).unwrap();
+            before != doc.encode_state_vector_v1()
+        };
+        assert!(!turn(Any::Null));
+        assert!(turn(Any::from("btLr")));
+        assert!(!turn(Any::from("btLr")));
+        assert!(turn(Any::from("tbRl")));
+        assert!(turn(Any::Null));
+        assert!(!turn(Any::Null));
+
+        let one = TableRange::cell(cell(1, 0));
+        let shade = |range: &TableRange, color: &str| {
+            let before = doc.encode_state_vector_v1();
+            doc.set_cell_shading(&direct(), range, Some(color)).unwrap();
+            before != doc.encode_state_vector_v1()
+        };
+        assert!(shade(&one, "#AABBCC"));
+        assert!(!shade(&one, "AABBCC"));
+        assert!(shade(&range, "AABBCC"));
+        assert!(!shade(&range, "AABBCC"));
     }
 
     #[test]

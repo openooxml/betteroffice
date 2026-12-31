@@ -1,5 +1,6 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
-import { tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
+import { cellsInRange, tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
 import type {
   DocxCommandIntent,
   DocxCommandSelection,
@@ -59,10 +60,7 @@ export function resolveTableTarget(
   const selected = readCellSelection(engine);
   const range = selected && [selected.anchor, selected.head].every((end) =>
     end.story === focused.story && end.tableIndex === focused.tableIndex) &&
-    Math.min(selected.anchor.row, selected.head.row) <= focused.row &&
-    focused.row <= Math.max(selected.anchor.row, selected.head.row) &&
-    Math.min(selected.anchor.column, selected.head.column) <= focused.column &&
-    focused.column <= Math.max(selected.anchor.column, selected.head.column)
+    cellSelectionContainsCaret(engine, selected, selection.focus.story)
     ? selected : { anchor: focused, head: focused };
   return { focused, range, table };
 }
@@ -184,12 +182,12 @@ export function preflightTableCommand(
   if (!resolved) {
     const held = unavailableTableHolding(engine, selection.focus.story);
     if (held === undefined) return { reason: 'invalid-cell-target' };
-    if (command.kind !== 'deleteTable' || !held) return { reason: 'table-unavailable' };
+    if (command.kind !== 'deleteTable' || command.payload.suggesting !== undefined || !held) return { reason: 'table-unavailable' };
     resolved = { focused: held.cell, range: { anchor: held.cell, head: held.cell }, table: held.table };
   }
   if (rootOf(resolved.table.story) !== 'body') return { reason: 'invalid-selection' };
   if (command.payload.suggesting !== undefined &&
-    command.kind !== 'insertTableRow' && command.kind !== 'deleteTableRow') {
+    command.kind !== 'insertTableRow' && command.kind !== 'deleteTableRow' && command.kind !== 'deleteTable') {
     return { reason: 'unsupported-suggesting' };
   }
   if (command.kind === 'mergeTableCells' &&
@@ -287,11 +285,7 @@ function expandedRangeAnchorCount(
   range: YrsTableRange
 ): number {
   const anchors = liveAnchors(engine, at);
-  if (!anchors) return 0;
-  const { anchor: first, head: last } = wholeCellRange(anchors, range);
-  return anchors.filter((anchor) =>
-    first.row <= anchor.row && anchor.row <= last.row &&
-    first.column <= anchor.column && anchor.column <= last.column).length;
+  return anchors ? cellsInRange(anchors, range).length : 0;
 }
 
 function liveAnchor(engine: DocxWorkerCommandEngine, at: YrsCellLoc) {
@@ -390,8 +384,8 @@ export function applyTableCommand(
       break;
     }
     case 'deleteTable':
-      engine.deleteTable(target.table);
-      place(target.near);
+      place(engine.deleteTable(target.table, command.payload.suggesting).deletedTable
+        ? target.near : caretInCellStory(engine, keep.story, keep));
       break;
     case 'mergeTableCells': {
       engine.mergeCells(target.range);
@@ -415,11 +409,12 @@ export function applyTableCommand(
       engine.setCellBorders(target.range, command.payload.borders);
       break;
     case 'setTableProperties': {
-      const { table } = tableFormat(command.payload);
+      const { table, cells } = tableFormat(command.payload);
       const { columnWidths, fixedWidth, rowFormats } = target;
       if (fixedWidth || table) engine.setTableProperties(target.table, { ...fixedWidth, ...table });
       if (columnWidths) engine.setColumnWidths(target.table, columnWidths);
       if (rowFormats) engine.setRowFormats(target.table, rowFormats);
+      if (cells) engine.setCellTextFormat(target.range, { ...cells });
       break;
     }
     case 'setTableHeaderRows':

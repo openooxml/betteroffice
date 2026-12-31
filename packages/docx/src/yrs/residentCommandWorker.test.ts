@@ -6302,6 +6302,48 @@ describe('autoFitTable', () => {
     } finally { client.destroy(); }
   }, TIMEOUT);
 
+  test('widths read for one table are not given to another that took its place', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('Word')])) });
+    try {
+      const at = { story: 'body', tableIndex: 0 };
+      const widths = engine.fittedColumnWidths(at)!;
+      expect(widths).toHaveLength(2);
+      engine.insertTable({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 }, 1, 2);
+      expect(() => engine.fitTableColumns(at, widths)).toThrow('another table took this place');
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('a read that gave no widths does not keep another table from being fitted', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('Word')])) });
+    try {
+      const at = { story: 'body', tableIndex: 0 };
+      const widths = engine.fittedColumnWidths(at)!;
+      engine.fitTableColumns(at, widths);
+      expect(engine.fittedColumnWidths(at)).toBeNull();
+      engine.insertTable({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 }, 1, 2);
+      expect(() => engine.fitTableColumns(at, widths)).not.toThrow();
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('fits the same table when a colleague puts another one before it at that moment', async () => {
+    const { client, engine } = await openWorker({ collaboration: true, bodyXml: body(table([text('A'), text('Word')])) });
+    const colleague = await createResidentEngineSession(undefined, 8302);
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      colleague.applyUpdate(engine.encodeStateAsUpdate(colleague.encodeStateVector()));
+      colleague.insertTable({ story: 'body', paraId: colleague.paragraphs('body')[0]!.paraId, offset: 0 }, 1, 2);
+      const update = colleague.encodeStateAsUpdate(engine.encodeStateVector()).slice().buffer;
+      const [merged, fitted] = await Promise.all([
+        client.edit(intent(2, 0, 'applyRemoteUpdate', { update })), client.edit(intent(3, 0, 'autoFitTable', {})),
+      ]);
+      expect([merged.outcomes[0]?.status, fitted.outcomes[0]?.status]).toEqual(['applied', 'applied']);
+      const [first, second] = (await savedXml(client)).xml.split('</w:tbl>');
+      expect(cellWidths(first!)).not.toContain(AUTO_CELL);
+      expect(cellWidths(second!)).toEqual([AUTO_CELL, AUTO_CELL]);
+      expect((await client.edit(intent(4, fitted.version, 'insertText', { text: 'x' }))).outcomes[0]?.status).toBe('applied');
+    } finally { colleague.destroy(); client.destroy(); }
+  }, TIMEOUT);
+
   test('a fit asked for in a deleted table changes no other table', async () => {
     const { client, engine } = await openWorker({ bodyXml: body(['A', 'B', 'C'].map((name) => `${table([text(name), text('Word')])}<w:p/>`).join('')) });
     try {

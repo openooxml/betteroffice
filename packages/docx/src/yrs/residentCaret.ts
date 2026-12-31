@@ -17,11 +17,14 @@ export function residentCaretDeviceRect(
   zoom: number
 ): { x: number; y: number; width: number; height: number } {
   const scale = devicePixelRatio * zoom;
+  const stroke = Math.max(1, style.width * devicePixelRatio);
+  // A caret across turned text carries its length as `width`.
+  const length = (rect as { width?: number }).width;
   return {
     x: rect.x * scale,
     y: rect.y * scale,
-    width: Math.max(1, style.width * devicePixelRatio),
-    height: rect.height * scale,
+    width: length ? length * scale : stroke,
+    height: length ? stroke : rect.height * scale,
   };
 }
 

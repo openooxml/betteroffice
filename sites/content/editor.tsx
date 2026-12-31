@@ -29,7 +29,7 @@ const build = (name: string, code: string): Part => ({
       </p>
       <Code label={`npm install ${name}`}>{code}</Code>
       <p>
-        Saving to your server, tracked changes and shared editing are on the <a href="/#install">home page</a>.
+        Saving to your server, shared editing and agent proposals are on the <a href="/#install">home page</a>.
       </p>
     </>
   ),
@@ -60,13 +60,13 @@ export function Deck({ file }: { file: Uint8Array }) {
   );
 }`),
     {
-      id: "limits",
-      heading: "If a deck looks different",
+      id: "more",
+      heading: "Fonts and formats",
       body: (
         <p>
-          The editor draws slides itself, so small differences from PowerPoint are possible, most often where a deck uses
-          a font that is not free. <a href="/compatibility">What works in a PPTX file</a> shows sample decks and what was
-          left of each after saving. Files in the old .ppt format do not open; save them as .pptx in PowerPoint first.
+          When a common Office font is missing, the editor uses an open one with similar character widths. An older .ppt file opens here
+          once you have saved it as .pptx in PowerPoint. <a href="/compatibility">What works in a PPTX file</a> shows
+          seven sample decks, edited and saved.
         </p>
       ),
     },
@@ -79,7 +79,7 @@ export function Deck({ file }: { file: Uint8Array }) {
         <ol>
           <li>Choose &ldquo;Open your .xlsx file&rdquo;, or drop a file onto the editor.</li>
           <li>Click a cell and type. A formula starts with an equals sign, as in Excel.</li>
-          <li>Press Enter: every formula that uses the cell is worked out again.</li>
+          <li>Press Enter to recalculate.</li>
           <li>Choose &ldquo;Save a copy&rdquo;. You get a normal .xlsx file, the format Excel uses.</li>
         </ol>
       ),
@@ -95,12 +95,12 @@ export function Workbook({ file }: { file: Uint8Array }) {
   );
 }`),
     {
-      id: "limits",
-      heading: "If a formula does not calculate",
+      id: "more",
+      heading: "Formulas and formats",
       body: (
         <p>
-          <a href="/formulas">Which Excel formulas work</a> lists every function the editor knows. Files in the old .xls
-          format do not open; save them as .xlsx in Excel first.
+          <a href="/formulas">Which Excel formulas work</a> shows which functions the editor calculates and which
+          keep the result that Excel stored. An older .xls file opens here once you have saved it as .xlsx in Excel.
         </p>
       ),
     },
@@ -133,13 +133,12 @@ export function Document({ file }: { file: File }) {
   );
 }`),
     {
-      id: "limits",
-      heading: "If a page breaks somewhere else",
+      id: "more",
+      heading: "Fonts and formats",
       body: (
         <p>
-          The editor lays out pages itself. A line or a page can break at another place than in Word, most often where a
-          document uses a font that is not free. The text and the changes in the file are the same. Files in the old .doc
-          format do not open; save them as .docx in Word first.
+          When a common Office font is missing, the editor uses an open one with similar character widths. The text and the changes in
+          the file stay the same. An older .doc file opens here once you have saved it as .docx in Word.
         </p>
       ),
     },

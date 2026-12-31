@@ -235,15 +235,12 @@ impl Renderer {
         result
     }
 
-    /// Rasterizes one slide with the faces layout measured with and the deck's
-    /// media, leaving hit testing on the slide it had.
     #[cfg(feature = "raster")]
-    pub fn render_png(
+    pub fn layout_for_export(
         &mut self,
         session: &pptx_edit::DeckSession,
         slide_index: u32,
-        options: &pptx_raster::RenderOptions,
-    ) -> Result<pptx_raster::RenderedSlide, EngineError> {
+    ) -> Result<(&pptx_render::RenderedSlide, &pptx_render::SlideRenderer), EngineError> {
         let last_slide = self.last_slide.clone();
         let laid_out = slide_scope(session, slide_index).and_then(|scope| {
             let version = Rc::new(session.version());
@@ -253,7 +250,20 @@ impl Renderer {
         });
         self.last_slide = last_slide;
         let id = laid_out?;
-        let display_list = &self.rendered[&id].rendered.display_list;
+        Ok((&self.rendered[&id].rendered, &self.renderer))
+    }
+
+    /// Rasterizes one slide with the faces layout measured with and the deck's
+    /// media, leaving hit testing on the slide it had.
+    #[cfg(feature = "raster")]
+    pub fn render_png(
+        &mut self,
+        session: &pptx_edit::DeckSession,
+        slide_index: u32,
+        options: &pptx_raster::RenderOptions,
+    ) -> Result<pptx_raster::RenderedSlide, EngineError> {
+        let (rendered, renderer) = self.layout_for_export(session, slide_index)?;
+        let display_list = &rendered.display_list;
         let mut assets = Vec::new();
         collect_assets(&display_list.primitives, &mut assets);
         let media: Vec<(String, Vec<u8>)> = assets
@@ -264,8 +274,8 @@ impl Renderer {
             .iter()
             .map(|(asset, bytes)| (asset.as_str(), bytes.as_slice()))
             .collect();
-        let resources = pptx_raster::RenderResources::new(self.renderer.fonts(), &images)
-            .with_label_font(self.renderer.fallback_font());
+        let resources = pptx_raster::RenderResources::new(renderer.fonts(), &images)
+            .with_label_font(renderer.fallback_font());
         pptx_raster::render_slide(display_list, &resources, options).map_err(engine_error)
     }
 

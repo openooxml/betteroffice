@@ -6,8 +6,12 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use betteroffice_fonts::{
     BundledFonts, FontLoading, FontManager, FontPack, FontSource, set_default_font_source,
 };
+use betteroffice_pptx::{
+    Error as PdfError, PdfOptions, PdfWarningKind, Presentation, RenderError, pdf_warning_kind_name,
+};
 use napi::bindgen_prelude::{
-    ArrayBuffer, Either, JsObjectValue, Uint8Array, Uint8ArraySlice, Uint32Array, Undefined,
+    ArrayBuffer, Buffer, Either, JsObjectValue, Null, Uint8Array, Uint8ArraySlice, Uint32Array,
+    Undefined,
 };
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
@@ -95,6 +99,19 @@ fn font_manager(env: &Env) -> Result<&'static FontManager> {
 pub struct DecodedFontFace {
     pub font: Uint8Array,
     pub payload: Option<Uint8Array>,
+}
+
+#[napi(object)]
+pub struct PdfWarningReport {
+    pub page: Either<u32, Null>,
+    pub kind: String,
+    pub name: Either<String, Null>,
+}
+
+#[napi(object)]
+pub struct PdfExportReport {
+    pub bytes: Buffer,
+    pub warnings: Vec<PdfWarningReport>,
 }
 
 #[napi(object)]
@@ -283,6 +300,51 @@ fn png_request(
         }
     };
     Ok((target.slide, png))
+}
+
+fn pdf_request(options_json: &str) -> std::result::Result<PdfOptions, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(options_json).map_err(|error| error.to_string())?;
+    let serde_json::Value::Object(fields) = value else {
+        return Err("options must be an object".into());
+    };
+    let mut options = PdfOptions::default();
+    for (field, value) in fields {
+        let invalid = |error: serde_json::Error| format!("{field}: {error}");
+        options = match field.as_str() {
+            "slides" => options.slides(serde_json::from_value::<Vec<u32>>(value).map_err(invalid)?),
+            "includeHidden" => {
+                options.include_hidden(serde_json::from_value(value).map_err(invalid)?)
+            }
+            "title" => options.title(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "author" => options.author(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "maxBytes" => options.max_bytes(serde_json::from_value(value).map_err(invalid)?),
+            _ => return Err(format!("unknown option {field}")),
+        };
+    }
+    Ok(options)
+}
+
+/// The engine hands on the limits of layout as text.
+fn pdf_engine_error(error: EngineError, fallback: impl FnOnce(String) -> PdfError) -> PdfError {
+    let limit = RenderError::ResourceLimit(String::new()).to_string();
+    match error.message.strip_prefix(&limit) {
+        Some(message) => RenderError::ResourceLimit(message.to_owned()).into(),
+        None if error.kind == ErrorKind::ResourceLimit => {
+            RenderError::ResourceLimit(error.message).into()
+        }
+        None => fallback(error.message),
+    }
+}
+
+fn throw_pdf_error(env: &Env, error: PdfError) -> Error {
+    let prefix = match &error {
+        PdfError::Export(_) => "pdf-invalid",
+        PdfError::Render(RenderError::ResourceLimit(_)) => "pdf-resource-limit",
+        PdfError::Render(RenderError::Font(_) | RenderError::NoFont) => "pdf-font",
+        _ => "pdf-render",
+    };
+    throw_error(env, &format!("{prefix}: {error}"))
 }
 
 /// Prefixes a render failure with what kind it is, as the other native PNG methods do.
@@ -1011,6 +1073,14 @@ impl PptxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn set_slide_size_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_slide_size_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn set_slide_hidden_json(&self, env: Env, args: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
@@ -1063,6 +1133,14 @@ impl PptxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .add_picture_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn add_table_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .add_table_json(&args)
             .map_err(|error| map_error(env, error))
     }
 
@@ -1374,6 +1452,59 @@ impl PptxRenderer {
         renderer
             .register_default_fonts(document.session(), slide_index, manager)
             .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "exportPdf")]
+    pub fn export_pdf(
+        &mut self,
+        env: Env,
+        document: &PptxDocument,
+        options_json: String,
+    ) -> Result<PdfExportReport> {
+        let _call = EngineCall::new(env);
+        let renderer = self.renderer_mut(env)?;
+        let _document_call = EngineCall::new(env);
+        let session = document.document(env)?.session();
+        let options = pdf_request(&options_json)
+            .map_err(|message| throw_error(&env, &format!("pdf-invalid: {message}")))?;
+        let manager = font_manager(&env)?;
+        let mut pictures = pptx_raster::PdfPictures::default();
+        let output = Presentation::export_session_pdf(
+            session,
+            &options,
+            Some(&mut pictures),
+            |index, paint| {
+                renderer
+                    .register_default_fonts(session, index as u32, manager)
+                    .map_err(|error| {
+                        pdf_engine_error(error, |msg| RenderError::Font(msg).into())
+                    })?;
+                let (slide, faces) = renderer
+                    .layout_for_export(session, index as u32)
+                    .map_err(|error| pdf_engine_error(error, PdfError::Pdf))?;
+                if slide.display_list.has_glyphs() && faces.fonts().font_count() == 0 {
+                    return Err(RenderError::NoFont.into());
+                }
+                paint(slide, faces)
+            },
+        )
+        .map_err(|error| throw_pdf_error(&env, error))?;
+        let warnings = output
+            .warnings
+            .into_iter()
+            .map(|warning| PdfWarningReport {
+                page: warning.page.map_or(Either::B(Null), Either::A),
+                kind: pdf_warning_kind_name(&warning.kind).to_owned(),
+                name: match warning.kind {
+                    PdfWarningKind::DestinationMissing { name } => Either::A(name),
+                    _ => Either::B(Null),
+                },
+            })
+            .collect();
+        Ok(PdfExportReport {
+            bytes: Buffer::from(output.bytes),
+            warnings,
+        })
     }
 
     #[napi(catch_unwind)]

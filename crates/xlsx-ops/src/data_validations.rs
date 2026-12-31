@@ -458,7 +458,7 @@ pub fn taken_over(
     ranges: &[CellRange],
     rule: &DataValidationRule,
 ) -> Result<Vec<DataValidationEdit>, OpError> {
-    let first = ranges.first().ok_or_else(|| unrewritable(name))?.start;
+    let first = CellRange::corner_of(ranges).ok_or_else(|| unrewritable(name))?;
     let holds = DataValidationEdit {
         range: CellRange::new(CellRef::new(0, 0), CellRef::new(0, 0)),
         rule: None,

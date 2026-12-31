@@ -865,7 +865,8 @@ test('table selection dispatches selectTableCells as fenced selection input', as
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow']));
+    'tableProperties', 'openTableProperties', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
+    'cellTextDirection']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', 'selectColumn')).toMatchObject({ ok: true });
@@ -907,7 +908,8 @@ test('table structure actions submit the worker table commands without a selecti
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow']));
+    'tableProperties', 'openTableProperties', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
+    'cellTextDirection']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
     ['addRowBelow', { kind: 'insertTableRow', payload: { side: 'below' } }],
@@ -919,6 +921,8 @@ test('table structure actions submit the worker table commands without a selecti
     ['mergeCells', { kind: 'mergeTableCells', payload: {} }],
     [{ type: 'cellFillColor', color: '#FF0000' }, { kind: 'setTableCellShading', payload: { color: 'FF0000' } }],
     [{ type: 'cellFillColor', color: null }, { kind: 'setTableCellShading', payload: { color: null } }],
+    [{ type: 'cellTextDirection', direction: 'btLr' }, { kind: 'setTableProperties', payload: { op: 'format', patch: { cells: { textDirection: 'btLr' } } } }],
+    [{ type: 'cellTextDirection', direction: null }, { kind: 'setTableProperties', payload: { op: 'format', patch: { cells: { textDirection: null } } } }],
   ];
   for (const [action] of cases) {
     expect(await controller.commands.store.execute('tableAction', action as never)).toMatchObject({ ok: true, status: 'executed' });
@@ -1017,7 +1021,7 @@ test('worker route refuses the hybrid-unsupported table actions', async () => {
   const { controller, submit } = tableFixture();
   const actions = [
     { type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
-    { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' },
+    { type: 'toggleNoWrap' },
   ] as const;
   for (const action of actions) {
     expect(controller.commands.store.getState('tableAction', action as never))
@@ -1231,10 +1235,10 @@ test('table structure gates follow last row and column, merge selection and sugg
 
   const { controller } = tableFixture();
   expect(await controller.commands.store.execute('editingMode', { mode: 'suggesting' })).toMatchObject({ ok: true });
-  for (const action of ['addRowAbove', 'addRowBelow', 'deleteRow'] as const) {
+  for (const action of ['addRowAbove', 'addRowBelow', 'deleteRow', 'deleteTable'] as const) {
     expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
   }
-  for (const action of ['addColumnLeft', 'addColumnRight', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell'] as const) {
+  for (const action of ['addColumnLeft', 'addColumnRight', 'deleteColumn', 'mergeCells', 'splitCell'] as const) {
     expect(controller.commands.store.getState('tableAction', action))
       .toMatchObject({ enabled: false, disabledReason: { code: 'suggesting-unsupported' } });
   }

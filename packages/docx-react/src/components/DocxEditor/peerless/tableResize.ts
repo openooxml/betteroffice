@@ -20,10 +20,12 @@ export interface TableResizeHandle {
   x: number;
   top: number;
   bottom: number;
-  /** Narrowest drag in px before a neighbouring column reaches its minimum width. */
+  /** How far left the border may go before a neighbouring column reaches its minimum width; -Infinity for an outer edge there. */
   minDelta: number;
-  /** Widest drag in px, or Infinity for the right edge. */
+  /** How far right it may go, or Infinity for the outer edge. */
   maxDelta: number;
+  /** A drag to the left widens the column before the border, in a table that runs from right to left. */
+  mirrored: boolean;
   /** A cell of the table: the worker resolves the table from it, and its handle outlives other tables moving. */
   cell: string;
   /** Grid column of `cell` and columns of its table when the handle was built. */
@@ -52,6 +54,19 @@ function presentedObjects(geometry: PeerlessFrameGeometry | null | undefined) {
     objects.frameEpoch === geometry.frameEpoch && objects.layoutRevision === geometry.layoutRevision ? objects : null;
 }
 
+type Placement = { column: number; columns: number };
+
+/** Where a cell sits in the grid that a resize counts, which its row may enter late. */
+const inGrid = (placement: Placement): Placement => (placement as { grid?: Placement }).grid ?? placement;
+
+/** Whether the columns of the table run from right to left, and whether its left side moves with its width, as at the right side of the text. */
+const direction = (placement: Placement) => {
+  const { rightToLeft = false, growsLeft = false } = placement as { rightToLeft?: boolean; growsLeft?: boolean };
+  return { rightToLeft, growsLeft };
+};
+
+interface PlacedCell { column: number; colspan: number; rect: { x: number; y: number; width: number; height: number } }
+
 /**
  * Column borders and right edges of the body tables on `pageIndices`, from the
  * cell boxes the worker's frame geometry carries. Empty while that geometry
@@ -60,9 +75,10 @@ function presentedObjects(geometry: PeerlessFrameGeometry | null | undefined) {
 export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | undefined, pageIndices: ReadonlySet<number>): TableResizeHandle[] {
   const objects = presentedObjects(geometry);
   if (!objects) return [];
-  const fragments = new Map<string, { table: string; pageIndex: number; columns: number; cell: string; cellColumn: number;
-    edges: Map<number, { x: number; start: number; end: number }[]>; unfilled: { start: number; end: number }[] }>();
-  // A row with skipped columns counts and places its cells from column 0, so its span keeps every border.
+  const fragments = new Map<string, { table: string; pageIndex: number; place?: number; columns: number; cell: string; cellColumn: number; rightToLeft: boolean; growsLeft: boolean;
+    cells: PlacedCell[];
+    unfilled: { start: number; end: number }[] }>();
+  // The cells of a row with skipped columns do not fill it, so its span keeps every border.
   const filled = new Map<string, number>();
   for (const { cell } of objects.objects) {
     if (!cell) continue;
@@ -73,48 +89,59 @@ export function tableResizeHandles(geometry: PeerlessFrameGeometry | null | unde
   for (const object of objects.objects) {
     const placement = object.cell;
     if (object.kind !== 'cell' || !placement?.exact || !isBodyStory(object.story)) continue;
-    for (const rect of object.rects) {
+    const { column, columns } = inGrid(placement);
+    for (const rect of object.rects as TableCellBox[]) {
       if (!pageIndices.has(rect.pageIndex) || !(rect.width > 0) || !(rect.height > 0)) continue;
-      const key = `${placement.table}@${rect.pageIndex}`;
+      const key = `${placement.table}@${rect.pageIndex}:${rect.place ?? 0}`;
       let fragment = fragments.get(key);
       if (!fragment) {
-        fragment = { table: placement.table, pageIndex: rect.pageIndex, columns: placement.columns, cell: object.handle,
-          cellColumn: placement.column, edges: new Map(), unfilled: [] };
+        fragment = { table: placement.table, pageIndex: rect.pageIndex, place: rect.place, columns, cell: object.handle,
+          cellColumn: column, ...direction(placement), cells: [], unfilled: [] };
         fragments.set(key, fragment);
       }
-      for (const [edge, x] of [[placement.column, rect.x], [placement.column + placement.colspan, rect.x + rect.width]] as const) {
-        const seen = fragment.edges.get(edge);
-        const piece = { x, start: rect.y, end: rect.y + rect.height };
-        if (seen) seen.push(piece);
-        else fragment.edges.set(edge, [piece]);
-      }
-      if (filled.get(`${placement.table}:${placement.row}`)! < placement.columns) {
+      fragment.cells.push({ column, colspan: placement.colspan, rect });
+      if (filled.get(`${placement.table}:${placement.row}`)! < columns) {
         fragment.unfilled.push({ start: rect.y, end: rect.y + rect.height });
       }
     }
   }
   const handles: TableResizeHandle[] = [];
   for (const fragment of fragments.values()) {
+    const { rightToLeft } = fragment;
+    const edges = new Map<number, { x: number; start: number; end: number }[]>();
+    for (const { column, colspan, rect } of fragment.cells) {
+      const sides = [rect.x, rect.x + rect.width];
+      if (rightToLeft) sides.reverse();
+      for (const [index, edge] of [column, column + colspan].entries()) {
+        const piece = { x: sides[index]!, start: rect.y, end: rect.y + rect.height };
+        const seen = edges.get(edge);
+        if (seen) seen.push(piece);
+        else edges.set(edge, [piece]);
+      }
+    }
     const at = (edge: number) => {
-      const seen = fragment.edges.get(edge);
+      const seen = edges.get(edge);
       return seen ? seen.reduce((sum, { x }) => sum + x, 0) / seen.length : undefined;
     };
-    const known = [...fragment.edges.keys()].sort((a, b) => a - b);
+    const known = [...edges.keys()].sort((a, b) => a - b);
     for (let edge = 1; edge <= fragment.columns; edge += 1) {
-      const x = at(edge);
+      // The outer handle stands on the side that moves, which is the right one of most tables that run from right to left too.
+      const fromLeft = rightToLeft && (edge < fragment.columns || fragment.growsLeft);
+      const side = rightToLeft && !fromLeft ? 0 : edge;
+      const x = at(side);
       const before = known.filter((candidate) => candidate < edge).pop();
       const after = edge < fragment.columns ? known.find((candidate) => candidate > edge) : undefined;
-      if (x === undefined || before === undefined || (edge < fragment.columns && after === undefined)) continue;
-      const previous = at(before)!;
-      const next = after === undefined ? undefined : at(after)!;
+      if (x === undefined || at(edge) === undefined || before === undefined || (edge < fragment.columns && after === undefined)) continue;
+      const shrinksBefore = Math.max(0, Math.abs(at(edge)! - at(before)!) - MIN_COLUMN_PX);
+      const shrinksAfter = after === undefined ? Infinity : Math.max(0, Math.abs(at(after)! - x) - MIN_COLUMN_PX);
       const kind = edge === fragment.columns ? 'right' : 'col';
-      const border = `${fragment.table}@${fragment.pageIndex}:${edge}`;
-      visibleStretches([...fragment.edges.get(edge)!, ...fragment.unfilled]).forEach(({ start: top, end: bottom }, index) => handles.push({
+      const border = `${fragment.table}@${fragment.pageIndex}${fragment.place ? `.${fragment.place}` : ''}:${edge}`;
+      visibleStretches([...edges.get(side)!, ...fragment.unfilled]).forEach(({ start: top, end: bottom }, index) => handles.push({
         id: `${border}:${index}`, border, kind, table: fragment.table, pageIndex: fragment.pageIndex,
         columnEdge: edge, x, top, bottom, cell: fragment.cell,
         cellColumn: fragment.cellColumn, columns: fragment.columns,
-        minDelta: Math.min(0, MIN_COLUMN_PX - (x - previous)),
-        maxDelta: next === undefined ? Infinity : Math.max(0, next - x - MIN_COLUMN_PX),
+        minDelta: 0 - (fromLeft ? shrinksAfter : shrinksBefore), maxDelta: fromLeft ? shrinksBefore : shrinksAfter,
+        mirrored: fromLeft,
       }));
     }
   }
@@ -170,8 +197,9 @@ export function tableHandleAt(handles: readonly TableResizeHandle[], pageIndex: 
 export function tableResizeIntent(geometry: PeerlessFrameGeometry | null | undefined, handle: TableResizeHandle, deltaPx: number): PeerlessPropertyIntent | null {
   const objects = presentedObjects(geometry);
   const placement = objects?.objects.find((object) => object.handle === handle.cell)?.cell;
-  const deltaTwips = Math.round(Math.min(Math.max(deltaPx, handle.minDelta), handle.maxDelta) * TWIPS_PER_PX);
-  if (!objects || !placement || placement.column !== handle.cellColumn || placement.columns !== handle.columns || deltaTwips === 0) return null;
+  const moved = Math.min(Math.max(deltaPx, handle.minDelta), handle.maxDelta);
+  const deltaTwips = Math.round((handle.mirrored ? 0 - moved : moved) * TWIPS_PER_PX);
+  if (!objects || !placement || inGrid(placement).column !== handle.cellColumn || inGrid(placement).columns !== handle.columns || deltaTwips === 0) return null;
   return { kind: 'resizeObject', payload: { handle: handle.cell, expectVersion: objects.version,
     columnEdge: handle.columnEdge, deltaTwips } };
 }
@@ -206,7 +234,7 @@ export function tableRowResizeHandles(geometry: PeerlessFrameGeometry | null | u
     return tableRowEdges(cells, pageIndices).flatMap((edge) => {
       const border = `${table}@${edge.pageIndex}:row${edge.row}`;
       const parts = (bottoms.get(edge.row) ?? [])
-        .filter((box) => box.pageIndex === edge.pageIndex && !box.repeatedHeader)
+        .filter((box) => box.pageIndex === edge.pageIndex && box.place === edge.place && !box.repeatedHeader)
         .map((box) => ({ start: box.x, end: box.x + box.width }));
       return visibleStretches(parts).map(({ start: left, end: right }, index) => ({
         ...edge, left, right, id: `${border}:${index}`, border, minDelta: Math.min(0, MIN_ROW_PX - edge.paintedHeight),

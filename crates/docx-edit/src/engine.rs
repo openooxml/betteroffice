@@ -266,6 +266,14 @@ struct ResidentRegionState {
     fast_path: Option<RegionFastPathState>,
 }
 
+impl ResidentRegionState {
+    /// The sections and regions that `request_json` lays the document out with.
+    fn document_regions(&self) -> Option<DocumentRegions> {
+        let mut request: serde_json::Value = serde_json::from_str(&self.request_json).ok()?;
+        serde_json::from_value(request.get_mut("regions")?.take()).ok()
+    }
+}
+
 /// Retained region-pass configuration consumed by
 /// [`EngineSession::apply_and_layout_regions_resident`]. `Rc` keeps the
 /// per-keystroke handoff clone-free.
@@ -3327,7 +3335,7 @@ struct DisplayState {
     encoded_doc_epoch: u64,
     encoded_layout_epoch: u64,
     /// The document and the layout of the time `list` was built from JSON, and a fingerprint of
-    /// the layout in that JSON.
+    /// the layout and the text in that JSON.
     #[cfg(feature = "pdf")]
     json_layout: Option<(u64, u64, u64)>,
     pages: Vec<FramePageSnapshot>,
@@ -3385,6 +3393,10 @@ pub struct ResidentCaretRect {
     pub x: f64,
     pub y: f64,
     pub height: f64,
+    /// See [`CaretRect::width`]. Internal.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -3538,6 +3550,29 @@ fn find_measured_table<T>(
                         })
                 })
         })
+}
+
+/// The width of the column that block `index` stands in when the columns of its section differ: a
+/// block that the flow takes into the next column was first measured in the one before.
+fn settled_column_width(
+    input: &LayoutInput,
+    spacing: &[BlockSpacing],
+    regions: &DocumentRegions,
+    index: usize,
+) -> Option<f64> {
+    let blocks = input.measured.iter().map(|measured| &measured.block);
+    if !unequal_column_blocks(blocks, &input.options, regions)[index] {
+        return None;
+    }
+    let mut input = input.clone();
+    for (measured, spacing) in input.measured.iter_mut().zip(spacing) {
+        spacing.restore(&mut measured.block);
+    }
+    let id = input.measured[index].block.block_id()?.clone();
+    let (_, placed) = docx_layout::place::layout_document_with_column_widths(&mut input).ok()?;
+    placed
+        .into_iter()
+        .find_map(|(block, width)| (block == id).then_some(width))
 }
 
 /// The grid in twips that fits `block`, measured at `width`, to its content. Empty when the table
@@ -9539,14 +9574,25 @@ impl EngineSession {
             .measured
             .iter()
             .zip(&pagination.measured_widths)
-            .find_map(|(entry, width)| {
+            .enumerate()
+            .find_map(|(index, (entry, width))| {
                 find_measured_table(
                     &entry.block,
                     &entry.measure,
                     &id,
                     None,
                     &|table, extent, room| {
-                        fitted_grid(table, extent, room.unwrap_or(*width), &regions.measurement)
+                        let settled = || {
+                            let spacing = &pagination.measured_spacing;
+                            settled_column_width(
+                                input,
+                                spacing,
+                                &regions.document_regions()?,
+                                index,
+                            )
+                        };
+                        let width = room.or_else(settled).unwrap_or(*width);
+                        fitted_grid(table, extent, width, &regions.measurement)
                     },
                 )
             })
@@ -14813,7 +14859,11 @@ impl EngineSession {
         let (list, print) = {
             let input: serde_json::Value =
                 serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
-            let print = crate::page_references::pdf::layout_print(&input["layout"]);
+            let blocks = input["measured"].as_array().into_iter().flatten();
+            let print = crate::page_references::pdf::layout_print(
+                &input["layout"],
+                blocks.map(|measured| &measured["block"]),
+            );
             (docx_layout::build_display_list_from_layout(input)?, print)
         };
         #[cfg(not(feature = "pdf"))]
@@ -15503,9 +15553,14 @@ impl EngineSession {
             return false;
         };
         let current = || {
-            let json = serde_json::to_string(self.pagination.borrow().layout.as_ref()?).ok()?;
+            let pagination = self.pagination.borrow();
+            let json = serde_json::to_string(pagination.layout.as_ref()?).ok()?;
             let layout = serde_json::from_str(&json).ok()?;
-            Some(crate::page_references::pdf::layout_print(&layout))
+            let blocks = pagination.input.as_ref()?.measured.iter();
+            Some(crate::page_references::pdf::layout_print(
+                &layout,
+                blocks.map(|measured| serde_json::to_value(&measured.block).unwrap_or_default()),
+            ))
         };
         doc_epoch == self.doc_epoch()
             && layout_epoch == self.pagination.borrow().layout_epoch
@@ -15715,6 +15770,7 @@ impl EngineSession {
                     x: rect.x,
                     y: rect.y,
                     height: rect.height,
+                    width: rect.width,
                 })
             });
         Ok(ResidentCaretSnapshot {

@@ -4542,8 +4542,17 @@ fn nested_table_widths(
     if table.width_type.as_deref() == Some("pct")
         && let Some(columns) = content_fitted_column_widths(table, content_width, config)?
     {
-        let width = columns.iter().sum();
-        return Ok((width, width));
+        let width: f64 = columns.iter().sum();
+        // It fills this share of the cell, which is as much wider than the content where there is room.
+        let share = crate::table_grid::resolve_table_width_px(table.width, Some("pct"), 1.0)
+            .map_or(1.0, |share| share.min(1.0));
+        let widest = (width / share).min(content_width).max(width);
+        // Its lines may break where another column needs the room, its words may not.
+        let narrowest = match is_autofit(table) {
+            true => measure_table(&mut table.clone(), 1.0, config)?.total_width / share,
+            false => width,
+        };
+        return Ok((narrowest.min(widest), widest));
     }
     let mut table = table.clone();
     let widest = measure_table(&mut table, content_width, config)?.total_width;
@@ -5646,6 +5655,7 @@ fn measure_table_with_compat_shift(
     })
 }
 
+/// The longest line or widest table of a turned cell, which runs along the height of its row.
 fn longest_line_width(blocks: &[BlockExtent]) -> f64 {
     blocks
         .iter()
@@ -5657,6 +5667,7 @@ fn longest_line_width(blocks: &[BlockExtent]) -> f64 {
                     .map(|line| line.width)
                     .fold(0.0, f64::max),
             ),
+            BlockExtent::Table(table) => Some(table.total_width),
             _ => None,
         })
         .fold(0.0, f64::max)
@@ -9289,6 +9300,34 @@ mod tests {
                     .and_then(serde_json::Number::as_f64),
                 Some(rotation)
             );
+        }
+    }
+
+    #[test]
+    fn a_turned_cell_is_as_high_as_the_table_in_it_is_wide() {
+        for direction in ["btLr", "tbRl"] {
+            let pad = json!({"left":0,"right":0,"top":4,"bottom":4});
+            let inner = json!({"kind":"table","id":"inner","columnWidths":[70,50],"rows":[{"id":"r","cells":[
+                {"id":"a","padding":pad,"blocks":[{"kind":"paragraph","id":"pa","runs":[]}]},
+                {"id":"b","padding":pad,"blocks":[{"kind":"paragraph","id":"pb","runs":[]}]}
+            ]}]});
+            let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+                "kind":"table","id":"table","columnWidths":[90],"rows":[{"id":"row","cells":[{
+                    "id":"cell","textDirection":direction,"padding":pad,
+                    "blocks":[inner, {"kind":"paragraph","id":"last","runs":[]}]
+                }]}]
+            }]))
+            .unwrap();
+            let measured =
+                measure_blocks(&mut blocks, 400.0, &MeasurementConfig::default()).unwrap();
+            let BlockExtent::Table(table) = &measured[0] else {
+                panic!()
+            };
+            let BlockExtent::Table(nested) = &table.rows[0].cells[0].blocks[0] else {
+                panic!()
+            };
+            assert!(nested.total_width >= 120.0);
+            assert_eq!(table.rows[0].height, nested.total_width + 8.0);
         }
     }
 

@@ -9,6 +9,7 @@ use betteroffice_xlsx::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::attribution::commented;
 use super::{SheetCatalog, XlsxAgentWorkbook, corners};
 use crate::proposals::{closed, validate};
 use crate::{DocumentToolError as Error, Result};
@@ -81,7 +82,7 @@ fn inputs(catalog: &SheetCatalog, edits: Vec<CellEdit>) -> Result<Vec<ProposalEd
     Ok(inputs)
 }
 
-fn target(keys: &[String], sheet: SheetId, cell: CellRef) -> RangeTarget {
+pub(super) fn target(keys: &[String], sheet: SheetId, cell: CellRef) -> RangeTarget {
     RangeTarget {
         sheet_id: keys[sheet.0 as usize].clone(),
         range: RangeAddress::A1 { a1: cell.to_a1() },
@@ -141,7 +142,7 @@ fn changes(
 }
 
 /// `TODAY` and `NOW` read the time in UTC. Without a clock the engine stores `#VALUE!` for them.
-fn clock() -> CalculationOptions {
+pub(super) fn clock() -> CalculationOptions {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     CalculationOptions {
         now_serial: now.ok().map(|now| now.as_secs_f64() / 86_400.0 + 25_569.0),
@@ -287,13 +288,13 @@ impl XlsxAgentWorkbook {
 
     pub fn export(&self, proposal: Option<&str>) -> Result<Vec<u8>> {
         let Some(id) = proposal else {
-            return Ok(self.workbook.save()?);
+            return commented(&self.workbook, &self.notes);
         };
         self.review(id)?.fresh()?;
         let held = &self.proposals.get(id)?.data;
         let bytes = self.workbook.recovery_checkpoint(0, None)?;
         let (mut copy, ..) = Workbook::restore_recovery_checkpoint(&bytes)?;
         copy.accept_proposal(&held.engine, false, held.options)?;
-        Ok(copy.save()?)
+        commented(&copy, &self.notes)
     }
 }
