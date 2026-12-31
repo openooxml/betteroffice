@@ -1,13 +1,51 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::io::BufRead;
 
 use quick_xml::events::BytesStart;
 use quick_xml::name::QName;
+use quick_xml::{Decoder, Reader};
 use xlsx_model::addr::MAX_COLS;
 
 use crate::ParseError;
 use crate::marks::{Marks, first_block};
 use crate::xml::{attr, resolve_entity};
+
+#[derive(Default)]
+pub(crate) struct RowRuns {
+    refused: u32,
+    pause: u32,
+}
+
+impl RowRuns {
+    pub(crate) fn ready(&mut self, decoder: Decoder) -> bool {
+        if !reads_utf8(decoder) {
+            return false;
+        }
+        if self.pause > 0 {
+            self.pause -= 1;
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn advance(&mut self, reader: &mut Reader<&[u8]>, consumed: usize) {
+        reader.stream().consume(consumed);
+        // Each refusal in a row doubles the rows that the XML reader gets before the next try.
+        self.refused = if consumed == 0 {
+            (self.refused + 1).min(6)
+        } else {
+            0
+        };
+        self.pause = (1 << self.refused) - 1;
+    }
+}
+
+/// Whether the XML reader takes text for UTF-8. It decodes by the first bytes of a part and by
+/// any declaration it passes; every other encoding gives these two bytes another meaning.
+fn reads_utf8(decoder: Decoder) -> bool {
+    decoder.decode("é".as_bytes()).is_ok_and(|text| text == "é")
+}
 
 pub(crate) trait Attributes<'a> {
     fn value(&self, name: &[u8]) -> Result<Option<Cow<'a, str>>, ParseError>;
@@ -41,10 +79,10 @@ fn distinct_names(attrs: &[(&[u8], &str)]) -> bool {
 }
 
 #[derive(Default)]
-pub(crate) struct Row<'a> {
+pub(crate) struct Row<'a, C = Cell<'a>> {
     attributes: AttributeList<'a>,
     scratch: AttributeList<'a>,
-    cells: Vec<Cell<'a>>,
+    pub(crate) cells: Vec<C>,
     overflow: Option<Scanner<'a>>,
 }
 
@@ -55,7 +93,7 @@ impl<'a> Row<'a> {
         self.cells.drain(..).chain(std::iter::from_fn(move || {
             let scan = overflow.as_mut()?;
             if scan.take(b"<c") {
-                scan.cell(scratch)
+                scan.cell::<Cell<'a>>(scratch)
             } else {
                 None
             }
@@ -63,7 +101,7 @@ impl<'a> Row<'a> {
     }
 }
 
-impl<'a> Attributes<'a> for Row<'a> {
+impl<'a, C> Attributes<'a> for Row<'a, C> {
     fn value(&self, name: &[u8]) -> Result<Option<Cow<'a, str>>, ParseError> {
         Ok(self.attributes.iter().find_map(|&(key, value)| {
             (QName(key).local_name().as_ref() == name).then(|| normalized(value))
@@ -72,16 +110,21 @@ impl<'a> Attributes<'a> for Row<'a> {
 }
 
 #[derive(Default)]
-pub(crate) struct Cell<'a> {
+pub(crate) struct CellAttributes<'a> {
     reference: Option<&'a str>,
     style: Option<&'a str>,
     ty: Option<&'a str>,
+}
+
+#[derive(Default)]
+pub(crate) struct Cell<'a> {
+    pub(crate) attrs: CellAttributes<'a>,
     pub(crate) formula: Option<(&'a str, Cow<'a, str>)>,
     pub(crate) value_text: Option<Cow<'a, str>>,
     pub(crate) inline_text: Option<Cow<'a, str>>,
 }
 
-impl<'a> Attributes<'a> for Cell<'a> {
+impl<'a> Attributes<'a> for CellAttributes<'a> {
     fn value(&self, name: &[u8]) -> Result<Option<Cow<'a, str>>, ParseError> {
         let value = match name {
             b"r" => self.reference,
@@ -93,9 +136,67 @@ impl<'a> Attributes<'a> for Cell<'a> {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Position {
+    pub(crate) start: usize,
+    pub(crate) tag_end: usize,
+    pub(crate) end: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct LocatedCell<'a> {
+    pub(crate) attrs: CellAttributes<'a>,
+    pub(crate) position: Position,
+    pub(crate) formula: Option<(&'a str, bool)>,
+}
+
+trait Capture<'a>: Default {
+    const VALUES: bool;
+    fn capture(cell: Cell<'a>, position: Position, formula_empty: bool) -> Self;
+}
+
+impl<'a> Capture<'a> for Cell<'a> {
+    const VALUES: bool = true;
+
+    fn capture(cell: Self, _: Position, _: bool) -> Self {
+        cell
+    }
+}
+
+impl<'a> Capture<'a> for LocatedCell<'a> {
+    const VALUES: bool = false;
+
+    fn capture(cell: Cell<'a>, position: Position, formula_empty: bool) -> Self {
+        Self {
+            attrs: cell.attrs,
+            position,
+            formula: cell.formula.map(|(tag, _)| (tag, formula_empty)),
+        }
+    }
+}
+
 pub(crate) fn consume<'a>(
     input: &'a [u8],
     mut store: impl FnMut(&mut Row<'a>) -> Result<(), ParseError>,
+) -> Result<usize, ParseError> {
+    scan(input, |row, _| {
+        store(row)?;
+        Ok(true)
+    })
+}
+
+pub(crate) type LocatedRow<'a> = Row<'a, LocatedCell<'a>>;
+
+pub(crate) fn consume_positions<'a>(
+    input: &'a [u8],
+    store: impl FnMut(&mut LocatedRow<'a>, Position) -> Result<bool, ParseError>,
+) -> Result<usize, ParseError> {
+    scan(input, store)
+}
+
+fn scan<'a, C: Capture<'a>>(
+    input: &'a [u8],
+    mut store: impl FnMut(&mut Row<'a, C>, Position) -> Result<bool, ParseError>,
 ) -> Result<usize, ParseError> {
     if !input.starts_with(b"<row") {
         return Ok(0);
@@ -108,8 +209,15 @@ pub(crate) fn consume<'a>(
     };
     let mut row = Row::default();
     let mut consumed = 0;
-    while scan.row(&mut row).is_some() {
-        store(&mut row)?;
+    while let Some(tag_end) = scan.row(&mut row) {
+        let position = Position {
+            start: consumed,
+            tag_end,
+            end: scan.pos,
+        };
+        if !store(&mut row, position)? {
+            break;
+        }
         consumed = scan.pos;
         row.cells.clear();
         row.overflow = None;
@@ -183,74 +291,88 @@ impl<'a> Scanner<'a> {
         distinct_names(attrs).then_some(())
     }
 
-    fn row(&mut self, row: &mut Row<'a>) -> Option<()> {
+    fn row<C: Capture<'a>>(&mut self, row: &mut Row<'a, C>) -> Option<usize> {
         if !self.take(b"<row") {
             return None;
         }
         self.attributes(&mut row.attributes)?;
         if self.take(b"/>") {
-            return Some(());
+            return Some(self.pos);
         }
         if !self.take(b">") {
             return None;
         }
+        let tag_end = self.pos;
         while self.take(b"<c") {
-            row.cells.push(self.cell(&mut row.scratch)?);
+            row.cells.push(self.cell::<C>(&mut row.scratch)?);
             if row.cells.len() == MAX_COLS as usize {
                 // Repeated addresses can exceed the sheet width. Validate and replay the excess.
+                if !C::VALUES {
+                    break;
+                }
                 row.overflow = Some(*self);
                 while self.take(b"<c") {
-                    self.cell(&mut row.scratch)?;
+                    self.cell::<C>(&mut row.scratch)?;
                 }
                 break;
             }
         }
-        self.take(b"</row>").then_some(())
+        self.take(b"</row>").then_some(tag_end)
     }
 
-    fn cell(&mut self, attrs: &mut AttributeList<'a>) -> Option<Cell<'a>> {
+    fn cell<C: Capture<'a>>(&mut self, attrs: &mut AttributeList<'a>) -> Option<C> {
+        let start = self.pos - 2;
         let mut cell = Cell::default();
         self.attributes(attrs)?;
         for &(key, value) in attrs.iter() {
             let slot = match QName(key).local_name().as_ref() {
-                b"r" => &mut cell.reference,
-                b"s" => &mut cell.style,
-                b"t" => &mut cell.ty,
+                b"r" => &mut cell.attrs.reference,
+                b"s" => &mut cell.attrs.style,
+                b"t" => &mut cell.attrs.ty,
                 _ => continue,
             };
             slot.get_or_insert(value);
         }
-        if self.take(b"/>") {
-            return Some(cell);
-        }
-        if !self.take(b">") {
+        let empty = self.take(b"/>");
+        if !empty && !self.take(b">") {
             return None;
         }
-        if self.take(b"<is") {
+        let tag_end = self.pos;
+        let mut formula_empty = false;
+        if !empty && self.take(b"<is") {
             self.spaces();
             if !self.take(b"><t") {
                 return None;
             }
             self.take(b" xml:space=\"preserve\"");
-            cell.inline_text = Some(self.text(b"</t>")?);
+            cell.inline_text = Some(self.text::<C>(b"</t>")?);
             if !self.take(b"</is>") {
                 return None;
             }
-        } else {
+        } else if !empty {
             if self.take(b"<f") {
                 let start = self.pos - 1;
                 self.attributes(attrs)?;
                 let tag = std::str::from_utf8(&self.input[start..self.pos]).ok()?;
-                cell.formula = Some((tag, self.text(b"</f>")?));
+                formula_empty = self.input[self.pos..].starts_with(b"/>");
+                cell.formula = Some((tag, self.text::<C>(b"</f>")?));
             }
             if self.take(b"<v") {
-                cell.value_text = Some(self.text(b"</v>")?);
+                cell.value_text = Some(self.text::<C>(b"</v>")?);
             }
         }
-        self.take(b"</c>").then_some(cell)
+        if !empty && !self.take(b"</c>") {
+            return None;
+        }
+        let position = Position {
+            start,
+            tag_end,
+            end: self.pos,
+        };
+        Some(C::capture(cell, position, formula_empty))
     }
 
-    fn text(&mut self, end: &[u8]) -> Option<Cow<'a, str>> {
+    fn text<C: Capture<'a>>(&mut self, end: &[u8]) -> Option<Cow<'a, str>> {
         self.spaces();
         if self.take(b"/>") {
             return Some(Cow::Borrowed(""));
@@ -262,6 +384,9 @@ impl<'a> Scanner<'a> {
         while self.take(b"&") {
             let part = std::str::from_utf8(self.until(|m| m.lt)?).ok()?;
             let (name, rest) = part.split_once(';')?;
+            if !C::VALUES {
+                continue;
+            }
             let entity = resolve_entity(name).ok()?;
             let out = text.to_mut();
             out.push_str(&entity);
@@ -300,7 +425,7 @@ mod tests {
                 } else {
                     let mut cells = row.drain_cells();
                     let first = cells.next().unwrap();
-                    assert_eq!(first.reference, Some("C2"));
+                    assert_eq!(first.attrs.reference, Some("C2"));
                     assert_eq!(first.formula, Some(("f", Cow::Borrowed("A1>\"a\""))));
                     assert_eq!(first.value_text, Some(Cow::Borrowed(padding.as_str())));
                     assert_eq!(cells.count(), 1);
