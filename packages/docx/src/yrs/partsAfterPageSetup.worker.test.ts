@@ -330,6 +330,69 @@ test('a_header_stays_whatever_its_relationship_is_called_after_page_setup_by_a_p
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
+test('a_header_nobody_touches_stays_whatever_its_relationship_is_called_after_page_setup_by_a_program', async () => {
+  const page = await open(documentBytes({ headerId: 'constructor' }));
+  try {
+    await page.setWidth('program');
+    for (let save = 0; save < 2; save += 1) expect(await page.saved()).toEqual({ ...TEXTS, sections: [{ width: '15000', parts: OPENED }] });
+  } finally { page.session.dispose(); }
+}, TIMEOUT);
+
+for (const [name, properties, holds] of [['width', { pageWidth: 15000 }, 'w:w="15000"'], ['margin', { marginLeft: 2880 }, 'w:left="2880"'], ['landscape_page', { orientation: 'landscape', pageWidth: 15840, pageHeight: 12240 }, 'w:orient="landscape"']] as const)
+  for (const between of ['nothing', 'a_header', 'a_header_and_another_program'] as const) test(`the_${name}_a_program_gave_the_first_section_stays_when_the_dialog_sets_the_last_one_with_${between}_in_between`, async () => {
+    const page = await open(documentBytes({ sections: 2 }));
+    try {
+      const first = page.engine.paragraphs('body')[1]!.paraId;
+      const program = (section: string, properties: object) => page.applied('applyEdits', { request: { expectVersion: page.version(), steps: [{ op: 'setSectionProperties', section, properties }] } });
+      const mark = async () => /<w:sectPr\b[\s\S]*?<\/w:sectPr>/.exec(new TextDecoder().decode((await page.parts())['word/document.xml']))![0];
+      await program(first, properties);
+      await program('final', { pageWidth: 16000 });
+      if (between !== 'nothing') await page.add('header', 'even', between === 'a_header' ? 'final' : first);
+      if (between === 'a_header_and_another_program') await program(first, { pageHeight: 14000 });
+      const before = await mark();
+      expect(before).toContain(holds);
+      await page.setWidth('dialog', 'final', 17000);
+      expect(await mark()).toBe(before);
+      expect((await page.saved()).sections[1]!.width).toBe('17000');
+    } finally { page.session.dispose(); }
+  }, TIMEOUT);
+
+for (const who of ['the_person', 'somebody_else'] as const) test(`a_section_whose_line_end_${who}_deleted_with_its_text_leaves_no_header_after_page_setup_by_a_program`, async () => {
+  const page = await open(documentBytes({ sections: 2 }));
+  try {
+    await page.setWidth('program');
+    const paragraphs = page.engine.paragraphs('body').map(({ paraId }) => paraId), names = (of: string) => page.engine.partDocument().package.document.sections?.at(-1)?.properties.headerReferences?.some(({ rId }) => rId === of) ?? false;
+    names('header1');
+    const range = { story: 'body', start: { paraId: paragraphs[0]!, offset: 2 }, end: { paraId: paragraphs[2]!, offset: 1 } };
+    if (who === 'the_person') page.engine.deleteRange(range);
+    else {
+      const other = await open(documentBytes({ sections: 2 }), page.engine.encodeState().slice(), 9312);
+      other.engine.deleteRange(range);
+      await page.applied('applyRemoteUpdate', { update: other.engine.encodeStateAsUpdate(page.engine.encodeStateVector()).slice().buffer });
+      other.session.dispose();
+    }
+    expect([page.engine.paragraphs('body').length, names('header1')]).toEqual([1, false]);
+    await page.add('header', 'default');
+    const { broken, sections } = await page.saved();
+    expect([broken, sections]).toEqual([[], [{ width: '15000', parts: [`default header: ${ADDED}`] }]]);
+  } finally { page.session.dispose(); }
+}, TIMEOUT);
+
+test('a_section_whose_line_end_was_deleted_with_its_text_has_its_header_again_after_undo_beside_page_setup_by_a_program', async () => {
+  const page = await open(documentBytes({ sections: 2 }));
+  try {
+    await page.setWidth('program');
+    const before = await page.saved(), paragraphs = page.engine.paragraphs('body').map(({ paraId }) => paraId);
+    page.engine.beginUndoCapture();
+    page.engine.addUndoBoundary();
+    page.engine.deleteRange({ story: 'body', start: { paraId: paragraphs[0]!, offset: 2 }, end: { paraId: paragraphs[2]!, offset: 1 } });
+    expect((await page.saved()).sections).toHaveLength(1);
+    expect(page.engine.undo()).toBe(true);
+    expect(await page.saved()).toEqual(before);
+    expect(await page.send('openPart', { kind: 'header', variant: 'default', section: paragraphs[1], page: 0, expectVersion: page.version() })).toMatchObject({ status: 'noop' });
+  } finally { page.session.dispose(); }
+}, TIMEOUT);
+
 test('a_header_can_be_added_after_a_program_put_a_section_break', async () => {
   const page = await open();
   try {
