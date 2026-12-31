@@ -3,4 +3,4 @@
 '@betteroffice/docx-react': patch
 ---
 
-In a document with text boxes, Enter or pasted lines beside a picture, a field, an equation or a content control in the last line of a section show a notice where the save has no place for them, and leave the line as it is.
+In a document with text boxes, Enter or pasted lines in front of a picture, a field, an equation or a content control in the last line of a section show a notice and leave the line as it is.
