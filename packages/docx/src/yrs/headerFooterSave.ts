@@ -206,8 +206,8 @@ export function removedHeadersFooters(
 }
 
 /**
- * What `body` lists for its sections, by the id of the paragraph that closes each. The last one listed can have such an id and stand for the end of
- * the text as well, behind a last section break or when a section came before somebody joined: a reference the end names too is not its own.
+ * What `body` lists for its sections, by the id of the paragraph that closes each. The last one listed can have such an id and be the end of the
+ * text all the same, when a section came before somebody joined: a reference the end names too is not that section's own.
  */
 export function listedSections({ sections, finalSectionProperties }: ResidentPartMetadata['body']): Map<string | undefined, SectionProperties> {
   const own = (properties: SectionProperties): SectionProperties => {

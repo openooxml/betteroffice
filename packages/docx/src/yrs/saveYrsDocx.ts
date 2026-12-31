@@ -951,6 +951,9 @@ function withAddedHeadersFooters(document: Document, listed: ResidentPartMetadat
  * them and the opened `source` does not have, and which headers and footers of `source` were removed. Null when nothing.
  */
 function headerFooterChanges(session: YrsSession, source: Document, listed: ResidentPartMetadata) {
+  // Behind a last section break the end of the text shares its entry in the list with the section before.
+  const last = source.package.document.content.at(-1);
+  if (last?.type === 'paragraph' && last.sectionProperties) return null;
   const { headers, footers } = source.package;
   const storyOf = (rId: string) => headerFooterStory(session, rId);
   const hasStory = (story: string) => session.hasStory(story);

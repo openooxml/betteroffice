@@ -2506,7 +2506,7 @@ test('a first page header that is there already leaves its section as it is', as
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-test('without a page a header goes to the section named, and the end of the text behind a last section break keeps its own', async () => {
+test('a text that ends in a section break takes headers by their page, and its sections keep their page setup', async () => {
   const { client, engine } = await openWorker({ headersFooters: true, sectPr: '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr>',
     bodyXml: ['One', 'Two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
   try {
@@ -2517,11 +2517,13 @@ test('without a page a header goes to the section named, and the end of the text
       version = receipt.version;
       return receipt.outcomes[0];
     };
-    for (const command of ['openPart', 'ensurePart', 'removePart']) expect(await run(command, 'final')).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
-    expect((await run('ensurePart', two!))?.status).toBe('applied');
-    expect((await run('ensurePart', one!, { variant: 'first' }))?.status).toBe('applied');
+    for (const command of ['openPart', 'ensurePart', 'removePart']) for (const section of [one!, two!, 'final']) {
+      expect(await run(command, section)).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
+    }
+    for (const section of [one!, two!, 'final']) expect((await run('ensurePart', section, { variant: 'first', page: 0 }))?.status).toBe('applied');
     const { marks } = await savedParts(client);
-    expect(marks.map(mark => Array.from(mark.matchAll(/<w:headerReference w:type="(\w+)"|<w:(titlePg)/g), match => match[1] ?? match[2]))).toEqual([['first', 'titlePg'], ['default'], ['default']]);
+    expect(marks).toHaveLength(3);
+    expect(marks.join('')).not.toContain('<w:titlePg');
     expect(marks[2]).toContain('r:id="rIdHeader"');
   } finally { client.destroy(); }
 }, TIMEOUT);

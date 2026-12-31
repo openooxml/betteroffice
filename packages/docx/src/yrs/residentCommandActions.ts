@@ -846,7 +846,8 @@ export function preflightDocxCommand(
     if (reason) return refuse(reason);
     if (!resolvePart(engine, command.payload)) {
       const added = command.kind === 'ensurePart' ? ensurePartDocument(engine, command.payload, environment?.collaboration) : null;
-      if (!added || environment?.collaboration && !partFitsBesideOthers(engine, command.payload)) return refuse('unknown-part');
+      const listOnly = environment?.collaboration || !engine.namesSection('final');
+      if (!added || listOnly && !partFitsBesideOthers(engine, command.payload)) return refuse('unknown-part');
     }
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }

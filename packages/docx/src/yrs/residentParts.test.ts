@@ -82,7 +82,7 @@ test('without a page the header of the named section goes when two sections shar
 });
 
 test('even pages are refused only where the settings are known to keep them together', () => {
-  const engineOf = (settings?: string, on = false) => ({ partDocument: () => ({ package: { settings: { evenAndOddHeaders: on }, document: { content: [], finalSectionProperties: {} },
+  const engineOf = (settings?: string, on = false) => ({ namesSection: () => true, partDocument: () => ({ package: { settings: { evenAndOddHeaders: on }, document: { content: [], finalSectionProperties: {} },
     relationships: new Map(settings ? [['rId1', { id: 'rId1', type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings', target: settings }]] : []) } }) }) as unknown as ResidentEngineSession;
   const refusal = (engine: ResidentEngineSession) => partRefusal(engine, { kind: 'header', section: 'final', variant: 'even', expectVersion: '' });
   expect([undefined, 'settings.xml', '/word/settings.xml', 'settings1.xml', 'config/settings.xml'].map(name => refusal(engineOf(name)))).toEqual(['inactive-variant', 'inactive-variant', 'inactive-variant', null, null]);

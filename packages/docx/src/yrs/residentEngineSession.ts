@@ -223,6 +223,12 @@ export type ResidentEngineSession = Pick<
   partDocument(): Document;
   /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
   inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
+  /**
+   * Whether `section` surely names one entry of the list of sections, as found when the document was opened. None does in a text that ended in a
+   * section break, whose last entry is the end of the text too; there headers and footers go by their page. Where the text has other sections than
+   * the file, as for who joins after one was put in, only `final` does.
+   */
+  namesSection(section: string): boolean;
   /** False once margins changed and this section's mark did too: in a shared document it takes no first header or footer then. */
   storesAddedReferences(section: string): boolean;
   setPartDocument(document: Document, removeStories?: string[]): boolean;
@@ -371,6 +377,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let partsTouched = false;
   let marginsTouched = false;
   let sectionsTouched = false;
+  let endsInBreak = false;
+  let otherSections = false;
   const seededSectionMarks = new Map<string, string>();
   /** The headers and footers added since opening that `save` wrote, by relationship id. */
   const savedParts = new Set<string>();
@@ -444,7 +452,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const added = new Set(current ? partIds(current).filter(id => !opened!.has(id)) : []);
     // Reading all paragraphs is dear in a long document, and only a new header of a section that a paragraph closes needs their order.
     const shownBody = added.size ? partDocument().package.document : undefined, shown = shownBody?.sections ?? [];
-    const early = shown.some(({ id: section, properties }) => section !== undefined && section !== 'final' && named(properties).some(id => added.has(id)));
+    const early = !endsInBreak && shown.some(({ id: section, properties }) => section !== undefined && section !== 'final' && named(properties).some(id => added.has(id)));
     const readSections = () => JSON.parse(session.list_sections_json()) as SectionInfo[];
     const orderOf = (sections: SectionInfo[]) => JSON.stringify(sections.map(({ closingParagraphId, authored }) => [closingParagraphId, named(authored)]));
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
@@ -454,7 +462,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     // The file may hold a part that came or went while it was written.
     const after = session.part_metadata_json(), late = after === metadata ? undefined : JSON.parse(after) as ResidentPartMetadata;
     for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
-    const same = (!late || headerFooterList(late) === headerFooterList(stored)) && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
+    const same = !endsInBreak && (!late || headerFooterList(late) === headerFooterList(stored)) && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
     const storyOf = (id: string) => `hf:${aliases[id] ?? id}`;
     const hasStory = (story: string) => geometryReader.hasStory(story);
@@ -491,9 +499,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     sectionNames = { host: new Map(), resident: new Map() };
     seededSectionMarks.clear();
     savedParts.clear();
+    endsInBreak = otherSections = false;
     if (!geometryReader.hasStory('body')) return document;
-    const closing = resident.paragraphs('body')
-      .filter(paragraph => paragraph.properties.sectPr ?? paragraph.properties._sectionProperties);
+    const body = resident.paragraphs('body');
+    const closing = body.filter(paragraph => paragraph.properties.sectPr ?? paragraph.properties._sectionProperties);
+    endsInBreak = closing.length > 0 && closing.at(-1) === body.at(-1);
+    otherSections = closing.length !== (document.package.document.sections?.length ?? 1) - 1;
     for (const paragraph of closing) {
       seededSectionMarks.set(paragraph.paraId,
         sectionMarkKey(paragraph.properties.sectPr ?? paragraph.properties._sectionProperties));
@@ -869,6 +880,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
         opened?.[kind]?.filter(({ type }) => !own[kind]?.some(ref => ref.type === type));
       return { headerReferences: inherited('headerReferences'), footerReferences: inherited('footerReferences') };
     },
+    namesSection: section => !endsInBreak && (section === 'final' || sectionsTouched || !otherSections),
     storesAddedReferences: section => {
       const key = sectionNames.resident.get(section) ?? section;
       const seeded = seededSectionMarks.get(key);
@@ -886,7 +898,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const known = new Map(before.sections?.map(({ id, properties }) => [id, properties]));
       // The last section listed can have the id of a paragraph, and what the end of the text gets is not for that one.
       const atEnd = document.package.document.finalSectionProperties?.titlePg === true && before.finalSectionProperties?.titlePg !== true;
-      const firstPages = new Set(document.package.document.sections?.filter(({ id, properties }, index, all) =>
+      const firstPages = new Set(endsInBreak ? [] : document.package.document.sections?.filter(({ id, properties }, index, all) =>
         properties.titlePg === true && known.has(id) && known.get(id)!.titlePg !== true && !(atEnd && index === all.length - 1)).map(({ id }) => id));
       let changed = false;
       const withoutRemoved = (mark: SectionProperties): SectionProperties => {
