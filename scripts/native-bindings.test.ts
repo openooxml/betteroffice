@@ -11,6 +11,7 @@ import {
   NATIVE_FORMATS,
   bindingVersion,
   pendingPublishNames,
+  versionIsOnline,
   platformPackageVersions,
   validateNativeVersions
 } from './native-bindings.mjs';
@@ -128,6 +129,26 @@ describe('native package registry', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('a version is online when npm lists its root and every platform package, and no other format is asked for', async () => {
+    const own = packages.filter(({ name }) => name.startsWith('@betteroffice/docx-native'));
+    expect(own.length).toBeGreaterThan(2);
+    const online = async (absent?: string) => {
+      const asked: string[] = [];
+      const answer = await versionIsOnline('docx', {
+        fetchImpl: async (url: string) => {
+          const name = packageName(url);
+          asked.push(name);
+          return name === absent ? Response.json({ versions: {} }) : Response.json({ versions: { [own.find((entry) => entry.name === name)!.version]: {} } });
+        }
+      });
+      if (answer) expect(asked.sort()).toEqual(own.map(({ name }) => name).sort());
+      return answer;
+    };
+    expect(await online()).toBe(true);
+    for (const { name } of own) expect(await online(name), name).toBe(false);
+    await expect(versionIsOnline('odt')).rejects.toThrow('unknown native format odt');
   });
 
   test('detects only unpublished root versions', async () => {
@@ -596,8 +617,64 @@ describe('native package release wiring', () => {
     const upload = job.steps.find((step: any) => step.name === 'Publish packages');
     expect(validate.if).toBe("inputs.canary_version == '' && inputs.dry_run");
     expect(validate.run).toContain('--dry-run --no-gh-release');
-    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run }}");
+    expect(upload.if).toBe("${{ inputs.canary_version == '' && !inputs.dry_run && steps.npm.outputs.online == 'false' }}");
     expect(upload.run).toBe('npm publish --access public');
+  });
+
+  test('uploads of one package follow one another, dry runs and canaries never wait for them', () => {
+    const { group, ...rest } = publish.jobs.publish.concurrency;
+    expect(rest).toEqual({ 'cancel-in-progress': false, queue: 'max' });
+    expect(group).toBe("publish-native-${{ (inputs.canary_version != '' || inputs.dry_run) && github.run_id || inputs.binding }}");
+    expect(publish.concurrency).toBeUndefined();
+    expect(publish.jobs.dist.concurrency).toBeUndefined();
+  });
+
+  // Runs the two shell steps around the upload with a stand-in for the look at npm, which answers in turn.
+  function aroundUpload(answers: string[], uploadFails: boolean) {
+    const steps = publish.jobs.publish.steps;
+    const look = steps.find((step: any) => step.id === 'npm');
+    const upload = steps.find((step: any) => step.id === 'upload');
+    const check = steps.find((step: any) => step.name === 'Check npm after a failed upload');
+    expect(steps.indexOf(look)).toBeLessThan(steps.indexOf(upload));
+    expect(steps.indexOf(check)).toBe(steps.indexOf(upload) + 1);
+    expect([look.env.BINDING, check.env.BINDING]).toEqual(['${{ inputs.binding }}', '${{ inputs.binding }}']);
+    expect([look.if, check.if, upload['continue-on-error']]).toEqual([
+      "${{ inputs.canary_version == '' && !inputs.dry_run }}", "steps.upload.outcome == 'failure'", true
+    ]);
+    const directory = mkdtempSync(join(tmpdir(), 'native-publish-'));
+    try {
+      const tool = (name: string, text: string) => writeFileSync(join(directory, name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+      tool('sleep', `echo "$1" >> '${join(directory, 'pauses')}'`);
+      tool('node', `[ "$*" = 'scripts/native-bindings.mjs --online docx' ] || exit 9
+answer=$(head -n 1 '${join(directory, 'answers')}')
+sed 1d '${join(directory, 'answers')}' > '${join(directory, 'rest')}'
+mv '${join(directory, 'rest')}' '${join(directory, 'answers')}'
+[ "$answer" = unreadable ] && exit 1
+echo "$answer"`);
+      for (const file of ['output', 'pauses']) writeFileSync(join(directory, file), '');
+      writeFileSync(join(directory, 'answers'), answers.map((answer) => `${answer}\n`).join(''));
+      const step = (run: string) => spawnSync('bash', ['-eo', 'pipefail', '-c', run], {
+        encoding: 'utf8',
+        env: { PATH: `${directory}:${process.env.PATH}`, BINDING: 'docx', GITHUB_OUTPUT: join(directory, 'output') }
+      }).status;
+      if (step(look.run) !== 0) return { uploads: 0, green: false };
+      if (readFileSync(join(directory, 'output'), 'utf8') === 'online=true\n') return { uploads: 0, green: true };
+      expect(readFileSync(join(directory, 'output'), 'utf8')).toBe('online=false\n');
+      return { uploads: 1, green: !uploadFails || step(check.run) === 0 };
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+
+  test.each([
+    ['a version that npm lacks is uploaded', ['false'], false, { uploads: 1, green: true }],
+    ['a second start that finds the version uploads nothing and ends green', ['true'], false, { uploads: 0, green: true }],
+    ['a second start that npm answers late is refused by npm, finds the version and ends green', ['false', 'false', 'true'], true, { uploads: 1, green: true }],
+    ['a failed upload of a version that npm never lists ends red', ['false', 'false', 'false', 'false', 'false'], true, { uploads: 1, green: false }],
+    ['a failed upload survives an npm that cannot be read for a moment', ['false', 'unreadable', 'true'], true, { uploads: 1, green: true }],
+    ['npm that cannot be read before the upload ends red without one', ['unreadable'], false, { uploads: 0, green: false }]
+  ])('%s', (_, answers, uploadFails, expected) => {
+    expect(aroundUpload(answers, uploadFails)).toEqual(expected);
   });
 
   test('publisher downloads the loader before assembling and checking packages', () => {
@@ -703,7 +780,8 @@ describe('native package release wiring', () => {
     const toolchain = job.steps.find((step: any) => step.uses?.startsWith('dtolnay/rust-toolchain@'));
     expect(toolchain.with).toEqual({
       toolchain: '${{ steps.rust-pin.outputs.toolchain }}',
-      targets: '${{ matrix.platform.target }}'
+      targets: '${{ matrix.platform.target }}',
+      components: 'clippy, rustfmt'
     });
     const cache = job.steps.find((step: any) => step.uses === 'Swatinem/rust-cache@v2');
     expect(cache.with).toEqual({
@@ -1231,13 +1309,12 @@ describe('native package release wiring', () => {
       '.github/workflows/publish-native.yml'
     ]);
     expect(packages.permissions).toEqual({ contents: 'read' });
-    expect(packages.concurrency.group).toBe(
-      '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
-    );
     expect(packages.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}"
     );
     const job = packages.jobs.dist;
+    expect(job.needs).toBe('newest');
+    expect(job.if).toBe("${{ !cancelled() && needs.newest.outputs.superseded != 'true' }}");
     expect(job.strategy.matrix.binding).toEqual(NATIVE_FORMATS);
     expect(job.uses).toBe('./.github/workflows/native-dist.yml');
     expect(job.with).toEqual({
@@ -1394,7 +1471,7 @@ describe('native package public names', () => {
     expect(hooks.name).toBe('Native panic hooks');
     expect(hooks['timeout-minutes']).toBe(30);
     expect(hooks.needs).toBe('route');
-    expect(hooks.if).toBe('${{ !cancelled() }}');
+    expect(hooks.if).toBe("${{ !cancelled() && needs.route.outputs.superseded != 'true' }}");
     expect(hooks.steps.find((step: any) => step.uses === 'jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd').with)
       .toEqual({
         version: '1.31.0',
@@ -1623,7 +1700,7 @@ describe('native packages retry', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.posted).toBe(false);
     expect(result.summary).toBe(
-      `Not re-run: another Native packages run on main is ${state}, and a re-run would take its place in the queue.`
+      `Not re-run: another Native packages run on main is ${state}.`
     );
   });
 

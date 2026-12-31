@@ -6,6 +6,7 @@ use hashbrown::HashMap;
 use xlsx_model::{CellValue, ErrorValue};
 
 use crate::eval::{Area, EvalContext, as_area, cmp_text, evaluate, used_height, used_width};
+use crate::functions::datetime::parse_full_date_text;
 use crate::parser::Expr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,10 +23,17 @@ enum Op {
 #[derive(Debug, Clone)]
 pub(crate) struct Criterion {
     op: Op,
-    /// numeric target if the value parsed as a number.
+    /// numeric target if the value parsed as a number or a date.
     number: Option<f64>,
+    /// whether the number was written as a date.
+    dated: bool,
+    /// the truth value it names, which is neither 1 nor the text `TRUE`.
+    truth: Option<bool>,
     /// the comparison text: lowercased, or a pattern as written.
     text: String,
+    /// whether it is written without an operator: `""` finds a blank cell and
+    /// an empty text, `"="` only the blank cell.
+    bare: bool,
     /// whether the text carries `*`/`?` wildcards (only meaningful for =/<>).
     wildcard: bool,
     /// the error the criterion names, as `"<>#N/A"` does.
@@ -35,27 +43,23 @@ pub(crate) struct Criterion {
 impl Criterion {
     /// build a criterion from an already-evaluated cell value.
     pub(crate) fn from_value(v: &CellValue, ctx: &EvalContext<'_>) -> Criterion {
+        let equal_to = |number, truth| Criterion {
+            op: Op::Eq,
+            number,
+            dated: false,
+            truth,
+            text: String::new(),
+            bare: true,
+            wildcard: false,
+            error: None,
+        };
         match v {
-            CellValue::Number { value } => Criterion {
-                op: Op::Eq,
-                number: Some(*value),
-                text: String::new(),
-                wildcard: false,
-                error: None,
-            },
-            CellValue::Bool { value } => {
-                Criterion::parse(if *value { "TRUE" } else { "FALSE" }, ctx)
-            }
+            CellValue::Number { value } => equal_to(Some(*value), None),
+            CellValue::Bool { value } => equal_to(None, Some(*value)),
             CellValue::Text { value } => Criterion::parse(value, ctx),
             // a criterion cell that is blank reads as the number 0, unlike a
             // `""` written into the formula, which asks for the blanks
-            CellValue::Empty => Criterion {
-                op: Op::Eq,
-                number: Some(0.0),
-                text: String::new(),
-                wildcard: false,
-                error: None,
-            },
+            CellValue::Empty => equal_to(Some(0.0), None),
             CellValue::Error { value } => Criterion::parse(value.as_str(), ctx),
         }
     }
@@ -63,11 +67,19 @@ impl Criterion {
     /// parse a criteria string such as `">=5"`, `"<>x"`, `"5"`, `"a*"`.
     pub(crate) fn parse(raw: &str, ctx: &EvalContext<'_>) -> Criterion {
         let (op, rest) = split_op(raw);
-        let number = ctx.parse_number(rest);
+        let written = ctx.parse_number(rest);
+        let number =
+            written.or_else(|| parse_full_date_text(rest, ctx).map(|serial| serial as f64));
+        let truth = [("TRUE", true), ("FALSE", false)]
+            .into_iter()
+            .find_map(|(name, truth)| rest.eq_ignore_ascii_case(name).then_some(truth));
         let wildcard = has_wildcard(rest);
         Criterion {
             op,
             number,
+            dated: number.is_some() && written.is_none(),
+            truth,
+            bare: rest.len() == raw.len(),
             text: if wildcard {
                 rest.to_owned()
             } else {
@@ -83,7 +95,7 @@ impl Criterion {
         match self.op {
             Op::Eq => self.eq_matches(v, ctx),
             Op::Ne => !self.eq_matches(v, ctx),
-            Op::Gt | Op::Ge | Op::Lt | Op::Le => self.ord_matches(v, ctx),
+            Op::Gt | Op::Ge | Op::Lt | Op::Le => self.ord_matches(v),
         }
     }
 
@@ -91,11 +103,24 @@ impl Criterion {
         if self.error.is_some() {
             return matches!(v, CellValue::Error { value } if self.error == Some(*value));
         }
+        if let Some(target) = self.truth {
+            return matches!(v, CellValue::Bool { value } if *value == target);
+        }
         if let Some(target) = self.number {
-            return cell_number(v, ctx).map(|n| n == target).unwrap_or(false);
+            return match v {
+                // a date finds the cell that holds the same text
+                CellValue::Text { value } if self.dated => value.eq_ignore_ascii_case(&self.text),
+                // `=23` finds the text 23, and `<>23` finds it as well
+                CellValue::Text { .. } if self.op == Op::Ne => false,
+                _ => cell_number(v, ctx) == Some(target),
+            };
         }
         if self.text.is_empty() {
-            return matches!(v, CellValue::Empty);
+            return match v {
+                CellValue::Empty => true,
+                CellValue::Text { value } => self.bare && value.is_empty(),
+                _ => false,
+            };
         }
         if self.wildcard {
             // a wildcard describes text, so `*` counts text cells rather than
@@ -106,12 +131,23 @@ impl Criterion {
         }
     }
 
-    fn ord_matches(&self, v: &CellValue, ctx: &EvalContext<'_>) -> bool {
+    fn ord_matches(&self, v: &CellValue) -> bool {
         use std::cmp::Ordering;
-        let ord = if let Some(target) = self.number {
-            match cell_number(v, ctx) {
-                Some(n) => n.partial_cmp(&target),
-                None => return false,
+        // `">="` without a value finds nothing
+        if self.text.is_empty() {
+            return false;
+        }
+        let ord = if let Some(target) = self.truth {
+            match v {
+                CellValue::Bool { value } => Some(value.cmp(&target)),
+                _ => return false,
+            }
+        } else if let Some(target) = self.number {
+            // a number written as text equals its number, but is not above or
+            // below another one
+            match v {
+                CellValue::Number { value } => value.partial_cmp(&target),
+                _ => return false,
             }
         } else {
             // numeric cells never satisfy a text inequality in excel; a cell
@@ -121,7 +157,6 @@ impl Criterion {
                 // the same collation the comparison operators and SORT use,
                 // so `COUNTIF(r,"<x")` agrees with `=cell<"x"`
                 CellValue::Text { value } => Some(cmp_text(value, &self.text)),
-                CellValue::Empty if self.text.is_empty() => Some(Ordering::Equal),
                 _ => return false,
             }
         };
@@ -166,7 +201,6 @@ fn split_op(s: &str) -> (Op, &str) {
 fn cell_number(v: &CellValue, ctx: &EvalContext<'_>) -> Option<f64> {
     match v {
         CellValue::Number { value } => Some(*value),
-        CellValue::Bool { value } => Some(if *value { 1.0 } else { 0.0 }),
         CellValue::Text { value } => ctx.parse_number(value),
         _ => None,
     }
@@ -175,7 +209,6 @@ fn cell_number(v: &CellValue, ctx: &EvalContext<'_>) -> Option<f64> {
 fn cell_text_lower(v: &CellValue) -> String {
     match v {
         CellValue::Text { value } => value.to_lowercase(),
-        CellValue::Bool { value } => if *value { "true" } else { "false" }.to_string(),
         CellValue::Number { value } => crate::eval::format_number(*value),
         _ => String::new(),
     }
@@ -409,8 +442,11 @@ pub(crate) fn aligned(mut area: Area, rows: usize, cols: usize) -> Option<Area> 
 #[derive(Debug, Default)]
 pub struct CountTable {
     numbers: HashMap<u64, u64>,
+    /// the numbers written as text, which a date does not find.
+    written: HashMap<u64, u64>,
     texts: HashMap<String, u64>,
     errors: HashMap<&'static str, u64>,
+    truths: [u64; 2],
 }
 
 impl CountTable {
@@ -425,11 +461,20 @@ impl CountTable {
         let mut table = CountTable::default();
         for value in &values {
             let value = value.as_ref();
-            if let CellValue::Error { value } = value {
-                *table.errors.entry(value.as_str()).or_default() += 1;
-            }
+            let numbers = match value {
+                CellValue::Error { value } => {
+                    *table.errors.entry(value.as_str()).or_default() += 1;
+                    continue;
+                }
+                CellValue::Bool { value } => {
+                    table.truths[usize::from(*value)] += 1;
+                    continue;
+                }
+                CellValue::Text { .. } => &mut table.written,
+                _ => &mut table.numbers,
+            };
             if let Some(number) = cell_number(value, ctx) {
-                *table.numbers.entry((number + 0.0).to_bits()).or_default() += 1;
+                *numbers.entry((number + 0.0).to_bits()).or_default() += 1;
             }
             if !matches!(value, CellValue::Number { .. }) {
                 let text = cell_text_lower(value);
@@ -452,16 +497,25 @@ impl CountTable {
         if let Some(error) = criterion.error {
             return Some(self.errors.get(error.as_str()).copied().unwrap_or(0));
         }
+        if let Some(truth) = criterion.truth {
+            return Some(self.truths[usize::from(truth)]);
+        }
         let numeric_text = criterion
             .text
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e'));
-        let count = match criterion.number {
-            Some(number) if number.is_finite() => self.numbers.get(&(number + 0.0).to_bits()),
-            None if !numeric_text => self.texts.get(&criterion.text),
-            _ => return None,
+        let of = |counts: &HashMap<u64, u64>, number: f64| {
+            counts.get(&(number + 0.0).to_bits()).copied().unwrap_or(0)
         };
-        Some(count.copied().unwrap_or(0))
+        let same_text = || self.texts.get(&criterion.text).copied().unwrap_or(0);
+        match criterion.number {
+            Some(date) if criterion.dated => Some(of(&self.numbers, date) + same_text()),
+            Some(number) if number.is_finite() => {
+                Some(of(&self.numbers, number) + of(&self.written, number))
+            }
+            None if !numeric_text => Some(same_text()),
+            _ => None,
+        }
     }
 }
 
@@ -654,8 +708,8 @@ mod tests {
         assert!(!c.matches(&CellValue::Empty, &ctx));
 
         assert!(!Criterion::parse(">14/0430", &ctx).matches(&txt(""), &ctx));
-        assert!(Criterion::parse(">=", &ctx).matches(&txt(""), &ctx));
-        assert!(Criterion::parse(">=", &ctx).matches(&CellValue::Empty, &ctx));
+        assert!(!Criterion::parse(">=", &ctx).matches(&txt(""), &ctx));
+        assert!(!Criterion::parse(">=", &ctx).matches(&CellValue::Empty, &ctx));
     }
 
     /// the criteria comparison is the collation the operators and SORT use,
@@ -727,6 +781,57 @@ mod tests {
         }
     }
 
+    /// a date finds its number and the same text, not the number as a text.
+    #[test]
+    fn a_count_table_answers_a_date() {
+        let mut sheet = xlsx_model::Sheet::new("Data");
+        let cells = [
+            num(45_138.0),
+            num(45_138.0),
+            txt("45138"),
+            txt("7/31/2023"),
+            txt("31-Jul-2023"),
+            txt("31-JUL-2023"),
+            txt("2023--07--31"),
+            CellValue::Empty,
+        ];
+        for (row, value) in cells.into_iter().enumerate() {
+            sheet.set_cell(
+                xlsx_model::CellRef::new(row as u32, 0),
+                xlsx_model::Cell {
+                    value,
+                    ..xlsx_model::Cell::default()
+                },
+            );
+        }
+        let mut wb = xlsx_model::Workbook::default();
+        wb.sheets.push(sheet);
+        let ctx = EvalContext::new(&wb, xlsx_model::SheetId(0));
+        let range = Expr::Range {
+            sheet: None,
+            range: xlsx_model::CellRange::parse_a1("A1:A20").unwrap(),
+        };
+        let table = CountTable::build(&range, &ctx).unwrap();
+        for (criterion, expected) in [
+            (txt("7/31/2023"), 3),
+            (txt("31-Jul-2023"), 4),
+            (txt("=2023-07-31"), 2),
+            (num(45_138.0), 3),
+            (txt("45138"), 3),
+        ] {
+            assert_eq!(
+                table.count(&criterion, &ctx),
+                Some(expected),
+                "{criterion:?}"
+            );
+            let single = crate::functions::stats::countif(
+                &[range.clone(), Expr::Literal(criterion.clone())],
+                &ctx,
+            );
+            assert_eq!(single, num(expected as f64), "{criterion:?}");
+        }
+    }
+
     #[test]
     fn a_count_table_answers_as_countif_does() {
         let values = vec![
@@ -779,6 +884,9 @@ mod tests {
             txt("a*"),
             txt("pear"),
             txt(""),
+            txt("TRUE"),
+            txt("7/31/2023"),
+            txt("7-31-2023"),
             CellValue::Bool { value: true },
             CellValue::Empty,
         ] {

@@ -423,7 +423,7 @@ fn criteria_coerce_currency_targets_and_values() {
     for (formula, expected, unevidenced) in [
         ("COUNTIF(A1:A2,\">£1\")", 1.0, 0.0),
         ("COUNTIF(A3,12)", 1.0, 0.0),
-        ("COUNTIF(A3,\">1\")", 1.0, 0.0),
+        ("COUNTIF(A3,\">1\")", 0.0, 0.0),
         ("COUNTIF(A3,\"£12\")", 1.0, 1.0),
         ("COUNTIF(A3,\"£*\")", 1.0, 1.0),
     ] {
