@@ -56,6 +56,7 @@ import type {
 import type { CollaborationCursor } from '../collaboration/types';
 import type { Comment } from '../types/content';
 import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot, YrsSelectionContext } from './index';
+import { caretAtEdge } from '../layout/render/caretEdge';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import {
@@ -490,7 +491,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
               rect = queries.visualLinesOnPage(pageIndex).filter((line) =>
                 line.paraId === focus.paraId && line.from < position && line.to === position).at(-1);
             }
-            return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
+            return rect && rect.height > 0 ? caretAtEdge(rect, 'end') : null;
           };
           let caret = queriesFor(frame, version).caretRect(position);
           let failed = queryFailed();
@@ -946,7 +947,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 const rect = focus.offset === length && caretPosition > 0
                   ? residentDisplayListQueries(engine, retainedFrame!).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
                   : undefined;
-                return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
+                return rect && rect.height > 0 ? caretAtEdge(rect, 'end') : null;
               };
               const install = async (bytes: Uint8Array) => {
                 first ??= finalized.delta;
@@ -992,7 +993,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                   ? engine.resolveStickyPosition({ story: selectedAnchor.story, encoded: selectedAnchor.sticky }) : selectedAnchor;
                 if (anchor?.story === focus.story && anchor.paraId === focus.paraId && anchor.offset === focus.offset) {
                   modelCaret = { pageId: page.pageId.toString(), pageIndex: caret.pageIndex,
-                    x: caret.x, y: caret.y, height: caret.height };
+                    x: caret.x, y: caret.y, height: caret.height, ...(caret.width ? { width: caret.width } : {}) };
                 }
               }
             }

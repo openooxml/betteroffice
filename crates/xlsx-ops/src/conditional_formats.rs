@@ -175,16 +175,14 @@ fn formula_affected(
     ranges: &[CellRange],
     edit: Edit,
 ) -> bool {
+    let first = CellRange::corner_of(ranges).unwrap_or(CellRef::new(0, 0));
     let reference = |sheet: &Option<String>, range| {
         let matches = sheet.as_ref().map_or(owner == edit.sheet(), |name| {
             !is_path_qualifier(name) && name.to_lowercase() == target_name.to_lowercase()
         });
         matches
             && ranges.iter().any(|application| {
-                edit.affects(
-                    relative_coverage(range, ranges[0].start, *application),
-                    false,
-                )
+                edit.affects(relative_coverage(range, first, *application), false)
             })
     };
     let child = |expr| formula_affected(expr, owner, target_name, ranges, edit);

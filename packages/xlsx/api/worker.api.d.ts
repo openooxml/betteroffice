@@ -4093,7 +4093,7 @@ export interface DataValidationRule {
     operator?: 'between' | 'notBetween' | 'equal' | 'notEqual' | 'greaterThan' | 'lessThan' | 'greaterThanOrEqual' | 'lessThanOrEqual';
     /** Typed list entries, at most 255 characters together; otherwise a list reads `formula1`. */
     values?: string[];
-    /** A bound, a list's range or a custom formula; relative references are read from the first cell. */
+    /** A bound, a list's range or a custom formula; relative references are read from the top left corner of its cells. */
     formula1?: string;
     /** The second bound of `between` and `notBetween`. */
     formula2?: string;
@@ -4412,6 +4412,19 @@ export interface WorkbookHandle extends CollaborationReplica {
      * `@betteroffice/xlsx-native`.
      */
     renderPng(target: XlsxPngTarget, options?: XlsxPngOptions): Promise<Uint8Array>;
+    /** @internal */
+    exportPdf?(optionsJson: string): Promise<{
+        bytes: Uint8Array;
+        warnings: Array<{
+            page: number | null;
+            kind: 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'cell_comments_unsupported' | 'print_errors_unsupported' | 'other';
+            name: string | null;
+        }>;
+        pageSources: Array<{
+            sheet: number;
+            page: number;
+        }>;
+    }>;
     /**
      * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
      * @internal

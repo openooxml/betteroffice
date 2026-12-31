@@ -236,6 +236,7 @@
     "recoveryDescription": "編集できません。回復したブックをダウンロードして変更を保持してください。",
     "downloadRecovery": "回復したブックをダウンロード",
     "recoveryIncomplete": "最後に入力したテキストが含まれていない可能性があります。",
+    "recoveryFailed": "回復したブックをダウンロードできませんでした。もう一度お試しください。",
     "loadError": "エディターを読み込めませんでした",
     "loadErrorDescription": "接続を確認してから、ページを再読み込みしてください。",
     "failedToSave": "ブックを保存できませんでした。変更内容はそのまま残っています。",

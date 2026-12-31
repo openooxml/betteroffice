@@ -200,7 +200,7 @@ test.each(['front', 'back', 'forward', 'backward'] as const)('office_propose exp
     const shape = before.shapes[to === 'back' || to === 'backward' ? 1 : 0].id;
     const edit = { type: 'reorderShape', slideId: slide, shapeId: shape, to };
     const pending = await c.call('office_propose', { document, author: 'agent', edits: [edit] });
-    expect(pending.changes[0]).toMatchObject({ ref: shape, slide: 1, kind: 'content' });
+    expect(pending.changes[0]).toMatchObject({ ref: shape, slide: 1, kind: 'reordered' });
     expect(await c.call('pptx_read_slide', { document, slide })).toEqual(before);
     await c.call('office_reject', { document, proposal: pending.id });
     expect(await c.call('pptx_read_slide', { document, slide })).toEqual(before);

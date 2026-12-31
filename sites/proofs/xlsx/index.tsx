@@ -87,7 +87,7 @@ export default async function XlsxProof() {
           Of 896,033 recalculated results, <strong className="text-fg">99.96% matched Excel’s</strong> with BetterOffice and 96.71% with LibreOffice.{" "}
           <a className="textlink" href={`${BENCHMARKS}/#xlsx`}>Method</a> ·{" "}
           <a className="textlink" href={CORPUS}>208 public sample workbooks</a> ·{" "}
-          <a className="textlink" href="/formulas">All functions and what’s missing</a>
+          <a className="textlink" href="/formulas">All functions</a>
         </p>
       </div>
     </section>

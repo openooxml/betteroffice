@@ -1,7 +1,7 @@
 /** Display-list-backed selection state for PagedEditor overlays. */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CaretPosition, SelectionRect } from '@betteroffice/docx/layout';
+import type { SelectionRect } from '@betteroffice/docx/layout';
 import type { Layout } from '@betteroffice/docx/layout/pagination';
 import type { DisplayListQueries } from '@betteroffice/docx/layout/render';
 import {
@@ -12,6 +12,7 @@ import {
 
 import type { YrsDisplaySelection } from '../YrsInput';
 import type { LayoutSelectionGate } from '../internals/LayoutSelectionGate';
+import type { CaretBox } from '../overlays/caretBar';
 
 export interface UseSelectionOverlayOptions {
   layout: Layout | null;
@@ -26,11 +27,25 @@ export interface UseSelectionOverlayOptions {
   getYrsStickySelection?: () => YrsSelection | null;
 }
 
+function caretBoxOf({ x, y, height, pageIndex, width }: CaretBox): CaretBox {
+  return { x, y, height, pageIndex, ...(width ? { width } : {}) };
+}
+
+function sameCaretBox(a: CaretBox | null, b: CaretBox | null): boolean {
+  return (
+    a?.x === b?.x &&
+    a?.y === b?.y &&
+    a?.height === b?.height &&
+    a?.width === b?.width &&
+    a?.pageIndex === b?.pageIndex
+  );
+}
+
 export interface UseSelectionOverlayReturn {
   selectionRects: SelectionRect[];
-  caretPosition: CaretPosition | null;
+  caretPosition: CaretBox | null;
   setSelectionRects: React.Dispatch<React.SetStateAction<SelectionRect[]>>;
-  setCaretPosition: React.Dispatch<React.SetStateAction<CaretPosition | null>>;
+  setCaretPosition: React.Dispatch<React.SetStateAction<CaretBox | null>>;
   updateSelectionOverlay: () => void;
 }
 
@@ -48,7 +63,7 @@ export function useSelectionOverlay(opts: UseSelectionOverlayOptions): UseSelect
   } = opts;
 
   const [selectionRects, setQueriedSelectionRects] = useState<SelectionRect[]>([]);
-  const [queriedCaretPosition, setQueriedCaretPosition] = useState<CaretPosition | null>(null);
+  const [queriedCaretPosition, setQueriedCaretPosition] = useState<CaretBox | null>(null);
   const [sampledFrameEpoch, setSampledFrameEpoch] = useState<number | null>(null);
   const sampledFrameEpochRef = useRef<number | null>(null);
   const setSelectionRects: React.Dispatch<React.SetStateAction<SelectionRect[]>> = useCallback(
@@ -59,7 +74,7 @@ export function useSelectionOverlay(opts: UseSelectionOverlayOptions): UseSelect
     },
     [displayListFrameEpoch]
   );
-  const setCaretPosition: React.Dispatch<React.SetStateAction<CaretPosition | null>> = useCallback(
+  const setCaretPosition: React.Dispatch<React.SetStateAction<CaretBox | null>> = useCallback(
     (next) => {
       sampledFrameEpochRef.current = displayListFrameEpoch;
       setSampledFrameEpoch(displayListFrameEpoch);
@@ -90,14 +105,8 @@ export function useSelectionOverlay(opts: UseSelectionOverlayOptions): UseSelect
         const rect = residentCaret.caretRect;
         const sampled = sampledFrameEpochRef.current;
         if (sampled === null || sampled < residentCaret.frameEpoch) return;
-        setCaretPosition((current) =>
-          current?.x === rect.x &&
-          current?.y === rect.y &&
-          current?.height === rect.height &&
-          current?.pageIndex === rect.pageIndex
-            ? current
-            : { x: rect.x, y: rect.y, height: rect.height, pageIndex: rect.pageIndex }
-        );
+        const next = caretBoxOf(rect);
+        setCaretPosition((current) => (sameCaretBox(current, next) ? current : next));
         setSelectionRects((current) => (current.length === 0 ? current : []));
         return;
       }
@@ -110,17 +119,8 @@ export function useSelectionOverlay(opts: UseSelectionOverlayOptions): UseSelect
       if (!displayListQueries.isReady()) return;
       if (from === to) {
         const rect = displayListQueries.caretRect(head);
-        const next = rect
-          ? { x: rect.x, y: rect.y, height: rect.height, pageIndex: rect.pageIndex }
-          : null;
-        setCaretPosition((current) =>
-          current?.x === next?.x &&
-          current?.y === next?.y &&
-          current?.height === next?.height &&
-          current?.pageIndex === next?.pageIndex
-            ? current
-            : next
-        );
+        const next = rect ? caretBoxOf(rect) : null;
+        setCaretPosition((current) => (sameCaretBox(current, next) ? current : next));
         setSelectionRects((current) => (current.length === 0 ? current : []));
       } else {
         const next = displayListQueries.rangeRects(from, to).map((rect) => ({
@@ -181,12 +181,7 @@ export function useSelectionOverlay(opts: UseSelectionOverlayOptions): UseSelect
   );
   const caretPosition =
     authoritativeRect && authoritativeNewer
-      ? {
-          x: authoritativeRect.x,
-          y: authoritativeRect.y,
-          height: authoritativeRect.height,
-          pageIndex: authoritativeRect.pageIndex,
-        }
+      ? caretBoxOf(authoritativeRect)
       : queriedCaretPosition;
 
   return {
