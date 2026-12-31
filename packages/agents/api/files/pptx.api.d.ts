@@ -15,6 +15,7 @@ export interface SlideTextChange {
     slideId?: string;
     beforeIndex?: number | null;
     afterIndex?: number | null;
+    action?: 'hide slide' | 'show slide';
 }
 type Rectangle = {
     x: number;

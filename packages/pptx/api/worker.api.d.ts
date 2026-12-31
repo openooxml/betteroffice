@@ -1677,6 +1677,8 @@ export interface PresentationSlideSummary {
     index: number;
     name: string | null;
     layoutPartPath: string | null;
+    /** Left out of the slide show; omitted when it is shown. */
+    hidden?: boolean;
 }
 export interface PresentationSlideLayoutSummary {
     partPath: string;
@@ -3735,7 +3737,7 @@ export interface SlideLayoutSnapshot {
 export interface SlideSnapshot {
     headerFooter?: SlideHeaderFooter | null;
     title?: string | null;
-    /** Left out of the slide show, as `readContent()` reports it; `null` when unknown and in other snapshots. */
+    /** Left out of the slide show, as `readContent()` reports it, `null` when unknown; other snapshots only say `true`. */
     hidden?: boolean | null;
     /** The visibility an edit gave the slide, where the file has another. */
     hiddenEdit?: boolean;
@@ -5036,6 +5038,7 @@ type PresentationMetadata = {
         index: number;
         name: string | null;
         layoutPartPath: string | null;
+        hidden?: boolean;
     }[];
     layouts?: {
         partPath: string;
