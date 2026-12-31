@@ -7,9 +7,9 @@ mod user_shapes;
 pub use user_shapes::{parse_anchored_shapes, parse_chart_user_shapes, parse_shape_label};
 
 use super::model::{
-    ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
-    ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
-    ChartSpace, ChartTextProperties,
+    ChartAxes, ChartAxis, ChartDataLabels, ChartDisplayBlanksAs, ChartFill, ChartLabelRun,
+    ChartLegend, ChartLine, ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint,
+    ChartPointLabel, ChartSeries, ChartSpace, ChartTextProperties,
 };
 
 pub const DEFAULT_SERIES_COLORS: [&str; 8] = [
@@ -164,6 +164,12 @@ fn read_chart_space<E: ChartXml>(chart_space: &E, mut budget: Budget) -> Option<
             }
         }
     }
+    // a 3-D area chart stands at zero there as at a blank
+    if shows_not_available_as_blank(chart_space) || child(plot_area, "area3DChart").is_some() {
+        for series in plot_groups.iter_mut().flat_map(|group| &mut group.series) {
+            series.not_available_indices.clear();
+        }
+    }
     let first_type = plot_groups[0].chart_type.as_deref();
     let chart_type = match first_type {
         Some("bar" | "column" | "line" | "pie" | "doughnut") => first_type.unwrap().to_owned(),
@@ -192,6 +198,8 @@ fn read_chart_space<E: ChartXml>(chart_space: &E, mut budget: Budget) -> Option<
             smooth: None,
             x_values: None,
             bubble_sizes: None,
+            not_available_indices: Vec::new(),
+            error_indices: Vec::new(),
             data_labels: None,
             line: None,
         })
@@ -232,6 +240,7 @@ fn read_chart_space<E: ChartXml>(chart_space: &E, mut budget: Budget) -> Option<
         fill: parse_fill(child(chart_space, "spPr")),
         plot_layout,
         user_shapes: Vec::new(),
+        display_blanks_as: parse_display_blanks_as(chart_space, plot_area),
         omitted_series: budget.omitted_series,
         omitted_points: budget.omitted_points,
     })
@@ -564,22 +573,72 @@ fn parse_string_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> V
 }
 
 fn parse_num_cache<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> Vec<f64> {
-    let Some(parent) = parent else {
-        return Vec::new();
-    };
-    let Some(cache) = first_deep(parent, "numCache", 0).or_else(|| first_deep(parent, "numLit", 0))
-    else {
-        return Vec::new();
+    parse_values(parent, budget).numbers
+}
+
+/// What a cache of numbers holds. The positions are ascending.
+#[derive(Default)]
+struct CachedValues {
+    numbers: Vec<f64>,
+    not_available: Vec<usize>,
+    errors: Vec<usize>,
+}
+
+fn parse_values<E: ChartXml>(parent: Option<&E>, budget: &mut Budget) -> CachedValues {
+    let mut values = CachedValues::default();
+    let Some(cache) = parent.and_then(|parent| {
+        first_deep(parent, "numCache", 0).or_else(|| first_deep(parent, "numLit", 0))
+    }) else {
+        return values;
     };
     let mut next = 0;
     let entries = take_points(children(cache, "pt"), budget, |point| {
         let text = decode_xstring(&child(point, "v")?.descendant_text());
-        let value = parse_number(Some(text.trim()))?;
         let index = point_index_attr(point, next);
-        next = index.saturating_add(1);
-        Some((index, value))
+        let text = text.trim();
+        let number = parse_number(Some(text));
+        if number.is_some() || text == "#N/A" {
+            next = index.saturating_add(1);
+        }
+        match (number, text) {
+            (Some(_), _) | (None, "") => {}
+            (None, "#N/A") => values.not_available.push(index),
+            (None, _) => values.errors.push(index),
+        }
+        Some((index, number?))
     });
-    place_points(cache, entries, &f64::NAN, budget)
+    for positions in [&mut values.not_available, &mut values.errors] {
+        positions.sort_unstable();
+        positions.dedup();
+    }
+    values.numbers = place_points(cache, entries, &f64::NAN, budget);
+    values
+}
+
+/// `c:dispBlanksAs`, whose `val` defaults to zero. A 3-D area chart supports
+/// nothing else.
+fn parse_display_blanks_as<E: ChartXml>(
+    chart_space: &E,
+    plot_area: &E,
+) -> Option<ChartDisplayBlanksAs> {
+    let element = child(child(chart_space, "chart")?, "dispBlanksAs")?;
+    if child(plot_area, "area3DChart").is_some() {
+        return None;
+    }
+    match val_attr(Some(element)) {
+        Some("gap") => Some(ChartDisplayBlanksAs::Gap),
+        Some("span") => Some(ChartDisplayBlanksAs::Span),
+        _ => Some(ChartDisplayBlanksAs::Zero),
+    }
+}
+
+/// `c16r3:dispNaAsBlank`: whether the chart shows `#N/A` as an empty cell.
+fn shows_not_available_as_blank<E: ChartXml>(chart_space: &E) -> bool {
+    child(chart_space, "chart")
+        .and_then(|chart| child(chart, "extLst"))
+        .and_then(|extensions| first_deep(extensions, "dispNaAsBlank", 0))
+        // `CT_Boolean` defaults to true
+        .is_some_and(|switch| !matches!(val_attr(Some(switch)), Some("0" | "false")))
 }
 
 fn parse_num_cache_with_strings<E: ChartXml>(
@@ -788,7 +847,11 @@ fn parse_series<E: ChartXml>(
             } else {
                 (parse_string_cache(category, budget), Vec::new())
             };
-            let values = parse_num_cache(value, budget);
+            let CachedValues {
+                numbers: values,
+                not_available: not_available_indices,
+                errors: error_indices,
+            } = parse_values(value, budget);
             if !uses_x_as_category {
                 x_values = parse_num_cache(x_value, budget);
             }
@@ -841,6 +904,8 @@ fn parse_series<E: ChartXml>(
                 smooth: (val_attr(child(series, "smooth")) == Some("1")).then_some(true),
                 x_values: (!x_values.is_empty()).then_some(x_values),
                 bubble_sizes,
+                not_available_indices,
+                error_indices,
                 data_labels: parse_data_labels(child(series, "dLbls"), budget),
                 line: parse_line(child(series, "spPr")),
             }
@@ -2108,6 +2173,62 @@ mod tests {
             parse_string_cache(Some(&strings), &mut Budget::new()),
             ["a\rb", "_x0041_"]
         );
+    }
+
+    /// A chart of `kind` whose cells hold 1, nothing, `#N/A` and 4.
+    fn blank_chart(kind: &str, blanks: Option<Node>, extensions: Option<Node>) -> ChartSpace {
+        let point = |index: &str, value: &str| {
+            Node::el("c:pt", vec![Node::text("c:v", value)]).attr("idx", index)
+        };
+        let cache = vec![
+            Node::val("c:ptCount", "4"),
+            point("0", "1"),
+            point("2", "#N/A"),
+            point("3", "4"),
+        ];
+        let values = Node::el("c:val", vec![Node::el("c:numCache", cache)]);
+        let series = Node::el("c:ser", vec![values]);
+        let mut chart = vec![Node::el("c:plotArea", vec![Node::el(kind, vec![series])])];
+        chart.extend(blanks);
+        chart.extend(extensions);
+        parse_chart_space(&Node::el("c:chartSpace", vec![Node::el("c:chart", chart)])).unwrap()
+    }
+
+    #[test]
+    fn a_chart_says_how_it_shows_a_blank() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let says = |kind: &str, blanks| blank_chart(kind, blanks, None).display_blanks_as;
+        let element = |value| Some(Node::val("c:dispBlanksAs", value));
+        assert_eq!(says("c:lineChart", None), None);
+        assert_eq!(says("c:lineChart", element("gap")), Some(Gap));
+        assert_eq!(says("c:lineChart", element("span")), Some(Span));
+        assert_eq!(says("c:lineChart", element("zero")), Some(Zero));
+        let bare = Node::el("c:dispBlanksAs", Vec::new());
+        assert_eq!(says("c:lineChart", Some(bare)), Some(Zero));
+        assert_eq!(says("c:area3DChart", element("gap")), None);
+    }
+
+    #[test]
+    fn a_not_available_point_is_told_from_a_blank_unless_the_chart_shows_it_as_one() {
+        let extensions = |switch| {
+            let options = Node::el("c16r3:dataDisplayOptions16", vec![switch]);
+            Node::el("c:extLst", vec![Node::el("c:ext", vec![options])])
+        };
+        let switch = |value| Some(extensions(Node::val("c16r3:dispNaAsBlank", value)));
+        let bare = Node::el("c16r3:dispNaAsBlank", Vec::new());
+        for (kind, extensions, positions) in [
+            ("c:lineChart", None, vec![2]),
+            ("c:lineChart", switch("0"), vec![2]),
+            ("c:lineChart", switch("1"), Vec::new()),
+            ("c:lineChart", Some(extensions(bare)), Vec::new()),
+            ("c:area3DChart", None, Vec::new()),
+        ] {
+            let space = blank_chart(kind, None, extensions);
+            let series = &space.plot_groups[0].series[0];
+            assert_eq!(series.not_available_indices, positions);
+            assert!(series.values[1].is_nan() && series.values[2].is_nan());
+            assert_eq!([series.values[0], series.values[3]], [1.0, 4.0]);
+        }
     }
 
     #[test]
