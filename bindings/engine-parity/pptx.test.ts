@@ -695,6 +695,10 @@ const oneEngineOnly: OneEngineOnly[] = [
     note: 'The WASM binding uses skip_typescript and is typed locally in commandHost.ts.',
   },
   {
+    name: 'PptxDocument.applyUpdates', side: 'native', reason: 'BY_DESIGN',
+    note: 'The WASM binding uses skip_typescript and is typed locally in recoveryUpdates.ts.',
+  },
+  {
     name: 'PptxRenderer.renderPngTarget', side: 'native', reason: 'BY_DESIGN',
     note: 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/pptx/src/wasm/enginePng.ts',
   },

@@ -3,6 +3,7 @@
 use pptx_edit::{
     DeckSession, EditCtx, EditError, EditFailureCode, EditOrigin, EditOutcome, EditRequest,
     EditTarget, PresetShapeDraft, ProposalRequest, ShapeKind, ShapeRect, ShapeSnapshot,
+    UndoCaptureMode,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -650,6 +651,32 @@ fn a_moved_group_with_two_versions_of_a_shape_is_not_ungrouped() {
 }
 
 #[test]
+fn a_stretched_group_is_kept_when_only_the_other_version_would_change() {
+    let place = r#"<a:off x="7000000" y="4000000"/><a:ext cx="1000000" cy="500000"/>"#;
+    let at = |width: u32| {
+        let there = format!(r#"<a:off x="0" y="0"/><a:ext cx="{width}" cy="500000"/>"#);
+        let shape = GAMMA.replace(place, &there);
+        assert_ne!(shape, GAMMA);
+        shape
+    };
+    let (line, wide) = (
+        at(0).replace(r#"prst="rect""#, r#"prst="line""#),
+        at(100_000),
+    );
+    let both = versions()
+        .replacen(GAMMA, &wide, 1)
+        .replacen(GAMMA, &line, 1);
+    let twice = PLAIN.replace(r#"<a:chExt cx="12000000""#, r#"<a:chExt cx="6000000""#);
+    assert_ne!(twice, PLAIN);
+    let source = deck_with(&existing_group(&twice, "", &(both.clone() + ALPHA)), "");
+    let message = refusal(ungroup_old(&source).map(|_| ()));
+    assert!(message.contains("second version"), "{message}");
+    let still = deck_with(&existing_group(PLAIN, "", &(both.clone() + ALPHA)), "");
+    let (session, _) = ungroup_old(&still).unwrap();
+    assert!(part(&session.save().unwrap(), SLIDE).contains(&both));
+}
+
+#[test]
 fn a_moved_group_made_here_is_asked_for_second_versions_too() {
     let bytes = deck_with(&(versions() + ALPHA + BETA), "");
     let move_and_ungroup = |session: &DeckSession, index: usize, wanted: &[&str]| {
@@ -1121,18 +1148,23 @@ fn a_visibility_that_does_not_change_asks_for_nothing() {
     }
 }
 
-/// One step outside the undo history that groups the shapes of these names.
-fn group_untracked(session: &DeckSession, wanted: &[&str]) {
-    let shape_ids = ids(&shapes(session), wanted);
+fn untracked(session: &DeckSession, step: Value) {
     let request: EditRequest = serde_json::from_value(json!({
-        "expectVersion": session.version(),
-        "history": "none",
-        "steps": [{
-            "op": "groupShapes", "target": { "slideId": slide_id(session, 0) }, "shapeIds": shape_ids,
-        }],
+        "expectVersion": session.version(), "history": "none", "steps": [step],
     }))
     .unwrap();
     assert!(session.apply_edits(&request).unwrap().is_ok());
+}
+
+/// One step outside the undo history that groups the shapes of these names.
+fn group_untracked(session: &DeckSession, wanted: &[&str]) {
+    let shape_ids = ids(&shapes(session), wanted);
+    untracked(
+        session,
+        json!({
+            "op": "groupShapes", "target": { "slideId": slide_id(session, 0) }, "shapeIds": shape_ids,
+        }),
+    );
 }
 
 #[test]
@@ -1205,6 +1237,192 @@ fn a_regrouping_outside_the_history_is_not_undone_in_part() {
     assert!(!session.undo());
     assert!(session.redo());
     assert_eq!(session.save().unwrap(), saved);
+}
+
+/// A deck whose group is drawn 1,000,000 to the right of where its shapes say.
+fn moved_group() -> Vec<u8> {
+    let far = r#"<a:xfrm><a:off x="1000000" y="0"/><a:ext cx="4000000" cy="4000000"/><a:chOff x="0" y="0"/><a:chExt cx="4000000" cy="4000000"/></a:xfrm>"#;
+    let group = existing_group(far, "", &format!("{ALPHA}{BETA}"));
+    deck_with(&(group + GAMMA), "")
+}
+
+#[test]
+fn a_regrouping_outside_the_history_drops_every_regrouping_before_it() {
+    let bytes = moved_group();
+    let agent = EditCtx {
+        origin: EditOrigin::Agent,
+        author: "agent".to_owned(),
+    };
+    for (batch, again, forked) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let session = open(&bytes);
+        let slide = slide_id(&session, 0);
+        let gamma = ids(&shapes(&session), &["Gamma"]).remove(0);
+        session
+            .set_shape_rotation(&ctx(), &slide, &gamma, 30.0)
+            .unwrap();
+        let old = ids(&shapes(&session), &["Old group"]).remove(0);
+        session.ungroup_shapes(&ctx(), &slide, &old).unwrap();
+        let made = group(&session, &["Alpha", "Beta"]);
+        if again {
+            assert!(session.undo() && session.undo());
+            assert!(session.redo() && session.redo());
+        }
+        let session = if forked {
+            session.fork().unwrap()
+        } else {
+            session
+        };
+        if batch {
+            let target = json!({ "slideId": slide, "shapeId": made });
+            untracked(&session, json!({ "op": "ungroupShapes", "target": target }));
+        } else {
+            session.ungroup_shapes(&agent, &slide, &made).unwrap();
+        }
+        let after = shapes(&session);
+        assert_eq!(names(&after), ["Alpha", "Beta", "Gamma"]);
+        assert!(session.undo());
+        assert_eq!(
+            shapes(&session)[2].rotation_deg,
+            0.0,
+            "the step on another shape is undone"
+        );
+        assert_eq!(shapes(&session)[..2], after[..2]);
+        assert!(!session.undo());
+        let saved = part(&session.save().unwrap(), SLIDE);
+        for name in ["Alpha", "Beta", "Gamma"] {
+            let shape = format!(r#"name="{name}""#);
+            assert_eq!(saved.matches(&shape).count(), 1, "{name}: {saved}");
+        }
+        assert!(!saved.contains("Old group"), "{saved}");
+        assert!(session.redo());
+        assert_eq!(shapes(&session), after);
+        assert!(!session.redo());
+    }
+}
+
+#[test]
+fn what_is_no_part_of_the_regrouping_is_still_undone() {
+    // a shape of an ungrouped group, deleted after undo and redo, comes back
+    let session = open(&moved_group());
+    let slide = slide_id(&session, 0);
+    let old = ids(&shapes(&session), &["Old group"]).remove(0);
+    session.ungroup_shapes(&ctx(), &slide, &old).unwrap();
+    assert!(session.undo() && session.redo());
+    let alpha = shapes(&session)[0].clone();
+    assert_eq!(alpha.name, "Alpha");
+    session.remove_shape(&ctx(), &slide, &alpha.id).unwrap();
+    group_untracked(&session, &["Beta", "Gamma"]);
+    assert_eq!(shapes(&session).len(), 1);
+    assert!(session.undo());
+    let after = shapes(&session);
+    let back = after.iter().find(|shape| shape.name == "Alpha").unwrap();
+    assert_eq!(frame(back), frame(&alpha));
+    assert!(!session.undo());
+
+    // a grouping that was undone and given up has no say any more
+    let session = open(&deck());
+    group(&session, &["Alpha", "Beta"]);
+    assert!(session.undo());
+    group(&session, &["Alpha", "Picture"]);
+    group_untracked(&session, &["Beta", "Gamma"]);
+    assert_eq!(shapes(&session).len(), 2);
+    assert!(session.undo());
+    let after = shapes(&session);
+    let single = after.iter().filter(|shape| shape.children.is_empty());
+    assert_eq!(
+        single.map(|shape| shape.name.as_str()).collect::<Vec<_>>(),
+        ["Alpha", "Picture"]
+    );
+    assert_eq!(after.len(), 3);
+    assert!(!session.undo());
+}
+
+#[test]
+fn a_place_in_a_group_does_not_come_back_on_the_slide() {
+    let place = |session: &DeckSession| {
+        let shapes = shapes(session);
+        let mut nested = shapes.iter().flat_map(|shape| &shape.children);
+        let alone = shapes.iter().find(|shape| shape.name == "Alpha");
+        let alpha = alone.or_else(|| nested.find(|shape| shape.name == "Alpha"));
+        frame(alpha.unwrap())
+    };
+    for again in [false, true] {
+        let session = open(&moved_group());
+        let slide = slide_id(&session, 0);
+        let old = shapes(&session)[0].clone();
+        let alpha = old.children[0].id.clone();
+        session.move_shape(&ctx(), &slide, &alpha, 0, 0).unwrap();
+        session.ungroup_shapes(&ctx(), &slide, &old.id).unwrap();
+        let ungrouped = place(&session);
+        assert_eq!(ungrouped[..2], [1_000_000, 0]);
+        if again {
+            assert!(session.undo() && session.undo());
+            assert!(session.redo() && session.redo());
+        }
+        session
+            .move_shape(&ctx(), &slide, &alpha, 9_000, 9_000)
+            .unwrap();
+        group_untracked(&session, &["Alpha", "Gamma"]);
+        assert!(session.undo());
+        assert_eq!(place(&session), ungrouped);
+        while session.undo() {}
+        assert_eq!(place(&session), ungrouped);
+    }
+
+    // the same the other way: a place on the slide does not come back in the group
+    let session = open(&moved_group());
+    let slide = slide_id(&session, 0);
+    let old = shapes(&session)[0].clone();
+    let alpha = old.children[0].id.clone();
+    session.ungroup_shapes(&ctx(), &slide, &old.id).unwrap();
+    session
+        .move_shape(&ctx(), &slide, &alpha, 9_000, 9_000)
+        .unwrap();
+    assert!(session.undo() && session.undo());
+    group_untracked(&session, &["Old group", "Gamma"]);
+    let before = session.snapshot().unwrap();
+    while session.redo() {}
+    assert_eq!(session.snapshot().unwrap().slides, before.slides);
+}
+
+#[test]
+fn a_host_keeps_a_grouping_and_other_edits_in_one_undo_step() {
+    let session = open(&deck());
+    session.set_undo_capture_mode(UndoCaptureMode::Manual);
+    let before = shapes(&session);
+    let slide = slide_id(&session, 0);
+    session.add_undo_barrier();
+    let made = group(&session, &["Alpha", "Beta"]);
+    session.move_shape(&ctx(), &slide, &made, 7, 7).unwrap();
+    session.add_undo_barrier();
+    assert!(session.undo());
+    assert_eq!(shapes(&session), before);
+    assert!(!session.undo());
+    assert!(session.redo());
+    group_untracked(&session, &["Picture", "Gamma"]);
+    assert!(session.undo());
+    let names = shapes(&session);
+    assert!(names.iter().any(|shape| shape.name == "Alpha"));
+}
+
+#[test]
+fn a_group_put_into_another_outside_the_history_stays_there() {
+    let session = open(&deck());
+    let made = group(&session, &["Alpha", "Beta"]);
+    let slide = slide_id(&session, 0);
+    let shape_ids = [made, ids(&shapes(&session), &["Gamma"]).remove(0)];
+    untracked(
+        &session,
+        json!({ "op": "groupShapes", "target": { "slideId": slide }, "shapeIds": shape_ids }),
+    );
+    let before = session.snapshot().unwrap();
+    assert!(!session.undo());
+    assert_eq!(session.snapshot().unwrap(), before);
 }
 
 fn propose(session: &DeckSession, edits: Value) -> String {
@@ -1411,4 +1629,52 @@ fn a_line_split_in_a_grouped_shape_is_saved_as_in_one_that_stands_alone() {
         .ungroup_shapes(&ctx(), &slide_id(&session, 0), &id)
         .unwrap();
     assert_eq!(text(&session), lines);
+}
+
+#[test]
+fn one_edit_of_a_proposal_groups_and_ungroups_on_its_own() {
+    let session = open(&deck());
+    let before = shapes(&session);
+    let slide = slide_id(&session, 0);
+    let apply = |edit: Value| {
+        let edit = serde_json::from_value(edit).unwrap();
+        session.apply_proposal_edit(&edit).unwrap();
+    };
+    let shape_ids = ids(&before, &["Alpha", "Beta"]);
+    apply(json!({ "type": "groupShapes", "slideId": slide, "shapeIds": shape_ids }));
+    let grouped = shapes(&session);
+    let made = grouped.iter().find(|shape| !shape.children.is_empty());
+    let made = made.unwrap();
+    assert_eq!(names(&made.children), ["Alpha", "Beta"]);
+    apply(json!({ "type": "ungroupShapes", "slideId": slide, "shapeId": made.id }));
+    let after = shapes(&session);
+    assert_eq!(after.len(), before.len());
+    for shape in &before {
+        let same = after.iter().find(|one| one.id == shape.id).unwrap();
+        assert_eq!(frame(same), frame(shape));
+    }
+}
+
+#[test]
+fn a_shape_of_a_group_shrunk_to_nothing_keeps_a_side() {
+    let session = open(&deck());
+    let slide = slide_id(&session, 0);
+    let made = group(&session, &["Alpha", "Gamma"]);
+    let thin = ShapeRect {
+        x: 1_000_000,
+        y: 1_000_000,
+        width: 1,
+        height: 3_500_000,
+    };
+    session.set_shape_rect(&ctx(), &slide, &made, thin).unwrap();
+    session.ungroup_shapes(&ctx(), &slide, &made).unwrap();
+    let after = shapes(&session);
+    for name in ["Alpha", "Gamma"] {
+        let shape = after.iter().find(|shape| shape.name == name).unwrap();
+        assert_eq!(shape.width, 1, "{name}");
+        assert!(shape.height > 1, "{name}");
+    }
+    let reopened = shapes(&open(&session.save().unwrap()));
+    let frames = |shapes: &[ShapeSnapshot]| shapes.iter().map(frame).collect::<Vec<_>>();
+    assert_eq!(frames(&reopened), frames(&after));
 }
