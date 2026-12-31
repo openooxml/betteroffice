@@ -6,6 +6,7 @@ use docx_parse::BlockContent;
 use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, RunType, field_run_digest};
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
+use docx_parse::serializer::shape_edit::shape_from_json;
 use docx_parse::serializer::xml_writer::js_number;
 use docx_parse::shape::Shape;
 use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
@@ -818,12 +819,13 @@ fn native_inline(
 /// The shape an embed holds whole; `None` for one read from a file, which the model does not
 /// hold whole. Those have an id and a name; an inserted one gets them when it is written.
 fn inserted_shape(payload: &Attrs) -> Option<Shape> {
-    let shape: Shape = serde_json::from_str(attr_string(payload, "shapeJson")?).ok()?;
-    (shape.id.is_none()
-        && shape.name.is_none()
-        && shape.drawing_run_xml.is_none()
-        && shape.drawing_xml.is_none())
-    .then_some(shape)
+    let shape: serde_json::Value =
+        serde_json::from_str(attr_string(payload, "shapeJson")?).ok()?;
+    ["id", "name", "drawingRunXml", "drawingXml"]
+        .iter()
+        .all(|key| shape[key].is_null())
+        .then(|| shape_from_json(&shape).ok())
+        .flatten()
 }
 
 fn can_replay_field_run(field: &ComplexField) -> bool {

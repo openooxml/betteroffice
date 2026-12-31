@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::drawingml::{LineEnd, ShapeOutline};
 use crate::image::{ImagePosition, PositionAxis};
+use crate::inline::RunContent;
 use crate::paragraph_identity::tags;
 use crate::scalars::ColorValue;
 use crate::shape::{Shape, parse_shape_from_drawing};
@@ -278,11 +279,14 @@ pub fn stored_drawing_xml(shape: &Value) -> Option<&str> {
     .find_map(Value::as_str)
 }
 
-/// A stored shape. Every caller reads through this borrowed value: an owned one would be a second
-/// copy of the readers of the whole document model.
+/// A stored shape. It is read as the content of a run, as in a document: read on its own, from
+/// text or from a value, it needs one more copy of the readers of everything it holds.
 #[doc(hidden)]
 pub fn shape_from_json(shape: &Value) -> serde_json::Result<Shape> {
-    Shape::deserialize(shape)
+    match serde_json::from_value(json!({"type": "shape", "shape": shape}))? {
+        RunContent::Shape { shape, .. } => Ok(*shape),
+        _ => Err(serde::de::Error::custom("not a shape")),
+    }
 }
 
 /// [`kept_source`] for a shape that is still JSON.
