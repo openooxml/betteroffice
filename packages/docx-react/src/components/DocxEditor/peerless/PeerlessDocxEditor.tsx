@@ -104,7 +104,6 @@ import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
 import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import { EditorLoadError } from '../../DocxEditorHelpers';
 import { isEngineLoadError, markEngineLoadError, withEngineLoadReason } from '@betteroffice/shared/office-session/engineLoad';
-import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import { useDocumentLayoutEffect } from '@betteroffice/shared/documentEffect';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 

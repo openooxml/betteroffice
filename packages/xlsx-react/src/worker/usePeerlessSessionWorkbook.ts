@@ -19,8 +19,7 @@ import { asError } from './asError';
 import { XlsxAsyncApiSyncAccessError, XlsxWorkerSessionFailedError } from './workerEditorErrors';
 import { editableWorkbookSessionBackend } from './workbookSessionBackend';
 import type { EditableSessionWorkbookProps, EditableWorkbookSessionOptions } from './useEditableSessionWorkbook';
-import { xlsxSessionPaint, xlsxSessionPaintEnabled, xlsxSessionPaintOf,
-  type XlsxSessionPaint } from '@betteroffice/shared/office-session/xlsxSessionPaint';
+import { xlsxSessionPaint, xlsxSessionPaintEnabled, xlsxSessionPaintOf } from '@betteroffice/shared/office-session/xlsxSessionPaint';
 
 interface SessionWorkbookOptions {
   backend: 'legacy' | 'peerless';

@@ -95,8 +95,6 @@ import { xlsxContextMenuSections, type XlsxContextFreezeTarget } from './context
 import { useContextMenu } from '@betteroffice/shared/react-toolbar/ContextMenu';
 import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList';
 import { useCommandShortcuts, leavesEditor } from './commands/useCommandShortcuts';
-import { useContextMenu } from '@betteroffice/shared/react-toolbar/ContextMenu.';
-import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/MenuList.';
 import { useSaveRequest } from './commands/useSaveRequest';
 import { useXlsxCommandBinding, type XlsxEditorBridge } from './commands/useXlsxCommands';
 import { isSheetProtectedError } from './commands/workerInputErrors';
