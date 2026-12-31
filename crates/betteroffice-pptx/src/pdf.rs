@@ -4,8 +4,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ooxml_pdf::{Metadata, WriteOptions};
 use pptx_edit::structured::{ExportFailure, ExportFailureCode};
-use pptx_render::TextLinkTarget;
-use pptx_render::pdf::{PdfBuilder, PdfSlide, warning};
+use pptx_parse::PptxPackage;
+use pptx_render::pdf::{PdfBuilder, PdfSlide, SlidePictures, warning};
+use pptx_render::{RenderedSlide, SlideRenderer, TextLinkTarget};
 
 use crate::{Error, FontPolicy, Presentation, Result};
 
@@ -136,7 +137,41 @@ impl Presentation {
     /// With `raster`, picture filters, tiles and outer shadows are rendered as pixels.
     /// Omitted effects are reported as warnings.
     pub fn export_pdf(&self, options: &PdfOptions) -> Result<PdfExport> {
-        let hidden = self.session.slide_hidden_flags()?;
+        self.export_pdf_with_fonts(options, FontPolicy::default())
+    }
+
+    #[doc(hidden)]
+    pub fn export_pdf_with_fonts(
+        &self,
+        options: &PdfOptions,
+        policy: FontPolicy,
+    ) -> Result<PdfExport> {
+        #[cfg(feature = "raster")]
+        let mut raster = pptx_raster::PdfPictures::default();
+        #[cfg(feature = "raster")]
+        let pictures = Some(&mut raster as &mut dyn SlidePictures);
+        #[cfg(not(feature = "raster"))]
+        let pictures = None;
+        Self::export_session_pdf(&self.session, options, pictures, |index, paint| {
+            let (rendered, fallback) = self.render_slide_with_renderer(index, policy)?;
+            match fallback {
+                Some(renderer) => paint(&rendered, &renderer),
+                None => paint(&rendered, &self.renderer()),
+            }
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn export_session_pdf(
+        session: &pptx_edit::DeckSession,
+        options: &PdfOptions,
+        mut pictures: Option<&mut dyn SlidePictures>,
+        mut layout: impl FnMut(
+            usize,
+            &mut dyn FnMut(&RenderedSlide, &SlideRenderer) -> Result<()>,
+        ) -> Result<()>,
+    ) -> Result<PdfExport> {
+        let hidden = session.slide_hidden_flags()?;
         options.validate(hidden.len())?;
         let selected: Vec<usize> = (0..hidden.len())
             .filter(|&index| options.selects(index))
@@ -158,46 +193,19 @@ impl Presentation {
             .enumerate()
             .map(|(page, &slide)| (slide as u32, page))
             .collect();
-        let policy = FontPolicy::default();
         let mut builder = PdfBuilder::new();
-        let package = self.session.package();
+        let package = session.package();
         let assets: HashMap<_, _> = package
             .media
             .iter()
             .map(|part| (part.part_path.as_str(), part.bytes.as_slice()))
             .collect();
-        #[cfg(feature = "raster")]
-        let mut pictures = pptx_raster::PdfPictures::default();
-        let slides = self.session.link_part_paths()?;
+        let slides = session.link_part_paths()?;
         let mut links = pptx_render::pdf::DeckLinks::new(package, &slides);
         for &index in &selected {
-            let (rendered, fallback) = self.render_slide_with_renderer(index, policy)?;
-            let pending: Vec<(String, Vec<u8>)> = rendered
-                .display_list
-                .primitives
-                .iter()
-                .filter_map(|primitive| match primitive {
-                    pptx_render::Primitive::Image {
-                        asset_id: Some(id), ..
-                    } if id.starts_with("pending-media:") => Some(id.as_str()),
-                    _ => None,
-                })
-                .map(|id| Ok((id.to_owned(), self.session.media_bytes(id)?)))
-                .collect::<Result<_>>()?;
-            let media = |asset: &str| -> Option<Vec<u8>> {
-                assets.get(asset).map(|bytes| bytes.to_vec()).or_else(|| {
-                    pending
-                        .iter()
-                        .find(|(id, _)| id == asset)
-                        .map(|(_, bytes)| bytes.clone())
-                })
-            };
             let page = Some(builder.page_count() as u32);
             if hidden[index].is_none() {
                 builder.add_warning(warning(page, PdfWarningKind::VisibilityUnknown));
-            }
-            if !rendered.font_substitutions.is_empty() {
-                builder.add_warning(warning(page, PdfWarningKind::FontSubstituted));
             }
             let position = positions[&(index as u32)];
             let destination = |target: &TextLinkTarget| -> Option<String> {
@@ -221,33 +229,53 @@ impl Presentation {
                     .contains_key(&target_slide)
                     .then(|| format!("slide-{target_slide}"))
             };
-            let fallback_guard;
-            let fonts = if let Some(renderer) = &fallback {
-                renderer.fonts()
-            } else {
-                fallback_guard = self.renderer();
-                fallback_guard.fonts()
-            };
-            let slide = PdfSlide {
-                list: &rendered.display_list,
-                fonts,
-                media: &media,
-                index: index as u32,
-                destination: &destination,
-            };
-            #[cfg(feature = "raster")]
-            builder.add_rendered_slide(
-                &rendered,
-                &mut links,
-                slide,
-                Some(&mut pictures),
-                Some(&assets),
-            )?;
-            #[cfg(not(feature = "raster"))]
-            builder.add_rendered_slide(&rendered, &mut links, slide, None, None)?;
+            layout(index, &mut |rendered, renderer| {
+                if !rendered.font_substitutions.is_empty() {
+                    builder.add_warning(warning(page, PdfWarningKind::FontSubstituted));
+                }
+                let pending = rendered
+                    .display_list
+                    .primitives
+                    .iter()
+                    .filter_map(|primitive| match primitive {
+                        pptx_render::Primitive::Image {
+                            asset_id: Some(id), ..
+                        } if id.starts_with("pending-media:") => Some(id.as_str()),
+                        _ => None,
+                    })
+                    .map(|id| Ok((id, session.media_bytes(id)?)))
+                    .collect::<Result<HashMap<_, _>>>()?;
+                let media = |asset: &str| {
+                    assets
+                        .get(asset)
+                        .map(|bytes| bytes.to_vec())
+                        .or_else(|| pending.get(asset).cloned())
+                };
+                let slide = PdfSlide {
+                    list: &rendered.display_list,
+                    fonts: renderer.fonts(),
+                    media: &media,
+                    index: index as u32,
+                    destination: &destination,
+                };
+                if let Some(pictures) = &mut pictures {
+                    let assets = Some(&assets);
+                    builder.add_rendered_slide(
+                        rendered,
+                        &mut links,
+                        slide,
+                        Some(*pictures),
+                        assets,
+                    )?;
+                } else {
+                    builder.add_rendered_slide(rendered, &mut links, slide, None, None)?;
+                }
+                Ok(())
+            })?;
         }
         let (mut document, mut warnings) = builder.finish();
         document.metadata = options.metadata();
+        document.lang = deck_language(package).map(str::to_owned);
         let output = ooxml_pdf::write(&document, &options.write_options()).map_err(pdf_error)?;
         let slide_index = |page: u32| selected.get(page as usize).map(|&slide| slide as u32);
         for item in &mut warnings {
@@ -270,6 +298,31 @@ impl Presentation {
             warnings,
         })
     }
+}
+
+/// The first language the deck names for its text. Some programs write `x-none` for none.
+fn deck_language(package: &PptxPackage) -> Option<&str> {
+    let styles = package.masters.first().map(|master| &master.text_styles);
+    [
+        package.presentation.default_text_paragraph.as_deref(),
+        package.presentation.default_text_style.first(),
+        styles.and_then(|styles| styles.title.first()),
+        styles.and_then(|styles| styles.body.first()),
+        styles.and_then(|styles| styles.other.first()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|paragraph| Some(paragraph.default_run.as_ref()?.language.as_deref()?.trim()))
+    .find(|tag| {
+        let mut parts = tag.split('-');
+        let first = parts.next().unwrap_or_default();
+        (2..=8).contains(&first.len())
+            && first.bytes().all(|byte| byte.is_ascii_alphabetic())
+            && parts.all(|part| {
+                (1..=8).contains(&part.len())
+                    && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            })
+    })
 }
 
 fn pdf_error(error: ooxml_pdf::PdfError) -> Error {

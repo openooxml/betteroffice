@@ -4,17 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { calculate } from "./calculate";
 
 type Example = { name: string; input: string };
-type Result = { value: string; ms?: number; issue: string; expected?: string };
+type Result = { value: string; ms?: number; issue: string };
 
 const examples: Example[] = [
   { name: "Peak month", input: "=XLOOKUP(MAX(B15:B26),B15:B26,A15:A26)" },
   { name: "Monthly average", input: "=ROUND(AVERAGE(B15:B26),2)" },
   { name: "Months over $4,000", input: '=COUNTIF(B15:B26,">4000")' },
-];
-
-const faults = [
-  { name: "MMULT", input: "=ROUND(MMULT({1,2;3,4},{1;1}),0)", expected: "3" },
-  { name: "SERIESSUM", input: "=ROUND(SERIESSUM(0.5,0,2,{1,1,1}),2)", expected: "1.31" },
 ];
 
 function normalize(input: string) {
@@ -58,9 +53,7 @@ export default function FormulaBar({ formula, saved }: { formula: string; saved:
     timer.current = window.setTimeout(async () => {
       try {
         const answer = await calculate(expression, request.signal);
-        const compact = expression.replace(/\s/g, "").toUpperCase();
-        const fault = faults.find(({ input }) => input === compact);
-        if (!request.signal.aborted) setResult({ ...answer, expected: fault?.expected });
+        if (!request.signal.aborted) setResult(answer);
       } catch (cause) {
         if (!request.signal.aborted) {
           setResult({ value: "", issue: cause instanceof Error ? cause.message : "Could not calculate this formula." });
@@ -111,30 +104,24 @@ export default function FormulaBar({ formula, saved }: { formula: string; saved:
           <>
             {result.value && (
               <dl className="flex flex-wrap items-baseline gap-x-5 gap-y-3 text-sm text-ink">
-                {result.expected && (
-                  <div>
-                    <dt className="mb-2">Expected in Year!L10</dt>
-                    <dd className={figure}>{result.expected}</dd>
-                  </div>
-                )}
                 <div className="min-w-0">
-                  <dt className="mb-2">{result.expected ? "Actual in Year!L10" : location}</dt>
+                  <dt className="mb-2">{location}</dt>
                   <dd className={`${figure} text-acc`}>{displayResult(result.value)}</dd>
                 </div>
               </dl>
             )}
             {result.ms !== undefined && <p className="mt-2 font-mono text-xs text-dim">{result.ms.toFixed(1)} ms in your browser</p>}
             {result.issue && <p className="mt-2 text-sm text-ink">{result.issue}</p>}
+            {input.includes("{") && (
+              <p className="mt-2 text-sm text-ink">
+                Put lists in cells. Written inside a formula, a list can give a <a className="textlink" href="/formulas#know">wrong result</a>.
+              </p>
+            )}
           </>
         )}
       </div>
       <div role="group" aria-label="Try a formula" className="flex flex-wrap gap-2">
         {choices.map(button)}
-      </div>
-      <div role="group" aria-labelledby="formula-faults" className="mt-6 border-t border-line pt-4">
-        <h3 id="formula-faults" className="font-semibold">Where it goes wrong today</h3>
-        <p className="mt-1 mb-3 text-sm text-ink">Inside ROUND, both examples give a wrong number. Alone in the cell, both are right.</p>
-        <div className="flex flex-wrap gap-2">{faults.map(button)}</div>
       </div>
     </div>
   );

@@ -812,7 +812,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
   };
 
-  const resident: ResidentEngineSession = {
+  const resident: ResidentEngineSession & { positionSegments: ResidentEngineSession['paragraphSegments'] } = {
     clientId,
     drawnPages: {
       frameEpoch: () => drawnEpoch,
@@ -1158,6 +1158,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.resolve_comment(commentId)) as YrsResolvedCommentAnchor[],
     paragraphSegments: (story, indices) =>
       JSON.parse(session.story_segment_units(story, Uint32Array.from(indices))) as YrsStorySegment[][],
+    positionSegments: (story, indices) =>
+      JSON.parse(session.resident_geometry_json(story, JSON.stringify({ ranges: [], positionUnits: indices }))),
     paragraphUnit: (story, paraId) => session.paragraph_unit(story, paraId),
     revisionIdsAt: (at) => JSON.parse(session.revision_ids_at(at.story, at.paraId, at.offset)) as string[],
     searchText: (query, options = {}) => {

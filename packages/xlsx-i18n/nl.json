@@ -236,6 +236,7 @@
     "recoveryDescription": "Bewerken is niet beschikbaar. Download de herstelde werkmap om uw wijzigingen te behouden.",
     "downloadRecovery": "Herstelde werkmap downloaden",
     "recoveryIncomplete": "De laatste tekst die u hebt getypt, ontbreekt mogelijk.",
+    "recoveryFailed": "De herstelde werkmap kan niet worden gedownload. Probeer het opnieuw.",
     "loadError": "De editor kan niet worden geladen",
     "loadErrorDescription": "Controleer uw verbinding en laad de pagina opnieuw.",
     "failedToSave": "De werkmap kon niet worden opgeslagen. Uw wijzigingen zijn er nog.",

@@ -479,6 +479,159 @@ fn hidden_slides_are_left_out_unless_requested() {
     assert_eq!(page_count(&export.bytes), visible + 1);
 }
 
+fn assert_bookmarks(bytes: &[u8], expected: &[(usize, &str)]) {
+    let pdf = String::from_utf8_lossy(bytes);
+    let items: Vec<_> = pdf
+        .split("\nendobj")
+        .filter(|item| item.contains("/Title "))
+        .collect();
+    assert_eq!(items.len(), expected.len());
+    assert_eq!(pdf.matches("/XYZ ").count(), expected.len());
+    for (item, (index, title)) in items.iter().zip(expected) {
+        assert!(item.contains(&format!("/Title ({title})")), "{item}");
+        assert!(item.contains(&format!("/Dest (slide-{index})")), "{item}");
+        assert!(!item.contains("/First "));
+        assert_eq!(pdf.matches(&format!("(slide-{index}) [")).count(), 1);
+    }
+}
+
+#[test]
+fn bookmarks_follow_edited_titles_and_deck_positions() {
+    let field = support::field("slidenum", "99");
+    let title = support::placeholder(
+        2,
+        "ctrTitle",
+        &format!("<a:p><a:r><a:t>  Part</a:t></a:r><a:br/>{field}</a:p>"),
+        false,
+    );
+    let hidden = support::placeholder(
+        2,
+        "title",
+        &(support::text("Hidden") + &support::text("title  ")),
+        false,
+    );
+    let body = plain_shape("Body only");
+    let deck = open(&support::deck(
+        &[(&title, false), (&hidden, true), (&body, false)],
+        "",
+        "",
+        "",
+        Some(7),
+    ));
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    assert_bookmarks(&export.bytes, &[(0, "Part 7"), (2, "Slide 3")]);
+    let ctx = EditCtx::local("pdf");
+    let slide = &deck.snapshot().unwrap().slides[0];
+    let story = &slide.shapes[0].text_stories[0];
+    deck.insert_text(&ctx, &story.id, 0, "New ", &Default::default())
+        .unwrap();
+    deck.move_slide(&ctx, &slide.id, 2).unwrap();
+    let export = deck
+        .export_pdf(&PdfOptions::default().include_hidden(true))
+        .unwrap();
+    assert_bookmarks(
+        &export.bytes,
+        &[(0, "Hidden title"), (1, "Slide 2"), (2, "New Part 9")],
+    );
+}
+
+#[test]
+fn a_bookmark_is_the_title_as_typed_and_the_first_that_has_text() {
+    let titled = |id, kind: &str, caps: &str, text: &str| {
+        let run = format!(r#"<a:p><a:r><a:rPr cap="{caps}"/><a:t>{text}</a:t></a:r></a:p>"#);
+        support::placeholder(id, kind, &run, false)
+    };
+    let all = titled(2, "title", "all", "Quarterly Review");
+    let small = titled(2, "ctrTitle", "small", "Annual Report");
+    let empty = support::placeholder(2, "title", "<a:p/>", false);
+    let second = empty + &titled(3, "title", "none", "Second title");
+    let deck = open(&support::deck(
+        &[(&all, false), (&small, false), (&second, false)],
+        "",
+        "",
+        "",
+        None,
+    ));
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    assert_bookmarks(
+        &export.bytes,
+        &[
+            (0, "Quarterly Review"),
+            (1, "Annual Report"),
+            (2, "Second title"),
+        ],
+    );
+}
+
+#[test]
+fn a_bookmark_shows_symbol_letters_and_leaves_out_titles_of_the_master() {
+    let symbols = r#"<a:p><a:r><a:rPr cap="all"><a:latin typeface="Symbol"/></a:rPr><a:t>abc</a:t></a:r><a:r><a:t> rays</a:t></a:r></a:p>"#;
+    let title = support::placeholder(2, "title", symbols, false);
+    let frame =
+        r#"<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm></p:spPr>"#;
+    let template = support::placeholder(11, "title", &support::text("Template"), false)
+        .replace("<p:spPr/>", frame);
+    let body = plain_shape("Body only");
+    let deck = open(&support::deck(
+        &[(&title, false), (&body, false)],
+        "",
+        "",
+        &support::group(&template),
+        None,
+    ));
+    let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes).to_uppercase();
+    assert!(pdf.contains("/TITLE <FEFF03B103B203C700200072006100790073>"));
+    assert!(pdf.contains("/TITLE (SLIDE 2)"));
+    assert!(!pdf.contains("(TEMPLATE)"));
+}
+
+#[test]
+fn pdf_language_uses_the_deck_default_then_first_level_master_styles() {
+    let title = r#"<p:titleStyle><a:lvl1pPr><a:defRPr lang="de-CH"/></a:lvl1pPr></p:titleStyle>"#;
+    let body = r#"<p:bodyStyle><a:lvl1pPr><a:defRPr lang="fr"/></a:lvl1pPr></p:bodyStyle>"#;
+    let master = format!("<p:txStyles>{title}{body}</p:txStyles>");
+    let export_with = |lang: Option<&str>, styles: &str, place: &str| {
+        let mut bytes = support::deck(&[("", false)], "", styles, "", None);
+        if let Some(lang) = lang {
+            let mut parts = ooxml_opc::unzip_parts(&bytes).unwrap();
+            let (_, xml) = parts
+                .iter_mut()
+                .find(|(name, _)| name == "ppt/presentation.xml")
+                .unwrap();
+            let style = format!(
+                r#"<p:defaultTextStyle><a:{place}><a:defRPr lang="{lang}"/></a:{place}></p:defaultTextStyle>"#
+            );
+            *xml = String::from_utf8_lossy(xml)
+                .replace("</p:presentation>", &format!("{style}</p:presentation>"))
+                .into_bytes();
+            bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+        }
+        let output = open(&bytes).export_pdf(&PdfOptions::default()).unwrap();
+        output.bytes
+    };
+    let export = |lang: Option<&str>, styles: &str| export_with(lang, styles, "defPPr");
+    assert!(contains(&export(Some("en-US"), &master), b"/Lang (en-US)"));
+    for unusable in ["", "x-none", "0409", "en_US"] {
+        let bytes = export(Some(unusable), &master);
+        assert!(contains(&bytes, b"/Lang (de-CH)"), "{unusable}");
+    }
+    assert!(contains(
+        &export(Some(" it-IT "), &master),
+        b"/Lang (it-IT)"
+    ));
+    let first_level = export_with(Some("ja"), &master, "lvl1pPr");
+    assert!(contains(&first_level, b"/Lang (ja)"));
+    let other = r#"<p:otherStyle><a:lvl1pPr><a:defRPr lang="nl"/></a:lvl1pPr></p:otherStyle>"#;
+    let other = format!("<p:txStyles>{other}</p:txStyles>");
+    assert!(contains(&export(Some("x-none"), &other), b"/Lang (nl)"));
+    assert!(contains(&export(None, &master), b"/Lang (de-CH)"));
+    let body_only = format!("<p:txStyles>{body}</p:txStyles>");
+    assert!(contains(&export(None, &body_only), b"/Lang (fr)"));
+    assert!(!contains(&export(None, ""), b"/Lang "));
+    assert!(!contains(&export(Some("en_US"), ""), b"/Lang "));
+}
+
 #[test]
 fn selecting_only_a_hidden_slide_has_nothing_to_write() {
     let presentation = deck_with_hidden_second_slide();
@@ -1063,11 +1216,14 @@ fn a_slide_link_keeps_pointing_at_its_slide_in_a_partial_export() {
         .export_pdf(&PdfOptions::default().slides([2, 3]))
         .unwrap();
     assert_eq!(page_count(&export.bytes), 2);
+    assert_bookmarks(&export.bytes, &[(2, "Slide 3"), (3, "Slide 4")]);
     assert!(
-        !export
-            .warnings
-            .iter()
-            .any(|warning| matches!(warning.kind, PdfWarningKind::DestinationMissing { .. })),
+        !export.warnings.iter().any(|warning| {
+            matches!(
+                warning.kind,
+                PdfWarningKind::DestinationMissing { .. } | PdfWarningKind::OpUnsupported
+            )
+        }),
         "the link should resolve: {:?}",
         export.warnings
     );
