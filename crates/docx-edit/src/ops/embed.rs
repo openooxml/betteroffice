@@ -128,10 +128,12 @@ impl EditingDoc {
         Ok(crate::map_string(&map, &txn, KIND_KEY))
     }
 
-    /// The model of the shape at `at`, or `None` when another embed is there.
+    /// The model of the shape at `at`, or `None` when text or another embed is there.
     pub(crate) fn shape_json(&self, at: &Position) -> OpResult<Option<String>> {
-        if self.embed_kind(at)?.as_deref() != Some("shape") {
-            return Ok(None);
+        match self.embed_kind(at) {
+            Ok(Some(kind)) if kind == "shape" => {}
+            Ok(_) | Err(OpError::OutOfBounds { .. }) => return Ok(None),
+            Err(error) => return Err(error),
         }
         let txn = self.yrs_doc().transact();
         let map = embed_map_at(&story_ref(&txn, &at.story)?, &txn, at.index)?;

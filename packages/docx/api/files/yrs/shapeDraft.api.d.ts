@@ -109,6 +109,11 @@ export type DocxShapeTarget = YrsLoc | {
  */
 export declare function selectedShape(anchor: YrsLoc | undefined, focus: YrsLoc | undefined): YrsLoc;
 /**
+ * What the engine reads of a shape or a change of one. JSON would turn a number that is not finite into null.
+ * @internal
+ */
+export declare function shapeJson(shape: ShapeDraft | DocxShapeChange): string;
+/**
  * Why the engine refused a shape, or null for any other error. It refuses before any mutation.
  * @internal
  */

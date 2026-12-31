@@ -6558,6 +6558,37 @@ test('a suggested shape saves as an insertion beside the struck-out text', async
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('selected text is no shape to read or change, and the next command still works', async () => {
+  const { client, engine, point } = await openWorker();
+  try {
+    const selection = { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 1 } };
+    const before = engine.storySegments('body');
+    expect((await client.documentRead({ kind: 'shape', selection })).value).toBeNull();
+    const refused = await client.edit(intent(1, 0, 'setShape', { selection, change: { width: 914400 } } as never));
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: there is no shape there' });
+    expect(engine.storySegments('body')).toEqual(before);
+    const placed = await client.edit(intent(2, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }));
+    expect(placed.outcomes[0]?.status).toBe('applied');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a locked content control keeps its text and its shape', async () => {
+  const { client, engine } = await openWorker({ bodyXml: '<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sdt><w:sdtPr><w:id w:val="7"/><w:lock w:val="contentLocked"/></w:sdtPr>' +
+    `<w:sdtContent><w:p><w:r><w:t>Locked</w:t></w:r><w:r>${WORD_SHAPE}</w:r></w:p></w:sdtContent></w:sdt>` });
+  try {
+    const story = engine.geometryReader.storyIds().find(id => id.startsWith('body:'))!;
+    const before = engine.storySegments(story);
+    const { paraId } = engine.paragraphs(story)[0]!;
+    const selection = { anchor: { story, paraId, offset: 0 }, focus: { story, paraId, offset: 6 } };
+    for (const command of [
+      intent(1, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }), intent(2, 0, 'setShape', { id: '41', change: { width: 914400 } } as never),
+    ]) {
+      expect((await client.edit(command)).outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: the content control around it is locked' });
+    }
+    expect(engine.storySegments(story)).toEqual(before);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('a footnote takes no shape', async () => {
   const { client, engine } = await openWorker({ notes: true });
   try {

@@ -9,8 +9,24 @@ use super::args::{
 use super::{EditSessionCore, EngineError, EngineResult};
 use crate::batch::outcome_json;
 use crate::content_controls::{ContentControlQuery, ContentControlsOptions};
+use crate::policy::Ownership;
 use crate::presence::encode_sticky;
-use crate::{EditCtx, Position, StoryRange};
+use crate::{EditCtx, EditingDoc, Position, StoryRange};
+
+/// Refuses a shape in a content control whose content is locked.
+fn unlocked_story(doc: &EditingDoc, story: &str) -> EngineResult<()> {
+    let ownership = Ownership::build(doc, &doc.yrs_doc().transact());
+    let locked = match ownership.chain(story) {
+        Ok(chain) => chain.iter().any(|owner| owner.content_locked()),
+        Err((_, reason)) => return Err(EngineError::message(format!("invalid shape: {reason}"))),
+    };
+    if locked {
+        return Err(EngineError::message(
+            "invalid shape: the content control around it is locked",
+        ));
+    }
+    Ok(())
+}
 
 impl EditSessionCore {
     pub fn insert_image(
@@ -65,6 +81,7 @@ impl EditSessionCore {
             ));
         }
         writable_story(self.engine.doc(), story)?;
+        unlocked_story(self.engine.doc(), story)?;
         let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
         let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
         let ctx = edit_ctx(author_name, author_date)?;
@@ -246,6 +263,7 @@ impl EditSessionCore {
         let doc = self.engine.doc();
         writable_story(doc, &at.story)?;
         let shape = self.shape_value(&at)?;
+        unlocked_story(doc, &at.story)?;
         let refuse = |reason: &str| EngineError::message(format!("invalid shape: {reason}"));
         let mut source = None;
         // A shape that was read from a file has an ID and a name; a new one has neither yet.

@@ -234,6 +234,7 @@ for (const story of ['body', 'hf:rIdHeader']) {
     const shape = { preset: 'rect', width: 914400, height: 457200, position: { x: 0, y: 0 } } as const;
     act(() => {
       expect(() => bridgeRef.current!.command({ type: 'insertShape', shape: { ...shape, width: 0 } })).toThrow('invalid shape: ');
+      expect(() => bridgeRef.current!.command({ type: 'insertShape', shape: { ...shape, outline: { width: NaN } } })).toThrow('invalid shape: ');
     });
     expect(session.storySegments(story)).toEqual(before);
     act(() => { expect(bridgeRef.current!.command({ type: 'insertShape', shape })).toBe(true); });
@@ -246,6 +247,7 @@ for (const story of ['body', 'hf:rIdHeader']) {
     const inserted = read();
     act(() => {
       expect(() => bridgeRef.current!.command({ type: 'setShape', change: { width: 0 } })).toThrow('invalid shape: ');
+      expect(() => bridgeRef.current!.command({ type: 'setShape', change: { outline: { width: NaN } } })).toThrow('invalid shape: ');
       expect(bridgeRef.current!.command({ type: 'setShape', change: { width: 914400 } })).toBe(false);
       session.addUndoBoundary();
       expect(bridgeRef.current!.command({ type: 'setShape', change: { width: 1828800, wrap: 'square', fill: 'FFC000' } })).toBe(true);

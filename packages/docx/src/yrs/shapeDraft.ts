@@ -124,6 +124,17 @@ export function selectedShape(anchor: YrsLoc | undefined, focus: YrsLoc | undefi
 }
 
 /**
+ * What the engine reads of a shape or a change of one. JSON would turn a number that is not finite into null.
+ * @internal
+ */
+export function shapeJson(shape: ShapeDraft | DocxShapeChange): string {
+  return JSON.stringify(shape, (key, value: unknown) => {
+    if (typeof value === 'number' && !Number.isFinite(value)) throw new Error(`invalid shape: ${key} is not a finite number`);
+    return value;
+  });
+}
+
+/**
  * Why the engine refused a shape, or null for any other error. It refuses before any mutation.
  * @internal
  */

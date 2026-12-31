@@ -65,7 +65,7 @@ import type {
 import { decodeS9Envelope, decodeS9EnvelopeValue } from '../docx/rustParseFacade';
 import { decodeEncodedSelection } from './encodedSelection';
 import type { CollaborationTextInsertion, CollaborationUpdateOrigin } from '../collaboration/types';
-import type { DocxShapeProperties } from './shapeDraft';
+import { shapeJson, type DocxShapeProperties } from './shapeDraft';
 import type { DocxListStoriesResult } from './stories';
 import type {
   DocxEditRefusal,
@@ -1266,10 +1266,11 @@ export function wrapSession(
       )) as YrsReplaceReceipt);
     },
     insertShape: (range, shape, suggesting) => {
+      const json = shapeJson(shape);
       ensureUndo(range.story);
       return mutate(() => JSON.parse(session.insert_shape(
         range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset,
-        JSON.stringify(shape), suggesting?.name, suggesting?.date
+        json, suggesting?.name, suggesting?.date
       )) as YrsReplaceReceipt);
     },
     deleteRange: (range, suggesting) => {
@@ -1474,7 +1475,7 @@ export function wrapSession(
       );
     },
     setShape: (target, change) => {
-      const json = JSON.stringify(change);
+      const json = shapeJson(change);
       if ('id' in target) {
         ensureUndo();
         markDirty('all');

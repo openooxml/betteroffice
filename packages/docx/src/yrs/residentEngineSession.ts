@@ -70,6 +70,7 @@ import { getDocumentWatermark, getHeaderWatermarks } from '../docx/watermarkApi'
 import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '../editor/finalSection';
 import { nativeTabStops, readSectionSnapshot, residentSectionPropertiesAt, sectionMarkKey, withSectionIds, withSectionNames, withSectionSnapshot, type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot } from './residentSections';
 import { pageBreakTarget, splitSection } from './sectionBreak';
+import { shapeJson } from './shapeDraft';
 
 /** @internal */
 export interface ResidentExactPrefixLayout {
@@ -978,7 +979,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     setImageGeometryAt: (at, geometry) => applyCommandMutation(at.story, () =>
       session.set_image_geometry_at(at.story, at.paraId, at.offset, JSON.stringify(geometry))),
     setShape: (target, change) => {
-      const json = JSON.stringify(change);
+      const json = shapeJson(change);
       if ('id' in target) applyFormatting('body', () => session.set_shape(target.id, json));
       else applyCommandMutation(target.story, () => session.set_shape_at(target.story, target.paraId, target.offset, json));
     },
@@ -1015,8 +1016,11 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     }),
     insertLineBreak: (at, author) => applyCommandMutation(at.story, () =>
       JSON.parse(session.insert_line_break(at.story, at.paraId, at.offset, author?.name, author?.date))),
-    insertShape: (range, shape, author) => applyCommandMutation(range.story, () =>
-      JSON.parse(session.insert_shape(...rangeArgs(range), JSON.stringify(shape), author?.name, author?.date))),
+    insertShape: (range, shape, author) => {
+      const json = shapeJson(shape);
+      return applyCommandMutation(range.story, () =>
+        JSON.parse(session.insert_shape(...rangeArgs(range), json, author?.name, author?.date)));
+    },
     replaceRange: (range, text, author) => applyCommandMutation(range.story, () => JSON.parse(author || !text
       ? session.replace_range(...rangeArgs(range), text, author?.name, author?.date)
       : session.edit_text_resident(...rangeArgs(range), text))),
