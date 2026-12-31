@@ -21282,7 +21282,7 @@ mod tests {
                 "line": {"none": false, "color": "#FF0000", "widthEmu": 28575.0},
                 "points": [
                     {"index": 1, "color": "#00FF00", "line": {"none": true}},
-                    {"index": 2, "color": "none"}
+                    {"index": 2, "color": "#FEFFFF00"}
                 ]
             }]}
         });
@@ -21325,7 +21325,7 @@ mod tests {
             assert_eq!(slices.len(), 3);
             assert_eq!(slices[0].1, Some("#FF0000"));
             assert_eq!(slices[1], (Some("#00FF00"), None));
-            assert_eq!(slices[2], (Some("#FFFFFF00"), Some("#FF0000")));
+            assert_eq!(slices[2], (Some("#FEFFFF00"), Some("#FF0000")));
         }
     }
 

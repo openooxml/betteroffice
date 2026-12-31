@@ -16,8 +16,9 @@ pub const CHART_AXIS_COLOR: &str = "#666666";
 pub const CHART_GRID_COLOR: &str = "#D9D9D9";
 pub const CHART_TEXT_COLOR: &str = "#222222";
 pub const CHART_BACKGROUND_COLOR: &str = "#FFFFFF";
-/// The colour a slice or bubble without a fill names.
-pub(super) const NO_FILL: &str = "none";
+/// The colour a slice or bubble without a fill names: a clear one, which readers of a stored chart
+/// that do not know such shapes leave out too, and hardly the clear fill of a file.
+pub(super) const NO_FILL: &str = "#FEFFFF00";
 /// The size Office gives a marker whose `c:marker` names none, in points.
 const DEFAULT_MARKER_PT: f64 = 7.0;
 pub(super) const EMU_PER_PIXEL: f64 = 9525.0;
@@ -2644,9 +2645,7 @@ fn wrap_legend_label<S: PlotSink + ?Sized>(
 }
 
 fn hex(color: &str) -> String {
-    if color == NO_FILL {
-        "#FFFFFF00".to_owned()
-    } else if color.starts_with('#') {
+    if color.starts_with('#') {
         color.to_owned()
     } else {
         format!("#{color}")
@@ -6683,7 +6682,7 @@ mod tests {
                     _ => {}
                 }
             }
-            assert_eq!(shapes, ["#FFFFFF00"; 2], "{kind}");
+            assert_eq!(shapes, [NO_FILL; 2], "{kind}");
             let names = if kind == "pie" { 2 } else { 1 };
             assert_eq!(keys, vec![key; 2 + names], "{kind}");
         }

@@ -477,7 +477,7 @@ mod tests {
         );
         let point = &chart.plot_groups[0].series[0].points.as_ref().unwrap()[0];
         let line = point.line.as_ref().unwrap();
-        assert_eq!((point.color.as_str(), line.none), ("none", false));
+        assert_eq!((point.color.as_str(), line.none), ("#FEFFFF00", false));
         assert_eq!(line.color.as_deref(), Some("#ED7D31"));
         assert_eq!(line.width_emu, Some(28575.0));
     }

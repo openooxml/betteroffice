@@ -373,7 +373,7 @@ pub struct ChartSeries {
     pub categories: Vec<String>,
     #[serde(with = "blank_numbers")]
     pub values: Vec<f64>,
-    /// `none` for the slices or bubbles of a series without a fill.
+    /// Clear for the slices or bubbles of a series without a fill.
     pub color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<f64>,
@@ -434,7 +434,7 @@ pub struct ChartPoint {
     pub index: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explosion: Option<f64>,
-    /// `none` for a slice or bubble without a fill.
+    /// Clear for a slice or bubble without a fill.
     pub color: String,
     /// `c:dPt/c:spPr/a:ln`, overriding the series outline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
