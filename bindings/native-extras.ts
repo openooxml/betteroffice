@@ -38,7 +38,9 @@ export const pptxExtras = {
 } satisfies ExtraReasons<PptxNativeExtras>;
 
 export const docxExtras = {
-  functions: {},
+  functions: {
+    layout_document_json: { reason: 'lays out a measured document without a session; the editor lays out in its session', backs: 'the native package API' },
+  },
   members: {
     EditSession: {
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
@@ -49,8 +51,6 @@ export const docxExtras = {
 } satisfies ExtraReasons<DocxNativeExtras>;
 
 export const docxWasmOnly = {
-  'EditSession.prototype.project_document_json': { reason: 'exposes the WASM document projection for diagnostics', backs: 'the projection parity harness' },
-  'EditSession.prototype.project_story_json': { reason: 'exposes the WASM story projection for diagnostics', backs: 'the projection parity harness' },
   'EditSession.prototype.save_docx_native': { reason: 'exposes the Rust session save for diagnostics', backs: 'the native session save parity test' },
   compare_docx_native: { reason: 'exposes the Rust compare and its native session save for diagnostics', backs: 'the native compare parity test' },
 } satisfies Record<string, Extra>;
@@ -100,7 +100,6 @@ const NAPI_INTERNALS: Record<string, Internal> = { __napiBindingTarget: { reason
 const PANIC_HOOK: Internal = { reason: 'panic-hook installer; runs once when the engine loads' };
 
 const DOCX_WASM_ONLY = {
-  'EditSession.prototype.section_save_plan_json': { reason: 'test-only section save plan parity export', runtimeOnly: true },
   read_fields_in_changes: { reason: 'the editor worker, which runs on the wasm engine, sets it for documents opened alone', runtimeOnly: true },
 } as const satisfies Record<string, Extra>;
 
