@@ -729,6 +729,12 @@
     "resolvedComment": "Comentário resolvido",
     "comment": "Comentário"
   },
+  "connection": {
+    "ended": "A conexão foi interrompida.",
+    "notShared": "As outras pessoas não verão o que você digitar agora.",
+    "saveCopy": "Salve uma cópia primeiro.",
+    "connectAgain": "Conectar novamente"
+  },
   "editor": {
     "toggleCommentsSidebar": "Alternar barra lateral de comentários",
     "showDocumentOutline": "Mostrar estrutura do documento",

@@ -729,6 +729,12 @@
     "resolvedComment": "Comentario resuelto",
     "comment": "Comentario"
   },
+  "connection": {
+    "ended": "Se ha perdido la conexión.",
+    "notShared": "Los demás no verán lo que escriba ahora.",
+    "saveCopy": "Guarde primero una copia.",
+    "connectAgain": "Volver a conectar"
+  },
   "editor": {
     "toggleCommentsSidebar": "Mostrar u ocultar la barra lateral de comentarios",
     "showDocumentOutline": "Mostrar esquema del documento",

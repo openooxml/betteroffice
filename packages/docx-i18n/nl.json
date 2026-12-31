@@ -729,6 +729,12 @@
     "resolvedComment": "Opgeloste opmerking",
     "comment": "Opmerking"
   },
+  "connection": {
+    "ended": "De verbinding is verbroken.",
+    "notShared": "Anderen kunnen niet zien wat u nu typt.",
+    "saveCopy": "Sla eerst een kopie op.",
+    "connectAgain": "Opnieuw verbinden"
+  },
   "editor": {
     "toggleCommentsSidebar": "Zijbalk met opmerkingen in-/uitschakelen",
     "showDocumentOutline": "Documentoverzicht weergeven",

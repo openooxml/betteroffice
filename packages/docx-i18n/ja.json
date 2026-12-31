@@ -729,6 +729,12 @@
     "resolvedComment": "解決済みのコメント",
     "comment": "コメント"
   },
+  "connection": {
+    "ended": "接続が切れました。",
+    "notShared": "これ以降に入力した内容は他のユーザーと共有されません。",
+    "saveCopy": "先にコピーを保存してください。",
+    "connectAgain": "再接続"
+  },
   "editor": {
     "toggleCommentsSidebar": "コメント サイドバーの切り替え",
     "showDocumentOutline": "ドキュメントのアウトラインを表示",

@@ -112,6 +112,12 @@
     "objectSelected": "已選取 {name}",
     "editingText": "正在編輯 {name}"
   },
+  "connection": {
+    "ended": "連線已中斷。",
+    "notShared": "其他人看不到您現在輸入的內容。",
+    "saveCopy": "請先儲存複本。",
+    "connectAgain": "重新連線"
+  },
   "editor": {
     "appLabel": "簡報投影片編輯器",
     "opening": "正在開啟簡報…",

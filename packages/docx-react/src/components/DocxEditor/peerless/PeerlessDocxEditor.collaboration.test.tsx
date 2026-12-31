@@ -444,6 +444,35 @@ test('a pinned id that would reuse held clocks publishes the fresh worker id and
   view.unmount();
 });
 
+for (const worker of [true, false]) {
+  test(`${worker ? 'worker' : 'in-thread'} editor shows how to reconnect when sharing ends`, async () => {
+    setMissingWorkerCapabilitiesForTests([]);
+    let notify!: (event: { status: string; ended?: 'reload' }) => void;
+    const plain = { peers: [], setCursor() {}, onPeers: () => () => {}, ended: 'retry' };
+    const source = {
+      ...plain,
+      onStatus(listener: typeof notify) { notify = listener; return () => {}; },
+      connect() { notify({ status: 'connecting' }); },
+    };
+    const ui = (presence: typeof plain, readOnly = false) => <DefaultDocxEditor experimentalWorkerOpen={worker}
+      showToolbar={false} readOnly={readOnly} collaboration={{ clientId: 41, presence }} />;
+    const view = render(ui(source));
+    const line = await view.findByTestId('connection-ended');
+    expect(line.getAttribute('role')).toBe('status');
+    expect(line.textContent).toContain('What you type now');
+    act(() => view.getByRole('button', { name: 'Connect again' }).click());
+    expect(view.queryByTestId('connection-ended')).toBeNull();
+    act(() => notify({ status: 'disconnected', ended: 'reload' }));
+    expect(view.getByTestId('connection-ended').textContent).toContain('Save a copy first.');
+    expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
+    view.rerender(ui(source, true));
+    expect(view.getByTestId('connection-ended').textContent).not.toContain('Save a copy first.');
+    view.rerender(ui(plain));
+    expect(view.getByTestId('docx-editor')).toBeTruthy();
+    expect(view.queryByTestId('connection-ended')).toBeNull();
+  });
+}
+
 test('the default editor publishes an async replica whose sync reads name the async API and legacySyncApi', async () => {
   mockWorkerEditor();
   const warn = spyOn(console, 'warn').mockImplementation(() => {});

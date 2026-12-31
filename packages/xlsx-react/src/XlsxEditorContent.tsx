@@ -1,5 +1,6 @@
 import { formatConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
+import { ConnectionEnded } from '../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
 import { isEngineTrap } from '../../../shared/office-session/trap';
@@ -3135,6 +3136,8 @@ export function XlsxEditorContent({
           {toolbarContent}
         </div>
       )}
+      {asyncHostRef && collaborationProvider && <ConnectionEnded provider={collaborationProvider}
+        readOnly={readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
       <div ref={dockAreaRef} data-testid="xlsx-workspace" style={workspaceStyles.workspace}>
         {renderDock('left')}
         <div style={workspaceStyles.center}>

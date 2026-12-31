@@ -220,6 +220,12 @@
     "moveSheetLeft": "Sposta a sinistra",
     "moveSheetRight": "Sposta a destra"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "appLabel": "Editor di fogli di calcolo",
     "demoCellText": "OpenOOXML xlsx",

@@ -729,6 +729,12 @@
     "resolvedComment": "הערה שנפתרה",
     "comment": "הערה"
   },
+  "connection": {
+    "ended": "החיבור נותק.",
+    "notShared": "האחרים לא יראו את מה שתקליד עכשיו.",
+    "saveCopy": "שמור תחילה עותק.",
+    "connectAgain": "התחבר מחדש"
+  },
   "editor": {
     "toggleCommentsSidebar": "הצג/הסתר סרגל הערות",
     "showDocumentOutline": "הצג מתווה מסמך",

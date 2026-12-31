@@ -729,6 +729,12 @@
     "resolvedComment": "تعليق تم حلّه",
     "comment": "تعليق"
   },
+  "connection": {
+    "ended": "انقطع الاتصال.",
+    "notShared": "لن يرى الآخرون ما تكتبه الآن.",
+    "saveCopy": "احفظ نسخة أولًا.",
+    "connectAgain": "إعادة الاتصال"
+  },
   "editor": {
     "toggleCommentsSidebar": "تبديل الشريط الجانبي للتعليقات",
     "showDocumentOutline": "إظهار المخطط التفصيلي للمستند",

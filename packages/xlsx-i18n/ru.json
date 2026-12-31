@@ -220,6 +220,12 @@
     "moveSheetLeft": "Переместить влево",
     "moveSheetRight": "Переместить вправо"
   },
+  "connection": {
+    "ended": "Подключение прервано.",
+    "notShared": "Другие участники не увидят то, что вы сейчас вводите.",
+    "saveCopy": "Сначала сохраните копию.",
+    "connectAgain": "Подключиться снова"
+  },
   "editor": {
     "appLabel": "Редактор электронных таблиц",
     "demoCellText": "OpenOOXML xlsx",
