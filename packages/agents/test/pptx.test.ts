@@ -939,7 +939,7 @@ test('PPTX slide property proposals expose layout mappings, backgrounds, refs an
     deck.reject(painted.id);
     const moved = deck.propose({ author: 'agent', edits: [{ type: 'moveSlide', slideId: second.slideId, afterSlideId: null }, hide] });
     expect(moved.changes.map(change => [change.slide, change.kind])).toEqual([[1, 'moved'], [1, 'hidden']]);
-    expect((await deck.accept(moved.id)).receipt.changedSlides).toBe(1);
+    expect((await deck.accept(moved.id)).receipt).toMatchObject({ changedSlides: 1 });
     expect(handle.snapshot().slides.map(candidate => candidate.hidden === true)).toEqual([true, false]);
     handle.undo();
     handle.undo();
