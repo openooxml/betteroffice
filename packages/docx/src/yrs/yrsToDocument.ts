@@ -271,27 +271,34 @@ interface BreakRevision {
   info: TrackedChangeInfo;
 }
 
-/** The breaks of a paragraph that holds one in a tracked change or a hyperlink, as the file was opened. */
-interface OpenedBreaks {
-  /** One character per story unit of the paragraph. */
+/** The text of a paragraph or of a control in it, one character per story unit. */
+interface OpenedText {
   text: string;
-  /** `changes` are those a break stands in, the outer one first, each with its units. */
+}
+
+/** What a break stands in: a tracked change with its units, a link, or a control with the offset in its text. */
+type BreakHolder =
+  | { type: 'change'; change: BreakRevision; from: number; to: number }
+  | { type: 'link'; link: Hyperlink }
+  | { type: 'control'; content: OpenedText; offset: number };
+
+/** The breaks of a paragraph that holds one in a tracked change, a link or a control, as the file was opened. */
+interface OpenedBreaks extends OpenedText {
   breaks: Array<{
     offset: number;
     type: BlockBreakKind;
-    changes: Array<BreakRevision & { from: number; to: number }>;
-    link?: Hyperlink;
-    /** The units of the link around a break the story does not hold: one in a link inside a change. */
+    /** The outer one first. */
+    holders: BreakHolder[];
+    /** The units around a break the story does not hold: one in a link or control inside a change. */
     unseen?: { from: number; to: number };
   }>;
 }
 
-/** Where a break stands now, and the units beside it that tell whether a change of it still stands. */
+/** Where a break stands now. The units beside it tell whether a change of it still stands. */
 interface BreakPlace {
   at: number;
   type: BlockBreakKind;
-  changes: Array<BreakRevision & { beside: number[] }>;
-  link?: Hyperlink;
+  holders: Array<BreakHolder & { beside?: number[] }>;
 }
 
 interface OriginalRunBoundary {
@@ -311,7 +318,7 @@ interface LiveParagraphBreaks {
   leading: readonly BlockBreakKind[];
   trailing: readonly BlockBreakKind[];
   leadingPage: boolean;
-  /** The places of all breaks of a paragraph of `units` with one in a tracked change or a hyperlink, when they are known. */
+  /** The places of all breaks of a paragraph of `units` with one in a tracked change, a link or a control, when they are known. */
   places?: { units: number; breaks: BreakPlace[] };
 }
 
@@ -2142,86 +2149,123 @@ function runEntryText(entry: RunContent): string | null {
 }
 
 /**
- * The breaks `paragraph` was opened with when one is in a tracked change or a hyperlink, or when
- * `marked`; undefined when its units are not known.
+ * The breaks `paragraph` was opened with when one is in a tracked change, a link or a control, or
+ * when `marked`; undefined when its units are not known.
  */
 function openedBreaks(paragraph: Paragraph | undefined, marked: boolean): OpenedBreaks | undefined {
   const recorded = paragraph && projectedBlocks.get(paragraph)?.opened;
   if (recorded) return recorded;
-  const holds = (child: ParagraphContent): boolean =>
-    isTrackedWrapper(child) ? (child.content as ParagraphContent[]).some((entry) => entry.type === 'run' ? holdsBreak(entry) : holds(entry))
-      : child.type === 'hyperlink' && child.children.some((entry) => entry.type === 'run' && holdsBreak(entry));
-  const holdsBreak = (run: Run) => run.content.some(isFlowBreak);
-  if (!paragraph || !(marked || paragraph.content.some(holds))) return undefined;
-  let text = '';
+  const holds = (child: ParagraphContent): boolean => child.type === 'run' ? child.content.some(isFlowBreak)
+    : child.type === 'hyperlink' ? child.children.some((entry) => entry.type === 'run' && holds(entry))
+      : (isTrackedWrapper(child) || child.type === 'inlineSdt') && (child.content as ParagraphContent[]).some(holds);
+  if (!paragraph || !(marked || paragraph.content.some((child) => child.type !== 'run' && holds(child)))) return undefined;
+  const top: OpenedText = { text: '' };
   let known = true;
   const breaks: OpenedBreaks['breaks'] = [];
-  const append = (units: string | null): void => {
+  const append = (into: OpenedText, units: string | null): void => {
     known &&= units !== null;
-    text += units ?? '';
+    into.text += units ?? '';
   };
-  const read = (child: ParagraphContent, changes: BreakRevision[], link?: Hyperlink): void => {
+  const read = (child: ParagraphContent, into: OpenedText, holders: BreakHolder[]): void => {
+    const changed = holders.some(({ type }) => type === 'change');
+    const from = into.text.length;
+    const first = breaks.length;
     if (child.type === 'run') {
       for (const entry of child.content) {
-        if (isFlowBreak(entry)) {
-          breaks.push({
-            offset: text.length, type: entry.breakType, link,
-            changes: changes.map((change) => ({ ...change, from: 0, to: 0 })),
-          });
-        }
-        append(runEntryText(entry));
+        if (isFlowBreak(entry)) breaks.push({
+          offset: top.text.length, type: entry.breakType,
+          holders: holders.map((holder) => holder.type === 'control' && holder.content === into ? { ...holder, offset: into.text.length } : holder),
+        });
+        append(into, runEntryText(entry));
       }
     } else if (child.type === 'hyperlink') {
-      const from = text.length;
-      const first = breaks.length;
       for (const { child: entry, shown } of linkUnits(child)) {
-        if (entry.type === 'run' && !shown) read(entry, changes, child);
-        else append('\uFFFC'.repeat(shown ? 1 : linkChildLength(entry)));
+        if (entry.type === 'run' && !shown) read(entry, into, [...holders, { type: 'link', link: child }]);
+        else append(into, '\uFFFC'.repeat(shown ? 1 : linkChildLength(entry)));
       }
-      if (changes.length > 0) for (const entry of breaks.slice(first)) entry.unseen = { from, to: text.length };
+    } else if (child.type === 'inlineSdt') {
+      const content: OpenedText = { text: '' };
+      for (const entry of child.content as ParagraphContent[]) read(entry, content, [
+        ...holders.map((holder) => holder.type === 'control' && holder.content === into ? { ...holder, offset: from } : holder),
+        { type: 'control', content, offset: 0 },
+      ]);
+      append(into, '\uFFFC');
     } else if (isTrackedWrapper(child)) {
-      const from = text.length;
-      const first = breaks.length;
-      const inner = [...changes, { type: child.type, info: child.info }];
-      for (const entry of child.content as ParagraphContent[]) read(entry, inner);
-      for (const entry of breaks.slice(first)) Object.assign(entry.changes[changes.length]!, { from, to: text.length });
+      const holder: BreakHolder = { type: 'change', change: { type: child.type, info: child.info }, from, to: from };
+      for (const entry of child.content as ParagraphContent[]) read(entry, into, [...holders, holder]);
+      holder.to = into.text.length;
       // Without a unit of the move nothing tells which side of its range marks the break is on.
-      known &&= breaks.length === first || from < text.length || child.type === 'insertion' || child.type === 'deletion';
-    } else if (changes.length > 0 && isField(child)) append(fieldsInChanges ? '\uFFFC' : '');
+      known &&= breaks.length === first || from < holder.to || child.type === 'insertion' || child.type === 'deletion';
+    } else if (changed && isField(child)) append(into, fieldsInChanges || into !== top ? '\uFFFC' : '');
     else {
       known &&= flowTokens([child]).every((token) => token === 'visible');
-      append(storyText(child));
+      append(into, storyText(child));
+    }
+    if (changed && (child.type === 'hyperlink' || child.type === 'inlineSdt')) {
+      for (const entry of breaks.slice(first)) {
+        entry.unseen = into === top ? { from, to: into.text.length } : { from: top.text.length, to: top.text.length + 1 };
+      }
     }
   };
-  for (const child of paragraph.content) read(child, []);
-  return known && breaks.length > 0 ? { text, breaks } : undefined;
+  for (const child of paragraph.content) read(child, top, []);
+  return known && breaks.length > 0 ? { text: top.text, breaks } : undefined;
 }
 
-/** The tracked changes around the story unit `unit` of `content`. */
-function changesAround(content: readonly ParagraphContent[], unit: number): TrackedWrapper[] {
-  let start = 0;
-  for (const child of content) {
-    const end = start + paragraphContentLength(child);
-    if (unit < end) return isTrackedWrapper(child) ? [child, ...changesAround(child.content as ParagraphContent[], unit - start)] : [];
-    start = end;
-  }
-  return [];
+/** Whether `change` is around the units `beside` of `content`. A break alone in its change has no such unit, and stays in it. */
+function changeStands(content: readonly ParagraphContent[], change: BreakRevision, beside: readonly number[]): boolean {
+  const around = (nodes: readonly ParagraphContent[], unit: number): boolean => {
+    let start = 0;
+    for (const child of nodes) {
+      const end = start + paragraphContentLength(child);
+      if (unit < end) return isTrackedWrapper(child) && (child.type === change.type && sameRevision(child.info, change.info) ||
+        around(child.content as ParagraphContent[], unit - start));
+      start = end;
+    }
+    return false;
+  };
+  return beside.every((unit) => around(content, unit));
 }
 
-/** `content` with a break `at` story units in, inside `changes` and `link` where those stand; null inside content that cannot be split. */
-function withBreakAt(
-  content: readonly ParagraphContent[], at: number, type: BlockBreakKind, changes: readonly BreakRevision[], link: Hyperlink | undefined
+/** `content` of a control with a break of it at its opened place, in `holders` as far as they still stand; null when it cannot be split there. */
+function withControlBreak(
+  content: readonly ParagraphContent[], type: BlockBreakKind, { content: { text }, offset }: BreakHolder & { type: 'control' }, holders: readonly BreakHolder[]
 ): ParagraphContent[] | null {
-  const [change, ...inner] = changes;
+  const live = content.map((child) => storyText(child) ?? '\uFFFC'.repeat(paragraphContentLength(child))).join('');
+  const alignment = textAlignment(text, live, true);
+  const now = (at: number) => mapRecordedOffset(at, text, live, alignment);
+  const at = now(offset);
+  const next = holders.findIndex((holder) => holder.type === 'control');
+  return withBreakAt(content, at, type, holders.filter((holder, index) => {
+    if (holder.type !== 'change' || (next >= 0 && index > next) || holder.from === holder.to) return true;
+    const [from, to] = [now(holder.from), now(holder.to)];
+    const beside = next >= 0 ? [at] : [...(at > from ? [at - 1] : []), ...(at < to ? [at] : [])];
+    return from < to && changeStands(content, holder.change, beside);
+  }));
+}
+
+/** `content` with a break `at` story units in, inside `holders`; null inside content that cannot be split. */
+function withBreakAt(
+  content: readonly ParagraphContent[], at: number, type: BlockBreakKind, holders: readonly BreakHolder[]
+): ParagraphContent[] | null {
+  const holder = holders[0];
+  const control = holders.findIndex((entry) => entry.type === 'control');
   let start = 0;
   for (const [index, child] of content.entries()) {
     const end = start + paragraphContentLength(child);
     let held: ParagraphContent | null | undefined;
-    if (start <= at && at <= end) {
-      if (change && isTrackedWrapper(child) && child.type === change.type && sameRevision(child.info, change.info)) {
-        const nested = withBreakAt(child.content as ParagraphContent[], at - start, type, inner, link);
-        held = nested && { ...child, content: nested } as TrackedWrapper;
-      } else if (!change && link && child.type === 'hyperlink' && hyperlinkTarget(child) === hyperlinkTarget(link)) {
+    if (start <= at && (control < 0 ? at <= end : at < end)) {
+      if (isTrackedWrapper(child)) {
+        const own = holder?.type === 'change' && child.type === holder.change.type && sameRevision(child.info, holder.change.info);
+        if (own || control >= 0) {
+          const nested = withBreakAt(child.content as ParagraphContent[], at - start, type, own ? holders.slice(1) : holders);
+          held = nested && { ...child, content: nested } as TrackedWrapper;
+        }
+      } else if (control >= 0) {
+        const nested = child.type === 'inlineSdt'
+          ? withControlBreak(child.content as ParagraphContent[], type, holders[control] as BreakHolder & { type: 'control' }, holders.slice(control + 1))
+          : null;
+        held = nested && { ...child, content: nested } as InlineSdt;
+      } else if (holder?.type === 'link' && child.type === 'hyperlink' && hyperlinkTarget(child) === hyperlinkTarget(holder.link)) {
         const parts = splitItems<HyperlinkContent>(child.structuredChildren ?? child.children, at - start, linkChildLength,
           (entry, offset) => entry.type === 'run' ? splitContent(entry, offset) as Split<Run> | null : null);
         held = parts && linkPart(child, [...parts[0], { type: 'run', content: [{ type: 'break', breakType: type }] }, ...parts[1]]);
@@ -2231,27 +2275,20 @@ function withBreakAt(
     start = end;
   }
   const parts = splitItems(content, at, paragraphContentLength, splitContent);
-  return parts && parts[2] === at ? [...parts[0], trackedBreakContent(type, changes), ...parts[1]] : null;
+  return parts && parts[2] === at
+    ? [...parts[0], trackedBreakContent(type, holders.flatMap((entry) => entry.type === 'change' ? [entry.change] : [])), ...parts[1]]
+    : null;
 }
 
-/**
- * `content` with its breaks at `places`: in each change while the units beside them are, outside
- * it once none is, and as it is when that is not clear.
- */
+/** `content` with its breaks at `places`, in each change while the units beside them are, or as it is when it cannot be split there. */
 function withOpenedBreaks(
   content: ParagraphContent[], { units, breaks: places }: NonNullable<LiveParagraphBreaks['places']>
 ): ParagraphContent[] {
   if (content.reduce((sum, child) => sum + paragraphContentLength(child), 0) !== units) return content;
   let placed = content;
-  for (const { at, type, changes, link } of [...places].reverse()) {
-    const standing: BreakRevision[] = [];
-    for (const change of changes) {
-      const inside = change.beside.map((unit) => changesAround(content, unit).some((around) =>
-        around.type === change.type && sameRevision(around.info, change.info)));
-      if (inside.every(Boolean)) standing.push(change);
-      else if (inside.some(Boolean)) return content;
-    }
-    const next = withBreakAt(placed, at, type, standing, link);
+  for (const { at, type, holders } of [...places].reverse()) {
+    const next = withBreakAt(placed, at, type, holders.filter((holder) =>
+      holder.type !== 'change' || !holder.beside || changeStands(content, holder.change, holder.beside)));
     if (!next) return content;
     placed = next;
   }
@@ -5366,31 +5403,40 @@ class SaveContext {
     };
     const places: BreakPlace[] = [];
     for (const entry of breaks) {
-      const { offset, type, changes, link, unseen } = entry;
+      const { offset, type, unseen } = entry;
       if (unseen ? (unit(offset - 1, unseen.from - 1) ?? unit(offset, unseen.to)) === undefined : !kept.has(entry)) continue;
-      const first = leading === 1 && entry === seen[0];
-      const closing = offset === text.length;
+      const inside = entry.holders.findIndex((holder) => holder.type === 'control');
+      const control = inside < 0 ? undefined : unit(offset, offset + 1);
       const before = unit(offset - 1, -1);
       const after = unit(offset, text.length);
       // The story holds a break that closed its paragraph behind it: words typed at the end stand in front.
-      const at = first ? 0 : closing ? now.length : after ?? (before ?? -1) + 1;
-      const place: BreakPlace = { at, type, link, changes: [] };
-      for (const { from, to, ...change } of changes) {
-        const beside = [unit(offset - 1, from - 1), unit(offset, to)].filter((found) => found !== undefined);
-        if (from < to && beside.length === 0) return undefined;
-        place.changes.push({ ...change, beside });
+      const at = leading === 1 && entry === seen[0] && inside < 0 ? 0 : offset === text.length ? now.length : after ?? (before ?? -1) + 1;
+      const holders: BreakPlace['holders'] = [];
+      for (const [index, holder] of entry.holders.entries()) {
+        if (inside >= 0 && index >= inside) {
+          if (control !== undefined) holders.push(holder);
+        } else if (holder.type !== 'change') holders.push(holder);
+        else {
+          const beside = inside >= 0 ? [control] : [unit(offset - 1, holder.from - 1), unit(offset, holder.to)];
+          const live = beside.filter((found) => found !== undefined);
+          if (holder.from === holder.to || live.length > 0) holders.push({ ...holder, beside: live });
+        }
       }
       const stamp = kept.get(entry);
       for (const [key, kind, type, move] of [
         ['ins', 'insertion', 'insertion', 'moveTo'], ['del', 'deletion', 'deletion', 'moveFrom'],
       ] as const) {
         const info = trackedInfo(stamp?.[key], false, mappedRevisionId(stamp?.[key], kind, this.revisionIds));
-        if (!info || place.changes.some((change) => change.type === type || change.type === move)) continue;
-        const change = { type: asObject(stamp?.[key])?.isMovePair === true ? move : type, info, beside: [] };
-        if (key === 'ins') place.changes.unshift(change);
-        else place.changes.push(change);
+        if (!info || holders.some((holder) => holder.type === 'change' && (holder.change.type === type || holder.change.type === move))) continue;
+        const holder: BreakHolder = {
+          type: 'change', change: { type: asObject(stamp?.[key])?.isMovePair === true ? move : type, info }, from: 0, to: 0,
+        };
+        // A link holds no change here: the change goes around it.
+        const link = holders.findIndex((entry) => entry.type === 'link');
+        if (link < 0) holders.push(holder);
+        else holders.splice(link, 0, holder);
       }
-      places.push(place);
+      places.push({ at, type, holders });
     }
     return places.length > 0 ? { units: now.length, breaks: places } : undefined;
   }
