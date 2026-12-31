@@ -1869,6 +1869,7 @@ impl DeckSession {
                     }
                     EditStep::UngroupShapes { target } => Some(EditTarget::Shape(target.clone())),
                     EditStep::SetSlideSize { .. } => Some(EditTarget::Deck),
+                    EditStep::SetParagraphBullet { target, .. } => Some(target.clone().into()),
                     _ => None,
                 };
                 if let Some(target) = unshared.filter(|_| self.is_collaborative()) {

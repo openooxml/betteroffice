@@ -1424,6 +1424,67 @@ fn an_empty_last_paragraph_gets_room_for_its_marker() {
 }
 
 
+#[test]
+fn a_shared_deck_refuses_a_list_marker_and_brings_no_earlier_one_back() {
+    for taken_back in [false, true] {
+        let session = open_fixture();
+        let (slide, shape, story) = first_story(&session.snapshot().unwrap());
+        let file = session.story(&story).unwrap();
+        session
+            .set_paragraph_bullet(&context(), &story, 0, 0, Some(&numbers(1)))
+            .unwrap();
+        assert!(!taken_back || session.undo());
+        let shown = session.story(&story).unwrap();
+        assert_eq!(shown == file, taken_back);
+        session.set_collaborative().unwrap();
+        let refused = EditError::CollaborativeStructureOperation.to_string();
+        for bullet in [None, Some(&numbers(1)), Some(&Bullet::None)] {
+            let error = session
+                .set_paragraph_bullet(&context(), &story, 0, 0, bullet)
+                .unwrap_err();
+            assert_eq!(error.to_string(), refused);
+        }
+        let steps = serde_json::json!([{
+            "op": "setParagraphBullet",
+            "target": {
+                "kind": "range", "slideId": slide, "shapeId": shape,
+                "storyId": story, "start": 0, "end": 0,
+            },
+            "bullet": null,
+        }]);
+        let request = serde_json::json!({"expectVersion": session.version(), "steps": steps});
+        let request: EditRequest = serde_json::from_value(request).unwrap();
+        for refusal in [
+            session.validate_edits(&request).unwrap().unwrap_err(),
+            session.apply_edits(&request).unwrap().unwrap_err(),
+        ] {
+            assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+            assert_eq!(refusal.failure.message, refused);
+        }
+        assert!(!session.undo());
+        assert!(!session.redo());
+        assert_eq!(session.story(&story).unwrap(), shown);
+    }
+}
+
+#[test]
+fn only_a_deck_with_a_new_list_marker_asks_for_this_release() {
+    let session = open_fixture();
+    let (_, _, story) = first_story(&session.snapshot().unwrap());
+    let set = |bullet: Option<&Bullet>, end: u32| {
+        session.set_paragraph_bullet(&context(), &story, 0, end, bullet)
+    };
+    set(None, 0).unwrap();
+    set(Some(&numbers(0)), 0).unwrap_err();
+    set(Some(&numbers(1)), u32::MAX).unwrap_err();
+    assert_eq!(stored_version(&session), 2.5);
+    set(Some(&numbers(1)), 0).unwrap();
+    assert_eq!(stored_version(&session), 2.6);
+    assert!(session.undo());
+    assert_eq!(stored_version(&session), 2.6);
+    assert_eq!(stored_version(&reopen(&session)), 2.5);
+}
+
 const PRESENTATION: &str = "ppt/presentation.xml";
 const STANDARD: SlideSize = SlideSize {
     width: 9_144_000,

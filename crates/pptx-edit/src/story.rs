@@ -1610,6 +1610,10 @@ impl DeckSession {
         end: u32,
         bullet: Option<&pptx_parse::Bullet>,
     ) -> EditResult<TextReceipt> {
+        // Peers on the previous release save the marker without its indent and font.
+        if self.is_collaborative() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
         let bullet = bullet.map(checked_bullet).transpose()?;
         let json = bullet
             .as_ref()
@@ -1649,9 +1653,15 @@ impl DeckSession {
                 })
                 .collect::<Vec<_>>()
         })?;
+        {
+            let txn = self.doc.transact();
+            check_text_bounds(&story_ref(&txn, story_id)?, &txn, start, end)?;
+        }
+        if bullet.is_some() {
+            self.raise_version()?;
+        }
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
-        check_text_bounds(&story, &txn, start, end)?;
         let text = text_in_range(&story, &txn, start, end);
         let every = paragraph_projections(&story, &txn, story_id);
         for pilcrow in selected_pilcrows(&story, &txn, story_id, start, end) {
@@ -1669,6 +1679,8 @@ impl DeckSession {
                 .and_then(|index| margins.get(index).copied().flatten());
             set_margins(&pilcrow, &mut txn, margins);
         }
+        drop(txn);
+        self.drop_history_when_shared();
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
             start,
