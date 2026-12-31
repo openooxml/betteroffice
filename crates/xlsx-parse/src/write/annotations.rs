@@ -395,7 +395,7 @@ impl Follower<'_> {
         Ok(splice(source, edits))
     }
 
-    /// Moves the ranges and records the first range's anchor before and after the edit.
+    /// Moves the ranges and records the cell its formulas count from before and after the edit.
     fn sqref(
         &self,
         validation: &mut Validation,
@@ -415,26 +415,20 @@ impl Follower<'_> {
             return Ok(());
         }
         let mut changed = false;
-        let mut first = None;
-        let mut moved = Vec::new();
+        let (mut ranges, mut moved) = (Vec::new(), Vec::new());
         for range in value.split_whitespace() {
             let range = CellRange::parse_a1(range).map_err(|_| Refusal::Unreadable)?;
-            first.get_or_insert(range.start);
             let after = moved_range(axes, range)?;
             changed |= after != Some(range);
+            ranges.push(range);
             moved.extend(after);
         }
-        if let (Some(before), Some(after)) = (first, moved.first()) {
+        let corners = CellRange::corner_of(&ranges).zip(CellRange::corner_of(&moved));
+        if let Some((before, after)) = corners {
             let after = CellRef {
-                row: axes
-                    .rows
-                    .source(after.start.row)
-                    .ok_or(Refusal::Unreadable)?,
-                col: axes
-                    .cols
-                    .source(after.start.col)
-                    .ok_or(Refusal::Unreadable)?,
-                ..after.start
+                row: axes.rows.source(after.row).ok_or(Refusal::Unreadable)?,
+                col: axes.cols.source(after.col).ok_or(Refusal::Unreadable)?,
+                ..after
             };
             validation.anchors = Some(Anchors { before, after });
         } else {
@@ -1198,7 +1192,7 @@ mod tests {
             axes: Some(&axes),
             sheets: &Vec::new(),
         };
-        for (sqref, formula) in [("C3 C1:C2", "SUM($B$2:B3)"), ("C3 C6:C7", "SUM(4:$5)")] {
+        for (sqref, formula) in [("C3:C4", "SUM(B5:B$5)"), ("C3 C6:C7", "SUM(4:$5)")] {
             let xml = format!(
                 "<dataValidations count=\"1\"><dataValidation type=\"custom\" sqref=\"{sqref}\">\
                  <formula1>{formula}</formula1></dataValidation></dataValidations>"

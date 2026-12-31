@@ -15,7 +15,6 @@ interface Comparison {
   sources: { href: string; label: string }[];
   price: ReactNode;
   freeHere: Row[];
-  theirsOnly: Row[];
   both: string[];
   open: ReactNode;
 }
@@ -33,7 +32,6 @@ const COMPARISONS: Partial<Record<Site["key"], Comparison>> = {
     freeHere: [
       { feature: "Tracked changes", ours: <a href="/#tracked-changes" className="textlink">Suggest, accept, reject</a>, theirs: PAID },
       { feature: "Comments", ours: <a href="/#comments" className="textlink">Add, answer, resolve, delete, save</a>, theirs: PAID },
-      { feature: "Comparing two documents", ours: <a href={`${DOCS}/docs/javascript`} className="textlink">One function, the result is a file with tracked changes</a>, theirs: PAID },
       { feature: "Live collaboration", ours: <a href="/#collaboration" className="textlink">With the cursors of the others</a>, theirs: PAID },
       {
         feature: "Collaboration server",
@@ -41,11 +39,7 @@ const COMPARISONS: Partial<Record<Site["key"], Comparison>> = {
         theirs: `${PAID}, you host it`,
       },
       { feature: "Editing from code", ours: <a href="/#agents" className="textlink">Typed edits and proposals, for programs and agents</a>, theirs: PAID },
-    ],
-    theirsOnly: [
-      { feature: "Vue editor", ours: "No. React only; the engine package needs no framework", theirs: "Yes, free" },
-      { feature: "PDF export", ours: "Not in the browser packages", theirs: PAID },
-      { feature: "Hyphenation", ours: "No", theirs: PAID },
+      { feature: "Comparing two documents", ours: <a href={`${DOCS}/docs/javascript`} className="textlink">One function for changes inside paragraphs, the result has tracked changes</a>, theirs: PAID },
     ],
     both: ["Open and save .docx files", "Text, tables, pictures, links and lists", "A finished React editor", "Export to Markdown", "Apache-2.0 for the free part"],
     open: "Both projects can connect an agent through MCP. Their price page does not say in which plan. Here the server is in the free agents package.",
@@ -58,11 +52,6 @@ const COMPARISONS: Partial<Record<Site["key"], Comparison>> = {
       { feature: "Live collaboration", ours: <a href="/#collaboration" className="textlink">Others see your slide and the shape you selected</a>, theirs: PAID },
       { feature: "Editing from code", ours: <a href="/#agent-proposals" className="textlink">Typed edits, for programs and agents</a>, theirs: PAID },
       { feature: "Comments from code", ours: <a href="/#comments" className="textlink">Read, add, answer, resolve</a>, theirs: PAID },
-    ],
-    theirsOnly: [
-      { feature: "Comment controls in the editor", ours: "No. Comments work from code only", theirs: PAID },
-      { feature: "Vue editor", ours: "No. React only; the engine package needs no framework", theirs: "Yes, free" },
-      { feature: "PDF export", ours: "No", theirs: `${PAID}, on Node.js` },
     ],
     both: ["Open, edit and save .pptx files", "Text, shapes, pictures, tables and notes", "A finished React editor", "Slides as PNG pictures", "Apache-2.0 for the free part"],
     open: "Their pages show the paid editing interface inside an agent's tools. They do not mention MCP. Here an MCP server is in the free agents package.",
@@ -133,14 +122,20 @@ export function Compare({ site }: { site: Site }) {
               </tr>
             </thead>
             <Rows title="Free here, paid there" rows={comparison.freeHere} />
-            <Rows title="They have it, we do not" rows={comparison.theirsOnly} />
             <Rows title="Free in both" rows={comparison.both.map((feature) => ({ feature, ours: "Yes", theirs: "Yes" }))} />
           </table>
+          <p className="prose mt-head">
+            This page is about price. It is not a full list of either editor: their free part and their paid plan both contain more than these
+            rows. See{" "}
+            <a href={comparison.sources[0]!.href} rel="nofollow">
+              {comparison.sources[0]!.label}
+            </a>{" "}
+            and <a href={DOCS}>our documentation</a>.
+          </p>
         </div>
       </section>
       <Section id="choose" heading="How to choose">
         <div className="prose">
-          <p>If one of the things we do not have decides it for you, take their editor.</p>
           <p>
             For collaboration you bring two things yourself with ours: the connection between the people, and their sign-in. {comparison.open}
           </p>

@@ -282,9 +282,9 @@ whole-table replacements `setCharts`, `setConditionalFormats`,
 the same names, with the same arguments. Formulas that depend on moved cells
 are rewritten and recalculated. A collaborative workbook accepts freeze panes,
 merges, single-range hyperlinks, single defined names, added and removed
-conditional formats and data validations, filters and sheets added at the end, and refuses the other
-structural ops (row and column inserts and deletes, other sheet changes and
-charts) with
+conditional formats, filters and sheets added at the end, and refuses the other
+structural ops (row and column inserts and deletes, data validations, other
+sheet changes and charts) with
 `CollaborativeStructureError`. `undo` raises it too when undoing an added sheet
 would remove another collaborator's edits. An op the engine refuses raises
 `OperationError`; both carry the message TypeScript throws.

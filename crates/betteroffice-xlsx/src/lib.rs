@@ -29,6 +29,7 @@ mod sheet_json;
 mod snapshot;
 mod sorted_json;
 mod structured;
+mod table_rows;
 mod types;
 mod workbook;
 

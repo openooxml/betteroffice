@@ -1,5 +1,5 @@
 import type { YrsAuthor, YrsInlineFormatDelta, YrsSession, YrsStoryRange, YrsTableRange } from './index';
-import { tableAnchors, type TablePayload } from './storyPlainText';
+import { cellsInRange, tableAnchors, type TablePayload } from './storyPlainText';
 
 /** A run mark the selection context reports as on, off or mixed. @internal */
 export type YrsToggledMark = 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript';
@@ -7,13 +7,7 @@ export type YrsToggledMark = 'bold' | 'italic' | 'underline' | 'strike' | 'super
 function selectedCells(reader: Pick<YrsSession, 'tablePayload'>, cells: YrsTableRange) {
   const payload = reader.tablePayload(cells.anchor.story, cells.anchor.tableIndex);
   if (!payload || !Array.isArray(payload.rows)) return [];
-  const top = Math.min(cells.anchor.row, cells.head.row);
-  const bottom = Math.max(cells.anchor.row, cells.head.row);
-  const left = Math.min(cells.anchor.column, cells.head.column);
-  const right = Math.max(cells.anchor.column, cells.head.column);
-  return tableAnchors(payload as unknown as TablePayload).anchors.filter((cell) =>
-    cell.row <= bottom && cell.row + cell.rowspan > top &&
-    cell.column <= right && cell.column + cell.colspan > left);
+  return cellsInRange(tableAnchors(payload as unknown as TablePayload).anchors, cells);
 }
 
 /** Whether the caret belongs to a cell covered by a multi-cell selection. @internal */
