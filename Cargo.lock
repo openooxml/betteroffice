@@ -438,6 +438,7 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-fonts",
+ "betteroffice-ooxml-pdf",
  "betteroffice-opc",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
@@ -526,6 +527,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-metafile",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-pptx-edit",
