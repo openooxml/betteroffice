@@ -28,7 +28,7 @@ export declare class PptxDocument {
   rejectProposalJson(args: string): string
   get clientId(): number
   snapshotJson(): string
-  changeSnapshotJson(publish: boolean): string
+  changeSnapshotJson(slideId?: string | undefined | null): string
   sessionMetadataJson(): string
   documentVersion(): string
   readContentJson(request: string): string
