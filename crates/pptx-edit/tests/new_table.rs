@@ -1,11 +1,12 @@
 use pptx_edit::{
     DeckSession, EditCtx, EditError, EditFailureCode, EditOutcome, EditRequest, EditTarget,
-    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeSnapshot, TableDraft,
-    TableInsertPosition, TextParagraphDraft, TextRunDraft, TextRunSnapshot, TextStyle,
+    PresetShapeDraft, ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeSnapshot,
+    TableDraft, TableInsertPosition, TextParagraphDraft, TextRunDraft, TextRunSnapshot, TextStyle,
     TextStylePatch,
 };
 use pptx_parse::{GraphicFrameData, Table};
 use serde_json::{Value, json};
+use yrs::{Map, ReadTxn, Transact};
 
 const DECK: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 const STYLE: &str = "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}";
@@ -405,7 +406,8 @@ fn undo_and_redo_bring_no_new_table_into_a_shared_session() {
     };
     type Step = fn(&DeckSession, &str);
     let ways: [(&str, usize, Step); 5] = [
-        ("behind a step without effect", 0, |deck, slide| {
+        ("behind an emptied step", 0, |deck, slide| {
+            let other = open(922).0;
             let slides = deck.snapshot().unwrap().slides;
             let mut shapes = slides.iter().flat_map(|slide| &slide.shapes);
             let story = shapes.find_map(|shape| shape.text_stories.first()).unwrap();
@@ -415,9 +417,13 @@ fn undo_and_redo_bring_no_new_table_into_a_shared_session() {
             deck.add_undo_barrier();
             deck.insert_text(&local(), &story.id, 0, "x", &TextStyle::default())
                 .unwrap();
-            deck.add_undo_barrier();
-            deck.delete_text(&local(), &story.id, 0, 1).unwrap();
-            assert!(deck.undo() && deck.undo() && deck.redo());
+            other
+                .apply_update_v1(&deck.encode_state_as_update_v1())
+                .unwrap();
+            other.delete_text(&local(), &story.id, 0, 1).unwrap();
+            deck.apply_update_v1(&other.encode_state_as_update_v1())
+                .unwrap();
+            assert!(deck.undo() && deck.redo());
         }),
         ("taken back", 0, |deck, slide| {
             deck.add_table(&local(), slide, &draft()).unwrap();
@@ -470,6 +476,70 @@ fn a_shared_session_refuses_to_copy_a_slide_with_a_new_table() {
     let slide = saved.snapshot().unwrap().slides[0].id.clone();
     saved.duplicate_slide(&local(), &slide, 1).unwrap();
     assert_eq!(texts(&last(&saved, 1)), texts(&last(&saved, 0)));
+}
+
+fn stored_version(deck: &DeckSession) -> f64 {
+    let txn = deck.yrs_doc().transact();
+    let meta = txn.get_map("pptx:meta").unwrap();
+    match meta.get(&txn, "schemaVersion") {
+        Some(yrs::Out::Any(yrs::Any::Number(version))) => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn only_a_deck_with_a_new_table_asks_for_this_release() {
+    for batch in [false, true] {
+        let (deck, slide) = open(932);
+        assert_eq!(stored_version(&deck), 2.5);
+        if batch {
+            let target = json!({"slideId": slide});
+            let steps = json!([{"op": "addTable", "target": target, "draft": draft()}]);
+            edit(&deck, steps).unwrap();
+        } else {
+            deck.add_table(&local(), &slide, &draft()).unwrap();
+        }
+        assert_eq!(stored_version(&deck), 2.6);
+        let saved = DeckSession::open(&deck.save().unwrap(), 933).unwrap();
+        assert_eq!(stored_version(&saved), 2.5);
+        for step in [DeckSession::undo, DeckSession::redo] {
+            assert!(step(&deck));
+            assert_eq!(stored_version(&deck), 2.6);
+        }
+        assert_eq!(texts(&last(&deck, 0)).len(), 6);
+    }
+}
+
+#[test]
+fn a_new_table_takes_no_id_that_is_in_use() {
+    let (other, slide) = open(934);
+    other.add_table(&local(), &slide, &draft()).unwrap();
+    let update = other.encode_state_as_update_v1();
+    let rectangle = PresetShapeDraft {
+        name: "Box".into(),
+        geometry: "rect".into(),
+        rect: RECT,
+        fill: None,
+        text: None,
+        style: None,
+        text_anchor: None,
+    };
+    for refusals in 0..30 {
+        let deck = open(935).0;
+        deck.apply_update_v1(&update).unwrap();
+        deck.set_collaborative().unwrap();
+        for _ in 0..refusals {
+            deck.duplicate_slide(&local(), &slide, 1).unwrap_err();
+        }
+        deck.add_shape(&local(), &slide, &rectangle).unwrap();
+        let state = deck.encode_state_as_update_v1();
+        let again = DeckSession::open_from_update_with_source(&state, DECK, 935).unwrap();
+        let before = again.snapshot().unwrap().slides[0].shapes.clone();
+        again.add_table(&local(), &slide, &draft()).unwrap();
+        let after = again.snapshot().unwrap().slides[0].shapes.clone();
+        assert_eq!(after[..before.len()], before, "after {refusals} refusals");
+        assert_eq!(after.len(), before.len() + 1);
+    }
 }
 
 #[test]

@@ -116,9 +116,10 @@ impl DeckSession {
                 required_map(&txn, STORIES)?,
             )
         };
-        let shape_id = self.next_id("shape");
-        let start = self.written();
+        let shape_id = self.next_free_id("shape", &shapes, &self.doc.transact());
         self.automatic_undo_barrier();
+        self.raise_version()?;
+        let start = self.written();
         let mut story_ids = Vec::with_capacity((draft.rows * draft.columns) as usize);
         let mut txn = self.transact_for(context);
         for row in 0..draft.rows as usize {
