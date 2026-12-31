@@ -54,6 +54,17 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
     expect(lower(xml).map(unshaded)).toEqual(cells(LOWER + LAST).map(unshaded));
   });
 
+  test('keep their own lines when a diagonal is drawn on the merged cell or taken away', async () => {
+    const drawn = { style: 'single', size: 8, color: { rgb: '0000FF' } };
+    const red = line('bottom', 'FF0000');
+    for (const [before, tl2br, kept] of [['', drawn, true], [line('tl2br', '00FF00'), { style: 'none' }, false]] as const) {
+      const source = docx(`<w:tcBorders>${line('top', '0000FF')}${before}</w:tcBorders>`);
+      const xml = documentXml(await save(path, source, (engine) => void (engine as YrsSession).setCellBorders(merged, { tl2br })));
+      expect(lower(xml)[1]).toContain(red);
+      expect(/<w:tl2br w:val="single"/.test(cells(xml)[0]!)).toBe(kept);
+    }
+  });
+
   test('lose their own lines with those of the merged cell', async () => {
     const none = { top: null, bottom: null, left: null, right: null };
     const xml = documentXml(await save(path, docx(), (engine) => void (engine as YrsSession).setCellBorders(merged, none)));

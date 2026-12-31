@@ -3709,6 +3709,15 @@ function changedKeys<T extends object>(before: T | undefined, after: T | undefin
 
 const trackedChanges = ({ propertyChanges, structuralChange }: TableCell) => ({ propertyChanges, structuralChange });
 
+const NO_DIAGONALS = { tl2br: undefined, tr2bl: undefined };
+
+/** The borders of a merge continuation with the diagonals that changed on its merged cell since. */
+function withChangedDiagonals(own: TableCell, before: TableCell, merged: TableCell): NonNullable<TableCell['formatting']>['borders'] {
+  const diagonals = ({ formatting }: TableCell) => ({ tl2br: formatting?.borders?.tl2br, tr2bl: formatting?.borders?.tr2bl });
+  const changed = changedKeys(diagonals(before), diagonals(merged));
+  return Object.keys(changed).length > 0 ? { ...own.formatting?.borders, ...changed } : own.formatting?.borders;
+}
+
 /** Whether a cell holds nothing but empty paragraphs without a tracked change. */
 const isBlank = ({ content }: TableCell): boolean => content.every((block) => block.type === 'paragraph' &&
   block.content.length === 0 && !block.propertyChanges?.length && !block.pPrIns && !block.pPrDel);
@@ -3729,7 +3738,7 @@ function isSourceRow(rows: readonly TableRow[], rowIndex: number, source: Table,
 /**
  * Gives each continuation of a vertical merge the settings and empty paragraphs it had in the source, with what changed
  * on the merged cell since. A row added since, and a cell the same one did not cover there, keep the copy of the merged cell.
- * The borders of the source count only while the table has the cells and the merged cell the borders it was opened with.
+ * The borders of the source count only while the table has the cells and the merged cell the sides it was opened with.
  */
 function restoreCoveredCells(
   rows: readonly TableRow[],
@@ -3770,7 +3779,7 @@ function restoreCoveredCells(
         rows[rowIndex]!.cells[cellIndex] = { ...merged, propertyChanges: undefined, structuralChange: undefined, ...changed };
         return;
       }
-      const borders = isAsOpened && untouched.has(entry.covering) ? own.formatting?.borders : merged.formatting?.borders;
+      const borders = isAsOpened && untouched.has(entry.covering) ? withChangedDiagonals(own, before, merged) : merged.formatting?.borders;
       rows[rowIndex]!.cells[cellIndex] = {
         ...own,
         leadingBookmarks: merged.leadingBookmarks,
@@ -5454,10 +5463,10 @@ class SaveContext {
     }
   }
 
-  /** Whether a cell still has the borders it was opened with. */
+  /** Whether a cell still has the borders it was opened with, diagonals aside. */
   keepsBorders(payload: TableCellPayload): boolean {
     const { borders, _originalResolvedBorders } = this.cellAttrs(payload);
-    return sameValue(borders ?? null, _originalResolvedBorders ?? null);
+    return Object.keys(changedKeys({ ..._originalResolvedBorders, ...NO_DIAGONALS }, { ...borders, ...NO_DIAGONALS })).length === 0;
   }
 
   cellAttrs(payload: TableCellPayload): TableCellSaveAttrs {
