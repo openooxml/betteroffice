@@ -71,7 +71,7 @@ const SIMPLE: char = '\u{4}';
 const CLOSE: char = '\u{5}';
 
 /// A text between two tags as the parser reads it: without the comments in it, CDATA as text.
-fn text_in(mut xml: &str) -> String {
+pub(super) fn text_in(mut xml: &str) -> String {
     let mut text = String::new();
     loop {
         let (plain, other) = xml.split_at(xml.find('<').unwrap_or(xml.len()));

@@ -249,6 +249,30 @@ describe('saving a body with XML the model cannot hold', () => {
     }
   }
 
+  for (const [kind, text] of [
+    ['a comment', 'One<!-- note -->x'],
+    ['a processing instruction', 'One<?note text?>x'],
+    ['a CDATA section', '<![CDATA[One]]>x'],
+  ] as const) {
+    it(`keeps an insertion in a link behind a text with ${kind}`, async () => {
+      const inserted =
+        '<w:ins w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t>nk</w:t></w:r></w:ins>';
+      const link = `<w:hyperlink w:anchor="a"><w:r><w:t>Li</w:t></w:r>${inserted}</w:hyperlink>`;
+      const line = `<w:p><w:r><w:t>${text}</w:t></w:r>${link}<w:r><w:t>Two</w:t></w:r></w:p>`;
+      const words = (xml: string) =>
+        xml.replace(/<!\[CDATA\[(.*?)\]\]>/g, '$1').replace(/<[^>]*>/g, '');
+
+      const split = await open(docx(`${FIRST}${line}${LAST}`));
+      split.splitParagraph({ ...find(split, 'One'), offset: 2 });
+      expect(words((await save(split)).xml)).toContain('OnexLinkTwo');
+
+      // The comment between them makes the save write the whole body.
+      const beside = await open(docx(`${FIRST}<!-- between -->${line}${LAST}`));
+      beside.splitParagraph({ ...find(beside, 'First'), offset: 2 });
+      expect(words((await save(beside)).xml)).toContain('OnexLinkTwo');
+    });
+  }
+
   it('keeps it when a paragraph elsewhere is split or deleted', async () => {
     const rest = `${LAST}<!-- note -->${HOLDERS.map(([, holder]) => holder).join('')}${FRAGILE}`;
     const source = docx(`${FIRST}${paragraph('Second')}${rest}`);
