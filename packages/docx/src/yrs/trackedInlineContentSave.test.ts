@@ -1286,6 +1286,14 @@ describe('nested deletion in another author’s insertion', () => {
     }
   }
 
+  it('keeps a page break in a hyperlink inside a tracked insertion', async () => {
+    const source = docx(numbered(1, t('Head') + inserted(t('a') + link(t('P') + PAGE + t('Q')) + t('b')) + t('end')) + numbered(2, t('Two')));
+    const xml = part(await typedInto(source, 'x', '10000001'), 'word/document.xml');
+    expect(linkText(xml)).toEqual(['P[br]Q']);
+    expect(render(body(xml))).toBe('xHeadaP[br]QbendTwo');
+    expect(xml).toMatch(/<w:ins w:id="12"[^>]*>(?:(?!<\/w:ins>).)*<w:hyperlink\b(?:(?!<\/w:ins>).)*<w:br w:type="page"\/>/);
+  });
+
   it('writes a break in a control inside one insertion after its deletion is rejected', async () => {
     const source = numbered(1, t('One') + control(inserted(t('L') + tracked(DEL, dt('gone') + PAGE) + t('R')))) + numbered(2, t('Two'));
     const xml = await resolved(docx(source), 'reject', 'Grace');
