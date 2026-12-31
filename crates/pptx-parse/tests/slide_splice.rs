@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use pptx_parse::{
     BackgroundWrite, DeckWrite, InheritedTransform, ParagraphWrite, Placeholder, RunProperties,
-    RunWrite, ShapeAdd, ShapePatch, ShapeWrite, SlideWrite, TableRowSource, TableStructure,
-    TextTarget, TextWrite, parse_pptx, write_pptx_with_edits,
+    RunWrite, ShapeAdd, ShapePatch, ShapeWrite, SlideTransition, SlideWrite, TableRowSource,
+    TableStructure, TextTarget, TextWrite, TransitionEffect, TransitionWrite, parse_pptx,
+    write_pptx_with_edits,
 };
 
 const ROOT_START: &str = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#;
@@ -139,6 +140,7 @@ fn save(bytes: &[u8], shapes: Vec<ShapeWrite>, background: Option<BackgroundWrit
                 background,
                 layout_part_path: None,
                 hidden: None,
+                transition: None,
             }],
             comments: None,
             notes: None,
@@ -1080,4 +1082,45 @@ fn a_slide_size_that_no_file_may_hold_is_not_written() {
         (presentation.width_emu, presentation.height_emu),
         (914_400, 51_206_400)
     );
+}
+
+#[test]
+fn a_transition_that_is_not_modeled_can_be_handed_back_and_not_written_anew() {
+    const VORTEX: &str = concat!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#,
+        r#"<mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14">"#,
+        r#"<p:transition spd="slow" p14:dur="4000" advTm="3000"><p14:vortex dir="r"/></p:transition></mc:Choice>"#,
+        r#"<mc:Fallback><p:transition spd="slow" advTm="3000"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent>"#
+    );
+    let slide = slide_xml(&sp_tree(""));
+    let slide = slide.replace("</p:sld>", &format!("{VORTEX}</p:sld>"));
+    let package = parse_pptx(&deck(&slide)).unwrap();
+    let read = package.slides[0].transition.clone().unwrap();
+    assert!(matches!(&read.effect, TransitionEffect::Other { name } if name == "vortex"));
+    let write = |transition: SlideTransition| {
+        let deck = DeckWrite {
+            slide_size: None,
+            slides: vec![SlideWrite::Patch {
+                part_path: "ppt/slides/slide1.xml".to_owned(),
+                shapes: Vec::new(),
+                background: None,
+                layout_part_path: None,
+                hidden: None,
+                transition: Some(TransitionWrite::Set(Box::new(transition))),
+            }],
+            comments: None,
+            notes: None,
+        };
+        write_pptx_with_edits(&package, &deck)
+    };
+    let kept = saved_slide(&write((*read).clone()).unwrap());
+    assert!(kept.contains(r#"<p14:vortex dir="r"/>"#), "{kept}");
+    let mut other_time = (*read).clone();
+    other_time.advance_after_ms = Some(1_000);
+    assert!(write(other_time.clone()).is_err());
+    other_time.effect = TransitionEffect::Cut {
+        through_black: false,
+    };
+    let cut = saved_slide(&write(other_time).unwrap());
+    assert!(cut.contains("<p:cut/>") && !cut.contains("vortex"), "{cut}");
 }

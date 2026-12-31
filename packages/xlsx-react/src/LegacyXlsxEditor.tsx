@@ -4,13 +4,17 @@ import type {
   XlsxWorkerEditorProps, XlsxWorkerViewerProps,
 } from './XlsxEditor.types';
 import { XlsxEditorContent } from './XlsxEditorContent';
+import { fontDownloadsOff } from './fontEnvironment';
+import { withoutFontDownloads } from './useInThreadFonts';
 import { warnXlsxEngine, type XlsxEngineWarning } from './engineWarnings';
 import type { XlsxPluginError, XlsxPluginFailureCode } from './plugins/types';
 import { XlsxSessionViewer } from './viewer/XlsxSessionViewer';
 import { LegacyXlsxWorkerEditor } from './worker/LegacyXlsxWorkerEditor';
 import type { EditableSessionWorkbookProps } from './worker/useEditableSessionWorkbook';
 
-export function LegacyXlsxEditor(props: GeneralEditorSessionProps | XlsxLegacyEditorProps | XlsxWorkerViewerProps | XlsxWorkerEditorProps | WorkerSessionProps): React.JSX.Element {
+export function LegacyXlsxEditor(given: GeneralEditorSessionProps | XlsxLegacyEditorProps | XlsxWorkerViewerProps | XlsxWorkerEditorProps | WorkerSessionProps): React.JSX.Element {
+  const downloadsOff = fontDownloadsOff(given);
+  const props: typeof given = downloadsOff ? { ...given, defaultFonts: false } : given;
   useEffect(() => { warnXlsxEngine('legacy-sync-api'); }, []);
   const workerOpen = props.experimentalWorkerOpen;
   const editable = !props.readOnly || ('allowHostProposals' in props && props.allowHostProposals === true);
@@ -55,7 +59,8 @@ export function LegacyXlsxEditor(props: GeneralEditorSessionProps | XlsxLegacyEd
       }
     }
   }, [viewer, identity, props.plugins, props.onPluginError]);
-  return session.reason ? <XlsxEditorContent {...props as Omit<XlsxInThreadEditorProps, 'file'> & { file?: Uint8Array }} asyncHostRef={undefined} />
+  return session.reason ? <XlsxEditorContent {...props as Omit<XlsxInThreadEditorProps, 'file'> & { file?: Uint8Array }} asyncHostRef={undefined}
+      openedFonts={downloadsOff ? withoutFontDownloads : undefined} />
     : editor ? <LegacyXlsxWorkerEditor {...props as EditableSessionWorkbookProps} />
     : <XlsxSessionViewer {...props as XlsxWorkerViewerProps & { file?: Uint8Array }} />;
 }

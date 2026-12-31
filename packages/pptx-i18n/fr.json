@@ -195,6 +195,7 @@
     "backgroundChanged": "Arrière-plan modifié",
     "slideHidden": "Diapositive masquée",
     "slideShown": "Diapositive affichée",
+    "transitionChanged": "Transition modifiée",
     "rowInserted": "Ligne insérée",
     "rowDeleted": "Ligne supprimée",
     "columnInserted": "Colonne insérée",

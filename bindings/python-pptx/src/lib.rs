@@ -24,9 +24,9 @@ use betteroffice_pptx::{
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
-    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSize, SlideSnapshot, StorySnapshot,
-    TableColumnWidth, TableDraft, TableEdit, TableInsertPosition, TextAutofitMode, TextInsets,
-    TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle, TextStylePatch,
+    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSize, SlideSnapshot, SlideTransition,
+    StorySnapshot, TableColumnWidth, TableDraft, TableEdit, TableInsertPosition, TextAutofitMode,
+    TextInsets, TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle, TextStylePatch,
     TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
     UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
     pdf_warning_kind_name, snapshot_outcome_json,
@@ -86,6 +86,7 @@ fn map_edit_error(error: EditError, message: String) -> PyErr {
         EditError::InvalidClientId(_)
         | EditError::InvalidGeometry(_)
         | EditError::InvalidSlideSize { .. }
+        | EditError::InvalidTransition(_)
         | EditError::InvalidFill(_)
         | EditError::InvalidAdjustment(_)
         | EditError::InvalidText(_)
@@ -2103,6 +2104,26 @@ impl PyPresentation {
             hidden,
         ))?;
         Ok(receipt.before != Some(receipt.after))
+    }
+
+    fn set_slide_transition_json(
+        &self,
+        py: Python<'_>,
+        slides: Vec<Bound<'_, PyAny>>,
+        transition: &str,
+    ) -> PyResult<Py<PyAny>> {
+        let ids = slides
+            .iter()
+            .map(|slide| self.resolve_slide_id(slide))
+            .collect::<PyResult<Vec<_>>>()?;
+        let transition: Option<SlideTransition> = serde_json::from_str(transition)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        let receipt = self.committed(self.presentation.set_slide_transition(
+            &self.edit_ctx(),
+            &ids,
+            transition.as_ref(),
+        ))?;
+        json_result(py, serde_json::to_string(&receipt))
     }
 
     fn set_slide_notes(&self, slide: &Bound<'_, PyAny>, text: &str) -> PyResult<()> {
