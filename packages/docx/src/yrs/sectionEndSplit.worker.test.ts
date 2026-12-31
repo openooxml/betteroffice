@@ -194,6 +194,37 @@ for (const [name, held] of Object.entries(HELD)) test(`Enter over words from an 
   } finally { page.client.destroy(); }
 }, TIMEOUT);
 
+const IN_BOX = {
+  'a content control': [HELD['a content control'], [0, 3, 8, 11]],
+  'a table': [TABLE, [0, 3, 8, 11]],
+  'an equation': [HELD['an equation'], [0, 3, 8, 11]],
+  'a field': [FIELD, [0, 3, 8]],
+  'a drawn shape': [run(drawing(14, '')), [0, 3, 8]],
+} as const;
+for (const [name, [inner, places]] of Object.entries(IN_BOX)) test(`Enter beside a text box with ${name} in the line that ends a section leaves a document that saves`, async () => {
+  const page = await openPage(words('Closing ') + box(13, (inner === TABLE ? inner : '') + line(6, inner === TABLE ? '' : words('Boxed') + inner)) + words(' line'));
+  try {
+    const before = await page.saved();
+    for (const at of places) expect(page.enter(at)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
+    if (places.length === 3) expect(page.enter(11)).toMatchObject({ status: 'applied' });
+    else page.engine.splitParagraph({ story: 'body', paraId: page.engine.geometryReader.paragraphSpans('body')[1]!.paraId, offset: 11 });
+    if (places.length === 3) expect(await page.saved()).toContain('Boxed');
+    else await expect(page.saved()).rejects.toThrow('section');
+  } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+test('Enter between a picture and a text box in the line that ends a section leaves a document that saves', async () => {
+  const page = await openPage(words('Closing ') + SHAPE + box(13, line(6, words('Boxed'))) + words(' line'));
+  try {
+    const before = await page.saved();
+    expect(page.enter(9)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
+    expect(page.enter(10)).toMatchObject({ status: 'applied' });
+    expect(await page.saved()).toContain('Boxed');
+  } finally { page.client.destroy(); }
+}, TIMEOUT);
+
 test('Enter beside a text box in the line that ends a section adds a line and keeps the box', async () => {
   const held = box(13, line(6, words('Boxed')));
   for (const at of [0, 3, 8, 11]) for (const suggesting of [undefined, { name: 'Reader', date: '2026-01-01T00:00:00Z' }]) {
