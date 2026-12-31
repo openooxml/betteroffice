@@ -474,6 +474,14 @@ export function registerPresentationCommandHandlers(
     }, 0);
   }
 
+  /** Which slides may need other fonts after an undo or redo, and the one in view, whose font may be due for another try.
+   *  None named asks for the whole deck in one question: when slides came, went or moved, and when the engine names every
+   *  slide, as it does for a change to what they all share. */
+  function historyFontSlides(receipt: PresentationHistoryReceipt | undefined): readonly string[] | undefined {
+    if (!receipt || receipt.slideOrderChanged || receipt.changedSlideIds.length >= revisions.size) return undefined;
+    return activeSlideId === null ? receipt.changedSlideIds : [...new Set([...receipt.changedSlideIds, activeSlideId])];
+  }
+
   function clearMarks(): void {
     for (const key of Object.keys(storedMarks) as (keyof TextStyle)[]) delete storedMarks[key];
   }
@@ -1993,9 +2001,9 @@ export function registerPresentationCommandHandlers(
         const revision = revisions.get(slideId);
         if (revision !== undefined) revisions.set(slideId, revision + 1);
       }
-      if (committed && requestedFonts) loadDefaultFonts(admitted.kind === 'remote' || admitted.kind === 'history' || admitted.kind === 'insertSlide' ||
-        admitted.kind === 'invoke' && admitted.method !== 'setSlideLayout'
-        ? undefined : dirtySlideIds);
+      if (committed && requestedFonts) loadDefaultFonts(admitted.kind === 'history' ? historyFontSlides(admitted.receipt)
+        : admitted.kind === 'remote' || admitted.kind === 'insertSlide' || admitted.kind === 'invoke' && admitted.method !== 'setSlideLayout'
+          ? undefined : dirtySlideIds);
       const publish = () => {
         gatingFonts = false;
         const faces = gatedDefaultFonts.splice(0);
