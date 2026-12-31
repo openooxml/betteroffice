@@ -1504,14 +1504,14 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
   beforeEach(() => readFieldsInChanges?.(alone));
   afterEach(() => readFieldsInChanges?.(false));
   /** A case that needs the nested change in the session: one that others can join leaves it in the source. */
-  const held = (name: string, run: () => Promise<void>): void => {
+  const whenHeld = (name: string, run: () => Promise<void>): void => {
     if (alone) it(name, run);
   };
   const heading = `<w:p w14:paraId="10000001"><w:bookmarkStart w:id="1" w:name="_Toc1"/>${t('First heading')}<w:bookmarkEnd w:id="1"/></w:p>`;
   const nested = `<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">${dt('struck')}</w:del></w:ins>`;
   const source = () => docx(heading + paragraph(tracked(INS, t('added text')) + nested));
 
-  held('keeps both authors with either seeder', async () => {
+  whenHeld('keeps both authors with either seeder', async () => {
     for (const session of await seededBoth(source())) {
       const segment = session.storySegments('body').find(item => item.kind === 'text' && item.text === 'struck');
       expect(segment?.attributes).toMatchObject({ ins: { author: 'Alice' }, del: { author: 'Bob' } });
@@ -1535,7 +1535,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
   const lines = (xml: string) => xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
 
   for (const breakType of ['page', 'column']) for (const words of ['', 'gone']) for (const typed of ['X', 'A']) {
-    held(`keeps a nested deleted ${breakType} break ${words ? 'behind its text' : 'alone in it'} on typing ${typed} and removes it when accepted`, async () => {
+    whenHeld(`keeps a nested deleted ${breakType} break ${words ? 'behind its text' : 'alone in it'} on typing ${typed} and removes it when accepted`, async () => {
       const bytes = docx(
         `<w:p w14:paraId="1A2B3C02">${t('A')}${nestedBreak(words, breakType)}</w:p>` +
         `<w:p w14:paraId="1A2B3C03">${t('B')}</w:p>`
@@ -1558,7 +1558,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
   }
 
   for (const words of ['', 'gone']) {
-    held(`keeps a leading nested deleted page break ${words ? 'behind its text' : 'alone in it'} on edit`, async () => {
+    whenHeld(`keeps a leading nested deleted page break ${words ? 'behind its text' : 'alone in it'} on edit`, async () => {
       const edited = await typedAndSaved(docx(`<w:p w14:paraId="1A2B3C03">${nestedBreak(words)}${t('B')}</w:p>`), 'X');
       const xml = part(edited, 'word/document.xml');
       expect(count(xml, /<w:br\b/g)).toBe(1);
@@ -1569,12 +1569,12 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
     });
   }
 
-  held('takes a nested deleted page break along when the insertion around it is rejected', async () => {
+  whenHeld('takes a nested deleted page break along when the insertion around it is rejected', async () => {
     const bytes = docx(`<w:p>${t('A')}${nestedBreak('gone')}</w:p><w:p>${t('B')}</w:p>`);
     expect(render(body(await resolved(bytes, 'reject', 'Alice')))).toBe('AB');
   });
 
-  held('keeps a nested deleted page break surrounded by deleted text and resolves accept/reject cleanly', async () => {
+  whenHeld('keeps a nested deleted page break surrounded by deleted text and resolves accept/reject cleanly', async () => {
     const inner = `${dt('left')}<w:r><w:br w:type="page"/></w:r>${dt('right')}`;
     const bytes = docx(paragraph(`<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">${inner}</w:del></w:ins>`));
     const edited = await typedAndSaved(bytes, 'X');
@@ -1595,7 +1595,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
   });
 
   for (const order of ['ordinary-first', 'deleted-first'] as const) {
-    held(`preserves an ordinary page break beside a nested deleted page break (${order}) on edit and acceptance`, async () => {
+    whenHeld(`preserves an ordinary page break beside a nested deleted page break (${order}) on edit and acceptance`, async () => {
       const ordinary = run('<w:br w:type="page"/>');
       const inner = (words: string) => order === 'ordinary-first'
         ? `${t('A')}${ordinary}${t('B')}${nestedBreak(words)}`
@@ -1616,7 +1616,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
   }
 
   for (const words of ['', 'gone']) {
-    held(`keeps an ordinary page break in place and a nested deleted one ${words ? 'behind its text' : 'alone in it'} inside a control`, async () => {
+    whenHeld(`keeps an ordinary page break in place and a nested deleted one ${words ? 'behind its text' : 'alone in it'} inside a control`, async () => {
       const held = `<w:sdt><w:sdtPr><w:id w:val="16"/></w:sdtPr><w:sdtContent>${t('In')}${nestedBreak(words)}${t('Sdt')}</w:sdtContent></w:sdt>`;
       const edited = await typedAndSaved(docx(
         `<w:p w14:paraId="1A2B3C02">${t('A')}${run('<w:br w:type="page"/>')}${t('B')}${held}</w:p>` +
@@ -1634,7 +1634,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
   }
 
   for (const tag of ['tab', 'br']) {
-    held(`keeps a deleted ${tag} with its text until acceptance after reopening`, async () => {
+    whenHeld(`keeps a deleted ${tag} with its text until acceptance after reopening`, async () => {
       const inner = dt('left') + run(`<w:${tag}/>`) + dt('right');
       const saved = await typedAndSaved(docx(paragraph(nested.replace(dt('struck'), inner))), 'X');
       const xml = part(saved, 'word/document.xml');
@@ -1704,7 +1704,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
       expect(part(saved, 'word/document.xml')).toContain(kept);
     });
 
-    held(`writes a deleted ${name} inside its deletion when its paragraph is edited`, async () => {
+    whenHeld(`writes a deleted ${name} inside its deletion when its paragraph is edited`, async () => {
       const saved = await typedAndSaved(docx(paragraph(nested.replace(dt('struck'), dt('a') + embed + dt('b')))), 'X');
       const xml = part(saved, 'word/document.xml');
       expect(embeds(xml)).toBe(1);
@@ -1776,7 +1776,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
       }
     });
 
-    held(`keeps a nested deleted page break ${name} when its paragraph is edited`, async () => {
+    whenHeld(`keeps a nested deleted page break ${name} when its paragraph is edited`, async () => {
       const saved = await typedInto(docx(numbered(1, inner) + numbered(2, t('Two'))), 'X', '10000001');
       const xml = part(saved, 'word/document.xml');
       expect(count(xml, /<w:br\b[^>]*w:type="page"/g)).toBe(1);
@@ -1822,7 +1822,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
     'with a nested deletion in a control': control(t('a') + struckBreak + t('b')),
   })) {
     for (const [edited, paraId] of [['its', '10000001'], ['the next', '10000002'], ['another', '10000003']] as const) {
-      (inner.includes(struckBreak) && edited === 'its' ? held : it)(`keeps a page break ${name} once when ${edited} paragraph is edited`, async () => {
+      (inner.includes(struckBreak) && edited === 'its' ? whenHeld : it)(`keeps a page break ${name} once when ${edited} paragraph is edited`, async () => {
         const source = docx(
           numbered(1, t('One') + inner + t('end')) + numbered(2, t('Two')) + numbered(3, t('Three'))
         );
@@ -1845,13 +1845,13 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
       expect(xml).toContain(first + numbered(2, t('Two')));
     });
 
-    (name === 'a nested deleted' ? held : it)(`keeps the place of ${name} column break when the page break before it is removed`, async () => {
+    (name === 'a nested deleted' ? whenHeld : it)(`keeps the place of ${name} column break when the page break before it is removed`, async () => {
       const xml = await saveDeleting([t('One') + wrap(PAGE + COLUMN), t('Two')], at(1, 1), at(2, 1));
       expect(render(body(xml))).toBe('O[br]TwoMarked');
       expect(xml).not.toContain('w:type="page"');
     });
 
-    (name === 'a nested deleted' ? held : it)(`keeps ${name} page and column break in place when their paragraph is split`, async () => {
+    (name === 'a nested deleted' ? whenHeld : it)(`keeps ${name} page and column break in place when their paragraph is split`, async () => {
       const session = await opened(docx(
         numbered(1, t('One') + wrap(PAGE + COLUMN) + t('end')) + numbered(2, t('Two'))
       ));
@@ -1887,7 +1887,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
     numbered(2, `<w:moveFromRangeStart w:id="45" w:name="move1" ${MOVE}/><w:moveFrom w:id="46" ${MOVE}>${dt('PQ')}</w:moveFrom>` +
       `<w:moveFromRangeEnd w:id="45"/>${t('End')}`);
 
-  held('keeps another author’s deletion inside moved text', async () => {
+  whenHeld('keeps another author’s deletion inside moved text', async () => {
     const bytes = docx(moved(t('P') + tracked(DEL, dt('gone')) + t('Q')));
     const [engine, projected] = await seededBoth(bytes);
     expect(projected.storySegments('body')).toEqual(engine.storySegments('body'));
@@ -1917,7 +1917,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
     expect(xml).toMatch(/<w:moveTo w:id="48"[^>]*><w:del [^>]*w:author="Ada"[^>]*>(?:(?!<\/w:del>).)*P<\/w:delText>/);
   });
 
-  held('keeps a nested deleted page break inside moved text', async () => {
+  whenHeld('keeps a nested deleted page break inside moved text', async () => {
     const xml = part(await typedInto(docx(moved(t('P') + tracked(DEL, PAGE) + t('Q'))), 'X', '10000001'), 'word/document.xml');
     expect(render(body(xml))).toBe('XHeadP[br]Q tailPQEnd');
     expect(xml).toMatch(/<w:moveTo w:id="48"[^>]*>(?:(?!<\/w:moveTo>).)*<w:del w:id="42"[^>]*><w:r><w:br w:type="page"\/><\/w:r><\/w:del>/);
@@ -1969,7 +1969,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
         expect(structureDropped ?? []).toEqual([]);
       });
 
-      (name === 'a nested deleted' ? held : it)(`keeps ${name} ${kind} break at the end of the last paragraph when that one is split`, async () => {
+      (name === 'a nested deleted' ? whenHeld : it)(`keeps ${name} ${kind} break at the end of the last paragraph when that one is split`, async () => {
         const session = await opened(source());
         session.splitParagraph({ story: 'body', ...at(4, 2) });
         const xml = part(await save(session), 'word/document.xml');
@@ -2040,7 +2040,7 @@ for (const [who, alone] of OPENED_BY) describe(`nested deletion in another autho
     expect(xml).toMatch(/<w:ins w:id="12"[^>]*>(?:(?!<\/w:ins>).)*<w:hyperlink\b(?:(?!<\/w:ins>).)*<w:br w:type="page"\/>/);
   });
 
-  held('writes a break in a control inside one insertion after its deletion is rejected', async () => {
+  whenHeld('writes a break in a control inside one insertion after its deletion is rejected', async () => {
     const source = numbered(1, t('One') + control(inserted(t('L') + tracked(DEL, dt('gone') + PAGE) + t('R')))) + numbered(2, t('Two'));
     const xml = await resolved(docx(source), 'reject', 'Grace');
     const inside = xml.match(/<w:sdtContent>[\s\S]*<\/w:sdtContent>/)![0];
