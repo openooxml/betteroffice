@@ -201,16 +201,48 @@ test('taking out a line that only some may edit in front of the closing line lea
   } finally { session.destroy(); }
 });
 
-test('Enter behind a break that clears the wrapped text keeps the break as the file has it', async () => {
-  const breaking = '<w:r><w:br w:type="textWrapping" w:clear="all"/><w:t>More</w:t></w:r>';
-  const bytes = await source('', line(5, 'Fifth', section(1500, 'rId7', 5)).replace('</w:p>', `${breaking}</w:p>`));
+const run = (inner: string) => `<w:r>${inner}</w:r>`;
+const words = (text: string) => run(`<w:t xml:space="preserve">${text}</w:t>`);
+const page = run('<w:br w:type="page"/>');
+const picture = run('<w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="Shape"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="urn:unknown"/></a:graphic></wp:inline></w:drawing>');
+const note = (kind: string) => `<w:comment${kind} w:id="1"/>`;
+const noted = `${note('RangeEnd')}${run(note('Reference'))}`;
+const HELD: Record<string, [string, string?]> = {
+  'a page break and a picture': [`${page}${picture}`],
+  'a page break and a line break': [`${page}${words('Part II')}${run('<w:br/>')}${words('Annexes')}`],
+  'a page break and a link': [`${page}${words('See ')}<w:hyperlink w:anchor="here">${words('appendix')}</w:hyperlink>`],
+  'a page break inside': [`${words('A')}${page}${words('B')}`],
+  'the end of a comment from an earlier line': [`${words('Closing')}${noted}`, `<w:p w14:paraId="10000008">${note('RangeStart')}${words('Eighth')}</w:p>`],
+  'a comment of its own': [`${note('RangeStart')}${words('Closing')}${noted}`],
+  'a bookmark': [`<w:bookmarkStart w:id="4" w:name="here"/>${words('Closing')}<w:bookmarkEnd w:id="4"/>`],
+  'a field': [`<w:fldSimple w:instr=" PAGE ">${words('1')}</w:fldSimple>`],
+  'a tracked insertion': [`<w:ins w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z">${words('Closing')}</w:ins>`],
+  'a text effect the editor does not know': [run('<w:rPr><w14:textOutline w14:w="9525"/></w:rPr><w:t>Closing</w:t>')],
+};
+for (const [name, [inner, before = '']] of Object.entries(HELD)) test(`Enter behind a closing line with ${name} leaves that line as the file has it`, async () => {
+  const held = `<w:p w14:paraId="10000005"><w:pPr>${section(1500, 'rId7', 5)}</w:pPr>${inner}</w:p>`;
   const session = await alone();
   try {
-    session.seedFromDocx(bytes);
-    session.splitParagraph(at(8, '10000005'));
-    const base = await parseDocx(bytes.slice().buffer, { preloadFonts: false });
-    for (const saved of [(await saveYrsDocx(session)).bytes, new Uint8Array(await repackDocx(yrsToDocument(session, base)))])
-      expect(await (await JSZip.loadAsync(saved)).file('word/document.xml')!.async('string')).toContain('<w:br w:type="textWrapping" w:clear="all"/>');
+    session.seedFromDocx(await source('', before + held));
+    const { length } = session.paragraphSpans('body').find(({ paraId }) => paraId === '10000005')!;
+    expect(session.splitParagraph(at(length, '10000005')).firstParaId).toBe('10000005');
+    const xml = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+    expect(xml).toContain(held);
+    expect(xml).toContain(UNKNOWN);
+  } finally { session.destroy(); }
+});
+
+const drawn: Array<[string, Edit]> = [
+  ['a comment', s => { s.addComment([{ story: 'body', start: at(1), end: at(4) }], author.name, author.date, 'Why?'); }],
+  ['a line break', s => { s.insertLineBreak(at(3)); }],
+];
+for (const [name, draw] of drawn) test(`Enter behind a closing line that got ${name} since gives both parts the section end`, async () => {
+  const session = await alone();
+  try {
+    session.seedFromDocx(await source());
+    draw(session);
+    const { length } = session.paragraphSpans('body').find(({ paraId }) => paraId === '10000002')!;
+    expect(session.splitParagraph(at(length)).firstParaId).toBe('10000002');
   } finally { session.destroy(); }
 });
 

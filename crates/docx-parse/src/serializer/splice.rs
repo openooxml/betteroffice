@@ -802,6 +802,12 @@ struct Edges<'s> {
     field_after: bool,
 }
 
+/// Whether a paragraph can go right in front of another, as the first part of one that holds a
+/// section's end does. With several people in the document the part is written whole instead.
+fn splits_section_ends() -> bool {
+    crate::xml::reads_fields_in_changes()
+}
+
 impl Edges<'_> {
     /// Whether a paragraph goes in at `anchor` exactly where the model has it: with only a
     /// paragraph, a table, the section or the edge of its story or cell on the far side.
@@ -815,7 +821,9 @@ impl Edges<'_> {
             },
             S13SpliceAnchor::Before(_) => match self.before {
                 Some((name, false)) => PARENTS.contains(&name),
-                Some((name, true)) => matches!(name, "w:tcPr" | "w:p" | "w:tbl"),
+                Some((name, true)) => {
+                    name == "w:tcPr" || (splits_section_ends() && matches!(name, "w:p" | "w:tbl"))
+                }
                 None => false,
             },
         }
@@ -3863,7 +3871,8 @@ fn splice_story_part_inner(
         let range = span(ordinal)?;
         let patched =
             changed_comment_ranges(&source[range.clone()], &written[&ordinal], &unloaded)?;
-        edits.push((range, 2, patched));
+        let rank = if splits_section_ends() { 2 } else { 0 };
+        edits.push((range, rank, patched));
     }
     let structural = rows.inserted.union(&tables.inserted).copied().collect();
     let offsets = insertion_offsets(
@@ -7018,10 +7027,24 @@ mod tests {
                 },
             );
         }
+        assert_whole_part_fallback(
+            &source,
+            &[
+                (Some(0), first),
+                (None, new),
+                (None, new),
+                (Some(1), second),
+            ],
+            Edit {
+                inserted: &[S13SpliceAnchor::After(0), S13SpliceAnchor::Before(1)],
+                ..Edit::default()
+            },
+        );
     }
 
     #[test]
     fn insertions_from_both_sides_of_a_gap_keep_their_order() {
+        crate::xml::read_fields_in_changes(true);
         let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
         let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
         let behind = "<w:p><w:r><w:t>behind A</w:t></w:r></w:p>";
@@ -7050,6 +7073,7 @@ mod tests {
 
     #[test]
     fn a_paragraph_goes_in_front_of_one_that_loses_a_comment_in_the_same_save() {
+        crate::xml::read_fields_in_changes(true);
         let text = "<w:r><w:t>B</w:t></w:r>";
         let range = |kind: &str| format!("<w:{kind} w:id=\"1\"/>");
         let [start, end] = ["commentRangeStart", "commentRangeEnd"].map(range);

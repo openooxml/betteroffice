@@ -3172,7 +3172,6 @@ function paragraphFromStory(
   commentBoundaries: CommentBoundary[],
   rawMarks: RawMarkBoundary[],
   baseParagraph: Paragraph | undefined,
-  foreignSource: Paragraph | undefined,
   liveBreaks: LiveParagraphBreaks,
   recovery: ChartRecovery,
   format: RunFormatter,
@@ -3229,7 +3228,7 @@ function paragraphFromStory(
     (baseParagraph !== undefined && holdsKeptWordInline(baseParagraph.content));
   if (holdsKeptElement || leavesItsBreak(baseParagraph, content, stands)) content = withLiveLeadingPage(content, liveBreaks);
   restoreLineBreaks(content, baseParagraph);
-  content = restoreForeignInlines(content, foreignSource);
+  content = restoreForeignInlines(content, baseParagraph);
   content = insertBoundaries(content, rawMarks, (boundary) => ({
     type: 'rawXml',
     xml: (boundary as RawMarkBoundary).xml,
@@ -5921,13 +5920,6 @@ class SaveContext {
       }
     }
     const fronts = splitFronts(trailingByParagraph.keys());
-    const foreignSources = new Map<string, Paragraph | undefined>();
-    for (const [key, first] of fronts) {
-      const source = this.baseParagraphs.get(key);
-      if (!source?.content.some(child => child.type === 'rawXml' && !KEPT_WORD_INLINE.test(child.xml))) continue;
-      foreignSources.set(first, source);
-      foreignSources.set(key, undefined);
-    }
     let items: InlineItem[] = [];
     let paragraphStart = 0;
     let inlineStart = 0;
@@ -6038,7 +6030,6 @@ class SaveContext {
         const liveTrailing = trailingByParagraph.get(segment.paraId)!;
         const savedParaId = paragraphIds[paragraphIndex] ?? '';
         const baseParagraph = this.baseParagraphs.get(segment.paraId);
-        const foreignSource = foreignSources.has(segment.paraId) ? foreignSources.get(segment.paraId) : baseParagraph;
         if (baseParagraph) precedingBaseParagraphs.push(baseParagraph);
         const boundaries = paragraphCommentBoundaries(storyOffset);
         const rawMarks = paragraphRawMarks(storyOffset);
@@ -6066,7 +6057,6 @@ class SaveContext {
           sourceRuns,
           rawMarks,
           liveBreaks.places,
-          foreignSource === baseParagraph ? undefined : foreignSource?.content ?? null,
         ] as const;
         const priorMemo =
           baseParagraph !== undefined ? projectedBlocks.get(baseParagraph) : undefined;
@@ -6090,7 +6080,6 @@ class SaveContext {
             boundaries,
             rawMarks,
             baseParagraph,
-            foreignSource,
             liveBreaks,
             this.recovery(storyId),
             this.runFormatter(storyId, segment.properties),
@@ -6098,7 +6087,6 @@ class SaveContext {
             this.inheritedFormatting(storyId, segment.properties, baseParagraph),
             revisionId => this.session.listRevisions().some(revision => revision.revisionId === revisionId)
           ), segment.properties);
-          if (!baseParagraph) restoreLineBreaks(paragraph.content, this.baseParagraphs.get(segment.paraId.split('~', 1)[0]!));
           this.restoreCommentReferences(paragraph);
           const trailing = trailingBlockBreaks(paragraph);
           const leading = leadingBlockBreaks(paragraph);

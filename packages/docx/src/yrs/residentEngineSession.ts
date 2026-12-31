@@ -1030,9 +1030,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       JSON.parse(session.move_embed(at.story, at.paraId, at.offset, to.story, to.paraId, to.offset)))),
     insertPageBreak: at => applyCommandMutation(at.story, () => {
       const target = pageBreakTarget(resident, session, at);
-      const index = session.paragraph_unit(target.story, target.paraId);
       session.insert_page_break(target.story, target.paraId, target.offset);
-      return { ...target, paraId: geometryReader.paragraphSpans(target.story)[index]!.paraId };
+      return target;
     }),
     insertSectionBreak: (at, type) => {
       const properties = residentSectionPropertiesAt(resident, at);

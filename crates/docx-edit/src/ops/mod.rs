@@ -897,6 +897,50 @@ impl crate::EditingDoc {
         self.source_index()
             .is_some_and(|source| source.keeps_section_ends())
     }
+
+    /// Whether the paragraph `key`, whose `mark` stands at `end`, can be split in front of the
+    /// section's end it holds: it holds only text behind its leading tables and content controls,
+    /// in the file as well as now, and no comment, bookmark or kept element touches it.
+    pub(crate) fn splits_section_end<T: ReadTxn>(
+        &self,
+        txn: &T,
+        (story_id, story): (&str, &TextRef),
+        (key, mark, end): (&str, &MapRef, u32),
+    ) -> bool {
+        if !self
+            .source_index()
+            .is_some_and(|source| source.splits_section_end(key))
+            || matches!(
+                mark.get(txn, bookmarks::BOOKMARKS),
+                Some(Out::Any(Any::Array(bookmarks))) if !bookmarks.is_empty()
+            )
+            || matches!(
+                mark.get(txn, "pageBreakBeforeRun"),
+                Some(Out::Any(Any::Bool(true)))
+            )
+        {
+            return false;
+        }
+        let mut start = end;
+        for chunk in snapshot_range(story, txn, 0, end).iter().rev() {
+            match &chunk.kind {
+                ChunkKind::Pilcrow(_) => break,
+                ChunkKind::Text(_) => {}
+                ChunkKind::Embed(Some(map))
+                    if matches!(
+                        map_string(map, txn, KIND_KEY).as_deref(),
+                        Some("table" | "blockSdt")
+                    ) => {}
+                ChunkKind::Embed(_) => return false,
+            }
+            start = chunk.start;
+        }
+        let comments = crate::canonical::story_comment_anchors(txn, story_id);
+        let mut comments = comments.values().flatten();
+        let mut kept = self.resolve_raw_marks_in(txn).into_iter();
+        !comments.any(|&(from, to)| from <= end && to > start)
+            && !kept.any(|kept| kept.story == story_id && (start..=end).contains(&kept.offset))
+    }
 }
 
 /// Adopts the donor's formatting and identity, and the section if its mark closed one. Otherwise a

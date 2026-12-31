@@ -1484,9 +1484,8 @@ export function wrapSession(
       ensureUndo(at.story);
       return mutate(() => {
         const target = pageBreakTarget(facade, session, at);
-        const index = session.paragraph_unit(target.story, target.paraId);
         session.insert_page_break(target.story, target.paraId, target.offset);
-        return { ...target, paraId: facade.paragraphSpans(target.story)[index]!.paraId };
+        return target;
       });
     },
     insertSectionBreak: (at, type) => {

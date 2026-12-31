@@ -4989,17 +4989,6 @@ test('page breaks land past leading blocks on both session kinds', async () => {
 
 const alone = test.skipIf(!readFieldsInChanges);
 
-alone('a page break at a final section mark returns the paragraph containing the break', async () => {
-  const { client, engine, point } = await openWorker({ alone: true });
-  try {
-    engine.setParagraphAttrs({ story: 'body', start: point, end: point }, { other: { sectPr: { marginLeft: 720 } } });
-    const target = engine.insertPageBreak(point);
-    const paragraphs = engine.paragraphs('body');
-    expect(paragraphs.at(-1)!.paraId).toBe(point.paraId);
-    expect(target).toEqual({ story: 'body', paraId: paragraphs[1]!.paraId, offset: 0 });
-  } finally { client.destroy(); }
-}, TIMEOUT);
-
 test('a legacy page break inside a paragraph splits it before the break', async () => {
   const { client, engine } = await openWorker({ bodyXml: '<w:p><w:r><w:t>Seed</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>' });
   const remote = await createYrsSession({ clientId: 8313 });
@@ -5481,42 +5470,16 @@ alone('Enter in a closing paragraph keeps two pages and Backspace restores the s
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-alone('a comment and the scroll position stay on the first half when Enter splits a section end', async () => {
+alone('the scroll position stays on the first half when Enter splits a section end', async () => {
   const { client, engine, point } = await openWorker(endingSection);
   try {
-    const range = { story: 'body', start: { paraId: point.paraId, offset: 0 }, end: { paraId: point.paraId, offset: 2 } };
-    const added = await client.edit(intent(1, 0, 'addComment', { ranges: [range], author: 'Ada', date: '2026-01-01',
-      body: 'Note', expectVersion: engine.proposalEngine.version() }));
     const viewport = engine.encodeStickyPosition({ ...point, offset: 1 });
     const at = { ...point, offset: 3 };
-    await client.edit(intent(2, added.version, 'paragraphBreak', { selection: { anchor: at, focus: at } }));
+    await client.edit(intent(1, 0, 'paragraphBreak', { selection: { anchor: at, focus: at } }));
     const first = engine.paragraphs('body')[0]!;
     expect(first.text).toBe('End');
     expect(first.paraId).not.toBe(point.paraId);
-    expect(engine.resolveComment(engine.listComments()[0]!.id)).toEqual([{ story: 'body', start: 0, end: 2 }]);
     expect(engine.resolveStickyPosition(viewport)).toEqual({ story: 'body', paraId: first.paraId, offset: 1 });
-  } finally { client.destroy(); }
-}, TIMEOUT);
-
-for (const suggested of [false, true]) alone(`Enter ${suggested ? 'in suggesting mode ' : ''}keeps a tracked section change once in a closing paragraph`, async () => {
-  const change = '<w:sectPrChange w:id="1382" w:author="Ann" w:date="2026-10-01T09:00:00Z"><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:sectPrChange>';
-  const { client, engine, point } = await openWorker({
-    alone: true,
-    bodyXml: `<w:p w14:paraId="00000001"><w:pPr><w:sectPr><w:pgSz w:w="10500" w:h="15840"/>${change}</w:sectPr></w:pPr><w:r><w:t xml:space="preserve">Head </w:t></w:r>` +
-      '<w:ins w:id="1381" w:author="Bob" w:date="2026-10-02T10:00:00Z"><w:r><w:t>bob</w:t></w:r></w:ins></w:p>' + sectionParagraph(2, 'Tail'),
-  });
-  try {
-    const at = { ...point, offset: 2 };
-    const split = await client.edit(intent(1, 0, 'paragraphBreak', {
-      selection: { anchor: at, focus: at }, ...(suggested ? { suggesting: { name: 'Cid', date: '2026-12-01' } } : {}),
-    }));
-    expect(split.outcomes[0]?.status).toBe('applied');
-    expect(engine.paragraphs('body').map(paragraph => paragraph.text)).toEqual(['He', 'ad bob', 'Tail']);
-    const xml = savedDocumentXml((await client.save({ comments: [] })).bytes);
-    const paragraphs = xml.match(/<w:p\b(?!Pr)[^>]*>[\s\S]*?<\/w:p>/g)!;
-    expect(paragraphs.map(paragraph => paragraph.split('<w:sectPrChange ').length - 1)).toEqual([0, 1, 0]);
-    expect(paragraphs[1]).toContain(change);
-    expect(paragraphs[1]).toContain('w:author="Bob"');
   } finally { client.destroy(); }
 }, TIMEOUT);
 

@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { openedAsSet, readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -18,7 +17,6 @@ beforeAll(async () => {
   await preloadEditWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm'))));
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
 }, 30_000);
-afterEach(() => readFieldsInChanges?.(false));
 afterEach(() => {
   for (const session of sessions.splice(0)) session.destroy();
 });
@@ -39,12 +37,12 @@ const PARAGRAPHS = [
 ];
 const BODY = PARAGRAPHS.join('');
 
-function fixture(body = BODY): Uint8Array<ArrayBuffer> {
+function fixture(): Uint8Array<ArrayBuffer> {
   const parts = new Map<string, Uint8Array>();
   const add = (name: string, xml: string) => parts.set(name, toBytes(xml));
   add('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   add('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`);
-  add('word/document.xml', `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body>${body}<w:sectPr/></w:body></w:document>`);
+  add('word/document.xml', `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body>${BODY}<w:sectPr/></w:body></w:document>`);
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
@@ -97,29 +95,6 @@ function entriesOutsideTheField(xml: string, entries: readonly string[]): string
   return entries.filter((entry) => {
     const at = xml.indexOf(entry);
     return separate < 0 || end < 0 || at < separate || at > end;
-  });
-}
-
-for (const offsets of [[3], [8], [6, 3]]) {
-  test.skipIf(!readFieldsInChanges)(`Enter at ${offsets.join(' then ')} in the last contents entry keeps every part of it inside the field at a section end`, async () => {
-    readFieldsInChanges!(true);
-    const session = openedAsSet(await createYrsSession());
-    sessions.push(session);
-    const section = '<w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr>';
-    session.seedFromDocx(fixture(BODY.replace(run('Appendix'), section + run('Appendix'))));
-    for (const offset of offsets) {
-      session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[3]!.paraId, offset });
-    }
-    const parts = session.paragraphs('body').slice(3, -1).map(({ text }) => text);
-    expect(parts).toHaveLength(offsets.length + 1);
-    expect(parts.join('')).toBe('Appendix');
-    const saved = await saveYrsDocx(session, { updateModifiedDate: false });
-    const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
-    const last = xml.split('</w:p>')[3 + offsets.length]!;
-    expect(fieldCharacters(xml).counts).toEqual([1, 1, 1]);
-    expect(entriesOutsideTheField(xml, ['Introduction', 'Scope', 'Terms', ...parts.filter(Boolean).map(part => `>${part}<`)])).toEqual([]);
-    expect(last).toContain('<w:sectPr');
-    expect(last).toContain('w:fldCharType="end"');
   });
 }
 

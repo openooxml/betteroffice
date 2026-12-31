@@ -28,8 +28,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, paragraph_occurrences,
-    parse_paragraph_id,
+    ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, holds_only_text,
+    paragraph_occurrences, parse_paragraph_id,
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode};
 use docx_parse::serializer::{
@@ -1082,6 +1082,25 @@ impl SourceIndex {
                         .is_none_or(|xml| xml.contains("permStart") || xml.contains("permEnd"))
                 })
             })
+    }
+
+    /// Whether the paragraph `key` can be split in front of the section's end it holds: the save
+    /// writes the first part anew, so the file may hold only text there.
+    pub(crate) fn splits_section_end(&self, key: &str) -> bool {
+        let source = self.seeded.get(key);
+        let source = source.and_then(|seed| seed.part.zip(seed.ordinal));
+        self.keeps_section_ends()
+            && source.is_none_or(|(part, ordinal)| {
+                self.holds_only_text(&self.parts[part], ordinal)
+                    .unwrap_or_default()
+            })
+    }
+
+    fn holds_only_text(&self, part: &SourcePart, ordinal: u32) -> Option<bool> {
+        let start = part.occurrence(ordinal)?.tag.start;
+        let xml = self.part_xml(part)?;
+        let span = docx_parse::element_span(&xml[start..], &[])?;
+        Some(holds_only_text(&xml[start..][span]))
     }
 
     fn simple_table_paragraphs(part: &SourcePart, xml: &str) -> Option<BTreeSet<u32>> {
