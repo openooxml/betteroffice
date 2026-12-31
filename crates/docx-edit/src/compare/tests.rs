@@ -2418,7 +2418,10 @@ fn both_sides_unmatched_or_uneditable_front_keeps_the_final_pair() {
 #[test]
 fn paragraphs_with_other_ids_keep_the_ids_of_the_original() {
     let identified = |id: &str, text: &str| {
-        format!(r#"<w:p w14:paraId="{id}" w14:textId="77777777">{}</w:p>"#, plain(text))
+        format!(
+            r#"<w:p w14:paraId="{id}" w14:textId="77777777">{}</w:p>"#,
+            plain(text)
+        )
     };
     let a = docx(&[identified("00000001", "One"), identified("00000002", "End")].concat());
     let b = docx(
@@ -2430,8 +2433,10 @@ fn paragraphs_with_other_ids_keep_the_ids_of_the_original() {
         .concat(),
     );
     let opts = CompareOptions::new(AUTHOR, DATE);
-    for (from, to, kept) in [(&a, &b, ["00000001", "00000002"]), (&b, &a, ["00000011", "00000012"])]
-    {
+    for (from, to, kept) in [
+        (&a, &b, ["00000001", "00000002"]),
+        (&b, &a, ["00000011", "00000012"]),
+    ] {
         let (saved, changes, _) = checked_redline(from, to, &opts);
         assert_eq!(changes.len(), 1);
         let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
