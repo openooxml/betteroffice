@@ -166,6 +166,7 @@ impl EditingDoc {
             media_sources,
         } = bootstrap.metadata;
         index.keep_body_tables(self);
+        index.keep_holds_change(self);
         source.watch_comments(self);
         self.install_source(source, entropy);
         self.retain_source(SourcePackage::Ready(Arc::new(index)));

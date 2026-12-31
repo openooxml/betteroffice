@@ -2140,6 +2140,13 @@ impl StoryParts<'_> {
             }
             context.field_spans.whole = true;
             let xml = keep(serialize(context)?);
+            let source = package
+                .original_bytes(path)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok());
+            let xml = match (source, self.touched.get(path)) {
+                (Some(source), Some(part)) => super::unread::keep_unedited(source, part, xml),
+                _ => xml,
+            };
             if let Some(whole) = self.whole.get(path)
                 && let Some(source) = package
                     .original_bytes(path)
@@ -2217,7 +2224,14 @@ impl StoryParts<'_> {
             }
             _ => {
                 context.field_spans.whole = true;
-                let xml = keep(serialize(context)?);
+                context.begin_splice(part.paragraphs.iter().copied(), None);
+                let xml = serialize(context);
+                let written = context.end_splice();
+                let mut xml = xml?;
+                if let (Some(source), Some(mut written)) = (source, written) {
+                    super::unread::keep(source, part, &mut written, &mut xml);
+                }
+                let xml = keep(xml);
                 let touched = self.edited(path, part);
                 self.report_dropped(package, path, &xml, &touched, context);
                 Ok(xml)
@@ -2515,6 +2529,7 @@ impl StoryParts<'_> {
         };
         super::permissions::keep(source, part, &mut written, &mut serialized);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
+        super::unread::keep(source, part, &mut written, &mut serialized);
         if context.keeps_picture {
             super::watermark::keep(source, part, &mut written, &mut patched);
         }
@@ -2761,6 +2776,7 @@ impl StoryParts<'_> {
             if let Some(mut written) = written {
                 super::permissions::keep(source, part, &mut written, &mut serialized);
                 super::paragraph_settings::keep(source, &mut written, &mut serialized);
+                super::unread::keep(source, part, &mut written, &mut serialized);
             }
         }
         for &ordinal in patched.keys() {
