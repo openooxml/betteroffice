@@ -253,6 +253,7 @@ test('selecting, moving and resizing a shape reads its slide and never the whole
   const session = await open(await deck(['alpha', 'beta', 'gamma']));
   const { PptxDocument } = await import('../wasm/engine');
   const slides = session.handle().snapshot().slides;
+  expect(slides).toHaveLength(3);
   const whole = spyOn(session.handle(), 'snapshot');
   const slide = spyOn(PptxDocument.prototype as unknown as SlideReader, 'changeSnapshotJson');
   try {
@@ -266,7 +267,7 @@ test('selecting, moving and resizing a shape reads its slide and never the whole
         ack = await session.command(ack, ++seq, { kind, payload: { ...input, frame: ack.frame, ...payload } }, afterSeq);
         expect(ack.outcomes[0]).toMatchObject({ status: 'applied', committed: kind !== 'selectObject' });
         expect(ack.selection).toMatchObject({ kind: 'object', slideId, shapeId });
-        expect(ack.editState?.object).not.toBeNull();
+        expect(ack.editState?.object).toEqual(expect.anything());
       };
       await send('selectObject', { x: 11, y: 11, scale: 1 });
       await send('selectObject', { shapeId });
@@ -279,6 +280,10 @@ test('selecting, moving and resizing a shape reads its slide and never the whole
         expect((JSON.parse(value as string) as DeckSnapshot).slides.map(({ id }) => id)).toEqual([slideId]);
       }
     }
+    whole.mockRestore();
+    const by = 5 * 9525;
+    expect(session.handle().snapshot().slides.map(({ shapes: [shape] }) => shape)).toMatchObject(slides.map(({ shapes: [shape] }) =>
+      ({ id: shape!.id, x: shape!.x + by, y: shape!.y + by, width: shape!.width + by, height: shape!.height + by })));
   } finally { slide.mockRestore(); whole.mockRestore(); await session.dispose(); }
 });
 
