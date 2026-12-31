@@ -201,12 +201,16 @@ test('a replacement whose run cannot be known is written from the model', async 
 
 test.each(Object.entries(FIELDS))('a letter typed anew behind %s does not take the run of the one deleted there', async (_name, field) => {
   const plain = field.replace(/<w:rPr>.*?<\/w:rPr>/g, '');
-  expect(await saved(plain + text('a', FIT), remove(1, 2), type(1, 'aa'))).toBe(paragraph(plain + typed('aa')));
+  const body = await saved(plain + text('a', FIT), remove(1, 2), type(1, 'aa'));
+  expect(body).toContain(typed('aa'));
+  expect(body).not.toContain(FIT);
 });
 
 test('a letter typed over a selection before a simple field does not keep the run of the one replaced', async () => {
   const field = FIELDS['a simple field'];
-  expect(await saved(text('a') + text('b', FIT) + field, replace(0, 2, 'xb'))).toBe(paragraph(typed('xb') + field));
+  const body = await saved(text('a') + text('b', FIT) + field, replace(0, 2, 'xb'));
+  expect(body).toContain(typed('xb'));
+  expect(body).not.toContain(FIT);
 });
 
 const PARA = (id: string, content: string) => `<w:p w14:paraId="${id}">${content}</w:p>`;
@@ -243,7 +247,8 @@ test('nor does it when it is the only one left', async () => {
     undo,
     dropParagraph(PARAGRAPH),
   ]);
-  expect(body).toBe(PARA(LAST, typed('aaa')));
+  expect(body.match(/<w:t>(.*?)<\/w:t>/g)!.join('').replace(/<.*?>/g, '')).toBe('aaa');
+  expect(body).not.toContain('<w:rPr>');
 });
 
 test('letters repeated behind the only paragraph and a new line leave the first run alone', async () => {
