@@ -1,6 +1,6 @@
 import { expect, it } from 'bun:test';
 import { createSessionClient } from './client';
-import { isEngineLoadError, markEngineLoadError, withEngineLoadCode } from './engineLoad';
+import { isEngineLoadError, markEngineLoadError, withEngineLoadReason } from './engineLoad';
 import { createSessionHost } from './host';
 import { createInProcessPair } from './testing/inProcessTransport';
 import { SessionFailure } from './types';
@@ -29,15 +29,16 @@ it('a reply tells a failed engine load from a failed file without showing hosts 
   await client.dispose();
 });
 
-it('gives the error for the host a code and leaves the failure it wraps as it is', () => {
+it('gives the error of a host the reason of a failed engine load and leaves every code as it is', () => {
   const cause = markEngineLoadError(new SessionFailure('silence', 'Session received no message'));
   const outer = Object.assign(new Error('Editor failed'), { cause, code: 'editor-failed' });
-  expect(withEngineLoadCode(outer)).toBe(outer);
-  expect(outer).toMatchObject({ code: 'engine-load-failed', cause: { code: 'silence' } });
-  const other = Object.assign(new Error('Editor failed'), { cause: new Error('Damaged'), code: 'editor-failed' });
-  expect(withEngineLoadCode(other).code).toBe('editor-failed');
-  const frozen = Object.freeze(markEngineLoadError(new Error('Load failed')));
-  expect(withEngineLoadCode(frozen)).toBe(frozen);
+  expect(withEngineLoadReason(outer)).toBe(outer);
+  expect(outer).toMatchObject({ code: 'editor-failed', reason: 'engine-load-failed' });
+  expect(cause.code).toBe('silence');
+  expect(cause).not.toHaveProperty('reason');
+  const other = Object.assign(new Error('Editor failed'), { cause: new SessionFailure('crash', 'Session worker crashed') });
+  expect(withEngineLoadReason(other)).not.toHaveProperty('reason');
+  expect(withEngineLoadReason(Object.assign(new Error('Editor failed'), { cause, reason: 'own' })).reason).toBe('own');
 });
 
 it('marks what cannot carry a mark without throwing', () => {
