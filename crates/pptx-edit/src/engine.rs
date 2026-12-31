@@ -875,6 +875,29 @@ impl Document {
         )
     }
 
+    /// Applies updates that follow each other in one step, `lengths` naming where each ends. When
+    /// they are refused, nothing of them is applied.
+    #[doc(hidden)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), EngineError> {
+        let mut rest = updates;
+        let mut parts = Vec::with_capacity(lengths.len());
+        for length in lengths {
+            let (part, after) = rest
+                .split_at_checked(*length as usize)
+                .ok_or_else(|| message_error("the updates end before their last one does"))?;
+            parts.push(part);
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(message_error("the updates go on after their last one"));
+        }
+        let joined = yrs::merge_updates_v1(parts).map_err(message_error)?;
+        self.session
+            .apply_update_v1(&joined)
+            .map(drop)
+            .map_err(message_error)
+    }
+
     pub fn start_update_observation(&mut self) -> Result<(), EngineError> {
         if self.update_observer.is_some() {
             return Ok(());

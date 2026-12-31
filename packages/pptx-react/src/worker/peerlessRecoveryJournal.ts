@@ -1,6 +1,22 @@
 import type { PresentationCommandAck, PresentationCommandOpenResult, PresentationCommandSaveResult } from '@betteroffice/pptx/worker';
 
 const MAX_RECOVERY_UPDATE_BYTES = 64 * 1024 * 1024;
+const MAX_COMMAND_UPDATE_BYTES = 16 * 1024 * 1024;
+
+/** The updates in their order, as many to each command as the worker takes. */
+export function recoveryUpdateBatches(updates: readonly Uint8Array[]): ArrayBuffer[][] {
+  const batches: ArrayBuffer[][] = [];
+  let room = 0;
+  for (const update of updates) {
+    if (!batches.length || update.byteLength > room) {
+      batches.push([]);
+      room = MAX_COMMAND_UPDATE_BYTES;
+    }
+    batches[batches.length - 1]!.push(update.slice().buffer as ArrayBuffer);
+    room -= update.byteLength;
+  }
+  return batches;
+}
 
 type RecoveryBaseline = { kind: 'source'; throughSeq: 0; engine: string }
   | { kind: 'update'; update: Uint8Array; throughSeq: number };

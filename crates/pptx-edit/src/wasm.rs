@@ -287,6 +287,12 @@ impl PptxDocument {
         self.inner.apply_update_json(update).map_err(to_js)
     }
 
+    #[doc(hidden)]
+    #[wasm_bindgen(js_name = applyUpdates, skip_typescript)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), JsValue> {
+        self.inner.apply_updates(updates, lengths).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = startUpdateObservation)]
     pub fn start_update_observation(&mut self) -> Result<(), JsValue> {
         self.inner.start_update_observation().map_err(to_js)

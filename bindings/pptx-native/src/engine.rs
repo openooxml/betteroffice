@@ -7,7 +7,7 @@ use betteroffice_fonts::{
     BundledFonts, FontLoading, FontManager, FontPack, FontSource, set_default_font_source,
 };
 use napi::bindgen_prelude::{
-    ArrayBuffer, Either, JsObjectValue, Uint8Array, Uint8ArraySlice, Undefined,
+    ArrayBuffer, Either, JsObjectValue, Uint8Array, Uint8ArraySlice, Uint32Array, Undefined,
 };
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
@@ -769,6 +769,15 @@ impl PptxDocument {
         let update = update.to_vec();
         self.document(env)?
             .apply_update_json(&update)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn apply_updates(&self, env: Env, updates: Uint8Array, lengths: Uint32Array) -> Result<()> {
+        let _call = EngineCall::new(env);
+        let (updates, lengths) = (updates.to_vec(), lengths.to_vec());
+        self.document(env)?
+            .apply_updates(&updates, &lengths)
             .map_err(|error| map_error(env, error))
     }
 

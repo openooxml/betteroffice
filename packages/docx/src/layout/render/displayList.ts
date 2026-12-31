@@ -494,6 +494,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
   kind: 'glyphRun';
   fontId: number;
   size: number; // px
+  /** The percentage of `size` that the glyphs are drawn at; small capitals are smaller than the text. */
+  smallCapsScale?: number;
   color: string; // "#rrggbb"
   text: string; // source text — the a11y mirror renders this as a real text node
   /** Canvas-only glyph stand-in text for the fillText fallback. */
