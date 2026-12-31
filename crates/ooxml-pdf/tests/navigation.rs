@@ -790,6 +790,7 @@ fn writes_language_tags_and_leaves_out_other_text() -> TestResult {
         "---",
         "e-US",
         "en_US",
+        "x-none",
         "français",
         "has spaces",
         "abcdefghi",

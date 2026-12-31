@@ -57,14 +57,24 @@ fn document_with_styles(body: &str, header: &str, styles: &str) -> Document {
         .collect();
     if !styles.is_empty() {
         for (name, end, entry) in [
-            ("[Content_Types].xml", "</Types>", r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#),
-            ("word/_rels/document.xml.rels", "</Relationships>", r#"<Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#),
+            (
+                "[Content_Types].xml",
+                "</Types>",
+                r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#,
+            ),
+            (
+                "word/_rels/document.xml.rels",
+                "</Relationships>",
+                r#"<Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+            ),
         ] {
             let (_, xml) = parts.iter_mut().find(|(part, _)| part == name).unwrap();
             let text = String::from_utf8(std::mem::take(xml)).unwrap();
             *xml = text.replace(end, &format!("{entry}{end}")).into_bytes();
         }
-        let xml = format!(r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#);
+        let xml = format!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#
+        );
         parts.push(("word/styles.xml".into(), xml.into_bytes()));
     }
     let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
@@ -382,7 +392,7 @@ fn a_link_over_two_lines_stays_text_beside_a_working_one() {
 #[cfg(feature = "raster")]
 #[test]
 fn export_names_the_language_and_accepts_a_language_code() {
-    for (lang, written) in [("de-CH", true), ("0409", false)] {
+    for (lang, written) in [("de-CH", true), ("0409", false), ("x-none", false)] {
         let defaults = format!(
             r#"<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="{lang}"/></w:rPr></w:rPrDefault></w:docDefaults>"#
         );
