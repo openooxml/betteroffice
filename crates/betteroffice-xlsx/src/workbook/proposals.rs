@@ -196,7 +196,7 @@ impl Workbook {
             ops: Vec::with_capacity(proposal.edits.len()),
             inverses: Vec::with_capacity(proposal.edits.len()),
         };
-        let names = DefinedFunctionNames::new(&model.defined_names);
+        let names = DefinedFunctionNames::for_locale(&model.defined_names, None);
         for edit in &proposal.edits {
             let sheet = SheetId(edit.sheet);
             let cell = CellRef::new(edit.row, edit.col);

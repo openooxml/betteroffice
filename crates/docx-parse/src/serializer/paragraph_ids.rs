@@ -41,6 +41,10 @@ pub struct S13ParagraphIds {
     /// New page numbers, written into the source before this save reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_numbers: Option<super::page_numbers::S13PageNumbers>,
+    /// The text watermark each header of the opened file had, by relationship id, for a save over
+    /// the file of an earlier one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_watermarks: Vec<(String, Option<crate::vml::Watermark>)>,
 }
 
 /// A part of [`S13ParagraphIds::touched_parts`], with the ordinals of those paragraphs.

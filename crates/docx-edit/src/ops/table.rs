@@ -355,10 +355,13 @@ fn to_any_array(values: Vec<Any>) -> Any {
 }
 
 /// Merges physical border edges into a cell's `tcPr.borders`. A `None` value
-/// drops that edge; an emptied object drops the whole key.
+/// drops that edge; an emptied object drops the whole key. A left or right
+/// edge replaces the start or end line the cell holds on that side, which is
+/// the other one in a right-to-left table.
 fn merge_cell_borders<'a>(
     cell: &mut CellData,
     edges: impl IntoIterator<Item = (&'a str, &'a Option<Any>)>,
+    bidi: bool,
 ) {
     let mut merged = cell
         .tc_pr
@@ -369,6 +372,11 @@ fn merge_cell_borders<'a>(
         })
         .unwrap_or_default();
     for (edge, value) in edges {
+        match (edge, bidi) {
+            ("left", false) | ("right", true) => merged.remove("start"),
+            ("right", false) | ("left", true) => merged.remove("end"),
+            _ => None,
+        };
         match value {
             Some(value) => merged.insert(edge.to_owned(), value.clone()),
             None => merged.remove(edge),
@@ -1366,7 +1374,11 @@ fn added_cell(source: CellData) -> CellData {
     let diagonals: Vec<&str> = ["tl2br", "tr2bl"].into_iter().filter(drawn).collect();
     if !diagonals.is_empty() {
         let none = None;
-        merge_cell_borders(&mut cell, diagonals.into_iter().map(|side| (side, &none)));
+        merge_cell_borders(
+            &mut cell,
+            diagonals.into_iter().map(|side| (side, &none)),
+            false,
+        );
     }
     cell
 }
@@ -3380,6 +3392,7 @@ impl EditingDoc {
             .collect();
 
         let source = self.source_metadata();
+        let bidi = matches!(data.tbl_pr.get("bidi"), Some(Any::Bool(true)));
         let mut write = |cell: &CellAnchor, edge: &'static str, value: &Option<Any>| {
             let source = source.as_ref().filter(|_| edge == "bottom");
             let opened = source.and_then(|source| source.opened_merge_bottom(&cell.cell.story));
@@ -3387,6 +3400,7 @@ impl EditingDoc {
             merge_cell_borders(
                 &mut data.rows[cell.row].cells[cell.cell_index],
                 std::iter::once((edge, written.as_ref().unwrap_or(value))),
+                bidi,
             );
         };
         for (anchor, edges) in &resolved {

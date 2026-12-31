@@ -839,6 +839,8 @@
     "removeRepeatingItem": "הסר פריט"
   },
   "commands": {
+    "insertFootnote": "הוספת הערת שוליים",
+    "deleteFootnote": "הסרת הערת שוליים",
     "paragraphStyle": "סגנון פסקה",
     "fontFamily": "גופן",
     "imageWrap": "גלישת טקסט",
