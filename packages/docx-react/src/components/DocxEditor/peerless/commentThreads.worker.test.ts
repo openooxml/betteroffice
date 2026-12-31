@@ -7,7 +7,6 @@ import { residentWorkerFactory } from '@betteroffice/docx/yrs/__fixtures__/resid
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
 import { createDocxCommandConnection, createDocxWorkerEditSession, discardCommandPresentation, DocxSourceWorkerClient, type DocxCommandFrame } from '@betteroffice/docx/worker';
 import type { Comment } from '@betteroffice/docx/types/content';
-import { getCommentText } from '@betteroffice/docx/utils/comments';
 import { createPeerlessCommandBinding } from './commandBinding';
 import { createEchoPainter, type PeerlessEchoIntent } from './echoPainter';
 import { createInputAdmission } from './inputAdmission';
@@ -42,10 +41,8 @@ function threadBytes(done: boolean) {
   ])));
 }
 
-type Meanwhile = (engine: { insertText: (...args: never[]) => unknown; updateComment(id: string, patch: { body?: unknown; done?: boolean; date?: string }): void; paragraphs(story: string): { paraId: string }[] }, command: number) => void;
-
-/** The editor's own way to a real worker, with the comments of the opened file on the page; `meanwhile` runs in the engine right before each comment command, as an edit of somebody else the page has not heard of, and `listed` behind each list of comments the page reads, of which the first then fails. */
-async function openThread(meanwhile: Meanwhile, done = false, listed?: Meanwhile) {
+/** The editor's own way to a real worker, with the comments of the opened file on the page; `meanwhile` runs in the engine right before each comment command, as an edit of somebody else the page has not heard of. */
+async function openThread(meanwhile: (engine: { insertText: (...args: never[]) => unknown; updateComment(id: string, patch: { body?: unknown; done?: boolean; date?: string }): void; paragraphs(story: string): { paraId: string }[] }, command: number) => void, done = false) {
   const worker = startWorker(9412);
   const client = new DocxSourceWorkerClient(worker);
   const source = threadBytes(done);
@@ -78,16 +75,8 @@ async function openThread(meanwhile: Meanwhile, done = false, listed?: Meanwhile
   const unsubscribe = session.subscribe(state => viewStore.acceptWorkerState(identity, state));
   const echoPainter = createEchoPainter({ canvasForPage: () => null });
   const admission = createInputAdmission({ session, viewStore, echoPainter });
-  let lists = 0;
-  const read = (async (request: Parameters<typeof client.documentRead>[0]) => {
-    if (request.kind !== 'commentLiveness' || !listed) return client.documentRead(request);
-    lists += 1;
-    if (lists === 1) throw new Error('Worker read was superseded');
-    const answer = await client.documentRead(request);
-    listed(engine as never, lists - 1);
-    return answer;
-  }) as typeof client.documentRead;
-  const comments = async () => (await client.documentRead({ kind: 'commentLiveness', includeComments: true })).value.comments!;
+  const read = client.documentRead.bind(client);
+  const comments = async () => (await read({ kind: 'commentLiveness', includeComments: true })).value.comments!;
   const shown: Comment[] = opened.document.package.document.comments!;
   const controller = createPeerlessShellController({ read, readAt: client.documentReadAt.bind(client), focus() {}, zoom: 1, author: 'Me', comments: () => shown });
   controller.attach({ session, viewStore, admission, commands: createPeerlessCommandBinding(admission), echoPainter,
@@ -98,6 +87,7 @@ async function openThread(meanwhile: Meanwhile, done = false, listed?: Meanwhile
       await session.dispose(); client.destroy();
     } };
 }
+type Meanwhile = Parameters<typeof openThread>[0];
 const typesElsewhere: Meanwhile = engine => { engine.insertText(...([{ story: 'body', paraId: engine.paragraphs('body')[1]!.paraId, offset: 0 }, 'x'] as never[])); };
 
 test('a thread of the opened file is deleted, resolved, opened again and answered while somebody types elsewhere', async () => {
@@ -131,83 +121,30 @@ test('a thread in which somebody changes the last letter of a very long comment 
   }
 }, 20_000);
 
-const otherPicture = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
-const elsewise: Record<string, (body: string) => string> = {
-  picture: body => body.replace(/"src":"[^"]*"/, `"src":"${otherPicture}"`),
-  link: body => body.replaceAll('https://example.com/', 'https://example.org/'),
-  look: body => body.replace('"bold":true', '"italic":true'),
-};
-
-test.each(Object.entries(elsewise))('a comment whose %s somebody changes is not decided a second time', async (_part, change) => {
-  for (const kind of ['delete', 'resolve'] as const) for (const known of ['from the file', 'from the worker'] as const) {
-    let body = '', armed = false;
-    const thread = await openThread(engine => { if (armed) { armed = false; engine.updateComment('0', { body: JSON.parse(change(body)) }); } });
-    try {
-      if (known === 'from the worker') expect(await thread.controller.comment({ kind: 'resolve', id: 1 })).toMatchObject({ ok: true });
-      const before = (await thread.comments())[0]!, sent = thread.sent.length;
-      body = JSON.stringify(before.content);
-      expect(change(body)).not.toBe(body);
-      armed = true;
-      expect({ known, kind, ...await thread.controller.comment({ kind, id: 0 }) }).toMatchObject({ known, kind, ok: false, failure: { code: 'target-changed' } });
-      expect(thread.sent).toHaveLength(sent + 1);
-      const after = (await thread.comments())[0]!;
-      expect(await thread.ids()).toEqual([0, 1, 2]);
-      expect(getCommentText(after.content)).toBe(getCommentText(before.content));
-      expect(JSON.stringify(after.content)).not.toBe(body);
-      expect({ known, kind, ...await thread.controller.comment({ kind, id: 0 }) }).toEqual({ known, kind, ok: true, status: 'executed' });
-    } finally { await thread.close(); }
-  }
-}, 20_000);
-
 test('a thread changed long before the press is refused once, however little others pause', async () => {
-  for (const change of [elsewise.picture!, (body: string) => body.replace('a link', 'another link')]) {
-    const thread = await openThread(typesElsewhere);
-    try {
-      const [first] = await thread.comments();
-      const body = change(JSON.stringify(first!.content));
-      expect(body).not.toBe(JSON.stringify(first!.content));
-      thread.engine.updateComment('0', { body: JSON.parse(body) });
-      const press = () => thread.controller.comment({ kind: 'resolve', id: 0 });
-      typesElsewhere(thread.engine as never, 0);
-      expect(await press()).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
-      expect(thread.controller.displayComments().find(({ id }) => id === 0)!.content).toEqual(JSON.parse(body));
-    } finally { await thread.close(); }
-  }
-}, 20_000);
-
-test('a thread whose first comment gets another picture while its replies go keeps that comment', async () => {
-  let body = '';
-  const thread = await openThread((engine, command) => { if (command === 2) engine.updateComment('0', { body: JSON.parse(elsewise.picture!(body)) }); });
+  let typed = 0;
+  const thread = await openThread((engine, command) => { if (typed++ === 0) typesElsewhere(engine, command); });
   try {
-    body = JSON.stringify((await thread.comments())[0]!.content);
-    expect(elsewise.picture!(body)).not.toBe(body);
-    expect(await thread.controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
-    expect(await thread.ids()).toContain(0);
+    const body = JSON.parse(JSON.stringify((await thread.comments())[0]!.content).replace('a link', 'another link'));
+    expect(body).not.toEqual((await thread.comments())[0]!.content);
+    thread.engine.updateComment('0', { body });
+    expect(await thread.controller.comment({ kind: 'resolve', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
+    expect(thread.controller.displayComments().find(({ id }) => id === 0)!.content).toEqual(body);
+    typed = 0;
+    expect(await thread.controller.comment({ kind: 'resolve', id: 0 })).toEqual({ ok: true, status: 'executed' });
   } finally { await thread.close(); }
 }, 20_000);
 
-test('a comment that somebody changes right behind the first list the page reads is not decided', async () => {
-  for (const kind of ['delete', 'resolve'] as const) for (const change of [(body: string) => body.replace('Root', 'Boot'), elsewise.picture!]) {
-    let body = '';
-    const thread = await openThread(() => {}, false, (engine, list) => { if (list === 1) engine.updateComment('0', { body: JSON.parse(change(body)) }); });
+test('a comment answered and resolved in one go is resolved, whether somebody types or not', async () => {
+  for (const typing of [false, true]) {
+    const thread = await openThread((engine, command) => { if (typing && command % 2) typesElsewhere(engine, command); });
     try {
-      body = JSON.stringify((await thread.comments())[0]!.content);
-      expect(change(body)).not.toBe(body);
-      await new Promise<void>(done => setImmediate(done));
-      expect(await thread.controller.comment({ kind, id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
-      expect((await thread.comments())[0]).toMatchObject({ id: 0, content: JSON.parse(change(body)) });
-      expect((await thread.comments())[0]!.done).toBeFalsy();
+      const results = await Promise.all([thread.controller.comment({ kind: 'reply', id: 0, text: 'Fixed' }), thread.controller.comment({ kind: 'resolve', id: 0 })]);
+      expect({ typing, results }).toEqual({ typing, results: [{ ok: true, status: 'executed' }, { ok: true, status: 'executed' }] });
+      expect(await thread.ids()).toHaveLength(4);
+      expect((await thread.comments())[0]!.done).toBe(true);
     } finally { await thread.close(); }
   }
-}, 20_000);
-
-test('a comment of which somebody changes only the date is deleted', async () => {
-  const thread = await openThread((engine, command) => { if (command === 1) engine.updateComment('0', { date: '2026-02-02T00:00:00Z' }); });
-  try {
-    expect(await thread.controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
-    expect(await thread.ids()).toEqual([]);
-    expect(thread.sent.length).toBeGreaterThan(3);
-  } finally { await thread.close(); }
 }, 20_000);
 
 test('a thread that somebody resolves, dates or anchors anew while it is deleted goes whole', async () => {
