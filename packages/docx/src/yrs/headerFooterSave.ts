@@ -29,7 +29,7 @@ interface XmlElement {
 const REFERENCE_NAME = /(?:header|footer)Reference(\s[^<>]*)/g;
 const REFERENCES = 'headerReference|footerReference';
 /** What holds sections that are none of the body, which the page does not list. */
-const OUTSIDE = 'sdt|tc|txbxContent|sectPrChange|ins|del|moveFrom|moveTo';
+const OUTSIDE = 'sdt|tc|txbxContent|sectPrChange|pPrChange|ins|del|moveFrom|moveTo';
 const ATTRIBUTE = /([\w.-]+(?::[\w.-]+)?)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const PLAIN_ID = /^[\w.-]+$/;
 const RELATIONSHIPS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -174,13 +174,6 @@ export function correctedHeadersFooters(
 
 export const withoutMissingHeadersFooters = (...input: Parameters<typeof correctedHeadersFooters>): ArrayBuffer => correctedHeadersFooters(...input).file;
 
-/** What `listed` says about headers and footers alone: equal for two lists that differ in notes or page setup only. */
-export function headerFooterList(listed: Partial<ResidentPartMetadata> | null): string {
-  const references = (properties?: SectionProperties | null) => [properties?.headerReferences ?? [], properties?.footerReferences ?? []];
-  return JSON.stringify([listed?.headers?.map(([id]) => id), listed?.footers?.map(([id]) => id),
-    listed?.body?.sections?.map(({ id, properties }) => [id, ...references(properties)]), references(listed?.body?.finalSectionProperties)]);
-}
-
 /**
  * The headers and footers of `opened` that `listed` lacks and whose text is gone. One that several of the opened `sections` name themselves
  * stays, because it was taken away in one of them only.
@@ -215,7 +208,7 @@ export function endsInSectionBreak({ originalBuffer, package: { document } }: Do
 
 /**
  * What `body` lists for its sections, by the id of the paragraph that closes each. The last one listed can have such an id and be the end of the
- * text all the same, when a section came before somebody joined: a reference the end names too is not that section's own.
+ * text all the same, when a content control holds a section: a reference the end names too is not that section's own.
  */
 export function listedSections({ sections, finalSectionProperties }: ResidentPartMetadata['body']): Map<string | undefined, SectionProperties> {
   const own = (properties: SectionProperties): SectionProperties => {

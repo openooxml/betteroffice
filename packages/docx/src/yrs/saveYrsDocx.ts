@@ -20,7 +20,7 @@ import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { fieldsInChangesSessions } from './fieldsInChanges';
-import { correctedHeadersFooters, endsInSectionBreak, headerFooterList, lackingReferences, listedSections, removedHeadersFooters } from './headerFooterSave';
+import { correctedHeadersFooters, endsInSectionBreak, lackingReferences, listedSections, removedHeadersFooters } from './headerFooterSave';
 import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
@@ -1030,10 +1030,9 @@ export async function saveYrsDocx(
   );
   // Read with the text, because the document can change while the file is written. Deleting a comment writes the last saved file, which has them.
   const now = options.commentBaseline ? sessionPartMetadata(session) : listed;
-  const read = now === listed || headerFooterList(now) === headerFooterList(listed);
-  const changes = listed && read && !options.commentDeletion ? headerFooterChanges(session, opened, listed) : null;
+  const changes = listed && !options.commentDeletion ? headerFooterChanges(session, opened, listed) : null;
   // A header that came while the save waited has no part in the file.
-  const named = read || !now ? added : new Set([...(added ?? []), ...addedHeaderFooterReferences(session, opened)]);
+  const named = now === listed || !now ? added : new Set([...(added ?? []), ...addedHeaderFooterReferences(session, opened)]);
   const saved = await writeSessionSaveInternal(
     session,
     document,

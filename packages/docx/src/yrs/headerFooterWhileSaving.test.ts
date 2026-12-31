@@ -115,6 +115,27 @@ test('a footnote added while the page saves leaves the new header in its section
   }
 }, TIMEOUT);
 
+test('a footer added elsewhere while the page saves leaves the new header in its section, and a removed one out of the file', async () => {
+  const footer = 'rIdPartFooter';
+  const add: Change = engine => {
+    const document = engine.partDocument(), { document: body, footers, relationships } = document.package;
+    expect(engine.setPartDocument({ ...document, package: { ...document.package, footers: new Map([...footers ?? [], [footer, { type: 'footer', hdrFtrType: 'default', content: [] }]]),
+      relationships: new Map([...relationships ?? [], [footer, { id: footer, type: `${REL}/footer`, target: 'footer-new.xml' }]]),
+      document: { ...body, finalSectionProperties: { ...body.finalSectionProperties, footerReferences: [{ type: 'default', rId: footer }] } } } })).toBe(true);
+  };
+  const removeOwn: Change = engine => {
+    const document = engine.partDocument(), { document: body } = document.package, without = <T>(map?: ReadonlyMap<string, T>) => new Map([...map ?? []].filter(([id]) => id !== 'rIdOwn'));
+    expect(engine.setPartDocument({ ...document, package: { ...document.package, headers: without(document.package.headers), relationships: without(document.package.relationships),
+      document: { ...body, sections: body.sections!.map(section => ({ ...section, properties: { ...section.properties, headerReferences: section.properties.headerReferences?.filter(({ rId }) => rId !== 'rIdOwn') } })),
+        finalSectionProperties: { ...body.finalSectionProperties, headerReferences: [] } } } }, [engine.partStory('rIdOwn')])).toBe(true);
+  };
+  const { pauses } = await saveWith({}, removeOwn);
+  for (let turn = 0; turn < pauses; turn++) {
+    const { first } = await saveWith({ [turn]: add }, removeOwn);
+    expect([turn, closing(first.text('word/document.xml')), first.files['word/header1.xml'] === undefined]).toEqual([turn, { 'Section zero': [], 'Section one': [NEW], 'Section two': [] }, true]);
+  }
+}, TIMEOUT);
+
 for (const split of [false, true]) test(`a new header ${split ? 'of two sections ' : ''}removed while the page saves leaves no part in the next file`, async () => {
   // A section break gives the section in front the header of the one it splits.
   const ready: Change | undefined = split ? engine => { engine.insertSectionBreak({ story: 'body', paraId: ids(engine)[2]!, offset: 5 }, 'nextPage'); } : undefined;

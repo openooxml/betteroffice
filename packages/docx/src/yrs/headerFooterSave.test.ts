@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { lackingReferences, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters, type SectionReferences } from './headerFooterSave';
+import { endsInSectionBreak, lackingReferences, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters, type SectionReferences } from './headerFooterSave';
 
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PACKAGE = 'http://schemas.openxmlformats.org/package/2006';
@@ -166,6 +166,18 @@ const newHeader: SectionReferences = { ...none, headerReferences: [{ type: 'defa
 const withNew = (parts: Record<string, string>) => build({ 'word/header9.xml': header('New'),
   'word/_rels/document.xml.rels': relationships(relationship('rIdNew', 'header', 'header9.xml'), relationship('headerReference1', 'footer', 'footer1.xml'), relationship('rId1', 'header', 'header1.xml')),
   'word/header1.xml': header('One'), 'word/footer1.xml': header('Foot'), ...parts });
+
+test('a section mark that a tracked paragraph change holds is no section of the text', () => {
+  const held = `<w:pPrChange w:id="1" w:author="A"><w:pPr>${section(reference('rId1'))}</w:pPr></w:pPrChange>`;
+  const file = (first: string) => withNew({ 'word/document.xml': document(`<w:p><w:pPr>${first}${held}</w:pPr><w:r><w:t>One</w:t></w:r></w:p>`, paragraph('Tail'), section()) });
+  const before = file(section(reference('rId1')));
+  expect(namedReferences(before)).toHaveLength(2);
+  const after = read(withoutMissingHeadersFooters(before, new Set(), new Set(['rId1'])));
+  expect(after['word/document.xml']).toBe(document(`<w:p><w:pPr>${section()}${held}</w:pPr><w:r><w:t>One</w:t></w:r></w:p>`, paragraph('Tail'), section()));
+  expect(after['word/header1.xml']).toBe(header('One'));
+  const opened = (originalBuffer: ArrayBuffer, sections: number) => ({ originalBuffer, package: { document: { content: [], sections: Array.from({ length: sections }, () => ({ properties: {}, content: [] })), finalSectionProperties: {} } } }) as never;
+  expect([endsInSectionBreak(opened(file(''), 1)), endsInSectionBreak(opened(before, 2)), endsInSectionBreak(opened(before, 1))]).toEqual([false, false, true]);
+});
 
 test('the sections of the body say which headers they name themselves', () => {
   const inside = paragraph('No', section(reference('rId9')));

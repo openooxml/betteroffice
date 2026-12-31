@@ -70,7 +70,7 @@ import type { ResidentControlTarget, ResidentControlPosition } from './residentC
 import { withPackageMetadata, type ResidentPackageMetadata } from './residentProperties';
 import { getDocumentWatermark, getHeaderWatermarks } from '../docx/watermarkApi';
 import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '../editor/finalSection';
-import { nativeTabStops, readSectionSnapshot, residentSectionPropertiesAt, sectionMarkKey, withSectionIds, withSectionNames, withSectionSnapshot, type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot } from './residentSections';
+import { nativeTabStops, readSectionSnapshot, residentSectionPropertiesAt, sectionMarkKey, withSectionIds, withSectionNames, withSectionSnapshot, withTextSections, type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot } from './residentSections';
 import { pageBreakTarget, splitSection } from './sectionBreak';
 
 /** @internal */
@@ -225,8 +225,8 @@ export type ResidentEngineSession = Pick<
   inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
   /**
    * Whether `section` surely names one entry of the list of sections, as found when the document was opened. None does in a text that ended in a
-   * section break, whose last entry is the end of the text too; there headers and footers go by their page. Where the text has other sections than
-   * the file, as for who joins after one was put in, only `final` does.
+   * section break, whose last entry is the end of the text too; there headers and footers go by their page. Where a content control holds a
+   * section, which the list does not, only `final` does.
    */
   namesSection(section: string): boolean;
   /** False once margins changed and this section's mark did too: in a shared document it takes no first header or footer then. */
@@ -379,8 +379,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let sectionsTouched = false;
   let endsInBreak = false;
   let otherSections = false;
-  /** Asks the file whether its text ends in a section break, for who joins a text with other sections. */
-  let fileEnd: Promise<void> | undefined;
+  /** The text as its file has it. */
+  let fileBody: DocumentBody | undefined;
+  /** Asks the file whether its text ends in a section break, for who joins later, before a save first needs to know. */
+  let askFile: (() => Promise<void>) | undefined;
   const seededSectionMarks = new Map<string, string>();
   /** The headers and footers added since opening that `save` wrote, by relationship id. */
   const savedParts = new Set<string>();
@@ -440,16 +442,16 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   const hostDocument = (): Document => withSectionNames(partDocument(), sectionNames.host);
   /**
    * What `save` writes, with every section naming the new headers and footers the page shows in it, without references to those whose part is
-   * gone, and without removed ones. When headers, footers or the sections change while it writes, only the references without a part go. Later saves
+   * gone, and without removed ones. When the sections change while it writes, they name no new ones. Later saves
    * start from what `save` wrote.
    */
   const withHeadersAndFooters = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
-    if (fileEnd) await fileEnd;
+    if (askFile && session.part_metadata_json() !== '{}') await askFile();
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
     // Page setup of the last section alone leaves `sections: null` in the metadata.
     const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
     const partIds = ({ headers, footers }: HeadersFooters) => [...headers?.keys() ?? [], ...footers?.keys() ?? []];
-    const opened = partBase && new Set([...listed(partBase.package.document), ...partIds(partBase.package)]);
+    const opened = partBase && new Set([...listed(fileBody!), ...partIds(partBase.package)]);
     const metadata = session.part_metadata_json(), stored = JSON.parse(metadata) as ResidentPartMetadata;
     const current = partBase && (stored.body ? withPartMetadata(partBase, stored).package : partBase.package);
     const added = new Set(current ? partIds(current).filter(id => !opened!.has(id)) : []);
@@ -461,19 +463,19 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
     const saved = await save();
     if (!partBase || !opened || !current) return saved;
-    const { headerFooterList, lackingReferences, listedSections, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
+    const { lackingReferences, listedSections, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
     // The file may hold a part that came or went while it was written.
     const after = session.part_metadata_json(), late = after === metadata ? undefined : JSON.parse(after) as ResidentPartMetadata;
     for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
-    const same = !endsInBreak && (!late || headerFooterList(late) === headerFooterList(stored)) && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
+    const same = !endsInBreak && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
     const storyOf = (id: string) => `hf:${aliases[id] ?? id}`;
     const hasStory = (story: string) => geometryReader.hasStory(story);
     // Of the opened document, because who joins later finds sections that others have split or joined since.
     const openedSections = ({ originalBuffer, package: { document } }: Document) => originalBuffer ? namedReferences(originalBuffer)
       : [...document.content.map(block => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
-    const removed = same ? removedHeadersFooters(partBase.package, current, () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
-    if (same) for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
+    const removed = !endsInBreak ? removedHeadersFooters(partBase.package, current, () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
+    if (!endsInBreak) for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), listedSections(shownBody!),
       added, id => hasStory(storyOf(id))) : null;
     if (!lacking && !missingHeadersFooters(saved, opened).size) return removed.size ? withoutMissingHeadersFooters(saved, new Set(), removed) : saved;
@@ -503,23 +505,34 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     seededSectionMarks.clear();
     savedParts.clear();
     endsInBreak = otherSections = false;
-    fileEnd = undefined;
+    askFile = undefined;
+    fileBody = document.package.document;
     if (!geometryReader.hasStory('body')) return document;
     const body = resident.paragraphs('body');
     const closing = body.filter(paragraph => paragraph.properties.sectPr ?? paragraph.properties._sectionProperties);
-    endsInBreak = closing.length > 0 && closing.at(-1) === body.at(-1);
-    otherSections = closing.length !== (document.package.document.sections?.length ?? 1) - 1;
-    if (joined && otherSections && !endsInBreak) {
-      // A file that cannot be asked counts as one: a save goes on, and new headers and footers go by their page.
-      const asked: Promise<void> = import('./headerFooterSave').then(({ endsInSectionBreak }) => endsInSectionBreak(document)).catch(() => true)
-        .then(ends => { if (fileEnd === asked) endsInBreak = ends; });
-      fileEnd = asked;
-    }
+    const listed = fileBody.sections?.length ?? 1;
+    endsInBreak = closing.length >= listed && closing.at(-1) === body.at(-1);
+    otherSections = !joined && closing.length !== listed - 1;
     for (const paragraph of closing) {
       seededSectionMarks.set(paragraph.paraId,
         sectionMarkKey(paragraph.properties.sectPr ?? paragraph.properties._sectionProperties));
     }
-    if ((document.package.document.sections?.length ?? 0) < 2) return document;
+    if (joined) {
+      const inText = withTextSections(document, closing.map(({ paraId, properties }) => ({ paraId, mark: (properties.sectPr ?? properties._sectionProperties) as SectionProperties })));
+      const ask = askFile = async () => {
+        // A file that cannot be asked counts as one that ends so: a save goes on, and writes what it did before.
+        const ends = await import('./headerFooterSave').then(({ endsInSectionBreak }) => endsInSectionBreak(document)).catch(() => true);
+        if (askFile !== ask) return;
+        askFile = undefined;
+        if (endsInBreak && !ends) {
+          partBase = inText;
+          sectionLayout = sectionSnapshot = null;
+        }
+        endsInBreak = ends;
+      };
+      if (!endsInBreak) return inText;
+    }
+    if (listed < 2) return document;
     const keyed = withSectionIds(document, closing.map(paragraph => paragraph.paraId));
     document.package.document.sections!.forEach(({ id }, index) => {
       const key = keyed.package.document.sections![index]!.id;
@@ -904,12 +917,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       sectionLayout = sectionSnapshot = null;
       ensureUndo();
       const document = withSectionNames(input, sectionNames.resident);
-      const before = partDocument().package.document;
-      const known = new Map(before.sections?.map(({ id, properties }) => [id, properties]));
-      // The last section listed can have the id of a paragraph, and what the end of the text gets is not for that one.
-      const atEnd = document.package.document.finalSectionProperties?.titlePg === true && before.finalSectionProperties?.titlePg !== true;
+      const known = new Map(partDocument().package.document.sections?.map(({ id, properties }) => [id, properties]));
+      // Where a content control holds a section, the last one listed has the id of a paragraph and is the end of the text.
       const firstPages = new Set(endsInBreak ? [] : document.package.document.sections?.filter(({ id, properties }, index, all) =>
-        properties.titlePg === true && known.has(id) && known.get(id)!.titlePg !== true && !(atEnd && index === all.length - 1)).map(({ id }) => id));
+        properties.titlePg === true && known.has(id) && known.get(id)!.titlePg !== true && !(otherSections && index === all.length - 1)).map(({ id }) => id));
       let changed = false;
       const withoutRemoved = (mark: SectionProperties): SectionProperties => {
         const keep = <T extends { rId: string }>(refs?: T[]) => refs?.filter(({ rId }) =>

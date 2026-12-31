@@ -1,4 +1,4 @@
-import type { Document, SectionProperties } from '../types/document';
+import type { Document, Section, SectionProperties } from '../types/document';
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { YrsLoc, YrsParagraphAttrs, YrsParagraphTabStop } from './index';
 import { resolvedFinalSectionProperties } from '../editor/finalSection';
@@ -115,6 +115,21 @@ export function withSectionIds(document: Document, closing: readonly string[]): 
   return { ...document, package: { ...document.package, document: { ...body,
     sections: body.sections.map((section, index) => index < closing.length ? { ...section, id: closing[index] } : section),
   } } };
+}
+
+/** `document` with the sections of its text: those that `closing` closes with their marks, and the end. Each takes over the headers and footers it does not name. */
+export function withTextSections(document: Document, closing: readonly { paraId: string; mark: SectionProperties }[]): Document {
+  const body = document.package.document;
+  const sections: Section[] = [];
+  for (const { id, properties } of [...closing.map(({ paraId, mark }) => ({ id: paraId, properties: mark })), { id: undefined, properties: body.finalSectionProperties ?? body.sections?.at(-1)?.properties ?? {} }]) {
+    const before = sections.at(-1)?.properties, takenOver: Partial<SectionProperties> = {};
+    for (const key of ['headerReferences', 'footerReferences'] as const) {
+      const missing = before?.[key]?.filter(({ type }) => !properties[key]?.some(ref => ref.type === type));
+      if (missing?.length) takenOver[key] = [...properties[key] ?? [], ...missing];
+    }
+    sections.push({ ...(id === undefined ? {} : { id }), properties: { ...properties, ...takenOver }, content: [] });
+  }
+  return { ...document, package: { ...document.package, document: { ...body, sections } } };
 }
 
 export function withSectionNames(document: Document, names: ReadonlyMap<string, string>): Document {
