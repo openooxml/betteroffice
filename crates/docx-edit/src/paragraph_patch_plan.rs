@@ -1646,6 +1646,15 @@ pub(crate) fn unproven_paragraph(ordinal: u32) -> LegacyParagraphV1 {
     }
 }
 
+/// A changed paragraph no patch is tried for, as only the model reads what its source holds.
+pub(crate) fn modelled_paragraph(ordinal: u32) -> LegacyParagraphV1 {
+    LegacyParagraphV1 {
+        ordinal,
+        code: PatchErrorCode::UnsupportedStructure,
+        detail: "unusual: only the model reads its source".to_owned(),
+    }
+}
+
 pub(crate) fn diff_recorded_paragraph<'a>(
     seeded: &[StorySegment],
     live: &[StorySegment],

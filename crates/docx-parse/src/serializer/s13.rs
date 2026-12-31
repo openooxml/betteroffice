@@ -2054,6 +2054,8 @@ fn count_replace(
 ) -> Result<(), ParseError> {
     let (kind, rest) = detail.split_once(':').unwrap_or_default();
     let reason = match kind {
+        // No patch was tried, so none failed.
+        "unusual" => return Ok(()),
         "restyle" | "field" | "tc" | "drawing" | "sdt" | "math" | "hyperlink" | "marker"
         | "ambiguous" => kind.to_owned(),
         "key" | "table" if !rest.is_empty() => {

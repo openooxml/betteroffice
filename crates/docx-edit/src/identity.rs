@@ -5480,7 +5480,9 @@ impl EditingDoc {
                             spliced.format_only.push(ordinal);
                         }
                         if equal.is_none() && needs_model(ordinal) {
-                            unavailable();
+                            spliced
+                                .legacy_paragraphs
+                                .push(crate::paragraph_patch_plan::modelled_paragraph(ordinal));
                             continue;
                         }
                         let patch = match recorded_patch {

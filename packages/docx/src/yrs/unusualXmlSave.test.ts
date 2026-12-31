@@ -266,8 +266,9 @@ describe('saving a body with XML the model cannot hold', () => {
       split.splitParagraph({ ...find(split, 'One'), offset: 2 });
       expect(words((await save(split)).xml)).toContain('OnexLinkTwo');
 
-      // The comment between them makes the save write the whole body.
-      const beside = await open(docx(`${FIRST}<!-- between -->${line}${LAST}`));
+      // The comment between them makes the save write the whole body, which finds a line by its ID.
+      const named = line.replace('<w:p>', '<w:p w14:paraId="1A2B3C02">');
+      const beside = await open(docx(`${FIRST}<!-- between -->${named}${LAST}`));
       beside.splitParagraph({ ...find(beside, 'First'), offset: 2 });
       expect(words((await save(beside)).xml)).toContain('OnexLinkTwo');
     });

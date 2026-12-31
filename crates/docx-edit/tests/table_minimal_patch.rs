@@ -458,10 +458,7 @@ fn field_replace_with_an_unpreserved_instruction_patches_the_neighbour_cell() {
     let legacy = &doc.paragraph_save_plan().spliced_parts[0].legacy_paragraphs;
     assert_eq!(legacy.iter().map(|p| p.ordinal).collect::<Vec<_>>(), [0]);
     let (output, warnings) = save(&xml, &doc, model);
-    assert_eq!(
-        warnings,
-        [r#"DOCX_MINIMAL_PATCH replace counts {"ambiguous":1}"#]
-    );
+    assert!(warnings.is_empty(), "{warnings:?}");
     assert!(output.contains(r#"<w:p w14:paraId="00000001"><w:r><w:t>xyz</w:t></w:r></w:p>"#));
     assert!(output.contains(&paragraph(2, "uvw")), "{output}");
     assert!(!output.contains("fldChar"), "{output}");
