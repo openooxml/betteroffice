@@ -424,14 +424,15 @@ pub(crate) fn db(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         }
         charge(ctx, period)?;
         let rate = ((1.0 - fmath::pow(salvage / cost, 1.0 / life)) * 1000.0).round() / 1000.0;
-        let mut depreciation = cost * rate * month / 12.0;
-        let mut total = depreciation;
+        let mut depreciation = cost * rate * (month / 12.0);
+        let mut book = cost - depreciation;
         for year in 2..=period as u64 {
-            depreciation = (cost - total) * rate;
-            if year as f64 > life {
-                depreciation *= (12.0 - month) / 12.0;
-            }
-            total += depreciation;
+            depreciation = if year as f64 > life {
+                book / 12.0 * rate * (12.0 - month)
+            } else {
+                book * rate
+            };
+            book -= depreciation;
         }
         Ok(depreciation)
     })
