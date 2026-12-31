@@ -503,7 +503,7 @@ mod docx {
                     .shape_fallback(text, font, rtl, false, 0.0, 0.0)
                     .unwrap();
                 runs.iter()
-                    .flat_map(|(_, glyphs)| glyphs.iter().map(|glyph| glyph.id))
+                    .flat_map(|(_, glyphs, _)| glyphs.iter().map(|glyph| glyph.id))
                     .collect()
             };
             let word = "\u{5d0}\u{5d1}\u{5d2}";
