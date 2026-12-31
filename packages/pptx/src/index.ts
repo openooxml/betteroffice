@@ -191,6 +191,8 @@ export type {
   SlidePrimitive,
   SlideHiddenReceipt,
   SlideReceipt,
+  SlideSize,
+  SlideSizeReceipt,
   SlideSnapshot,
   TableDraft,
   SlideLayoutSnapshot,

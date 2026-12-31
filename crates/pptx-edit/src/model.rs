@@ -363,6 +363,30 @@ pub struct ShapeZOrderReceipt {
     pub to_index: u32,
 }
 
+/// The width and height every slide of a deck has, in EMU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlideSize {
+    pub width: i64,
+    pub height: i64,
+}
+
+impl SlideSize {
+    /// The shortest and longest side a PPTX file may store.
+    pub const RANGE: std::ops::RangeInclusive<i64> = pptx_parse::SLIDE_SIDE;
+
+    pub(crate) fn is_valid(self) -> bool {
+        Self::RANGE.contains(&self.width) && Self::RANGE.contains(&self.height)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideSizeReceipt {
+    pub before: SlideSize,
+    pub after: SlideSize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransformReceipt {
@@ -702,6 +726,8 @@ pub enum EditError {
     ParagraphBoundary { start: u32, end: u32 },
     #[error("invalid shape geometry: {0}")]
     InvalidGeometry(String),
+    #[error("invalid slide size {width} by {height}: each side must be 914400 to 51206400 EMU")]
+    InvalidSlideSize { width: i64, height: i64 },
     #[error("invalid fill: {0}")]
     InvalidFill(String),
     #[error("invalid shape adjustment: {0}")]
@@ -709,7 +735,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "adding tables, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
+        "adding tables, changing the slide size, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

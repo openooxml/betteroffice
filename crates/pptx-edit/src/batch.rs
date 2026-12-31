@@ -27,7 +27,8 @@ use crate::target::{
 };
 use crate::{
     DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, MAX_UPDATE_BYTES, ShapeKind,
-    ShapeRect, ShapeSnapshot, ShapeStroke, StorySnapshot, TableDraft, TextStyle, TextStylePatch,
+    ShapeRect, ShapeSnapshot, ShapeStroke, SlideSize, StorySnapshot, TableDraft, TextStyle,
+    TextStylePatch,
 };
 
 const MAX_STEPS: usize = 128;
@@ -274,6 +275,8 @@ pub enum EditStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<BackgroundGuard>,
     },
+    /// Changes the size of every slide; shapes keep their position and size.
+    SetSlideSize { size: SlideSize },
     /// Leaves the slide out of the slide show, or puts it back in.
     SetSlideHidden { target: SlideTarget, hidden: bool },
     SetShapeRect {
@@ -374,6 +377,7 @@ pub enum EditTarget {
     Story(StoryTarget),
     Shape(ShapeTarget),
     Slide(SlideTarget),
+    Deck,
 }
 
 impl From<TextTarget> for EditTarget {
@@ -549,6 +553,7 @@ impl Claim {
 enum Property {
     Notes,
     Background,
+    SlideSize,
     Hidden,
     Rect,
     Fill,
@@ -585,6 +590,7 @@ enum Effect {
     },
     Notes(String),
     Background(Option<Box<ShapeFill>>),
+    SlideSize(SlideSize),
     Hidden(bool),
     Rect(ShapeRect),
     Fill(Option<String>),
@@ -616,7 +622,7 @@ enum Location {
     Grown { start: u32, len: u32 },
     /// The resolved range, both ends moving with earlier edits.
     Kept,
-    /// The step's slide or shape.
+    /// The step's deck, slide or shape.
     Target,
 }
 
@@ -624,6 +630,7 @@ struct Planned {
     index: u32,
     /// The resolved pre-batch target.
     target: EditTarget,
+    /// Empty for a step on the whole deck.
     slide_id: String,
     shape_id: Option<String>,
     story_id: Option<String>,
@@ -691,7 +698,10 @@ impl Planned {
     fn owned_property(&self) -> Option<(&str, Property)> {
         let property = self.property?;
         let owner = match property {
-            Property::Notes | Property::Background | Property::Hidden => self.slide_id.as_str(),
+            Property::Notes
+            | Property::Background
+            | Property::Hidden
+            | Property::SlideSize => self.slide_id.as_str(),
             _ => self.shape_id.as_deref()?,
         };
         Some((owner, property))
@@ -759,8 +769,18 @@ impl Plan {
                 .into_iter()
                 .collect()
         };
+        let whole_deck = applied
+            && self
+                .steps
+                .iter()
+                .any(|planned| matches!(planned.effect, Some(Effect::SlideSize(_))));
         EditApplication {
-            changed_slides: changed(|planned| Some(&planned.slide_id)),
+            changed_slides: if whole_deck {
+                let slides = self.before.slides.iter().map(|slide| slide.id.clone());
+                slides.collect::<BTreeSet<_>>().into_iter().collect()
+            } else {
+                changed(|planned| Some(&planned.slide_id))
+            },
             changed_stories: changed(|planned| planned.story_id.as_ref()),
             receipts: receipts(&self.steps, applied),
             base_version: self.base_version,
@@ -1425,6 +1445,24 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             background,
             expect,
         } => plan_background(deck, index, target, background, expect.as_ref()),
+        EditStep::SetSlideSize { size } => {
+            if !size.is_valid() {
+                let error = EditError::InvalidSlideSize {
+                    width: size.width,
+                    height: size.height,
+                };
+                return Err(invalid(error, &EditTarget::Deck));
+            }
+            let effect = (deck.slide_size() != *size).then_some(Effect::SlideSize(*size));
+            Ok(Planned::property(
+                index,
+                EditTarget::Deck,
+                "",
+                None,
+                Property::SlideSize,
+                effect,
+            ))
+        }
         EditStep::SetSlideHidden { target, hidden } => {
             let requested = EditTarget::Slide(target.clone());
             let slide = deck.slide(&target.slide_id, &requested)?;
@@ -1636,6 +1674,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<Vec<(u32, Strin
             Some(Effect::Background(background)) => {
                 stage.set_slide_background(&context, slide, background.as_deref())?;
             }
+            Some(Effect::SlideSize(size)) => {
+                stage.set_slide_size(&context, *size)?;
+            }
             Some(Effect::Hidden(hidden)) => {
                 stage.set_slide_hidden(&context, slide, *hidden)?;
             }
@@ -1763,6 +1804,7 @@ impl DeckSession {
                         Some(EditTarget::Slide(target.clone()))
                     }
                     EditStep::UngroupShapes { target } => Some(EditTarget::Shape(target.clone())),
+                    EditStep::SetSlideSize { .. } => Some(EditTarget::Deck),
                     _ => None,
                 };
                 if let Some(target) = unshared.filter(|_| self.is_collaborative()) {
