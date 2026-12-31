@@ -952,6 +952,7 @@ mod tests {
             grid: GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
             truncated: false,
         }
     }

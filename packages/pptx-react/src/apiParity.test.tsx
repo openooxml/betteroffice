@@ -950,6 +950,7 @@ for (const route of ['worker', 'in-thread'] as const) {
           moveSlide: [slide.id, -1],
           duplicateSlide: [slide.id, -1],
           setSlideNotes: [slide.id, '\u0000'],
+          setSlideSize: [914_399, 6_858_000],
           setSlideHidden: [slide.id, 'yes'],
           setSlideLayout: [slide.id, targetSlideLayout],
           addComment: [slide.id, { ...commentDraft, text: '' }],

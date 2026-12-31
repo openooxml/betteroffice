@@ -1522,6 +1522,16 @@ const rows: Row<Docx>[] = [
       return heights;
     },
   }),
+  { method: 'EditSession.fit_table_columns', mutates: true, call: ({ session: s }) => s.fit_table_columns(TABLE_LOC, Float64Array.of(3000, 1500)) },
+  defineRow({
+    method: 'EditSession.fitted_column_widths',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const widths = s.fitted_column_widths(TABLE_LOC);
+      expect(widths?.length).toBeGreaterThan(0);
+      return [...widths!];
+    },
+  }),
   {
     method: 'EditSession.set_table_properties',
     mutates: true,
@@ -3506,6 +3516,7 @@ const rows: Row<Docx>[] = [
     setup: ({ session: s }: Docx) => [
       JSON.stringify({ ranges: [[0, 400]], selection: [residentLoc(s, 'Second body', 0), residentLoc(s, 'Second body', 6)] }),
       JSON.stringify({ ranges: [[0, 40], [60, 120]] }),
+      JSON.stringify({ ranges: [], positionUnits: [0, 1, 2, 5] }),
     ],
     call: ({ session: s }, requests) => requests.map((request) => s.resident_geometry_json('body', request)),
   }),

@@ -195,6 +195,7 @@
     "backgroundChanged": "Latar belakang diubah",
     "slideHidden": "Slide disembunyikan",
     "slideShown": "Slide ditampilkan",
+    "transitionChanged": "Transisi diubah",
     "rowInserted": "Baris disisipkan",
     "rowDeleted": "Baris dihapus",
     "columnInserted": "Kolom disisipkan",

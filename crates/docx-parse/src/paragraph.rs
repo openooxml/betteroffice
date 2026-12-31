@@ -1913,6 +1913,32 @@ fn single_text_box_drawing(branch: &XmlElement) -> Option<&XmlElement> {
         .then_some(drawing)
 }
 
+/// The text box drawing of an `mc:AlternateContent` that gives the model nothing else: one
+/// `mc:Choice` with only that drawing, and a `mc:Fallback` the parser takes nothing from.
+pub(crate) fn wrapped_text_box<'a>(
+    wrapper: &'a XmlElement,
+    budget: &mut ParseBudget<'_>,
+) -> Option<&'a XmlElement> {
+    let mut branches = wrapper.child_elements();
+    let choice = branches
+        .next()
+        .filter(|branch| branch.local_name() == "Choice")?;
+    if branches
+        .next()
+        .is_some_and(|branch| branch.local_name() != "Fallback")
+        || branches.next().is_some()
+        || choice.child_elements().count() != 1
+    {
+        return None;
+    }
+    let drawing = single_text_box_drawing(choice)?;
+    matches!(
+        parse_alternate_content_branch(wrapper, None, budget, None, false),
+        Ok(None)
+    )
+    .then_some(drawing)
+}
+
 fn contains_drawing_owned_content(element: &XmlElement) -> bool {
     element.child_elements().any(|child| {
         matches!(child.local_name(), "drawing" | "pict" | "object")

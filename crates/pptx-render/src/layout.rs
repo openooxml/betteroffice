@@ -878,6 +878,8 @@ impl SlideRenderer {
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
             #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             #[cfg(feature = "pdf")]
             diagram_frames: None,
@@ -933,6 +935,11 @@ impl SlideRenderer {
             for (shape, stable_id, part) in inherited_shapes(parsed_slide, layout, master) {
                 builder.render_parsed_shape(shape, &stable_id, root_space, false, part)?;
             }
+            // Only a shape of the slide itself names it.
+            #[cfg(feature = "pdf")]
+            {
+                builder.title = None;
+            }
         }
         for shape in &deck_slide.shapes {
             builder.render_snapshot_shape(shape, root_space)?;
@@ -948,6 +955,8 @@ impl SlideRenderer {
                 title_shape: builder.title_shape,
             },
             font_substitutions: builder.substitutions.entries,
+            #[cfg(feature = "pdf")]
+            title: builder.title,
             #[cfg(feature = "pdf")]
             shape_frames: builder.shape_frames,
             hit_regions: builder.hit_regions,
@@ -1325,6 +1334,9 @@ impl RenderedSlide {
 
 pub struct RenderedSlide {
     pub display_list: SurfaceDisplayList,
+    /// The text of the first title that has some, as it was typed.
+    #[cfg(feature = "pdf")]
+    pub(crate) title: Option<String>,
     #[cfg(feature = "pdf")]
     shape_frames: Vec<PartFrames>,
     /// Families the slide asked for that no registered face matched.
@@ -2330,6 +2342,8 @@ struct LayoutBuilder<'a> {
     line_count: usize,
     chart_budget: usize,
     link_budget: LinkBudget<'a>,
+    #[cfg(feature = "pdf")]
+    title: Option<String>,
     #[cfg(feature = "pdf")]
     shape_frames: Vec<PartFrames>,
     #[cfg(feature = "pdf")]
@@ -3844,6 +3858,27 @@ impl<'a> LayoutBuilder<'a> {
             rows.push(bottom);
         }
         let start = self.primitives.len();
+        // `a:tblBg` lies under every cell; cell fills, banding and borders paint
+        // over it.
+        if let Some(reference) = table_style.style.and_then(|style| style.table_bg.as_ref()) {
+            let fill = style_fill(self.format_scheme, reference, self.theme);
+            if let Some(fill) = paint(&fill, self.theme) {
+                let left = columns.first().copied().unwrap_or(rect.x);
+                let right = columns.last().copied().unwrap_or(rect.x + rect.w);
+                let top = rows.first().copied().unwrap_or(rect.y);
+                let foot = rows.last().copied().unwrap_or(rect.y + rect.h);
+                self.primitives.push(cell_fill(
+                    object_id,
+                    PxRect {
+                        x: left,
+                        y: top,
+                        w: right - left,
+                        h: foot - top,
+                    },
+                    Some(fill),
+                ));
+            }
+        }
         for plan in &plans {
             let cell = plan.rect(&columns, &rows);
             let paint = plan
@@ -4030,6 +4065,10 @@ impl<'a> LayoutBuilder<'a> {
         cascade: BodyCascade<'_>,
     ) -> Result<Option<TextHit>, RenderError> {
         self.substitutions.enter_shape(shape_id);
+        #[cfg(feature = "pdf")]
+        if self.title.is_none() && is_title(cascade.placeholder) {
+            self.title = typed_title(self.theme, &content, cascade)?;
+        }
         let mut resolved = resolve_content(
             self.renderer,
             self.theme,
@@ -4783,6 +4822,8 @@ struct ContentParagraph {
     alignment: Option<String>,
     level: u32,
     bullet: Option<Bullet>,
+    margin_left: Option<i64>,
+    indent: Option<i64>,
     runs: Vec<ContentRun>,
     /// `a:endParaRPr/@lang` of the source paragraph.
     end_language: Option<String>,
@@ -5501,6 +5542,8 @@ fn content_from_story(
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str(json).ok()),
+                        margin_left: paragraph.margin_left,
+                        indent: paragraph.indent,
                         runs,
                         end_language: source_para
                             .and_then(|source| source.end_properties.as_ref())
@@ -5686,6 +5729,8 @@ fn content_from_body(
                 alignment: paragraph.properties.alignment.clone(),
                 level: paragraph.properties.level,
                 bullet: paragraph.properties.bullet.clone(),
+                margin_left: None,
+                indent: None,
                 runs: paragraph
                     .runs
                     .iter()
@@ -5813,10 +5858,12 @@ fn paragraph_sources<'a>(
         .enumerate()
         .map(move |(index, paragraph)| {
             let (level, bullet) = (paragraph.level, paragraph.bullet.as_ref());
-            let properties = match &paragraph.own {
+            let mut properties = match &paragraph.own {
                 Some(own) => paragraphs.story_properties(index, level, bullet, own),
                 None => cascade.paragraph_properties(index, level, bullet),
             };
+            properties.margin_left = paragraph.margin_left.or(properties.margin_left);
+            properties.indent = paragraph.indent.or(properties.indent);
             let end_properties = match &paragraph.own {
                 _ if !paragraph.runs.is_empty() => None,
                 Some(own) => paragraphs.story_end_properties(index, own),
@@ -7908,6 +7955,24 @@ const TEXT_FIT_STEPS: &[(u32, u32)] = &[
 
 /// PowerPoint shrinks a title once, to 90 %, and lets it overflow after that.
 const TITLE_FIT_STEPS: &[(u32, u32)] = &[(100_000, 0), (90_000, 0)];
+
+/// The text of a title as typed, with the letters of a symbol font as the signs they show.
+#[cfg(feature = "pdf")]
+fn typed_title(
+    theme: &Theme,
+    content: &TextContent,
+    cascade: BodyCascade<'_>,
+) -> Result<Option<String>, RenderError> {
+    let sources = paragraph_sources(content, cascade)?;
+    Ok(crate::pdf::bookmark_text(sources.map(|source| {
+        source.paragraph.runs.iter().map(move |run| {
+            let default_run = source.properties.default_run.as_ref();
+            let family = resolve_font_request(theme, &run.style, default_run).family;
+            let symbols = ooxml_text::SymbolFont::named(&family);
+            (symbols, run.text.as_str())
+        })
+    })))
+}
 
 fn is_title(placeholder: Option<&Placeholder>) -> bool {
     placeholder
@@ -13656,6 +13721,8 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             hit_regions: vec![HitRegion {
                 shape_id: depth.to_string(),
@@ -13688,6 +13755,8 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            title: None,
             #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             autofit: HashMap::new(),
@@ -13962,6 +14031,8 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             autofit: HashMap::new(),
             hit_index: OnceLock::new(),
@@ -14064,6 +14135,8 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            title: None,
             #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             autofit: HashMap::new(),
@@ -18730,6 +18803,8 @@ mod tests {
             chart_budget: 0,
             link_budget: LinkBudget::default(),
             #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             #[cfg(feature = "pdf")]
             diagram_frames: None,
@@ -18905,6 +18980,8 @@ mod tests {
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
+            #[cfg(feature = "pdf")]
+            title: None,
             #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             #[cfg(feature = "pdf")]

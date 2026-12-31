@@ -575,6 +575,9 @@ pub struct TableMetadata {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_table_id: Option<String>,
+    /// Which part of the table on its page, in a later text column: 1 for the second, absent for the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) place: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -7150,6 +7153,23 @@ fn build_display_list_selected(
                     };
                     let stamp_from = prims.len();
                     emit_table_fragment(&mut prims, tf, block, measure, &ctx);
+                    let place = page.fragments[..i]
+                        .iter()
+                        .filter(|earlier| {
+                            matches!(earlier, FragmentIn::Table(earlier) if earlier.block_id == tf.block_id)
+                        })
+                        .count();
+                    if place > 0 {
+                        for primitive in &mut prims[stamp_from..] {
+                            let attrs = match primitive {
+                                Primitive::Line(line) => Some(&mut line.attrs),
+                                other => doc_attrs_mut(other),
+                            };
+                            if let Some(table) = attrs.and_then(|attrs| attrs.table.as_mut()) {
+                                table.place = Some(place as u64);
+                            }
+                        }
+                    }
                     if page.columns.as_ref().is_some_and(|columns| {
                         columns.count > 1 && columns.equal_width == Some(false)
                     }) && tf.width < table_total_width(measure)
@@ -12376,6 +12396,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
             })
             .collect(),
         axes: chart.axis_list.iter().map(plot_axis_from).collect(),
+        display_blanks_as: None,
         text: PlotChartText {
             chart: plot_text_from(chart.text.as_ref()),
             title: plot_text_from(chart.title_text.as_ref()),
@@ -12528,6 +12549,8 @@ fn plot_series_from<'a>(
         marker: plot_marker_from(series.marker.as_ref()),
         x_values: &series.x_values,
         bubble_sizes: &series.bubble_sizes,
+        not_available_indices: &[],
+        error_indices: &[],
         smooth: series.smooth,
         labels,
         line: None,
@@ -13055,6 +13078,7 @@ fn table_metadata(
         caption: block.caption.clone(),
         description: block.description.clone(),
         parent_table_id: None,
+        place: None,
     }
 }
 

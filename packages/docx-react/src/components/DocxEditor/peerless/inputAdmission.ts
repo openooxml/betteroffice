@@ -10,6 +10,7 @@ import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import { hasImplicitVerticalGoal, type PeerlessInputIntent, type PeerlessProposalIntent, type PeerlessRevisionIntent, type PeerlessTextIntent } from './inputEvents';
 import type { PeerlessViewStore } from './viewStore';
 import { notifySelectionActivity } from '../../../plugins/selectionIdentity';
+import { caretGoalX } from '../overlays/caretBar';
 
 /** @internal */
 export const DOCX_ECHO_MAX_UNACKED_INTENTS = 256;
@@ -240,7 +241,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       if (!geometry || geometry.coversThroughSeq < throughSeq) return;
       const rect = direction === 'down' ? geometry.selectionRects.at(-1) : geometry.selectionRects[0];
       const focus = geometry.caret ?? geometry.selectionFocus;
-      const goalX = focus ? verticalGoal ?? focus.x
+      const goalX = focus ? verticalGoal ?? caretGoalX(focus)
         : rect ? rect.x + (direction === 'down' ? rect.width : 0)
           : verticalGoal ?? geometry.pages[0]?.bounds.x ?? 0;
       finish();
@@ -933,6 +934,7 @@ const SUGGESTED = {
   toggleMark: true, formatRange: true, clearFormatting: true, setParagraphAttrs: true, applyParagraphStyle: true,
   formatSelection: true, toggleStrike: true, toggleList: true, changeIndent: true, navigateCell: true,
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
+  autoFitTable: true,
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true, setTableHeaderRows: true,
   selectTableCells: false,
   addComment: false, updateComment: false, removeComment: false, resizeObject: false, moveObject: false, moveEmbed: true,

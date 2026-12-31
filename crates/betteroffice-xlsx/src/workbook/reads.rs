@@ -54,6 +54,8 @@ struct CellEditWire {
     is_formula: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     is_array_formula: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_picture: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -247,7 +249,7 @@ pub struct DefinedNamesResult {
 }
 
 /// A data validation rule and the cells it covers. Relative references in its
-/// formulas are read from the first cell of `ranges`.
+/// formulas are read from the top left corner of the rectangle around `ranges`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataValidationInfo {
@@ -338,13 +340,34 @@ impl Workbook {
 
     /// Serializes editable cell input with array-formula membership.
     pub fn cell_json(&self, sheet: SheetId, cell: CellRef) -> Result<String> {
-        read_json(&self.cell_edit_wire(sheet, self.cell(sheet, cell)?)?)
+        let cell = self.cell(sheet, cell)?;
+        let pictures = self.pictures_among(sheet, std::iter::once(&cell));
+        read_json(&self.cell_edit_wire(sheet, cell, &pictures)?)
     }
 
-    fn cell_edit_wire(&self, sheet: SheetId, cell: CellEdit) -> Result<CellEditWire> {
+    /// The cells of `sheet` that hold a picture, none unless one of `cells` shows an error: no other
+    /// cell can hold one, and to look for them reads the drawings of the sheet.
+    fn pictures_among<'a>(
+        &self,
+        sheet: SheetId,
+        mut cells: impl Iterator<Item = &'a CellEdit>,
+    ) -> Vec<CellRef> {
+        match cells.any(|cell| !cell.is_formula && cell.input.starts_with('#')) {
+            true => self.picture_cells(sheet),
+            false => Vec::new(),
+        }
+    }
+
+    fn cell_edit_wire(
+        &self,
+        sheet: SheetId,
+        cell: CellEdit,
+        pictures: &[CellRef],
+    ) -> Result<CellEditWire> {
         Ok(CellEditWire {
             a1: cell.cell.to_a1(),
             is_array_formula: self.is_array_formula(sheet, cell.cell)?.then_some(true),
+            is_picture: pictures.contains(&cell.cell).then_some(true),
             input: cell.input,
             is_formula: cell.is_formula,
         })
@@ -362,12 +385,14 @@ impl Workbook {
         range: CellRange,
         conventions: Option<&crate::FormatConventions>,
     ) -> Result<String> {
-        let cells = self
-            .range_cells_with_separators(sheet, range, conventions)?
+        let cells = self.range_cells_with_separators(sheet, range, conventions)?;
+        let mut pictures = self.pictures_among(sheet, cells.iter().flatten());
+        pictures.retain(|at| range.contains(*at));
+        let cells = cells
             .into_iter()
             .map(|row| {
                 row.into_iter()
-                    .map(|cell| self.cell_edit_wire(sheet, cell))
+                    .map(|cell| self.cell_edit_wire(sheet, cell, &pictures))
                     .collect::<Result<Vec<_>>>()
             })
             .collect::<Result<Vec<_>>>()?;

@@ -316,6 +316,7 @@ dependencies = [
  "betteroffice-base-latin",
  "betteroffice-drawingml",
  "i_overlay",
+ "read-fonts 0.47.0",
  "rustybuzz",
  "serde",
  "serde_json",
@@ -340,6 +341,7 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-base-latin",
  "betteroffice-fonts",
+ "betteroffice-ooxml-pdf",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
  "betteroffice-pptx-raster",
@@ -384,8 +386,10 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-fonts",
  "betteroffice-ooxml-font-preflight",
+ "betteroffice-pptx",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-engine",
+ "betteroffice-pptx-raster",
  "getrandom 0.3.4",
  "mimalloc",
  "napi",
@@ -439,6 +443,7 @@ version = "0.8.1"
 dependencies = [
  "betteroffice-drawingml",
  "betteroffice-metafile",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
@@ -642,11 +647,13 @@ dependencies = [
 name = "betteroffice-xlsx-ops"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

@@ -1,6 +1,7 @@
 import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { wholeCellRange } from './residentCommandTables';
+import { positionSegments } from './residentPositionSegments';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type {
@@ -45,7 +46,7 @@ export function hyperlinkAt(
   if (index < 0) return null;
   let start = 0;
   let boundary: YrsHyperlinkAttrs | null = null;
-  for (const segment of engine.paragraphSegments(story, [index])[0] ?? []) {
+  for (const segment of positionSegments(engine, story, [index])[0] ?? []) {
     const end = start + (segment.kind === 'text' ? segment.text.length : 1);
     const link = segment.attributes.hyperlink as YrsHyperlinkAttrs | undefined;
     if (link && typeof link.href === 'string' && link.href) {
@@ -172,6 +173,7 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
+    ...(typeof properties?.textDirection === 'string' ? { cellTextDirection: properties.textDirection } : {}),
     cellDiagonals: { down: draws('tl2br'), up: draws('tr2bl') },
   };
 }
@@ -195,14 +197,19 @@ export function projectDocxEditState(
   const stored = collapsed && state.storedMarks?.story === range.story && state.storedMarks.paraId === range.start.paraId
     ? state.storedMarks : null;
   const toolbar = withStoredMarks(context ?? engine.selectionContext(range), stored);
-  const defaults = toolbar.paragraphProperties.defaultTextFormatting as { fontSize?: number | { size?: number } } | undefined;
+  const defaults = toolbar.paragraphProperties.defaultTextFormatting as
+    { fontSize?: number | { size?: number }; fontFamily?: Partial<Record<'ascii' | 'hAnsi' | 'asciiTheme' | 'hAnsiTheme', string | null>> | null } | undefined;
   const defaultSize = typeof defaults?.fontSize === 'number' ? defaults.fontSize : defaults?.fontSize?.size;
   const fontSize = toolbar.fontSize ?? (typeof defaultSize === 'number' && Number.isFinite(defaultSize) ? defaultSize : null);
+  // Text of several fonts reads as null too, so only a caret takes the font of its paragraph. A
+  // theme font goes before the one named beside it, and its name is not known here.
+  const own = defaults?.fontFamily;
+  const fontFamily = toolbar.fontFamily ?? (collapsed && !own?.asciiTheme && !own?.hAnsiTheme ? own?.ascii ?? own?.hAnsi ?? null : null);
   result.toolbar = toolbar;
   result.storedMarks = stored ? structuredClone(stored) : null;
   result.effectiveFormatting = {
     bold: toolbar.bold, italic: toolbar.italic, underline: toolbar.underline, strike: toolbar.strike,
-    superscript: toolbar.superscript, subscript: toolbar.subscript, fontFamily: toolbar.fontFamily,
+    superscript: toolbar.superscript, subscript: toolbar.subscript, fontFamily,
     fontSizePt: fontSize == null ? null : fontSize / 2, color: toolbar.color, highlight: toolbar.highlight,
     styleId: toolbar.styleId, alignment: toolbar.alignment,
   };

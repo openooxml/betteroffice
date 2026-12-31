@@ -41,6 +41,9 @@ pub struct AcceptResult {
     pub id: String,
     pub status: ProposalStatus,
     pub changes: usize,
+    /// What to know about the comments of `accept_attributed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +278,7 @@ impl<C, D> Store<C, D> {
             id: held.value.id.clone(),
             status: held.value.status,
             changes: held.value.changes.len(),
+            hint: None,
         })
     }
 }

@@ -105,6 +105,7 @@ dependencies = [
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
  "betteroffice-xlsx",
+ "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
  "betteroffice-xlsx-render",
@@ -413,6 +414,7 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "i_overlay",
+ "read-fonts 0.47.0",
  "rustybuzz",
  "serde",
  "serde_json",
@@ -729,6 +731,7 @@ dependencies = [
 name = "betteroffice-xlsx"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-ooxml-fidelity",
@@ -787,12 +790,14 @@ dependencies = [
 name = "betteroffice-xlsx-ops"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

@@ -179,7 +179,7 @@ beside a tracked run retains its existing behavior.
 | `office_cells` | XLSX: read an A1 range with values, formulas and cell handles. |
 | `office_propose` | DOCX/PPTX: stage text replacements as `{ match, newText }`, up to `maxEdits` (default 32). DOCX also types into an empty paragraph, such as a blank form cell, as `{ paragraph, revision, newText }` with the ref and revision from `office_outline`. |
 | `office_propose_cells` | XLSX: stage 1-32 whole-cell inputs or formulas. |
-| `office_review` | List proposals or show one proposal's before/after changes. |
+| `office_review` | List proposals or show one proposal's before/after changes. For slides each change has a `kind`, such as `layout`, `background`, `moved`, `resized` or `changed`, and `before` and `after` with only what differs, in the words of `pptx_outline` and `pptx_read_slide`; `oldText` and `newText` are given where text changes. |
 | `office_accept` | Apply a proposal as one undo step; DOCX can keep it as tracked changes. |
 | `office_reject` | Discard a pending proposal. |
 | `office_render` | DOCX: PNG of a current or proposed page. |

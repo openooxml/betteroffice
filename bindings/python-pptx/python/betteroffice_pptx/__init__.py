@@ -7,6 +7,7 @@ import json
 from typing import Any, TypedDict, Callable, Iterator, Literal, Mapping, Sequence, Union, overload
 
 from .edits import (
+    PptxAddTableStep,
     PptxEditFailure,
     PptxEditFailureCode,
     PptxEditHistory,
@@ -27,8 +28,10 @@ from .edits import (
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxSlideSizeStep,
     PptxSlideHiddenStep,
     PptxUngroupShapesStep,
+    PptxSlideTransitionStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -83,6 +86,8 @@ from ._betteroffice_pptx import (
     NotCollaborativeError,
     Paragraph,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RangeError,
     Rect,
@@ -122,8 +127,10 @@ __all__ = [
     "PptxShapeAdjustStep",
     "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideSizeStep",
     "PptxSlideHiddenStep",
     "PptxUngroupShapesStep",
+    "PptxSlideTransitionStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -143,12 +150,15 @@ __all__ = [
     "NotCollaborativeError",
     "Paragraph",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "PptxError",
     "Presentation",
     "PresentationInspection",
     "PptxAnchor",
     "PptxAnchorScope",
+    "PptxAddTableStep",
     "PptxEditFailure",
     "PptxEditFailureCode",
     "PptxEditHistory",
@@ -357,6 +367,10 @@ class Presentation:
     def height_emu(self) -> int:
         return self._inner.height_emu
 
+    def set_slide_size(self, width: int, height: int) -> bool:
+        """Change the size of every slide, in EMU; shapes stay as they are. Returns whether it changed."""
+        return self._inner.set_slide_size(width, height)
+
     @property
     def layouts(self) -> "list[str]":
         """Layout part paths, as ``insert_slide`` expects them."""
@@ -427,6 +441,15 @@ class Presentation:
             slide, json.dumps(None if background is None else dict(background), allow_nan=False),
         )
 
+    def set_slide_transition(
+        self, slides: "SlideKey | Sequence[SlideKey]", transition: "Mapping[str, Any] | None",
+    ) -> dict[str, Any]:
+        """Give one or more slides the same transition, as one undo step; None removes it."""
+        keys = [slides] if isinstance(slides, (int, str)) else list(slides)
+        return self._inner.set_slide_transition_json(
+            keys, json.dumps(None if transition is None else dict(transition), allow_nan=False),
+        )
+
     def add_picture(
         self, slide: SlideKey, data: "bytes | bytearray | memoryview", *,
         content_type: str, x: int, y: int, width: int, height: int,
@@ -435,6 +458,17 @@ class Presentation:
         return self._inner.add_picture(
             slide, _as_bytes(data), content_type=content_type,
             x=x, y=y, width=width, height=height, name=name,
+        )
+
+    def add_table(
+        self, slide: SlideKey, rows: int, columns: int, *,
+        x: int, y: int, width: int, height: int,
+        cells: "list[list[str]] | None" = None,
+        name: "str | None" = None,
+    ) -> ShapeEdit:
+        return self._inner.add_table(
+            slide, rows, columns, x=x, y=y, width=width, height=height,
+            cells=cells or [], name=name,
         )
 
     def add_text_box(
@@ -775,6 +809,17 @@ class Presentation:
     def delete_paragraph_break(self, story_id: str, index: int) -> TextEdit:
         return self._inner.delete_paragraph_break(story_id, index)
 
+    def set_paragraph_bullet(
+        self, story_id: str, start: int, end: int, bullet: "dict[str, Any] | None",
+    ) -> TextEdit:
+        """Number or bullet the paragraphs a range touches.
+
+        ``bullet`` is ``{"type": "autoNumber", "scheme": "arabicPeriod"}``,
+        ``{"type": "character", "value": "•"}`` or ``{"type": "none"}``. ``None``
+        restores the inherited bullet.
+        """
+        return self._inner.set_paragraph_bullet(story_id, start, end, json.dumps(bullet))
+
     def set_paragraph_alignment(
         self, story_id: str, start: int, end: int, alignment: "str | None",
     ) -> TextEdit:
@@ -1046,6 +1091,24 @@ class Presentation:
                    background: str = "slide", max_shadow_pixels: "int | None" = None) -> Png:
         return self._inner.render_png(
             target, scale=scale, background=background, max_shadow_pixels=max_shadow_pixels
+        )
+
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = None,
+        include_hidden: bool = False,
+        title: str | None = None,
+        author: str | None = None,
+        max_bytes: int | None = None,
+    ) -> PdfExport:
+        """Export slides in deck order. Zero-based indexes count hidden slides."""
+        return self._inner.export_pdf(
+            slides=slides,
+            include_hidden=include_hidden,
+            title=title,
+            author=author,
+            max_bytes=max_bytes,
         )
 
     def save(self) -> bytes:

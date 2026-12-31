@@ -17,14 +17,9 @@ interface Example {
 }
 
 const examples = data.examples as Example[];
-const notCalculated = data.notCalculated as { name: string; result: string }[];
+const stored = data.notCalculated.map(({ name }) => name);
 const total = data.categories.reduce((sum, { functions }) => sum + functions.length, 0);
 const equal = examples.filter((example) => example.equal).length;
-const different = examples.filter((example) => !example.equal);
-const MISSING = [
-  { label: "Typed new, the cell shows #NAME?", names: notCalculated.filter(({ result }) => result === "#NAME?").map(({ name }) => name) },
-  { label: "Typed new, the cell stays empty", names: notCalculated.filter(({ result }) => result !== "#NAME?").map(({ name }) => name) },
-].filter(({ names }) => names.length > 0);
 
 const show = (value: string | number | boolean) => (typeof value === "boolean" ? String(value).toUpperCase() : String(value));
 
@@ -84,12 +79,11 @@ export function Formulas({ site }: { site: Site }) {
             Which Excel formulas work
           </h1>
           <div className="mt-part">
-            <FunctionFinder known={data.categories.flatMap(({ functions }) => functions)} missing={notCalculated.map(({ name }) => name)} />
+            <FunctionFinder known={data.categories.flatMap(({ functions }) => functions)} stored={stored} />
           </div>
-          <ul className="mt-4 grid list-none grid-cols-1 border-y border-line sm:grid-cols-3">
+          <ul className="mt-4 grid list-none grid-cols-1 border-y border-line sm:grid-cols-2">
             {[
               { figure: total, text: "functions are calculated, in the browser, without Excel", href: "#functions" },
-              { figure: notCalculated.length, text: "functions of Microsoft\u2019s list are not calculated yet", href: "#missing" },
               { figure: `${equal} of ${examples.length}`, text: "examples from Microsoft\u2019s documentation give the same result", href: "#examples" },
             ].map(({ figure, text, href }) => (
               <li key={href} className="border-line-soft py-5 max-sm:border-b max-sm:last:border-b-0 sm:border-l sm:px-5 sm:first:border-l-0 sm:first:pl-0">
@@ -100,20 +94,9 @@ export function Formulas({ site }: { site: Site }) {
               </li>
             ))}
           </ul>
-          <div className="prose mt-head">
-            {different.map(({ function: name, ours, documented }) => (
-              <p key={name}>
-                {different.length === 1 ? "The one that differs is" : "Different:"} <code>{name}</code>: Microsoft shows {show(documented)}, the
-                editor shows <code>{show(ours)}</code>.
-                {name === "NETWORKDAYS.INTL" && (
-                  <> Its formula contains holidays as text, and those are <a href="#limits">not read yet</a>.</>
-                )}
-              </p>
-            ))}
-            <p>
-              Checked with version {release.engine} on <time dateTime={CHECKED.iso}>{CHECKED.text}</time>.
-            </p>
-          </div>
+          <p className="prose mt-head">
+            Checked with version {release.engine} on <time dateTime={CHECKED.iso}>{CHECKED.text}</time>.
+          </p>
         </div>
       </section>
 
@@ -134,22 +117,15 @@ export function Formulas({ site }: { site: Site }) {
         </div>
       </Section>
 
-      {notCalculated.length > 0 && (
-        <Section id="missing" heading="Not calculated yet">
+      {stored.length > 0 && (
+        <Section id="stored" heading="Kept as Excel stored them">
           <div className="grid grid-cols-1 gap-4">
             <p className="prose">
-              These {notCalculated.length} functions from Microsoft&rsquo;s list are not calculated. A workbook that uses
-              them still opens: the result Excel stored stays in the cell and in the saved file, but it is no longer
-              updated. Many of them need something outside the workbook: a data cube, a web service or live share prices.
+              A workbook with one of these {stored.length} functions opens too. The result that Excel stored stays in the cell and in the
+              saved file, and it is not worked out again. Typed new, these functions show #NAME? or an empty cell. Many of them need something
+              outside the workbook: a data cube, a web service or live share prices. A formula that calls a macro keeps its stored result too.
             </p>
-            <dl className="grid grid-cols-1 gap-4 text-sm">
-              {MISSING.map(({ label, names }) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd className="mt-1 font-mono text-[0.8125rem] leading-relaxed text-ink">{names.join(", ")}</dd>
-                </div>
-              ))}
-            </dl>
+            <p className="font-mono text-[0.8125rem] leading-relaxed text-ink">{stored.join(", ")}</p>
           </div>
         </Section>
       )}
@@ -162,8 +138,7 @@ export function Formulas({ site }: { site: Site }) {
             </h2>
             <p className="prose mt-4">
               Type the cells and the formula into the <a href="/editor">editor</a>, or into Excel, to repeat them. The lists
-            from FILTER, SORT and UNIQUE were calculated from formulas already stored in a file; see{" "}
-            <a href="#limits">the limits</a> for typing them.
+              from FILTER, SORT and UNIQUE were calculated from formulas stored in a file; typed into a cell, they show the first value.
             </p>
             <div className="mt-head overflow-x-auto" tabIndex={0} role="region" aria-label="Table of formula examples">
               <table className="datatable min-w-[60rem] table-fixed">
@@ -238,7 +213,7 @@ workbook.dispose();`}</Code>
         </div>
       </Section>
 
-      <Section id="limits" heading="What to know">
+      <Section id="know" heading="Good to know">
         <Bullets>
           {[
             <>
@@ -248,24 +223,8 @@ workbook.dispose();`}</Code>
               people rely on, check your own files.
             </>,
             <>
-              Formulas that return a list, such as FILTER, SORT and UNIQUE, are calculated when they are already in the
-              file. Typed into a cell in version {release.engine}, they show only the first value.
-            </>,
-            <>
-              Lists written inside a formula, such as <code>{"{1,2;3,4}"}</code>, are not safe everywhere in version {release.engine}.
-              Alone in a cell, <code>=MMULT(…)</code>, <code>=SERIESSUM(…)</code> and <code>=INDEX(…)</code> are right. Inside a larger
-              formula they can go wrong: <code>=ROUND(MMULT(…),0)</code> and <code>=ROUND(SERIESSUM(…),2)</code> then show a wrong number,{" "}
-              <code>=INDEX(…)*2</code> an error. <code>VLOOKUP</code> with such a list shows an error, <code>TEXTJOIN</code> only its first value. With cell ranges they are right.
-            </>,
-            <>
-              Holidays written as text inside a formula, such as <code>{'{"2006/1/2"}'}</code> in <code>NETWORKDAYS.INTL</code>, give an
-              error. Put the dates in cells.
-            </>,
-            <>
-              A function that is on the list can still differ from Excel in rare cases, such as unusual arguments.
-            </>,
-            <>
-              Macros do not run. A formula that calls one cannot be calculated.
+              Put lists in cells, and enter holidays as dates. Written inside a formula, such as <code>{"{1,2;3,4}"}</code>, a list can give
+              a wrong result in version {release.engine}.
             </>,
           ]}
         </Bullets>

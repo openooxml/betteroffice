@@ -143,8 +143,8 @@ export function HorizontalRuler({
   const indentLeftPx = twipsToPixels(indentLeft) * zoom;
   const indentRightPx = twipsToPixels(indentRight) * zoom;
 
-  // First line indent: hanging goes left, normal goes right
-  const effectiveFirstLineIndent = hangingIndent ? -firstLineIndent : firstLineIndent;
+  // First line indent: hanging goes left, normal goes right. A file gives a hanging one as negative
+  const effectiveFirstLineIndent = hangingIndent ? -Math.abs(firstLineIndent) : firstLineIndent;
   const firstLineIndentPx = twipsToPixels(effectiveFirstLineIndent) * zoom;
 
   // Handle positions (in px from ruler left edge)
