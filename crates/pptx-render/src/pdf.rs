@@ -1,6 +1,6 @@
 //! Vector PDF pages for laid-out slides.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ooxml_drawingml::GeometryPathCommand;
@@ -11,12 +11,13 @@ use ooxml_pdf::{
     Stroke as PdfStroke, TextMode,
 };
 use ooxml_text::{BaseDirection, FontId, FontStore, bidi_paragraphs};
+use pptx_parse::{PptxPackage, ShapeClick};
 
-use crate::RenderError;
 use crate::display_list::{
     GradientType, Paint, PositionedTextLine, PositionedTextRun, Primitive, SurfaceDisplayList,
     TextLinkTarget, TextParagraph, Transform as SlideTransform,
 };
+use crate::{RenderError, RenderedSlide};
 
 mod arrows;
 mod pictures;
@@ -54,7 +55,7 @@ pub enum PdfWarningKind {
     FontVariationIgnored,
     /// A font was embedded in full.
     FontEmbeddedWhole,
-    /// A link used an unsupported URI scheme.
+    /// A link used an unsupported scheme or action.
     LinkSchemeRejected,
     /// A referenced named destination was missing.
     DestinationMissing { name: String },
@@ -203,6 +204,30 @@ impl PdfBuilder {
     pub fn add_slide_with_pictures<'a>(
         &'a mut self,
         slide: PdfSlide<'a>,
+        pictures: Option<&'a mut dyn SlidePictures>,
+        assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
+    ) -> Result<(), RenderError> {
+        self.paint_slide(slide, &[], pictures, assets)
+    }
+
+    /// Appends `slide`, the display list of `rendered`, with the links of its whole shapes.
+    #[doc(hidden)]
+    pub fn add_rendered_slide<'a>(
+        &'a mut self,
+        rendered: &RenderedSlide,
+        deck: &mut DeckLinks<'_>,
+        slide: PdfSlide<'a>,
+        pictures: Option<&'a mut dyn SlidePictures>,
+        assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
+    ) -> Result<(), RenderError> {
+        let links = rendered.shape_links(deck);
+        self.paint_slide(slide, &links, pictures, assets)
+    }
+
+    fn paint_slide<'a>(
+        &'a mut self,
+        slide: PdfSlide<'a>,
+        shape_links: &[ShapeLink],
         mut pictures: Option<&'a mut dyn SlidePictures>,
         assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
     ) -> Result<(), RenderError> {
@@ -259,6 +284,9 @@ impl PdfBuilder {
                 rule: FillRule::NonZero,
                 paint: kind,
             });
+        }
+        for link in shape_links {
+            paint.shape_link(link);
         }
         paint.check_memory()?;
         for primitive in &list.primitives {
@@ -1014,6 +1042,56 @@ impl SlidePaint<'_> {
         });
     }
 
+    fn link_target(&mut self, target: &TextLinkTarget) -> Option<LinkTarget> {
+        match target {
+            TextLinkTarget::Url { href } => url_target(href).or_else(|| {
+                self.warn(PdfWarningKind::LinkSchemeRejected);
+                None
+            }),
+            other => (self.destination)(other).map(LinkTarget::Dest).or_else(|| {
+                self.warn(PdfWarningKind::DestinationMissing {
+                    name: destination_name(other),
+                });
+                None
+            }),
+        }
+    }
+
+    fn shape_link(&mut self, link: &ShapeLink) {
+        let (frame, transform, target) = match link {
+            ShapeLink::Link {
+                frame,
+                transform,
+                target,
+            } => (*frame, *transform, target),
+            ShapeLink::Warning(kind) => return self.warn(kind.clone()),
+        };
+        let Some(target) = self.link_target(target) else {
+            return;
+        };
+        let [mut x, mut y, mut w, mut h] = frame;
+        if w == 0.0 && h > 0.0 {
+            x -= 3.0;
+            w = 6.0;
+        } else if h == 0.0 && w > 0.0 {
+            y -= 3.0;
+            h = 6.0;
+        }
+        let Some(rect) = LinkBounds::frame(x, y, w, h).rect() else {
+            return self.warn(PdfWarningKind::OpUnsupported);
+        };
+        // Without the state around it, the writer would join neighbours with one target.
+        self.ops.push(Op::PushState);
+        if let Some(affine) = frame_affine(frame, transform) {
+            self.ops.push(Op::Transform(affine));
+        }
+        self.ops.push(Op::Link {
+            rects: vec![rect],
+            target,
+        });
+        self.ops.push(Op::PopState);
+    }
+
     fn links(
         &mut self,
         paragraphs: &[TextParagraph],
@@ -1100,25 +1178,9 @@ impl SlidePaint<'_> {
             if rects.is_empty() {
                 continue;
             }
-            let target = match &link.target {
-                TextLinkTarget::Url { href } => match url_target(href) {
-                    Some(target) => target,
-                    None => {
-                        self.warn(PdfWarningKind::LinkSchemeRejected);
-                        continue;
-                    }
-                },
-                other => match (self.destination)(other) {
-                    Some(name) => LinkTarget::Dest(name),
-                    None => {
-                        self.warn(PdfWarningKind::DestinationMissing {
-                            name: destination_name(other),
-                        });
-                        continue;
-                    }
-                },
-            };
-            self.ops.push(Op::Link { rects, target });
+            if let Some(target) = self.link_target(&link.target) {
+                self.ops.push(Op::Link { rects, target });
+            }
         }
     }
 }
@@ -1140,6 +1202,39 @@ fn destination_name(target: &TextLinkTarget) -> String {
         TextLinkTarget::Jump { jump } => jump.clone(),
         TextLinkTarget::Url { href } => href.clone(),
     }
+}
+
+/// Where the links of whole shapes in one deck come from. It reads each part once, for all slides.
+#[doc(hidden)]
+pub struct DeckLinks<'a> {
+    pub(crate) package: &'a PptxPackage,
+    pub(crate) slides: &'a [Option<String>],
+    pub(crate) clicks: HashMap<(String, bool), Option<ShapeClicks>>,
+}
+
+impl<'a> DeckLinks<'a> {
+    /// `slides` holds the deck's source part paths in order.
+    pub fn new(package: &'a PptxPackage, slides: &'a [Option<String>]) -> Self {
+        Self {
+            package,
+            slides,
+            clicks: HashMap::new(),
+        }
+    }
+}
+
+pub(crate) struct ShapeClicks {
+    pub part: String,
+    pub targets: BTreeMap<u32, ShapeClick>,
+}
+
+pub(crate) enum ShapeLink {
+    Link {
+        frame: [f32; 4],
+        transform: SlideTransform,
+        target: TextLinkTarget,
+    },
+    Warning(PdfWarningKind),
 }
 
 #[derive(Clone, Copy)]
@@ -1488,6 +1583,10 @@ fn local_affine(primitive: &Primitive) -> Option<PdfAffine> {
             ..
         } => (*x, *y, *w, *h, *transform),
     };
+    frame_affine([x, y, w, h], transform)
+}
+
+fn frame_affine([x, y, w, h]: [f32; 4], transform: SlideTransform) -> Option<PdfAffine> {
     if transform.is_identity() {
         return None;
     }

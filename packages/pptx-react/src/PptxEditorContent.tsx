@@ -388,11 +388,13 @@ export function PptxEditorContent({
   plugins,
   pluginGrants,
   onPluginError,
+  asyncHost,
   backend,
   onWorkerReady,
 }: ResolvedFontProps<Omit<PptxInThreadEditorProps, 'experimentalWorkerOpen' | 'collaboration'>> & PptxAsyncPresentationProps & {
   collaboration?: PptxContentCollaborationOptions;
   collaborationIdentity?: object;
+  asyncHost?: { close(): void };
   backend?: (changed: () => void) => EditablePresentation;
   onWorkerReady?: (api: PptxWorkerEditorApi) => void;
 }) {
@@ -650,8 +652,11 @@ export function PptxEditorContent({
   const reportError = useCallback((value: unknown, shown?: string | null) => {
     const next = value instanceof Error ? value : new Error(String(value));
     if (shown !== null) setError(shown ?? next.message);
-    if (next !== workerRef.current?.owner.failure) onErrorRef.current?.(next);
-  }, []);
+    if (next === workerRef.current?.owner.failure) return;
+    if (asyncHost && modelRef.current && handleRef.current && !isEngineTrap(value)) {
+      onErrorRef.current?.(next, { recoverable: true });
+    } else onErrorRef.current?.(next);
+  }, [asyncHost]);
 
   useEffect(() => {
     if (!proposalsOpen || ProposalsPanel) return;
@@ -1185,24 +1190,27 @@ export function PptxEditorContent({
     return () => {
       disposed = true;
       if (pendingReadyRef.current?.handle === handle) pendingReadyRef.current = null;
-      unsubscribeUpdates();
-      if (worker) {
-        const retired = worker;
-        if (retired.owner.state.sequence > 0) setPreviousPresentation({
-          save: () => retired.owner.recoverySave(), name: `previous-${fileName ?? 'presentation.pptx'}`,
-        });
-        worker.dispose();
+      try { asyncHost?.close(); } finally {
+        unsubscribeUpdates();
+        if (worker) {
+          const retired = worker;
+          if (retired.owner.state.sequence > 0) setPreviousPresentation({
+            save: () => retired.owner.recoverySave(), name: `previous-${fileName ?? 'presentation.pptx'}`,
+          });
+          worker.dispose();
+        }
+        else if (publishedReplicaRef.current?.handle !== handle) handle?.dispose();
+        if (workerRef.current === worker) workerRef.current = null;
+        if (handleRef.current === handle) handleRef.current = null;
+        imageCacheRef.current.clear();
+        removeBrowserFonts(browserFaces);
       }
-      else if (publishedReplicaRef.current?.handle !== handle) handle?.dispose();
-      if (workerRef.current === worker) workerRef.current = null;
-      if (handleRef.current === handle) handleRef.current = null;
-      imageCacheRef.current.clear();
-      removeBrowserFonts(browserFaces);
     };
   }, [
     backend,
     afterInput,
     applyBatch,
+    asyncHost,
     beginPluginLoad,
     collaborationClientId,
     collaborationIdentity,

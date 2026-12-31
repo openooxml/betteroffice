@@ -1,7 +1,7 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import type { AwarenessPeer, CollaborationAwareness, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { createAsyncCollaborationReplica } from '@betteroffice/xlsx/collaboration';
-import { Profiler, startTransition, StrictMode, Suspense } from 'react';
+import { createRef, Profiler, startTransition, StrictMode, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import * as xlsx from '@betteroffice/xlsx';
@@ -549,7 +549,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
     save() {}, restore() {}, setTransform() {}, beginPath() {}, rect() {}, clip() {},
   } as unknown as CanvasRenderingContext2D);
   restorers.push(() => open.mockRestore(), () => hydrate.mockRestore(), () => attach.mockRestore(), () => context.mockRestore());
-  const ready = mock(() => {});
+  const ready = mock((_api: XlsxAsyncEditorApi) => {});
   const renderCount = mock(() => {});
   let commands!: XlsxCommandStore;
   function Chrome() {
@@ -1604,6 +1604,7 @@ describe('worker editor font props', () => {
     render(host.asyncEditor({ fontLoading: 'preload', fontSource: { bundled: { packs: ['latin'], baseUrl } }, onError, onReady }));
 
     await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    expect(onError.mock.calls[0]).toHaveLength(1);
     expect(onError.mock.lastCall?.[0]).toMatchObject({ code: 'MissingFontPack', cause: expect.objectContaining({ status: 404 }) });
     expect(fontAssets.isMissingFontAddon(onError.mock.lastCall?.[0])).toBe(false);
     expect(browser.fetch.mock.calls.map(([url]) => String(url))).toEqual([`${baseUrl}latin/${latinPackVersion}/${face.file}`]);
@@ -1629,7 +1630,7 @@ describe('worker editor font props', () => {
       restorers.push(() => module.mockRestore());
       const status = mode === 'server error' ? 500 : 404;
       browser.fetch.mockImplementation(Object.assign(async () => new Response(null, { status }), { preconnect: fetch.preconnect }));
-      const onError = mock((_error: Error) => {});
+      const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
       const onReady = mock((_api: XlsxAsyncEditorApi) => {});
       const bundled = { bundled: { baseUrl } };
       if (mode === 'configured') {
@@ -1649,9 +1650,12 @@ describe('worker editor font props', () => {
         });
         await advance();
         expect(onError).toHaveBeenCalledTimes(reportsMissing ? count : 0);
-        if (reportsMissing) expect(onError.mock.lastCall?.[0]).toMatchObject({
-          code: 'MissingFontPack', cause: expect.objectContaining({ status: 404 }),
-        });
+        if (reportsMissing) {
+          expect(onError.mock.lastCall).toHaveLength(2);
+          expect(onError.mock.lastCall).toMatchObject([
+            { code: 'MissingFontPack', cause: expect.objectContaining({ status: 404 }) }, { recoverable: true },
+          ]);
+        }
         expect(browser.textPaints.map(({ text }) => text)).toEqual(expect.arrayContaining(['First cell', 'Second cell']));
         expect(view.queryByTestId('xlsx-error')).toBeNull();
       };
@@ -2927,7 +2931,7 @@ async function submitPostponedFormula(status: 'noop' | 'applied') {
   const delivered = mock((_bytes: Uint8Array) => {});
   const states: string[] = [];
   const view = await host.mount(delivered, false, {
-    onReady(ready) { api = ready; host.ready(); },
+    onReady(ready) { api = ready; host.ready(ready); },
     autosave: { idleMs: 500, retryMs: 500, maxRetries: 1 }, onSaveState: (state) => states.push(state),
   });
   const clock = selectionClock();
@@ -2971,6 +2975,29 @@ it('keeps a postponed autosave clean when the formula bar publishes after saving
   fireEvent.keyDown(formula, { key: 'Escape' });
   await elapse(500);
   expect(delivered).toHaveBeenCalledTimes(1);
+});
+
+it('reports a failed save request and delivery while the workbook stays open', async () => {
+  const host = peerlessHarness();
+  const ready = mock((_api: XlsxAsyncEditorApi) => {});
+  const requested = new Error('Save request failed');
+  const delivered = new Error('Delivery failed');
+  const onError = mock((_error: Error, _info?: { recoverable: boolean }) => { throw new Error('Host report failed'); });
+  let first = true;
+  render(host.asyncEditor({ onReady: ready, onError, onSaveRequest: () => {
+    if (first) { first = false; throw requested; }
+    return true;
+  }, onSave: () => { throw delivered; } }));
+  await opened();
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const api = ready.mock.calls[0]![0];
+  for (const failure of [requested, delivered]) {
+    await act(async () => { expect(await api.commands.execute('save', null)).toMatchObject({ ok: false }); });
+    expect(onError.mock.lastCall).toHaveLength(2);
+    expect(onError.mock.lastCall).toEqual([failure, { recoverable: true }]);
+  }
+  expect(onError).toHaveBeenCalledTimes(2);
+  expect(api.hydrated).toBe(true);
 });
 
 for (const decision of [true, false, undefined]) {
@@ -3542,8 +3569,8 @@ function replacePrint(value: (() => void) | undefined) {
   });
 }
 
-for (const worker of [true, false]) {
-  it(`${worker ? 'worker' : 'in-thread'} editor shows how to reconnect when sharing ends`, async () => {
+for (const worker of [true, false]) for (const name of ['presence', 'provider'] as const) {
+  it(`${worker ? 'worker' : 'in-thread'} editor shows how to reconnect when sharing through \`${name}\` ends`, async () => {
     let notify!: (event: { status: string; ended?: 'reload' }) => void;
     const plain = { peers: [], setCursor() {}, onAwareness: () => () => {}, ended: 'retry' };
     const source = {
@@ -3552,7 +3579,7 @@ for (const worker of [true, false]) {
       connect() { notify({ status: 'connecting' }); },
     };
     const ui = (provider: typeof plain, readOnly = false) => <XlsxEditor experimentalWorkerOpen={worker}
-      showToolbar={false} readOnly={readOnly} collaboration={{ clientId: 41, provider }} />;
+      showToolbar={false} readOnly={readOnly} collaboration={{ clientId: 41, [name]: provider }} />;
     const view = render(ui(source));
     const line = await view.findByTestId('connection-ended', {}, MOUNTED);
     expect(line.getAttribute('role')).toBe('status');
@@ -3663,6 +3690,31 @@ describe('XlsxEditor async API', () => {
     expect(() => replica.encodeStateVector()).toThrow('legacySyncApi');
     expect(() => replica.encodeStateAsUpdate()).toThrow('legacySyncApi');
     await expect(host.replica.async.encodeStateVector()).resolves.toEqual(Uint8Array.of(1));
+  });
+
+  it.each(['flushPendingInput', 'clearSelection'] as const)('%s waits for composition and a single acknowledged edit without saving', async (method) => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const api = host.ready.mock.calls[0]![0];
+    fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+    const input = view.getByTestId('xlsx-cell-editor') as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('initial'));
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: 'composed' } });
+    const finished = mock(() => {});
+    let pending!: Promise<void>;
+    await act(async () => { pending = api[method]().then(finished); });
+    expect(finished).not.toHaveBeenCalled();
+    expect(host.sent).toHaveLength(0);
+    await act(async () => fireEvent.compositionEnd(input));
+    const edit = await host.commandAt(0);
+    expect(edit).toMatchObject({ kind: 'editCell', payload: { args: [0, 0, 0, 'composed'] } });
+    expect(finished).not.toHaveBeenCalled();
+    await act(async () => { host.ack(edit); await pending; });
+    expect(host.cells.get('0:0:0')).toBe('composed');
+    expect(host.sent.filter((command) => command.kind === 'editCell')).toHaveLength(1);
+    expect(host.session.save).not.toHaveBeenCalled();
+    expect(Boolean(view.queryByTestId('xlsx-selection'))).toBe(method === 'flushPendingInput');
   });
 
   for (const route of ['renderPng', 'renderPngRange', 'exportStructured', 'exportMarkdown', 'printDisplayList', 'exportPng'] as const) {
@@ -3878,16 +3930,28 @@ describe('XlsxEditor async API', () => {
 
   it('cleans up replaced and unmounted workbooks and refuses stale APIs', async () => {
     const host = peerlessHarness();
+    const ref = createRef<XlsxAsyncEditorApi>();
+    const onSave = mock((_bytes: Uint8Array) => {});
     const cleanups = [mock(() => {}), mock(() => {})];
     let index = 0;
-    const ready = mock((_api: XlsxAsyncEditorApi) => cleanups[index++]);
-    const view = render(host.asyncEditor({ onReady: ready }));
+    const ready = mock((api: XlsxAsyncEditorApi) => {
+      expect(ref.current).toBe(api);
+      return cleanups[index++];
+    });
+    const props = { ref, onReady: ready, onSave };
+    const view = render(host.asyncEditor(props));
+    expect(ref.current).toBeNull();
     await opened();
     await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
     const first = ready.mock.calls[0]![0];
+    expect(ref.current).toBe(first);
+    const saved = await ref.current!.save();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0]![0]).toBe(saved);
     const choices = xlsxCommandController(first.commands)!;
     const prepared = choices.prepare('fontSize');
-    view.rerender(host.asyncEditor({ file: file.slice(), onReady: ready }));
+    view.rerender(host.asyncEditor({ ...props, file: file.slice() }));
+    expect(ref.current).toBeNull();
     expect(cleanups[0]).toHaveBeenCalledTimes(1);
     expect(host.session.dispose).toHaveBeenCalledTimes(1);
     await expect(first.whenHydrated()).rejects.toMatchObject({ code: 'document-replaced' });
@@ -3896,6 +3960,7 @@ describe('XlsxEditor async API', () => {
     await waitFor(() => expect(ready).toHaveBeenCalledTimes(2));
     const second = ready.mock.calls[1]![0];
     expect(second).not.toBe(first);
+    expect(ref.current).toBe(second);
     expect(second.hydrated).toBe(true);
     expect(() => choices.prepare('textColor')).toThrow('The workbook was replaced');
     await expect(prepared.execute({ points: 14 })).rejects.toMatchObject({ code: 'document-replaced' });
@@ -3908,6 +3973,7 @@ describe('XlsxEditor async API', () => {
     await act(async () => host.ack(host.sent[0]!, { paint: true }));
     await expect(command).resolves.toMatchObject({ ok: true });
     view.unmount();
+    expect(ref.current).toBeNull();
     expect(cleanups[0]).toHaveBeenCalledTimes(1);
     expect(cleanups[1]).toHaveBeenCalledTimes(1);
     await expect(second.whenHydrated()).rejects.toMatchObject({ code: 'document-replaced' });
@@ -3931,6 +3997,7 @@ describe('XlsxEditor async API', () => {
     const failure = new SessionFailure('crash', 'Worker stopped');
     await act(async () => host.fail(failure));
     expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]).toHaveLength(1);
     expect(api.failure).toBe(onError.mock.calls[0]![0]);
     expect(api.failure).toMatchObject({ cause: failure });
     expect(api.hydrated).toBe(false);
@@ -3966,7 +4033,7 @@ describe('XlsxEditor async API', () => {
     expect(host.attach).not.toHaveBeenCalled();
   });
 
-  it('publishes region bounds in collaboration presence while retaining the active cell', async () => {
+  it('publishes region bounds and clears the collaboration cursor after committing the active cell', async () => {
     const host = collaborativePeerlessHarness();
     const cursor = mock((_cursor: Parameters<CollaborationAwareness['setCursor']>[0]) => {});
     const ready = mock((_api: XlsxAsyncEditorApi) => {});
@@ -3982,9 +4049,46 @@ describe('XlsxEditor async API', () => {
     await act(async () => { fireEvent.keyDown(scroll, { key: 'a', ctrlKey: true }); });
     expect(cursor).toHaveBeenLastCalledWith({ sheet: 'sheet:0', anchor: { row: 0, col: 0 }, head: { row: 2, col: 2 } });
     expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('B2');
+    await act(async () => { for (const command of host.sent) host.ack(command); });
+    const next = host.sent.length;
+    fireEvent.keyDown(scroll, { key: 'x' });
+    let clearing!: Promise<void>;
+    await act(async () => { clearing = ready.mock.calls[0]![0].clearSelection(); });
+    const edit = await host.commandAt(next);
+    expect(edit).toMatchObject({ kind: 'editCell', payload: { args: [0, 1, 1, 'x'] } });
+    expect(cursor).not.toHaveBeenLastCalledWith(null);
+    await act(async () => { host.ack(edit, { paint: true }); await clearing; });
+    expect(host.cells.get('0:1:1')).toBe('x');
+    expect(cursor).toHaveBeenLastCalledWith(null);
+    expect(view.queryByTestId('xlsx-selection')).toBeNull();
   });
 
-  it('mounts collaboration, paints remote changes and clears merged presence on departure and replacement', async () => {
+  it('keeps a refused draft selected when clearing and ignores navigation completed after a clear', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const api = host.ready.mock.calls[0]![0];
+    const scroll = view.getByTestId('xlsx-scroll');
+    fireEvent.keyDown(scroll, { key: 'r' });
+    await act(async () => {
+      const clearing = api.clearSelection();
+      host.ack(await host.commandAt(0), { status: 'refused' });
+      await expect(clearing).rejects.toMatchObject({ code: 'input-failed' });
+    });
+    const draft = view.getByTestId('xlsx-cell-editor') as HTMLInputElement;
+    expect(draft.value).toBe('r');
+    expect(view.getByTestId('xlsx-selection')).toBeTruthy();
+    fireEvent.keyDown(draft, { key: 'Escape' });
+    const edge = deferred<xlsx.SelectionData>();
+    host.selectionData.mockReturnValueOnce(edge.promise);
+    fireEvent.keyDown(scroll, { key: 'ArrowDown', ctrlKey: true });
+    expect(host.selectionData).toHaveBeenLastCalledWith(0, 0, 0, 'down');
+    await act(async () => { await api.clearSelection(); });
+    await act(async () => edge.resolve({ edge: { row: 3, col: 0 } }));
+    expect(view.queryByTestId('xlsx-selection')).toBeNull();
+    expect(host.sent).toHaveLength(1);
+  });
+
+  it.each(['presence', 'provider'] as const)('paints remote changes and clears merged peers on departure and replacement with %s', async (key) => {
     const host = collaborativePeerlessHarness();
     const ready = mock((_api: XlsxAsyncEditorApi) => {});
     const onError = mock((_error: Error) => {});
@@ -3995,7 +4099,7 @@ describe('XlsxEditor async API', () => {
       user: { name: 'Peer', color: '#0B57D0' },
       cursor: { sheet: 'sheet:0', anchor: { row: 0, col: 1 }, head: { row: 0, col: 1 } } };
     const collaboration = { clientId: 101, initialUpdate: Uint8Array.of(7), onReplica: replicas,
-      provider: { peers: [peer], setCursor: cursor,
+      [key]: { peers: [peer], setCursor: cursor,
         onAwareness(listener: (peers: readonly AwarenessPeer[]) => void) {
           awareness.add(listener); listener([peer]); return () => { awareness.delete(listener); };
         } } };
@@ -4012,6 +4116,7 @@ describe('XlsxEditor async API', () => {
     expect(host.open.mock.calls[0]![1]).toMatchObject({ collaborative: true, clientId: 101, initialUpdate: Uint8Array.of(7) });
     expect(replicas).toHaveBeenCalledWith(host.replica);
     expect(host.bindCollaboration).toHaveBeenCalled();
+    expect(awareness.size).toBe(1);
     expect(view.getByTestId('xlsx-remote-selection-202').style.width).toBe('288px');
     expect(view.getByTestId('xlsx-presence-chip-202')).toBeTruthy();
     expect(cursor).toHaveBeenCalledWith({ sheet: 'sheet:0', anchor: { row: 0, col: 0 }, head: { row: 0, col: 0 } });
@@ -4340,6 +4445,7 @@ describe('worker editor open and empty states', () => {
     expect(view.getByTestId('xlsx-workspace').contains(failure)).toBe(true);
     expect(within(failure).queryByRole('button')).toBeNull();
     expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]).toHaveLength(1);
     expect(onError.mock.calls[0][0].message).toContain('Unsupported zip entry');
   });
 
@@ -5855,7 +5961,7 @@ describe('peerless workbook worker editor', () => {
     restorers.push(() => available.mockRestore());
     let api!: XlsxAsyncEditorApi;
     const view = await host.mount(undefined, true, { allowHostProposals: true,
-      onReady(ready) { api = ready; host.ready(); } });
+      onReady(ready) { api = ready; host.ready(ready); } });
     expect(await host.commandAt(0)).toMatchObject({ kind: 'setReadOnly',
       payload: { readOnly: true, allowHostProposals: true } });
     await act(async () => host.ack(host.sent[0]));
@@ -6181,7 +6287,7 @@ describe('peerless workbook worker editor', () => {
     expect(view.queryByTestId('xlsx-cell-editor')).toBeNull();
   });
 
-  it('answers plugin point queries through the peerless hit test and refuses them after replacement', async () => {
+  it('shares scaled point queries with plugins and refuses them after replacement', async () => {
     const host = peerlessHarness();
     host.charts.push({ id: 'chart', label: 'Chart', movable: true, resizable: false,
       rect: { x: 192, y: 48, w: 96, h: 48 }, clip: { x: 192, y: 48, w: 96, h: 48 } });
@@ -6198,12 +6304,19 @@ describe('peerless workbook worker editor', () => {
     expect(retained.getPositionAtPoint!(39, 96)).toBeNull();
     expect(retained.getPositionAtPoint!(40 + 100, 60 + 600)).toBeNull();
     expect(retained.getPositionAtPoint!(Number.POSITIVE_INFINITY, 96)).toBeNull();
+    const api = host.ready.mock.calls[0]![0];
+    canvas.getBoundingClientRect = () => new DOMRect(40, 60, 400, 300);
+    expect(retained.getPositionAtPoint!(112, 78)).toMatchObject({ sheet: 0, row: 1, col: 1 });
+    expect(await api.readPositionAtPoint(112, 78)).toEqual({ sheet: 0, row: 1, col: 1 });
+    expect(await api.readPositionAtPoint(160, 96)).toBeNull();
+    expect(await api.readPositionAtPoint(39, 78)).toBeNull();
     host.open.mockResolvedValueOnce({ ...host.session, commandIdentity: { session: 'replacement', incarnation: 'worker' } });
     await act(async () => host.replace(view, new Uint8Array([4]), { plugins }));
     expect(retained.getPositionAtPoint!(40 + 144, 60 + 36)).toBeNull();
     await opened();
     await waitFor(() => expect(host.ready).toHaveBeenCalledTimes(2));
     expect(retained.getPositionAtPoint!(40 + 144, 60 + 36)).toBeNull();
+    await expect(api.readPositionAtPoint(112, 78)).rejects.toMatchObject({ code: 'document-replaced' });
   });
 
   it('replacement cancels retained chart nudges even with the same chart id', async () => {
