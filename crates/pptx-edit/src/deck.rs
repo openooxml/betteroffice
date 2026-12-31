@@ -42,8 +42,8 @@ use crate::{
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
-/// Of a deck in which shapes were grouped or ungrouped or a slide was hidden or shown, so that
-/// releases which would save that incompletely do not open it.
+/// Of a deck in which shapes were grouped or ungrouped, a slide was hidden or shown or a table was
+/// added, so that releases which would save that incompletely do not open it.
 const NEWER_SCHEMA_VERSION: f64 = 2.6;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
 const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
