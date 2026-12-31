@@ -261,7 +261,7 @@ export function createPeerlessShellController(initial: Options) {
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
         'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
-        'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow']),
+        'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow', 'cellTextDirection']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
       selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? null,
         fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? null } : null,
@@ -640,6 +640,10 @@ export function createPeerlessShellController(initial: Options) {
             const normalized = color === null || color === undefined || color === '' ? null : color.replace(/^#/, '');
             return submit({ kind: 'setTableCellShading', payload: { color: normalized } });
           }
+          case 'cellTextDirection':
+            return submit({ kind: 'setTableProperties', payload: { op: 'format', patch: { cells: {
+              textDirection: (args as Extract<DocxCommandArgs['tableAction'], { type: 'cellTextDirection' }>).direction,
+            } } } });
           case 'borderAll': case 'borderOutside': case 'borderInside': case 'borderNone':
           case 'borderTop': case 'borderBottom': case 'borderLeft': case 'borderRight': {
             const pen = borderPen;

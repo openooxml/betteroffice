@@ -71,7 +71,6 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
 const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'cellVerticalAlign',
   'cellMargins',
-  'cellTextDirection',
   'toggleNoWrap',
   'rowHeight',
   'rowCantSplit',

@@ -531,6 +531,34 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
+test('set_table_cell_text_direction_turns_the_cell_and_back', async () => {
+  const arm = await inCell();
+  const turn = (textDirection: unknown) => ({ op: 'format', patch: { cells: { textDirection } } });
+  const direction = () => payload(arm)!.rows[0]!.cells[0]!.tcPr?.textDirection;
+  expect(direction()).toBeUndefined();
+  for (const turned of ['btLr', 'tbRl']) {
+    const applied = execute(arm, tableCommand(arm, 'setTableProperties', turn(turned)));
+    expect(applied.status).toBe('applied');
+    expect(applied.editState?.tableContext?.cellTextDirection).toBe(turned);
+    expect(direction()).toBe(turned);
+  }
+  expect(undo(arm).status).toBe('applied');
+  expect(direction()).toBe('btLr');
+  expect(redo(arm).status).toBe('applied');
+  expect(direction()).toBe('tbRl');
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const reopened = await openCommandEngine([], { bytes: saved });
+  expect(payload(reopened)!.rows.map(({ cells }) => cells.map(({ tcPr }) => tcPr?.textDirection ?? null)).flat())
+    .toEqual(['tbRl', ...payload(arm)!.rows.flatMap(({ cells }) => cells).slice(1).map(() => null)]);
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', turn(null))).status).toBe('applied');
+  expect(direction()).toBeUndefined();
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', turn(null))).status).toBe('noop');
+  for (const bad of ['sideways', 5]) {
+    expect(execute(arm, tableCommand(arm, 'setTableProperties', turn(bad))))
+      .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+}, TIMEOUT);
+
 test('row_height_and_page_splitting_apply_to_the_selected_rows', async () => {
   const arm = await inCell('C');
   const rows = () => payload(arm)!.rows.map(({ trPr }) => [trPr?.height ?? null, trPr?.heightRule ?? null,
@@ -554,6 +582,7 @@ test('row_height_and_page_splitting_apply_to_the_selected_rows', async () => {
 
 test('the_same_table_settings_again_make_no_undo_step', async () => {
   for (const values of [{ op: 'patch', patch: { justification: 'center' } }, { op: 'patch', patch: { width: null, widthType: 'auto' } },
+    { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
     { op: 'format', patch: { table: { justification: 'center' }, rows: { height: { exact: 567 } }, columns: { width: 1500 } } }]) {
     const arm = await inCell('A', sizedTable([2000, 2000], [cell('A') + cell('B')], '<w:tblW w:w="4000" w:type="dxa"/>'));
     const before = payload(arm);
@@ -922,6 +951,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['splitTableCell', { rows: 1, columns: 2 }],
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
+    ['setTableProperties', { op: 'format', patch: { cells: { textDirection: 'btLr' } } }],
     ['setTableHeaderRows', { count: 1 }],
   ];
   for (const [kind, extra] of kinds) {
@@ -1201,7 +1231,8 @@ const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unk
   insertTableRow: [{ side: 'below' }], insertTableColumn: [{ side: 'right' }], deleteTableRow: [{}], deleteTableColumn: [{}], deleteTable: [{}],
   mergeTableCells: [{}], splitTableCell: [{ rows: 2, columns: 2 }], setTableCellShading: [{ color: 'FF0000' }],
   setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
-  setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }, { op: 'format', patch: { rows: { height: { exact: 567 } } } }],
+  setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }, { op: 'format', patch: { rows: { height: { exact: 567 } } } },
+    { op: 'format', patch: { cells: { textDirection: 'btLr' } } }],
   setTableHeaderRows: [{ count: 1 }],
 };
 
