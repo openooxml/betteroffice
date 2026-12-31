@@ -819,8 +819,7 @@ fn native_inline(
 /// The shape an embed holds whole; `None` for one read from a file, which the model does not
 /// hold whole. Those have an id and a name; an inserted one gets them when it is written.
 fn inserted_shape(payload: &Attrs) -> Option<Shape> {
-    let shape: serde_json::Value =
-        serde_json::from_str(attr_string(payload, "shapeJson")?).ok()?;
+    let shape: serde_json::Value = serde_json::from_str(attr_string(payload, "shapeJson")?).ok()?;
     ["id", "name", "drawingRunXml", "drawingXml"]
         .iter()
         .all(|key| shape[key].is_null())

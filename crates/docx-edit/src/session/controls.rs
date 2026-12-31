@@ -313,11 +313,12 @@ impl EditSessionCore {
         let doc = self.engine.doc();
         let depth = doc.package_depth.get();
         let mut found = doc.shapes().into_iter().filter(|(_, json)| {
-            docx_parse::json::reparse_scanned_model::<Value>(json, depth)
-                .is_ok_and(|shape| match shape["id"].as_str() {
+            docx_parse::json::reparse_scanned_model::<Value>(json, depth).is_ok_and(|shape| {
+                match shape["id"].as_str() {
                     Some(id) => id == shape_id,
                     None => shape_id.is_empty() && shape["name"].is_string(),
-                })
+                }
+            })
         });
         match (found.next(), found.next()) {
             (Some((at, _)), None) => Ok(at),
