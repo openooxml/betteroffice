@@ -1,6 +1,6 @@
 [package]
 name = "betteroffice-docx-native"
-version = "0.7.1"
+version = "0.8.1"
 edition = "2024"
 license = "Apache-2.0"
 homepage = "https://betteroffice.dev"
@@ -21,7 +21,7 @@ docx-parse = { package = "betteroffice-docx-parse", path = "../../crates/docx-pa
 mimalloc = { version = "0.1.52", optional = true, default-features = false, features = ["v2", "local_dynamic_tls"] }
 betteroffice-fonts = { path = "../../crates/betteroffice-fonts", features = ["woff2"] }
 ooxml-font-preflight = { package = "betteroffice-ooxml-font-preflight", path = "../../crates/ooxml-font-preflight", default-features = false, features = ["docx"] }
-docx-engine = { package = "betteroffice-docx-engine", path = "../../crates/docx-engine" }
+docx-engine = { package = "betteroffice-docx-engine", path = "../../crates/docx-engine", features = ["pdf"] }
 docx-layout = { package = "betteroffice-docx-layout", path = "../../crates/docx-layout", features = ["pdf"] }
 ooxml-pdf = { package = "betteroffice-ooxml-pdf", path = "../../crates/ooxml-pdf" }
 docx-raster = { package = "betteroffice-docx-raster", path = "../../crates/docx-raster", default-features = false, features = ["pdf"] }

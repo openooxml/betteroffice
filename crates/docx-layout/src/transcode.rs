@@ -16,9 +16,10 @@
 //! across calls through [`Transcoder`], instead of one heap node per value.
 
 use std::fmt;
+use std::marker::PhantomData;
 
 use serde::de::value::StrDeserializer;
-use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
+use serde::de::{self, Deserialize, DeserializeOwned, DeserializeSeed, Visitor};
 use serde::ser::{self, Serialize};
 
 /// Convert `value` into `U` as a JSON round trip would, without the JSON.
@@ -27,6 +28,113 @@ pub(crate) fn transcode<T: Serialize + ?Sized, U: DeserializeOwned>(
     value: &T,
 ) -> Result<U, String> {
     Transcoder::default().convert(value)
+}
+
+/// The enum name under which [`read_by_kind`] asks for an object by its `kind`.
+pub(crate) const BY_KIND: &str = "$kind";
+
+/// The struct name under which [`Both`] asks for one object twice.
+const TWICE: &str = "$twice";
+
+/// Reads a value that only a tape can be read for from any other reader, by way of a tape.
+pub(crate) fn over_a_tape<'de, D: de::Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Transcoder::default()
+        .convert(&value)
+        .map_err(de::Error::custom)
+}
+
+/// Implements `Deserialize` for an enum whose variant an object names in its `kind`. The tape
+/// looks the kind up, where a derived reader copies the object first; it is the one reader here
+/// that does not call itself human readable, and any other goes over a tape. The variants are read
+/// through a table, so that the reader of each stays a function of its own.
+macro_rules! read_by_kind {
+    ($name:ident { $($kind:literal => $variant:ident),+ $(,)? } $(else $other:ident)?) => {
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                if deserializer.is_human_readable() {
+                    return crate::transcode::over_a_tape(deserializer);
+                }
+                const KINDS: &[&str] = &[$($kind),+];
+                struct ByKind;
+                impl<'de> serde::de::Visitor<'de> for ByKind {
+                    type Value = $name;
+
+                    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        formatter.write_str(concat!("internally tagged enum ", stringify!($name)))
+                    }
+
+                    fn visit_enum<A: serde::de::EnumAccess<'de>>(self, object: A) -> Result<$name, A::Error> {
+                        use serde::de::{Error, VariantAccess};
+                        let (kind, value) = object.variant_seed(crate::transcode::Kind(KINDS))?;
+                        let readers: &[fn(A::Variant) -> Result<$name, A::Error>] =
+                            &[$(|value| value.newtype_variant().map($name::$variant)),+];
+                        match readers.get(kind) {
+                            Some(read) => read(value),
+                            $(None => value.unit_variant().map(|()| $name::$other),)?
+                            #[allow(unreachable_patterns)]
+                            _ => Err(A::Error::unknown_variant("another kind", KINDS)),
+                        }
+                    }
+                }
+                deserializer.deserialize_enum(crate::transcode::BY_KIND, KINDS, ByKind)
+            }
+        }
+    };
+}
+pub(crate) use read_by_kind;
+
+/// The place of a kind in a list of kinds, or the length of the list for one it lacks.
+pub(crate) struct Kind(pub(crate) &'static [&'static str]);
+
+impl<'de> DeserializeSeed<'de> for Kind {
+    type Value = usize;
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<usize, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for Kind {
+    type Value = usize;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a kind")
+    }
+
+    fn visit_str<E: de::Error>(self, kind: &str) -> Result<usize, E> {
+        let place = self.0.iter().position(|known| *known == kind);
+        Ok(place.unwrap_or(self.0.len()))
+    }
+}
+
+/// Two values read from one object, each of the fields it knows. A tape is read twice; a flattened
+/// field makes a derived reader copy what the other value leaves over.
+pub(crate) struct Both<A, B>(pub(crate) A, pub(crate) B);
+
+impl<'de, A: DeserializeOwned, B: DeserializeOwned> Deserialize<'de> for Both<A, B> {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            return over_a_tape(deserializer);
+        }
+        struct Values<A, B>(PhantomData<(A, B)>);
+        impl<'de, A: Deserialize<'de>, B: Deserialize<'de>> Visitor<'de> for Values<A, B> {
+            type Value = Both<A, B>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an object")
+            }
+
+            fn visit_seq<S: de::SeqAccess<'de>>(self, mut seq: S) -> Result<Both<A, B>, S::Error> {
+                let missing = || de::Error::custom("an object is read twice");
+                let first = seq.next_element()?.ok_or_else(missing)?;
+                Ok(Both(first, seq.next_element()?.ok_or_else(missing)?))
+            }
+        }
+        deserializer.deserialize_tuple_struct(TWICE, 2, Values(PhantomData))
+    }
 }
 
 /// Reusable tape for converting many values in a row.
@@ -43,12 +151,14 @@ impl Transcoder {
         #[cfg(any(test, feature = "test-support"))]
         crate::work_counters::transcoded();
         self.tape.clear();
-        value.serialize(&mut self.tape).map_err(|error| error.0)?;
+        value
+            .serialize(&mut self.tape)
+            .map_err(|error| error.to_string())?;
         let mut reader = Reader {
             tape: &self.tape,
             pos: 0,
         };
-        let output = U::deserialize(&mut reader).map_err(|error| error.0)?;
+        let output = U::deserialize(&mut reader).map_err(|error| error.to_string())?;
         if reader.pos != self.tape.tokens.len() {
             return Err("trailing values after transcoded input".to_owned());
         }
@@ -98,31 +208,17 @@ struct Open {
     keys: Vec<usize>,
 }
 
-#[derive(Debug)]
-pub(crate) struct Error(String);
+/// The type `serde_json` reads with: a type of its own here would make the compiler
+/// generate every reader of the display input a second time.
+type Error = serde_json::Error;
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl ser::Error for Error {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        Self(message.to_string())
-    }
-}
-
-impl de::Error for Error {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        Self(message.to_string())
-    }
+#[cold]
+fn failure(message: impl fmt::Display) -> Error {
+    ser::Error::custom(message)
 }
 
 fn u32_len(value: usize, what: &str) -> Result<u32, Error> {
-    u32::try_from(value).map_err(|_| Error(format!("transcoded {what} exceeds u32")))
+    u32::try_from(value).map_err(|_| failure(format_args!("transcoded {what} exceeds u32")))
 }
 
 impl Tape {
@@ -208,7 +304,7 @@ impl Tape {
         let open = self
             .open
             .pop()
-            .ok_or_else(|| Error("unbalanced transcoded container".to_owned()))?;
+            .ok_or_else(|| failure("unbalanced transcoded container"))?;
         self.push(Token::End);
         let end = u32_len(self.tokens.len(), "tape")?;
         self.tokens[open.token] = match self.tokens[open.token] {
@@ -270,12 +366,12 @@ impl<'a> ser::Serializer for &'a mut Tape {
         } else if let Ok(value) = u64::try_from(value) {
             self.serialize_u64(value)
         } else {
-            Err(Error("number out of range".to_owned()))
+            Err(failure("number out of range"))
         }
     }
     fn serialize_u128(self, value: u128) -> Result<(), Error> {
         u64::try_from(value)
-            .map_err(|_| Error("number out of range".to_owned()))
+            .map_err(|_| failure("number out of range"))
             .and_then(|value| self.serialize_u64(value))
     }
     fn serialize_f32(self, value: f32) -> Result<(), Error> {
@@ -493,7 +589,7 @@ struct MapKey<'a> {
 }
 
 fn key_must_be_a_string() -> Error {
-    Error("key must be a string".to_owned())
+    failure("key must be a string")
 }
 
 impl ser::Serializer for MapKey<'_> {
@@ -545,11 +641,9 @@ impl ser::Serializer for MapKey<'_> {
     }
     fn serialize_f64(self, value: f64) -> Result<(), Error> {
         if !value.is_finite() {
-            return Err(Error(
-                "float key must be finite (got NaN or +/-inf)".to_owned(),
-            ));
+            return Err(failure("float key must be finite (got NaN or +/-inf)"));
         }
-        let key = serde_json::to_string(&value).map_err(|error| Error(error.to_string()))?;
+        let key = serde_json::to_string(&value)?;
         self.tape.push_str(&key)
     }
     fn serialize_bytes(self, _: &[u8]) -> Result<(), Error> {
@@ -645,7 +739,7 @@ impl<'t> Reader<'t> {
             .tokens
             .get(self.pos)
             .copied()
-            .ok_or_else(|| Error("transcoded input ended early".to_owned()))
+            .ok_or_else(|| failure("transcoded input ended early"))
     }
 
     fn text(&self, start: u32, len: u32) -> &'t str {
@@ -657,7 +751,7 @@ impl<'t> Reader<'t> {
         let value = match self.token()? {
             Token::Str { start, len } => self.text(start, len),
             Token::Static(value) => value,
-            _ => return Err(Error("transcoded map key is not a string".to_owned())),
+            _ => return Err(failure("transcoded map key is not a string")),
         };
         self.pos += 1;
         Ok(value)
@@ -673,21 +767,104 @@ impl<'t> Reader<'t> {
         match self.token()? {
             Token::Seq { end, .. } | Token::Map { end, .. } => self.pos = end as usize,
             Token::End | Token::Dead(_) => {
-                return Err(Error("malformed transcoded input".to_owned()));
+                return Err(failure("malformed transcoded input"));
             }
             _ => self.pos += 1,
         }
         Ok(())
     }
+
+    /// Steps past the end of a container whose entries were read.
+    fn close(&mut self, end: u32, len: u32, fewer: &'static str) -> Result<(), Error> {
+        if self.pos + 1 != end as usize {
+            return Err(de::Error::invalid_length(len as usize, &fewer));
+        }
+        self.pos = end as usize;
+        Ok(())
+    }
+
+    fn sequence<'de, V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value, Error> {
+        let Token::Seq { len, end } = self.token()? else {
+            return Err(self.mismatch(&visitor));
+        };
+        self.pos += 1;
+        let value = visitor.visit_seq(SeqReader {
+            reader: &mut *self,
+            remaining: len,
+        })?;
+        self.close(end, len, "fewer elements in array")?;
+        Ok(value)
+    }
+
+    fn object<'de, V: Visitor<'de>>(&mut self, visitor: V) -> Result<V::Value, Error> {
+        let Token::Map { len, end } = self.token()? else {
+            return Err(self.mismatch(&visitor));
+        };
+        self.pos += 1;
+        let value = visitor.visit_map(MapReader {
+            reader: &mut *self,
+            remaining: len,
+        })?;
+        self.skip_dead();
+        self.close(end, len, "fewer elements in map")?;
+        Ok(value)
+    }
+
+    /// The `kind` of the object at the cursor, which stays there.
+    fn kind(&mut self, expected: &dyn de::Expected) -> Result<&'t str, Error> {
+        let start = self.pos;
+        let Token::Map { len, .. } = self.token()? else {
+            return Err(self.mismatch(expected));
+        };
+        self.pos += 1;
+        for _ in 0..len {
+            self.skip_dead();
+            if self.string()? == "kind" {
+                let kind = self.string()?;
+                self.pos = start;
+                return Ok(kind);
+            }
+            self.skip_value()?;
+        }
+        Err(de::Error::missing_field("kind"))
+    }
+
+    /// That the value at the cursor is not what was `expected`.
+    #[cold]
+    fn mismatch(&self, expected: &dyn de::Expected) -> Error {
+        let found = match self.token() {
+            Ok(Token::Null) => de::Unexpected::Unit,
+            Ok(Token::Bool(value)) => de::Unexpected::Bool(value),
+            Ok(Token::I64(value)) if value < 0 => de::Unexpected::Signed(value),
+            Ok(Token::I64(value)) => de::Unexpected::Unsigned(value as u64),
+            Ok(Token::U64(value)) => de::Unexpected::Unsigned(value),
+            Ok(Token::F64(value)) => match whole(value) {
+                Some(value) if value < 0 => de::Unexpected::Signed(value),
+                Some(value) => de::Unexpected::Unsigned(value as u64),
+                None => de::Unexpected::Float(value),
+            },
+            Ok(Token::Str { start, len }) => de::Unexpected::Str(self.text(start, len)),
+            Ok(Token::Static(value)) => de::Unexpected::Str(value),
+            Ok(Token::Seq { .. }) => de::Unexpected::Seq,
+            Ok(Token::Map { .. }) => de::Unexpected::Map,
+            Ok(Token::End | Token::Dead(_)) => return failure("malformed transcoded input"),
+            Err(error) => return error,
+        };
+        de::Error::invalid_type(found, expected)
+    }
+}
+
+fn whole(value: f64) -> Option<i64> {
+    (value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64)
+        .then_some(value as i64)
 }
 
 /// A finite float with no fractional part reads back as an integer, the
 /// normalization the display input applied to its JSON tree.
 fn visit_number<'de, V: Visitor<'de>>(value: f64, visitor: V) -> Result<V::Value, Error> {
-    if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
-        visit_signed(value as i64, visitor)
-    } else {
-        visitor.visit_f64(value)
+    match whole(value) {
+        Some(value) => visit_signed(value, visitor),
+        None => visitor.visit_f64(value),
     }
 }
 
@@ -702,6 +879,10 @@ fn visit_signed<'de, V: Visitor<'de>>(value: i64, visitor: V) -> Result<V::Value
 
 impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
     type Error = Error;
+
+    fn is_human_readable(&self) -> bool {
+        false
+    }
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self.token()? {
@@ -733,38 +914,9 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
                 self.pos += 1;
                 visitor.visit_string(value.to_owned())
             }
-            Token::Seq { len, end } => {
-                self.pos += 1;
-                let value = visitor.visit_seq(SeqReader {
-                    reader: &mut *self,
-                    remaining: len,
-                })?;
-                if self.pos + 1 != end as usize {
-                    return Err(de::Error::invalid_length(
-                        len as usize,
-                        &"fewer elements in array",
-                    ));
-                }
-                self.pos = end as usize;
-                Ok(value)
-            }
-            Token::Map { len, end } => {
-                self.pos += 1;
-                let value = visitor.visit_map(MapReader {
-                    reader: &mut *self,
-                    remaining: len,
-                })?;
-                self.skip_dead();
-                if self.pos + 1 != end as usize {
-                    return Err(de::Error::invalid_length(
-                        len as usize,
-                        &"fewer elements in map",
-                    ));
-                }
-                self.pos = end as usize;
-                Ok(value)
-            }
-            Token::End | Token::Dead(_) => Err(Error("malformed transcoded input".to_owned())),
+            Token::Seq { .. } => self.sequence(visitor),
+            Token::Map { .. } => self.object(visitor),
+            Token::End | Token::Dead(_) => Err(failure("malformed transcoded input")),
         }
     }
 
@@ -785,12 +937,59 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
         visitor.visit_newtype_struct(self)
     }
 
-    fn deserialize_enum<V: Visitor<'de>>(
+    /// Only an object is a struct or a map here, and only an array a sequence: reading either from
+    /// whatever is there would compile every way of it for every type.
+    fn deserialize_struct<V: Visitor<'de>>(
         self,
         _: &'static str,
         _: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
+        self.object(visitor)
+    }
+
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        self.object(visitor)
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        self.sequence(visitor)
+    }
+
+    fn deserialize_tuple<V: Visitor<'de>>(self, _: usize, visitor: V) -> Result<V::Value, Error> {
+        self.sequence(visitor)
+    }
+
+    fn deserialize_tuple_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        len: usize,
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        if name != TWICE {
+            return self.sequence(visitor);
+        }
+        let start = self.pos;
+        visitor.visit_seq(AgainReader {
+            reader: self,
+            start,
+            remaining: len,
+        })
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        _: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        if name == BY_KIND {
+            let variant = self.kind(&visitor)?;
+            return visitor.visit_enum(KindReader {
+                reader: self,
+                variant,
+            });
+        }
         let unit = match self.token()? {
             Token::Str { start, len } => Some(self.text(start, len)),
             Token::Static(value) => Some(value),
@@ -810,7 +1009,7 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
                     variant,
                 })?;
                 if self.pos + 1 != end as usize {
-                    return Err(Error("malformed transcoded enum".to_owned()));
+                    return Err(failure("malformed transcoded enum"));
                 }
                 self.pos = end as usize;
                 Ok(value)
@@ -833,8 +1032,70 @@ impl<'de> de::Deserializer<'de> for &mut Reader<'_> {
 
     serde::forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple tuple_struct map struct
-        identifier
+        bytes byte_buf unit unit_struct identifier
+    }
+}
+
+/// Yields the value at `start` again and again.
+struct AgainReader<'r, 't> {
+    reader: &'r mut Reader<'t>,
+    start: usize,
+    remaining: usize,
+}
+
+impl<'de> de::SeqAccess<'de> for AgainReader<'_, '_> {
+    type Error = Error;
+
+    fn next_element_seed<T: DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, Error> {
+        if self.remaining == 0 {
+            return Ok(None);
+        }
+        self.remaining -= 1;
+        self.reader.pos = self.start;
+        seed.deserialize(&mut *self.reader).map(Some)
+    }
+}
+
+/// An object as the value of the variant its `kind` names.
+struct KindReader<'r, 't> {
+    reader: &'r mut Reader<'t>,
+    variant: &'t str,
+}
+
+impl<'de, 'r, 't> de::EnumAccess<'de> for KindReader<'r, 't> {
+    type Error = Error;
+    type Variant = Self;
+
+    fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self), Error> {
+        let variant = seed.deserialize(StrDeserializer::<Error>::new(self.variant))?;
+        Ok((variant, self))
+    }
+}
+
+impl<'de> de::VariantAccess<'de> for KindReader<'_, '_> {
+    type Error = Error;
+
+    fn unit_variant(self) -> Result<(), Error> {
+        self.reader.skip_value()
+    }
+
+    fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, Error> {
+        seed.deserialize(self.reader)
+    }
+
+    fn tuple_variant<V: Visitor<'de>>(self, _: usize, visitor: V) -> Result<V::Value, Error> {
+        self.reader.sequence(visitor)
+    }
+
+    fn struct_variant<V: Visitor<'de>>(
+        self,
+        _: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        self.reader.object(visitor)
     }
 }
 
@@ -975,9 +1236,12 @@ impl KeyReader<'_> {
             .first()
             .is_some_and(|byte| byte.is_ascii_digit() || *byte == b'-')
         {
-            return Err(Error(format!("invalid numeric map key {:?}", self.key)));
+            return Err(failure(format_args!(
+                "invalid numeric map key {:?}",
+                self.key
+            )));
         }
-        serde_json::from_str(self.key).map_err(|error| Error(error.to_string()))
+        serde_json::from_str(self.key)
     }
 }
 
@@ -1044,7 +1308,7 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use serde_json::{Number, Value, json};
 
-    use super::transcode;
+    use super::{Both, transcode};
 
     fn normalize(value: &mut Value) {
         match value {
@@ -1137,10 +1401,171 @@ mod tests {
         }
     }
 
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Own {
+        #[serde(default)]
+        text: String,
+        pm_start: i64,
+    }
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Look {
+        #[serde(default)]
+        bold: Option<bool>,
+        #[serde(default)]
+        extra: Option<Value>,
+    }
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Flat {
+        #[serde(default)]
+        text: String,
+        pm_start: i64,
+        #[serde(flatten)]
+        look: Look,
+    }
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(from = "Both<Own, Look>")]
+    struct Twice(Own, Look);
+
+    impl From<Both<Own, Look>> for Twice {
+        fn from(Both(own, look): Both<Own, Look>) -> Self {
+            Self(own, look)
+        }
+    }
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "kind")]
+    enum Copied {
+        #[serde(rename = "text")]
+        Text(Flat),
+        #[serde(rename = "list")]
+        List { items: Vec<Copied> },
+        #[serde(other)]
+        Unsupported,
+    }
+
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct Items {
+        items: Vec<Seen>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Text(Twice),
+        List(Items),
+        Unsupported,
+    }
+
+    read_by_kind!(Seen { "text" => Text, "list" => List } else Unsupported);
+
+    impl From<Copied> for Seen {
+        fn from(value: Copied) -> Self {
+            match value {
+                Copied::Text(Flat {
+                    text,
+                    pm_start,
+                    look,
+                }) => Self::Text(Twice(Own { text, pm_start }, look)),
+                Copied::List { items } => Self::List(Items {
+                    items: items.into_iter().map(Self::from).collect(),
+                }),
+                Copied::Unsupported => Self::Unsupported,
+            }
+        }
+    }
+
+    #[test]
+    fn an_object_is_read_by_its_kind_as_a_derived_reader_reads_it() {
+        let text = json!({"kind": "text", "pmStart": 5.0, "bold": true, "text": "a", "extra": {"kind": 1.5, "x": [2.0]}});
+        for value in [
+            text.clone(),
+            json!({"pmStart": -3, "extra": null, "kind": "text"}),
+            json!({"kind": "list", "items": [text, {"kind": "list", "items": []}, {"kind": "pageBreak", "id": 7}]}),
+            json!({"kind": "sectionBreak"}),
+            json!({"kind": "text", "pmStart": 5.5}),
+            json!({"kind": "text", "pmStart": null}),
+            json!({"kind": "text", "bold": true}),
+            json!({"kind": "text", "pmStart": 1, "bold": "yes"}),
+            json!({"kind": "text", "pmStart": 1, "text": 4}),
+            json!({"kind": "list", "items": {"0": 1}}),
+            json!({"kind": "list"}),
+            json!({"kind": "list", "items": [3]}),
+            json!({"kind": "list", "items": [null]}),
+            json!({"text": "no kind"}),
+            json!("text"),
+        ] {
+            let copied = transcode::<_, Copied>(&value)
+                .map(Seen::from)
+                .map_err(|error| error.replace("Copied", "Seen"));
+            let seen = transcode::<_, Seen>(&value);
+            assert_eq!(seen, copied, "{value}");
+            assert_read_by_json_too::<Seen>(&value);
+        }
+    }
+
+    /// Reads a value by both readers of serde_json and expects what the tape gives.
+    fn assert_read_by_json_too<T: DeserializeOwned + PartialEq + std::fmt::Debug>(value: &Value) {
+        let tape = transcode::<_, T>(value).ok();
+        let tree = serde_json::from_value::<T>(value.clone()).ok();
+        let text = serde_json::from_str::<T>(&value.to_string()).ok();
+        assert_eq!(tree, tape, "{value}");
+        assert_eq!(text, tape, "{value}");
+    }
+
+    #[test]
+    fn json_reads_two_values_from_one_object() {
+        let read = |value: Value| serde_json::from_value::<Twice>(value).ok();
+        let bold = json!({"text": "a", "pmStart": 5.0, "bold": true, "extra": [1]});
+        let Some(Twice(own, look)) = read(bold.clone()) else {
+            panic!("both are read");
+        };
+        let alone = transcode::<_, Own>(&bold).unwrap();
+        assert_eq!((own.text.as_str(), own.pm_start), ("a", 5));
+        assert_eq!((own, look), (alone, transcode::<_, Look>(&bold).unwrap()));
+        assert!(read(json!({"text": "a", "bold": true})).is_none());
+        for value in [
+            bold,
+            json!({"pmStart": 1}),
+            json!({"pmStart": 1, "bold": "yes"}),
+            json!({"pmStart": 1.5}),
+            json!([1, 2]),
+            json!(null),
+        ] {
+            assert_read_by_json_too::<Twice>(&value);
+        }
+    }
+
+    #[test]
+    fn a_struct_is_read_from_an_object_alone_and_says_what_it_met() {
+        for (value, met) in [
+            (json!(null), "null"),
+            (json!(true), "boolean `true`"),
+            (json!(-2.0), "integer `-2`"),
+            (json!(2.0), "integer `2`"),
+            (json!(2.5), "floating point `2.5`"),
+            (json!("a"), "string \"a\""),
+            (json!([1, 2]), "sequence"),
+        ] {
+            let error = transcode::<_, Look>(&value).unwrap_err();
+            assert_eq!(error, format!("invalid type: {met}, expected struct Look"));
+        }
+        let error = transcode::<_, Vec<u32>>(&json!({"a": 1})).unwrap_err();
+        assert_eq!(error, "invalid type: map, expected a sequence");
+    }
+
     #[test]
     fn matches_the_json_round_trip_as_a_value() {
         assert_same_value(&outer());
         assert_same_value(&json!([[], {}, "", 0.0, 1e300, -1e300, u64::MAX, i64::MIN]));
+        assert_same_value(&[f64::MAX, f64::MIN_POSITIVE, 5e-324, -0.0]);
+        assert_same_value(&[1e21, 1e-7, 0.1 + 0.2, 1.8e19, -9.3e18]);
+        assert_same_value(&[9_007_199_254_740_992.0, 9_007_199_254_740_994.0]);
+        assert_same_value(&[9_007_199_254_740_993_u64, u64::MAX - 1]);
     }
 
     #[derive(Deserialize, Debug, PartialEq)]
@@ -1174,6 +1599,17 @@ mod tests {
         assert_eq!(count, 3);
         assert!(transcode::<_, u32>(&3.5_f64).is_err());
         assert_eq!(transcode::<_, Value>(&-0.0_f64).unwrap(), json!(0));
+    }
+
+    #[test]
+    fn a_wrong_type_is_named_as_in_the_json_round_trip() {
+        let named = transcode::<_, f64>(&f64::NAN).unwrap_err();
+        assert_eq!(named, "invalid type: null, expected f64");
+        assert_eq!(named, via_json::<_, f64>(&f64::NAN).unwrap_err());
+        assert_eq!(
+            transcode::<_, u32>(&1e-7_f64).unwrap_err(),
+            via_json::<_, u32>(&1e-7_f64).unwrap_err()
+        );
     }
 
     fn assert_same_outcome<T: Serialize, U: DeserializeOwned + PartialEq + std::fmt::Debug>(

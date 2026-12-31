@@ -81,10 +81,12 @@ import type {
   ShapeFillReceipt,
   ShapeReceipt,
   ShapeRect,
+  ShapeRotationReceipt,
   ShapeStroke,
   ShapeStrokeReceipt,
   ShapeZOrderReceipt,
   SlideDisplayList,
+  SlideHiddenReceipt,
   SlideReceipt,
   StorySnapshot,
   TextReceipt,
@@ -262,6 +264,8 @@ export interface PresentationHandle extends CollaborationReplica {
   moveSlide(slideId: string, toIndex: number): SlideReceipt;
   /** Sets a slide's speaker notes; empty text clears them. */
   setSlideNotes(slideId: string, text: string): void;
+  /** Leaves a slide out of the slide show, or puts it back in. */
+  setSlideHidden(slideId: string, hidden: boolean): SlideHiddenReceipt;
   setSlideLayout(slideId: string, layoutId: string, mapping?: Array<[string, string]>): void;
   addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
   addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
@@ -279,6 +283,8 @@ export interface PresentationHandle extends CollaborationReplica {
     shapeId: string,
     adjustments: Record<string, number>
   ): ShapeAdjustReceipt;
+  /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
+  setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
   removeShape(slideId: string, shapeId: string): ShapeReceipt;
   /** Moves a shape to the top of its slide's paint order (drawn last). */
   bringShapeToFront(slideId: string, shapeId: string): ShapeZOrderReceipt;
@@ -354,9 +360,9 @@ export class PresentationPeerError extends Error {
 const replayMethods = [
   'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideHidden', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
-  'setShapeAdjust', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
+  'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
   'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
   'addUndoBoundary', 'undo', 'redo',
@@ -477,7 +483,7 @@ export function replayPresentation(
 
 type SessionMetadataDocument = PptxDocument & { sessionMetadataJson(): string };
 type PresentationMetadata = {
-  slides: { id: string; index: number; name: string | null; layoutPartPath: string | null }[];
+  slides: { id: string; index: number; name: string | null; layoutPartPath: string | null; hidden?: boolean }[];
   layouts?: {
     partPath: string;
     name: string | null;
@@ -1160,6 +1166,9 @@ function openPresentationInternal(
     setSlideNotes(slideId, text): void {
       jsonWasmCall(() => doc.setSlideNotesJson(JSON.stringify({ slideId, text })), true);
     },
+    setSlideHidden(slideId, hidden): SlideHiddenReceipt {
+      return jsonWasmCall(() => doc.setSlideHiddenJson(JSON.stringify({ slideId, hidden })), true);
+    },
     addComment(slideId, comment): CommentReceipt {
       return jsonWasmCall(
         () =>
@@ -1251,6 +1260,12 @@ function openPresentationInternal(
     setShapeAdjust(slideId, shapeId, adjustments): ShapeAdjustReceipt {
       return jsonWasmCall(
         () => doc.setShapeAdjustJson(JSON.stringify({ slideId, shapeId, adjustments })),
+        true
+      );
+    },
+    setShapeRotation(slideId, shapeId, degrees): ShapeRotationReceipt {
+      return jsonWasmCall(
+        () => doc.setShapeRotationJson(JSON.stringify({ slideId, shapeId, degrees })),
         true
       );
     },

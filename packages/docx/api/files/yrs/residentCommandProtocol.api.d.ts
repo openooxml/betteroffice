@@ -59,6 +59,13 @@ export interface DocxCommandTableContext {
     /** The selected cells, when more than one is selected. */
     cells?: YrsTableRange;
     canSplitCell: boolean;
+    /** How many leading rows repeat on every page. */
+    headerRows?: number;
+    /** The first and last selected row, including all of every merged cell the selection touches. */
+    selectedRows?: {
+        first: number;
+        last: number;
+    };
     rowSpan?: number;
     columnSpan?: number;
     justification?: string;
@@ -69,6 +76,11 @@ export interface DocxCommandTableContext {
     tableDescription?: string;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
+    /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
+    cellDiagonals?: {
+        down: boolean;
+        up: boolean;
+    };
 }
 export type DocxEffectiveFormatting = Pick<YrsSelectionContext, 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript' | 'fontFamily' | 'color' | 'highlight' | 'styleId' | 'alignment'> & {
     fontSizePt: number | null;
@@ -89,6 +101,17 @@ export interface DocxEditState {
     batch?: {
         seq: number;
         result: DocxEditResult;
+    };
+    pageNumbers?: {
+        seq: number;
+        result: {
+            ok: true;
+            changed: number;
+            skipped?: string[];
+        } | {
+            ok: false;
+            reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only';
+        };
     };
     comment?: DocxCommentResult;
     commentChange?: DocxCommentChangeResult;
@@ -338,6 +361,7 @@ export interface DocxCommandPayloads {
         request: DocxEditRequest;
         suggesting?: YrsAuthor;
     };
+    refreshPageNumbers: Record<string, never>;
     setRenderEnvironment: {
         themeColors: Record<string, string>;
         showHiddenText: boolean;
@@ -415,6 +439,10 @@ export interface DocxCommandPayloads {
     insertImage: DocxSelectionIntent & {
         image: Readonly<Record<string, unknown>>;
     };
+    /** Adds an empty footnote at the end of the selection and puts the caret in it. */
+    insertFootnote: DocxSelectionIntent;
+    /** Removes the footnote the caret is in, or whose reference it touches. */
+    deleteFootnote: DocxSelectionIntent;
     insertTable: DocxSelectionIntent & {
         rows: number;
         columns: number;
@@ -438,6 +466,10 @@ export interface DocxCommandPayloads {
     };
     setTableBorders: DocxSelectionIntent & {
         borders: YrsCellBorders;
+    };
+    /** Repeats the first `count` rows of the selected table on every page. */
+    setTableHeaderRows: DocxSelectionIntent & {
+        count: number;
     };
     setTableProperties: DocxSelectionIntent & {
         op: 'patch';

@@ -62,11 +62,19 @@ fn proposal_shape_changes(proposal: &Proposal, slide_id: &str) -> Vec<ProposalSh
                 | ProposalEdit::SetShapeFill { .. }
                 | ProposalEdit::SetShapeStroke { .. }
                 | ProposalEdit::SetShapeAdjust { .. }
+                | ProposalEdit::SetShapeRotation { .. }
                 | ProposalEdit::SetStoryParagraphs { .. }
         )
     }) {
         return Vec::new();
     }
+    let drawn = |shape: &ShapeSnapshot| {
+        shape
+            .inherited
+            .map_or((shape.x, shape.y, shape.width, shape.height), |transform| {
+                (transform.x, transform.y, transform.width, transform.height)
+            })
+    };
     proposal
         .changes
         .iter()
@@ -93,11 +101,11 @@ fn proposal_shape_changes(proposal: &Proposal, slide_id: &str) -> Vec<ProposalSh
                     ProposalShapeChangeKind::Changed
                 }
                 (Some(before), Some(after))
-                    if before.width != after.width || before.height != after.height =>
+                    if (drawn(before).2, drawn(before).3) != (drawn(after).2, drawn(after).3) =>
                 {
                     ProposalShapeChangeKind::Resized
                 }
-                (Some(before), Some(after)) if before.x != after.x || before.y != after.y => {
+                (Some(before), Some(after)) if drawn(before) != drawn(after) => {
                     ProposalShapeChangeKind::Moved
                 }
                 (Some(before), Some(after)) if before != after => ProposalShapeChangeKind::Changed,
@@ -160,6 +168,7 @@ impl DeckSession {
                     | ProposalEdit::ReorderShape { .. }
                     | ProposalEdit::SetSlideLayout { .. }
                     | ProposalEdit::SetSlideBackground { .. }
+                    | ProposalEdit::SetSlideHidden { .. }
                     | ProposalEdit::InsertTableRow { .. }
                     | ProposalEdit::DeleteTableRow { .. }
                     | ProposalEdit::InsertTableColumn { .. }
@@ -400,6 +409,9 @@ fn scoped_target<T: ReadTxn>(txn: &T, edit: &ProposalEdit) -> EditResult<(String
         | ProposalEdit::SetShapeAdjust {
             slide_id, shape_id, ..
         }
+        | ProposalEdit::SetShapeRotation {
+            slide_id, shape_id, ..
+        }
         | ProposalEdit::ReorderShape {
             slide_id, shape_id, ..
         }
@@ -417,6 +429,7 @@ fn scoped_target<T: ReadTxn>(txn: &T, edit: &ProposalEdit) -> EditResult<(String
         } => Ok((slide_id.clone(), Some(shape_id.clone()))),
         ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
+        | ProposalEdit::SetSlideHidden { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. } => Ok((slide_id.clone(), None)),
         _ => Err(EditError::InvalidState(
             "structural edit requires proposal resolution".into(),

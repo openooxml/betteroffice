@@ -1068,6 +1068,7 @@ impl EditSession {
                 }
             }
         }
+        let navigation = document.pdf_navigation(&list, &selected);
         let chains: docx_layout::text_placement::FontChains = chains
             .into_iter()
             .map(|(key, ids)| {
@@ -1135,9 +1136,11 @@ impl EditSession {
         }
         let mut raster = docx_raster::PdfPictureRaster::new();
         let raster_ref: &mut dyn docx_layout::pdf::PictureRaster = &mut raster;
+        let language = document.pdf_language();
         let painted = document.with_measure_fonts_ref(|fonts| {
             let mut painter =
-                docx_layout::pdf::PdfPainter::new(None, Some(&images), Some(raster_ref));
+                docx_layout::pdf::PdfPainter::new(language, Some(&images), Some(raster_ref));
+            painter.set_navigation(navigation);
             for &index in &selected {
                 painter.paint_page(&list.pages[index as usize], index, fonts, &chains)?;
             }
@@ -3169,6 +3172,20 @@ impl EditSession {
         Ok(self.document(env)?.part_metadata_json())
     }
 
+    /// @internal
+    #[napi(catch_unwind, js_name = "refreshPageNumbers")]
+    pub fn refresh_page_numbers(&self, env: Env) -> Result<String> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.refresh_page_numbers())
+    }
+
+    /// @internal
+    #[napi(catch_unwind, js_name = "isInContents")]
+    pub fn is_in_contents(&self, env: Env, story: String, paragraph_id: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.is_in_contents(&story, &paragraph_id))
+    }
+
     #[napi(catch_unwind, js_name = "persist_paragraph_ids")]
     pub fn persist_paragraph_ids(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -3846,6 +3863,19 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .set_table_properties(&table_json, &patch_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "set_table_header_rows")]
+    pub fn set_table_header_rows(
+        &self,
+        env: Env,
+        table_json: String,
+        count: f64,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_table_header_rows(&table_json, count)
             .map_err(|error| map_error(env, error))
     }
 

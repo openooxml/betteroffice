@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, test } from 'bun:test';
+import { afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
 import { applyFrameDelta, decodeFrameDelta } from '../layout/render/frameDelta';
 import type { TextRunPrimitive } from '../layout/render/displayList';
@@ -140,6 +140,32 @@ test('tab_stops_and_paragraph_styles_reach_every_selected_cell', async () => {
   expect(read('tabs')).toEqual([[added], null, [stops[0], own, added], null]);
   apply(command(arm, 'applyParagraphStyle', { styleId: 'Heading1' }));
   expect(read('pStyle')).toEqual(['Heading1', null, 'Heading1', null]);
+}, TIMEOUT);
+
+test('a_tab_stop_change_over_several_paragraphs_keeps_the_other_stops_of_each', async () => {
+  const arm = await openEngine([], { bodyXml: ['A', 'B', 'C', 'D'].map(paragraph).join('') });
+  const ids = arm.engine.paragraphs('body').map(({ paraId }) => paraId);
+  const stop = (position: number) => ({ position, alignment: 'left' as const });
+  const own = (index: number, tabs: ReturnType<typeof stop>[]) => {
+    const at = { paraId: ids[index]!, offset: 0 };
+    arm.engine.setParagraphAttrs({ story: 'body', start: at, end: at }, { tabs });
+  };
+  own(1, [stop(720), stop(2160)]);
+  own(2, [stop(720)]);
+  const change = (from: number, to: number, tabs: ReturnType<typeof stop>[]) => {
+    const [anchor, focus] = [from, to].map((index) => ({ story: 'body', paraId: ids[index]!, offset: 0 }));
+    execute(arm, command(arm, 'select', { selection: { anchor: anchor!, focus: focus! } }));
+    expect(execute(arm, command(arm, 'setTabStops', { tabs, expectVersion: arm.engine.proposalEngine.version() })).status).toBe('applied');
+    return arm.engine.paragraphs('body').map(({ properties }) => properties.tabs ?? null);
+  };
+  expect(change(0, 2, [stop(720), stop(2880)])).toEqual([[stop(2880)], [stop(720), stop(2160), stop(2880)], [stop(720), stop(2880)], null]);
+  expect(change(2, 1, [stop(2160), stop(2880)])).toEqual([[stop(2880)], [stop(2160), stop(2880)], [stop(2880)], null]);
+  expect(change(2, 2, [stop(1440)])).toEqual([[stop(2880)], [stop(2160), stop(2880)], [stop(1440)], null]);
+
+  for (const index of ids.keys()) own(index, [stop(720)]);
+  const writes = spyOn(arm.engine, 'setParagraphAttrs');
+  expect(change(0, 3, [stop(720), stop(4320)])).toEqual(ids.map(() => [stop(720), stop(4320)]));
+  expect(writes).toHaveBeenCalledTimes(1);
 }, TIMEOUT);
 
 test('the_list_button_follows_the_caret_paragraph_when_every_selected_cell_starts_with_a_list', async () => {

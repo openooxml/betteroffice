@@ -1,7 +1,7 @@
 //! DOCX packaging around the shared DrawingML chart part.
 
 use indexmap::IndexMap;
-use ooxml_drawingml::chart::{ChartXml, parse_chart_space};
+use ooxml_drawingml::chart::{ChartXml, parse_stated_chart_space};
 use ooxml_drawingml::resolve_color_value_to_hex;
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +101,7 @@ pub fn parse_chart_xml(
     let Some(chart_space) = document.root() else {
         return Ok(None);
     };
-    let Some(space) = parse_chart_space(chart_space) else {
+    let Some(space) = parse_stated_chart_space(chart_space) else {
         return Ok(None);
     };
     Ok(Some(Chart {
@@ -399,6 +399,20 @@ mod tests {
         )
         .unwrap()
         .unwrap()
+    }
+
+    #[test]
+    fn a_chart_is_read_as_its_part_states_it() {
+        let chart = parse(
+            r#"<c:chartSpace xmlns:c="c"><c:chart><c:title><c:overlay val="0"/></c:title><c:plotArea><c:scatterChart><c:ser><c:tx><c:v>Sales</c:v></c:tx><c:xVal><c:strRef><c:strCache><c:pt idx="0"><c:v>North</c:v></c:pt></c:strCache></c:strRef></c:xVal><c:yVal><c:numRef><c:numCache><c:pt idx="0"><c:v>8</c:v></c:pt></c:numCache></c:numRef></c:yVal></c:ser></c:scatterChart></c:plotArea></c:chart></c:chartSpace>"#,
+        );
+        assert_eq!(chart.title, None);
+        let series = &chart.plot_groups[0].series[0];
+        assert_eq!(series.name.as_deref(), Some("Sales"));
+        assert_eq!(series.values, [8.0]);
+        assert_eq!(series.x_values, None);
+        assert!(series.categories.is_empty());
+        assert!(chart.series[0].categories.is_empty());
     }
 
     #[test]

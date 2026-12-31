@@ -15,8 +15,9 @@ use crate::batch::{
     ByteBudget, DocumentVersion, EditFailure, EditFailureCode, EditRefusal, EditTarget,
     MAX_REQUEST_BYTES, SlideTarget, failure, quoted, refusal, request_limit,
 };
+use crate::inherit::{SlideContext, layout_transform};
 use crate::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, effective_list, field_spans,
+    ListCounters, OwnParagraphs, ParagraphCascade, SlideParents, effective_list, field_spans,
     is_title_placeholder, resolved_field_text, shape_cascade, slide_hidden, source_paragraph,
 };
 use crate::search::Needle;
@@ -722,6 +723,14 @@ impl<'a> Deck<'a> {
         crate::paragraph::inherited_strikes(self.package, view.slide, view.shape, view.story)
     }
 
+    pub fn slide_hidden(&self, slide: &SlideSnapshot) -> Option<bool> {
+        crate::paragraph::slide_hidden(
+            self.package,
+            slide.source_part_path.as_deref(),
+            slide.hidden_edit,
+        )
+    }
+
     pub fn slide(
         &self,
         slide_id: &str,
@@ -737,6 +746,22 @@ impl<'a> Deck<'a> {
                     requested,
                 )
             })
+    }
+
+    /// Whether the shape has a size of its own or takes one from its layout.
+    pub fn has_size(&self, slide: &SlideSnapshot, shape: &ShapeSnapshot) -> bool {
+        if shape.width > 0 || shape.height > 0 {
+            return true;
+        }
+        let context = SlideContext::new(
+            self.package,
+            slide.source_part_path.as_deref(),
+            slide.layout_part_path.as_deref(),
+        );
+        shape
+            .placeholder
+            .as_ref()
+            .is_some_and(|placeholder| layout_transform(&context, placeholder).is_some())
     }
 
     /// Whether the slide's source part declares `p:bg`, fills the model cannot
@@ -983,7 +1008,12 @@ impl DeckSession {
             return Ok(Err(refusal(version, request_limit())));
         }
         let snapshot = match &request.slide_ids {
-            Some(ids) => crate::deck::snapshot_selected_slides(&self.doc, &self.package, ids)?,
+            Some(ids) => crate::deck::snapshot_selected_slides(
+                &self.doc,
+                &self.package,
+                ids,
+                &mut Default::default(),
+            )?,
             None => self.snapshot()?,
         };
         let read = match self.read_snapshot(request, snapshot, version)? {
@@ -1040,7 +1070,11 @@ impl DeckSession {
         for slide in &mut snapshot.slides {
             let slide_number = first_slide_num + positions.get(&slide.id).copied().unwrap_or(0);
             slide.header_footer = Some(slide_header_footer(&self.package, slide, slide_number));
-            slide.hidden = slide_hidden(&self.package, slide.source_part_path.as_deref());
+            slide.hidden = slide_hidden(
+                &self.package,
+                slide.source_part_path.as_deref(),
+                slide.hidden_edit,
+            );
             let parents = SlideParents::resolve(
                 &self.package,
                 slide.source_part_path.as_deref(),
@@ -1132,6 +1166,7 @@ impl DeckSession {
                         )
                     };
                     let mut counters = ListCounters::default();
+                    let mut owns = OwnParagraphs::default();
                     for (index, (paragraph, source)) in record
                         .paragraphs
                         .iter_mut()
@@ -1142,7 +1177,12 @@ impl DeckSession {
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str::<pptx_parse::Bullet>(json).ok());
-                        let properties = cascade.properties(index, source.level, authored.as_ref());
+                        let properties = cascade.story_properties(
+                            index,
+                            source.level,
+                            authored.as_ref(),
+                            &owns.of(&view.story.id, source),
+                        );
                         paragraph.list = effective_list(
                             &mut counters,
                             &properties,

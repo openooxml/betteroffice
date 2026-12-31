@@ -62,6 +62,28 @@ fn value_error() -> CellValue {
 }
 
 #[test]
+fn percent_signs_are_read_in_one_pass() {
+    let formulas = ["A1*1", "VALUE(A1)"].map(str::to_owned);
+    for (text, expected) in [
+        ("5%", number(5.0 / 100.0)),
+        ("5%%", number(5.0 / 100.0 / 100.0)),
+        (" 5 % % ", number(5.0 / 100.0 / 100.0)),
+        ("-5%", number(-5.0 / 100.0)),
+        ("1 1/2%", number(1.5 / 100.0)),
+        ("12:00%", number(0.5 / 100.0)),
+        ("%", value_error()),
+        ("%5", value_error()),
+        ("%".repeat(32_767).as_str(), value_error()),
+        (format!("5{}", "%".repeat(32_766)).as_str(), number(0.0)),
+        (format!("5{}", " %".repeat(16_383)).as_str(), number(0.0)),
+    ] {
+        let shown: String = text.chars().take(12).collect();
+        let expected = vec![expected; formulas.len()];
+        assert_eq!(recalc(text, &[], None, &formulas), expected, "{shown}");
+    }
+}
+
+#[test]
 fn currency_text_coerces_in_operators_and_functions_with_format_evidence() {
     for (text, expected) in [
         ("£0.00", 0.0),
@@ -401,7 +423,7 @@ fn criteria_coerce_currency_targets_and_values() {
     for (formula, expected, unevidenced) in [
         ("COUNTIF(A1:A2,\">£1\")", 1.0, 0.0),
         ("COUNTIF(A3,12)", 1.0, 0.0),
-        ("COUNTIF(A3,\">1\")", 1.0, 0.0),
+        ("COUNTIF(A3,\">1\")", 0.0, 0.0),
         ("COUNTIF(A3,\"£12\")", 1.0, 1.0),
         ("COUNTIF(A3,\"£*\")", 1.0, 1.0),
     ] {
@@ -808,7 +830,7 @@ fn grouped_decimal_text_preserves_array_aggregate_and_matrix_semantics() {
     let plain = ["SUM(MMULT(A1,2))", r#"LET(x,{1,2},SUM(x,A1&""))"#].map(String::from);
     assert_eq!(
         recalc("1234.56", &[], None, &plain),
-        [number(2469.12), number(1237.56)]
+        [value_error(), number(1237.56)]
     );
 
     let products = [

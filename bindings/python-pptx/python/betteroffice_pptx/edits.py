@@ -105,10 +105,22 @@ class PptxSlideBackgroundStep(_Step):
     background: Union[Dict[str, Any], None]
 
 
+class PptxSlideHiddenStep(TypedDict):
+    op: Literal["setSlideHidden"]
+    target: PptxSlideTarget
+    hidden: bool
+
+
 class PptxShapeAdjustStep(TypedDict):
     op: Literal["setShapeAdjust"]
     target: PptxShapeTarget
     adjustments: Dict[str, float]
+
+
+class PptxShapeRotationStep(TypedDict):
+    op: Literal["setShapeRotation"]
+    target: PptxShapeTarget
+    degrees: float
 
 
 class PptxShapeRectStep(_Step):
@@ -137,7 +149,9 @@ PptxEditStep = Union[
     PptxParagraphAlignmentStep,
     PptxSlideNotesStep,
     PptxSlideBackgroundStep,
+    PptxSlideHiddenStep,
     PptxShapeAdjustStep,
+    PptxShapeRotationStep,
     PptxShapeRectStep,
     PptxShapeFillStep,
     PptxShapeStrokeStep,

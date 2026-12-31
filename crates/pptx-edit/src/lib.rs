@@ -6,15 +6,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pptx_parse::PptxPackage;
-use sha2::{Digest, Sha256};
 use yrs::updates::decoder::{Decode, Decoder, DecoderV1};
 use yrs::updates::encoder::Encode;
 use yrs::{
-    ClientID, Doc, IdSet, OffsetKind, Options, ReadTxn, StateVector, StickyIndex, Subscription,
-    Transact, Update, WriteTxn,
+    ClientID, Doc, IdSet, Map, MapRef, OffsetKind, Options, ReadTxn, StateVector, StickyIndex,
+    Subscription, Transact, Update, WriteTxn,
 };
 
 mod batch;
+mod broken_shapes;
 mod comments;
 mod deck;
 mod effects;
@@ -27,13 +27,18 @@ mod outline_gradients;
 #[cfg(test)]
 mod owner_lookup_tests;
 pub mod paragraph;
+#[cfg(all(test, feature = "engine"))]
+mod pasted_lines_tests;
 mod peer;
 mod proposal_diff;
 mod proposals;
 mod remote_cleanup;
+#[cfg(test)]
+mod reopened_ids_tests;
 mod replay;
 mod save;
 mod search;
+mod sha256;
 mod source_run_properties;
 mod staging;
 mod story;
@@ -134,6 +139,7 @@ pub struct DeckSession {
     metafile_svgs: RefCell<MetafileSvgCache>,
     added_parts: RefCell<Vec<u8>>,
     story_owners: story_owners::StoryOwners,
+    broken_shapes: broken_shapes::BrokenShapes,
 }
 
 fn watch_epoch(doc: &Doc) -> EditResult<(Arc<AtomicU64>, UpdateSubscription)> {
@@ -166,7 +172,7 @@ impl DeckSession {
         let fingerprint = {
             let bytes = pptx_parse::write_pptx(&package)
                 .map_err(|error| EditError::Parse(error.to_string()))?;
-            format!("{:x}", Sha256::digest(bytes))
+            format!("{:x}", sha256::digest(bytes))
         };
         Self::from_package_with_fingerprint(package, fingerprint, client_id)
     }
@@ -178,7 +184,7 @@ impl DeckSession {
         source: &[u8],
         client_id: u64,
     ) -> EditResult<Self> {
-        let fingerprint = format!("{:x}", Sha256::digest(source));
+        let fingerprint = format!("{:x}", sha256::digest(source));
         Self::from_package_with_fingerprint(package, fingerprint, client_id)
     }
 
@@ -214,15 +220,25 @@ impl DeckSession {
                 "update exceeds {MAX_UPDATE_BYTES} bytes"
             )));
         }
-        let doc = session_doc(client_id);
+        let mut doc = session_doc(client_id);
         hydrate_doc(&doc, update)?;
+        let lost = broken_shapes::lacking(None, &doc);
+        if !lost.is_empty() {
+            let incoming = decode_update_v1(update).map_err(EditError::InvalidUpdate)?;
+            let empty = Update::new().encode_v1();
+            if let Some(rest) = broken_shapes::without(&empty, &incoming, lost) {
+                doc = session_doc(client_id);
+                hydrate_decoded(&doc, rest)?;
+            }
+        }
+        let first_id = written_items(&doc, client_id);
         deck::migrate_doc(&doc)?;
         collect_garbage(&doc, None);
         let (package, _) = deck::validate_doc(&doc)?;
         Self::assemble(
             doc,
             client_id,
-            0,
+            first_id,
             Arc::new(package),
             batch::mint_nonce(client_id, 0),
         )
@@ -258,6 +274,7 @@ impl DeckSession {
             metafile_svgs: Default::default(),
             added_parts: Default::default(),
             story_owners: Default::default(),
+            broken_shapes: Default::default(),
         })
     }
 
@@ -280,7 +297,7 @@ impl DeckSession {
 
     /// Whether `source` hashes to the fingerprint recorded in the update.
     pub(crate) fn seeded_from(&self, source: &[u8]) -> EditResult<bool> {
-        Ok(deck::fingerprint_from_doc(&self.doc)? == format!("{:x}", Sha256::digest(source)))
+        Ok(deck::fingerprint_from_doc(&self.doc)? == format!("{:x}", sha256::digest(source)))
     }
 
     /// Re-attaches the matching source, importing what the stored package lacks.
@@ -409,13 +426,19 @@ impl DeckSession {
             )));
         }
         let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
-        let staged = doc_with_client_id(self.client_id);
-        hydrate_doc(&staged, &self.encode_state_as_update_v1())?;
-        let carried = remote_cleanup::apply_staged_update(
-            &mut staged.transact_mut_with(REMOTE_ORIGIN),
-            incoming,
-        )
-        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        let deletes = !incoming.delete_set().is_empty();
+        let (mut staged, mut carried) = self.stage_update(incoming)?;
+        let lost = if deletes {
+            broken_shapes::lacking(Some(&self.doc), &staged)
+        } else {
+            Vec::new()
+        };
+        if !lost.is_empty() {
+            let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
+            if let Some(rest) = broken_shapes::without(&self.state_update_v1(), &incoming, lost) {
+                (staged, carried) = self.stage_update(rest)?;
+            }
+        }
         let (_, snapshot) = deck::validate_doc(&staged)?;
         let watched: std::collections::BTreeSet<String> = self
             .undo
@@ -433,6 +456,7 @@ impl DeckSession {
             .transact()
             .encode_state_as_update_v1(&self.doc.transact().state_vector());
         let diff = decode_update_v1(&diff).map_err(EditError::InvalidUpdate)?;
+        let written = written_items(&self.doc, self.client_id);
         let mut integration = self
             .remote_deletions
             .integrate(self.doc.transact_mut_with(REMOTE_ORIGIN));
@@ -441,6 +465,10 @@ impl DeckSession {
             .apply_update(diff)
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
         drop(integration);
+        let now_written = written_items(&self.doc, self.client_id);
+        if now_written > written {
+            self.id_counter.fetch_max(now_written, Ordering::Relaxed);
+        }
         for (id, before) in logs {
             let after = table::edit_log(&self.doc, id);
             if after != before {
@@ -454,6 +482,18 @@ impl DeckSession {
         Ok(snapshot)
     }
 
+    /// A copy of the deck that has taken `incoming` in, and the deletions that brought.
+    fn stage_update(&self, incoming: Update) -> EditResult<(Doc, IdSet)> {
+        let staged = doc_with_client_id(self.client_id);
+        hydrate_doc(&staged, &self.state_update_v1())?;
+        let carried = remote_cleanup::apply_staged_update(
+            &mut staged.transact_mut_with(REMOTE_ORIGIN),
+            incoming,
+        )
+        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        Ok((staged, carried))
+    }
+
     /// A remote update whose integration also deleted formatting it did not carry is followed by
     /// a local delete-only update with those deletions, for peers.
     pub fn observe_update_v1<F>(&self, callback: F) -> EditResult<Subscription>
@@ -461,8 +501,13 @@ impl DeckSession {
         F: Fn(UpdateEvent) + 'static,
     {
         let remote_deletions = self.remote_deletions.clone();
+        let broken_shapes = self.broken_shapes.clone();
+        let held = RefCell::default();
         self.doc
             .observe_update_v1(move |txn, event| {
+                let Some(update) = broken_shapes.publish(&event.update, &held) else {
+                    return;
+                };
                 let remote = txn
                     .origin()
                     .is_some_and(|origin| origin.as_ref() == REMOTE_ORIGIN.as_bytes());
@@ -471,10 +516,7 @@ impl DeckSession {
                 } else {
                     UpdateOrigin::Local
                 };
-                let update = UpdateEvent {
-                    update: event.update.clone(),
-                    origin,
-                };
+                let update = UpdateEvent { update, origin };
                 let _ = catch_unwind(AssertUnwindSafe(|| callback(update)));
                 if !remote {
                     return;
@@ -491,13 +533,24 @@ impl DeckSession {
     }
 
     pub fn undo(&self) -> bool {
-        self.typing_link.take();
-        self.undo.borrow_mut().undo()
+        self.step_history(false)
     }
 
     pub fn redo(&self) -> bool {
+        self.step_history(true)
+    }
+
+    /// One undo or redo; `false` when it left the deck as it was.
+    fn step_history(&self, redo: bool) -> bool {
         self.typing_link.take();
-        self.undo.borrow_mut().redo()
+        let watch = self.broken_shapes.watch(&self.doc);
+        let applied = self.undo.borrow_mut().step(redo);
+        drop(watch);
+        let taken_back = self.broken_shapes.repair(&self.doc);
+        if taken_back {
+            self.undo.borrow_mut().forget_step(&self.doc, redo);
+        }
+        applied && !taken_back
     }
 
     /// Clears local undo and redo history.
@@ -505,8 +558,8 @@ impl DeckSession {
         self.undo.borrow_mut().clear();
     }
 
-    /// Marks this session as part of a shared session: structural table operations are refused
-    /// from now on, and local structural table undo and redo items are dropped.
+    /// Marks this session as part of a shared session: hiding slides and structural table
+    /// operations are refused from now on, and their local undo and redo items are dropped.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();
@@ -585,6 +638,29 @@ impl DeckSession {
         let counter = self.id_counter.fetch_add(1, Ordering::Relaxed);
         format!("{prefix}:{}:{counter}", self.client_id)
     }
+
+    pub(crate) fn next_free_id<T: ReadTxn>(
+        &self,
+        prefix: &str,
+        entries: &MapRef,
+        txn: &T,
+    ) -> String {
+        loop {
+            let id = self.next_id(prefix);
+            if !entries.contains_key(txn, &id) {
+                return id;
+            }
+        }
+    }
+}
+
+/// How many items `client_id` ever wrote to `doc`, deleted ones included. Every id it gave out
+/// took at least one item to write, so counting on from here gives out none of them again.
+fn written_items(doc: &Doc, client_id: u64) -> u64 {
+    doc.transact()
+        .state_vector()
+        .get(&ClientID::new(client_id))
+        .into()
 }
 
 pub(crate) fn doc_with_client_id(client_id: u64) -> Doc {

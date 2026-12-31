@@ -577,7 +577,8 @@
     "addComment": "הוסף הערה",
     "resizeImage": "שנה גודל תמונה",
     "moveImage": "הזז תמונה",
-    "columnWidth": "רוחב עמודה"
+    "columnWidth": "רוחב עמודה",
+    "updatePageNumbers": "עדכון מספרי עמודים"
   },
   "documentOutline": {
     "ariaLabel": "מתווה המסמך",
@@ -659,6 +660,8 @@
       "bottom": "גבול תחתון",
       "left": "גבול שמאלי",
       "right": "גבול ימני",
+      "diagonalDown": "גבול אלכסוני כלפי מטה",
+      "diagonalUp": "גבול אלכסוני כלפי מעלה",
       "styleAriaLabel": "סגנון גבול",
       "tooltip": "גבולות"
     },
@@ -734,6 +737,12 @@
     "resolvedComment": "הערה שנפתרה",
     "comment": "הערה"
   },
+  "connection": {
+    "ended": "החיבור נותק.",
+    "notShared": "האחרים לא יראו את מה שתקליד עכשיו.",
+    "saveCopy": "שמור תחילה עותק.",
+    "connectAgain": "התחבר מחדש"
+  },
   "editor": {
     "toggleCommentsSidebar": "הצג/הסתר סרגל הערות",
     "showDocumentOutline": "הצג מתווה מסמך",
@@ -748,8 +757,9 @@
     "linkCopied": "הקישור הועתק ללוח",
     "pasteFailed": "לא ניתן היה להשלים את ההדבקה. לא שונה דבר.",
     "cutRefused": "הבחירה מכילה אובייקטים שלא ניתן לגזור. לא שונה דבר.",
-    "failedToSave": "שגיאה בשמירת המסמך",
+    "failedToSave": "לא ניתן היה לשמור את המסמך. השינויים שלך עדיין כאן.",
     "documentInput": "קלט מסמך",
+    "leaveDocument": "כדי להעביר את המוקד אל מחוץ למסמך, לחץ על מקש Esc ושחרר אותו, ולאחר מכן לחץ על Tab, או על Shift ועל Tab יחד כדי לחזור.",
     "documentPreview": "תצוגה מקדימה של המסמך",
     "closeNote": "סגור הערה",
     "recoverableText": "טקסט מסמך הניתן לשחזור",
@@ -835,6 +845,8 @@
     "removeRepeatingItem": "הסר פריט"
   },
   "commands": {
+    "insertFootnote": "הוספת הערת שוליים",
+    "deleteFootnote": "הסרת הערת שוליים",
     "paragraphStyle": "סגנון פסקה",
     "fontFamily": "גופן",
     "imageWrap": "גלישת טקסט",

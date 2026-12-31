@@ -24,7 +24,9 @@ from .edits import (
     PptxReadRequest,
     PptxReadResult,
     PptxShapeAdjustStep,
+    PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxSlideHiddenStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -64,6 +66,7 @@ from ._betteroffice_pptx import (
     decode_font_face,
     font_substitute,
     AdjustEdit,
+    RotationEdit,
     CaretAnchor,
     CollaborativeStateError,
     Comment,
@@ -111,9 +114,12 @@ __all__ = [
     "decode_font_face",
     "font_substitute",
     "AdjustEdit",
+    "RotationEdit",
     "CaretAnchor",
     "PptxShapeAdjustStep",
+    "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideHiddenStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -401,6 +407,10 @@ class Presentation:
     def set_slide_notes(self, slide: SlideKey, text: str) -> None:
         self._inner.set_slide_notes(slide, text)
 
+    def set_slide_hidden(self, slide: SlideKey, hidden: bool = True) -> bool:
+        """Leave a slide out of the slide show, or put it back in; returns whether it changed."""
+        return self._inner.set_slide_hidden(slide, hidden)
+
     def set_slide_layout(
         self, slide: SlideKey, layout: str, mapping: Sequence[tuple[str, int]] = (),
     ) -> None:
@@ -596,6 +606,12 @@ class Presentation:
     ) -> AdjustEdit:
         """Set preset geometry guides. Values are clamped into legal range."""
         return self._inner.set_shape_adjust(slide, shape_id, dict(adjustments))
+
+    def set_shape_rotation(
+        self, slide: SlideKey, shape_id: str, degrees: float
+    ) -> RotationEdit:
+        """Turn a shape around its center to ``degrees`` clockwise."""
+        return self._inner.set_shape_rotation(slide, shape_id, degrees)
 
     def remove_shape(self, slide: SlideKey, shape_id: str) -> ShapeEdit:
         return self._inner.remove_shape(slide, shape_id)

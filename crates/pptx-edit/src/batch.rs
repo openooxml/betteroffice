@@ -15,8 +15,8 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    clamp_adjustment, is_connector_geometry, normalized_background, shape_fill, stroked_outline,
-    validate_adjustments, validate_background, validate_shape_rect,
+    clamp_adjustment, is_connector_geometry, normalize_rotation, normalized_background, shape_fill,
+    stroked_outline, validate_adjustments, validate_background, validate_shape_rect,
 };
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
@@ -274,6 +274,8 @@ pub enum EditStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<BackgroundGuard>,
     },
+    /// Leaves the slide out of the slide show, or puts it back in.
+    SetSlideHidden { target: SlideTarget, hidden: bool },
     SetShapeRect {
         target: ShapeTarget,
         rect: ShapeRect,
@@ -298,6 +300,8 @@ pub enum EditStep {
         target: ShapeTarget,
         adjustments: BTreeMap<String, f64>,
     },
+    /// Clockwise degrees around the shape's center.
+    SetShapeRotation { target: ShapeTarget, degrees: f64 },
 }
 
 fn units(text: &str) -> usize {
@@ -530,10 +534,12 @@ impl Claim {
 enum Property {
     Notes,
     Background,
+    Hidden,
     Rect,
     Fill,
     Stroke,
     Adjust,
+    Rotation,
 }
 
 enum Effect {
@@ -564,10 +570,12 @@ enum Effect {
     },
     Notes(String),
     Background(Option<Box<ShapeFill>>),
+    Hidden(bool),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
     Adjust(BTreeMap<String, f64>),
+    Rotation(f64),
 }
 
 impl Effect {
@@ -661,7 +669,7 @@ impl Planned {
     fn owned_property(&self) -> Option<(&str, Property)> {
         let property = self.property?;
         let owner = match property {
-            Property::Notes | Property::Background => self.slide_id.as_str(),
+            Property::Notes | Property::Background | Property::Hidden => self.slide_id.as_str(),
             _ => self.shape_id.as_deref()?,
         };
         Some((owner, property))
@@ -752,6 +760,14 @@ fn invalid(error: impl fmt::Display, target: &EditTarget) -> EditFailure {
 
 fn mismatch(message: impl Into<String>, target: &EditTarget) -> EditFailure {
     failure(EditFailureCode::ContentMismatch, message, Some(target))
+}
+
+fn shared_failure(target: &EditTarget) -> EditFailure {
+    failure(
+        EditFailureCode::Unsupported,
+        EditError::CollaborativeStructureOperation.to_string(),
+        Some(target),
+    )
 }
 
 fn pending_failure() -> EditFailure {
@@ -1377,6 +1393,20 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             background,
             expect,
         } => plan_background(deck, index, target, background, expect.as_ref()),
+        EditStep::SetSlideHidden { target, hidden } => {
+            let requested = EditTarget::Slide(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            let effect =
+                (deck.slide_hidden(slide) != Some(*hidden)).then_some(Effect::Hidden(*hidden));
+            Ok(Planned::property(
+                index,
+                requested,
+                &slide.id,
+                None,
+                Property::Hidden,
+                effect,
+            ))
+        }
         EditStep::SetShapeRect {
             target,
             rect,
@@ -1420,6 +1450,35 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
                 &target.slide_id,
                 Some(&shape.id),
                 Property::Adjust,
+                effect,
+            ))
+        }
+        EditStep::SetShapeRotation { target, degrees } => {
+            let requested = EditTarget::Shape(target.clone());
+            let shape = top_level_shape(deck, target, &requested)?;
+            if shape.kind == ShapeKind::GraphicFrame {
+                return Err(unsupported("graphic frames cannot be rotated", &requested));
+            }
+            if !deck.has_size(deck.slide(&target.slide_id, &requested)?, shape) {
+                return Err(unsupported(
+                    "a shape without a size cannot be rotated",
+                    &requested,
+                ));
+            }
+            let degrees =
+                normalize_rotation(*degrees).map_err(|error| invalid(error, &requested))?;
+            let current = shape
+                .inherited
+                .map_or(shape.rotation_deg, |inherited| inherited.rotation_deg);
+            let current =
+                normalize_rotation(current).map_err(|error| invalid(error, &requested))?;
+            let effect = (current != degrees).then_some(Effect::Rotation(degrees));
+            Ok(Planned::property(
+                index,
+                requested,
+                &target.slide_id,
+                Some(&shape.id),
+                Property::Rotation,
                 effect,
             ))
         }
@@ -1470,6 +1529,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             Some(Effect::Background(background)) => {
                 stage.set_slide_background(&context, slide, background.as_deref())?;
             }
+            Some(Effect::Hidden(hidden)) => {
+                stage.set_slide_hidden(&context, slide, *hidden)?;
+            }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;
             }
@@ -1481,6 +1543,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             }
             Some(Effect::Adjust(adjustments)) => {
                 stage.set_shape_adjust(&context, slide, shape, adjustments)?;
+            }
+            Some(Effect::Rotation(degrees)) => {
+                stage.set_shape_rotation(&context, slide, shape, *degrees)?;
             }
         }
         Ok(())
@@ -1569,6 +1634,15 @@ impl DeckSession {
             let deck = Deck::new(&before, &self.package);
             for (index, step) in request.steps.iter().enumerate() {
                 let index = index as u32;
+                let unshared = match step {
+                    EditStep::SetSlideHidden { target, .. } => {
+                        Some(EditTarget::Slide(target.clone()))
+                    }
+                    _ => None,
+                };
+                if let Some(target) = unshared.filter(|_| self.is_collaborative()) {
+                    return refuse(shared_failure(&target).at(index));
+                }
                 let mut planned = match plan_step(&deck, index, step) {
                     Ok(planned) => planned,
                     Err(failure) => return refuse(failure.at(index)),

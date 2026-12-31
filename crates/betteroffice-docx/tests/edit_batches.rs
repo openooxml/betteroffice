@@ -1519,6 +1519,98 @@ fn a_no_op_after_an_edit_keeps_the_version() {
 }
 
 #[test]
+fn replacing_an_empty_cell_with_inherited_formatting_only_patches_its_paragraph() {
+    let defaults = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>"#;
+    let style = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    for mark in ["", r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#] {
+        let cell = CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", mark);
+        let source = package_with_styles(
+            &[UNTOUCHED, &cell].concat(),
+            Some(&format!("{defaults}{style}")),
+        );
+        for by_id in [false, true] {
+            let mut document = Document::open(&source).unwrap();
+            if by_id {
+                document
+                    .replace_paragraph_text("1A000040", "Answer")
+                    .unwrap();
+            } else {
+                document
+                    .replace_paragraph_text_at(document.paragraphs().len() - 1, "Answer")
+                    .unwrap();
+            }
+            let saved = document.save_report().unwrap();
+            assert!(!saved.whole_model_write);
+            assert!(saved.structure_dropped.is_none());
+            let expected = cell.replace("</w:p>", "<w:r><w:t>Answer</w:t></w:r></w:p>");
+            assert_eq!(
+                document_xml(&saved.bytes),
+                document_xml(&source).replace(&cell, &expected)
+            );
+            let mut reopened = Document::open(&saved.bytes).unwrap();
+            reopened
+                .replace_paragraph_text("1A000040", "Again")
+                .unwrap();
+            let next = reopened.save_report().unwrap();
+            assert!(!next.whole_model_write);
+            assert_eq!(
+                document_xml(&next.bytes),
+                document_xml(&saved.bytes).replace(">Answer<", ">Again<")
+            );
+        }
+    }
+}
+
+#[test]
+fn filling_a_styled_cell_after_editing_body_text_keeps_both_edits_local() {
+    let style = r#"<w:style w:type="paragraph" w:styleId="Answer"><w:name w:val="Answer"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
+    let cell = CELL.replace(
+        "<w:r><w:t>Cell text</w:t></w:r>",
+        r#"<w:pPr><w:pStyle w:val="Answer"/></w:pPr>"#,
+    );
+    let source = package_with_styles(&[HEADER, UNTOUCHED, &cell].concat(), Some(style));
+    let mut document = Document::open(&source).unwrap();
+    document
+        .replace_paragraph_text("1A000009", "Revised")
+        .unwrap();
+    document
+        .replace_paragraph_text("1A000040", "Filled")
+        .unwrap();
+    let saved = document.save_report().unwrap();
+    assert!(!saved.whole_model_write);
+    assert!(saved.structure_dropped.is_none());
+    let expected = cell.replace("</w:p>", "<w:r><w:t>Filled</w:t></w:r></w:p>");
+    assert_eq!(
+        document_xml(&saved.bytes),
+        document_xml(&source)
+            .replace(">Header text<", ">Revised<")
+            .replace(&cell, &expected)
+    );
+}
+
+#[test]
+fn a_cell_with_a_formatted_paragraph_mark_still_fills_after_a_plain_one() {
+    let empty = |id: &str, content: &str| {
+        CELL.replace("1A000040", id)
+            .replace("<w:r><w:t>Cell text</w:t></w:r>", content)
+    };
+    let source = package_with(
+        &[
+            UNTOUCHED,
+            &empty("1A000040", ""),
+            &empty("1A000041", "<w:pPr><w:rPr><w:b/></w:rPr></w:pPr>"),
+        ]
+        .concat(),
+    );
+    let mut document = Document::open(&source).unwrap();
+    for (id, text) in [("1A000040", "Plain"), ("1A000041", "Marked")] {
+        document.replace_paragraph_text(id, text).unwrap();
+    }
+    let reopened = Document::open(&document.save().unwrap()).unwrap();
+    assert_eq!(texts(&reopened), ["Delta untouched", "Plain", "Marked"]);
+}
+
+#[test]
 fn empty_paragraph_typing_matches_the_saved_run() {
     let style = r#"<w:style w:type="paragraph" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style>"#;
     for content in [
@@ -2187,4 +2279,163 @@ fn text_box_replacement_with_raised_limits_refuses_losing_tracked_mark() {
     assert_eq!(xml.matches("<w:rPrChange").count(), 1);
     assert!(xml.contains("<w:t>Boxed</w:t>"));
     assert!(!xml.contains("<w:t>Edited</w:t>"));
+}
+
+fn checkbox(id: u32, checked: bool) -> String {
+    let (state, glyph) = if checked { (1, '☒') } else { (0, '☐') };
+    format!(
+        concat!(
+            r#"<w:sdt><w:sdtPr><w:id w:val="{}"/><w14:checkbox><w14:checked w14:val="{}"/>"#,
+            r#"<w14:checkedState w14:val="2612" w14:font="MS Gothic"/>"#,
+            r#"<w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/></w14:checkbox></w:sdtPr>"#,
+            r#"<w:sdtContent><w:r><w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" "#,
+            r#"w:hAnsi="MS Gothic" w:hint="eastAsia"/></w:rPr><w:t>{}</w:t></w:r></w:sdtContent></w:sdt>"#
+        ),
+        id, state, glyph
+    )
+}
+
+#[test]
+fn ticked_checkboxes_save_in_the_body_and_in_a_cell() {
+    let label = r#"<w:r w:rsidR="00A1B2C3"><w:rPr><w:noProof/></w:rPr><w:t xml:space="preserve"> Yes</w:t></w:r>"#;
+    let body = |first, second| {
+        format!(
+            r#"{UNTOUCHED}<w:p w14:paraId="1A000070">{}{label}</w:p>{}"#,
+            checkbox(11, first),
+            CELL.replace(
+                "<w:r><w:t>Cell text</w:t></w:r>",
+                &format!("{}{label}", checkbox(12, second))
+            )
+        )
+    };
+    let source = package_with(&body(false, false));
+    let tick = |id: u32| {
+        json!({
+            "op": "setCheckbox",
+            "target": { "kind": "ooxmlId", "ooxmlId": id.to_string() },
+            "checked": true,
+        })
+    };
+    for (ids, first, second) in [
+        (&[11][..], true, false),
+        (&[12], false, true),
+        (&[11, 12], true, true),
+    ] {
+        let mut document = Document::open(&source).unwrap();
+        for id in ids {
+            let batch = request(&document, json!([tick(*id)]));
+            assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+        }
+        let saved = document.save_report().unwrap();
+        assert!(!saved.whole_model_write);
+        assert_eq!(
+            document_xml(&saved.bytes),
+            document_xml(&package_with(&body(first, second)))
+        );
+        let reopened = Document::open(&saved.bytes).unwrap();
+        assert_eq!(texts(&reopened), texts(&document));
+        assert_eq!(document.model().body.content, reopened.model().body.content);
+        document.model_mut();
+        let xml = document_xml(&document.save().unwrap());
+        assert_eq!(xml.matches(r#"w:hint="eastAsia""#).count(), 2);
+    }
+}
+
+/// Word gives the slots of one box different fonts where the declared one lacks the character.
+#[test]
+fn a_tick_leaves_the_checkbox_beside_it_alone() {
+    let font = r#"w:ascii="Segoe UI Symbol""#;
+    let beside = checkbox(12, false).replace(r#"w:ascii="MS Gothic""#, font);
+    // A paragraph without text would be read back from the saved file.
+    let label = "<w:r><w:t>Yes</w:t></w:r>".to_owned();
+    let boxes = [checkbox(11, false), label, beside].concat();
+    let cell = boxes
+        .replace(r#"w:id w:val="11""#, r#"w:id w:val="21""#)
+        .replace(r#"w:id w:val="12""#, r#"w:id w:val="22""#);
+    let source = package_with(&format!(
+        r#"{UNTOUCHED}<w:p w14:paraId="1A000070">{boxes}</w:p>{}"#,
+        CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", &cell)
+    ));
+    let mut document = Document::open(&source).unwrap();
+    let steps = ["11", "21"].map(|id| {
+        json!({
+            "op": "setCheckbox",
+            "target": { "kind": "ooxmlId", "ooxmlId": id },
+            "checked": true,
+        })
+    });
+    let batch = request(&document, json!(steps));
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let saved = document.save().unwrap();
+    assert_eq!(document_xml(&saved).matches(font).count(), 2);
+    assert_eq!(document_xml(&saved).matches("☒").count(), 2);
+    assert_eq!(
+        document.model().body.content,
+        Document::open(&saved).unwrap().model().body.content
+    );
+    document.model_mut();
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches(font).count(), 2);
+}
+
+#[test]
+fn a_ticked_checkbox_names_the_font_its_style_gave_it() {
+    let styles = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:rFonts w:ascii="MS Gothic" w:hAnsi="MS Gothic" w:eastAsia="MS Gothic"/></w:rPr></w:style>"#;
+    let plain = checkbox(11, false)
+        .split("<w:rPr>")
+        .next()
+        .unwrap()
+        .to_owned();
+    let body = format!(
+        r#"<w:p w14:paraId="1A000070">{plain}<w:t>☐</w:t></w:r></w:sdtContent></w:sdt></w:p>"#
+    );
+    let mut document = Document::open(&package_with_styles(&body, Some(styles))).unwrap();
+    let batch = request(
+        &document,
+        json!([{
+            "op": "setCheckbox",
+            "target": { "kind": "ooxmlId", "ooxmlId": "11" },
+            "checked": true,
+        }]),
+    );
+    assert!(document.apply_edits(&batch).unwrap().unwrap().applied);
+    let saved = document.save().unwrap();
+    assert!(document_xml(&saved).contains(r#"w:eastAsia="MS Gothic""#));
+    assert_eq!(
+        document.model().body.content,
+        Document::open(&saved).unwrap().model().body.content
+    );
+}
+
+#[test]
+fn a_ticked_checkbox_that_shows_a_symbol_is_refused() {
+    let symbol = checkbox(11, false)
+        .replace("MS Gothic", "Wingdings")
+        .replace("2612", "00FE")
+        .replace("2610", "00A8")
+        .replace(
+            "<w:t>☐</w:t>",
+            r#"<w:sym w:font="Wingdings" w:char="F0A8"/>"#,
+        );
+    let cell = CELL.replace("<w:r><w:t>Cell text</w:t></w:r>", &symbol);
+    for body in [
+        format!(r#"<w:p w14:paraId="1A000070">{symbol}</w:p>"#),
+        cell,
+    ] {
+        let source = package_with(&[UNTOUCHED, &body].concat());
+        let mut document = Document::open(&source).unwrap();
+        let batch = request(
+            &document,
+            json!([{
+                "op": "setCheckbox",
+                "target": { "kind": "ooxmlId", "ooxmlId": "11" },
+                "checked": true,
+            }]),
+        );
+        assert!(matches!(
+            document.apply_edits(&batch),
+            Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+        ));
+        assert_eq!(document.save().unwrap(), source);
+    }
 }

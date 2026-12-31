@@ -1204,6 +1204,7 @@ impl Document {
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
+            true,
         )
         .map_err(invalid_sync)
     }

@@ -3,12 +3,12 @@
 
 use std::sync::atomic::Ordering;
 
-use yrs::{ReadTxn, StateVector, Transact, Update};
+use yrs::{Any, Array, ClientID, ID, IdSet, ReadTxn, StateVector, Transact, Update, WriteTxn};
 
 use crate::batch::mint_nonce;
 use crate::{
-    DeckSession, DeckSnapshot, EditError, EditResult, decode_update_v1, doc_with_client_id,
-    hydrate_doc, session_doc,
+    DeckSession, DeckSnapshot, EditError, EditResult, SLIDE_ORDER, collect_garbage,
+    decode_update_v1, doc_with_client_id, hydrate_doc, session_doc, written_items,
 };
 
 /// Origin of adoptions that stay out of local undo history.
@@ -33,7 +33,7 @@ pub(crate) enum Adoption {
     Untracked,
 }
 
-fn pending<T: ReadTxn>(txn: &T) -> bool {
+pub(crate) fn pending<T: ReadTxn>(txn: &T) -> bool {
     txn.store().pending_update().is_some() || txn.store().pending_ds().is_some()
 }
 
@@ -51,6 +51,7 @@ impl DeckSession {
         )?;
         stage.collaborative.set(self.is_collaborative());
         stage.typing_link.replace(self.typing_link.borrow().clone());
+        stage.undo.borrow_mut().adopt_put_back(&self.undo.borrow());
         Ok(stage)
     }
 
@@ -81,10 +82,32 @@ impl DeckSession {
     pub fn reserve_ids(&self, other: &DeckSession) {
         let used = other.id_counter.load(Ordering::Relaxed);
         self.id_counter.fetch_max(used, Ordering::Relaxed);
+        self.raise_clock(used);
         let (proposals, _) = other.proposals.borrow().counters();
         let mut own = self.proposals.borrow_mut();
         let proposals = proposals.max(own.counters().0);
         own.adopt_counter(proposals);
+    }
+
+    /// Spends the clock up to `count` on one deleted run of items, because a reopened deck
+    /// counts its ids on from the clock.
+    fn raise_clock(&self, count: u64) {
+        let missing = count.saturating_sub(written_items(&self.doc, self.client_id)) as u32;
+        if missing == 0 {
+            return;
+        }
+        let client = ClientID::new(self.client_id);
+        let start = self.doc.transact().state_vector().get(&client);
+        let mut txn = self.doc.transact_mut_with(HOST_ORIGIN);
+        let order = txn.get_or_insert_array(SLIDE_ORDER);
+        let end = order.len(&txn);
+        order.insert_range(&mut txn, end, (0..missing).map(|_| Any::Null));
+        order.remove_range(&mut txn, end, missing);
+        drop(txn);
+        let spent = self.doc.transact().state_vector().get(&client) - start;
+        let mut run = IdSet::new();
+        run.insert(ID::new(client, start), spent);
+        collect_garbage(&self.doc, Some(&run));
     }
 
     pub(crate) fn validated_snapshot(&self) -> EditResult<DeckSnapshot> {

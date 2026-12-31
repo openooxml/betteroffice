@@ -317,13 +317,14 @@ fn inspect(
                         return Ok(false);
                     }
                 }
-                match (
-                    element.local_name().as_ref(),
-                    parents.iter().rev().nth(1).map(Vec::as_slice),
-                ) {
-                    (b"row", Some(b"sheetData")) => row = None,
-                    (b"c", Some(b"row")) => col += 1,
-                    _ => {}
+                if element.local_name().as_ref() == b"c"
+                    && parents
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|parent| parent == b"row")
+                {
+                    col += 1;
                 }
                 parents.pop();
             }
@@ -344,6 +345,7 @@ pub(super) fn explicit_rows(
     let mut out = Writer::new(Vec::new());
     let mut depth = 0;
     let mut cursor = 0;
+    let mut previous = None;
     let mut changed = false;
     loop {
         let before = reader.buffer_position() as usize;
@@ -352,10 +354,11 @@ pub(super) fn explicit_rows(
             Event::Start(ref element) | Event::Empty(ref element)
                 if depth == 1 && element.local_name().as_ref() == b"row" =>
             {
+                let Some(index) = row_index(element, previous)? else {
+                    return Ok(None);
+                };
+                previous = Some(index);
                 if attr(element, b"r")?.is_none() {
-                    let Some(index) = row_index(element, None)? else {
-                        return Ok(None);
-                    };
                     out.get_mut().extend_from_slice(&source[cursor..before]);
                     if !matches!(event, Event::Empty(_)) || axes.rows.current(index).is_some() {
                         let index = (index + 1).to_string();
@@ -774,11 +777,10 @@ mod tests {
             r#"<sheetData><row r="5"><c r="C5"/><c/><c r="A5"/><c/></row><row><c/></row></sheetData>"#,
         ] {
             let mut axes = SheetAxes::default();
-            axes.rows.insert(5, 1);
+            axes.rows.insert(6, 1);
             axes.cols.insert(4, 1);
             assert!(unchanged(source.as_bytes(), &axes), "{source}");
-            axes.rows.delete(0, 1);
-            axes.rows.insert(0, 1);
+            axes.rows.insert(1, 1);
             assert!(!unchanged(source.as_bytes(), &axes), "{source}");
         }
         let source = br#"<sheetData><row r="5"><c r="C5"/><c/></row></sheetData>"#;
@@ -791,8 +793,8 @@ mod tests {
     fn explicit_rows_drop_deleted_implicit_empty_rows() {
         let source = br#"<sheetData><row r="5"/> <row outlineLevel="1"/></sheetData>"#;
         let mut axes = SheetAxes::default();
-        axes.rows.delete(0, 1);
-        axes.rows.insert(0, 1);
+        axes.rows.delete(5, 1);
+        axes.rows.insert(5, 1);
 
         let explicit = explicit_rows(source, &axes).unwrap().unwrap();
 
@@ -800,21 +802,21 @@ mod tests {
     }
 
     #[test]
-    fn explicit_rows_use_reader_row_zero_fallback() {
+    fn explicit_rows_number_rows_after_the_previous_one() {
         let mut axes = SheetAxes::default();
         axes.rows.insert(100, 1);
         for (source, expected) in [
             (
                 r#"<sheetData><row/><row outlineLevel="1"/></sheetData>"#,
-                r#"<sheetData><row r="1"/><row outlineLevel="1" r="1"/></sheetData>"#,
+                r#"<sheetData><row r="1"/><row outlineLevel="1" r="2"/></sheetData>"#,
             ),
             (
                 r#"<sheetData><row r="5"/><row outlineLevel="1"/></sheetData>"#,
-                r#"<sheetData><row r="5"/><row outlineLevel="1" r="1"/></sheetData>"#,
+                r#"<sheetData><row r="5"/><row outlineLevel="1" r="6"/></sheetData>"#,
             ),
             (
                 r#"<sheetData><row r="5"></row><row><c/><c/></row></sheetData>"#,
-                r#"<sheetData><row r="5"></row><row r="1"><c/><c/></row></sheetData>"#,
+                r#"<sheetData><row r="5"></row><row r="6"><c/><c/></row></sheetData>"#,
             ),
         ] {
             let explicit = explicit_rows(source.as_bytes(), &axes).unwrap().unwrap();
@@ -822,8 +824,7 @@ mod tests {
             assert!(unchanged(source.as_bytes(), &axes));
             assert!(unchanged(&explicit, &axes));
             let mut moved = axes.clone();
-            moved.rows.delete(0, 1);
-            moved.rows.insert(0, 1);
+            moved.rows.insert(1, 1);
             assert!(!unchanged(source.as_bytes(), &moved));
             assert!(!unchanged(&explicit, &moved));
         }

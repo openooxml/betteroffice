@@ -1204,14 +1204,15 @@ fn hyperlink_request(with_header: bool) -> docx_parse::S13SaveRequest {
     serde_json::from_value(request).unwrap()
 }
 
-fn assert_wrapped_hyperlink_save(entries: &str, with_header: bool) {
+/// Saves a new link beside `entries`, which hold the highest number an id can have, and expects it under `id`.
+fn assert_wrapped_hyperlink_save(entries: &str, id: &str, with_header: bool) {
     let source = package(&paragraph("10000001", &run("Body")), false, &[]);
     let rels = format!(r#"<Relationships xmlns="{RELS}">{entries}</Relationships>"#);
     let source = replace_part(&source, DOCUMENT_RELS, rels);
     let saved = docx_parse::write_docx_s13(hyperlink_request(with_header), &source).unwrap();
     let saved_parts = parts(&saved);
     let hyperlink = format!(
-        r#"<Relationship Id="rId0" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/new" TargetMode="External"/>"#
+        r#"<Relationship Id="{id}" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/new" TargetMode="External"/>"#
     );
     let header = if with_header {
         let document = std::str::from_utf8(&saved_parts[DOCUMENT]).unwrap();
@@ -1227,23 +1228,23 @@ fn assert_wrapped_hyperlink_save(entries: &str, with_header: bool) {
 }
 
 #[test]
-fn known_limit_save_repeats_rid0_after_wraparound() {
+fn save_passes_over_taken_ids_after_wraparound() {
     let entries = format!(
         r#"<Relationship Id="rId18446744073709551615" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/max" TargetMode="External"/>
 <Relationship Id="rId0" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/zero" TargetMode="External"/>
 <Relationship Id="rId1" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/one" TargetMode="External"/>"#
     );
-    assert_wrapped_hyperlink_save(&entries, false);
+    assert_wrapped_hyperlink_save(&entries, "rId2", false);
 }
 
 #[test]
-fn save_uses_rid0_after_wraparound_with_a_processing_instruction() {
+fn save_passes_over_an_id_in_a_processing_instruction_after_wraparound() {
     let entries = format!(
         r#"<?probe <Relationship Id="rId0"/>?>
 <Relationship Id="rId18446744073709551615" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/max" TargetMode="External"/>
 <Relationship Id = "rId1" Type="{OFFICE_RELS}/hyperlink" Target="https://example.com/one" TargetMode="External"/>"#
     );
-    assert_wrapped_hyperlink_save(&entries, false);
+    assert_wrapped_hyperlink_save(&entries, "rId2", false);
 }
 
 #[test]
@@ -1251,7 +1252,7 @@ fn save_appends_wrapped_hyperlink_before_requested_header() {
     let entries = format!(
         r#"<Relationship Id="rId18446744073709551615" Type="{OFFICE_RELS}/hyperlink" Target="https://example.org/rId0" TargetMode="External"/>"#
     );
-    assert_wrapped_hyperlink_save(&entries, true);
+    assert_wrapped_hyperlink_save(&entries, "rId0", true);
 }
 
 #[test]

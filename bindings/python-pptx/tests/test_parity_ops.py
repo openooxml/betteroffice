@@ -6,7 +6,11 @@ from xml.etree import ElementTree as ET
 import pytest
 
 import betteroffice_pptx as bo
-from betteroffice_pptx.edits import PptxShapeAdjustStep, PptxSlideBackgroundStep
+from betteroffice_pptx.edits import (
+    PptxShapeAdjustStep,
+    PptxShapeRotationStep,
+    PptxSlideBackgroundStep,
+)
 
 
 PNG = base64.b64decode(
@@ -177,6 +181,17 @@ def test_slide_notes_layout_and_background(sample_bytes):
         deck.set_slide_layout(0, "ppt/slideLayouts/missing.xml")
     with pytest.raises(ValueError, match="background fill is missing its colour"):
         deck.set_slide_background(0, {"type": "solid"})
+
+
+def test_hidden_slide_round_trip(sample_bytes):
+    deck = bo.Presentation.open(sample_bytes)
+    assert _read_slide(deck)["hidden"] is False
+    assert deck.set_slide_hidden(0) is True
+    assert deck.set_slide_hidden(deck[0].id, True) is False
+    reopened = bo.Presentation.open(deck.save())
+    assert _read_slide(reopened)["hidden"] is True
+    assert reopened.set_slide_hidden(0, False) is True
+    assert _read_slide(bo.Presentation.open(reopened.save()))["hidden"] is False
 
 
 def test_picture_and_media_bytes(sample_bytes):
@@ -395,9 +410,15 @@ def test_png_shadow_budget_and_typed_steps(sample_bytes, font_bytes):
         "op": "setShapeAdjust", "target": {"slideId": deck[0].id, "shapeId": shape.shape_id},
         "adjustments": {"adj": 0.25},
     }
-    assert deck.apply_edits({"expectVersion": deck.version(), "steps": [background, adjust]})["applied"]
+    rotation: PptxShapeRotationStep = {
+        "op": "setShapeRotation", "target": {"slideId": deck[0].id, "shapeId": shape.shape_id},
+        "degrees": -45,
+    }
+    steps = [background, adjust, rotation]
+    assert deck.apply_edits({"expectVersion": deck.version(), "steps": steps})["applied"]
     assert _read_slide(deck)["background"] == background["background"]
-    assert next(item for item in deck[0].shapes if item.id == shape.shape_id).adjustments == {"adj": 0.25}
+    edited = next(item for item in deck[0].shapes if item.id == shape.shape_id)
+    assert (edited.adjustments, edited.rotation) == ({"adj": 0.25}, 315)
     with zipfile.ZipFile(io.BytesIO(deck.save())) as package:
         slide = ET.fromstring(package.read("ppt/slides/slide1.xml"))
     assert slide.find("p:cSld/p:bg/p:bgPr/a:solidFill/a:srgbClr", NS).attrib["val"] == "123456"
@@ -432,6 +453,7 @@ def test_shadow_budget_controls_raster_output(sample_bytes, font_bytes):
 @pytest.mark.parametrize("method,args", [
     ("duplicate_slide", ("missing", 0)),
     ("set_slide_notes", ("missing", "Notes")),
+    ("set_slide_hidden", ("missing", True)),
     ("set_slide_background", ("missing", None)),
 ])
 def test_missing_slides_keep_rust_errors(sample_bytes, method, args):
