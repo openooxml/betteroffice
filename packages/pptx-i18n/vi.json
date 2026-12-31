@@ -6,6 +6,8 @@
     "failed": "Không thể chỉnh sửa. Hãy tải xuống bản trình bày đã khôi phục.",
     "disabled": "Tính năng này không khả dụng trong chế độ chỉnh sửa này.",
     "recovery": "Tải xuống bản trình bày đã khôi phục",
+    "recoveryFailed": "Không thể tải xuống bản trình bày đã khôi phục. Hãy thử lại.",
+    "recoveryIncomplete": "Những thay đổi gần nhất của bạn có thể bị thiếu.",
     "image": "Đang chuẩn bị hình ảnh"
   },
   "toolbar": {
