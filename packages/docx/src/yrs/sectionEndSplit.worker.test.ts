@@ -22,10 +22,13 @@ const run = (content: string) => `<w:r>${content}</w:r>`, words = (text: string)
 const line = (id: number, content: string, settings = '') => `<w:p w14:paraId="0E00000${id}">${settings}${content}</w:p>`;
 const character = (kind: string) => run(`<w:fldChar w:fldCharType="${kind}"/>`);
 const A = 'http://schemas.openxmlformats.org/drawingml/2006', SHAPES = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
-const BOX = run(`<w:drawing><wp:inline xmlns:wp="${A}/wordprocessingDrawing" xmlns:a="${A}/main"><wp:extent cx="900000" cy="300000"/><wp:docPr id="11" name="Box"/><a:graphic><a:graphicData uri="${SHAPES}"><wps:wsp xmlns:wps="${SHAPES}"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="300000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${line(8, words('In the box'))}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>`);
+const drawing = (id: number, text: string) => `<w:drawing><wp:inline xmlns:wp="${A}/wordprocessingDrawing" xmlns:a="${A}/main"><wp:extent cx="900000" cy="300000"/><wp:docPr id="${id}" name="Drawing"/><a:graphic><a:graphicData uri="${SHAPES}"><wps:wsp xmlns:wps="${SHAPES}"><wps:cNvSpPr${text ? ' txBox="1"' : ''}/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="300000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>${text && `<wps:txbx><w:txbxContent>${text}</w:txbxContent></wps:txbx>`}<wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>`;
+/** A text box as Word writes it, with its copy for older apps. */
+const box = (id: number, text: string) => run(`<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps">${drawing(id, text)}</mc:Choice><mc:Fallback><w:pict><v:shape type="#_x0000_t202" style="width:71pt;height:24pt"><v:textbox><w:txbxContent>${text}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent>`);
+const BOX = box(11, line(8, words('In the box'))), SHAPE = run(drawing(12, ''));
 const FIELD = character('begin') + run('<w:instrText xml:space="preserve"> DATE </w:instrText>') + character('separate') + words('May') + character('end');
 const HELD = {
-  'a text box': BOX,
+  'a drawn shape': SHAPE,
   'a field, its code with xml:space as Word writes it,': FIELD,
   'an equation': '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>',
   'a content control': `<w:sdt><w:sdtPr><w:id w:val="55"/></w:sdtPr><w:sdtContent>${words('held')}</w:sdtContent></w:sdt>`,
@@ -92,7 +95,7 @@ for (const [name, held] of Object.entries(HELD)) {
     } finally { page.client.destroy(); }
   }, TIMEOUT);
 
-  if (held !== BOX) test(`Enter before ${name} that ends a section adds a line with no text box before the last line`, async () => {
+  test(`Enter before ${name} that ends a section adds a line with no text box before the last line`, async () => {
     for (const after of ['', BOX]) {
       const page = await openPage(words('Closing ') + held, { box: '', after });
       try {
@@ -173,7 +176,7 @@ for (const [name, held] of Object.entries(HELD)) test(`Enter in the words behind
   const page = await openPage(words('Closing ') + held + words(' line'));
   try {
     const before = await page.saved(), author = { name: 'Reader', date: '2026-01-01T00:00:00Z' };
-    const [refused, saves] = held === BOX ? [[author], true] : held === FIELD ? [[], true] : [[author, undefined], false];
+    const [refused, saves] = held === SHAPE ? [[author], true] : held === FIELD ? [[], true] : [[author, undefined], false];
     for (const suggesting of refused) expect(page.enter(11, 11, suggesting)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
     expect(await page.saved()).toBe(before);
     if (saves) expect(page.enter(11)).toMatchObject({ status: 'applied' });
@@ -189,4 +192,15 @@ for (const [name, held] of Object.entries(HELD)) test(`Enter over words from an 
     expect(page.across(2, 3)).toMatchObject({ status: 'applied' });
     expect((await page.saved()).split('</w:p>').map((text) => text.replace(/<[^>]*>/g, ''))).toEqual(expect.arrayContaining(['Mi', expect.stringMatching(/ line$/)]));
   } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+test('Enter beside a text box in the line that ends a section adds a line and keeps the box', async () => {
+  const held = box(13, line(6, words('Boxed')));
+  for (const at of [0, 3, 8, 11]) for (const suggesting of [undefined, { name: 'Reader', date: '2026-01-01T00:00:00Z' }]) {
+    const page = await openPage(words('Closing ') + held + words(' line'));
+    try {
+      expect(page.enter(at, at, suggesting)).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).toContain(held);
+    } finally { page.client.destroy(); }
+  }
 }, TIMEOUT);

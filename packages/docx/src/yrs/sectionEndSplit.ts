@@ -2,8 +2,11 @@ import type { YrsStorySegment } from './index';
 import type { DocxParagraphIdentitySnapshot } from './paragraphIdentity';
 
 const LEADING_BLOCKS = new Set(['table', 'blockSdt']);
-const DRAWN = new Set(['shape', 'image']);
 const WRAPPED = new Set(['math', 'sdt']);
+
+/** Whether the save writes the drawing anew: it puts back a text box as the file has it. */
+const isDrawn = ({ embedKind, payload }: { embedKind: string; payload: Record<string, unknown> }) =>
+  embedKind === 'image' || (embedKind === 'shape' && !(typeof payload.shapeJson === 'string' && JSON.parse(payload.shapeJson).textBox === true));
 
 /** Whether the source part of the body holds paragraphs outside the stories, as a text box does, before its last one. @internal */
 export function holdsUnlistedParagraphs({ paragraphs }: DocxParagraphIdentitySnapshot): boolean {
@@ -48,7 +51,7 @@ export function splitMovesSectionEnd(
     const at = offset;
     offset += size(segment);
     if (segment.kind !== 'embed' || (at >= start && at < end)) return false;
-    if (WRAPPED.has(segment.embedKind) || (tracked && DRAWN.has(segment.embedKind))) return true;
-    return at >= end && (DRAWN.has(segment.embedKind) || (segment.embedKind === 'field' && segment.payload.fieldKind === 'complex'));
+    if (WRAPPED.has(segment.embedKind) || (tracked && isDrawn(segment))) return true;
+    return at >= end && (isDrawn(segment) || (segment.embedKind === 'field' && segment.payload.fieldKind === 'complex'));
   });
 }
