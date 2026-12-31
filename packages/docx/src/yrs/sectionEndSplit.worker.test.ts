@@ -24,9 +24,10 @@ const line = (id: number, content: string, settings = '') => `<w:p w14:paraId="0
 const character = (kind: string) => run(`<w:fldChar w:fldCharType="${kind}"/>`);
 const A = 'http://schemas.openxmlformats.org/drawingml/2006', SHAPES = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
 const BOX = run(`<w:drawing><wp:inline xmlns:wp="${A}/wordprocessingDrawing" xmlns:a="${A}/main"><wp:extent cx="900000" cy="300000"/><wp:docPr id="11" name="Box"/><a:graphic><a:graphicData uri="${SHAPES}"><wps:wsp xmlns:wps="${SHAPES}"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="900000" cy="300000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${line(8, words('In the box'))}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>`);
+const FIELD = character('begin') + run('<w:instrText xml:space="preserve"> DATE </w:instrText>') + character('separate') + words('May') + character('end');
 const HELD = {
   'a text box': BOX,
-  'a field': character('begin') + run('<w:instrText xml:space="preserve"> DATE </w:instrText>') + character('separate') + words('May') + character('end'),
+  'a field, its code with xml:space as Word writes it,': FIELD,
   'an equation': '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>',
   'a content control': `<w:sdt><w:sdtPr><w:id w:val="55"/></w:sdtPr><w:sdtContent>${words('held')}</w:sdtContent></w:sdt>`,
 };
@@ -113,7 +114,7 @@ for (const [name, closing, at] of [['words', words('Closing line'), 3], ['words,
   }, TIMEOUT);
 
 test('Enter in front of the table before such a line adds a line', async () => {
-  const page = await openPage(HELD['a field'], { before: TABLE });
+  const page = await openPage(FIELD, { before: TABLE });
   try {
     expect(page.enter(0)).toMatchObject({ status: 'applied' });
     expect(await page.saved()).toContain('Cell');
@@ -121,10 +122,11 @@ test('Enter in front of the table before such a line adds a line', async () => {
 }, TIMEOUT);
 
 test('Enter over selected words before a field and as a suggestion leaves a document that saves', async () => {
-  const page = await openPage(words('Closing ') + HELD['a field']);
+  const page = await openPage(words('Closing ') + FIELD);
   try {
     const before = await page.saved();
-    for (const result of [page.enter(1, 4), page.enter(3, 3, { name: 'Reader', date: '2026-01-01T00:00:00Z' })]) expect(result).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    const author = { name: 'Reader', date: '2026-01-01T00:00:00Z' };
+    for (const result of [page.enter(1, 4), page.enter(3, 3, author), page.enter(2, page.length(), author), page.enter(8, 9, author)]) expect(result).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
     expect(await page.saved()).toBe(before);
   } finally { page.client.destroy(); }
 }, TIMEOUT);
@@ -175,7 +177,7 @@ for (const [name, held] of Object.entries(HELD)) test(`Enter in the words behind
   const page = await openPage(words('Closing ') + held + words(' line'));
   try {
     const before = await page.saved(), author = { name: 'Reader', date: '2026-01-01T00:00:00Z' };
-    const [refused, saves] = name === 'a text box' ? [[author], true] : name === 'a field' ? [[], true] : [[author, undefined], false];
+    const [refused, saves] = held === BOX ? [[author], true] : held === FIELD ? [[], true] : [[author, undefined], false];
     for (const suggesting of refused) expect(page.enter(11, 11, suggesting)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
     expect(await page.saved()).toBe(before);
     if (saves) expect(page.enter(11)).toMatchObject({ status: 'applied' });

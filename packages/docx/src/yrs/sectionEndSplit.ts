@@ -20,14 +20,15 @@ export function holdsUnlistedParagraphs({ paragraphs }: DocxParagraphIdentitySna
 
 /**
  * Whether the save has no place for the end of a section once the paragraph of `segments` that ends
- * it is split where its text from `start` to `end` was, in a body that
+ * it is split where its text from `start` to `to` was, in a body that
  * {@link holdsUnlistedParagraphs}: the split moves a picture or field to a new line, or leaves an
- * equation or content control in either part. @internal
+ * equation or content control in either part. A suggestion keeps that text, behind the split.
+ * @internal
  */
 export function splitMovesSectionEnd(
   segments: readonly YrsStorySegment[],
   start: number,
-  end: number,
+  to: number,
   suggesting: boolean
 ): boolean {
   const mark = segments[segments.length - 1];
@@ -35,6 +36,7 @@ export function splitMovesSectionEnd(
   const line = segments.slice(0, -1);
   const size = (segment: YrsStorySegment) => segment.kind === 'text' ? segment.text.length : 1;
   const first = line[0];
+  const end = suggesting ? start : to;
   if (end >= line.reduce((length, segment) => length + size(segment), 0) ||
     (end === 0 && first?.kind === 'embed' && LEADING_BLOCKS.has(first.embedKind))) return false;
   const tracked = suggesting || line.some(({ attributes }) => attributes.ins !== undefined || attributes.del !== undefined);
@@ -42,7 +44,7 @@ export function splitMovesSectionEnd(
   return line.some((segment) => {
     const at = offset;
     offset += size(segment);
-    if (segment.kind !== 'embed' || (!suggesting && at >= start && at < end)) return false;
+    if (segment.kind !== 'embed' || (at >= start && at < end)) return false;
     if (WRAPPED.has(segment.embedKind) || (tracked && DRAWN.has(segment.embedKind))) return true;
     return at >= end && (DRAWN.has(segment.embedKind) || (segment.embedKind === 'field' && segment.payload.fieldKind === 'complex'));
   });
