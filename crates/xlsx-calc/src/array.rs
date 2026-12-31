@@ -3747,7 +3747,7 @@ fn next_char_width(source: &str, at: usize) -> usize {
 
 /// a function name without the `_xleta.`, `_xlfn.` and `_xlws.` prefixes a
 /// file writes before it.
-fn strip_eta_prefixes(mut name: &str) -> &str {
+pub(crate) fn strip_eta_prefixes(mut name: &str) -> &str {
     loop {
         if let Some(rest) = crate::functions::strip_ascii_prefix(name, "_xleta.")
             .or_else(|| crate::functions::strip_ascii_prefix(name, "_xlfn."))
