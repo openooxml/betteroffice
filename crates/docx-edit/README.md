@@ -68,6 +68,7 @@ packages in full, aligns their body paragraphs, diffs the text of paired
 paragraphs with the bounded LCS from
 [betteroffice-ooxml-diff](https://crates.io/crates/betteroffice-ooxml-diff),
 and tracks text edits, whole paragraphs and supported run formatting changes.
+The redline lists the fonts of both files.
 The `changes` list includes paragraph insertions and deletions, including both
 sides of a move or replacement. Each group of consecutive paragraphs keeps
 its final mark and its properties. Run formatting changes on shared
