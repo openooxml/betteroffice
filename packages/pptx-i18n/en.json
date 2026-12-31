@@ -6,6 +6,8 @@
     "failed": "Editing is unavailable. Download the recovered presentation.",
     "disabled": "This feature is unavailable in this editing mode.",
     "recovery": "Download recovered presentation",
+    "recoveryFailed": "The recovered presentation couldn't be downloaded. Try again.",
+    "recoveryIncomplete": "Your last changes may be missing.",
     "image": "Preparing image"
   },
   "toolbar": {

@@ -6,6 +6,8 @@
     "failed": "无法编辑。请下载恢复的演示文稿。",
     "disabled": "此编辑模式下无法使用此功能。",
     "recovery": "下载恢复的演示文稿",
+    "recoveryFailed": "无法下载恢复的演示文稿。请重试。",
+    "recoveryIncomplete": "您最近的更改可能缺失。",
     "image": "正在准备图片"
   },
   "toolbar": {

@@ -6,6 +6,8 @@
     "failed": "Modifica non disponibile. Scarica la presentazione recuperata.",
     "disabled": "Questa funzionalità non è disponibile in questa modalità di modifica.",
     "recovery": "Scarica la presentazione recuperata",
+    "recoveryFailed": "Impossibile scaricare la presentazione recuperata. Riprova.",
+    "recoveryIncomplete": "Le ultime modifiche potrebbero mancare.",
     "image": "Preparazione dell'immagine"
   },
   "toolbar": {

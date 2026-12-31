@@ -6,6 +6,8 @@
     "failed": "Düzenleme kullanılamıyor. Kurtarılan sunuyu indirin.",
     "disabled": "Bu özellik bu düzenleme modunda kullanılamıyor.",
     "recovery": "Kurtarılan sunuyu indir",
+    "recoveryFailed": "Kurtarılan sunu indirilemedi. Yeniden deneyin.",
+    "recoveryIncomplete": "Son değişiklikleriniz eksik olabilir.",
     "image": "Resim hazırlanıyor"
   },
   "toolbar": {
