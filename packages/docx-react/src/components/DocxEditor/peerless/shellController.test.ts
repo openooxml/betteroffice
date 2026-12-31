@@ -1231,10 +1231,10 @@ test('table structure gates follow last row and column, merge selection and sugg
 
   const { controller } = tableFixture();
   expect(await controller.commands.store.execute('editingMode', { mode: 'suggesting' })).toMatchObject({ ok: true });
-  for (const action of ['addRowAbove', 'addRowBelow', 'deleteRow'] as const) {
+  for (const action of ['addRowAbove', 'addRowBelow', 'deleteRow', 'deleteTable'] as const) {
     expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
   }
-  for (const action of ['addColumnLeft', 'addColumnRight', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell'] as const) {
+  for (const action of ['addColumnLeft', 'addColumnRight', 'deleteColumn', 'mergeCells', 'splitCell'] as const) {
     expect(controller.commands.store.getState('tableAction', action))
       .toMatchObject({ enabled: false, disabledReason: { code: 'suggesting-unsupported' } });
   }
