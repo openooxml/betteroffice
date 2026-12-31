@@ -82,12 +82,8 @@ test('worker table formatting gates match hybrid', () => {
     expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
   }
   for (const action of [{ type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
-    { type: 'toggleNoWrap' }] as const) {
+    { type: 'toggleNoWrap' }, { type: 'autoFitContents' }] as const) {
     expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
-  }
-  for (const action of [{ type: 'autoFitContents' }] as const) {
-    expect(controller.commands.store.getState('tableAction', action as never))
-      .toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
   }
 });
 

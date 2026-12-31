@@ -229,7 +229,7 @@ const CARET_TABLE_COMMANDS = [
   ['setTableProperties', { op: 'patch', patch: { justification: 'center' } }], ['setTableHeaderRows', { count: 1 }],
   ['setTableProperties', { op: 'format', patch: { cells: { noWrap: true } } }],
   ['setTableProperties', { op: 'format', patch: { cells: { textDirection: 'btLr' } } }],
-  ['deleteTable', {}],
+  ['autoFitTable', {}], ['deleteTable', {}],
 ] as const;
 
 test('with the caret in a cell of an inner table that lost its rows, every table command refuses coded and the outer table is untouched', async () => {

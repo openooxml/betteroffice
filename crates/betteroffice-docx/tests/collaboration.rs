@@ -5,7 +5,9 @@ use betteroffice_docx::{
     get_paragraph_text,
 };
 use docx_edit::save::session::Unsupported;
-use docx_edit::{EditingDoc, MAX_UPDATE_BYTES, UndoSession, seed_from_docx_with_generation};
+use docx_edit::{
+    EditingDoc, MAX_UPDATE_BYTES, StoryRange, UndoSession, seed_from_docx_with_generation,
+};
 use ooxml_fidelity::{element_census, losses};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -645,6 +647,37 @@ fn an_update_the_session_save_cannot_write_is_refused() {
     );
     assert_eq!(document.version(), version);
     assert_eq!(document.save().unwrap(), source);
+}
+
+#[test]
+fn a_line_deleted_by_a_peer_beside_a_like_citation_is_taken_and_edited_on() {
+    let cite = |id: &str, data: &str| {
+        format!(
+            r#"<w:p w14:paraId="{id}"><w:fldSimple w:instr=" ADDIN EN.CITE "><w:fldData xml:space="preserve">{data}</w:fldData><w:r><w:t>(1)</w:t></w:r></w:fldSimple></w:p>"#
+        )
+    };
+    let source = with_body_xml(|xml| {
+        let cited = [cite("1A000042", "QUFB"), cite("1A000043", "QkJC")].concat();
+        xml.replace(UNTOUCHED, &format!("{cited}{UNTOUCHED}"))
+    });
+    let mut document = Document::open_collaborative(&source, 7).unwrap();
+    let peer = raw_peer(&source, 9);
+    let line = &peer.paragraphs("body").unwrap()[3].para_id;
+    let end = peer.paragraph_mark_position(line).unwrap().index;
+    peer.delete_range(
+        &EditCtx::local(REVIEWER, DATE),
+        StoryRange::new("body", end - 1, end + 1),
+    )
+    .unwrap();
+    let update = peer
+        .encode_diff_v1(&document.encode_state_vector_v1().unwrap())
+        .unwrap();
+    assert!(document.apply_update_v1(&update).unwrap());
+    edit(&mut document, json!([insert_text("1A000005", " later")]));
+    let xml = document_xml(&document.save().unwrap());
+    assert_eq!(xml.matches("(1)").count(), 1, "{xml}");
+    assert!(xml.contains("Epsilon plain later"), "{xml}");
+    assert!(!xml.contains("fldData"), "{xml}");
 }
 
 #[test]
@@ -1450,4 +1483,72 @@ fn standalone_logged_edits_are_in_every_sync_encoding() {
         document.encode_diff_v1(&trailing),
         Err(Error::Edit(EditError::InvalidUpdate(_)))
     ));
+}
+
+#[test]
+fn a_cell_is_edited_beside_a_line_that_took_over_a_like_citation() {
+    let cite = |id: u32, long: bool, data: &str| {
+        let data = format!(r#"<w:fldData xml:space="preserve">{data}</w:fldData>"#);
+        let field = match long {
+            true => format!(
+                r#"<w:r><w:fldChar w:fldCharType="begin">{data}</w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> ADDIN EN.CITE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(1)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+            ),
+            false => format!(
+                r#"<w:fldSimple w:instr=" ADDIN EN.CITE ">{data}<w:r><w:t>(1)</w:t></w:r></w:fldSimple>"#
+            ),
+        };
+        format!(r#"<w:p w14:paraId="1A00001{id}">{field}</w:p>"#)
+    };
+    let plain = |id: &str, text: &str| {
+        format!(r#"<w:p w14:paraId="{id}"><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+    };
+    let cell = plain("1A000020", "Cell text");
+    let table = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr></w:tbl>"#
+    );
+    // A text edit in a line of its own lets the save copy the long form too.
+    for (long, cell_first) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut files = parts(&package());
+        let body = [
+            cite(1, long, "QUFB"),
+            cite(2, long, "QkJC"),
+            plain("1A000021", "Typed"),
+            table.clone(),
+            plain("1A000022", "Last"),
+        ];
+        let xml = String::from_utf8(files["word/document.xml"].clone()).unwrap();
+        let (head, rest) = xml.split_once("<w:body>").unwrap();
+        let end = &rest[rest.find("<w:sectPr").unwrap()..];
+        let xml = format!("{head}<w:body>{}{end}", body.concat());
+        files.insert("word/document.xml".to_owned(), xml.into_bytes());
+        let source = ooxml_opc::rezip_parts(&files.into_iter().collect::<Vec<_>>()).unwrap();
+        let mut document = Document::open_collaborative(&source, 7).unwrap();
+        edit(&mut document, json!([insert_text("1A000021", " more")]));
+        let mut in_cell = insert_text("1A000020", " kept");
+        in_cell["target"]["story"] = json!("body:t0:r0c0");
+        let in_cell = json!([in_cell]);
+        if cell_first {
+            edit(&mut document, in_cell.clone());
+        }
+        let peer = raw_peer(&source, 8);
+        peer.delete_range(
+            &EditCtx::local(REVIEWER, DATE),
+            StoryRange::new("body", 0, 2),
+        )
+        .unwrap();
+        document
+            .apply_update_v1(&peer.encode_state_as_update_v1())
+            .unwrap();
+        if !cell_first {
+            let saved = parts(&document.save().unwrap());
+            let xml = String::from_utf8(saved["word/document.xml"].clone()).unwrap();
+            assert!(!xml.contains("fldData"), "{xml}");
+            edit(&mut document, in_cell);
+        }
+        let saved = parts(&document.save().unwrap());
+        let xml = String::from_utf8(saved["word/document.xml"].clone()).unwrap();
+        assert_eq!(xml.matches("(1)").count(), 1, "{xml}");
+        assert!(xml.contains(" kept"), "{xml}");
+        assert!(xml.contains(" more"), "{xml}");
+    }
 }

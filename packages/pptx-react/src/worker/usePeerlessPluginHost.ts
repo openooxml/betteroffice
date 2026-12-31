@@ -1,4 +1,5 @@
 import { trackFocus } from '../../../../shared/plugin-host/focusTracker';
+import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { RefObject } from 'react';
 import type { DeckSnapshot, ShapeSnapshot } from '@betteroffice/pptx';
@@ -51,8 +52,8 @@ export function usePeerlessPluginHost(run: PeerlessPresentation | null, commands
   useLayoutEffect(() => { host.setReporter(props.onPluginError); host.setGrants(props.pluginGrants); });
   useLayoutEffect(() => { host.modeChanged(Boolean(props.readOnly || run?.failure)); }, [host, props.readOnly, run?.failure]);
   useLayoutEffect(() => { host.setPlugins(props.plugins); }, [host, props.plugins]);
-  useLayoutEffect(() => () => host.close('unmounted'), [host]);
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => () => host.close('unmounted'), [host]);
+  useDocumentLayoutEffect(() => {
     if (!run?.current || run.failure) return;
     const current = { run, document: peerlessPluginDocument(run) };
     binding.current = current;

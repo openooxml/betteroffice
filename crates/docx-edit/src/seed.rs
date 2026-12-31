@@ -1126,6 +1126,13 @@ impl SourceMetadata {
             .then_some((slot.node, slot.run_item))
     }
 
+    /// The paragraph of the body that was opened with the inline at `offset`.
+    pub(crate) fn body_inline_owner(&self, offset: u32) -> Option<&str> {
+        let mut paragraphs = self.structure.body_inline_slots.iter();
+        let owner = paragraphs.find(|(_, slots)| slots.contains_key(&offset));
+        owner.map(|(paragraph, _)| paragraph.as_str())
+    }
+
     pub(crate) fn changed_body_paragraph_property(
         &self,
         paragraph: &str,

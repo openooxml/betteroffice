@@ -195,6 +195,7 @@
     "backgroundChanged": "הרקע השתנה",
     "slideHidden": "השקופית הוסתרה",
     "slideShown": "השקופית הוצגה",
+    "transitionChanged": "המעבר השתנה",
     "rowInserted": "נוספה שורה",
     "rowDeleted": "נמחקה שורה",
     "columnInserted": "נוספה עמודה",

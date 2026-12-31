@@ -2424,6 +2424,90 @@ impl StoryParts<'_> {
         });
     }
 
+    /// Whether every short way to write `part` is refused.
+    fn is_written_whole(
+        &self,
+        source: &str,
+        serialized: &str,
+        written: &super::context::RecordedParagraphs,
+        part: &S13SplicedPart,
+        assignments: &BTreeMap<u32, String>,
+        patched: &BTreeMap<u32, String>,
+    ) -> bool {
+        use super::splice::{
+            replace_story_part, splice_modeled_story_part, splice_source_direct, splice_story_part,
+        };
+        let comments = self.comments;
+        let mut no = Vec::new();
+        if splice_story_part(
+            source,
+            serialized,
+            written,
+            part,
+            assignments,
+            patched,
+            &mut no,
+            comments,
+        )
+        .is_some()
+            || splice_source_direct(
+                source,
+                serialized,
+                written,
+                part,
+                assignments,
+                patched,
+                &mut no,
+            )
+            .is_some()
+        {
+            return false;
+        }
+        if !part.table_patches.is_empty() || !part.replaced.is_empty() {
+            return true;
+        }
+        let edited = !part.paragraph_patches.is_empty() || !part.legacy_paragraphs.is_empty();
+        if edited
+            && replace_story_part(
+                source,
+                serialized,
+                written,
+                part,
+                assignments,
+                patched,
+                &mut no,
+                comments,
+            )
+            .is_some()
+        {
+            return false;
+        }
+        let refused = |kind: &str| {
+            let mut refused = part.legacy_paragraphs.iter();
+            refused.any(|legacy| legacy.detail.starts_with(kind))
+        };
+        if self.is_written_again(source) || (!refused("tc:") && part.removed.is_empty()) {
+            return true;
+        }
+        let mut modeled = part.clone();
+        modeled.paragraph_patches.clear();
+        modeled
+            .legacy_paragraphs
+            .retain(|legacy| legacy.detail.starts_with("tc:"));
+        let mut reasons = Vec::new();
+        let short = splice_modeled_story_part(
+            source,
+            serialized,
+            written,
+            &modeled,
+            assignments,
+            &mut reasons,
+            comments,
+            refused("key:pageBreak") || refused("key:columnBreak"),
+        );
+        short.filter(|_| reasons.is_empty()).is_none()
+    }
+
     /// Whether a part that is written whole is written once more, by each paragraph's own marks.
     fn is_written_again(&self, source: &str) -> bool {
         self.comments.complete_changes() && source.contains("<w:comment")
@@ -2594,6 +2678,22 @@ impl StoryParts<'_> {
         if strict && written.conflict {
             return Err(save_error("section splice conflict"));
         }
+        // A line that took over a like field is no reason to copy the others: where the part would
+        // be written whole without it, it is.
+        let plain = untold(part).filter(|plain| {
+            !strict
+                && !written.conflict
+                && !model_only
+                && self.is_written_whole(
+                    source,
+                    &serialized,
+                    &written,
+                    plain,
+                    assignments,
+                    &patched,
+                )
+        });
+        let part = plain.as_ref().unwrap_or(part);
         let empty = BTreeMap::new();
         let original = part;
         let mut model_part;
@@ -2770,15 +2870,14 @@ impl StoryParts<'_> {
         }
         // Everything is written from the model below. A paragraph whose changes were decided, and
         // one that went with them, holds whole fields, which are no reason to write the paragraphs
-        // around it too. Not where a break may have moved, nor where this would leave an edit out.
+        // around it too. Not where this would leave an edit out. Where a break has moved, the
+        // result holds it elsewhere than the whole write does and is not taken.
         let refused = |kind: &str| {
             let mut refused = part.legacy_paragraphs.iter();
             refused.any(|legacy| legacy.detail.starts_with(kind))
         };
         if !written.conflict
             && !self.is_written_again(source)
-            && !refused("key:pageBreak")
-            && !refused("key:columnBreak")
             && (refused("tc:") || !part.removed.is_empty())
         {
             let mut modeled = part.clone();
@@ -2795,6 +2894,7 @@ impl StoryParts<'_> {
                 assignments,
                 &mut reasons,
                 self.comments,
+                refused("key:pageBreak") || refused("key:columnBreak"),
             );
             if let Some(xml) = short.filter(|_| reasons.is_empty()) {
                 return Ok(StoryWrite {
@@ -2857,6 +2957,24 @@ fn without_spans(xml: &str, mut spans: Vec<std::ops::Range<usize>>) -> String {
     }
     kept.push_str(&xml[at..]);
     kept
+}
+
+/// The detail of a line that is written from the model only for a like field it took over.
+pub const TAKEN_OVER: &str = "field: the words of another paragraph";
+
+/// `part` as it is without the lines that are written only for a like field they took over.
+fn untold(part: &S13SplicedPart) -> Option<S13SplicedPart> {
+    let told = part.legacy_paragraphs.iter();
+    let told = told.filter(|legacy| legacy.detail == TAKEN_OVER);
+    let told: HashSet<u32> = told.map(|legacy| legacy.ordinal).collect();
+    (!told.is_empty()).then(|| {
+        let mut plain = part.clone();
+        plain
+            .legacy_paragraphs
+            .retain(|legacy| legacy.detail != TAKEN_OVER);
+        plain.changed.retain(|ordinal| !told.contains(ordinal));
+        plain
+    })
 }
 
 /// The names in `dropped` and those of the elements a whole write of a part would lose outside

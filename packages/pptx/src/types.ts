@@ -36,11 +36,24 @@ export interface TextRunSnapshot {
 /** OOXML `a:pPr@algn` token. */
 export type ParagraphAlignment = 'l' | 'ctr' | 'r' | 'just';
 
+export type ParagraphNumberScheme = `${'alphaLc' | 'alphaUc' | 'arabic' | 'romanLc' | 'romanUc'}${'ParenBoth' | 'ParenR' | 'Period'}` | 'arabicPlain';
+
+/** A paragraph's list marker; `none` also hides an inherited one. */
+export type ParagraphBullet =
+  | { type: 'none' }
+  | { type: 'character'; value: string }
+  /** `startAt` defaults to 1; any other value starts a new list. */
+  | { type: 'autoNumber'; scheme: ParagraphNumberScheme; startAt?: number };
+
 export interface ParagraphSnapshot {
   id: string;
   alignment: string | null;
   level: number;
   bulletJson: string | null;
+  /** The left margin in EMU an edit gave the paragraph. */
+  marginLeft?: number;
+  /** The first-line indent in EMU an edit gave the paragraph. */
+  indent?: number;
   runs: TextRunSnapshot[];
 }
 
@@ -262,6 +275,8 @@ export interface SlideSnapshot {
   background?: ShapeFill;
   /** `true` once an edit changed the background from the one the file declares. */
   backgroundEdited?: boolean;
+  /** Absent when the slide has none. */
+  transition?: SlideTransition;
   shapes: ShapeSnapshot[];
 }
 
@@ -339,6 +354,38 @@ export interface SlideSize {
 export interface SlideSizeReceipt {
   before: SlideSize;
   after: SlideSize;
+}
+
+/** The way a transition effect moves; defaults to `left`. */
+export type SlideTransitionDirection = 'left' | 'up' | 'right' | 'down';
+
+export type SlideTransitionEffect =
+  /** No effect, only the advance settings. */
+  | { type: 'none' }
+  | { type: 'cut' | 'fade'; throughBlack?: boolean }
+  | { type: 'push' | 'wipe'; direction?: SlideTransitionDirection }
+  /** Defaults to `horizontal` and `out`. */
+  | { type: 'split'; orientation?: 'horizontal' | 'vertical'; motion?: 'in' | 'out' }
+  /** An effect the file has that is not modeled; it can be kept or replaced, not written. */
+  | { type: 'other'; name: string };
+
+/** How a slide replaces the previous one in a slide show. The editor does not play it. */
+export interface SlideTransition {
+  effect: SlideTransitionEffect;
+  /** PowerPoint reads an absent speed as fast. */
+  speed?: 'slow' | 'medium' | 'fast';
+  /** The exact length, which PowerPoint 2010 and later prefer over `speed`. */
+  durationMs?: number;
+  /** Defaults to true. */
+  advanceOnClick?: boolean;
+  /** Moves on by itself after this time on the slide. */
+  advanceAfterMs?: number;
+}
+
+export interface SlideTransitionReceipt {
+  /** The slides whose transition was different. */
+  changedSlides: string[];
+  after: SlideTransition | null;
 }
 
 export interface TransformReceipt {

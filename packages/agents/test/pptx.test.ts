@@ -916,12 +916,14 @@ test('PPTX slide property proposals expose layout mappings, backgrounds, refs an
       { type: 'insertSlide', ref: 'new', afterSlideId: null, layoutPartPath: slide.layoutPartPath! },
       { type: 'setSlideLayout', slideId: '@new', layoutPartPath: 'ppt/slideLayouts/slideLayout2.xml' },
       { type: 'setSlideBackground', slideId: '@new', background },
+      { type: 'setSlideTransition', slideId: '@new', transition: { effect: { type: 'fade' }, advanceAfterMs: 4000 } },
     ] });
-    expect(proposal.changes.some(change => change.slideId === slide.id && change.kind === 'content')).toBe(true);
+    expect(proposal.changes.some(change => change.slideId === slide.id && change.kind === 'layout')).toBe(true);
     expect(handle.snapshot()).toEqual(before);
     const preview = openPresentation(await deck.export(proposal.id));
     try {
       expect(preview.snapshot().slides[0]!.background).toEqual(background);
+      expect(preview.snapshot().slides[0]!.transition).toMatchObject({ effect: { type: 'fade' }, advanceAfterMs: 4000 });
       expect(preview.snapshot().slides[1]!.layoutPartPath).toBe('ppt/slideLayouts/slideLayout2.xml');
     } finally { preview.dispose(); }
     await deck.accept(proposal.id);
@@ -938,7 +940,7 @@ test('PPTX slide property proposals expose layout mappings, backgrounds, refs an
     deck.reject(showing.id);
     const hide = { type: 'setSlideHidden' as const, slideId: second.slideId, hidden: true };
     const painted = deck.propose({ author: 'agent', edits: [hide, { type: 'setSlideBackground', slideId: second.slideId, background }] });
-    expect(painted.changes.map(change => change.kind)).toEqual(['content', 'hidden']);
+    expect(painted.changes.map(change => change.kind)).toEqual(['background', 'hidden']);
     deck.reject(painted.id);
     const moved = deck.propose({ author: 'agent', edits: [{ type: 'moveSlide', slideId: second.slideId, afterSlideId: null }, hide] });
     expect(moved.changes.map(change => [change.slide, change.kind])).toEqual([[1, 'moved'], [1, 'hidden']]);

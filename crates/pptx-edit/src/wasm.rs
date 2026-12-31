@@ -333,6 +333,11 @@ impl PptxDocument {
         self.inner.format_text_json(args).map_err(to_js)
     }
 
+    #[wasm_bindgen(js_name = setParagraphBulletJson)]
+    pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_paragraph_bullet_json(args).map_err(to_js)
+    }
+
     #[wasm_bindgen(js_name = setParagraphAlignmentJson)]
     pub fn set_paragraph_alignment_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.set_paragraph_alignment_json(args).map_err(to_js)
@@ -446,6 +451,11 @@ impl PptxDocument {
     #[wasm_bindgen(js_name = setSlideHiddenJson)]
     pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, JsValue> {
         self.inner.set_slide_hidden_json(args).map_err(to_js)
+    }
+
+    #[wasm_bindgen(js_name = setSlideTransitionJson)]
+    pub fn set_slide_transition_json(&self, args: &str) -> Result<String, JsValue> {
+        self.inner.set_slide_transition_json(args).map_err(to_js)
     }
 
     #[wasm_bindgen(js_name = moveSlideJson)]
