@@ -1,4 +1,5 @@
 import os
+from collections.abc import Sequence
 from typing import TypedDict, Any, Iterator, Literal, Mapping, final, overload
 
 class PngTarget(TypedDict):
@@ -549,7 +550,7 @@ class Document:
     def export_pdf(
         self,
         *,
-        pages: list[int] | None = ...,
+        pages: Sequence[int] | None = ...,
         title: str | None = ...,
         author: str | None = ...,
         max_bytes: int | None = ...,

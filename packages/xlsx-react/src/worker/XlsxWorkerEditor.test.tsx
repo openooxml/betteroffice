@@ -3542,21 +3542,29 @@ describe('stopped workbook recovery', () => {
     });
   }
 
-  it('returns to the reopen message if recovery fails and keeps the first reason', async () => {
+  it('offers a second try after a recovery that failed and keeps the first reason', async () => {
     const host = peerlessHarness();
-    recoverable(host, async () => { throw new Error('Out of memory again'); });
+    let works = false;
+    recoverable(host, async () => { if (!works) throw new Error('Out of memory again'); return Uint8Array.of(1); });
+    const { downloads } = captureDownloads('blob:recovered');
     const onError = mock((_error: Error) => {});
     const view = await host.mount(undefined, false, { onError });
     await edit(host, view);
     await stop(host);
-    await act(async () => fireEvent.click(view.getByRole('button', { name: label })));
+    const button = view.getByRole('button', { name: label }) as HTMLButtonElement;
+    await act(async () => fireEvent.click(button));
     const banner = view.getByTestId('xlsx-error');
-    expect(banner.textContent).toContain(en.editor.stoppedErrorDescription);
+    expect(view.getByText("The recovered workbook couldn't be downloaded. Try again.")).toBeTruthy();
     expect(view.queryByText(message)).toBeNull();
-    expect(view.queryByRole('button', { name: label })).toBeNull();
+    expect(button.disabled).toBe(false);
+    expect(downloads).toHaveLength(0);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(banner.querySelector('details pre')?.textContent).toContain('Worker stopped');
     expect(banner.textContent).not.toContain('Out of memory again');
+    works = true;
+    await act(async () => fireEvent.click(button));
+    expect(downloads).toHaveLength(1);
+    expect(view.getByText(message)).toBeTruthy();
   });
 });
 
