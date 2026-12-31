@@ -250,12 +250,14 @@ fn fitted_pieces(
     #[cfg(feature = "pdf")]
     let offsets = utf16_to_byte(&run.text);
     let glyphs = &run.glyphs;
-    let mut placed = Vec::with_capacity(glyphs.len());
+    let mut placed: Vec<FittedGlyph> = Vec::with_capacity(glyphs.len());
     for (index, piece) in pieces.iter().enumerate() {
         let text = &units[piece.text_start.min(units.len())..piece.text_end.min(units.len())];
         let laid_out = &glyphs[piece.glyph_start..piece.glyph_end];
         #[cfg(feature = "pdf")]
-        let bytes = offsets[piece.text_start]..offsets[piece.text_end];
+        let bytes = placed.last().map_or(0, |g| g.source.piece.end)..offsets[piece.text_end];
+        #[cfg(feature = "pdf")]
+        let prefix = offsets[piece.text_start] - bytes.start;
         #[cfg(feature = "pdf")]
         let original = |glyph: &crate::PositionedGlyph, stretch: f32| {
             let unit = glyph.cluster.saturating_sub(run.start) as usize;
@@ -295,7 +297,7 @@ fn fitted_pieces(
                         #[cfg(feature = "pdf")]
                         source: GlyphSource {
                             piece: bytes.clone(),
-                            cluster: glyph.cluster as usize,
+                            cluster: prefix + glyph.cluster as usize,
                             advance: glyph.x_advance * stretch,
                         },
                     });
@@ -315,6 +317,19 @@ fn fitted_pieces(
                     pen += glyph.advance * stretch;
                 }
             }
+        }
+    }
+    #[cfg(feature = "pdf")]
+    if let Some(last) = placed.last()
+        && last.source.piece.end < run.text.len()
+    {
+        let start = last.source.piece.start;
+        for glyph in placed
+            .iter_mut()
+            .rev()
+            .take_while(|g| g.source.piece.start == start)
+        {
+            glyph.source.piece.end = run.text.len();
         }
     }
     Some(placed)
@@ -912,6 +927,34 @@ mod tests {
             (placed[2].x - (62.0 + unkerned[0].x_advance * fit)).abs() < 1e-3,
             "{placed:?}"
         );
+    }
+
+    #[cfg(feature = "pdf")]
+    #[test]
+    fn glyphless_spaces_extend_the_next_piece_or_the_last_one() {
+        let run = run(
+            "a\u{2002}bc\u{2002}",
+            &[
+                (0, 40.0, 8.0),
+                (1, 50.0, 8.0),
+                (2, 60.0, 8.0),
+                (3, 70.0, 8.0),
+                (4, 80.0, 8.0),
+            ],
+            50.0,
+        );
+        let placed = fitted_pieces(&run, 0.0, |text| {
+            if text == "\u{2002}" {
+                Some(Vec::new())
+            } else {
+                per_unit(8.0)(text)
+            }
+        })
+        .unwrap();
+        assert_eq!(placed.len(), 3);
+        assert_eq!(placed[1].source.piece, 1..5);
+        assert_eq!(placed[1].source.cluster, 3);
+        assert_eq!(placed[2].source.piece, 5..9);
     }
 
     #[test]
