@@ -2013,6 +2013,7 @@ fn patched_paragraphs(
             })?;
         let mut patch_context = scopes.context(&part.part, span.start);
         patch_context.package_depth = context.package_depth;
+        patch_context.keeps_picture = context.keeps_picture;
         match patch_paragraph_v1(&source[span], patch, &patch_context) {
             Ok(xml) => {
                 patched.insert(patch.ordinal, xml);

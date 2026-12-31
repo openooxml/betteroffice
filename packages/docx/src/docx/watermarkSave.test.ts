@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { createYrsSession, saveYrsDocx, type YrsSession } from '../yrs';
+import { createResidentEngineSession } from '../yrs/residentEngineSession';
 import { createDocx, getDocumentWatermark, parseDocx, repackDocx, setDocumentWatermark } from './index';
 import { rezipPartsToArrayBuffer, toBytes } from './rezip/parts';
 
@@ -328,5 +329,89 @@ for (const [place, header] of Object.entries(PLACES)) {
       expect(pictures(back)).toEqual([1]);
       expect(headers(back)[0]).toContain('Header text');
     } finally { session.destroy(); }
+  });
+}
+
+const LINES: Record<string, string> = {
+  'text': PLACES['in the line of the text']!,
+  'a border around letters': `<w:p><w:r>${PICTURE}</w:r><w:r><w:rPr><w:bdr w:val="single" w:sz="8" w:space="0" w:color="auto"/></w:rPr><w:t>Header text</w:t></w:r></w:p>`,
+  'an indent in characters': `<w:p><w:pPr><w:ind w:startChars="200" w:start="480"/></w:pPr><w:r>${PICTURE}</w:r>${typed}</w:p>`,
+  'text in front of it': `<w:p><w:r><w:t xml:space="preserve">Left </w:t></w:r><w:r>${PICTURE.replace('position:absolute;', '')}</w:r>${typed}</w:p>`,
+  'a page number': `<w:p><w:r>${PICTURE}</w:r>${typed}<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`,
+  'a link around it': `<w:p><w:hyperlink w:anchor="top"><w:r>${PICTURE}</w:r><w:r><w:t xml:space="preserve">Top </w:t></w:r></w:hyperlink>${typed}</w:p>`,
+  "the gallery's control around the line": gallery(`<w:p><w:r>${PICTURE}</w:r>${typed}</w:p>`),
+  'a second picture watermark': `<w:p><w:r>${PICTURE}</w:r><w:r>${PICTURE.replace('WordPictureWatermark9', 'WordPictureWatermark10')}</w:r>${typed}</w:p>`,
+};
+test.each(Object.entries(LINES))('a letter and bold beside a picture watermark and %s change nothing else in the line', async (_what, header) => {
+  const act = async (change: (session: YrsSession, at: { story: string; paraId: string }, text: string) => void) => {
+    const session = await createYrsSession({ clientId: 7 });
+    try {
+      session.openDocx(file(header), true);
+      const story = session.storyIds().find((id) => id.startsWith('hf:') && session.paragraphs(id).length > 0)!, { paraId, text } = session.paragraphs(story)[0]!;
+      change(session, { story, paraId }, text);
+      const { bytes, keptUnchanged } = await saveYrsDocx(session);
+      expect(keptUnchanged?.structure ?? 0).toBe(0);
+      return headers(new Uint8Array(bytes))[0]!;
+    } finally { session.destroy(); }
+  };
+  const letter = await act((session, at, text) => session.insertText({ ...at, offset: text.indexOf('Header') + 3 }, 'x'));
+  expect(letter).toContain(header.replace('Header text', 'Heaxder text'));
+  const bold = await act((session, at, text) => session.formatRange({ ...at, start: { paraId: at.paraId, offset: text.indexOf('Header') }, end: { paraId: at.paraId, offset: text.indexOf('Header') + 11 } }, { bold: true }));
+  expect(bold.match(/<w:b\/>/g)).toHaveLength(1);
+  expect(bold).toMatch(/<w:b\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:t>Header text<\/w:t>/);
+  expect(bold.replace(/<w:b\/>|<w:bCs\/>/g, '').replace(/<w:rPr><\/w:rPr>/g, '')).toContain(header);
+});
+
+test('the first letter beside a picture watermark takes no look from an empty run', async () => {
+  const session = await createYrsSession({ clientId: 7 });
+  try {
+    session.openDocx(file(`<w:p><w:r><w:rPr><w:position w:val="40"/></w:rPr></w:r><w:r>${PICTURE}</w:r></w:p>`), true);
+    const story = session.storyIds().find((id) => id.startsWith('hf:'))!;
+    session.insertText({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 }, 'x');
+    const saved = new Uint8Array((await saveYrsDocx(session)).bytes);
+    expect(headers(saved)[0]).toMatch(/<w:r><w:t(?: [^>]*)?>x<\/w:t><\/w:r>/);
+    expect(pictures(saved)).toEqual([1]);
+  } finally { session.destroy(); }
+});
+
+test('a letter taken back and a second save leave the header line of a picture watermark as Word wrote it', async () => {
+  const header = LINES['a border around letters']!, session = await createYrsSession({ clientId: 7 });
+  try {
+    session.openDocx(file(header), true);
+    const story = session.storyIds().find((id) => id.startsWith('hf:'))!, { paraId } = session.paragraphs(story)[0]!;
+    const saved = async () => headers(new Uint8Array((await saveYrsDocx(session)).bytes))[0];
+    session.addUndoBoundary();
+    session.insertText({ story, paraId, offset: 0 }, 'x');
+    for (const _save of ['first', 'second']) expect(await saved()).toContain(header.replace('Header text', 'xHeader text'));
+    session.undo();
+    expect(await saved()).toContain(header);
+  } finally { session.destroy(); }
+});
+
+test('a picture watermark that shares its run with text is there once after a letter and bold', async () => {
+  const header = `<w:p><w:r>${PICTURE}<w:t>Header text</w:t></w:r></w:p>`;
+  for (const act of ['a letter in every line', 'bold']) {
+    const session = await createYrsSession({ clientId: 7 });
+    try {
+      session.openDocx(file(header), true);
+      const story = session.storyIds().find((id) => id.startsWith('hf:'))!;
+      ACTS[act]!(session, story, session.paragraphs(story));
+      expect(pictures(new Uint8Array((await saveYrsDocx(session)).bytes))).toEqual([1]);
+    } finally { session.destroy(); }
+  }
+});
+
+for (const [what, mark] of Object.entries({ 'taken out': null, replaced: FINAL })) {
+  test(`a picture watermark ${what} stays so when its line is typed in`, async () => {
+    const source = file(LINES.text!), engine = await createResidentEngineSession(undefined, 7), story = 'hf:rId7';
+    try {
+      const host = engine.openSourceDocx(source.slice(), {});
+      engine.setPropertyDocument(setDocumentWatermark(engine.propertyDocument(), mark));
+      engine.insertText({ story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 }, 'x');
+      const saved = new Uint8Array(await engine.save(source.slice(), host, undefined, [], { full: false }));
+      expect(headers(saved)[0]).not.toContain('WordPictureWatermark9');
+      expect(headers(saved)[0]).toContain('xHeader text');
+      expect(marks(saved)).toEqual([mark ? 1 : 0]);
+    } finally { engine.destroy(); }
   });
 }

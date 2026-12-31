@@ -5,6 +5,7 @@ use serde_json::json;
 
 use crate::paragraph_identity::{W14_NAMESPACE, tags};
 use crate::paragraph_patch::{Attrs, PatchErrorCode, UnitV1};
+use crate::xml::{ParseBudget, ParseLimits, parse_xml};
 
 use super::{Failure, PatchContext};
 
@@ -225,6 +226,7 @@ pub(super) struct Lowered {
     pub field_spans: BTreeMap<usize, Range<usize>>,
     fields: Vec<bool>,
     seeded_field: bool,
+    keeps_picture: bool,
 }
 
 pub(super) fn lower(
@@ -292,6 +294,8 @@ pub(super) fn lower(
         field_spans: BTreeMap::new(),
         fields: Vec::new(),
         seeded_field: false,
+        // A line without content would take its look from runs the editor does not show.
+        keeps_picture: context.keeps_picture && !units.is_empty(),
     };
     visit(source, 0, 0, &super::flatten(units), &mut result)?;
     if !result.fields.is_empty() {
@@ -304,6 +308,25 @@ fn drawing(node: &Node) -> bool {
     node.word("drawing")
         || node.word("pict")
         || (node.namespace == crate::xml::namespaces::MC && node.local == "AlternateContent")
+}
+
+/// Whether the node at `at` is a picture, alone in its run, that a header's paragraph lacks in the
+/// model, where it is only the watermark.
+fn is_left_out(source: &str, xml: &Xml, at: usize) -> bool {
+    let node = &xml.nodes[at];
+    let is_alone = |run: usize| {
+        let mut children = xml.nodes[run].children.iter();
+        children.all(|&child| child == at || xml.nodes[child].word("rPr"))
+    };
+    if !node.word("pict") || !node.parent.is_some_and(is_alone) {
+        return false;
+    }
+    let limits = ParseLimits::default();
+    let picture = &source[node.span.clone()];
+    parse_xml(picture.as_bytes(), "header", &mut ParseBudget::new(&limits))
+        .ok()
+        .and_then(|picture| Some(crate::paragraph::is_only_watermark(picture.root()?)))
+        .unwrap_or_default()
 }
 
 fn visit(
@@ -518,6 +541,10 @@ fn lower_run(
             return Err(Failure::structure("field: unsupported field code content"));
         }
         if drawing(node) {
+            // Its bytes stay where they are, as those of every run without content.
+            if result.keeps_picture && is_left_out(source, &result.xml, child) {
+                continue;
+            }
             // The part digest binds retained atoms to bytes that the patch never rewrites.
             let unit = units
                 .get(result.cells.len())
@@ -734,4 +761,37 @@ pub(super) fn decoded_scalars(
         cursor = end;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_only_the_watermark_holds_has_no_width_while_the_header_keeps_it() {
+        let picture = r#"<w:pict><v:shape id="WordPictureWatermark9"><v:imagedata r:id="rId5"/></v:shape></w:pict>"#;
+        let words = "<w:r><w:t>Text</w:t></w:r>";
+        let units = [UnitV1::Text {
+            text: "Text".to_owned(),
+            attrs: Attrs::new(),
+        }];
+        let width_of = |line: &str, units: &[UnitV1], keeps_picture: bool| {
+            let mut context = PatchContext::word_document();
+            context.keeps_picture = keeps_picture;
+            let line = format!("<w:p>{line}</w:p>");
+            let lowered = lower(&line, &context, units, false).ok()?;
+            Some((lowered.len, lowered.runs.len()))
+        };
+        let width = |line: &str, keeps_picture: bool| width_of(line, &units, keeps_picture);
+        let alone = format!("<w:r><w:rPr><w:noProof/></w:rPr>{picture}</w:r>");
+        for line in [format!("{alone}{words}"), format!("{words}{alone}")] {
+            assert_eq!(width(&line, true), Some((4, 2)));
+            assert_eq!(width(&line, false), None);
+        }
+        let logo = alone.replace("WordPictureWatermark9", "Logo");
+        assert_eq!(width(&format!("{logo}{words}"), true), None);
+        let shared = format!("<w:r>{picture}<w:t>Text</w:t></w:r>");
+        assert_eq!(width(&shared, true), None);
+        assert_eq!(width_of(&alone, &[], true), None);
+    }
 }
