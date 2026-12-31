@@ -650,6 +650,31 @@ fn a_moved_group_with_two_versions_of_a_shape_is_not_ungrouped() {
 }
 
 #[test]
+fn a_moved_group_made_here_is_asked_for_second_versions_too() {
+    let bytes = deck_with(&(versions() + ALPHA + BETA), "");
+    let move_and_ungroup = |session: &DeckSession, index: usize, wanted: &[&str]| {
+        let slide = session.snapshot().unwrap().slides[index].clone();
+        let made = session
+            .group_shapes(&ctx(), &slide.id, &ids(&slide.shapes, wanted))
+            .unwrap()
+            .shape_id;
+        session.move_shape(&ctx(), &slide.id, &made, 0, 0).unwrap();
+        session.ungroup_shapes(&ctx(), &slide.id, &made)
+    };
+    let session = open(&bytes);
+    let slide = slide_id(&session, 0);
+    session.duplicate_slide(&ctx(), &slide, 1).unwrap();
+    let message = refusal(move_and_ungroup(&session, 1, &["Gamma", "Alpha"]));
+    assert!(message.contains("second version"), "{message}");
+    move_and_ungroup(&session, 0, &["Alpha", "Beta"]).unwrap();
+
+    let state = open(&bytes).encode_state_as_update_v1();
+    let session = DeckSession::open_from_update(&state, 72).unwrap();
+    let message = refusal(move_and_ungroup(&session, 0, &["Alpha", "Beta"]));
+    assert!(message.contains("not open here"), "{message}");
+}
+
+#[test]
 fn a_group_in_a_moved_group_keeps_both_versions_of_its_shape() {
     let inner = existing_group(PLAIN, "", &versions())
         .replace(r#"id="9" name="Old group""#, r#"id="40" name="Inner""#);

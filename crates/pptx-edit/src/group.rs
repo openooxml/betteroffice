@@ -251,6 +251,12 @@ fn child_frame(source: &[ShapeNode], slide_id: &str, group: &ShapeSnapshot) -> S
     })
 }
 
+fn not_open(name: &str) -> EditError {
+    refused(format!(
+        "{name:?} comes from a file that is not open here, so what ungrouping would lose is not known"
+    ))
+}
+
 pub(crate) fn plan_ungroup(
     package: &PptxPackage,
     slide: &SlideSnapshot,
@@ -272,9 +278,7 @@ pub(crate) fn plan_ungroup(
     let reader = reader(package, slide);
     let limits = source_path(&slide.id, group).and_then(|path| reader.as_ref()?.limits(&path));
     let Some(limits) = limits.or((group.source_id == 0).then(Default::default)) else {
-        return Err(refused(format!(
-            "{name:?} comes from a file that is not open here, so what ungrouping would lose is not known"
-        )));
+        return Err(not_open(name));
     };
     let blocked = [
         (limits.no_ungroup, "is locked against ungrouping"),
@@ -386,11 +390,14 @@ pub(crate) fn plan_ungroup(
         .children
         .iter()
         .zip(&placements)
-        .filter(|(child, placement)| !placement.keeps(child))
+        .filter(|(child, placement)| child.source_id != 0 && !placement.keeps(child))
         .peekable();
     // only the version read here is written anew; the other one is placed by the group alone
     if moved.peek().is_some() {
-        let alternates = reader.map(|reader| reader.alternates()).unwrap_or_default();
+        let Some(reader) = reader else {
+            return Err(not_open(name));
+        };
+        let alternates = reader.alternates();
         if let Some((child, _)) = moved.find(|(child, _)| alternates.contains(&child.source_id)) {
             return Err(refused(format!(
                 "{:?} in {name:?} has a second version for older programs, which ungrouping would leave behind",
