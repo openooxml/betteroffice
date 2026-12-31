@@ -236,6 +236,7 @@
     "recoveryDescription": "Editing is unavailable. Download the recovered workbook to keep your changes.",
     "downloadRecovery": "Download recovered workbook",
     "recoveryIncomplete": "The last text you typed may be missing.",
+    "recoveryFailed": "The recovered workbook couldn't be downloaded. Try again.",
     "loadError": "The editor couldn't load",
     "loadErrorDescription": "Check your connection, then reload the page.",
     "failedToSave": "The workbook could not be saved. Your changes are still here.",

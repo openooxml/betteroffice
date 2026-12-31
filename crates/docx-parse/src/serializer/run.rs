@@ -418,7 +418,7 @@ fn patch_run_properties(
             .push_str(&child.to_raw_inline_xml());
     }
     edits.extend(insertions.into_iter().map(|(at, xml)| (at..at, xml)));
-    edits.sort_by_key(|(span, _)| (span.start, span.end));
+    crate::sort::sort_by_key(&mut edits, &|(span, _)| (span.start, span.end));
     let mut output = source.to_owned();
     for (span, replacement) in edits.into_iter().rev() {
         output.replace_range(span, &replacement);

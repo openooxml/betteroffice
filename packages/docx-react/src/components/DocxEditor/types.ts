@@ -11,6 +11,7 @@ import type {
 import type { DocxTableValue } from '../../commands/types';
 import type { PointPosition } from '@betteroffice/docx/plugin-api';
 import type { DocxTextRange } from '@betteroffice/docx/yrs';
+import type { DocxTableValue } from '../../commands/types';
 
 /**
  * The text under a client point in the rendered layout of `version`. `position`, `pageIndex`
@@ -60,6 +61,9 @@ export interface TableContextInfo {
   selectedRows?: { first: number; last: number };
   rowSpan?: number;
   columnSpan?: number;
+  rowHeight?: DocxTableValue['rowHeight'];
+  rowCantSplit?: boolean;
+  columnWidth?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
   cellMargins?: DocxTableValue['cellMargins'];

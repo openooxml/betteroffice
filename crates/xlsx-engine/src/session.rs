@@ -796,6 +796,14 @@ impl Session {
         self.edit_result(result)
     }
 
+    #[cfg(feature = "pdf")]
+    pub(crate) fn export_pdf(
+        &self,
+        options: &crate::PdfOptions,
+    ) -> betteroffice_xlsx::Result<betteroffice_xlsx::PdfExport> {
+        self.workbook.export_pdf(options)
+    }
+
     #[cfg(feature = "raster")]
     pub fn render_png(&self, viewport_json: &str) -> Result<Vec<u8>, String> {
         let viewport: Viewport = serde_json::from_str(viewport_json)

@@ -333,6 +333,22 @@ const elsewhereCells = (kinds: Kind[]) =>
       [name, path, keepsSource(path, kind) ? KEPT : DROPPED, kind, change] as [string, Path, string, Kind, Change]
   );
 
+const TYPED = 'HeXad ';
+/** The cells with what becomes of the change when a letter is typed in its paragraph. */
+const typedCells = (kinds: Kind[]) =>
+  cells(kinds).map(
+    ([name, path, kind, change]) =>
+      [name, path, path === SEEDS_IN_TYPESCRIPT ? DROPPED : 'keeps the tracked change', kind, change] as [
+        string,
+        Path,
+        string,
+        Kind,
+        Change,
+      ]
+  );
+/** The content of the opened `paragraph` with the letter in its first run. */
+const typedInner = (paragraph: string) => paragraph.slice(FIRST.length, -'</w:p>'.length).replace(t(HEAD), t(TYPED));
+
 const source = (kind: Kind, change: Change) =>
   firstParagraph(
     `${link(`${t('see ')}${tracked(change.tag, change.id, kind.content(change.deleted))}${t(' here')}`)}${afterLink(kind)}`
@@ -378,16 +394,17 @@ function describeInsideLink(title: string, kinds: Kind[]): void {
       }
     );
 
-    it.each(cells(kinds))(
-      '%s inside a hyperlink, opened by the %s, is written without the tracked change after an edit in that paragraph',
-      async (_name, path, kind, change) => {
-        await opened(path, packageOf(kind, source(kind, change)), async (session) => {
+    it.each(typedCells(kinds))(
+      '%s inside a hyperlink, opened by the %s, %s after an edit in that paragraph',
+      async (_name, path, _outcome, kind, change) => {
+        const paragraph = source(kind, change);
+        await opened(path, packageOf(kind, paragraph), async (session) => {
           typedAt(session, 0, 2);
           for (const [save, saved] of await session.saves()) {
             const xml = documentXml(saved);
             expect([save, rewrittenFirst(xml), otherTexts(xml)]).toEqual([
               save,
-              [PARA_ID, rewritten('HeXad ', kind)],
+              [PARA_ID, session.rewrites ? rewritten(TYPED, kind) : typedInner(paragraph)],
               ['Other'],
             ]);
           }
@@ -481,14 +498,19 @@ describe('a deleted page break that ends a hyperlink and its paragraph', () => {
     });
   });
 
-  it.each(byPath)('opened by the %s, is written without the break after an edit in that paragraph', async (path) => {
+  const typed = PATHS.map(
+    (path) =>
+      [path, path === SEEDS_IN_TYPESCRIPT ? 'is written without the break' : 'keeps the break'] as [Path, string]
+  );
+
+  it.each(typed)('opened by the %s, %s after an edit in that paragraph', async (path) => {
     await opened(path, docx(`${paragraph}${OTHER}`), async (session) => {
       typedAt(session, 0, 2);
       for (const [save, saved] of await session.saves()) {
         const xml = documentXml(saved);
         expect([save, rewrittenFirst(xml), afterFirst(xml)]).toEqual([
           save,
-          [PARA_ID, `${wt('HeXad ')}${link(wt('see '))}`],
+          [PARA_ID, session.rewrites ? `${wt(TYPED)}${link(wt('see '))}` : typedInner(paragraph)],
           [['Other'], 0],
         ]);
       }

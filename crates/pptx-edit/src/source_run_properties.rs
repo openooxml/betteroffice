@@ -73,6 +73,16 @@ enum Pending {
     Only(Unresolved),
 }
 
+/// Whether `unrecovered_attribute` has stories to look for.
+#[cfg(any(feature = "engine", test))]
+pub(crate) fn waits_for_source<T: ReadTxn>(txn: &T) -> bool {
+    txn.get_map(META).is_some_and(|meta| {
+        [SourceProperty::Baseline, SourceProperty::Spacing]
+            .into_iter()
+            .any(|property| meta.get(txn, property.keys().0).is_some())
+    })
+}
+
 /// The run attribute, baseline or spacing, whose recovery from the source left
 /// characters unresolved, still in the deck, that a save would strip it from.
 /// Caps and colours were never kept before, so their unresolved characters save

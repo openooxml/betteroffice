@@ -12945,6 +12945,33 @@ mod tests {
     }
 
     #[test]
+    fn row_breaks_use_whole_table_before_row_overrides() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [{
+                "type": "table", "styleId": "Test",
+                "tblStylePr": [
+                    { "type": "firstRow", "trPr": { "cantSplit": false } },
+                    { "type": "wholeTable", "trPr": { "cantSplit": true } },
+                    { "type": "lastCol", "trPr": { "cantSplit": false } }
+                ]
+            }]
+        })));
+        let table = json!({
+            "formatting": {"styleId":"Test","look":{"firstRow":true,"lastColumn":true}},
+            "rows": [{"cells":[{}]}, {"cells":[{}]}]
+        });
+        let style = super::UnseededTableStyle {
+            styles: &styles,
+            columns: super::table_column_count(&table),
+            edge_columns: super::row_total_columns(&table),
+            table,
+            theme: None,
+        };
+        assert!(!style.turns_on("trPr", "cantSplit", 0, 0, 1, 1));
+        assert!(style.turns_on("trPr", "cantSplit", 1, 0, 1, 1));
+    }
+
+    #[test]
     fn no_wrap_uses_absolute_grid_columns_after_a_row_skip() {
         let styles = StyleResolver::new(Some(&json!({
             "styles": [{

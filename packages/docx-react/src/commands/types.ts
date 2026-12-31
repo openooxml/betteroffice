@@ -63,7 +63,11 @@ export type DocxTableAction =
   | { type: 'cellTextDirection'; direction: string | null }
   | { type: 'toggleNoWrap' }
   | { type: 'rowHeight'; height: number | null; rule?: 'auto' | 'atLeast' | 'exact' }
+  | { type: 'rowCantSplit'; cantSplit: boolean }
+  | { type: 'distributeRows' }
   | { type: 'toggleHeaderRow' }
+  /** Width in twips of the selected columns. */
+  | { type: 'columnWidth'; width: number }
   | { type: 'distributeColumns' }
   | { type: 'autoFitContents' }
   | {
@@ -104,6 +108,12 @@ export type DocxTableValue = {
   /** RGB hex without `#`. */
   fillColor: string | null;
   justification: string | null;
+  /** Height in twips of the selected rows; `auto` follows their content. Left out when it differs among them. */
+  rowHeight?: 'auto' | { atLeast: number } | { exact: number };
+  /** Whether the selected rows stay on one page. Left out when it differs among them. */
+  rowCantSplit?: boolean;
+  /** Width in twips of the selected columns. Left out when it differs among them. */
+  columnWidth?: number;
   /** Margins in twips of the cell at the selection; a side left out follows the table style. */
   cellMargins?: { top?: number; right?: number; bottom?: number; left?: number };
   /** Whether the text of the cell at the selection stays on one line. */

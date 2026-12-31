@@ -205,7 +205,12 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
   { wrap: 'inFront', labelKey: 'imageWrap.inFrontOfText' },
 ];
 
+/** Available only where the shell names them in `tableActions`. */
+const SHELL_TABLE_ACTIONS: readonly string[] = ['rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns',
+  'cellMargins', 'cellVerticalAlign', 'toggleNoWrap'];
+
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
+  ...SHELL_TABLE_ACTIONS,
   'cellFillColor',
   'borderColor',
   'borderWidth',
@@ -420,6 +425,15 @@ function validTableAction(value: unknown): boolean {
       return ['top', 'center', 'bottom'].includes(String(value.align));
     case 'tableProperties':
       return isRecord(value.props);
+    case 'rowHeight':
+      return (
+        (value.height === null || (finite(value.height) && value.height > 0)) &&
+        (value.rule === undefined || ['auto', 'atLeast', 'exact'].includes(String(value.rule)))
+      );
+    case 'rowCantSplit':
+      return typeof value.cantSplit === 'boolean';
+    case 'columnWidth':
+      return finite(value.width) && value.width > 0;
     case 'applyTableStyle':
       return nonEmpty(value.styleId);
     default:
@@ -439,7 +453,8 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
   const table = env.table;
   if (!table?.isInTable) return 'table-required';
   if (key === null) return null;
-  if (env.tableActions ? !env.tableActions.has(key) : typeof action === 'object' && !SUPPORTED_TABLE_OBJECT_ACTIONS.has(key)) {
+  if (env.tableActions ? !env.tableActions.has(key) : SHELL_TABLE_ACTIONS.includes(key)) return 'unsupported-command';
+  if (typeof action === 'object' && !SUPPORTED_TABLE_OBJECT_ACTIONS.has(key)) {
     return 'unsupported-command';
   }
   if (!SUGGESTING_TABLE_ACTIONS.has(key) && env.mode === 'suggesting') {
@@ -674,6 +689,9 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  ...(table.rowHeight === undefined ? {} : { rowHeight: table.rowHeight }),
+                  ...(table.rowCantSplit === undefined ? {} : { rowCantSplit: table.rowCantSplit }),
+                  ...(table.columnWidth === undefined ? {} : { columnWidth: table.columnWidth }),
                   ...(table.cellMargins ? { cellMargins: table.cellMargins } : {}),
                   ...(table.cellNoWrap === undefined ? {} : { cellNoWrap: table.cellNoWrap }),
                   ...(table.cellVerticalAlign ? { cellVerticalAlign: table.cellVerticalAlign } : {}),
