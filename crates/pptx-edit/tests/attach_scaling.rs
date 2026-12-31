@@ -1,6 +1,7 @@
 #[path = "../../pptx-parse/tests/common/strikethrough.rs"]
 mod strikethrough;
 
+use pptx_edit::engine::{Document, Host};
 use pptx_edit::test_counters::{self, AttachWork};
 use pptx_edit::{DeckSession, EditCtx, SlideSnapshot, TextRunSnapshot, TextStyle, TextStylePatch};
 use yrs::updates::decoder::Decode;
@@ -119,6 +120,36 @@ fn attach_work(count: usize) -> (usize, AttachWork) {
         assert_eq!(attached.story(story).unwrap(), fresh.story(story).unwrap());
     }
     (stories.len(), work)
+}
+
+#[test]
+fn a_selected_shape_reads_only_its_slide() {
+    let host = Host {
+        entropy: || 0,
+        timer_ms: || 0.0,
+    };
+    let document = Document::open_collaborative(&strikethrough::deck(), 44513.0, host).unwrap();
+    let session = document.session();
+    let first = session.slide_ids().unwrap()[0].clone();
+    for index in 1..4 {
+        session
+            .duplicate_slide(&EditCtx::local("fixture"), &first, index)
+            .unwrap();
+    }
+    let slides = session.slide_ids().unwrap();
+    assert_eq!(slides.len(), 4);
+    let read = |id: &str| -> serde_json::Value {
+        serde_json::from_str(&document.change_snapshot_json(Some(id)).unwrap()).unwrap()
+    };
+    test_counters::take_slides_read();
+    for id in &slides {
+        let alone = read(id);
+        assert_eq!(test_counters::take_slides_read(), 1);
+        assert_eq!(alone["slides"].as_array().unwrap().len(), 1);
+        assert_eq!(alone["slides"][0]["id"], id.as_str());
+    }
+    assert_eq!(read("nobody")["slides"], serde_json::json!([]));
+    assert_eq!(test_counters::take_slides_read(), 0);
 }
 
 #[test]
