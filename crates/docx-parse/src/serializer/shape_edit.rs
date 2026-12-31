@@ -278,11 +278,18 @@ pub fn stored_drawing_xml(shape: &Value) -> Option<&str> {
     .find_map(Value::as_str)
 }
 
+/// A stored shape. Every caller reads through this borrowed value: an owned one would be a second
+/// copy of the readers of the whole document model.
+#[doc(hidden)]
+pub fn shape_from_json(shape: &Value) -> serde_json::Result<Shape> {
+    Shape::deserialize(shape)
+}
+
 /// [`kept_source`] for a shape that is still JSON.
 #[doc(hidden)]
 pub fn kept_shape_source(shape: &Value) -> Option<String> {
     shape.get("drawingModel")?.get("shapeSource")?;
-    let shape = serde_json::from_value(shape.clone()).ok()?;
+    let shape = shape_from_json(shape).ok()?;
     kept_source(&shape).map(str::to_owned)
 }
 
@@ -412,7 +419,7 @@ pub fn change_shape(
     source: Option<&str>,
     change: &ShapeChange,
 ) -> Edit<Option<Value>> {
-    let shape: Shape = serde_json::from_value(value.clone()).map_err(unreadable)?;
+    let shape = shape_from_json(value).map_err(unreadable)?;
     refuse_compound(&shape)?;
     let generated;
     let kept = source.or_else(|| kept_source(&shape));
@@ -476,7 +483,7 @@ pub fn change_shape(
         copy(&["outline", "strokePaint"]);
     }
     if kept.is_some() {
-        let changed = serde_json::from_value(result.clone()).map_err(unreadable)?;
+        let changed = shape_from_json(&result).map_err(unreadable)?;
         result["drawingModel"] = json!({"shapeSource": digest(&changed), "shapeXml": drawing.xml});
         let shape = result.as_object_mut().expect("a shape is an object");
         shape.remove("drawingXml");

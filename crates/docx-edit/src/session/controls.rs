@@ -1,4 +1,6 @@
-use docx_parse::serializer::shape_edit::{change_shape, parse_shape_change, shape_properties};
+use docx_parse::serializer::shape_edit::{
+    change_shape, parse_shape_change, shape_from_json, shape_properties,
+};
 use docx_parse::shape_draft::parse_shape_draft;
 use serde_json::Value;
 use yrs::{Any, Assoc, Transact};
@@ -254,7 +256,7 @@ impl EditSessionCore {
     }
 
     fn read_shape_properties(&self, shape: Value) -> EngineResult<String> {
-        let shape = serde_json::from_value(shape).map_err(EngineError::message)?;
+        let shape = shape_from_json(&shape).map_err(EngineError::message)?;
         Ok(shape_properties(&shape).to_string())
     }
 
@@ -277,7 +279,7 @@ impl EditSessionCore {
             let index = doc
                 .source_index()
                 .ok_or_else(|| refuse("the file it came from is not available"))?;
-            let model = serde_json::from_value(shape.clone()).map_err(EngineError::message)?;
+            let model = shape_from_json(&shape).map_err(EngineError::message)?;
             let key = doc
                 .paragraph_index(&at.story)
                 .map_err(EngineError::message)?
