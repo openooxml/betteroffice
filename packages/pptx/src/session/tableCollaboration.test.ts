@@ -86,7 +86,7 @@ test('copying a slide with a table that no file holds is refused before it runs 
     expect(prepare()).not.toBeNull();
     pipe = createPresentationCollaboration(handle);
     expect(prepare()).toBeNull();
-    const added = handle.snapshot().slides[0]!.shapes.at(-1)!;
+    const added = handle.snapshot().slides[0]!.shapes.slice(-1)[0]!;
     handle.removeShape(slideId, added.id);
     expect(prepare()).not.toBeNull();
   } finally { pipe?.dispose(); handle.dispose(); }
