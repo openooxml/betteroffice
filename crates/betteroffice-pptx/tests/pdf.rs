@@ -1173,3 +1173,52 @@ fn a_navigation_link_with_nowhere_to_go_is_reported() {
         export.warnings
     );
 }
+
+#[test]
+fn a_linked_group_keeps_its_link_where_it_is_drawn_when_it_is_grouped_again() {
+    let square = |id: u32, x: u32, y: u32| {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="Square {id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+               <p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="914400" cy="914400"/></a:xfrm>
+               <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>"#
+        )
+    };
+    let shapes = format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="5" name="Linked"><a:hlinkClick r:id="go"/></p:cNvPr>
+           <p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="914400" y="914400"/>
+           <a:ext cx="914400" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="914400" cy="914400"/>
+           </a:xfrm></p:grpSpPr>{}</p:grpSp>{}"#,
+        square(6, 0, 0),
+        square(7, 2743200, 914400)
+    );
+    let bytes = with_slide_relationship(
+        support::deck(&[(&shapes, false)], "", "", "", None),
+        1,
+        &format!(
+            r#"<Relationship Id="go" Type="{HYPERLINK_REL}" Target="https://example.com/group" TargetMode="External"/>"#
+        ),
+    );
+    let deck = open(&bytes);
+    let linked = |deck: &Presentation, rect: &str| {
+        let export = deck.export_pdf(&PdfOptions::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        assert_eq!(pdf.matches("/Subtype /Link").count(), 1);
+        assert!(pdf.contains(&format!("/Rect {rect}")), "{rect}");
+    };
+    let (here, moved) = ("[72 261 144 333]", "[144 261 216 333]");
+    linked(&deck, here);
+
+    let ctx = EditCtx::local("pdf");
+    let slide = deck.slide_ids().unwrap()[0].clone();
+    let shapes = deck.snapshot().unwrap().slides[0].shapes.clone();
+    let ids: Vec<_> = shapes.iter().map(|shape| shape.id.clone()).collect();
+    let made = deck.group_shapes(&ctx, &slide, &ids).unwrap().shape_id;
+    linked(&deck, here);
+    deck.move_shape(&ctx, &slide, &made, 1828800, 914400)
+        .unwrap();
+    linked(&deck, moved);
+    linked(&open(&deck.save().unwrap()), moved);
+    deck.ungroup_shapes(&ctx, &slide, &made).unwrap();
+    linked(&deck, moved);
+    linked(&open(&deck.save().unwrap()), moved);
+}
