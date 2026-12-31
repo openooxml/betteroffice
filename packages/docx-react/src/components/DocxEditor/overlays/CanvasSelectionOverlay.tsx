@@ -20,7 +20,7 @@
 
 import { useLayoutEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { SelectionRect, CaretPosition } from '@betteroffice/docx/layout';
+import type { SelectionRect } from '@betteroffice/docx/layout';
 import {
   CANVAS_PAGES_PADDING_PX,
   canvasPageStack,
@@ -30,6 +30,7 @@ import {
   type DisplayListQueries,
 } from '@betteroffice/docx/layout/render';
 import { SIDEBAR_DOCUMENT_SHIFT } from '../../sidebar/constants';
+import { caretBar, type CaretBox } from './caretBar';
 import { SelectionOverlay } from './SelectionOverlay';
 import { peerlessCaretPaint } from '../peerless/caretColor';
 
@@ -37,7 +38,7 @@ export interface CanvasSelectionOverlayProps {
   /** Selection rects in page-local px + pageIndex (from the display list). */
   selectionRects: SelectionRect[];
   /** Caret position in page-local px + pageIndex, or null for a range. */
-  caretPosition: CaretPosition | null;
+  caretPosition: CaretBox | null;
   /** Whether the (hidden body) input is focused — drives the blink. */
   isFocused: boolean;
   /** Read-only: draw a range selection but never the caret. */
@@ -74,7 +75,7 @@ export function CanvasSelectionOverlay({
 }: CanvasSelectionOverlayProps) {
   const caretPaint = caretPosition
     ? peerlessCaretPaint(displayList.pages.find((page) => page.pageIndex === caretPosition.pageIndex),
-      { x: caretPosition.x, y: caretPosition.y, width: 1, height: caretPosition.height })
+      { x: caretPosition.x, y: caretPosition.y, ...caretBar(caretPosition, 1) })
     : undefined;
   const caretColor = caretPaint?.color;
   const caretHalo = caretPaint?.halo;
@@ -148,6 +149,7 @@ function DirectCanvasSelectionOverlay({
             x: caretPosition.x * zoom,
             y: caretPosition.y * zoom,
             height: caretPosition.height * zoom,
+            ...(caretPosition.width && { width: caretPosition.width * zoom }),
           }
         : null;
     if (rects.length === 0 && !caret) return [];
@@ -199,7 +201,7 @@ function ProjectedCanvasSelectionOverlay({
 }) {
   const [converted, setConverted] = useState<{
     rects: SelectionRect[];
-    caret: CaretPosition | null;
+    caret: CaretBox | null;
   }>({ rects: [], caret: null });
 
   useLayoutEffect(() => {
@@ -240,7 +242,7 @@ function ProjectedCanvasSelectionOverlay({
         });
       }
 
-      let nextCaret: CaretPosition | null = null;
+      let nextCaret: CaretBox | null = null;
       if (caretPosition) {
         const projected = project(caretPosition.pageIndex, caretPosition.x, caretPosition.y);
         if (projected) {
@@ -249,6 +251,7 @@ function ProjectedCanvasSelectionOverlay({
             y: projected.top,
             height: caretPosition.height * projected.scaleY,
             pageIndex: caretPosition.pageIndex,
+            ...(caretPosition.width && { width: caretPosition.width * projected.scaleX }),
           };
         }
       }
