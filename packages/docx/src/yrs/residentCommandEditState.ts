@@ -1,6 +1,7 @@
 import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
 import { wholeCellRange } from './residentCommandTables';
+import { positionSegments } from './residentPositionSegments';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type {
@@ -45,7 +46,7 @@ export function hyperlinkAt(
   if (index < 0) return null;
   let start = 0;
   let boundary: YrsHyperlinkAttrs | null = null;
-  for (const segment of engine.paragraphSegments(story, [index])[0] ?? []) {
+  for (const segment of positionSegments(engine, story, [index])[0] ?? []) {
     const end = start + (segment.kind === 'text' ? segment.text.length : 1);
     const link = segment.attributes.hyperlink as YrsHyperlinkAttrs | undefined;
     if (link && typeof link.href === 'string' && link.href) {

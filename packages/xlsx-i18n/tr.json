@@ -236,6 +236,7 @@
     "recoveryDescription": "Düzenleme kullanılamıyor. Değişikliklerinizi korumak için kurtarılan çalışma kitabını indirin.",
     "downloadRecovery": "Kurtarılan çalışma kitabını indir",
     "recoveryIncomplete": "Yazdığınız son metin eksik olabilir.",
+    "recoveryFailed": "Kurtarılan çalışma kitabı indirilemedi. Yeniden deneyin.",
     "loadError": "Düzenleyici yüklenemedi",
     "loadErrorDescription": "Bağlantınızı denetleyip sayfayı yeniden yükleyin.",
     "failedToSave": "Çalışma kitabı kaydedilemedi. Değişiklikleriniz hâlâ burada.",

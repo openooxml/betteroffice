@@ -50,6 +50,28 @@ export interface XlsxNativeExtras {
   };
 }
 
+/** @internal */
+export interface PptxPdfWarning {
+  page: number | null;
+  kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'visibility_unknown' | 'other';
+  name: string | null;
+}
+
+/** @internal */
+export interface PptxPdfResult {
+  bytes: Buffer;
+  warnings: PptxPdfWarning[];
+}
+
+/** @internal */
+export interface PptxPdfOptions {
+  slides?: readonly number[];
+  includeHidden?: boolean;
+  title?: string;
+  author?: string;
+  maxBytes?: number;
+}
+
 export interface PptxNativeExtras {
   functions: {
     configureFontPacks(latin?: string, intl?: string, cjk?: string): boolean;
@@ -59,6 +81,7 @@ export interface PptxNativeExtras {
   members: {
     PptxRenderer: {
       registerDefaultFonts(document: unknown, slide: number): void;
+      exportPdf(document: unknown, optionsJson: string): PptxPdfResult;
       renderPngTarget(document: unknown, targetJson: string, optionsJson: string): Uint8Array;
     };
   };

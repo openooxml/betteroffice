@@ -74,7 +74,10 @@ test('d1b_toolbar_storedmarks_hyperlink_and_table_context_are_worker_reads', asy
   const arm = await openCommandEngine([], { editState: true, bodyXml });
   const id = arm.engine.paragraphs('body')[0]!.paraId;
   const reads = spyOn(arm.engine, 'selectionContext');
-  const segments = spyOn(arm.engine, 'paragraphSegments');
+  const segments = spyOn(
+    arm.engine as typeof arm.engine & { positionSegments: typeof arm.engine.paragraphSegments },
+    'positionSegments'
+  );
   const cells = spyOn(arm.engine, 'cellSelection');
   const tables = spyOn(arm.engine, 'tablePayload');
   try {

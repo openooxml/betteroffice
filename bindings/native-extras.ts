@@ -35,6 +35,7 @@ export const pptxExtras = {
   members: {
     PptxRenderer: {
       registerDefaultFonts: { reason: 'registers the bundled faces the native rasterizer needs for a slide', backs: 'renderPng' },
+      exportPdf: { reason: 'writes slide layouts with the native PDF painter', backs: 'exportPdf' },
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
     },
   },

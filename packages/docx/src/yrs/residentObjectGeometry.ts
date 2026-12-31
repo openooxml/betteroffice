@@ -1,5 +1,6 @@
 import type { YrsCellLoc, YrsLoc, YrsStickyPosition, YrsStorySegment, YrsTableRange } from './index';
 import type { ResidentEngineSession } from './residentEngineSession';
+import { positionSegments } from './residentPositionSegments';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import { createYrsPositionProjection } from './yrsPositionProjection';
@@ -98,7 +99,7 @@ function imageAt(engine: ResidentEngineSession, at: YrsLoc): boolean {
   let offset = 0;
   const index = engine.geometryReader.paragraphSpans(at.story).findIndex(span => span.paraId === at.paraId);
   if (index < 0) return false;
-  const found = engine.paragraphSegments(at.story, [index])[0]?.find(segment => {
+  const found = positionSegments(engine, at.story, [index])[0]?.find(segment => {
     const start = offset;
     offset += segment.kind === 'text' ? segment.text.length : 1;
     return start === at.offset;
@@ -384,7 +385,7 @@ export async function readResidentFrameGeometry(
     }
     const segments = new Map<ResidentParagraphGeometry, YrsStorySegment[]>();
     for (const [story, paragraphs] of byStory) {
-      const read = engine.paragraphSegments(story, paragraphs.map(paragraph => paragraph.index));
+      const read = positionSegments(engine, story, paragraphs.map(paragraph => paragraph.index));
       paragraphs.forEach((paragraph, index) => segments.set(paragraph, read[index] ?? []));
     }
     for (const [index, paragraph] of projected.paragraphs.entries()) {

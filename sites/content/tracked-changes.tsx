@@ -141,8 +141,7 @@ session.destroy();`}</Code>
             <p>
               <code>rejectChange</code> takes the same argument. To turn two versions of a document into tracked changes,
               see <a href={`${DOCS}/docs/javascript#compare-docx-files-into-tracked-changes`}>Compare DOCX files</a> in
-              the BetterOffice documentation; it compares changes inside paragraphs and refuses files where whole
-              paragraphs were added, removed or moved.
+              the BetterOffice documentation; it takes two versions with the same paragraphs and compares the changes inside them.
             </p>
           </div>
         </div>
@@ -256,9 +255,7 @@ session.destroy();`}</Code>
               it touched six parts of the file and added two, which newer versions of Word use for replies.
             </>,
             <>
-              The sample has changes by two people next to one another. Other combinations are not part of this test. The saved files
-              were opened again with our own engine. A repeat in Word itself is still to come, so test with
-              your own contracts before you rely on it.
+              The sample has changes by two people next to one another. Test with your own contracts too before you rely on it.
             </>,
           ]}
         </Bullets>

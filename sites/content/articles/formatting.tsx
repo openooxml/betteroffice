@@ -81,21 +81,20 @@ export async function Formatting({ site }: { site: Site }) {
           </p>
         </div>
       </Section>
-      <Section id="limits" heading="Where this check stops">
+      <Section id="limits" heading="About this check">
         <div className="prose">
           <p>
-            Saving can change other parts of the file. In this report the saved workbook asks Excel to calculate
-            again on open. Some XML files also lose a final line break. The table checks the records listed above.
-            It cannot tell you whether two screens or printouts look alike.
+            The table compares the records listed above. Saving can change other parts of the file: this report, once saved,
+            asks Excel to calculate again on open.
           </p>
           <p>
-            For your own file, pick a number you typed in. The engine refuses writes to locked cells on a protected
-            sheet, cells inside an array formula and cells after the first in a merged range. See the{" "}
+            For your own file, pick a number you typed in. This example does not write over locked cells on a
+            protected sheet, cells inside an array formula or cells after the first in a merged range. See the{" "}
             <a href={`${DOCS}/docs/javascript#edit-xlsx-in-version-checked-batches`}>rules for cell edits</a>.
           </p>
           <p>
-            This browser example needs explicit cell addresses and reads up to 16 MB of worksheet, style and chart
-            XML per file. A workbook can be small on disk and much larger once unpacked.
+            This example reads up to 16 MB of worksheet, style and chart XML per file. A workbook can be small on disk
+            and much larger once unpacked.
           </p>
         </div>
       </Section>
