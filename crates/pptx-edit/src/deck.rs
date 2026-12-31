@@ -967,6 +967,7 @@ impl DeckSession {
         self.automatic_undo_barrier();
         for shape_id in &new_tables {
             self.track_table_since(shape_id, start);
+            self.drop_history_when_shared();
         }
         Ok(SlideReceipt {
             slide_id: new_id,

@@ -160,6 +160,7 @@ impl DeckSession {
         drop(txn);
         self.automatic_undo_barrier();
         self.track_table_since(&shape_id, start);
+        self.drop_history_when_shared();
         Ok(ShapeReceipt {
             slide_id: slide_id.to_owned(),
             shape_id,

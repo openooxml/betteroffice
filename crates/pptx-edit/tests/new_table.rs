@@ -404,7 +404,21 @@ fn undo_and_redo_bring_no_new_table_into_a_shared_session() {
         shapes.filter(|shape| shape.name == "Sales").count()
     };
     type Step = fn(&DeckSession, &str);
-    let ways: [(&str, usize, Step); 4] = [
+    let ways: [(&str, usize, Step); 5] = [
+        ("behind a step without effect", 0, |deck, slide| {
+            let slides = deck.snapshot().unwrap().slides;
+            let mut shapes = slides.iter().flat_map(|slide| &slide.shapes);
+            let story = shapes.find_map(|shape| shape.text_stories.first()).unwrap();
+            let table = deck.add_table(&local(), slide, &draft()).unwrap();
+            deck.add_undo_barrier();
+            deck.remove_shape(&local(), slide, &table.shape_id).unwrap();
+            deck.add_undo_barrier();
+            deck.insert_text(&local(), &story.id, 0, "x", &TextStyle::default())
+                .unwrap();
+            deck.add_undo_barrier();
+            deck.delete_text(&local(), &story.id, 0, 1).unwrap();
+            assert!(deck.undo() && deck.undo() && deck.redo());
+        }),
         ("taken back", 0, |deck, slide| {
             deck.add_table(&local(), slide, &draft()).unwrap();
             assert!(deck.undo());
