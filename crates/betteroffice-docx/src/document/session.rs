@@ -25,11 +25,8 @@ use docx_parse::relationships::{
     RelationshipTarget, office_document_path, relationship_types, resolve_relationship_target,
 };
 use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire_with_limits};
-use docx_parse::serializer::s13::element_span;
-use docx_parse::serializer::{
-    S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
-    write_docx_s13_parts_with_complete_changes,
-};
+use docx_parse::serializer::s13::{element_span, write_docx_s13_parts_with_used_patches};
+use docx_parse::serializer::{S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor};
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
 
@@ -412,6 +409,9 @@ fn empty_hyperlink(link: &Hyperlink) -> bool {
 
 impl EmptyInsertion {
     fn hyperlink_xml(&self, limits: &docx_parse::ParseLimits) -> Option<&str> {
+        if self.kept_markup.is_some() {
+            return None;
+        }
         let parsed = parse_xml(self.xml.as_bytes(), "w:p", &mut ParseBudget::new(limits)).ok()?;
         let index = parsed
             .root()?
@@ -504,6 +504,22 @@ impl Document {
     /// Applies every step of `request` or none, through the editing session. A step in
     /// suggesting mode records an attributed tracked change. A batch the save cannot write is
     /// refused with [`Error::SessionSave`] and changes nothing.
+    ///
+    /// `ReplaceText`, `InsertText` and `DeleteText` steps on a `Range` or `Search` target edit
+    /// text also in paragraphs of several runs, with hyperlinks and bookmarks, and keep what
+    /// stands outside the range. Where a range meets structure:
+    ///
+    /// | The range | Result |
+    /// | --- | --- |
+    /// | spans runs | the new text looks like the first of them; a suggestion is one deletion and one insertion |
+    /// | lies in a hyperlink, or beside one | the link stays, with its target |
+    /// | lies in a bookmark, or beside one | both of its marks stay |
+    /// | crosses the edge of a hyperlink, touches the edge of a bookmark, or is a suggestion beside one | `Unsupported::Paragraph` |
+    /// | lies in a paragraph with a bookmark inside a hyperlink, or with neighbours that differ only in what a session does not hold, such as a character border | `Unsupported::Paragraph` |
+    /// | lies beside a hyperlink or bookmark in a document with a permission range, or in a paragraph with a tracked change | `Unsupported::Paragraph` |
+    /// | holds a field or content control | `EditFailureCode::Unsupported`, which names it |
+    /// | overlaps the tracked change of another author | `EditFailureCode::TrackedRevisionConflict` |
+    /// | lies in a paragraph with a comment | `Unsupported::Comments` |
     pub fn apply_edits(
         &mut self,
         request: &EditRequest,
@@ -827,7 +843,10 @@ impl Document {
         }
         if let [ParagraphContent::Inline(InlineNode::Hyperlink(link)), _] = content
             && let Some(ordinal) = paragraph.source_ordinal
-            && self.empty_insertions.contains_key(&ordinal)
+            && self
+                .empty_insertions
+                .get(&ordinal)
+                .is_some_and(|entry| entry.kept_markup.is_none())
             && empty_hyperlink(link)
             && plain_run_template(&content[1..]).is_some()
             && !docx_parse::get_paragraph_text(paragraph).is_empty()
@@ -986,26 +1005,33 @@ impl Document {
         session: &EditingDoc,
         read_back: Option<u32>,
     ) -> Result<Option<PreparedSave>> {
-        let Some(mut request) = session
-            .save_docx_request(&SessionSaveOptions::default())
+        let Some((mut request, kept)) = session
+            .save_docx_request_with_kept_markup(&SessionSaveOptions::default())
             .map_err(Error::SessionSave)?
         else {
             return Ok(None);
         };
-        let source = self.session_source_body()?;
+        let failure = |error| match kept.first() {
+            Some((_, refusal)) => Error::SessionSave(refusal.clone().into()),
+            None => error,
+        };
+        let source = self.session_source_body().map_err(failure)?;
         let identities = session.paragraph_identities();
         let body_part = body_part(&identities);
+        let required: BTreeMap<_, _> = kept.iter().map(|(id, reason)| (*id, reason)).collect();
         request.document = keep_source_blocks(
             request.document,
             request.paragraph_ids.as_ref(),
             &body_part,
             source,
         );
-        let authored_ids = self.adopt_paragraph_ids(
-            &mut request.document,
-            &mut request.paragraph_ids,
-            &body_part,
-        )?;
+        let authored_ids = self
+            .adopt_paragraph_ids(
+                &mut request.document,
+                &mut request.paragraph_ids,
+                &body_part,
+            )
+            .map_err(failure)?;
         let mut write_request = request.clone();
         write_request.document = Self::with_authored_ids(write_request.document, &authored_ids);
         write_request
@@ -1015,17 +1041,29 @@ impl Document {
         if FAIL_NEXT_SESSION_PACKAGE_WRITE.replace(false) {
             write_request.determinism.now = "invalid clock".to_owned();
         }
-        let (bytes, report) = write_docx_s13_parts_with_complete_changes(
+        let (bytes, report, used) = write_docx_s13_parts_with_used_patches(
             write_request,
             &self.original_parts,
             Some(&self.source),
         )
-        .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+        .map_err(|error| {
+            failure(Error::SessionSave(SessionSaveError::Write(
+                error.to_string(),
+            )))
+        })?;
+        for (ordinal, refusal) in &kept {
+            if !used
+                .get(&body_part)
+                .is_some_and(|set| set.contains(ordinal))
+            {
+                return Err(Error::SessionSave(refusal.clone().into()));
+            }
+        }
         let saved =
             ooxml_opc::unzip_parts_where(&bytes, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |part| {
                 part == body_part
             })
-            .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
+            .map_err(|error| failure(Error::SessionSave(SessionSaveError::Write(error))))?;
         if self.is_collaborative()
             && let Some((_, body)) = saved.first()
             && !std::str::from_utf8(body).is_ok_and(|xml| {
@@ -1038,9 +1076,9 @@ impl Document {
                 })
             })
         {
-            return Err(Error::SessionSave(SessionSaveError::Write(
+            return Err(failure(Error::SessionSave(SessionSaveError::Write(
                 "body projection contains invalid XML characters".to_owned(),
-            )));
+            ))));
         }
         let original = self
             .original_parts
@@ -1060,9 +1098,9 @@ impl Document {
             })
             .filter(|_| !report.kept_unchanged.contains_key(&body_part));
         let Some(splices) = splices else {
-            return Err(Error::SessionSave(
+            return Err(failure(Error::SessionSave(
                 Unsupported::WholePart { part: body_part }.into(),
-            ));
+            )));
         };
         if report
             .structure_dropped
@@ -1091,20 +1129,28 @@ impl Document {
                 .iter()
                 .any(|ordinal| !body_ordinals.contains(ordinal))
             {
-                return Err(Error::SessionSave(
+                return Err(failure(Error::SessionSave(
                     Unsupported::WholePart { part: body_part }.into(),
-                ));
+                )));
             }
         }
-        let empty_insertions = read_empty_insertions(
+        let replacements = read_splices(
             source,
             &splices,
             &bytes,
             &self.parse_limits,
             &self.empty_insertions,
-        )
-        .unwrap_or_default();
-        let write_body = apply_empty_insertions(&mut request.document, &empty_insertions);
+            &required,
+        );
+        let empty_insertions = match replacements {
+            Some(entries) => entries,
+            None if kept.is_empty() => BTreeMap::new(),
+            None => return Err(failure(Error::SessionConflict)),
+        };
+        let write_body = apply_splices(&mut request.document, &empty_insertions);
+        if !kept.is_empty() {
+            verify_markup(session, source, &request.document, &kept, &empty_insertions)?;
+        }
         let mut issued_ids = Vec::new();
         if let Some(known) = &self.issued_ids {
             for identity in identities.paragraphs {
@@ -1406,35 +1452,133 @@ fn paragraph_xml(tail: &str) -> Option<&str> {
     Some(&tail[element_span(tail, &[])?])
 }
 
-fn read_empty_insertions(
+#[derive(PartialEq)]
+enum Markup<'a> {
+    Link {
+        id: Option<&'a str>,
+        href: Option<&'a str>,
+        anchor: Option<&'a str>,
+        tooltip: Option<&'a str>,
+        target: Option<&'a str>,
+        history: Option<bool>,
+        location: Option<&'a str>,
+    },
+    EndLink,
+    Start(f64, &'a str, Option<f64>, Option<f64>),
+    End(f64),
+}
+
+fn markup(paragraph: &Paragraph) -> Option<Vec<Markup<'_>>> {
+    fn visit<'a>(node: &'a InlineNode, result: &mut Vec<Markup<'a>>) -> Option<()> {
+        match node {
+            InlineNode::Run(_) => {}
+            InlineNode::Hyperlink(link) => {
+                result.push(Markup::Link {
+                    id: link.relationship_id.as_deref(),
+                    href: link.href.as_deref(),
+                    anchor: link.anchor.as_deref(),
+                    tooltip: link.tooltip.as_deref(),
+                    target: link.target.as_deref(),
+                    history: link.history,
+                    location: link.doc_location.as_deref(),
+                });
+                for child in link.structured_children.as_ref().unwrap_or(&link.children) {
+                    visit(child, result)?;
+                }
+                result.push(Markup::EndLink);
+            }
+            InlineNode::BookmarkStart(mark) => result.push(Markup::Start(
+                mark.id,
+                &mark.name,
+                mark.col_first,
+                mark.col_last,
+            )),
+            InlineNode::BookmarkEnd(mark) => result.push(Markup::End(mark.id)),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    let mut result = Vec::new();
+    for item in &paragraph.content {
+        let ParagraphContent::Inline(node) = item else {
+            return None;
+        };
+        visit(node, &mut result)?;
+    }
+    (!result.is_empty()).then_some(result)
+}
+
+fn verify_markup(
+    session: &EditingDoc,
+    source: &DocumentBody,
+    adopted: &DocumentBody,
+    kept: &[(u32, Unsupported)],
+    replacements: &BTreeMap<u32, EmptyInsertion>,
+) -> Result<()> {
+    fn paragraphs(body: &DocumentBody) -> BTreeMap<u32, &Paragraph> {
+        body.content
+            .iter()
+            .filter_map(|block| match block {
+                BlockContent::Paragraph(p) => Some((p.source_ordinal?, p.as_ref())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let originals = paragraphs(source);
+    let model = paragraphs(adopted);
+    let live = session.paragraphs("body").ok();
+    for (ordinal, refusal) in kept {
+        if let Unsupported::Paragraph { paragraph, .. } = refusal
+            && let Some(expected) = live.as_ref().and_then(|body| body.get(*paragraph))
+            && let Some(original) = originals.get(ordinal)
+            && let Some(saved) = replacements.get(ordinal)
+            && let Some(current) = model.get(ordinal)
+            && current.content == saved.paragraph.content
+            && let Some(marks) = markup(original)
+            && markup(current).as_ref() == Some(&marks)
+            && docx_parse::get_paragraph_text(current) == expected.text
+        {
+            continue;
+        }
+        return Err(Error::SessionSave(refusal.clone().into()));
+    }
+    Ok(())
+}
+
+fn read_splices(
     source: &DocumentBody,
     splices: &BTreeMap<u32, WrittenParagraph<'_>>,
     bytes: &[u8],
     limits: &docx_parse::ParseLimits,
     previous: &BTreeMap<u32, EmptyInsertion>,
+    required: &BTreeMap<u32, &Unsupported>,
 ) -> Option<BTreeMap<u32, EmptyInsertion>> {
     if splices.is_empty() {
         return None;
     }
     let mut originals = Vec::new();
     collect_paragraphs(&source.content, &mut originals);
-    let mut empty = BTreeMap::new();
+    let mut wanted = BTreeMap::new();
     for paragraph in originals {
         if let Some(ordinal) = paragraph.source_ordinal
             && let Some(saved) = splices.get(&ordinal)
-            && docx_parse::get_paragraph_text(paragraph).is_empty()
+            && (required.contains_key(&ordinal)
+                || docx_parse::get_paragraph_text(paragraph).is_empty())
         {
             let xml = paragraph_xml(saved.tail)?;
-            empty.insert(saved.ordinal, (ordinal, xml));
+            wanted.insert(saved.ordinal, (ordinal, xml));
         }
     }
-    if let Some(cached) = empty
-        .values()
-        .map(|&(ordinal, xml)| {
-            let entry = previous.get(&ordinal)?;
-            (entry.xml.as_ref() == xml).then(|| (ordinal, entry.clone()))
-        })
-        .collect::<Option<BTreeMap<_, _>>>()
+    if required.is_empty()
+        && let Some(cached) = wanted
+            .values()
+            .map(|&(ordinal, xml)| {
+                let entry = previous.get(&ordinal)?;
+                (entry.xml.as_ref() == xml).then(|| (ordinal, entry.clone()))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()
     {
         return Some(cached);
     }
@@ -1450,21 +1594,22 @@ fn read_empty_insertions(
     let mut replacements = BTreeMap::new();
     visit_paragraphs_mut(&mut content, &mut |paragraph| {
         if let Some(saved) = paragraph.source_ordinal
-            && let Some(&(ordinal, xml)) = empty.get(&saved)
+            && let Some(&(ordinal, xml)) = wanted.get(&saved)
         {
             replacements.insert(
                 ordinal,
                 EmptyInsertion {
                     xml: Arc::from(xml),
                     paragraph: Arc::clone(paragraph),
+                    kept_markup: required.get(&ordinal).copied().cloned(),
                 },
             );
         }
     });
-    (replacements.len() == empty.len()).then_some(replacements)
+    (replacements.len() == wanted.len()).then_some(replacements)
 }
 
-fn apply_empty_insertions(
+fn apply_splices(
     body: &mut DocumentBody,
     replacements: &BTreeMap<u32, EmptyInsertion>,
 ) -> Option<DocumentBody> {

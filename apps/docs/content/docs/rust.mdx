@@ -179,6 +179,13 @@ tracked changes by `ChangeTarget`, and a suggesting `EditCtx` on
 write is refused with `Error::SessionSave` and changes nothing; once `model_mut` is
 borrowed, these edits return `Error::SessionConflict`.
 
+`apply_edits` edits text also in paragraphs of several runs, with links and bookmarks: a
+`ReplaceText`, `InsertText` or `DeleteText` step on a `Range` or `Search` target keeps the
+formatting, links and bookmarks around it. `Document::apply_edits` lists which edits are
+written and which are refused where a range meets a link, a bookmark, a field, a comment or the
+tracked change of another author. `replace_paragraph_text` is the short way for a
+paragraph of one run.
+
 `Document::open_collaborative(bytes, client_id)` opens a Yrs replica: replicas opened from
 the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update_v1` and
 `encode_diff_v1` encode the session, and `apply_update_v1` adopts a peer's update only if
