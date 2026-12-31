@@ -29,6 +29,7 @@ import { caretInputsOf, flushAdmittedInput, type PeerlessAdmissionResult, type P
 import type { DocxHostSearch } from '../hooks/useHostSearch';
 import type { SelectionState } from '../types';
 import { yrsSelectionState } from '../hooks/useSelectionTracker';
+import { toggledHeaderRows } from '../yrsCommands';
 import { groupReview, groupRevisions } from '../revisionGroups';
 import { changesStillInTurn, hostReviewComments } from '../../../../../../shared/office-session/docxReview';
 import { readPresentedReview, reviewDescribes, reviewMatches, reviewVersionOf } from './workerReview';
@@ -237,7 +238,8 @@ export function createPeerlessShellController(initial: Options) {
       tableActions: new Set(['selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
-        'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties']),
+        'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
+        'toggleHeaderRow']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
       selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? null,
         fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? null } : null,
@@ -653,6 +655,12 @@ export function createPeerlessShellController(initial: Options) {
           case 'tableProperties': {
             const props = (args as { props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null } }).props;
             return submit({ kind: 'setTableProperties', payload: { op: 'patch', patch: props } });
+          }
+          case 'toggleHeaderRow': {
+            const context = snapshot.view?.editState?.tableContext;
+            if (!context) break;
+            return submit({ kind: 'setTableHeaderRows',
+              payload: { count: toggledHeaderRows(context) } });
           }
           case 'openTableProperties': {
             if (!options.openTableProperties) break;
