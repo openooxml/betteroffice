@@ -1,12 +1,12 @@
 use xlsx_model::CellRange;
-use xlsx_parse::DefinedFunctionNames;
+use xlsx_parse::{DefinedFunctionNames, FormulaNames};
 
 use xlsx_calc::rebuild_and_recalc_all_with_seed;
 
 use super::{
     CellRef, Op, Proposal, ProposedEdit, SheetId, Workbook, WorkbookModel, cell_write_is_unchanged,
     current_cell_state, display_text_at, edit_cell_state, entered_formula, proposal_ghosts,
-    rename_sheet_view, validate_cell_input_state,
+    rename_sheet_view, typed_formula, validate_cell_input_state,
 };
 use crate::{CalculationOptions, CellAddress, Error, ProtectedSheets, Result};
 
@@ -302,10 +302,9 @@ impl Workbook {
                             )
                             .0,
                             xlsx_ops::ParsedInput::Formula(source)
-                                if xlsx_ops::is_formula_source(&source)
-                                    || xlsx_calc::parser::parse_formula_for_cell(
-                                        &source, &self.model, owner,
-                                    ).is_ok()
+                                if typed_formula(
+                                    &self.model, owner, &source, FormulaNames::default(),
+                                ).is_some()
                         )
                     })
                     .collect()

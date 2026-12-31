@@ -10,7 +10,7 @@ use docx_parse::{XmlElement, XmlNode, element_span};
 use super::CompareDiagnosticCode;
 use crate::target::AtomKind;
 
-const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+pub(super) const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const R_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
 const W16: &str = "http://schemas.microsoft.com/office/word/2018/wordml";
 const XML: &str = "http://www.w3.org/XML/1998/namespace";

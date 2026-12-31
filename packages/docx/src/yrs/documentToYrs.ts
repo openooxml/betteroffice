@@ -1304,7 +1304,7 @@ function trackedToUnits(
       if (content.type !== 'deletion') opaqueSequences.push(...hyperlinkSequenceNames(child));
       const linked = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]);
       units.push(...linked);
-    } else if (inControl || fieldsInChanges || !isField(child) || hasTrackedControlContent(child)) {
+    } else if (inControl || fieldsInChanges || child.type === 'inlineSdt' || hasTrackedControlContent(child)) {
       const nested = inlineContainerUnits(child, styleFormatting, styleResolver, opaqueSequences, inControl);
       const attrs = marksToYrsAttrs([mark]);
       units.push(...nested.map((unit) => ({
@@ -1801,11 +1801,10 @@ function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphTok
       item.type === 'moveTo'
     ) {
       for (const child of item.content) {
-        if (isField(child)) {
-          if (fieldsInChanges) tokens.push('visible');
-        } else if (child.type !== 'hyperlink' && child.type !== 'inlineSdt') {
-          inlineTokens([child as ParagraphContent], tokens);
-        }
+        if (child.type === 'run') runTokens(child, tokens);
+        else if (!fieldsInChanges) continue;
+        else if (isField(child)) tokens.push('visible');
+        else if (child.type !== 'hyperlink' && child.type !== 'inlineSdt') inlineTokens([child as ParagraphContent], tokens);
       }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }

@@ -762,6 +762,47 @@ impl UnseededTableStyle<'_> {
         (attrs.remove("borders"), background)
     }
 
+    /// Whether the table's style turns on `key` of its `trPr` or `tcPr` for the cell in grid columns
+    /// `start_column..end_column` of row `row_index`. `trPr` takes only the parts for whole rows.
+    pub(crate) fn turns_on(
+        &self,
+        properties: &str,
+        key: &str,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+        rowspan: usize,
+    ) -> bool {
+        let (style, _) = table_style_borders(field(Some(&self.table), "formatting"), self.styles);
+        let parts = array(field(style, "tblStylePr"));
+        table_style_regions(
+            &self.table,
+            style,
+            row_index,
+            start_column,
+            end_column,
+            self.columns,
+            rowspan,
+        )
+        .into_iter()
+        .filter(|(region, _)| {
+            properties != "trPr"
+                || matches!(
+                    *region,
+                    "wholeTable" | "band1Horz" | "band2Horz" | "firstRow" | "lastRow"
+                )
+        })
+        .filter_map(|(region, _)| {
+            let part = parts
+                .iter()
+                .find(|part| string(field(Some(part), "type")) == Some(region));
+            boolean(field(field(part, properties), key))
+        })
+        .next_back()
+        .or_else(|| boolean(field(field(style, properties), key)))
+            == Some(true)
+    }
+
     /// Whether the table has a style: its own, else the default table style.
     pub(crate) fn styled(&self) -> bool {
         table_style_borders(field(Some(&self.table), "formatting"), self.styles)
@@ -968,6 +1009,24 @@ impl SourceMetadata {
             columns,
             edge_columns,
         }
+    }
+
+    /// Whether the table style `style_id`, else the default one, turns on `key` of its `trPr` or
+    /// `tcPr` in any of its parts.
+    pub(crate) fn table_style_turns_on(
+        &self,
+        style_id: Option<&str>,
+        properties: &str,
+        key: &str,
+    ) -> bool {
+        let style = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let on = |part: Option<&Value>| boolean(field(field(part, properties), key)) == Some(true);
+        on(style)
+            || array(field(style, "tblStylePr"))
+                .iter()
+                .any(|part| on(Some(part)))
     }
 
     pub(crate) fn table_cell_margins(
@@ -4908,10 +4967,16 @@ fn tracked_to_units(
 
 /// Whether a tracked change seeds `child`, which is no run, link or field.
 fn tracked_walks_child(child: &Value) -> bool {
+    string(field(Some(child), "type")) == Some("inlineSdt")
+        || has_tracked_control(child, false, true)
+        || docx_parse::xml::reads_fields_in_changes() && is_equation_or_change(child)
+}
+
+fn is_equation_or_change(child: &Value) -> bool {
     matches!(
         string(field(Some(child), "type")),
-        Some("inlineSdt" | "mathEquation" | "insertion" | "deletion" | "moveFrom" | "moveTo")
-    ) || has_tracked_control(child, false, true)
+        Some("mathEquation" | "insertion" | "deletion" | "moveFrom" | "moveTo")
+    )
 }
 
 fn tracked_to_units_in_control(
@@ -6490,19 +6555,12 @@ fn inline_tokens(content: &[Value], tokens: &mut Vec<&'static str>) {
             "inlineSdt" => inline_tokens(array(field(Some(item), "content")), tokens),
             "insertion" | "deletion" | "moveFrom" | "moveTo" => {
                 for child in array(field(Some(item), "content")) {
-                    if docx_parse::xml::reads_fields_in_changes() && is_field(child) {
+                    let alone = docx_parse::xml::reads_fields_in_changes();
+                    if alone && is_field(child) {
                         tokens.push("visible");
-                    } else if matches!(
-                        string(field(Some(child), "type")),
-                        Some(
-                            "run"
-                                | "mathEquation"
-                                | "insertion"
-                                | "deletion"
-                                | "moveFrom"
-                                | "moveTo"
-                        )
-                    ) {
+                    } else if string(field(Some(child), "type")) == Some("run")
+                        || alone && is_equation_or_change(child)
+                    {
                         inline_tokens(std::slice::from_ref(child), tokens);
                     }
                 }
@@ -12894,6 +12952,33 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn row_breaks_use_whole_table_before_row_overrides() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [{
+                "type": "table", "styleId": "Test",
+                "tblStylePr": [
+                    { "type": "firstRow", "trPr": { "cantSplit": false } },
+                    { "type": "wholeTable", "trPr": { "cantSplit": true } },
+                    { "type": "lastCol", "trPr": { "cantSplit": false } }
+                ]
+            }]
+        })));
+        let table = json!({
+            "formatting": {"styleId":"Test","look":{"firstRow":true,"lastColumn":true}},
+            "rows": [{"cells":[{}]}, {"cells":[{}]}]
+        });
+        let style = super::UnseededTableStyle {
+            styles: &styles,
+            columns: super::table_column_count(&table),
+            edge_columns: super::row_total_columns(&table),
+            table,
+            theme: None,
+        };
+        assert!(!style.turns_on("trPr", "cantSplit", 0, 0, 1, 1));
+        assert!(style.turns_on("trPr", "cantSplit", 1, 0, 1, 1));
     }
 
     #[test]

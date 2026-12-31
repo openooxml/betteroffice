@@ -196,6 +196,7 @@ fn projects_source_and_session_revisions_as_tracked_wrappers() {
 
 #[test]
 fn projects_a_deletion_inside_another_reviewers_insertion() {
+    docx_parse::xml::read_fields_in_changes(true);
     let doc = seeded(
         r#"<w:p w14:paraId="00000031"><w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob"><w:r><w:rPr><w:b/></w:rPr><w:delText>bold </w:delText></w:r><w:r><w:delText>struck</w:delText></w:r></w:del></w:ins></w:p>"#,
     );

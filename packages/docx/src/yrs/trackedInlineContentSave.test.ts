@@ -45,6 +45,10 @@ const paragraph = (inner: string) => `<w:p w14:paraId="1A2B3C01" w14:textId="1A2
 const documentXml = (body: string) => `<w:document ${NAMESPACES}><w:body>${body}${SECTION}</w:body></w:document>`;
 
 function docx(body: string): Uint8Array {
+  return docxOf(documentXml(body));
+}
+
+function docxOf(xml: string): Uint8Array {
   return new Uint8Array(rezipPartsToArrayBuffer(new Map([
     ['[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/footnotes.xml" ContentType="${OFFICE_DOC}.wordprocessingml.footnotes+xml"/><Override PartName="/word/document.xml" ContentType="${OFFICE_DOC}.wordprocessingml.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="${OFFICE_DOC}.wordprocessingml.comments+xml"/></Types>`)],
     ['_rels/.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`)],
@@ -52,7 +56,7 @@ function docx(body: string): Uint8Array {
     ['word/footnotes.xml', toBytes(`<w:footnotes xmlns:w="${W}"><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>footnote</w:t></w:r></w:p></w:footnote></w:footnotes>`)],
     ['word/media/image1.png', PNG],
     ['word/comments.xml', toBytes(`<w:comments xmlns:w="${W}"><w:comment w:id="5" w:author="Lin" w:date="2025-03-04T05:06:07Z" w:initials="L"><w:p><w:r><w:t>note body</w:t></w:r></w:p></w:comment></w:comments>`)],
-    ['word/document.xml', toBytes(documentXml(body))],
+    ['word/document.xml', toBytes(xml)],
   ])));
 }
 
@@ -128,7 +132,7 @@ async function resolvedAndSaved(bytes: Uint8Array, change: Change, resolution: '
 
 async function seededBoth(bytes: Uint8Array): Promise<[YrsSession, YrsSession]> {
   const engine = await opened(bytes);
-  const projected = await createYrsSession({ clientId: (clientId += 1) });
+  const projected = openedAsSet(await createYrsSession({ clientId: (clientId += 1) }));
   sessions.push(projected);
   documentToYrs(projected, await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false }));
   return [engine, projected];
@@ -307,6 +311,18 @@ describe('a line break and a comment reference inside a tracked change', () => {
     }
   });
 
+  it('an equation inside a tracked insertion stays after typing elsewhere in the paragraph', async () => {
+    const source = paragraph(tracked(INS, `${t('left')}${MATH}${t('right')}`));
+    const xml = part(await typedAndSaved(docx(source), 'X'), 'word/document.xml');
+    expect(render(body(xml))).toBe('XHeadleftright tail');
+    expect(trackedContent(xml, INS).raw).toMatch(/left.*<m:oMath\b.*right/);
+    expect(count(xml, /<m:oMath\b/g)).toBe(1);
+  });
+});
+
+(readFieldsInChanges ? describe : describe.skip)('an equation inside a tracked change', () => {
+  beforeEach(() => readFieldsInChanges!(true));
+  afterEach(() => readFieldsInChanges!(false));
 
   for (const change of [INS, DEL, MOVE_TO] as const) {
     it(`an equation inside a tracked ${change.tag} stays between its text`, async () => {
@@ -682,6 +698,721 @@ describe('a line break and a comment reference inside a tracked change', () => {
   });
 });
 
+describe('a change inside a hyperlink, in a document others can have open', () => {
+  for (const change of [INS, DEL, MOVE_FROM, MOVE_TO]) {
+    for (const [place, text] of [['alone in the link', ''], ['beside other text of the link', t('known ')]] as const) {
+      it(`stays in the file in w:${change.tag} ${place} after typing in its line`, async () => {
+        const link = `<w:hyperlink w:anchor="top">${text}${tracked(change, textFor(change)('new'))}</w:hyperlink>`;
+        const xml = part(await typedAndSaved(docx(paragraph(link)), 'X'), 'word/document.xml');
+        expect(xml).toContain(link);
+        expect(xml).toContain('XHead');
+      });
+    }
+  }
+});
+
+describe('what a document others can have open leaves out of a tracked change', () => {
+  const code = (result: string, instruction = 'instrText') => run('<w:fldChar w:fldCharType="begin"/>') + run(`<w:${instruction} xml:space="preserve"> PAGEREF top </w:${instruction}>`) +
+    run('<w:fldChar w:fldCharType="separate"/>') + result + run('<w:fldChar w:fldCharType="end"/>');
+  const link = (inner: string) => `<w:hyperlink w:anchor="top">${inner}</w:hyperlink>`;
+  const TABLE = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p w14:paraId="1A2B3C02">${t('Cell')}</w:p></w:tc></w:tr></w:tbl>`;
+  const LINES = {
+    'a field in an insertion': tracked(INS, `${t('see ')}${code(t('12'))}${t(' there')}`),
+    'only a field in an insertion': tracked(INS, code(t('12'))),
+    'a simple field in an insertion': tracked(INS, `${t('see ')}<w:fldSimple w:instr=" PAGE ">${t('12')}</w:fldSimple>`),
+    'a field in a deletion': tracked(DEL, `${dt('see ')}${code(dt('12'), 'delInstrText')}`),
+    'a link with a field in an insertion': tracked(INS, link(`${t('see ')}${code(t('12'))}`)),
+    'a link around an insertion': link(`${t('see ')}${tracked(INS, t('12'))}`),
+    'a link around a deletion and an insertion': link(tracked(DEL, dt('11')) + tracked(INS, t('12'))),
+    'a deletion in an insertion': tracked(INS, `${t('see ')}${tracked(DEL, dt('12'))}`),
+    'an equation in an insertion': tracked(INS, `${t('see ')}${MATH}`),
+  };
+  const withTable = (line: string) => docx(`${paragraph(line)}${TABLE}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`);
+  const center = (session: YrsSession) => session.setTableProperties({ story: 'body', tableIndex: 0 }, { justification: 'center' });
+  const documentOf = async (session: YrsSession) => part(await save(session), 'word/document.xml');
+
+  for (const [name, line] of Object.entries(LINES)) {
+    it(`${name} stays in the file when a table elsewhere is changed`, async () => {
+      const bytes = withTable(line);
+      const session = await opened(bytes);
+      center(session);
+      const late = await createYrsSession({ clientId: (clientId += 1) });
+      sessions.push(late);
+      late.openDocx(bytes, false);
+      late.loadState(session.encodeState());
+      const again = await opened(await save(session));
+      again.setTableProperties({ story: 'body', tableIndex: 0 }, { justification: 'right' });
+      for (const [who, from] of [['editor', session], ['late', late], ['again', again]] as const) {
+        const xml = await documentOf(from);
+        expect(xml, who).toContain(line);
+        expect(xml, who).toMatch(/<w:tblPr>.*<w:jc w:val="(?:center|right)"\/>/);
+      }
+    });
+  }
+
+  /** The words of the first paragraph with the changes, links and fields around them, however its runs are cut. */
+  const shape = (xml: string) => [...xml.slice(xml.indexOf('<w:p '), xml.indexOf('</w:p>'))
+    .matchAll(/<(\/?)(w:(?:ins|del|hyperlink|fldChar|fldSimple|instrText|delInstrText)|m:oMath)\b[^>]*>|<w:(?:t|delText)\b[^>]*>([^<]*)</g)]
+    .map(([, end, name, text]) => text ?? `<${end}${name}>`).join('').replace(/<\/(w:\w+)><\1>/g, '');
+
+  for (const [name, line] of Object.entries(LINES)) {
+    for (const [mode, suggesting] of MODES) {
+      it(`${name} stays in the file after typing in its line, ${mode}`, async () => {
+        const source = paragraph(line);
+        const typed = suggesting ? '<w:ins>X</w:ins>Head' : 'XHead';
+        expect(shape(part(await typedAndSaved(docx(source), 'X', suggesting), 'word/document.xml'))).toBe(shape(source).replace('Head', typed));
+      });
+    }
+  }
+
+  const HELD = { 'a field in an insertion': tracked(INS, code(t('12'))), 'a link around an insertion': link(tracked(INS, t('12'))) };
+  /** The opening of a document is only proven where it holds more lines than were added. */
+  const MORE = ['1A2B3C21', '1A2B3C22', '1A2B3C23'].map(id => `<w:p w14:paraId="${id}">${t('More')}</w:p>`).join('');
+  const lineAt = (offset: number) => ({ story: 'body', paraId: '1A2B3C01', offset });
+  const remove = (session: YrsSession, from: number, to: number) =>
+    session.deleteRange({ story: 'body', start: { paraId: '1A2B3C01', offset: from }, end: { paraId: '1A2B3C01', offset: to } });
+  const lines = (xml: string) => [...xml.matchAll(/<w:p [^>]*?(?:\/>|>.*?<\/w:p>)/g)].map(([line]) => shape(`${line}</w:p>`));
+  /** Expects the lines `whole` of `bytes` after `edit`, saved, saved again, by somebody who joins, and opened again. */
+  const expectSaved = async (bytes: Uint8Array, edit: (session: YrsSession) => void, whole: string[]) => {
+    const session = await opened(bytes);
+    edit(session);
+    const late = await createYrsSession({ clientId: (clientId += 1) });
+    sessions.push(late);
+    late.openDocx(bytes, false);
+    late.loadState(session.encodeState());
+    const again = await opened(await save(session));
+    for (const [who, from] of [['editor', session], ['saved twice', session], ['late', late], ['reopened', again]] as const) {
+      expect(lines(await documentOf(from)), who).toEqual(whole);
+    }
+  };
+  /** What an edit makes of the lines of a document, `_` standing for what is left out of the first. */
+  const EDITS: Array<[string, string, (session: YrsSession) => void, string[]]> = [
+    ['the words in front typed once more', 'Head _ tail', session => session.insertText(lineAt(0), 'Head '), ['Head Head _ tail']],
+    ['the words behind typed once more', 'Head _ tail', session => session.insertText(lineAt(10), ' tail'), ['Head _ tail tail']],
+    ['a letter typed where it stands', 'Head _ tail', session => session.insertText(lineAt(5), 'X'), ['Head _X tail']],
+    ['the letter in front deleted', 'Head _ tail', session => remove(session, 4, 5), ['Head_ tail']],
+    ['the letter behind deleted', 'Head _ tail', session => remove(session, 5, 6), ['Head _tail']],
+    ['both letters deleted', 'Head _ tail', session => remove(session, 4, 6), ['Headtail']],
+    ['both letters deleted and typed again, as in the file', 'Head _ tail', session => { remove(session, 4, 6); session.insertText(lineAt(4), '  '); }, ['Head _ tail']],
+    ['both letters deleted and typed again in an edited line', 'Head _ tail', session => { remove(session, 4, 6); session.insertText(lineAt(4), '  '); session.insertText(lineAt(10), '!'); }, ['Head  tail!']],
+    ['the line emptied', 'Head _ tail', session => remove(session, 0, 10), ['']],
+    ['Enter in front of it', 'Head _ tail', session => session.splitParagraph(lineAt(2)), ['He', 'ad _ tail']],
+    ['Enter where it stands', 'Head _ tail', session => session.splitParagraph(lineAt(5)), ['Head _', ' tail']],
+    ['Enter behind it', 'Head _ tail', session => session.splitParagraph(lineAt(7)), ['Head _ t', 'ail']],
+    ['the next line joined', 'Head _ tail', session => session.mergeParagraphs('body', '1A2B3C01'), ['Head _ tailNext']],
+    ['a letter typed, at the start of the line', '_tail', session => session.insertText(lineAt(4), 'X'), ['_tailX']],
+    ['the first letter deleted, at the start of the line', '_tail', session => remove(session, 0, 1), ['_ail']],
+    ['a letter typed, at the end of the line', 'Head_', session => session.insertText(lineAt(0), 'X'), ['XHead_']],
+    ['the last letter deleted, at the end of the line', 'Head_', session => remove(session, 3, 4), ['Hea_']],
+    ['a letter typed, alone in the line', '_', session => session.insertText(lineAt(0), 'X'), ['X_']],
+    ['Enter, alone in the line', '_', session => session.splitParagraph(lineAt(0)), ['_', '']],
+    ['the line deleted, alone in it', '_', session => session.deleteRange({ story: 'body', start: { paraId: '1A2B3C01', offset: 0 }, end: { paraId: '1A2B3C03', offset: 0 } }), ['Next']],
+  ];
+  for (const [held, inner] of Object.entries(HELD)) {
+    it(`${held} does not come back beside what a colleague types while its neighbours are deleted`, async () => {
+      const bytes = docx(`<w:p w14:paraId="1A2B3C01">${t('Head ')}${inner}${t(' tail')}</w:p>${MORE}`);
+      const session = await opened(bytes);
+      const colleague = await createYrsSession({ clientId: (clientId += 1) });
+      sessions.push(colleague);
+      colleague.openDocx(bytes, false);
+      colleague.loadState(session.encodeState());
+      colleague.insertText(lineAt(5), '  ');
+      colleague.insertText(lineAt(12), '!');
+      remove(session, 4, 6);
+      session.applyUpdate(colleague.encodeStateAsUpdate(session.encodeStateVector()));
+      colleague.applyUpdate(session.encodeStateAsUpdate(colleague.encodeStateVector()));
+      for (const from of [session, colleague]) expect(lines(await documentOf(from))).toEqual(['Head  tail!', 'More', 'More', 'More']);
+    });
+
+    for (const [name, line, edit, expected] of EDITS) {
+      it(`${held} goes with the letters around it: ${name}`, async () => {
+        const [front, behind] = line.split('_') as [string, string];
+        const bytes = docx(`<w:p w14:paraId="1A2B3C01">${front && t(front)}${inner}${behind && t(behind)}</w:p><w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>${MORE}`);
+        const whole = expected.map(text => text.replace('_', shape(`<w:p >${inner}</w:p>`)));
+        if (!whole[0]!.includes('Next')) whole.push('Next');
+        whole.push('More', 'More', 'More');
+        await expectSaved(bytes, edit, whole);
+      });
+    }
+  }
+
+  const [BEGIN, SEPARATE, END] = ['begin', 'separate', 'end'].map(kind => run(`<w:fldChar w:fldCharType="${kind}"/>`)) as [string, string, string];
+  /** `{` begins a field in one change, `}` ends it in another. */
+  const PARTS = { '{': tracked(INS, `${BEGIN}${run('<w:instrText xml:space="preserve"> DATE </w:instrText>')}${SEPARATE}`), '}': tracked(INS, END) };
+  const second = (offset: number) => ({ story: 'body', paraId: '1A2B3C04', offset });
+  const PARTED: Array<[string, string[], (session: YrsSession) => void, string[]]> = [
+    ['a letter typed in front of it', ['{May} tail'], session => session.insertText(lineAt(0), 'X'), ['X{May} tail']],
+    ['a letter typed into what it shows', ['{May} tail'], session => session.insertText(lineAt(1), 'X'), ['MXay tail']],
+    ['a letter of what it shows deleted', ['{May} tail'], session => remove(session, 0, 1), ['ay tail']],
+    ['all it shows deleted', ['{May} tail'], session => remove(session, 0, 3), [' tail']],
+    ['one of two in the line deleted', ['A{x}B{y}C'], session => remove(session, 1, 2), ['AB{y}C']],
+    ['a letter typed ahead of its beginning', ['Head {', '}Next'], session => session.insertText(lineAt(0), 'X'), ['XHead ', 'Next']],
+    ['a letter typed at the end of its first line', ['Head {', '}Next'], session => session.insertText(lineAt(5), 'X'), ['Head X', 'Next']],
+    ['a letter typed at the start of its last line', ['Head {', '}Next'], session => session.insertText(second(0), 'X'), ['Head ', 'XNext']],
+    ['a letter typed in a last line that holds nothing else', ['Head {', '}'], session => session.insertText(second(0), 'X'), ['Head ', 'X']],
+    ['both lines edited', ['Head {', '}Next'], session => { session.insertText(lineAt(0), 'X'); session.insertText(second(4), 'X'); }, ['XHead ', 'NextX']],
+    ['its lines joined', ['Head {', '}Next'], session => session.mergeParagraphs('body', '1A2B3C01'), ['Head Next']],
+    ['its last line deleted', ['Head {', '}Next'], session => session.deleteRange({ story: 'body', start: { paraId: '1A2B3C04', offset: 0 }, end: { paraId: '1A2B3C21', offset: 0 } }), ['Head ']],
+  ];
+  for (const [name, source, edit, expected] of PARTED) {
+    it(`a field that begins in one change and ends in another stays whole or goes: ${name}`, async () => {
+      const inner = (line: string) => line.split(/([{}])/).filter(Boolean).map(text => PARTS[text as keyof typeof PARTS] ?? t(text)).join('');
+      const bytes = docx(`${source.map((line, at) => `<w:p w14:paraId="${['1A2B3C01', '1A2B3C04'][at]}">${inner(line)}</w:p>`).join('')}${MORE}`);
+      await expectSaved(bytes, edit, [...expected.map(line => shape(`<w:p >${inner(line)}</w:p>`)), 'More', 'More', 'More']);
+    });
+  }
+
+  for (const alone of readFieldsInChanges ? [false, true] : [false]) {
+    it(`an inserted table of contents stays one when a table elsewhere is changed, ${alone ? 'one person alone' : 'shared'}`, async () => {
+      const [begin, separate, end] = ['begin', 'separate', 'end'].map(kind => run(`<w:fldChar w:fldCharType="${kind}"/>`));
+      const lines = [
+        `${begin}${run('<w:instrText xml:space="preserve"> TOC \\o "1-3" </w:instrText>')}${separate}${link(`${t('One ')}${code(t('1'))}`)}`,
+        link(`${t('Two ')}${code(t('2'))}`), end!,
+      ].map((line, index) => `<w:p w14:paraId="1A2B3C1${index}">${tracked(INS, line)}</w:p>`);
+      readFieldsInChanges?.(alone);
+      try {
+        const session = await opened(docx(`${lines.join('')}${TABLE}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`));
+        center(session);
+        const xml = await documentOf(session);
+        for (const line of lines) expect(xml).toContain(line);
+        session.insertText({ story: 'body', paraId: '1A2B3C12', offset: 0 }, 'X');
+        const edited = await documentOf(session);
+        expect(count(edited, /w:fldCharType="begin"/g)).toBe(count(edited, /w:fldCharType="end"/g));
+      } finally {
+        readFieldsInChanges?.(false);
+      }
+    });
+  }
+
+  it('brings no mark back that a save writes beside another line, and no half of one', async () => {
+    const simple = `<w:fldSimple w:instr=" PAGE ">${t('12')}</w:fldSimple>`;
+    const next = (inner: string) => `<w:p w14:paraId="1A2B3C04">${inner}</w:p>`;
+    const [begin, end] = ['begin', 'end'].map(kind => run(`<w:fldChar w:fldCharType="${kind}"/>`)) as [string, string];
+    const half = '<w:bookmarkStart w:id="8" w:name="half"/>';
+    for (const [name, first, second, opening, closing] of [
+      ['a page break', tracked(INS, `${simple}${run('<w:br w:type="page"/>')}`), t('After'), /<w:br w:type="page"\/>/g, /<w:tbl>/g],
+      ['a field that ends outside the change', tracked(INS, `${begin}${run('<w:instrText> TOC </w:instrText>')}`), `${t('Two')}${end}`, /w:fldCharType="begin"/g, /w:fldCharType="end"/g],
+      ['a field that begins outside the change', `${begin}${run('<w:instrText> TOC </w:instrText>')}`, tracked(INS, `${t('Two')}${end}`), /w:fldCharType="begin"/g, /w:fldCharType="end"/g],
+      ['a bookmark that ends in the next line', tracked(INS, `${simple}${half}`), tracked(INS, `${t('Two')}<w:bookmarkEnd w:id="8"/>`), /<w:bookmarkStart\b/g, /<w:bookmarkEnd\b/g],
+    ] as const) {
+      const session = await opened(docx(`${paragraph(first)}${next(second)}${TABLE}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`));
+      center(session);
+      const xml = await documentOf(session);
+      expect(count(xml, opening), name).toBe(count(xml, closing));
+    }
+  });
+
+  it('keeps a change with a bookmark inside a link when its line and a table are edited', async () => {
+    const marks = (id: number, name: string, inner: string) => `<w:bookmarkStart w:id="${id}" w:name="${name}"/>${inner}<w:bookmarkEnd w:id="${id}"/>`;
+    const inside = link(tracked(INS, marks(1, 'in', t('new'))));
+    const session = await opened(withTable(`${inside}${marks(0, 'out', t('Behind'))}`));
+    session.insertText({ story: 'body', paraId: '1A2B3C01', offset: 0 }, 'X');
+    center(session);
+    const xml = await documentOf(session);
+    expect(xml).toContain(inside);
+    expect(xml).toContain('XHead');
+    expect(xml).toContain('Behind');
+    expect(xml).toMatch(/<w:jc w:val="center"\/>/);
+    expect(count(xml, /<w:bookmarkStart\b[^>]*w:name="(?:in|out)"/g)).toBe(2);
+    expect(count(xml, /<w:bookmarkEnd\b/g)).toBe(2);
+  });
+
+  const COLUMN = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+  it('stays in the lines around a table that gets a new column, and beneath it', async () => {
+    for (const [name, inner] of Object.entries(HELD)) {
+      const held = (id: string) => `<w:p w14:paraId="${id}">${t('Head ')}${inner}${t(' tail')}</w:p>`;
+      for (const typed of ['', 'X']) {
+        const session = await opened(docx(`${held('1A2B3C01')}${TABLE}${held('1A2B3C04')}${MORE}`));
+        session.insertColumn(COLUMN, 'right');
+        if (typed) session.insertText(second(0), typed);
+        const saved = lines(await documentOf(session)).filter(line => line.includes('tail'));
+        const whole = shape(held('1A2B3C01'));
+        expect(saved, `${name} ${typed}`).toEqual([whole, `${typed}${whole}`]);
+      }
+    }
+  });
+
+  it('stays in a line that reads as before, saved from the records of its edits', async () => {
+    for (const [name, inner] of Object.entries(HELD)) {
+      const session = await opened(docx(`${paragraph(inner)}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>${MORE}`));
+      remove(session, 0, 1);
+      session.insertText(lineAt(0), 'H');
+      const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false, useLocalProvenance: true });
+      expect(lines(part(new Uint8Array(bytes), 'word/document.xml'))[0], name).toBe(shape(paragraph(inner)));
+    }
+  });
+
+  it('leaves out a field of two lines that accepting the deletion of a line end joins', async () => {
+    const mark = `<w:pPr><w:rPr>${open(DEL).replace(/>$/, '/>')}</w:rPr></w:pPr>`;
+    const first = `<w:p w14:paraId="1A2B3C01">${mark}${t('Head ')}${PARTS['{']}</w:p>`, last = `<w:p w14:paraId="1A2B3C04">${PARTS['}']}${t('Next')}</w:p>`;
+    const session = await opened(docx(`${first}${last}${MORE}`));
+    for (const { revisionId } of session.listRevisions()) session.acceptChange({ revisionId });
+    expect(lines(await documentOf(session))[0]).toBe('Head Next');
+  });
+
+  it('puts nothing behind a field that stood inside its code or was its only separator', async () => {
+    const mark = (kind: string) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`;
+    const code = '<w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r>';
+    for (const inner of [tracked(INS, mark('separate')) + t('1'), HELD['a field in an insertion'] + mark('separate') + t('yes')]) {
+      const session = await opened(docx(`<w:p w14:paraId="1A2B3C01">${t('Page ')}${mark('begin')}${code}${inner}${mark('end')}</w:p>${MORE}`));
+      session.splitParagraph(lineAt(2));
+      const xml = await documentOf(session);
+      const marks = [...xml.matchAll(/w:fldCharType="(\w+)"/g)].map(([, kind]) => kind);
+      expect([marks[0], marks.at(-1), marks.length]).toEqual(['begin', 'end', marks.includes('separate') ? 3 : 2]);
+      expect(xml.slice(xml.lastIndexOf('w:fldCharType="end"'), xml.indexOf('More'))).not.toMatch(/<w:ins\b/);
+    }
+  });
+
+  it('brings no field back without its code, and no half of a bookmark into a line somebody edited', async () => {
+    const mark = (kind: string) => tracked(INS, run(`<w:fldChar w:fldCharType="${kind}"/>`));
+    const code = run('<w:instrText xml:space="preserve"> DATE </w:instrText>');
+    const nested = (inner: string) => tracked(INS, tracked(INS, inner));
+    // The code plain in the line, and held back with half a bookmark.
+    for (const between of [code, `${nested(`<w:bookmarkStart w:id="8" w:name="half"/>${code}`)}${nested('<w:bookmarkEnd w:id="8"/>')}`]) {
+      const field = await opened(docx(`<w:p w14:paraId="1A2B3C01">${t('Head ')}${mark('begin')}${between}${mark('separate')}${t('May')}${mark('end')}</w:p>${MORE}`));
+      field.insertText(lineAt(0), 'X');
+      const saved = await documentOf(field);
+      expect(saved.includes('w:fldChar ')).toBe(saved.includes(' DATE '));
+      expect(lines(saved)[0]).toContain('XHead');
+    }
+
+    const half = tracked(INS, `<w:bookmarkStart w:id="8" w:name="half"/><w:fldSimple w:instr=" PAGE ">${t('12')}</w:fldSimple>`);
+    const marked = `<w:p w14:paraId="1A2B3C01">${t('One')}${half}</w:p><w:p w14:paraId="1A2B3C04">${tracked(INS, `${t('Two')}<w:bookmarkEnd w:id="8"/>`)}</w:p>`;
+    for (const [table, edit] of [
+      ['', (session: YrsSession) => { session.insertText(lineAt(0), 'X'); session.insertText({ story: 'body', paraId: '1A2B3C04', offset: 0 }, 'Y'); }],
+      ['', (session: YrsSession) => { session.insertText(lineAt(0), 'X'); session.deleteRange({ story: 'body', start: { paraId: '1A2B3C04', offset: 0 }, end: { paraId: '1A2B3C21', offset: 0 } }); }],
+      [TABLE, (session: YrsSession) => { session.insertColumn(COLUMN, 'right'); }],
+      ['', (session: YrsSession) => { session.insertTable({ story: 'body', paraId: '1A2B3C23', offset: 'More'.length }, 1, 1); }],
+    ] as const) {
+      const session = await opened(docx(`${table}${marked}${MORE}`));
+      edit(session);
+      const xml = await documentOf(session);
+      expect(count(xml, /<w:bookmarkStart\b/g)).toBe(count(xml, /<w:bookmarkEnd\b/g));
+    }
+  });
+
+  it('saves whole fields only, wherever their parts stood and whatever was deleted between them', async () => {
+    const MARKS: Record<string, string> = { '{': 'begin', '|': 'separate', '}': 'end' };
+    /** `{i|x}` is a field with its code and result, `[ ]` an insertion and `( )` a deletion around a part of it. */
+    const drawn = (line: string) => {
+      let gone = false;
+      return [...line].map((at) => {
+        if (at === '[' || at === '(') { gone = at === '('; return open(gone ? DEL : INS); }
+        if (at === ']' || at === ')') { gone = false; return `</w:${at === ')' ? DEL.tag : INS.tag}>`; }
+        if (MARKS[at]) return run(`<w:fldChar w:fldCharType="${MARKS[at]}"/>`);
+        const name = `${gone ? 'del' : ''}${at === 'i' ? (gone ? 'InstrText' : 'instrText') : (gone ? 'Text' : 't')}`;
+        return run(`<w:${name} xml:space="preserve">${at === 'i' ? ' DATE ' : at}</w:${name}>`);
+      }).join('');
+    };
+    const whole = (xml: string) => {
+      const fields: boolean[] = [];
+      for (const [, kind] of xml.matchAll(/w:fldCharType="(\w+)"/g)) {
+        if (kind === 'begin') fields.push(false);
+        else if (kind === 'end' ? fields.pop() === undefined : fields.at(-1) !== false) return false;
+        else if (kind === 'separate') fields[fields.length - 1] = true;
+      }
+      return fields.length === 0;
+    };
+    const across = ['AB[{i|] [}]CD', 'AB({i|) (})CD', 'AB[{i|x] [}]CD', 'AB[{i] [|x}]CD', 'AB[{i|x] }CD'];
+    const inside = ['AB{i[{i|x]}[}]CD', 'AB{i[|]x}CD', 'AB{i[{i|x}]|x}CD', 'AB{i|x[{i|x}]x}CD', '[{i|]x[}]CD'];
+    const ACTS: Array<(session: YrsSession, ids: string[]) => void> = [
+      (session, [first]) => session.splitParagraph({ story: 'body', paraId: first!, offset: 1 }),
+      (session, [first]) => session.insertText({ story: 'body', paraId: first!, offset: 1 }, 'X'),
+      (session, [first, next]) => session.deleteRange({ story: 'body', start: { paraId: first!, offset: 1 }, end: { paraId: next!, offset: 1 } }),
+      (session, [first, next]) => session.deleteRange({ story: 'body', start: { paraId: first!, offset: 1 }, end: { paraId: next!, offset: 0 } }),
+    ];
+    for (const shape of [...across, ...inside]) for (const named of [true, false]) for (const [act, edit] of ACTS.entries()) {
+      const source = documentXml(`${shape.split(' ').map((line, at) => `<w:p w14:paraId="1A2B3C0${at + 1}">${drawn(line)}</w:p>`).join('')}${MORE}`);
+      const session = await opened(docxOf(named ? source : source.replace(/ w14:paraId="[^"]*"/g, '')));
+      edit(session, session.paragraphs('body').map(({ paraId }) => paraId));
+      const saved = await documentOf(session);
+      expect(whole(saved), `${shape} ${named ? 'with' : 'without'} IDs, act ${act}`).toBe(true);
+      if (across.slice(0, 4).includes(shape)) expect(count(saved, /w:fldChar /g), shape).toBe(0);
+    }
+
+    // A field whose separator was deleted and written anew, in the line or in the next, covers for no other one.
+    for (const shape of ['AB{i[{i|x]}[}]{i(|)[|]x}', 'AB{i[{i|x]}[}] CD{i(|)[|]x}', 'AB{i(|)[|]x} CD{i[{i|x]}[}]']) for (const [act, edit] of ACTS.slice(0, 2).entries()) {
+      const session = await opened(docx(`${shape.split(' ').map((line, at) => `<w:p w14:paraId="1A2B3C0${at + 1}">${drawn(line)}</w:p>`).join('')}${MORE}`));
+      const ids = session.paragraphs('body').map(({ paraId }) => paraId);
+      edit(session, shape.startsWith('AB{i(') ? ids.slice(1) : ids);
+      const saved = await documentOf(session);
+      expect(count(saved, /w:fldCharType="end"/g), shape).toBeGreaterThan(1);
+      for (const gone of ['ins', 'del']) expect(whole(saved.replace(new RegExp(`<w:${gone} .*?</w:${gone}>`, 'gs'), '')), `${shape}, act ${act}, without ${gone}`).toBe(true);
+    }
+  }, 30_000);
+
+  describe('a field whose parts stand in changes of their own', () => {
+    const PIECES: Record<string, string> = {
+      '{': run('<w:fldChar w:fldCharType="begin"/>'), '|': run('<w:fldChar w:fldCharType="separate"/>'), '}': run('<w:fldChar w:fldCharType="end"/>'),
+      '=': run('<w:instrText xml:space="preserve"> = </w:instrText>'), '*': '<w:bookmarkStart w:id="8" w:name="half"/>', '/': '<w:bookmarkEnd w:id="8"/>',
+      '[': open(INS), ']': '</w:ins>', '(': open(DEL), ')': '</w:del>', '<': open(INS).repeat(2), '>': '</w:ins></w:ins>',
+      '%': run('<w:br w:type="page"/>'),
+    };
+    const drawn = (shape: string) => shape.split(' ').map((line, at) => {
+      let gone = false;
+      const inner = [...line].map((at) => {
+        gone = at === '(' || gone && at !== ')';
+        return PIECES[at] ?? (gone ? dt(at) : t(at));
+      });
+      return `<w:p w14:paraId="1A2B3C0${at + 1}">${inner.join('')}</w:p>`;
+    });
+    const NAMES: Array<[RegExp, string]> = [
+      [/<w:fldChar [^>]*"begin"[^>]*>/g, '{'], [/<w:fldChar [^>]*"separate"[^>]*>/g, '|'], [/<w:fldChar [^>]*"end"[^>]*>/g, '}'],
+      [/<w:(?:instr|delInstr)Text[^>]*>[^<]*<[^>]*>/g, '='], [/<w:ins [^>]*>/g, '['], [/<\/w:ins>/g, ']'], [/<w:del [^>]*>/g, '('], [/<\/w:del>/g, ')'],
+      [/<[^>]*>/g, ''],
+    ];
+    const savedAfter = async (bytes: Uint8Array, act: (session: YrsSession, ids: string[]) => void) => {
+      const session = await opened(bytes);
+      act(session, session.paragraphs('body').map(({ paraId }) => paraId));
+      const xml = await documentOf(session);
+      return [...xml.matchAll(/<w:p[ >].*?<\/w:p>/gs)].map(([line]) => NAMES.reduce((text, [tag, name]) => text.replace(tag, name), line));
+    };
+    const typed = (bytes: Uint8Array, line: number, offset: number) =>
+      savedAfter(bytes, (session, ids) => session.insertText({ story: 'body', paraId: ids[line]!, offset }, 'X'));
+    /** Whether the fields of the `saved` lines are whole and hold all code, and none of it an `X`. */
+    const stands = (saved: string[]) => {
+      const inCode: boolean[] = [];
+      for (const at of saved.join('')) {
+        if (at === '{') inCode.push(true);
+        else if (at === '|') inCode[inCode.length - 1] = false;
+        else if (at === '}' && inCode.pop() === undefined) return false;
+        else if (at === '=' && !inCode.length || at === 'X' && inCode.includes(true)) return false;
+      }
+      return !inCode.length && count(saved.join(''), /X/g) === 1;
+    };
+
+    // As Word writes a number, a reference or a date that is inserted with changes tracked.
+    for (const field of ['[{=][|][x][}]', '[{=]|[x][}]', '[{=|][x][}]', '[{][=][|][x][}]', '[{=][|][x](y)[}]', '[{=][{=][|x}][|][}]']) {
+      it(`stays whole around a letter typed anywhere in its line: ${field}`, async () => {
+        const inside = field.replace(/[^xy]/g, '').length;
+        for (const [offset, saved] of [[0, `XA${field}B`], [1, `AX${field}B`], [1 + inside, `A${field}XB`], [2 + inside, `A${field}BX`]] as const)
+          expect((await typed(docx(`${drawn(`A${field}B`).join('')}${MORE}`), 0, offset))[0]).toBe(saved);
+      });
+    }
+
+    it('stays in the lines nobody edited, whichever way the document is saved', async () => {
+      const FIELDS = ['[{=][|][x][}]', '[{=]|[x][}]', '[{=|][x][}]', '[{][=][|][x][}]', '[{=][|][x](y)[}]', '[{=][{=][|x}][|][}]', '[{=]|[x]}'];
+      const others = FIELDS.map(field => `A${field}B`);
+      const bytes = docx(`${drawn(`${others.slice(0, 3).join(' ')} C[{=]|[xy][}]D ${others.slice(3).join(' ')}`).join('')}${MORE}`);
+      const edited = (ids: string[], offset: number) => ({ story: 'body', paraId: ids[3]!, offset });
+      const last = (ids: string[]) => ({ story: 'body', paraId: ids.at(-1)!, offset: 'More'.length });
+      for (const [name, act] of [
+        ['a letter', (session, ids) => session.insertText(edited(ids, 2), 'X')],
+        ['Enter inside a field', (session, ids) => session.splitParagraph(edited(ids, 2))],
+        ['Enter in front of one', (session, ids) => session.splitParagraph(edited(ids, 1))],
+        ['a new table', (session, ids) => session.insertTable(last(ids), 1, 1)],
+        ['a new table and a letter', (session, ids) => { session.insertTable(last(ids), 1, 1); session.insertText(edited(ids, 2), 'X'); }],
+      ] as Array<[string, (session: YrsSession, ids: string[]) => void]>) {
+        const saved = await savedAfter(bytes, act);
+        expect(others.map(line => saved.includes(line)), name).toEqual(others.map(() => true));
+      }
+    });
+
+    it('comes back with all of its code or not at all, and never without a letter somebody typed', async () => {
+      for (const shape of ['A[{=]<*></> <=>[|]May[}]', 'A[{=]<*></>[{={=|]1[}]<=>[|]2[}][|]2[}]', 'A[{=] <=> [|]May[}]B', 'A[{=]B [|][}]C', 'A{=|[x](y)}B']) {
+        const lines = drawn(shape);
+        const bytes = docx(`${lines.join('')}${MORE}`);
+        const shown = shape.split(' ').map(line => line.replace(/\W|_/g, '').length);
+        for (const line of lines.keys()) for (let offset = 0; shown[line] && offset <= shown[line]; offset += 1) {
+          expect(stands(await typed(bytes, line, offset)), `${shape} ${line}:${offset}`).toBe(true);
+        }
+      }
+    });
+
+    it('leaves no change open around text whose own change was decided', async () => {
+      for (const [field, decision] of [
+        ['[{=][|][x][}]', 'accept'], ['[{=]|[x][}]', 'accept'], ['[{=|][x][}]', 'accept'], ['[{][=][|][x][}]', 'accept'],
+        ['({=|)(x)(})', 'reject'], ['({=)(|)(x)(})', 'reject'], ['({=)|(x)(})', 'reject'],
+      ] as const) {
+        const saved = await savedAfter(docx(`${drawn(`A${field}B`).join('')}${MORE}`), (session) => {
+          for (const { revisionId } of session.listRevisions()) session[`${decision}Change`]({ revisionId });
+        });
+        expect(saved[0], field).toBe('AxB');
+      }
+    });
+
+    it('brings nothing back without the change around it where a page break stands beside it', async () => {
+      for (const line of ['(%{=|x})', '[%{=|x}]', '[%(x)]', '(%{=|x}%)']) {
+        const saved = await typed(docx(`${drawn(line).join('')}${MORE}`), 0, 0);
+        expect(saved.join(' / '), line).not.toMatch(/[{|}=x]/);
+        expect(saved[0], line).toContain('X');
+      }
+    });
+
+    it('goes when something new stands between two of its lines', async () => {
+      const at = (paraId: string, offset: number) => ({ story: 'body', paraId, offset });
+      const type = (session: YrsSession) => session.insertText(at(session.paragraphs('body')[1]!.paraId, 0), 'X');
+      const ACTS: Array<[string, (session: YrsSession, ids: string[]) => void]> = [
+        ['Enter behind its first line', (session, [first]) => { session.splitParagraph(at(first!, 1)); type(session); }],
+        ['Enter ahead of its last line', (session, [, last]) => { session.splitParagraph(at(last!, 0)); type(session); }],
+        ['a table', (session, [first]) => {
+          const story = session.insertTable(at(first!, 1), 1, 1).createdStoryIds[0]!;
+          session.insertText({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 }, 'X');
+        }],
+      ];
+      // A whole field in the code of another, whose own beginning stands in no change.
+      const nested = await savedAfter(docx(`${drawn('A{= [{=|x}] [|]y[}]B').join('')}${MORE}`), (session, ids) =>
+        session.insertTable(at(ids.at(-1)!, 'More'.length), 1, 1));
+      expect(nested.slice(0, 3).join(' / ')).not.toContain('x');
+      for (const shape of ['A[{=] [|]x[}]B', 'A[{=] [=|]x[}]B', 'A[{=|] x[}]B', 'A[{=|]x y[}]B']) for (const [name, act] of ACTS) {
+        const saved = (await savedAfter(docx(`${drawn(shape).join('')}${MORE}`), act)).join(' / ');
+        expect(count(saved, /X/g), `${shape} ${name}: ${saved}`).toBe(1);
+        expect(saved, `${shape} ${name}`).not.toMatch(/[{|}=]/);
+      }
+    });
+  });
+
+  it('puts no typed letter into the code of a field whose parts stand in several changes', async () => {
+    const mark = (kind: string) => run(`<w:fldChar w:fldCharType="${kind}"/>`);
+    const begin = tracked(INS, `${mark('begin')}${run('<w:instrText xml:space="preserve"> DATE </w:instrText>')}`);
+    for (const shown of [t('12'), '']) for (const between of ['', '<w:r></w:r>']) {
+      const field = `${begin}${between}${tracked(INS, `${mark('separate')}${shown}${mark('end')}`)}`;
+      const bytes = docx(`<w:p w14:paraId="1A2B3C01">${t('AB')}${field}${t('CD')}</w:p>${MORE}`);
+      for (const act of ['a letter', 'Enter'] as const) for (let offset = 0; offset <= (shown ? 6 : 4); offset += 1) {
+        const session = await opened(bytes);
+        if (act === 'Enter') session.splitParagraph(lineAt(offset));
+        else session.insertText(lineAt(offset), 'X');
+        const xml = await documentOf(session);
+        const code = [...xml.matchAll(/w:fldCharType="begin".*?w:fldCharType="separate"/gs)].map(([code]) => code);
+        expect(code, `${act} at ${offset}`).toHaveLength(shown && offset === 3 ? 0 : 1);
+        expect(code.join(''), `${act} at ${offset}`).not.toMatch(/<w:t(?: [^>]*)?>[^<]|<\/w:p>/);
+      }
+    }
+  });
+
+  it('leaves a field out where the letters beside both its parts were deleted with the line end between them', async () => {
+    const line = (n: number, inner: string) => `<w:p w14:paraId="1A2B3C0${n}">${inner}</w:p>`;
+    const bytes = docx(`${line(1, t('AB') + PARTS['{'])}${line(4, PARTS['}'] + t('CD'))}${MORE}`);
+    for (const [from, to, left] of [[2, 0, 'ABCD'], [1, 1, 'AD'], [1, 0, 'ACD'], [2, 1, 'ABD']] as const) {
+      const session = await opened(bytes);
+      session.deleteRange({ story: 'body', start: { paraId: '1A2B3C01', offset: from }, end: { paraId: '1A2B3C04', offset: to } });
+      const [saved] = lines(await documentOf(session));
+      expect(saved).toBe(left);
+    }
+  });
+
+  it('goes with the insertion that holds more, and with the letters once it is accepted', async () => {
+    const insertion = (inner: string) => tracked(INS, inner), field = code(t('12'));
+    const bytes = docx(`<w:p w14:paraId="1A2B3C01">${t('A')}${insertion(`${field}${t('BC')}`)}</w:p><w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>${MORE}`);
+    const at = (inner: string) => shape(`<w:p >${inner}</w:p>`);
+    const entered = await opened(bytes);
+    entered.splitParagraph(lineAt(1));
+    expect(lines(await documentOf(entered)).slice(0, 2)).toEqual(['A', at(insertion(`${field}${t('BC')}`))]);
+    const accepted = await opened(bytes);
+    accepted.acceptChange({ revisionId: accepted.listRevisions()[0]!.revisionId });
+    remove(accepted, 1, 2);
+    accepted.insertText(lineAt(1), 'X');
+    expect(lines(await documentOf(accepted))[0]).toBe(at(`${t('A')}${field}${t('XC')}`));
+  });
+
+  it('keeps no half of a field in a new line of a document without the namespace of paragraph IDs', async () => {
+    const line = `${PARTS['{']}${t('xy')}${PARTS['}']}`;
+    const bare = documentXml(`<w:p>${line}</w:p>${MORE}`).replace(/ w14:paraId="[^"]*"/g, '').replace(/ xmlns:w14="[^"]*"/, '');
+    const session = await opened(docxOf(bare));
+    session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 1 });
+    const xml = await documentOf(session);
+    expect(count(xml, /w:fldCharType="begin"/g)).toBe(count(xml, /w:fldCharType="end"/g));
+    expect(xml).toMatch(/>x<.*<w:p\b.*>y</s);
+  });
+
+  it('does not bring back the old line of a control that got a value, nor one deleted with its table', async () => {
+    const inner = HELD['a link around an insertion'];
+    const control = `<w:sdt><w:sdtPr><w:id w:val="42"/><w:dropDownList><w:listItem w:displayText="Alpha" w:value="Alpha"/></w:dropDownList></w:sdtPr><w:sdtContent><w:p w14:paraId="1A2B3C01">${t('Alpha')}${inner}</w:p></w:sdtContent></w:sdt>`;
+    const chosen = await opened(docx(`${control}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>${MORE}`));
+    chosen.setContentControlValue('42', { kind: 'dropdown', value: 'Alpha' });
+    expect(lines(await documentOf(chosen))[0]).toBe('Alpha');
+
+    const two = control.replace('</w:sdtContent>', `<w:p w14:paraId="1A2B3C04">${t('Beta')}</w:p></w:sdtContent>`).replace('</w:dropDownList>', '<w:listItem w:displayText="Bravo" w:value="Bravo"/></w:dropDownList>');
+    const edited = await opened(docx(`${two}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>${MORE}`));
+    const { story } = edited.storyIds().flatMap(story => edited.paragraphs(story).map(({ paraId }) => ({ story, paraId }))).find(({ paraId }) => paraId === '1A2B3C01')!;
+    // As many letters as the value has, so that only the control tells its old line.
+    edited.deleteRange({ story, start: { paraId: '1A2B3C01', offset: 0 }, end: { paraId: '1A2B3C01', offset: 1 } });
+    edited.insertText({ story, paraId: '1A2B3C01', offset: 0 }, 'X');
+    edited.setContentControlValue('42', { kind: 'dropdown', value: 'Bravo' });
+    const bravo = await documentOf(edited);
+    expect(bravo).toMatch(/<w:t(?: [^>]*)?>Bravo<\/w:t>/);
+    expect(bravo).not.toMatch(/<w:ins\b|<w:hyperlink\b/);
+
+    const twice = `<w:p w14:paraId="1A2B3C02">${t('Cell')}</w:p>`;
+    const deleted = await opened(docx(`${TABLE.replace(t('Cell'), `${t('Cell')}${inner}`)}${twice}${MORE}`));
+    deleted.deleteTable(COLUMN);
+    const { paraId } = deleted.paragraphs('body')[0]!;
+    deleted.formatRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 4 } }, { bold: true });
+    const xml = await documentOf(deleted);
+    expect(lines(xml)[0]).toBe('Cell');
+    expect(xml).toMatch(/<w:b\/>.{0,80}Cell/);
+  });
+
+  it('goes with the letters around it inside a link, a change of several authors and one that holds more', async () => {
+    const parted = link(`${t('a')}${PARTS['{']}${t('x')}${PARTS['}']}${t('b')}`);
+    const quoted = tracked({ ...DEL, author: "O'Neil" } as unknown as Change, `${run('<w:delText xml:space="preserve">A </w:delText>')}${code(run('<w:delText>12</w:delText>'), 'delInstrText')}${run('<w:delText xml:space="preserve"> B</w:delText>')}`);
+    const more = `${t('A')}${tracked(INS, `${code(t('12'))}${t('B')}`)}`;
+    const typed = (session: YrsSession) => session.insertText(lineAt(0), 'X');
+    for (const [name, line, edit, expected] of [
+      ['two changes in a link', parted, typed, `X${shape(`<w:p >${parted}</w:p>`)}`],
+      ['two changes in a link, the first deleted with what they show', parted, (session: YrsSession) => remove(session, 0, 2), shape(`<w:p >${link(t('b'))}</w:p>`)],
+      ['an author with an apostrophe', `${t('Head ')}${quoted}`, typed, `XHead ${shape(`<w:p >${quoted}</w:p>`)}`],
+      ['an insertion that shows more', more, typed, `X${shape(`<w:p >${more}</w:p>`)}`],
+    ] as const) {
+      const bytes = docx(`<w:p w14:paraId="1A2B3C01">${line}</w:p><w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>${MORE}`);
+      const session = await opened(bytes);
+      edit(session);
+      const xml = await documentOf(session);
+      expect(lines(xml)[0], name).toBe(expected);
+      if (line === more) expect(count(xml, /<w:ins\b/g), name).toBe(1);
+    }
+  });
+
+  for (const decision of ['accept', 'reject'] as const) {
+    it(`stays in a table whose other changes are decided, ${decision}`, async () => {
+      for (const [name, inner] of Object.entries(HELD)) {
+        const row = (mark: string, line: string) => `<w:tr>${mark}<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${line}</w:tc></w:tr>`;
+        const mark = `<w:trPr>${open(INS).replace(/>$/, '/>')}</w:trPr>`;
+        const rows = row('', `<w:p w14:paraId="1A2B3C07">${inner}</w:p>`) + row('', `<w:p w14:paraId="1A2B3C08">${t('Old')}${tracked(INS, t('new'))}</w:p>`) +
+          row(mark, `<w:p w14:paraId="1A2B3C09">${tracked(INS, t('Row'))}</w:p>`);
+        const session = await opened(docx(`${TABLE.replace(/<w:tr>.*<\/w:tr>/, rows)}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>${MORE}`));
+        for (const { revisionId } of session.listRevisions()) {
+          if (session.listRevisions().some(left => left.revisionId === revisionId)) session[`${decision}Change`]({ revisionId });
+        }
+        const decided = decision === 'accept' ? ['Oldnew', 'Row'] : ['Old'];
+        expect(lines(await documentOf(session)), name).toEqual([shape(`<w:p >${inner}</w:p>`), ...decided, 'Next', 'More', 'More', 'More']);
+      }
+    });
+  }
+
+  it('goes with the letters around it in a document without paragraph IDs', async () => {
+    for (const inner of Object.values(HELD)) {
+      const xml = `<w:p>${t('First')}</w:p><w:p>${t('Head ')}${inner}${t(' tail')}</w:p>${MORE.replace(/ w14:paraId="[^"]*"/g, '')}`;
+      for (const [line, text] of [[1, 'XHead _ tail'], [0, 'Head _ tail']] as const) {
+        const session = await opened(docx(xml));
+        session.insertText({ story: 'body', paraId: session.paragraphs('body')[line]!.paraId, offset: 0 }, 'X');
+        const written = [...(await documentOf(session)).matchAll(/<w:p(?=[ >]).*?<\/w:p>/g)].map(([paragraph]) => shape(paragraph.replace(/^<w:p>/, '<w:p >')));
+        expect(written[1]).toBe(text.replace('_', shape(`<w:p >${inner}</w:p>`)));
+      }
+    }
+  });
+
+  for (const decision of ['accept', 'reject'] as const) {
+    it(`stays where every other change of a long document is decided, ${decision}, after a colleague typed one letter, and the file is saved twice`, async () => {
+      const kinds = Object.values(HELD), count = 90;
+      const line = (at: number, id: string, before: string, after: string) => `<w:p w14:paraId="${id}">${t(`Line ${at} `)}${before}${kinds[at % kinds.length]}${after}${t(' end')}</w:p>`;
+      const id = (at: number) => `1A2C${(0x1000 + at).toString(16).toUpperCase()}`;
+      const change = (tag: Change, inner: string, at: number) => tracked({ ...tag, id: `${1000 + at}` } as unknown as Change, inner);
+      const struck = (text: string) => run(`<w:delText xml:space="preserve">${text}</w:delText>`);
+      const source = Array.from({ length: count }, (_, at) => line(at, id(at), change(INS, t('new'), 2 * at), change(DEL, struck('old'), 2 * at + 1)));
+      const bytes = docx(source.join(''));
+      const session = await opened(bytes);
+      const colleague = await createYrsSession({ clientId: (clientId += 1) });
+      sessions.push(colleague);
+      colleague.openDocx(bytes, false);
+      colleague.loadState(session.encodeState());
+      colleague.insertText({ story: 'body', paraId: id(0), offset: 0 }, 'Z');
+      session.applyUpdate(colleague.encodeStateAsUpdate(session.encodeStateVector()));
+      for (const revisionId of new Set(session.listRevisions().map(entry => entry.revisionId))) session[`${decision}Change`]({ revisionId });
+      const whole = Array.from({ length: count }, (_, at) => lines(decision === 'accept' ? line(at, id(at), t('new'), '') : line(at, id(at), '', t('old')))[0]);
+      whole[0] = `Z${whole[0]}`;
+      for (const time of ['first', 'second']) expect(lines(await documentOf(session)), time).toEqual(whole);
+    });
+  }
+
+  it('stays in the last line of a section where a save has no plan by lines', async () => {
+    const outer = TABLE.replace('</w:tc>', `${TABLE.replace('1A2B3C02', '1A2B3C05')}<w:p w14:paraId="1A2B3C06"/></w:tc>`);
+    const section = '<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr>';
+    for (const [name, inner] of Object.entries(HELD)) {
+      for (const typed of ['', 'X']) {
+        const session = await opened(docx(`<w:p w14:paraId="1A2B3C01">${section}${t('Head ')}${inner}${t(' tail')}</w:p>${MORE}${outer}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`));
+        if (typed) session.insertText(lineAt(0), typed);
+        center(session);
+        const xml = await documentOf(session);
+        expect(lines(xml)[0], `${name}: ${typed}`).toBe(`${typed}Head ${shape(`<w:p >${inner}</w:p>`)} tail`);
+        expect(count(xml, /<w:pgMar w:top="1440"/g)).toBe(1);
+      }
+    }
+  });
+
+  /** Table commands, of which some have the whole document written and some only its lines. */
+  const WAYS = [
+    {
+      way: 'beside a new table', outer: '',
+      act: (session: YrsSession) => {
+        const { paraId } = session.paragraphs('body').at(-1)!;
+        session.insertTable({ story: 'body', paraId, offset: 'Next'.length }, 1, 1);
+      },
+    },
+    {
+      way: 'beside a table that changed', act: center,
+      outer: TABLE.replace('</w:tc>', `${TABLE.replace('1A2B3C02', '1A2B3C05')}<w:p w14:paraId="1A2B3C06"/></w:tc>`),
+    },
+  ];
+  type Plan = { splicedParts?: Array<{ part: string }>; touchedParts?: Array<{ unedited?: unknown[] }> };
+  const byLines = (session: YrsSession) =>
+    (session.paragraphSavePlan() as Plan).splicedParts?.some(({ part }) => part.endsWith('document.xml')) ?? false;
+
+  it('has one of these commands write the whole document', async () => {
+    const planned: boolean[] = [];
+    for (const { outer, act } of WAYS) {
+      const session = await opened(docx(`${paragraph(LINES['a field in an insertion'])}${MORE}${outer}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`));
+      act(session);
+      planned.push(byLines(session));
+    }
+    expect(planned).toContain(false);
+  });
+
+  for (const { way, outer, act } of WAYS) {
+    it(`goes with the letters around it ${way}`, async () => {
+      for (const [name, inner] of Object.entries(HELD)) {
+        for (const [edit, change, expected] of [
+          ['a letter typed', (session: YrsSession) => session.insertText(lineAt(0), 'X'), ['XHead _ tail']],
+          ['both letters deleted', (session: YrsSession) => remove(session, 4, 6), ['Headtail']],
+          ['Enter in front of it', (session: YrsSession) => session.splitParagraph(lineAt(2)), ['He', 'ad _ tail']],
+        ] as const) {
+          const session = await opened(docx(`<w:p w14:paraId="1A2B3C01">${t('Head ')}${inner}${t(' tail')}</w:p>${MORE}${outer}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`));
+          change(session);
+          act(session);
+          const whole = expected.map(text => text.replace('_', shape(`<w:p >${inner}</w:p>`)));
+          expect(lines(await documentOf(session)).slice(0, whole.length), `${name}: ${edit}`).toEqual(whole);
+        }
+      }
+    });
+
+    for (const named of [true, false]) {
+      it(`${named ? 'stays in the file' : 'leaves the edits in the file'} ${way}, and beside a line somebody made bold, ${named ? 'with' : 'without'} paragraph IDs`, async () => {
+        const line = LINES['a field in an insertion'];
+        const xml = `${paragraph(line)}<w:p w14:paraId="1A2B3C04">${t('Bold')}${line}</w:p>${outer}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`;
+        const session = await opened(docx(named ? xml : xml.replace(/ w14:(?:paraId|textId)="[^"]*"/g, '')));
+        const { paraId } = session.paragraphs('body')[1]!;
+        session.formatRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 4 } }, { bold: true });
+        act(session);
+        const plan = session.paragraphSavePlan() as Plan;
+        expect(plan.touchedParts?.[0]?.unedited?.length ?? 0).toBe(named ? 1 : 0);
+        const saved = await documentOf(session);
+        if (named || byLines(session)) expect(saved).toContain(`${t('Head')}${line}${t(' tail')}`);
+        expect(saved).toMatch(/<w:b\/>.{0,80}Bold/);
+        if (outer) expect(saved).toMatch(/<w:jc w:val="center"\/>/);
+        else expect(count(saved, /<w:tbl>/g)).toBe(1);
+      });
+    }
+  }
+
+  it('stays deleted with the line somebody deleted', async () => {
+    const session = await opened(withTable(LINES['a field in an insertion']));
+    const { paraId } = session.paragraphs('body')[0]!;
+    session.deleteRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId: '1A2B3C01', offset: 'Headsee  there tail'.length } });
+    center(session);
+    const xml = await documentOf(session);
+    expect(xml).not.toContain('PAGEREF');
+    expect(xml).not.toContain('Head');
+  });
+
+  it('does not bring back a field somebody deleted', async () => {
+    const session = await opened(withTable(`${code(t('7'))}${LINES['a field in an insertion']}`));
+    const { paraId } = session.paragraphs('body')[0]!;
+    session.deleteRange({ story: 'body', start: { paraId, offset: 4 }, end: { paraId, offset: 5 } });
+    center(session);
+    expect(count(await documentOf(session), / PAGEREF top /g)).toBeLessThan(2);
+  });
+});
+
 describe('a hyperlink inside a tracked change', () => {
   const link = (change: Change) => `<w:hyperlink w:anchor="top">${textFor(change)('link')}</w:hyperlink>`;
   const around = (change: Change) => paragraph(tracked(change, `${textFor(change)('one')}${link(change)}${textFor(change)('two')}`));
@@ -757,7 +1488,7 @@ describe('a hyperlink inside a tracked change', () => {
       const xml = part(await save(session), 'word/document.xml');
       expect(xml).toMatch(/<w:b\/><\/w:rPr><w:t\b[^>]*>Head<\/w:t>/);
       expect(trackedContent(xml, DEL).content).toBe(deleted === link(DEL) ? 'link' : 'gone');
-      expect(trackedContent(xml, INS).raw).toContain('<m:oMath>');
+      expect(trackedContent(xml, INS).raw).toMatch(/<m:oMath\b/);
       expect(count(xml, /<m:oMath\b/g)).toBe(1);
     }
   });
@@ -768,35 +1499,28 @@ describe('a hyperlink inside a tracked change', () => {
   });
 });
 
-describe('nested deletion in another author’s insertion', () => {
+const OPENED_BY: Array<[string, boolean]> = [['others can have open', false], ...(readFieldsInChanges ? [['one person has open', true] as [string, boolean]] : [])];
+for (const [who, alone] of OPENED_BY) describe(`nested deletion in another author’s insertion, in a document ${who}`, () => {
+  beforeEach(() => readFieldsInChanges?.(alone));
+  afterEach(() => readFieldsInChanges?.(false));
   const heading = `<w:p w14:paraId="10000001"><w:bookmarkStart w:id="1" w:name="_Toc1"/>${t('First heading')}<w:bookmarkEnd w:id="1"/></w:p>`;
   const nested = `<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">${dt('struck')}</w:del></w:ins>`;
   const source = () => docx(heading + paragraph(tracked(INS, t('added text')) + nested));
 
-  it('keeps both authors with either seeder', async () => {
-    const bytes = source();
-    const engine = await opened(bytes);
-    const projected = await createYrsSession({ clientId: (clientId += 1) });
-    sessions.push(projected);
-    documentToYrs(projected, await parseDocx(bytes.buffer as ArrayBuffer, { preloadFonts: false }));
-    for (const session of [engine, projected]) {
+  if (alone) it('keeps both authors with either seeder', async () => {
+    for (const session of await seededBoth(source())) {
       const segment = session.storySegments('body').find(item => item.kind === 'text' && item.text === 'struck');
       expect(segment?.attributes).toMatchObject({ ins: { author: 'Alice' }, del: { author: 'Bob' } });
     }
   });
 
-  /** The document part once the change of `author` is resolved by the only person who has it open. */
+  /** The document part once the change of `author` is resolved. */
   const resolved = async (bytes: Uint8Array, resolution: 'accept' | 'reject' = 'accept', author = 'Bob'): Promise<string> => {
-    readFieldsInChanges?.(true);
-    try {
-      const session = await opened(bytes);
-      const change = session.listRevisions().find(r => r.author === author);
-      expect(change).toBeDefined();
-      session[`${resolution}Change`]({ revisionId: change!.revisionId });
-      return part(await save(session), 'word/document.xml');
-    } finally {
-      readFieldsInChanges?.(false);
-    }
+    const session = await opened(bytes);
+    const change = session.listRevisions().find(r => r.author === author);
+    expect(change).toBeDefined();
+    session[`${resolution}Change`]({ revisionId: change!.revisionId });
+    return part(await save(session), 'word/document.xml');
   };
   const nestedBreak = (words = '', breakType = 'page') =>
     nested.replace(dt('struck'), `${words && dt(words)}${run(`<w:br w:type="${breakType}"/>`)}`);
@@ -805,7 +1529,6 @@ describe('nested deletion in another author’s insertion', () => {
       `<w:r[^>]*>(?:<w:lastRenderedPageBreak/>)?<w:br w:type="${breakType}"/></w:r></w:del></w:ins>`
   );
   const lines = (xml: string) => xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) ?? [];
-  const removesBreaks = readFieldsInChanges !== undefined;
 
   for (const breakType of ['page', 'column']) for (const words of ['', 'gone']) for (const typed of ['X', 'A']) {
     it(`keeps a nested deleted ${breakType} break ${words ? 'behind its text' : 'alone in it'} on typing ${typed} and removes it when accepted`, async () => {
@@ -821,7 +1544,7 @@ describe('nested deletion in another author’s insertion', () => {
       expect(lines(xml)).toHaveLength(2);
       expect(lines(xml)[0]).toMatch(wrapped(words, breakType));
       expect(render(body(xml))).toBe(`${typed}A${words}[br]B`);
-      if (!words || !removesBreaks) return;
+      if (!words || !alone) return;
       for (const [source, text] of [[edited, `${typed}AB`], [bytes, 'AB']] as const) {
         const accepted = await resolved(source);
         expect(count(accepted, /<w:del\b/g)).toBe(0);
@@ -838,11 +1561,11 @@ describe('nested deletion in another author’s insertion', () => {
       expect(count(xml, EMPTY_RUN)).toBe(0);
       expect(xml).toMatch(wrapped(words));
       expect(render(body(xml))).toBe(words ? `X${words}[br]B` : '[br]XB');
-      if (words && removesBreaks) expect(render(body(await resolved(edited)))).toBe('XB');
+      if (words && alone) expect(render(body(await resolved(edited)))).toBe('XB');
     });
   }
 
-  if (removesBreaks) it('takes a nested deleted page break along when the insertion around it is rejected', async () => {
+  if (alone) it('takes a nested deleted page break along when the insertion around it is rejected', async () => {
     const bytes = docx(`<w:p>${t('A')}${nestedBreak('gone')}</w:p><w:p>${t('B')}</w:p>`);
     expect(render(body(await resolved(bytes, 'reject', 'Alice')))).toBe('AB');
   });
@@ -856,7 +1579,7 @@ describe('nested deletion in another author’s insertion', () => {
     expect(count(editedXml, /<w:del\b/g)).toBe(1);
     expect(editedXml).toMatch(/<w:ins w:id="12" w:author="Alice"[^>]*><w:del w:id="13" w:author="Bob"[^>]*><w:r[^>]*><w:delText[^>]*>left<\/w:delText><\/w:r><w:r[^>]*><w:br w:type="page"\/><\/w:r><w:r[^>]*><w:delText[^>]*>right<\/w:delText><\/w:r><\/w:del><\/w:ins>/);
 
-    if (!removesBreaks) return;
+    if (!alone) return;
     const acceptedXml = await resolved(edited);
     expect(count(acceptedXml, /<w:br\b/g)).toBe(0);
     expect(count(acceptedXml, /<w:del\b/g)).toBe(0);
@@ -881,7 +1604,7 @@ describe('nested deletion in another author’s insertion', () => {
         expect(count(xml, /<w:del\b/g)).toBe(1);
         expect(xml).toMatch(wrapped(words));
         expect(lines(xml).map(render)).toEqual([order === 'ordinary-first' ? `XA[br]B${words}[br]` : `XA${words}[br]B[br]C`, 'End']);
-        if (!words || !removesBreaks) continue;
+        if (!words || !alone) continue;
         const accepted = await resolved(edited);
         expect(count(accepted, /<w:del\b/g)).toBe(0);
         expect(lines(accepted).map(render)).toEqual([order === 'ordinary-first' ? 'XA[br]B' : 'XAB[br]C', 'End']);
@@ -900,7 +1623,7 @@ describe('nested deletion in another author’s insertion', () => {
       expect(count(xml, EMPTY_RUN)).toBe(0);
       expect(xml.match(/<w:sdtContent>[\s\S]*<\/w:sdtContent>/)![0]).toMatch(wrapped(words));
       expect(lines(xml).map(render)).toEqual([`XA[br]BIn${words}[br]Sdt`, 'End']);
-      if (!words || !removesBreaks) return;
+      if (!words || !alone) return;
       const accepted = await resolved(edited);
       expect(count(accepted, /<w:del\b/g)).toBe(0);
       expect(lines(accepted).map(render)).toEqual(['XA[br]BInSdt', 'End']);
@@ -1256,7 +1979,7 @@ describe('nested deletion in another author’s insertion', () => {
       const others = numbered(1, t('One')) + numbered(2, t('Two')) + marked;
       const xml = await resolved(docx(others + numbered(4, t('Four') + tracked(DEL, dt('gone') + PAGE))), resolution, 'Grace');
       expect(xml).toContain(markChange);
-      expect(render(body(xml))).toBe(`OneTwoMarkedFour${resolution === 'reject' ? 'gone[br]' : removesBreaks ? '' : '[br]'}`);
+      expect(render(body(xml))).toBe(`OneTwoMarkedFour${resolution === 'reject' ? 'gone[br]' : alone ? '' : '[br]'}`);
       expect(count(xml, /<w:del\b/g)).toBe(0);
     });
   }
