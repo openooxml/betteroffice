@@ -2468,6 +2468,21 @@ impl EditSession {
         Ok(())
     }
 
+    #[napi(catch_unwind, js_name = "equal_row_heights")]
+    pub fn equal_row_heights(
+        &self,
+        env: Env,
+        table_json: String,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<Either<String, Undefined>> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .equal_row_heights(&table_json, first_row, last_row)
+            .map(optional_result)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "export_markdown_json")]
     pub fn export_markdown_json(
         &self,
@@ -3542,6 +3557,32 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "set_column_widths")]
+    pub fn set_column_widths(
+        &self,
+        env: Env,
+        table_json: String,
+        widths_json: String,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_column_widths(&table_json, &widths_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "set_row_formats")]
+    pub fn set_row_formats(
+        &self,
+        env: Env,
+        table_json: String,
+        formats_json: String,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_row_formats(&table_json, &formats_json)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "set_row_height")]
     pub fn set_row_height(
         &self,
@@ -3940,6 +3981,19 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "shown_column_widths")]
+    pub fn shown_column_widths(
+        &self,
+        env: Env,
+        table_json: String,
+    ) -> Result<Either<String, Undefined>> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .shown_column_widths(&table_json)
+            .map(optional_result)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "split_cell")]
     pub fn split_cell(
         &self,
@@ -4111,6 +4165,20 @@ impl EditSession {
     pub fn work_counts(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
         Ok(self.document_unclocked(env)?.work_counts())
+    }
+
+    #[napi(catch_unwind, js_name = "style_cant_split")]
+    pub fn style_cant_split(
+        &self,
+        env: Env,
+        table_json: String,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .style_cant_split(&table_json, first_row, last_row)
+            .map_err(|error| map_error(env, error))
     }
 
     #[napi(catch_unwind, js_name = "table_payload")]

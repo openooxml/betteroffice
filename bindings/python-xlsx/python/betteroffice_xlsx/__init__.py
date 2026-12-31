@@ -31,6 +31,8 @@ from ._betteroffice_xlsx import (
     ProposedEdit,
     PreviewedCell,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RangeError,
     RenderError,
@@ -151,6 +153,8 @@ __all__ = [
     "ProposedEdit",
     "PreviewedCell",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "RangeError",
     "RangeTarget",
@@ -415,6 +419,32 @@ class Workbook:
             lambda: self._inner.set(
                 sheet, address, text, now_serial=now_serial, protected_sheets=protected_sheets
             )
+        )
+
+    def export_pdf(
+        self,
+        *,
+        sheets: Sequence[SheetKey] | None = None,
+        include_hidden: bool = False,
+        title: str | None = None,
+        author: str | None = None,
+        file_name: str | None = None,
+        date: str | None = None,
+        time: str | None = None,
+        max_bytes: int | None = None,
+        max_pages: int | None = None,
+    ) -> PdfExport:
+        """Print worksheets in workbook order. Select by name or zero-based index."""
+        return self._inner.export_pdf(
+            sheets=sheets,
+            include_hidden=include_hidden,
+            title=title,
+            author=author,
+            file_name=file_name,
+            date=date,
+            time=time,
+            max_bytes=max_bytes,
+            max_pages=max_pages,
         )
 
     def render_png(

@@ -767,6 +767,7 @@ describe('overflow coverage', () => {
       'Sort descending',
       'Sort...',
       'Toggle header row',
+      'Distribute rows evenly',
       'Distribute columns evenly',
       'Auto-fit to contents',
       'Toggle no-wrap',

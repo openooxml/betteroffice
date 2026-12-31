@@ -64,6 +64,12 @@ export interface RustParagraphIds {
     touchedParts?: Array<{
         part: string;
         touched: number[];
+        unedited?: Array<[number, string]>;
+        lines?: {
+            stayed: NonNullable<NonNullable<RustParagraphIds['splicedParts']>[number]['stayed']>;
+            edited: Array<[number, string]>;
+            made: string[];
+        };
     }>;
     /** Page numbers an update changed, by the ordinal of their paragraph: written into the source part, every other byte of which stays. */
     pageNumbers?: {
@@ -105,6 +111,25 @@ export interface RustParagraphIds {
         removed?: number[];
         replaced?: Array<[number, string]>;
         formatOnly?: number[];
+        /** Which units of a changed or removed paragraph the document still holds, and where they stand now. */
+        stayed?: Array<{
+            ordinal: number;
+            width: number;
+            runs: Array<{
+                from: number;
+                to: number;
+                at: number;
+                width: number;
+                paragraph: {
+                    source: number;
+                } | {
+                    inserted: number;
+                };
+            }>;
+            /** Whether it now goes on behind the paragraph ahead of it, or the one behind it goes on in it. */
+            joinedAhead?: boolean;
+            joinedBehind?: boolean;
+        }>;
     }>;
 }
 /** Encode the public Document through the inverse allowlisted package wire. */

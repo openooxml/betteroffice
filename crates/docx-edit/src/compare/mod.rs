@@ -2,6 +2,7 @@
 
 mod align;
 mod compose;
+mod fonts;
 mod format;
 mod options;
 mod package;
@@ -739,6 +740,7 @@ fn same_unpreserved_spaces(original: &[u32], revised: &[u32], equal: &[text::Hun
 pub(crate) struct ComparisonInspection {
     original: Package,
     revised: Package,
+    fonts: Option<fonts::Plan>,
     original_body: Body,
     revised_body: Body,
     pairs: Vec<PairDiff>,
@@ -1272,7 +1274,7 @@ fn inspect_comparison(
     let mut shows_properties = package::scan(&original, &mut budget, diagnostics)?;
     shows_properties |= package::scan(&revised, &mut budget, diagnostics)?;
     let existing_revisions = diagnostics.blocked;
-    package::compare_parts(&original, &revised, shows_properties, diagnostics)?;
+    let mut fonts = package::compare_parts(&original, &revised, shows_properties, diagnostics)?;
     if existing_revisions {
         return Err(Stop);
     }
@@ -1289,8 +1291,9 @@ fn inspect_comparison(
     };
     seed(doc, &original, original_bytes, diagnostics)?;
     seed(revised_doc, &revised, revised_bytes, diagnostics)?;
-    let original_body = read_body(&original, doc, &styles, native_save, diagnostics)?;
-    let revised_body = read_body(&revised, revised_doc, &styles, native_save, diagnostics)?;
+    let compose = native_save || fonts.as_ref().is_some_and(fonts::Plan::has_additions);
+    let original_body = read_body(&original, doc, &styles, compose, diagnostics)?;
+    let revised_body = read_body(&revised, revised_doc, &styles, compose, diagnostics)?;
     let pairs = inspect_bodies(
         &Inputs {
             original: &original,
@@ -1299,14 +1302,45 @@ fn inspect_comparison(
             revised_body: &revised_body,
             styles: &styles,
             options,
-            compose: native_save,
+            compose,
             same_frame: original_body.same_frame(&revised_body),
         },
         diagnostics,
     )?;
+    if let Some(plan) = &fonts {
+        let path = &plan.path;
+        let merge = plan.has_additions() && !pairs.is_empty();
+        if merge && !native_save && !diagnostics.blocked {
+            diagnostics.needs_composer = true;
+            diagnostics.block(
+                CompareDiagnosticCode::FormattingChange,
+                format!("{path} differs: {}", package::FORMATTING_DIFFERENCE),
+                vec![
+                    location(CompareInput::Original, Some(path), None),
+                    location(CompareInput::Revised, Some(path), None),
+                ],
+            )?;
+            return Err(Stop);
+        }
+        let message = if merge {
+            "lists other fonts; the redline lists the fonts of both files"
+        } else {
+            "differs; the original's list is kept"
+        };
+        diagnostics.push(
+            CompareDiagnosticCode::MetadataDifference,
+            Severity::Info,
+            format!("{path} {message}"),
+            vec![location(CompareInput::Revised, Some(path), None)],
+        )?;
+        if !merge {
+            fonts = None;
+        }
+    }
     Ok(ComparisonInspection {
         original,
         revised,
+        fonts,
         original_body,
         revised_body,
         pairs,
@@ -1650,6 +1684,7 @@ fn apply_comparison(
         ComparePostconditions {
             original: original_bytes.to_vec(),
             revised: None,
+            fonts: None,
             document_part: package.document_part.clone(),
             author: options.author.clone(),
             date: options.date.clone(),
@@ -1716,7 +1751,7 @@ fn compare_into_with_save_seed(
     };
     let formatting: usize = inspection.pairs.iter().map(|p| p.formatting.len()).sum();
     let whole = inspection.pairs.iter().any(|pair| pair.whole.is_some());
-    if formatting > 0 || whole {
+    if formatting > 0 || whole || inspection.fonts.is_some() {
         let count = formatting
             + inspection
                 .pairs

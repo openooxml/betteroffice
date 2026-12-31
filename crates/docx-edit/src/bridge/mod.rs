@@ -2914,7 +2914,7 @@ fn lower_table<T: ReadTxn>(
             {
                 let theme = (!env.theme_colors.is_empty())
                     .then(|| serde_json::json!({ "colorScheme": env.theme_colors }));
-                let table = unseeded_style_table(tbl_pr, grid, row_values);
+                let table = style_table(tbl_pr, grid, row_values);
                 let resolved = source.unseeded_table_style(table, theme);
                 cell_text = Some(cell_text::CellText::new(
                     crate::seed::CellTextStyle::new(Arc::clone(source)),
@@ -4541,7 +4541,7 @@ fn style_cell_margins(
 }
 
 /// The current table grid and properties used to resolve cell styles.
-pub(crate) fn unseeded_style_table(
+pub(crate) fn style_table(
     tbl_pr: &std::collections::HashMap<String, Any>,
     grid: &[Any],
     rows: &[Any],

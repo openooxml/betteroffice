@@ -1011,7 +1011,7 @@ fn field_result_bookmarks(field: &ComplexField) -> Vec<(usize, &InlineNode)> {
             after - 1
         };
     }
-    bookmarks.sort_by_key(|(boundary, _)| *boundary);
+    crate::sort::sort_by_key(&mut bookmarks, &|(boundary, _)| *boundary);
     bookmarks
 }
 

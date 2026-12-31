@@ -14,7 +14,7 @@ import type { DocxDeferredCommand, DocxPendingCommand } from '../../../commands/
 import { PageSetupDialog } from '../../dialogs/PageSetupDialog';
 import { SplitCellDialog } from '../../dialogs/SplitCellDialog';
 import { TableSortDialog } from '../../dialogs/TableSortDialog';
-import { TablePropertiesDialog, type TableProperties } from '../../dialogs/TablePropertiesDialog';
+import { TablePropertiesDialog, type TableProperties, type TableSizeChange, type TableSizes } from '../../dialogs/TablePropertiesDialog';
 import type { DocxCommandResult, DocxImageTransform, DocxTableValue } from '../../../commands/types';
 import { WatermarkDialog } from '../../dialogs/WatermarkDialog';
 import { imageWrapTarget } from '../hooks/useDocxCommands';
@@ -75,10 +75,10 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     apply(rows: number, columns: number): Promise<DocxCommandResult> } | null>(null);
   const openSplitCell = useCallback((defaults: { initialRows: number; initialCols: number; minRows: number; minCols: number },
     apply: (rows: number, columns: number) => Promise<DocxCommandResult>) => { setSplit({ defaults, apply }); }, []);
-  const [tableProps, setTableProps] = useState<{ initial: TableProperties;
-    apply(props: TableProperties): Promise<DocxCommandResult> } | null>(null);
+  const [tableProps, setTableProps] = useState<{ initial: TableProperties; sizes: TableSizes;
+    apply(props: TableProperties, change?: TableSizeChange): Promise<DocxCommandResult> } | null>(null);
   const openTableProperties = useCallback((initial: TableProperties,
-    apply: (props: TableProperties) => Promise<DocxCommandResult>) => { setTableProps({ initial, apply }); }, []);
+    apply: (props: TableProperties, change?: TableSizeChange) => Promise<DocxCommandResult>, sizes: TableSizes) => { setTableProps({ initial, apply, sizes }); }, []);
   const [tableSort, setTableSort] = useState<{ table: DocxTableValue; command: DocxPendingCommand<'tableAction'> } | null>(null);
   const openTableSort = useCallback(() => {
     const table = controller.commands.store.getState('tableAction').value;
@@ -246,8 +246,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
       {notes?.value?.kind === 'section' && <FootnotePropertiesDialog isOpen onClose={() => setNotes(null)} onApply={applyNotes}
         footnotePr={notes.value.properties.footnotePr} endnotePr={notes.value.properties.endnotePr} />}
       {tableProps && <TablePropertiesDialog isOpen onClose={() => setTableProps(null)}
-        currentProps={tableProps.initial as Record<string, unknown>}
-        onApply={(props) => { void tableProps.apply(props); setTableProps(null); }} />}
+        currentProps={tableProps.initial as Record<string, unknown>} currentSizes={tableProps.sizes}
+        onApply={(props, change) => { void tableProps.apply(props, change); setTableProps(null); }} />}
       {tableSort && <TableSortDialog table={tableSort.table} onClose={closeTableSort}
         onApply={(sort) => tableSort.command.execute({ type: 'sortTable', ...sort })} />}
       {split && <SplitCellDialog isOpen onClose={() => setSplit(null)} initialRows={split.defaults.initialRows}

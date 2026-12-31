@@ -634,6 +634,65 @@ mod tests {
     }
 
     #[test]
+    fn monochrome_keeps_the_drawing_layer_and_draft_skips_it() {
+        let mut sheet = Sheet::new("Data");
+        sheet.charts.push(SheetChart {
+            raw_xml: None,
+            part: "xl/charts/chart1.xml".into(),
+            drawing: DRAWING.into(),
+            anchor_index: 1,
+            anchor: one_cell(0, 0),
+            refs: Vec::new(),
+        });
+        let mut wb = Workbook::default();
+        wb.sheets.push(sheet);
+        let metrics = crate::geometry::print_metrics_for_sheet(
+            &wb.sheets[0],
+            &wb.styles,
+            72.0,
+            |_, _, _, _| Ok::<_, ()>((6.0, 10.0, 3.0)),
+        )
+        .unwrap();
+        let geometry = GridGeometry::for_print(&wb.sheets[0], &wb.styles, &metrics);
+        let pictures = [picture("xl/media/image1.png", 0, one_cell(0, 0))];
+        let render = |black_and_white, draft| {
+            let setup = xlsx_parse::SheetPageSetup {
+                black_and_white,
+                draft,
+                ..Default::default()
+            };
+            crate::build_print_range_with_setup(
+                &wb,
+                SheetId(0),
+                &view(0.0, 0.0),
+                &geometry,
+                &metrics,
+                false,
+                false,
+                Some(&setup),
+                &pictures,
+                None,
+                |chart| {
+                    assert!(!draft);
+                    Err::<ChartSpace, _>(RenderError::ChartSourceUnavailable {
+                        part: chart.part.clone(),
+                    })
+                },
+                |_, _| crate::CellFormats::new(),
+            )
+            .unwrap()
+        };
+        let plain = render(false, false);
+        let mono = render(true, false);
+        assert_eq!(image_rects(&mono.commands).len(), 1);
+        assert_eq!(mono.charts.len(), 1);
+        assert_eq!(mono.commands, plain.commands[1..]);
+        let draft = render(false, true);
+        assert!(draft.charts.is_empty());
+        assert_eq!(draft.commands, plain.commands[..1]);
+    }
+
+    #[test]
     fn pictures_stack_with_the_charts_of_their_drawing_in_anchor_order() {
         let mut sheet = Sheet::new("Sheet1");
         sheet.charts.push(SheetChart {
