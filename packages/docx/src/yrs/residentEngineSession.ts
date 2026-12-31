@@ -478,9 +478,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       added, id => hasStory(storyOf(id))) : null;
     const missing = missingHeadersFooters(saved, opened);
     if (!lacking && !missing.size && !removed.size) return saved;
-    // Reading all paragraphs is dear in a long document, and only a file that names a part it lacks needs it.
-    const unopened = missing.size ? new Set([...added, ...readSections().flatMap(({ authored }) => named(authored)), ...listed(partDocument().package.document)].filter(id => missing.has(id))) : missing;
-    return unopened.size || removed.size || lacking ? withoutMissingHeadersFooters(saved, unopened, removed, lacking) : saved;
+    // One that the opened file names without its part stays.
+    const source = missing.size ? partBase.originalBuffer : undefined;
+    for (const id of source ? missingHeadersFooters(source, opened) : []) missing.delete(id);
+    return missing.size || removed.size || lacking ? withoutMissingHeadersFooters(saved, missing, removed, lacking) : saved;
   };
   const partLayoutInput = (input: string): string => {
     if (!partsTouched && !marginsTouched && !sectionsTouched && session.part_metadata_json() === '{}' &&

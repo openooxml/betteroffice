@@ -153,6 +153,37 @@ test('a new header that goes while the page saves is in the file with its text a
   }
 }, TIMEOUT);
 
+const END = 'rIdPartEnd';
+const story = (engine: ResidentEngineSession) => engine.partStory(END);
+const addAtEnd: Change = engine => {
+  engine.beginUndoCapture();
+  engine.addUndoBoundary();
+  const document = engine.partDocument(), { document: body, headers, relationships } = document.package;
+  expect(engine.setPartDocument({ ...document, package: { ...document.package, headers: new Map([...headers ?? [], [END, { type: 'header', hdrFtrType: 'default', content: [] }]]),
+    relationships: new Map([...relationships ?? [], [END, { id: END, type: `${REL}/header`, target: 'header-end.xml' }]]),
+    document: { ...body, finalSectionProperties: { ...body.finalSectionProperties, headerReferences: [{ type: 'default', rId: END }] } } } })).toBe(true);
+  engine.insertText({ story: story(engine), paraId: engine.paragraphs(story(engine))[0]!.paraId, offset: 0 }, 'Draft');
+};
+const undoAtEnd: Change = engine => { while (engine.geometryReader.hasStory(story(engine))) expect(engine.undo()).toBe(true); };
+const removeAtEnd: Change = engine => {
+  const document = engine.partDocument(), { document: body } = document.package, without = <T>(map?: ReadonlyMap<string, T>) => new Map([...map ?? []].filter(([id]) => id !== END));
+  expect(engine.setPartDocument({ ...document, package: { ...document.package, headers: without(document.package.headers), relationships: without(document.package.relationships),
+    document: { ...body, finalSectionProperties: { ...body.finalSectionProperties, headerReferences: [] } } } }, [story(engine)])).toBe(true);
+};
+for (const [name, gone] of [['undone', undoAtEnd], ['removed', removeAtEnd]] as const) for (const during of [false, true])
+  test(`a header added to the last section ${during ? 'and' : 'is'} ${name} ${during ? 'again ' : ''}while the page saves, and the file has it whole or not at all`, async () => {
+    const { pauses } = await saveWith({});
+    for (let turn = 0; turn < pauses; turn++) for (const added of during ? Array.from({ length: turn }, (_, at) => at) : [undefined]) {
+      const { first, second } = await saveWith({ ...added === undefined ? {} : { [added]: addAtEnd }, [turn]: gone }, during ? undefined : addAtEnd);
+      for (const [index, file] of [first, second].entries()) {
+        const part = file.files['word/header-end.xml'] !== undefined, named = file.text('word/document.xml').includes(`"${END}"`);
+        expect([added, turn, index, part, unheld(file)]).toEqual([added, turn, index, named, []]);
+        if (part) expect([added, turn, index, file.text('word/header-end.xml')]).toEqual([added, turn, 0, expect.stringContaining('Draft')]);
+        expect([added, turn, index, closing(file.text('word/document.xml'))['Section one']]).toEqual([added, turn, index, [NEW]]);
+      }
+    }
+  }, TIMEOUT);
+
 for (const split of [false, true]) test(`a new header ${split ? 'of two sections ' : ''}removed while the page saves leaves no part in the next file`, async () => {
   // A section break gives the section in front the header of the one it splits.
   const ready: Change | undefined = split ? engine => { engine.insertSectionBreak({ story: 'body', paraId: ids(engine)[2]!, offset: 5 }, 'nextPage'); } : undefined;
