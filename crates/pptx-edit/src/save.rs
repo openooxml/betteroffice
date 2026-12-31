@@ -1941,6 +1941,12 @@ mod tests {
         }
     }
 
+    fn shapes_on(session: &DeckSession, slide: &str) -> Vec<ShapeSnapshot> {
+        let slides = session.snapshot().unwrap().slides;
+        let slide = slides.into_iter().find(|one| one.id == slide);
+        slide.unwrap().shapes
+    }
+
     /// One edit out of many, a step of its own for undo; those a deck refuses change nothing.
     fn any_edit(session: &DeckSession, peer: &DeckSession, choice: u32) {
         let context = EditCtx::local("test");
@@ -1951,7 +1957,7 @@ mod tests {
         let stories = stories(session);
         let story = (!stories.is_empty()).then(|| &stories[choice as usize / 16 % stories.len()]);
         let typed = TextStyle::default();
-        match choice % 21 {
+        match choice % 25 {
             0..=3 => {
                 drop(story.map(|(id, _)| session.insert_text(&context, id, 0, "Typed ", &typed)))
             }
@@ -1982,6 +1988,21 @@ mod tests {
             16 | 17 => comment_edit(session, slide, choice / 21),
             18 | 19 => by_peer(session, peer, |peer| comment_edit(peer, slide, choice / 21)),
             20 => drop(session.set_slide_hidden(&context, slide, (choice / 21).is_multiple_of(2))),
+            21 | 22 => {
+                let shapes = shapes_on(session, slide).into_iter();
+                let ids: Vec<_> = shapes.map(|one| one.id).collect();
+                let first = choice as usize / 25 % ids.len().max(2);
+                let pair = [first, (first + 1) % ids.len().max(2)];
+                if ids.len() > 1 {
+                    let pair = pair.map(|at| ids[at].clone());
+                    drop(session.group_shapes(&context, slide, &pair));
+                }
+            }
+            23 | 24 => {
+                let shapes = shapes_on(session, slide);
+                let group = shapes.iter().find(|one| one.kind == ShapeKind::Group);
+                drop(group.map(|group| session.ungroup_shapes(&context, slide, &group.id)));
+            }
             _ => {}
         }
     }
@@ -1989,6 +2010,7 @@ mod tests {
     #[test]
     fn a_save_that_reads_only_what_changed_writes_the_same_file() {
         let mut not_read = 0;
+        let mut groups = BTreeSet::new();
         for (seed, bytes) in [
             &include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx")[..],
             include_bytes!("../tests/fixtures/modern-comments.pptx"),
@@ -2004,10 +2026,18 @@ mod tests {
                 let peer = DeckSession::open(bytes, 502).unwrap();
                 session.save().unwrap();
                 let mut random = 9973 * (7 + seed as u32 + 10 * round);
-                for step in 0..8 {
+                for step in 0..12 {
                     random = random.wrapping_mul(48271) % 2_147_483_647;
                     any_edit(&session, &peer, random >> 3);
                     not_read += unread(&session).len();
+                    for slide in session.snapshot().unwrap().slides {
+                        let made = slide.shapes.iter();
+                        let made = made.filter(|one| one.kind == ShapeKind::Group);
+                        groups.extend(
+                            made.filter(|one| one.source_id == 0)
+                                .map(|one| one.id.clone()),
+                        );
+                    }
                     let whole = whole_save(&session);
                     let saved = session.save().unwrap();
                     assert!(saved == whole, "deck {seed}, round {round}, step {step}");
@@ -2015,6 +2045,7 @@ mod tests {
             }
         }
         assert!(not_read > 100, "only {not_read} slides were not read");
+        assert!(groups.len() > 2, "only {} groups were made", groups.len());
     }
 
     #[test]
@@ -2121,6 +2152,66 @@ mod tests {
         hide(2, false);
         saved([false, true, true], [false; 3]);
         saved([false; 3], [false; 3]);
+    }
+
+    #[test]
+    fn shapes_grouped_between_two_saves_are_so_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        for by_another in [false, true] {
+            let session = DeckSession::open(deck, 501).unwrap();
+            let peer = DeckSession::open(deck, 502).unwrap();
+            let writer = if by_another { &peer } else { &session };
+            let slides = session.slide_ids().unwrap();
+            let slide = &slides[1];
+            let from_file = shapes_on(&session, slide);
+            session.save().unwrap();
+            let saved = |what: &str| {
+                if by_another {
+                    session
+                        .apply_update_v1(&peer.encode_state_as_update_v1())
+                        .unwrap();
+                }
+                let unread = unread(&session);
+                assert!(!unread.contains(slide), "{what}");
+                let others = [&slides[0], &slides[2]].map(|one| unread.contains(one));
+                assert_eq!(others, [true; 2], "{what}");
+                let whole = whole_save(&session);
+                let file = session.save().unwrap();
+                assert!(file == whole, "{what}, by another: {by_another}");
+                let opened = DeckSession::open(&file, 503).unwrap();
+                let opened = opened.snapshot().unwrap().slides[1].shapes.clone();
+                let names = |shapes: &[ShapeSnapshot]| -> Vec<(String, Vec<String>)> {
+                    let children = |one: &ShapeSnapshot| {
+                        one.children.iter().map(|one| one.name.clone()).collect()
+                    };
+                    let names = shapes.iter().map(|one| (one.name.clone(), children(one)));
+                    names.collect()
+                };
+                assert_eq!(names(&opened), names(&shapes_on(&session, slide)), "{what}");
+            };
+            let pair: Vec<_> = from_file.iter().take(2).map(|one| one.id.clone()).collect();
+            let made = writer.group_shapes(&context, slide, &pair).unwrap();
+            saved("two shapes grouped");
+            writer
+                .move_shape(&context, slide, &made.shape_id, 7, 7)
+                .unwrap();
+            saved("their group moved");
+            let grouped = shapes_on(writer, slide);
+            let inside = grouped.iter().flat_map(|one| &one.children);
+            let story = inside.flat_map(|one| &one.text_stories).next().unwrap();
+            let style = TextStyle::default();
+            writer
+                .insert_text(&context, &story.id, 0, "Inside ", &style)
+                .unwrap();
+            saved("a letter in the group");
+            writer
+                .ungroup_shapes(&context, slide, &made.shape_id)
+                .unwrap();
+            saved("the group taken apart");
+            assert!(writer.undo());
+            saved("the group again by undo");
+        }
     }
 
     #[test]
