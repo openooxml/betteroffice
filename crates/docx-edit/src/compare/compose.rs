@@ -662,7 +662,9 @@ fn write(
                     }
                     _ => None,
                 };
-                if inspection.original_body.paragraphs[pair.original].source.ppr
+                if inspection.original_body.paragraphs[pair.original]
+                    .source
+                    .ppr
                     != inspection.revised_body.paragraphs[pair.revised].source.ppr
                 {
                     diagnostics

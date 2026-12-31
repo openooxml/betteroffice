@@ -775,9 +775,8 @@ fn inspect_pair(
     let spaces = (&o.source.unpreserved, &r.source.unpreserved);
     let space_change = "outer whitespace in a text element is preserved differently";
     let unpaired = |diagnostics: &mut Diagnostics, code, message: String, locations| {
-        let replace = !last
-            && o.can_track_whole(Whole::Deletion)
-            && r.can_track_whole(Whole::Insertion);
+        let replace =
+            !last && o.can_track_whole(Whole::Deletion) && r.can_track_whole(Whole::Insertion);
         if !replace || !inputs.compose {
             diagnostics.needs_composer |= replace && inputs.same_frame;
             diagnostics.block(code, message, locations)?;
@@ -1138,8 +1137,12 @@ fn trailing_mark(
         return None;
     }
     (old[*a.last()?].source.ppr == new[*b.last()?].source.ppr
-        && a[i..].iter().all(|&k| old[k].can_track_whole(Whole::Deletion))
-        && b[j..].iter().all(|&k| new[k].can_track_whole(Whole::Insertion)))
+        && a[i..]
+            .iter()
+            .all(|&k| old[k].can_track_whole(Whole::Deletion))
+        && b[j..]
+            .iter()
+            .all(|&k| new[k].can_track_whole(Whole::Insertion)))
     .then_some(kind)
 }
 

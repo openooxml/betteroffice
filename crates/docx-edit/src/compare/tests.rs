@@ -2388,8 +2388,11 @@ fn trailing_marks_precede_text_and_run_edits_and_restore_the_final_properties() 
         assert_eq!(properties.message, "paragraph properties changed");
         assert_eq!(
             properties.locations,
-            [CompareInput::Original, CompareInput::Revised]
-                .map(|input| location(input, Some("word/document.xml"), Some(vec![0, 0])))
+            [CompareInput::Original, CompareInput::Revised].map(|input| location(
+                input,
+                Some("word/document.xml"),
+                Some(vec![0, 0])
+            ))
         );
         assert_eq!(diagnostics[1].code, CompareDiagnosticCode::FormattingChange);
         assert!(diagnostics[1].message.contains("w:b"));
@@ -3149,7 +3152,12 @@ fn cdata_in_text_must_be_unchanged_and_cannot_be_tracked_whole() {
             let (_, live) = compare(from, to, &options(""));
             assert_eq!(refused(&live), [CompareDiagnosticCode::UnsupportedContent]);
         }
-        assert!(!resolve::matches(&parts(&a)[part], &parts(&a)[part], &parts(&b)[part], part));
+        assert!(!resolve::matches(
+            &parts(&a)[part],
+            &parts(&a)[part],
+            &parts(&b)[part],
+            part
+        ));
         unsupported_content(&docx(&end), &docx(&format!("{a}{end}")));
         unsupported_content(&docx(&format!("{a}{end}")), &docx(&end));
         assert!(matches!(
@@ -3173,7 +3181,12 @@ fn outer_blanks_follow_inherited_space_and_local_overrides() {
             unsupported_content(&to, &from);
             let (_, live) = compare(&from, &to, &options(""));
             assert_eq!(refused(&live), [CompareDiagnosticCode::UnsupportedContent]);
-            assert!(!resolve::matches(&parts(a)[part], &parts(a)[part], &parts(b)[part], part));
+            assert!(!resolve::matches(
+                &parts(a)[part],
+                &parts(a)[part],
+                &parts(b)[part],
+                part
+            ));
         }
         for (a, b) in [(&explicit, &inherited), (&default, &reset)] {
             assert!(matches!(
@@ -3211,7 +3224,10 @@ fn only_cut_text_needs_new_space_preservation() {
     ] {
         let original = docx(&format!("<w:p><w:r>{source}</w:r></w:p>"));
         if left != preserved {
-            unsupported_content(&original, &docx(&format!("<w:p>{}{bold}</w:p>", plain("Stay "))));
+            unsupported_content(
+                &original,
+                &docx(&format!("<w:p>{}{bold}</w:p>", plain("Stay "))),
+            );
         }
         let revised = docx(&format!("<w:p><w:r>{left}</w:r>{bold}</w:p>"));
         let (saved, _, _) = composed(&original, &revised, &CompareOptions::new(AUTHOR, DATE));
