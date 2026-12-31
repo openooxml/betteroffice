@@ -1502,10 +1502,40 @@ mod tests {
                 .map(Seen::from)
                 .map_err(|error| error.replace("Copied", "Seen"));
             let seen = transcode::<_, Seen>(&value);
-            let text = value.to_string();
-            assert_eq!(serde_json::from_value(value).ok(), seen.as_ref().ok(), "{text}");
-            assert_eq!(serde_json::from_str(&text).ok(), seen.as_ref().ok(), "{text}");
-            assert_eq!(seen, copied, "{text}");
+            assert_eq!(seen, copied, "{value}");
+            assert_read_by_json_too::<Seen>(&value);
+        }
+    }
+
+    /// Reads a value by both readers of serde_json and expects what the tape gives.
+    fn assert_read_by_json_too<T: DeserializeOwned + PartialEq + std::fmt::Debug>(value: &Value) {
+        let tape = transcode::<_, T>(value).ok();
+        let tree = serde_json::from_value::<T>(value.clone()).ok();
+        let text = serde_json::from_str::<T>(&value.to_string()).ok();
+        assert_eq!(tree, tape, "{value}");
+        assert_eq!(text, tape, "{value}");
+    }
+
+    #[test]
+    fn json_reads_two_values_from_one_object() {
+        let read = |value: Value| serde_json::from_value::<Twice>(value).ok();
+        let bold = json!({"text": "a", "pmStart": 5.0, "bold": true, "extra": [1]});
+        let Some(Twice(own, look)) = read(bold.clone()) else {
+            panic!("both are read");
+        };
+        let alone = transcode::<_, Own>(&bold).unwrap();
+        assert_eq!((own.text.as_str(), own.pm_start), ("a", 5));
+        assert_eq!((own, look), (alone, transcode::<_, Look>(&bold).unwrap()));
+        assert!(read(json!({"text": "a", "bold": true})).is_none());
+        for value in [
+            bold,
+            json!({"pmStart": 1}),
+            json!({"pmStart": 1, "bold": "yes"}),
+            json!({"pmStart": 1.5}),
+            json!([1, 2]),
+            json!(null),
+        ] {
+            assert_read_by_json_too::<Twice>(&value);
         }
     }
 
