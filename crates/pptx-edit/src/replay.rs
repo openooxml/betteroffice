@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use crate::peer::{PeerError, PeerOpening};
 use crate::{
     CommentFlavor, DeckSession, EditCtx, EditRequest, LineDraft, PictureDraft, PresetShapeDraft,
-    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, SlideSize, TableDraft,
-    TextStyle, TextStylePatch,
+    ProposalEdit, ProposalRequest, ShapeDraft, ShapeRect, ShapeStroke, SlideSize, SlideTransition,
+    TableDraft, TextStyle, TextStylePatch,
 };
 
 const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
@@ -64,6 +64,7 @@ enum Op {
     FormatText(String, u32, u32, TextStylePatch),
     InsertParagraphBreak(String, u32),
     SetParagraphAlignment(String, u32, u32, Option<String>),
+    SetParagraphBullet(String, u32, u32, Option<pptx_parse::Bullet>),
     SetStoryParagraphs(String, Vec<crate::TextParagraphDraft>),
     InsertTableRow(String, String, u32, crate::TableInsertPosition, Vec<String>),
     DeleteTableRow(String, String, u32),
@@ -83,6 +84,7 @@ enum Op {
     SetSlideNotes(String, String),
     SetSlideSize(SlideSize),
     SetSlideHidden(String, bool),
+    SetSlideTransition(Vec<String>, Option<SlideTransition>),
     SetSlideLayout(String, String, Vec<(String, u32)>),
     AddTextBox(String, ShapeDraft),
     AddShape(String, PresetShapeDraft),
@@ -426,6 +428,10 @@ impl WireOp {
                 let (id, start, end, align) = tuple(a, 4, 4)?;
                 Op::SetParagraphAlignment(id, start, end, align)
             }
+            "setParagraphBullet" => {
+                let (id, start, end, bullet) = tuple(a, 4, 4)?;
+                Op::SetParagraphBullet(id, start, end, bullet)
+            }
             "setStoryParagraphs" => {
                 let (id, paragraphs) = tuple(a, 2, 2)?;
                 Op::SetStoryParagraphs(id, paragraphs)
@@ -519,6 +525,10 @@ impl WireOp {
             "setSlideHidden" => {
                 let (id, hidden) = tuple(a, 2, 2)?;
                 Op::SetSlideHidden(id, hidden)
+            }
+            "setSlideTransition" => {
+                let (ids, transition) = tuple(a, 2, 2)?;
+                Op::SetSlideTransition(ids, transition)
             }
             "addTextBox" => {
                 let (id, draft) = tuple(a, 2, 2)?;
@@ -691,6 +701,9 @@ impl Op {
             Self::SetParagraphAlignment(id, start, end, align) => {
                 value(session.set_paragraph_alignment(&ctx, id, *start, *end, align.as_deref())?)
             }
+            Self::SetParagraphBullet(id, start, end, bullet) => {
+                value(session.set_paragraph_bullet(&ctx, id, *start, *end, bullet.as_ref())?)
+            }
             Self::SetStoryParagraphs(id, paragraphs) => {
                 value(session.set_story_paragraphs(&ctx, id, paragraphs)?)
             }
@@ -728,6 +741,9 @@ impl Op {
             }
             Self::SetSlideSize(size) => value(session.set_slide_size(&ctx, *size)?),
             Self::SetSlideHidden(id, hidden) => value(session.set_slide_hidden(&ctx, id, *hidden)?),
+            Self::SetSlideTransition(ids, transition) => {
+                value(session.set_slide_transition(&ctx, ids, transition.as_ref())?)
+            }
             Self::AddTextBox(id, draft) => value(session.add_text_box(&ctx, id, draft)?),
             Self::AddShape(id, draft) => value(session.add_shape(&ctx, id, draft)?),
             Self::AddLine(id, draft) => value(session.add_line(&ctx, id, draft)?),
@@ -1145,6 +1161,7 @@ mod tests {
             json!({"method":"setSlideNotes","args":[slide,"speaker notes"]}),
             json!({"method":"setSlideSize","args":[12_192_000,6_858_000]}),
             json!({"method":"setSlideHidden","args":[slide,true]}),
+            json!({"method":"setSlideTransition","args":[[slide],{"effect":{"type":"push","direction":"up"},"durationMs":900}]}),
             json!({"method":"addTextBox","args":[slide,{"name":"New text","rect":rect,"text":"Box","style":{}}]}),
             json!({"method":"addShape","args":[slide,{"name":"Rectangle","geometry":"rect","rect":rect,"fill":"#123456"}]}),
             json!({"method":"addPicture","args":[slide,{"name":"Image","rect":rect,"contentType":"image/png","mediaBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ioAAAAASUVORK5CYII="}]}),

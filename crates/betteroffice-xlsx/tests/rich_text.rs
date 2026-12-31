@@ -78,7 +78,7 @@ fn rich_queries_preserve_no_edit_save_and_plain_cells() {
 }
 
 #[test]
-fn content_writes_do_not_restore_runs_after_undo_or_editing_back() {
+fn a_written_cell_gets_its_runs_back_by_undo_and_not_by_editing_back() {
     for col in [0, 3] {
         let mut workbook = Workbook::open(&source()).unwrap();
         let at = CellRef::new(0, col);
@@ -88,8 +88,20 @@ fn content_writes_do_not_restore_runs_after_undo_or_editing_back() {
             .unwrap();
         assert!(workbook.cell_text_runs(SheetId(0), at).is_none());
         workbook.undo(CalculationOptions::default()).unwrap();
-        assert!(workbook.cell_text_runs(SheetId(0), at).is_none());
+        assert!(workbook.cell_text_runs(SheetId(0), at).is_some());
+        let cell = |bytes: &[u8]| {
+            let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+            let sheet = parts
+                .iter()
+                .find(|(name, _)| name == "xl/worksheets/sheet1.xml");
+            let sheet = String::from_utf8(sheet.unwrap().1.clone()).unwrap();
+            let start = sheet.find(&format!(r#"<c r="{}""#, at.to_a1())).unwrap();
+            let end = start + sheet[start..].find("</c>").unwrap();
+            sheet[start..end].to_owned()
+        };
+        assert_eq!(cell(&workbook.save().unwrap()), cell(&source()));
         workbook.redo(CalculationOptions::default()).unwrap();
+        assert!(workbook.cell_text_runs(SheetId(0), at).is_none());
         workbook
             .edit_cell(
                 SheetId(0),
@@ -302,7 +314,7 @@ fn source_bindings_follow_rows_and_sheets() {
     assert!(
         workbook
             .cell_text_runs(SheetId(0), CellRef::new(0, 3))
-            .is_none()
+            .is_some()
     );
 }
 
@@ -377,29 +389,23 @@ fn style_only_edits_preserve_runs_and_sheet_reordering_keeps_source_identity() {
 }
 
 #[test]
-fn recovery_without_run_provenance_stays_plain() {
+fn recovery_knows_which_cells_were_written() {
+    let options = CalculationOptions::default();
     let mut workbook = Workbook::open(&source()).unwrap();
+    let written = CellRef::new(0, 0);
     workbook
-        .edit_cell(
-            SheetId(0),
-            CellRef::new(0, 0),
-            "changed",
-            CalculationOptions::default(),
-        )
+        .edit_cell(SheetId(0), written, "changed", options)
         .unwrap();
-    workbook.undo(CalculationOptions::default()).unwrap();
-    let checkpoint = workbook.recovery_checkpoint(1, None).unwrap();
-    let (restored, _, _, _) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
-    assert!(
-        restored
-            .cell_text_runs(SheetId(0), CellRef::new(0, 0))
-            .is_none()
-    );
-    assert!(
-        restored
-            .cell_text_runs(SheetId(0), CellRef::new(0, 3))
-            .is_none()
-    );
+    for undone in [false, true] {
+        if undone {
+            workbook.undo(options).unwrap();
+        }
+        let checkpoint = workbook.recovery_checkpoint(1, None).unwrap();
+        let (restored, _, _, _) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
+        let has_runs = |at| restored.cell_text_runs(SheetId(0), at).is_some();
+        assert_eq!(has_runs(written), undone);
+        assert!(has_runs(CellRef::new(0, 3)));
+    }
 }
 
 const EXCEL_ITEMS: [&str; 4] = [

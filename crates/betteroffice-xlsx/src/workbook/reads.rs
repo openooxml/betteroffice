@@ -54,6 +54,8 @@ struct CellEditWire {
     is_formula: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     is_array_formula: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_picture: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -338,13 +340,32 @@ impl Workbook {
 
     /// Serializes editable cell input with array-formula membership.
     pub fn cell_json(&self, sheet: SheetId, cell: CellRef) -> Result<String> {
-        read_json(&self.cell_edit_wire(sheet, self.cell(sheet, cell)?)?)
+        let cell = self.cell(sheet, cell)?;
+        // Only a cell with this value can hold a picture, so the others ask for no drawing.
+        let shown = xlsx_model::CellValue::Error {
+            value: xlsx_model::ErrorValue::Value,
+        };
+        let held = self
+            .model
+            .sheet(sheet)
+            .and_then(|model| model.cell(cell.cell));
+        let pictures = match held {
+            Some(held) if held.value == shown => self.picture_cells(sheet),
+            _ => Vec::new(),
+        };
+        read_json(&self.cell_edit_wire(sheet, cell, &pictures)?)
     }
 
-    fn cell_edit_wire(&self, sheet: SheetId, cell: CellEdit) -> Result<CellEditWire> {
+    fn cell_edit_wire(
+        &self,
+        sheet: SheetId,
+        cell: CellEdit,
+        pictures: &[CellRef],
+    ) -> Result<CellEditWire> {
         Ok(CellEditWire {
             a1: cell.cell.to_a1(),
             is_array_formula: self.is_array_formula(sheet, cell.cell)?.then_some(true),
+            is_picture: pictures.contains(&cell.cell).then_some(true),
             input: cell.input,
             is_formula: cell.is_formula,
         })
@@ -362,12 +383,14 @@ impl Workbook {
         range: CellRange,
         conventions: Option<&crate::FormatConventions>,
     ) -> Result<String> {
+        let mut pictures = self.picture_cells(sheet);
+        pictures.retain(|at| range.contains(*at));
         let cells = self
             .range_cells_with_separators(sheet, range, conventions)?
             .into_iter()
             .map(|row| {
                 row.into_iter()
-                    .map(|cell| self.cell_edit_wire(sheet, cell))
+                    .map(|cell| self.cell_edit_wire(sheet, cell, &pictures))
                     .collect::<Result<Vec<_>>>()
             })
             .collect::<Result<Vec<_>>>()?;

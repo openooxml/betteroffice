@@ -1,7 +1,7 @@
 // @betteroffice/agents declaration pptx.d.ts
 // Regenerate: bun scripts/api-surface.ts --write agents
 import { type PptxAgentBatch, type PptxProposalEdit } from './pptx-schema';
-import type { PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PresentationHandle, ShapeFill, ShapeSnapshot, StorySnapshot } from '@betteroffice/pptx';
+import type { PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PresentationHandle, ShapeFill, ShapeSnapshot, SlideTransition, StorySnapshot } from '@betteroffice/pptx';
 import { type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { PrototypeDocument, type PrototypeOptions, type AgentProposal } from './prototype';
 /** What a slide proposal changes. The texts are empty where no text changes; `before` and `after` hold only what differs, in the words of `pptx_outline` and `pptx_read_slide`. */
@@ -24,6 +24,7 @@ interface SlideChangeState {
     layoutId?: string | null;
     layoutName?: string | null;
     background?: ShapeFill | null;
+    transition?: SlideTransition | null;
     placeholders?: {
         shape: string;
         layoutPlaceholder: string;

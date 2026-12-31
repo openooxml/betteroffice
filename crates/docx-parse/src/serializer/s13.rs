@@ -2486,11 +2486,7 @@ impl StoryParts<'_> {
             let mut refused = part.legacy_paragraphs.iter();
             refused.any(|legacy| legacy.detail.starts_with(kind))
         };
-        if self.is_written_again(source)
-            || refused("key:pageBreak")
-            || refused("key:columnBreak")
-            || (!refused("tc:") && part.removed.is_empty())
-        {
+        if self.is_written_again(source) || (!refused("tc:") && part.removed.is_empty()) {
             return true;
         }
         let mut modeled = part.clone();
@@ -2507,6 +2503,7 @@ impl StoryParts<'_> {
             assignments,
             &mut reasons,
             comments,
+            refused("key:pageBreak") || refused("key:columnBreak"),
         );
         short.filter(|_| reasons.is_empty()).is_none()
     }
@@ -2873,15 +2870,14 @@ impl StoryParts<'_> {
         }
         // Everything is written from the model below. A paragraph whose changes were decided, and
         // one that went with them, holds whole fields, which are no reason to write the paragraphs
-        // around it too. Not where a break may have moved, nor where this would leave an edit out.
+        // around it too. Not where this would leave an edit out. Where a break has moved, the
+        // result holds it elsewhere than the whole write does and is not taken.
         let refused = |kind: &str| {
             let mut refused = part.legacy_paragraphs.iter();
             refused.any(|legacy| legacy.detail.starts_with(kind))
         };
         if !written.conflict
             && !self.is_written_again(source)
-            && !refused("key:pageBreak")
-            && !refused("key:columnBreak")
             && (refused("tc:") || !part.removed.is_empty())
         {
             let mut modeled = part.clone();
@@ -2898,6 +2894,7 @@ impl StoryParts<'_> {
                 assignments,
                 &mut reasons,
                 self.comments,
+                refused("key:pageBreak") || refused("key:columnBreak"),
             );
             if let Some(xml) = short.filter(|_| reasons.is_empty()) {
                 return Ok(StoryWrite {
