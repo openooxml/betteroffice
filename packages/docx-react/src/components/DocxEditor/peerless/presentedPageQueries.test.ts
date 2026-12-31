@@ -110,6 +110,33 @@ test('an owned position shift invalidates the presented page store', () => {
   expect(JSON.parse(update.mock.calls[1]![1]).replace[0][1].primitives[0].docStart).toBe(12);
 });
 
+test('the line at a point is known over letters that run right to left', () => {
+  const { cache, page, engine } = setup();
+  Object.assign(page.primitives[0]!, { fragmentDocStart: 5, fragmentDocEnd: 25, rtl: true });
+  const asked = mock((_handle: number, _from: number, _to: number) => '[{"pageIndex":0,"x":47,"y":6,"width":60,"height":18}]');
+  engine.hasRangeRectsOnPages = () => true;
+  engine.rangeRectsOnPagesJson = () => { throw new Error('Unexpected JSON fallback'); };
+  engine.rangeRectsOnPagesByHandle = asked;
+  cache.retain([page]);
+  const queries = cache.get(page)!;
+  expect(queries.lineAt(80, 10)).toEqual({ x: 80, y: 6, height: 18 });
+  expect(asked.mock.calls[0]!.slice(1, 3)).toEqual([5, 25]);
+  expect(queries.lineAt(140, 10)).toEqual({ x: 107, y: 6, height: 18 });
+  expect(queries.lineAt(80, 30)).toBeNull();
+});
+
+test('the line at a point is the letters there when the caret is not level with it', () => {
+  const { cache, page, engine } = setup();
+  engine.hasRangeRectsOnPages = () => true;
+  engine.rangeRectsOnPagesJson = () => { throw new Error('Unexpected JSON fallback'); };
+  engine.rangeRectsOnPagesByHandle = () => '[{"pageIndex":0,"x":47,"y":24,"width":18,"height":14}]';
+  cache.retain([page]);
+  const queries = cache.get(page)!;
+  expect(queries.lineAt(50, 10)).toEqual({ x: 47, y: 6, height: 18 });
+  expect(queries.lineAt(50, 30)).toEqual({ x: 50, y: 24, height: 14 });
+  expect(queries.lineAt(50, 39)).toBeNull();
+});
+
 for (const pageCount of [1, 2]) {
   for (const direction of ['rtl', 'bidiLevel']) {
     test(`${pageCount} presented pages decline a provisional caret in a ${direction} run or paragraph`, () => {

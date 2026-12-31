@@ -220,6 +220,12 @@
     "moveSheetLeft": "Déplacer vers la gauche",
     "moveSheetRight": "Déplacer vers la droite"
   },
+  "connection": {
+    "ended": "La connexion a été interrompue.",
+    "notShared": "Les autres ne verront pas ce que vous écrivez maintenant.",
+    "saveCopy": "Enregistrez d’abord une copie.",
+    "connectAgain": "Se reconnecter"
+  },
   "editor": {
     "appLabel": "Éditeur de feuilles de calcul",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "Le fichier est peut-être endommagé ou utilise un élément que cet éditeur ne peut pas encore lire.",
     "stoppedError": "L’éditeur a rencontré un problème",
     "stoppedErrorDescription": "Rouvrez le classeur pour continuer la modification.",
+    "recoveryDescription": "La modification est indisponible. Téléchargez le classeur récupéré pour conserver vos modifications.",
+    "downloadRecovery": "Télécharger le classeur récupéré",
+    "recoveryIncomplete": "Le dernier texte que vous avez saisi peut manquer.",
+    "recoveryFailed": "Impossible de télécharger le classeur récupéré. Réessayez.",
     "loadError": "L’éditeur n’a pas pu se charger",
     "loadErrorDescription": "Vérifiez votre connexion, puis rechargez la page.",
+    "failedToSave": "Le classeur n’a pas pu être enregistré. Vos modifications sont toujours là.",
+    "slowSave": "L’enregistrement prend plus de temps que d’habitude.",
     "reloadPage": "Recharger la page",
     "showDetails": "Afficher les détails",
     "openPrompt": "Ouvrir un fichier XLSX",

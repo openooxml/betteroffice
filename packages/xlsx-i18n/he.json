@@ -220,6 +220,12 @@
     "moveSheetLeft": "הזז שמאלה",
     "moveSheetRight": "הזז ימינה"
   },
+  "connection": {
+    "ended": "החיבור נותק.",
+    "notShared": "האחרים לא יראו את מה שתקליד עכשיו.",
+    "saveCopy": "שמור תחילה עותק.",
+    "connectAgain": "התחבר מחדש"
+  },
   "editor": {
     "appLabel": "עורך גיליונות אלקטרוניים",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "ייתכן שהקובץ פגום, או שהוא משתמש במשהו שעורך זה עדיין אינו יכול לקרוא.",
     "stoppedError": "העורך נתקל בבעיה",
     "stoppedErrorDescription": "פתח מחדש את חוברת העבודה כדי להמשיך לערוך.",
+    "recoveryDescription": "העריכה אינה זמינה. הורד את חוברת העבודה ששוחזרה כדי לשמור את השינויים שלך.",
+    "downloadRecovery": "הורד חוברת עבודה ששוחזרה",
+    "recoveryIncomplete": "ייתכן שהטקסט האחרון שהקלדת חסר.",
+    "recoveryFailed": "לא ניתן היה להוריד את חוברת העבודה ששוחזרה. נסה שוב.",
     "loadError": "טעינת העורך נכשלה",
     "loadErrorDescription": "בדוק את החיבור, ולאחר מכן טען מחדש את העמוד.",
+    "failedToSave": "לא ניתן היה לשמור את חוברת העבודה. השינויים שלך עדיין כאן.",
+    "slowSave": "השמירה נמשכת זמן רב מהרגיל.",
     "reloadPage": "טען מחדש את העמוד",
     "showDetails": "הצג פרטים",
     "openPrompt": "פתח קובץ XLSX",

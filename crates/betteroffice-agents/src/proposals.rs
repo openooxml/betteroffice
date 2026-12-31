@@ -41,6 +41,9 @@ pub struct AcceptResult {
     pub id: String,
     pub status: ProposalStatus,
     pub changes: usize,
+    /// What to know about the comments of `accept_attributed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,11 +125,13 @@ pub(crate) fn validate(author: &str, note: Option<&str>, count: usize) -> Result
     Ok(())
 }
 
+#[derive(Clone)]
 pub(crate) struct Store<C, D = String> {
     next_id: u64,
     pub held: Vec<Held<C, D>>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Held<C, D> {
     pub value: Proposal<C>,
     pub data: D,
@@ -142,6 +147,15 @@ impl<C, D> Default for Store<C, D> {
 }
 
 impl<C, D> Store<C, D> {
+    /// Takes the proposals of `earlier`; ids given out since are not given out again.
+    pub fn revert(&mut self, earlier: &Self)
+    where
+        C: Clone,
+        D: Clone,
+    {
+        self.held.clone_from(&earlier.held);
+    }
+
     pub fn index(&self, id: &str) -> Result<usize> {
         self.held
             .iter()
@@ -264,6 +278,7 @@ impl<C, D> Store<C, D> {
             id: held.value.id.clone(),
             status: held.value.status,
             changes: held.value.changes.len(),
+            hint: None,
         })
     }
 }

@@ -8,15 +8,18 @@ import type { ChartInfo, ChartMutation, ChartResizeEdges } from '../charts';
  */
 
 import type { XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from '../definedNames';
+import type { FormulaLanguageOptions } from './formulaLanguage';
 import initWasmModule, {
   XlsxDocument,
   XlsxSnapshotBuilder,
   allocationFailure,
   decodeFontFace as decodePackedFontFace,
+  delocalizeFormula as delocalize,
   displayListCellLimit,
   engineKind,
   exportXlsxMarkdownJson,
   exportXlsxStructuredJson,
+  localizeFormula as localize,
   renderXlsxMarkdownJson,
 } from './engine';
 import type { Direction, SelectionData } from '../selection/types';
@@ -70,6 +73,8 @@ export interface FormatConventions {
   decimal: string;
   group: string;
   dates?: DateConventions;
+  /** BCP-47 tag of the language formulas are typed and shown in. English when absent. */
+  formulaLocale?: string;
 }
 
 /** Excel format codes and calendar names, starting with January and Sunday. */
@@ -376,6 +381,43 @@ export type ConditionalFormatOp =
   | { type: 'addConditionalFormat'; sheet: number; range: MergedRange; kind: 'cellIs' | 'expression'; operator?: string; formulas: string[]; format: DifferentialFormatInput }
   | { type: 'removeConditionalFormat'; sheet: number; id: string };
 
+export interface DataValidationRule {
+  type: 'any' | 'whole' | 'decimal' | 'list' | 'date' | 'time' | 'textLength' | 'custom';
+  /** For every type but `any`, `list` and `custom`. */
+  operator?: 'between' | 'notBetween' | 'equal' | 'notEqual' |
+    'greaterThan' | 'lessThan' | 'greaterThanOrEqual' | 'lessThanOrEqual';
+  /** Typed list entries, at most 255 characters together; otherwise a list reads `formula1`. */
+  values?: string[];
+  /** A bound, a list's range or a custom formula; relative references are read from the top left corner of its cells. */
+  formula1?: string;
+  /** The second bound of `between` and `notBetween`. */
+  formula2?: string;
+  /** Default true, as are the other booleans. */
+  allowBlank?: boolean;
+  inCellDropdown?: boolean;
+  showInputMessage?: boolean;
+  showErrorMessage?: boolean;
+  /** Default `stop`. */
+  errorStyle?: 'stop' | 'warning' | 'information';
+  /** Titles take 32 characters, messages 255. */
+  errorTitle?: string;
+  error?: string;
+  promptTitle?: string;
+  prompt?: string;
+}
+
+export interface DataValidationInfo {
+  /** The covered ranges in A1 notation. */
+  ranges: string[];
+  rule: DataValidationRule;
+  /** Whether the file keeps the rule in its extension list, as Excel may for one that refers to another sheet. */
+  extension: boolean;
+}
+
+export type DataValidationOp =
+  | { type: 'addDataValidation'; sheet: number; range: MergedRange; rule: DataValidationRule }
+  | { type: 'removeDataValidation'; sheet: number; range: MergedRange };
+
 export interface HistoryState {
   canUndo: boolean;
   canRedo: boolean;
@@ -671,6 +713,8 @@ export interface WorkbookHandle extends CollaborationReplica {
   charts(sheet: number): ChartInfo[];
   editCharts(edits: ChartMutation[]): EditResult;
   conditionalFormats(sheet: number): ConditionalFormatInfo[];
+  /** The sheet's data validation rules, or only those on an A1 `range`. */
+  dataValidations(sheet: number, range?: string): DataValidationInfo[];
   /**
    * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
    * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
@@ -713,6 +757,16 @@ export interface WorkbookHandle extends CollaborationReplica {
    * `@betteroffice/xlsx-native`.
    */
   renderPng(target: XlsxPngTarget, options?: XlsxPngOptions): Promise<Uint8Array>;
+  /** @internal */
+  exportPdf?(optionsJson: string): Promise<{
+    bytes: Uint8Array;
+    warnings: Array<{
+      page: number | null;
+      kind: 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'cell_comments_unsupported' | 'print_errors_unsupported' | 'other';
+      name: string | null;
+    }>;
+    pageSources: Array<{ sheet: number; page: number }>;
+  }>;
   /**
    * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
    * @internal
@@ -883,6 +937,21 @@ export function getDisplayListCellLimit(): number {
 }
 
 /**
+ * An English formula as the language of a BCP-47 tag writes it: `=SUM(A1,1.5)` in `nl` is
+ * `=SOM(A1;1,5)`. Unchanged for a language without a table, or text that is no formula. Call after `initWasm`.
+ */
+export function localizeFormula(formula: string, locale: string): string {
+  requireInitialized();
+  return localize(formula, locale);
+}
+
+/** The English form of a formula in the language of a BCP-47 tag, the reverse of `localizeFormula`. */
+export function delocalizeFormula(formula: string, locale: string): string {
+  requireInitialized();
+  return delocalize(formula, locale);
+}
+
+/**
  * Whether this environment exposes the WebAssembly runtime required by the core.
  */
 export function isWasmAvailable(): boolean {
@@ -1007,7 +1076,7 @@ export function openWorkbookPeer(
 }
 
 function openWorkbookInternal(
-  bytes: Uint8Array, options: OpenWorkbookOptions, hydration?: string
+  bytes: Uint8Array, options: FormulaLanguageOptions, hydration?: string
 ): WorkbookHandle {
   if (options.calculation !== undefined) {
     validateCalculationContext(options.calculation);
@@ -1023,22 +1092,25 @@ function openWorkbookInternal(
   }
   requireInitialized();
   const collaborativeClientId = resolveCollaborativeClientId(options);
+  const { calculation, formulaLocale } = options;
+  const context = formulaLocale ? { ...calculation, formulaLocale } : calculation;
   let doc: XlsxDocument;
   try {
     if (hydration !== undefined) {
       doc = (XlsxDocument as PeerDocumentConstructor).openWithPeerHydrationJson(bytes, hydration);
     } else if (options.recalculate === 'stale') {
       doc = XlsxDocument.openRecalculatingStale(
-        bytes, options.calculation === undefined ? undefined : JSON.stringify(options.calculation)
+        bytes, context === undefined ? undefined : JSON.stringify(context)
       );
-    } else if (options.calculation !== undefined) {
+    } else if (collaborativeClientId !== undefined) {
+      doc = XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      if (context) (doc as CalculationDocument).setCalculationContextJson(JSON.stringify(context));
+    } else if (context !== undefined) {
       doc = (XlsxDocument as CalculationDocumentConstructor).openWithCalculationJson(
-        bytes, JSON.stringify(options.calculation)
+        bytes, JSON.stringify(context)
       );
     } else {
-      doc = collaborativeClientId === undefined
-        ? XlsxDocument.open(bytes)
-        : XlsxDocument.openCollaborative(bytes, collaborativeClientId);
+      doc = XlsxDocument.open(bytes);
     }
   } catch (e) {
     throw toError(e);
@@ -1347,6 +1419,9 @@ function wrapWorkbookDocument(
     conditionalFormats(sheet: number): ConditionalFormatInfo[] {
       return parseJson(() => doc.conditionalFormatsJson(sheet));
     },
+    dataValidations(sheet: number, range?: string): DataValidationInfo[] {
+      return parseJson(() => doc.dataValidationsJson(sheet, range));
+    },
     sheetLayout(sheet, { columns, rows }) {
       return parseJson(() => doc.readSheetLayoutJson(sheet, JSON.stringify({ columns, rows })));
     },
@@ -1633,6 +1708,11 @@ function wrapWorkbookDocument(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
+  if (engineKind === 'native') {
+    type PdfResult = Awaited<ReturnType<NonNullable<WorkbookHandle['exportPdf']>>>;
+    const native = doc as XlsxDocument & { exportPdf(optionsJson: string): PdfResult };
+    handle.exportPdf = async (optionsJson) => wasmCall(() => native.exportPdf(optionsJson));
+  }
   displayListJsonReaders.set(handle, (viewport, sheet) => {
     const json = wasmCall(() => displayListJson(viewport, sheet));
     if (!displayCapWarned && json.includes('"truncated":true')) {

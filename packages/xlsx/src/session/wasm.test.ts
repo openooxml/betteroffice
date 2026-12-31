@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -6,6 +6,8 @@ import {
   isPropertyAssignment, isStringLiteral, ScriptTarget, type Node,
 } from 'typescript';
 import { engineKind } from '../wasm/engine';
+import { OFFICE_SESSION_SILENCE_MS } from '../../../../shared/office-session/client';
+import { ENGINE_SILENCE_MS, isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { isClientMessage } from '../../../../shared/office-session/protocol';
 import {
   mainThreadWasmSpies, sessionWasmFactory, type WasmTestWorker,
@@ -238,6 +240,59 @@ describe.skipIf(engineKind === 'native')('workbook session wasm reuse', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
     }
+  });
+
+  test('silence counts as a failed load only while the engine is awaited, which may take five minutes', async () => {
+    const h = factory();
+    const timer = spyOn(globalThis, 'setTimeout');
+    const settle = () => new Promise<void>((resolve) => { setImmediate(resolve); });
+    /** Lets the limit that was set last run out, and returns it. */
+    const silence = () => {
+      const [end, ms] = timer.mock.calls.filter(([, ms]) => ms === OFFICE_SESSION_SILENCE_MS || ms === ENGINE_SILENCE_MS).pop()!;
+      (end as () => void)();
+      return ms;
+    };
+    try {
+      h.holdCompile();
+      const stalled = h.client.openWorkbookSession(new Uint8Array()).then(() => undefined, (error: unknown) => error);
+      await settle();
+      expect(silence()).toBe(ENGINE_SILENCE_MS);
+      const unloaded = await stalled;
+      expect(unloaded).toMatchObject({ code: 'silence' });
+      expect(isEngineLoadError(unloaded)).toBe(true);
+      const unstarted = h.client.openWorkbookSession(new Uint8Array()).then(() => undefined, (error: unknown) => error);
+      h.workers[1]!.terminate();
+      await settle();
+      expect(silence()).toBe(OFFICE_SESSION_SILENCE_MS);
+      expect(isEngineLoadError(await unstarted)).toBe(true);
+      const options = { png: true };
+      const session = await h.client.openWorkbookSession(new Uint8Array(), options);
+      options.png = false;
+      h.workers[2]!.terminate();
+      const pending = session.save().then(() => undefined, (error: unknown) => error);
+      await settle();
+      expect(silence()).toBe(OFFICE_SESSION_SILENCE_MS);
+      const silent = await pending;
+      expect(silent).toMatchObject({ code: 'silence' });
+      expect(isEngineLoadError(silent)).toBe(false);
+      const opening = h.client.openWorkbookSession(new Uint8Array(), { png: false }).then(() => undefined, (error: unknown) => error);
+      const worker = h.workers[3]!;
+      (worker as unknown as Worker).addEventListener('message', ({ data }) => { if (data.kind === 'wasm-module') worker.terminate(); });
+      while (!worker.terminated) await settle();
+      expect(silence()).toBe(OFFICE_SESSION_SILENCE_MS);
+      const hung = await opening;
+      expect(hung).toMatchObject({ code: 'silence' });
+      expect(isEngineLoadError(hung)).toBe(false);
+      const retained = factory();
+      const hydrating = retained.client.openWorkbookSession(new Uint8Array(), { retainPeerHydration: true })
+        .then(() => undefined, (error: unknown) => error);
+      const holder = retained.workers[0]!;
+      (holder as unknown as Worker).addEventListener('message', ({ data }) => { if (data.kind === 'progress') holder.terminate(); });
+      for (let turn = 0; turn < 50 && !holder.terminated; turn++) await settle();
+      expect(holder.terminated).toBe(true);
+      expect(silence()).toBe(OFFICE_SESSION_SILENCE_MS);
+      expect(isEngineLoadError(await hydrating)).toBe(false);
+    } finally { timer.mockRestore(); }
   });
 
   test('retries a rejected compile in the next worker', async () => {

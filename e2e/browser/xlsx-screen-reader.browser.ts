@@ -1,5 +1,6 @@
 import { test, expect, type Page } from 'playwright/test';
 import JSZip from 'jszip';
+import { sheetKeyboard } from './xlsx-keyboard';
 
 const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -86,7 +87,7 @@ test('xlsx screen reader: menus open from the keyboard in each region and keep F
   await page.keyboard.press('F6');
   await expect(page.getByTestId('xlsx-toolbar').locator(':focus')).toHaveCount(1);
   await page.keyboard.press('F6');
-  await expect(grid).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
   await grid.press('Shift+F10');
   const cellMenu = page.getByTestId('xlsx-cell-menu');
   await expect(cellMenu.getByRole('menuitem').first()).toBeFocused();
@@ -94,7 +95,7 @@ test('xlsx screen reader: menus open from the keyboard in each region and keep F
   await expect(cellMenu.getByRole('menuitem').first()).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(cellMenu).toHaveCount(0);
-  await expect(grid).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
 });
 
 test('xlsx screen reader: rapid navigation with queued keys announces only the cell it stops on', async ({ page }) => {
@@ -142,7 +143,7 @@ test('xlsx screen reader: sheets switch by keyboard and name the new sheet', asy
   await page.keyboard.press('F6');
   await expect(page.getByTestId('xlsx-toolbar').locator(':focus')).toHaveCount(1);
   await page.keyboard.press('F6');
-  await expect(grid).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
   await heard(page, 'A1, 21');
   await grid.press('F2');
   await expect(page.getByRole('textbox', { name: 'Edit cell A1' })).toBeFocused();

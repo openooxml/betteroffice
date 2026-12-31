@@ -17,7 +17,7 @@ use crate::{
 
 const TABLE_DECK: &[u8] = include_bytes!("../../pptx-render/tests/fixtures/table-basic.pptx");
 
-struct SplitMix(u64);
+pub(crate) struct SplitMix(pub(crate) u64);
 
 impl SplitMix {
     fn next(&mut self) -> u64 {
@@ -28,11 +28,11 @@ impl SplitMix {
         value ^ (value >> 31)
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub(crate) fn below(&mut self, bound: usize) -> usize {
         (self.next() % bound as u64) as usize
     }
 
-    fn pick<T: Clone>(&mut self, items: &[T]) -> Option<T> {
+    pub(crate) fn pick<T: Clone>(&mut self, items: &[T]) -> Option<T> {
         if items.is_empty() {
             None
         } else {
@@ -41,7 +41,7 @@ impl SplitMix {
     }
 }
 
-fn table_session(client_id: u64) -> DeckSession {
+pub(crate) fn table_session(client_id: u64) -> DeckSession {
     let mut parts = ooxml_opc::unzip_parts(TABLE_DECK).unwrap();
     let (_, bytes) = parts
         .iter_mut()

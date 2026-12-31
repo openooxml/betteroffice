@@ -37,6 +37,15 @@ const MODULES: WasmModule[] = [
   },
 ];
 
+// Beside the published engines: the editing one with the exports the parity tests compare with.
+const PARITY: WasmModule = {
+  crate: 'docx-edit',
+  name: 'docx_edit',
+  generated: 'packages/docx/src/wasm/generated-parity/edit',
+  cargoArgs: ['--locked', '--features', 'wasm,tiff,metafile,heap-stats,parity'],
+  variant: 'parity',
+};
+
 const nesting128 = process.argv.includes('--nesting-128');
 if (nesting128) {
   process.env.BETTEROFFICE_DOCX_TEST_NESTING_DEPTH = '128';
@@ -50,5 +59,5 @@ if (nesting128) {
   if (bound !== undefined && bound !== '64') {
     throw new Error('Use --nesting-128 to build separate DOCX test artifacts');
   }
-  await buildWasmModules(MODULES);
+  await buildWasmModules(process.argv.includes('--parity') ? [...MODULES, PARITY] : MODULES);
 }

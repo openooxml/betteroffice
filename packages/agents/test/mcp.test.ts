@@ -9,23 +9,60 @@ import { cliEnv } from './cli-env';
 import { fixture } from './fixture';
 import { unexpectedStderr } from './cli-env';
 
-test('stdio closes when unterminated input exceeds 1 MiB', async () => {
+test('stdio stops with a word and exit code 1 when unterminated input exceeds 1 MiB', async () => {
   const root = await mkdtemp(join(tmpdir(), 'betteroffice-mcp-limit-'));
   const child = spawn(process.execPath, [resolve(import.meta.dir, '../src/cli.ts'), '--root', root], { stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.on('error', () => {});
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += String(chunk); });
   try {
     const exited = new Promise<number | null>((resolveExit, reject) => {
-      child.once('exit', resolveExit);
+      child.once('close', resolveExit);
       child.once('error', reject);
     });
     child.stdin.write('x'.repeat(1024 * 1024 + 1));
-    expect(await exited).toBe(0);
+    expect(await exited).toBe(1);
+    expect(stderr).toContain('over 1 MiB');
     expect(await readdir(root)).toEqual([]);
   } finally {
     child.kill();
     await rm(root, { recursive: true, force: true });
   }
 }, 10000);
+
+test('stdio answers after a message it cannot read and stops at one over 1 MiB while the client stays', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'betteroffice-mcp-large-'));
+  const child = spawn(process.execPath, [resolve(import.meta.dir, '../src/cli.ts'), '--root', root], { stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.on('error', () => {});
+  let stdout = '';
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += String(chunk); });
+  const exited = new Promise<number | null>((resolveExit, reject) => {
+    child.once('close', resolveExit);
+    child.once('error', reject);
+  });
+  const answered = new Promise<void>(resolveAnswer => {
+    child.stdout.on('data', chunk => {
+      stdout += String(chunk);
+      if (stdout.includes('"id":2')) resolveAnswer();
+    });
+  });
+  const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  try {
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
+    send({ method: 'notifications/initialized' });
+    child.stdin.write('not json\n');
+    send({ id: 2, method: 'ping' });
+    await answered;
+    expect(child.exitCode).toBeNull();
+    send({ id: 3, method: 'tools/list', params: { note: 'a'.repeat(1_100_000) } });
+    expect(await exited).toBe(1);
+    expect(stderr).toContain('over 1 MiB');
+  } finally {
+    child.kill();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
 
 test('stdio MCP initialize reports the package version', async () => {
   const root = await mkdtemp(join(tmpdir(), 'betteroffice-mcp-version-'));

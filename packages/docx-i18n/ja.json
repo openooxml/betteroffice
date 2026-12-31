@@ -353,7 +353,14 @@
         "left": "左揃え",
         "center": "中央揃え",
         "right": "右揃え"
-      }
+      },
+      "rowHeight": "行の高さ",
+      "heightRules": {
+        "atLeast": "最小値",
+        "exact": "固定値"
+      },
+      "allowRowBreak": "行の途中で改ページする",
+      "columnWidth": "列の幅"
     },
     "footnoteProperties": {
       "title": "脚注と文末脚注のプロパティ",
@@ -571,7 +578,8 @@
     "addComment": "コメントを追加",
     "resizeImage": "画像のサイズ変更",
     "moveImage": "画像の移動",
-    "columnWidth": "列の幅"
+    "columnWidth": "列の幅",
+    "updatePageNumbers": "ページ番号を更新"
   },
   "documentOutline": {
     "ariaLabel": "ドキュメントのアウトライン",
@@ -633,6 +641,8 @@
     "deleteRow": "行の削除",
     "deleteColumn": "列の削除",
     "deleteTable": "表の削除",
+    "selectRow": "行を選択",
+    "selectColumn": "列を選択",
     "selectTable": "表全体を選択",
     "mergeCells": "セルを結合する",
     "splitCell": "セルの分割",
@@ -653,6 +663,8 @@
       "bottom": "下罫線",
       "left": "左罫線",
       "right": "右罫線",
+      "diagonalDown": "右下がり斜め罫線",
+      "diagonalUp": "右上がり斜め罫線",
       "styleAriaLabel": "罫線のスタイル",
       "tooltip": "罫線"
     },
@@ -684,6 +696,7 @@
     "toggleNoWrap": "折り返しなしの切り替え",
     "height": "高さ",
     "toggleHeaderRow": "見出し行の切り替え",
+    "distributeRows": "行の高さを均等にする",
     "distributeColumns": "列の幅を均等にする",
     "autoFit": "内容に合わせて自動調整",
     "tableProperties": "表のプロパティ…",
@@ -728,6 +741,12 @@
     "resolvedComment": "解決済みのコメント",
     "comment": "コメント"
   },
+  "connection": {
+    "ended": "接続が切れました。",
+    "notShared": "これ以降に入力した内容は他のユーザーと共有されません。",
+    "saveCopy": "先にコピーを保存してください。",
+    "connectAgain": "再接続"
+  },
   "editor": {
     "toggleCommentsSidebar": "コメント サイドバーの切り替え",
     "showDocumentOutline": "ドキュメントのアウトラインを表示",
@@ -741,9 +760,11 @@
     "linkRemoved": "リンクが削除されました",
     "linkCopied": "リンクがクリップボードにコピーされました",
     "pasteFailed": "貼り付けを完了できませんでした。何も変更されていません。",
+    "tableChangeFailed": "表の変更を完了できませんでした。何も変更されていません。",
     "cutRefused": "選択範囲に切り取りできないオブジェクトが含まれています。何も変更されていません。",
-    "failedToSave": "ドキュメントを保存できませんでした",
+    "failedToSave": "ドキュメントを保存できませんでした。変更内容はそのまま残っています。",
     "documentInput": "ドキュメント入力",
+    "leaveDocument": "ドキュメントの外へフォーカスを移動するには、Esc キーを押して離してから Tab キーを押すか、前に戻る場合は Shift キーを押しながら Tab キーを押します。",
     "documentPreview": "ドキュメントのプレビュー",
     "closeNote": "注を閉じる",
     "recoverableText": "回復可能なドキュメント テキスト",
@@ -829,6 +850,8 @@
     "removeRepeatingItem": "項目を削除"
   },
   "commands": {
+    "insertFootnote": "脚注を挿入",
+    "deleteFootnote": "脚注を削除",
     "paragraphStyle": "段落スタイル",
     "fontFamily": "フォント",
     "imageWrap": "文字列の折り返し",

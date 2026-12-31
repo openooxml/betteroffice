@@ -86,6 +86,7 @@ COPY --from=build --chown=root:root /app/shared/media.ts ./shared/media.ts
 COPY --from=build --chown=root:root /app/shared/pptxBundledFontPolicy.ts ./shared/pptxBundledFontPolicy.ts
 COPY --from=build --chown=root:root /app/shared/pptxDefaultFonts.ts ./shared/pptxDefaultFonts.ts
 COPY --from=build --chown=root:root /app/shared/office-session ./shared/office-session
+COPY --from=build --chown=root:root /app/shared/readInput.ts ./shared/readInput.ts
 COPY --from=build --chown=root:root /app/shared/safeHref.ts ./shared/safeHref.ts
 
 RUN find /app -type d -perm /222 -exec chmod a-w {} + \

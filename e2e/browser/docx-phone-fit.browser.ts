@@ -5,7 +5,7 @@ import { caretBoxAtRunStart, renderedBox } from './rendered-box';
 const selectionWord = 'Selection';
 const pagesHost = (page: Page) => page.locator('[data-docx-worker-editor] [data-docx-pages-host]');
 const firstPage = (page: Page) => pagesHost(page).locator('.canvas-page[data-page-index="0"]');
-const firstPageCanvas = (page: Page) => firstPage(page).locator('canvas');
+const firstPageCanvas = (page: Page) => page.locator('[data-docx-worker-editor] canvas[data-page-index="0"]');
 const pagesScroller = (page: Page) => page.locator('.docx-editor__scroll-container');
 const documentInput = (page: Page) => page.getByRole('textbox', { name: 'Document input', exact: true });
 const paragraphRuns = (page: Page, number: number) => firstPage(page)

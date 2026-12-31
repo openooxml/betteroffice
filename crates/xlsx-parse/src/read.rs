@@ -1,20 +1,23 @@
 //! spreadsheetml -> `xlsx_model::Workbook`. streaming; nothing is sized from a
 //! file-supplied `count`/`dimension`, cells and shared strings are capped.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::ColumnRuns;
 use xlsx_model::{
-    Cell, CellRange, CellRef, CellValue, ColStyle, ConditionalFormatRule, ConditionalFormatting,
-    DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane, Hyperlink, Sheet,
-    SheetFormat, SheetId, Stylesheet, Table, Workbook,
+    Cell, CellRange, CellRef, CellValue, ColStyle, Color, ConditionalFormatRule,
+    ConditionalFormatting, DateSystem, DefinedName, DifferentialFormat, ErrorValue, FreezePane,
+    Hyperlink, Sheet, SheetFormat, SheetId, Stylesheet, Table, Workbook,
 };
 
+use crate::file_language::{PROPERTIES_PART, file_language, properties_part_name};
 use crate::formula::SharedFormulas;
 use crate::merges::normalize_merges;
-use crate::styles::parse_stylesheet;
+use crate::styles::{parse_color, parse_stylesheet};
 use crate::table_style::TableStyleInfo;
 use crate::xml::{
     PartNames, attr, collect_text, find_entry, find_exact, find_part, local_name, next_event,
@@ -94,6 +97,15 @@ pub(crate) fn parse_workbook_indexed_subset(
         None => Default::default(),
     };
     let (mut styles, legacy_styles) = parse_stylesheet(styles_bytes, theme_bytes)?;
+    let properties = find_part(parts, PROPERTIES_PART).or_else(|| {
+        find_part(
+            parts,
+            &properties_part_name(find_part(parts, "_rels/.rels"))?,
+        )
+    });
+    if let Some(language) = file_language(properties, || styles_bytes.map(Cow::Borrowed)) {
+        styles.set_file_language(language);
+    }
 
     let mut sheets = Vec::with_capacity(meta.sheets.len());
     let mut shared_string_cells = Vec::with_capacity(meta.sheets.len());
@@ -159,6 +171,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             &mut legacy,
             &mut facts,
             &styles.dxfs,
+            meta.date_system,
         )?;
         sheet.charts = crate::chart::parse_sheet_charts(parts, &path, &mut declined_parts)?;
         if included.is_none() {
@@ -477,6 +490,22 @@ impl Relationship {
             .and_then(|kind| kind.rsplit('/').next())
             .is_none_or(|kind| kind == "worksheet")
     }
+}
+
+/// The table parts the sheet at `sheet_path` relates to, from its relationship part's bytes; `None`
+/// when the part cannot be read.
+#[doc(hidden)]
+pub fn sheet_table_targets(rels: &[u8], sheet_path: &str) -> Option<Vec<String>> {
+    let base = sheet_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let relationships = parse_rels(rels).ok()?;
+    let tables = relationships
+        .values()
+        .filter(|relationship| !relationship.external && relationship.is_table());
+    Some(
+        tables
+            .map(|relationship| resolve_part_name(base, &relationship.target))
+            .collect(),
+    )
 }
 
 /// map relationship id -> relationship metadata from a `.rels` part.
@@ -818,6 +847,8 @@ pub struct SourceCellFacts {
     pub blank_results: BTreeSet<(u32, u32)>,
     /// Whether an array formula's range was too large or malformed to keep.
     pub dropped_array_ranges: bool,
+    /// Whether a formula stands for a what-if data table, whose cells are its attributes.
+    pub(crate) data_tables: bool,
     /// Inline strings authored with formatted runs, with the text the model keeps.
     pub rich_inline: BTreeMap<(u32, u32), String>,
     /// A formula read from a wrapped cell whose address can recur in another branch.
@@ -833,6 +864,11 @@ pub struct SourceCellFacts {
 impl SourceCellFacts {
     pub fn has_sheet_data_alternates(&self) -> bool {
         self.non_inert_alternate || !self.alternate_spans.is_empty()
+    }
+
+    /// Whether a formula stands for a what-if data table.
+    pub fn has_data_tables(&self) -> bool {
+        self.data_tables
     }
 }
 
@@ -881,11 +917,12 @@ fn parse_worksheet(
     legacy: &mut LegacySheetDimensions,
     facts: &mut WorksheetCellFacts,
     dxfs: &[DifferentialFormat],
+    date_system: DateSystem,
 ) -> Result<Sheet, ParseError> {
     let mut reader = reader(data);
     let mut depth = 0;
     let mut sheet = Sheet::new(name);
-    let mut cur_row: Option<u32> = None;
+    let mut rows = SheetRows::default();
     let mut col_cursor: u32 = 0;
     let mut cur: Option<CellBuild> = None;
     let mut cell_count: u64 = 0;
@@ -898,8 +935,11 @@ fn parse_worksheet(
     let mut in_sheet_views = false;
     let mut seen_scroll_view = false;
     let mut has_pane = false;
+    let mut cells_from = None;
+    let mut cells = None;
 
     loop {
+        let before = reader.buffer_position() as usize;
         match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if cur.is_some() => {
                 let Some(c) = cur.as_mut() else {
@@ -945,12 +985,16 @@ fn parse_worksheet(
                 }
             }
             Event::Start(e) => match local_name(&e).as_slice() {
+                b"sheetData" => {
+                    rows.enter_data(depth);
+                    if depth == 2 {
+                        cells_from = Some(reader.buffer_position() as usize);
+                    }
+                }
                 b"row" => {
-                    let row = match attr(&e, b"r")? {
-                        Some(v) => parse_index(&v, MAX_ROWS)?,
-                        None => cur_row.map_or(0, |r| r + 1),
+                    let Some(row) = rows.enter(&e, depth)? else {
+                        continue;
                     };
-                    cur_row = Some(row);
                     col_cursor = 0;
                     if attr(&e, b"customFormat")?.is_some_and(|value| is_truthy(&value)) {
                         let style = attr(&e, b"s")?
@@ -986,7 +1030,7 @@ fn parse_worksheet(
                     let addr = match attr(&e, b"r")? {
                         Some(v) => CellRef::parse_a1(&v)
                             .map_err(|_| ParseError::Malformed(format!("bad cell ref {v:?}")))?,
-                        None => CellRef::new(cur_row.unwrap_or(0), col_cursor),
+                        None => CellRef::new(rows.last.unwrap_or(0), col_cursor),
                     };
                     if alternate_depth > 0 {
                         facts.alternate_cells.insert((addr.row, addr.col));
@@ -1083,11 +1127,20 @@ fn parse_worksheet(
                                 &columns,
                                 shared_string_cells,
                                 facts,
+                                date_system,
                             )?;
                         }
                         col_cursor += 1;
                     }
-                    b"row" => cur_row = None,
+                    b"sheetData" => {
+                        rows.leave(depth);
+                        if depth == 1
+                            && let Some(from) = cells_from.take()
+                        {
+                            cells.get_or_insert(from..before);
+                        }
+                    }
+                    b"row" => rows.leave(depth),
                     b"sheetViews" if depth == 1 => in_sheet_views = false,
                     b"AlternateContent" => {
                         alternate_depth = alternate_depth.saturating_sub(1);
@@ -1104,18 +1157,41 @@ fn parse_worksheet(
     }
     shared_formulas.resolve(&mut sheet)?;
     normalize_merges(&mut sheet.merges);
-    sheet.conditional_formats = parse_conditional_formats(data, dxfs)?;
-    sheet.auto_filter = parse_auto_filter(data)?;
+    let names = |name: &[u8]| memchr::memmem::find(data, name).is_some();
+    let (rules, filter) = (names(b"conditionalFormatting"), names(b"autoFilter"));
+    if rules || filter {
+        let rest = without_cells(data, cells);
+        if rules {
+            sheet.conditional_formats = parse_conditional_formats(&rest, dxfs)?;
+        }
+        if filter {
+            sheet.auto_filter = parse_auto_filter(&rest)?;
+        }
+    }
     Ok(sheet)
 }
 
-fn parse_auto_filter(data: &[u8]) -> Result<Option<xlsx_model::AutoFilter>, ParseError> {
-    if !data
-        .windows(b"autoFilter".len())
-        .any(|window| window == b"autoFilter")
+/// `data` with an empty `<sheetData>`: `cells` is what stands in it, as a reader counts its
+/// bytes. Conditional formats and the filter are children of the root, so none is in there.
+/// Cells that declare a namespace or an encoding stay, for what a reader makes of either.
+fn without_cells(data: &[u8], cells: Option<Range<usize>>) -> Cow<'_, [u8]> {
+    let bom = crate::xml::utf8_bom_len(data);
+    let Some(cells) = cells.map(|cells| bom + cells.start..bom + cells.end) else {
+        return Cow::Borrowed(data);
+    };
+    let (before, after) = (&data[..cells.start], &data[cells.end..]);
+    let declares = |name: &[u8]| memchr::memmem::find(&data[cells.clone()], name).is_some();
+    if !before.ends_with(b">")
+        || !after.starts_with(b"</")
+        || declares(b"xmlns")
+        || declares(b"<?xml")
     {
-        return Ok(None);
+        return Cow::Borrowed(data);
     }
+    Cow::Owned([before, after].concat())
+}
+
+fn parse_auto_filter(data: &[u8]) -> Result<Option<xlsx_model::AutoFilter>, ParseError> {
     let template = crate::package::XmlTemplate::capture(data)?;
     let sources = template.children_named("autoFilter").collect::<Vec<_>>();
     let Some(source) = sources.first() else {
@@ -1275,13 +1351,54 @@ pub fn cf_rule_attribute(raw_xml: &str, name: &str) -> Option<String> {
     }
 }
 
+/// One `<cfvo>` of a color scale with the color at it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorScaleStop {
+    /// `min`, `max`, `num`, `percent`, `percentile` or `formula`.
+    pub kind: String,
+    pub value: Option<String>,
+    pub color: Color,
+}
+
+/// The stops of the `<colorScale>` a rule's `raw_xml` holds, when it has two
+/// or three with a color each.
+pub fn cf_color_scale(raw_xml: &str) -> Option<Vec<ColorScaleStop>> {
+    let mut reader = reader(raw_xml.as_bytes());
+    let mut depth = 0;
+    let mut values = Vec::new();
+    let mut colors = Vec::new();
+    let mut inside = false;
+    while values.len() <= 3 && colors.len() <= 3 {
+        match next_event(&mut reader, &mut depth).ok()? {
+            Event::Start(e) if local_name(&e) == b"colorScale" => inside = true,
+            Event::End(e) if e.name().local_name().as_ref() == b"colorScale" => break,
+            Event::Start(e) | Event::Empty(e) if inside => match local_name(&e).as_slice() {
+                b"cfvo" => values.push((attr(&e, b"type").ok()??, attr(&e, b"val").ok()?)),
+                b"color" => colors.push(parse_color(&e).ok()??),
+                _ => {}
+            },
+            Event::Eof => return None,
+            _ => {}
+        }
+    }
+    (matches!(values.len(), 2 | 3) && values.len() == colors.len()).then(|| {
+        values
+            .into_iter()
+            .zip(colors)
+            .map(|((kind, value), color)| ColorScaleStop { kind, value, color })
+            .collect()
+    })
+}
+
 fn record_array_formula(
     element: &quick_xml::events::BytesStart,
     origin: CellRef,
     sheet: &mut Sheet,
     facts: &mut WorksheetCellFacts,
 ) -> Result<(), ParseError> {
-    if attr(element, b"t")?.as_deref() != Some("array") {
+    let kind = attr(element, b"t")?;
+    facts.source.data_tables |= kind.as_deref() == Some("dataTable");
+    if kind.as_deref() != Some("array") {
         return Ok(());
     }
     let range = attr(element, b"ref")?.and_then(|reference| CellRange::parse_a1(&reference).ok());
@@ -1439,6 +1556,7 @@ fn finalize_cell(
     columns: &ColumnRuns,
     shared_string_cells: &mut SharedStringCells,
     facts: &mut WorksheetCellFacts,
+    date_system: DateSystem,
 ) -> Result<(), ParseError> {
     let addr = match c.addr {
         Some(a) => a,
@@ -1499,13 +1617,18 @@ fn finalize_cell(
             },
         },
         _ => match c.value_text.as_deref() {
-            Some(v) if !v.trim().is_empty() => {
-                let n = v
-                    .trim()
-                    .parse::<f64>()
-                    .map_err(|_| ParseError::Malformed(format!("bad number {v:?}")))?;
-                CellValue::Number { value: n }
-            }
+            Some(v) if !v.trim().is_empty() => match v.trim().parse::<f64>() {
+                Ok(value) => CellValue::Number { value },
+                Err(_) if c.ty.as_deref() == Some("d") => {
+                    match crate::iso_date::serial(v.trim(), date_system) {
+                        Some(value) => CellValue::Number { value },
+                        None => CellValue::Text {
+                            value: v.to_owned(),
+                        },
+                    }
+                }
+                Err(_) => return Err(ParseError::Malformed(format!("bad number {v:?}"))),
+            },
             _ => CellValue::Empty,
         },
     };
@@ -1559,6 +1682,54 @@ fn error_from_str(s: &str) -> Option<ErrorValue> {
 
 pub(crate) fn is_truthy(v: &str) -> bool {
     matches!(v, "1" | "true" | "on")
+}
+
+/// zero-based index of a `<row>`. `r` is optional: a row without it follows the previous one.
+pub(crate) fn row_position(row: &BytesStart<'_>, previous: Option<u32>) -> Result<u32, ParseError> {
+    match (attr(row, b"r")?, previous) {
+        (Some(value), _) => parse_index(&value, MAX_ROWS),
+        (None, None) => Ok(0),
+        (None, Some(previous)) if previous + 1 < MAX_ROWS => Ok(previous + 1),
+        (None, Some(_)) => Err(ParseError::Malformed("too many rows".into())),
+    }
+}
+
+/// The rows of a worksheet's `sheetData`. A `row` inside one of them, or in the
+/// anchor of a control, is another element and does not count.
+#[derive(Default)]
+pub(crate) struct SheetRows {
+    data: Option<usize>,
+    open: Option<usize>,
+    pub(crate) last: Option<u32>,
+}
+
+impl SheetRows {
+    pub(crate) fn enter_data(&mut self, depth: usize) {
+        self.data.get_or_insert(depth);
+    }
+
+    /// The position of a sheet row that starts at `depth`, `None` for any other `row`.
+    pub(crate) fn enter(
+        &mut self,
+        row: &BytesStart<'_>,
+        depth: usize,
+    ) -> Result<Option<u32>, ParseError> {
+        if self.data.is_none() || self.open.is_some() {
+            return Ok(None);
+        }
+        self.last = Some(row_position(row, self.last)?);
+        self.open = Some(depth);
+        Ok(self.last)
+    }
+
+    /// `depth` is the one after the end tag.
+    pub(crate) fn leave(&mut self, depth: usize) {
+        if self.data == Some(depth + 1) {
+            *self = Self::default();
+        } else if self.open == Some(depth + 1) {
+            self.open = None;
+        }
+    }
 }
 
 /// parse a 1-based xml index (row number) into a 0-based id, bounds-checked.

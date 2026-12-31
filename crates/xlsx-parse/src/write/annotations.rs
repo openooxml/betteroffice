@@ -47,7 +47,7 @@ pub(super) fn sheet_axes_by_name<'a>(
 type Edit = (Range<usize>, String);
 
 #[derive(Clone, Copy, Debug)]
-enum Refusal {
+pub(super) enum Refusal {
     /// Every cell of an x14 validation group was deleted, which would leave its `ext` empty.
     Deleted,
     PushedOffSheet,
@@ -395,7 +395,7 @@ impl Follower<'_> {
         Ok(splice(source, edits))
     }
 
-    /// Moves the ranges and records the first range's anchor before and after the edit.
+    /// Moves the ranges and records the cell its formulas count from before and after the edit.
     fn sqref(
         &self,
         validation: &mut Validation,
@@ -415,26 +415,20 @@ impl Follower<'_> {
             return Ok(());
         }
         let mut changed = false;
-        let mut first = None;
-        let mut moved = Vec::new();
+        let (mut ranges, mut moved) = (Vec::new(), Vec::new());
         for range in value.split_whitespace() {
             let range = CellRange::parse_a1(range).map_err(|_| Refusal::Unreadable)?;
-            first.get_or_insert(range.start);
             let after = moved_range(axes, range)?;
             changed |= after != Some(range);
+            ranges.push(range);
             moved.extend(after);
         }
-        if let (Some(before), Some(after)) = (first, moved.first()) {
+        let corners = CellRange::corner_of(&ranges).zip(CellRange::corner_of(&moved));
+        if let Some((before, after)) = corners {
             let after = CellRef {
-                row: axes
-                    .rows
-                    .source(after.start.row)
-                    .ok_or(Refusal::Unreadable)?,
-                col: axes
-                    .cols
-                    .source(after.start.col)
-                    .ok_or(Refusal::Unreadable)?,
-                ..after.start
+                row: axes.rows.source(after.row).ok_or(Refusal::Unreadable)?,
+                col: axes.cols.source(after.col).ok_or(Refusal::Unreadable)?,
+                ..after
             };
             validation.anchors = Some(Anchors { before, after });
         } else {
@@ -618,6 +612,10 @@ impl Follower<'_> {
                     .map(|arg| self.follow(arg, anchors, changed))
                     .collect::<Result<_, _>>()?,
             },
+            // a link to another workbook
+            Expr::Name { name, .. } if name.starts_with('[') && !name.starts_with("[0]!") => {
+                return Err(Refusal::Unreadable);
+            }
             _ => expr.clone(),
         })
     }
@@ -991,13 +989,13 @@ fn numbers<const N: usize>(
     found.try_into().map_err(|_| Refusal::Unreadable)
 }
 
-fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
+pub(super) fn xml_reader(source: &str) -> (Reader<&[u8]>, usize) {
     let body = source.strip_prefix('\u{feff}').unwrap_or(source);
     (Reader::from_str(body), source.len() - body.len())
 }
 
 /// The span and raw text of attribute `name` on an element read from `source`.
-fn attribute_span<'s>(
+pub(super) fn attribute_span<'s>(
     source: &'s str,
     element: &BytesStart<'_>,
     name: &[u8],
@@ -1025,7 +1023,7 @@ fn attribute_span<'s>(
 
 /// `source` with each span replaced, or `None` when there is nothing to replace. Spans never
 /// overlap.
-fn splice(source: &str, mut edits: Vec<Edit>) -> Option<Vec<u8>> {
+pub(super) fn splice(source: &str, mut edits: Vec<Edit>) -> Option<Vec<u8>> {
     if edits.is_empty() {
         return None;
     }
@@ -1087,6 +1085,10 @@ mod tests {
             Some("SUM(A3:A7)>Data!B10".into())
         );
         assert_eq!(formula("C5>B2"), Some("C6>B2".into()));
+        assert_eq!(
+            formula("OFFSET(Data!B9,,,2,)"),
+            Some("OFFSET(Data!B10,,,2,)".into())
+        );
         assert_eq!(
             formula("COUNTIF($C:$C,C5)<2"),
             Some("COUNTIF($C:$C,C6)<2".into())
@@ -1190,7 +1192,7 @@ mod tests {
             axes: Some(&axes),
             sheets: &Vec::new(),
         };
-        for (sqref, formula) in [("C3 C1:C2", "SUM($B$2:B3)"), ("C3 C6:C7", "SUM(4:$5)")] {
+        for (sqref, formula) in [("C3:C4", "SUM(B5:B$5)"), ("C3 C6:C7", "SUM(4:$5)")] {
             let xml = format!(
                 "<dataValidations count=\"1\"><dataValidation type=\"custom\" sqref=\"{sqref}\">\
                  <formula1>{formula}</formula1></dataValidation></dataValidations>"

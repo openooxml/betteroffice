@@ -220,6 +220,12 @@
     "moveSheetLeft": "Sposta a sinistra",
     "moveSheetRight": "Sposta a destra"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "appLabel": "Editor di fogli di calcolo",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "Il file potrebbe essere danneggiato o usa qualcosa che questo editor non è ancora in grado di leggere.",
     "stoppedError": "Si è verificato un problema nell'editor",
     "stoppedErrorDescription": "Riapri la cartella di lavoro per continuare a modificarla.",
+    "recoveryDescription": "Modifica non disponibile. Scarica la cartella di lavoro recuperata per mantenere le modifiche.",
+    "downloadRecovery": "Scarica la cartella di lavoro recuperata",
+    "recoveryIncomplete": "L’ultimo testo digitato potrebbe mancare.",
+    "recoveryFailed": "Impossibile scaricare la cartella di lavoro recuperata. Riprova.",
     "loadError": "Impossibile caricare l'editor",
     "loadErrorDescription": "Controlla la connessione, quindi ricarica la pagina.",
+    "failedToSave": "Impossibile salvare la cartella di lavoro. Le modifiche sono ancora qui.",
+    "slowSave": "Il salvataggio sta richiedendo più tempo del solito.",
     "reloadPage": "Ricarica pagina",
     "showDetails": "Mostra dettagli",
     "openPrompt": "Apri un file XLSX",

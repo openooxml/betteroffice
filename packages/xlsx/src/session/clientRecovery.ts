@@ -6,6 +6,7 @@ import { createSessionWorker } from './sessionWorker';
 import { SessionFailure } from '../../../../shared/office-session/types';
 import { warnSaveWarnings } from '../../../../shared/office-session/saveWarnings';
 import { isWorkbookCalculationContextCommand, isValidWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
+import type { FormulaLanguageOptions } from '../wasm/formulaLanguage';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from './client';
 import type { CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookSharedCommand } from './commandProtocol';
 import { sampleCalculationContext } from './calculationClock';
@@ -67,10 +68,12 @@ export async function createWorkbookRecoverySession(
     const wasm = options.wasm instanceof ArrayBuffer ? options.wasm.slice(0) : options.wasm;
     const fontCdn = getFontCdnConfiguration();
     const fontCdnOptions = fontCdn ? { fontCdn } : {};
+    const { formulaLocale }: FormulaLanguageOptions = options;
     const opened = checkpoint
       ? await client.call.openRecovery({ ...checkpoint, state: checkpoint.state.slice() }, { wasm, png: options.png, ...fontCdnOptions })
       : await client.call.open(bytes.slice().buffer, { ...fontCdnOptions, collaborative: options.collaborative,
         clientId: options.clientId, calculation: options.calculation, recalculate: options.recalculate, wasm, png: options.png,
+        ...formulaLocale && { formulaLocale },
         initialViewport: options.initialViewport, includeEditState: true, recoveryVersion: version });
     const context: WorkbookCommandContext | undefined = opened.commandContext;
     if (!context) throw new Error('Workbook recovery omitted command context');

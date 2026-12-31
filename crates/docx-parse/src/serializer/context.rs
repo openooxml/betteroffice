@@ -182,11 +182,14 @@ pub struct SerializerContext {
     kept_unchanged: BTreeMap<String, u32>,
     kept_paragraphs: Vec<KeptParagraph>,
     structure_dropped: Vec<DroppedStructure>,
+    pub(super) patched_paragraphs: BTreeMap<String, BTreeSet<u32>>,
     paragraph_ids: BTreeSet<u32>,
     pub(crate) deletion: bool,
     pub(crate) in_control: bool,
     pub(super) field_spans: super::field_spans::FieldSpans,
     pub(super) in_spanning_result: bool,
+    /// Whether the header that is written still has the picture watermark its source shows.
+    pub(super) keeps_picture: bool,
     pub(crate) in_revision: bool,
     pub(crate) vmerge_continuation: u32,
     pub(crate) package_depth: usize,
@@ -234,8 +237,8 @@ pub(crate) struct RecordedParagraphs {
     pub(super) paired_fields: BTreeSet<u32>,
     pub(super) moved_field_ends: BTreeSet<u32>,
     pub(super) carried_field_ends: BTreeSet<u32>,
-    /// The empty paragraph written for each table cell without content, as the number of
-    /// `order` entries written before it.
+    /// The empty paragraph written for each table cell without content and every paragraph of a
+    /// merge continuation, as the number of `order` entries written before it.
     pub(crate) placeholders: Vec<usize>,
 }
 
@@ -254,11 +257,13 @@ impl SerializerContext {
             kept_unchanged: BTreeMap::new(),
             kept_paragraphs: Vec::new(),
             structure_dropped: Vec::new(),
+            patched_paragraphs: BTreeMap::new(),
             paragraph_ids: BTreeSet::new(),
             deletion: false,
             in_control: false,
             field_spans: super::field_spans::FieldSpans::default(),
             in_spanning_result: false,
+            keeps_picture: false,
             in_revision: false,
             vmerge_continuation: 0,
             package_depth: 0,
@@ -377,6 +382,35 @@ impl SerializerContext {
     /// Reports a story part written whole with fewer structural elements than its source.
     pub(crate) fn add_structure_dropped(&mut self, dropped: DroppedStructure) {
         self.structure_dropped.push(dropped);
+    }
+
+    /// Adds a paragraph that lost elements to what the save reports of `part`.
+    pub(crate) fn add_dropped_paragraph(&mut self, part: &str, paragraph: DroppedParagraph) {
+        let known = |entry: &DroppedStructure| entry.part == part;
+        let at = self.structure_dropped.iter().position(known);
+        let at = at.unwrap_or_else(|| {
+            self.structure_dropped.push(DroppedStructure {
+                part: part.to_owned(),
+                dropped: Vec::new(),
+                paragraphs: Vec::new(),
+            });
+            self.structure_dropped.len() - 1
+        });
+        let entry = &mut self.structure_dropped[at];
+        let add = |names: &mut Vec<String>| {
+            for name in &paragraph.dropped {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        };
+        add(&mut entry.dropped);
+        let mut paragraphs = entry.paragraphs.iter_mut();
+        if let Some(same) = paragraphs.find(|other| other.ordinal == paragraph.ordinal) {
+            add(&mut same.dropped);
+        } else if entry.paragraphs.len() < 200 {
+            entry.paragraphs.push(paragraph);
+        }
     }
 
     /// Adds a kept paragraph's details to the save's report.
@@ -507,7 +541,10 @@ impl SerializerContext {
                 }
                 recorded.written.insert(ordinal, xml.to_owned());
             }
-            Some(_) if self.vmerge_continuation > 0 => return None,
+            Some(_) if self.vmerge_continuation > 0 => {
+                recorded.placeholders.push(recorded.order.len());
+                return None;
+            }
             Some(_) => {
                 recorder.conflict = true;
                 return None;

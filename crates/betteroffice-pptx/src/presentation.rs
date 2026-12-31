@@ -16,11 +16,12 @@ use pptx_edit::{
     DeckSnapshot, DocumentVersion, EditCtx, EditError, EditOutcome, EditRefusal, EditRequest,
     FindOutcome, FindRequest, HistoryReceipt, LineDraft, PictureDraft, PresetShapeDraft,
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
-    ShapeReceipt, ShapeRect, ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt,
-    SlideBackgroundReceipt, SlideReceipt, SlideScope, StorySnapshot, TableColumnWidth, TableEdit,
+    ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt,
+    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
+    SlideSize, SlideSizeReceipt, StorySnapshot, TableColumnWidth, TableDraft, TableEdit,
     TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
-    TextStylePatch, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateSubscription,
-    ValidationOutcome,
+    TextStylePatch, TransformReceipt, UndoCaptureMode, UngroupReceipt, UpdateEvent,
+    UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -162,6 +163,16 @@ impl Presentation {
 
     pub fn accept_proposal(&self, id: &str, force: bool) -> Result<crate::ProposalAcceptance> {
         Ok(self.session.accept_proposal(id, force)?)
+    }
+
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn accept_proposal_commented(
+        &self,
+        id: &str,
+        comments: impl FnOnce(&[crate::ProposalChange], &DeckSnapshot) -> Vec<CommentSnapshot>,
+    ) -> Result<crate::ProposalAcceptance> {
+        Ok(self.session.accept_proposal_commented(id, comments)?)
     }
 
     pub fn reject_proposal(&self, id: &str) -> bool {
@@ -522,6 +533,26 @@ impl Presentation {
         Ok(self.session.apply_edits(request)?)
     }
 
+    /// A private copy of the editing session at the current state, with its own version.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn fork_session(&self) -> Result<DeckSession> {
+        Ok(self.session.fork()?)
+    }
+
+    /// Puts a copy of `earlier`, a fork of this deck's session, in place of the current session.
+    /// Fonts stay; observers of updates stay with the session that is left.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn replace_session(&mut self, earlier: &DeckSession) -> Result<()> {
+        let next = earlier.fork()?;
+        next.reserve_ids(&self.session);
+        self.session = next;
+        Ok(())
+    }
+
     /// Slide ids in deck order, without serializing a full [`DeckSnapshot`].
     pub fn slide_ids(&self) -> Result<Vec<String>> {
         Ok(self.session.slide_ids()?)
@@ -603,6 +634,26 @@ impl Presentation {
         Ok(self.session.set_slide_notes(context, slide_id, text)?)
     }
 
+    /// The width and height of every slide, in EMU.
+    pub fn slide_size(&self) -> Result<SlideSize> {
+        Ok(self.session.slide_size()?)
+    }
+
+    /// Changes the size of every slide; shapes keep their position and size.
+    pub fn set_slide_size(&self, context: &EditCtx, size: SlideSize) -> Result<SlideSizeReceipt> {
+        Ok(self.session.set_slide_size(context, size)?)
+    }
+
+    /// Leaves a slide out of the slide show, or puts it back in.
+    pub fn set_slide_hidden(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        hidden: bool,
+    ) -> Result<SlideHiddenReceipt> {
+        Ok(self.session.set_slide_hidden(context, slide_id, hidden)?)
+    }
+
     /// Replaces the slide's background; `None` clears the declaration so the
     /// layout or master background shows.
     pub fn set_slide_background(
@@ -654,6 +705,16 @@ impl Presentation {
         Ok(self.session.add_picture(context, slide_id, draft)?)
     }
 
+    /// Adds a table with even columns and rows, a header row and the deck's default table style.
+    pub fn add_table(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        draft: &TableDraft,
+    ) -> Result<ShapeReceipt> {
+        Ok(self.session.add_table(context, slide_id, draft)?)
+    }
+
     pub fn set_shape_fill(
         &self,
         context: &EditCtx,
@@ -688,6 +749,39 @@ impl Presentation {
         Ok(self
             .session
             .set_shape_adjust(context, slide_id, shape_id, adjustments)?)
+    }
+
+    /// Groups two or more shapes of a slide, on the layer of the topmost one.
+    pub fn group_shapes(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_ids: &[String],
+    ) -> Result<ShapeReceipt> {
+        Ok(self.session.group_shapes(context, slide_id, shape_ids)?)
+    }
+
+    /// Puts the shapes of a group back on the slide, where the group drew them.
+    pub fn ungroup_shapes(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+    ) -> Result<UngroupReceipt> {
+        Ok(self.session.ungroup_shapes(context, slide_id, shape_id)?)
+    }
+
+    /// Turns a shape around its center to `degrees` clockwise.
+    pub fn set_shape_rotation(
+        &self,
+        context: &EditCtx,
+        slide_id: &str,
+        shape_id: &str,
+        degrees: f64,
+    ) -> Result<ShapeRotationReceipt> {
+        Ok(self
+            .session
+            .set_shape_rotation(context, slide_id, shape_id, degrees)?)
     }
 
     pub fn remove_shape(
@@ -1280,7 +1374,11 @@ impl Presentation {
         self.save_session(&self.session.proposal_preview_session(id)?)
     }
 
-    fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
+    /// The bytes [`Self::save`] would write for `session`, a fork of this deck's.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn save_session(&self, session: &DeckSession) -> Result<Vec<u8>> {
         #[cfg(feature = "fonts")]
         {
             let scopes = (0..session.slide_ids()?.len())

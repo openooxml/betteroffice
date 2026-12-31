@@ -118,6 +118,7 @@ files/yrs/index.api.d.ts
 files/yrs/inputPositionMap.api.d.ts
 files/yrs/layoutMeta.api.d.ts
 files/yrs/listCommands.api.d.ts
+files/yrs/lockedControls.api.d.ts
 files/yrs/pagedExport.api.d.ts
 files/yrs/paragraphIdentity.api.d.ts
 files/yrs/peerMetadata.api.d.ts
@@ -136,6 +137,7 @@ files/yrs/residentCommandSelection.api.d.ts
 files/yrs/residentCommandTables.api.d.ts
 files/yrs/residentCommentProjection.api.d.ts
 files/yrs/residentControls.api.d.ts
+files/yrs/residentDisplayListQueries.api.d.ts
 files/yrs/residentEngineSession.api.d.ts
 files/yrs/residentEngineWorkerClient.api.d.ts
 files/yrs/residentEngineWorkerProtocol.api.d.ts

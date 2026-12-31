@@ -220,6 +220,12 @@
     "moveSheetLeft": "Nach links verschieben",
     "moveSheetRight": "Nach rechts verschieben"
   },
+  "connection": {
+    "ended": "Sie sind nicht mehr verbunden.",
+    "notShared": "Was Sie jetzt eingeben, sehen die anderen nicht.",
+    "saveCopy": "Speichern Sie zuerst eine Kopie.",
+    "connectAgain": "Erneut verbinden"
+  },
   "editor": {
     "appLabel": "Editor für Tabellen",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "Die Datei ist möglicherweise beschädigt oder verwendet etwas, das dieser Editor noch nicht lesen kann.",
     "stoppedError": "Im Editor ist ein Problem aufgetreten",
     "stoppedErrorDescription": "Öffnen Sie die Arbeitsmappe erneut, um die Bearbeitung fortzusetzen.",
+    "recoveryDescription": "Die Bearbeitung ist nicht verfügbar. Laden Sie die wiederhergestellte Arbeitsmappe herunter, um Ihre Änderungen zu behalten.",
+    "downloadRecovery": "Wiederhergestellte Arbeitsmappe herunterladen",
+    "recoveryIncomplete": "Möglicherweise fehlt der zuletzt eingegebene Text.",
+    "recoveryFailed": "Die wiederhergestellte Arbeitsmappe konnte nicht heruntergeladen werden. Versuchen Sie es noch einmal.",
     "loadError": "Der Editor konnte nicht geladen werden",
     "loadErrorDescription": "Überprüfen Sie Ihre Verbindung und laden Sie die Seite neu.",
+    "failedToSave": "Die Arbeitsmappe konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
+    "slowSave": "Das Speichern dauert länger als gewöhnlich.",
     "reloadPage": "Seite neu laden",
     "showDetails": "Details anzeigen",
     "openPrompt": "Eine XLSX-Datei öffnen",

@@ -123,6 +123,8 @@ export function useTableDialogs({
           }
           case 'tableProperties':
             return apply({ type: 'tableProperties', properties: action.props });
+          case 'toggleHeaderRow':
+            return apply({ type: 'tableToggleHeaderRow' });
           case 'openTableProperties':
             setTablePropsOpen(true);
             return 'opened';
@@ -171,8 +173,10 @@ export function useTableDialogs({
           });
         case 'borderInside':
           return applyBorders({ insideH: borderSpecRef.current, insideV: borderSpecRef.current });
-        case 'borderNone':
-          return applyBorders(allBorders({ style: 'none', size: 0, color: { rgb: '000000' } }));
+        case 'borderNone': {
+          const none = { style: 'none', size: 0, color: { rgb: '000000' } };
+          return applyBorders({ ...allBorders(none), tl2br: none, tr2bl: none });
+        }
         case 'borderTop':
         case 'borderBottom':
         case 'borderLeft':
@@ -180,6 +184,10 @@ export function useTableDialogs({
           return applyBorders({
             [action.slice('border'.length).toLowerCase()]: borderSpecRef.current,
           });
+        // Only offered where the table context reports the cell's diagonals.
+        case 'borderDiagonalDown':
+        case 'borderDiagonalUp':
+          return false;
       }
     },
     [allBorders, apply, applyBorders, borderSpecRef, openSplitCellDialog]

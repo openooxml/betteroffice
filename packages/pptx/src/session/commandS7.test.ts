@@ -76,6 +76,7 @@ test.each([
   ['infinite rectangle height', 'setShapeRect', { rect: { ...rect, height: Number.NEGATIVE_INFINITY } }],
   ['infinite stroke width', 'setShapeStroke', { stroke: { widthPt: Number.POSITIVE_INFINITY } }],
   ['NaN adjustment value', 'setShapeAdjust', { adjustments: { adj: Number.NaN } }],
+  ['NaN rotation', 'setShapeRotation', { degrees: Number.NaN }],
   ['non-finite range start', 'replaceText', { start: Number.POSITIVE_INFINITY }],
   ['non-finite range end', 'replaceText', { end: Number.NaN }],
 ])('%s is refused without closing the command connection', async (_, type, fields) => {
@@ -261,6 +262,46 @@ test('comment payload validation refuses without poisoning the session', async (
     state = await session.command(state, ++seq, { kind: 'invoke', payload: {
       ...input, method: 'replyToComment', args: [commentId, draft] } });
     expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+  } finally { await session.dispose(); }
+});
+
+test('a new slide size repaints every slide and reports the size', async () => {
+  const session = await open(await deck());
+  try {
+    const slideIds = session.handle().snapshot().slides.map((slide) => slide.id).sort();
+    let state: PresentationCommandAck = session.state;
+    for (const args of [[914_399, 6_858_000], [9_144_000], [9_144_000.5, 6_858_000]]) {
+      state = await session.command(state, state.throughSeq + 1, { kind: 'invoke', payload: { ...input, method: 'setSlideSize', args } });
+      expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    }
+    state = await session.command(state, state.throughSeq + 1, { kind: 'invoke', payload: {
+      ...input, method: 'setSlideSize', args: [9_144_000, 9_144_000] } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(state.size).toEqual({ width: 9_144_000, height: 9_144_000 });
+    expect([...state.dirtySlideIds].sort()).toEqual(slideIds);
+    const painted = () => JSON.parse(new TextDecoder().decode(state.frame!.displayList)) as SlideDisplayList;
+    expect(painted().width).toBe(painted().height);
+    state = await session.command(state, state.throughSeq + 1, { kind: 'applyEdits', payload: { ...input, request: {
+      expectVersion: state.version, steps: [{ op: 'setSlideSize', size: { width: 9_906_000, height: 6_858_000 } }] } } });
+    expect(state.editResult).toMatchObject({ ok: true, applied: true, receipts: [{ target: { kind: 'deck' } }] });
+    expect(state.size).toEqual({ width: 9_906_000, height: 6_858_000 });
+    expect([...state.dirtySlideIds].sort()).toEqual(slideIds);
+    expect(painted().width).toBeGreaterThan(painted().height);
+    state = await session.command(state, state.throughSeq + 1, { kind: 'undo', payload: input });
+    expect(state.size).toEqual({ width: 9_144_000, height: 9_144_000 });
+    expect(painted().width).toBe(painted().height);
+    const batch = async (...before: object[]) => {
+      const notes = { op: 'setSlideNotes', target: { slideId: slideIds[0]! }, text: `${before.length} steps before` };
+      state = await session.command(state, state.throughSeq + 1, { kind: 'applyEdits', payload: { ...input,
+        request: { expectVersion: state.version, steps: [...before, notes] } } } as Parameters<typeof session.command>[2]);
+      expect(state.editResult).toMatchObject({ ok: true, applied: true });
+      return state.dirtySlideIds;
+    };
+    const alone = await batch();
+    expect(await batch({ op: 'setSlideSize', size: { width: 9_144_000, height: 9_144_000 } })).toEqual(alone);
+    expect(state.size).toBeUndefined();
+    expect((await batch({ op: 'setSlideSize', size: { width: 9_906_000, height: 6_858_000 } })).length).toBe(slideIds.length);
+    expect(state.size).toEqual({ width: 9_906_000, height: 6_858_000 });
   } finally { await session.dispose(); }
 });
 

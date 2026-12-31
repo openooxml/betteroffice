@@ -7,6 +7,7 @@ import json
 from typing import Any, TypedDict, Callable, Iterator, Literal, Mapping, Sequence, Union, overload
 
 from .edits import (
+    PptxAddTableStep,
     PptxEditFailure,
     PptxEditFailureCode,
     PptxEditHistory,
@@ -23,8 +24,13 @@ from .edits import (
     PptxParagraphText,
     PptxReadRequest,
     PptxReadResult,
+    PptxGroupShapesStep,
     PptxShapeAdjustStep,
+    PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxSlideSizeStep,
+    PptxSlideHiddenStep,
+    PptxUngroupShapesStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -64,6 +70,7 @@ from ._betteroffice_pptx import (
     decode_font_face,
     font_substitute,
     AdjustEdit,
+    RotationEdit,
     CaretAnchor,
     CollaborativeStateError,
     Comment,
@@ -78,6 +85,8 @@ from ._betteroffice_pptx import (
     NotCollaborativeError,
     Paragraph,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RangeError,
     Rect,
@@ -111,9 +120,15 @@ __all__ = [
     "decode_font_face",
     "font_substitute",
     "AdjustEdit",
+    "RotationEdit",
     "CaretAnchor",
+    "PptxGroupShapesStep",
     "PptxShapeAdjustStep",
+    "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideSizeStep",
+    "PptxSlideHiddenStep",
+    "PptxUngroupShapesStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -133,12 +148,15 @@ __all__ = [
     "NotCollaborativeError",
     "Paragraph",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "PptxError",
     "Presentation",
     "PresentationInspection",
     "PptxAnchor",
     "PptxAnchorScope",
+    "PptxAddTableStep",
     "PptxEditFailure",
     "PptxEditFailureCode",
     "PptxEditHistory",
@@ -347,6 +365,10 @@ class Presentation:
     def height_emu(self) -> int:
         return self._inner.height_emu
 
+    def set_slide_size(self, width: int, height: int) -> bool:
+        """Change the size of every slide, in EMU; shapes stay as they are. Returns whether it changed."""
+        return self._inner.set_slide_size(width, height)
+
     @property
     def layouts(self) -> "list[str]":
         """Layout part paths, as ``insert_slide`` expects them."""
@@ -401,6 +423,10 @@ class Presentation:
     def set_slide_notes(self, slide: SlideKey, text: str) -> None:
         self._inner.set_slide_notes(slide, text)
 
+    def set_slide_hidden(self, slide: SlideKey, hidden: bool = True) -> bool:
+        """Leave a slide out of the slide show, or put it back in; returns whether it changed."""
+        return self._inner.set_slide_hidden(slide, hidden)
+
     def set_slide_layout(
         self, slide: SlideKey, layout: str, mapping: Sequence[tuple[str, int]] = (),
     ) -> None:
@@ -421,6 +447,17 @@ class Presentation:
         return self._inner.add_picture(
             slide, _as_bytes(data), content_type=content_type,
             x=x, y=y, width=width, height=height, name=name,
+        )
+
+    def add_table(
+        self, slide: SlideKey, rows: int, columns: int, *,
+        x: int, y: int, width: int, height: int,
+        cells: "list[list[str]] | None" = None,
+        name: "str | None" = None,
+    ) -> ShapeEdit:
+        return self._inner.add_table(
+            slide, rows, columns, x=x, y=y, width=width, height=height,
+            cells=cells or [], name=name,
         )
 
     def add_text_box(
@@ -596,6 +633,18 @@ class Presentation:
     ) -> AdjustEdit:
         """Set preset geometry guides. Values are clamped into legal range."""
         return self._inner.set_shape_adjust(slide, shape_id, dict(adjustments))
+
+    def group_shapes(self, slide: SlideKey, shape_ids: "list[str]") -> ShapeEdit:
+        return self._inner.group_shapes(slide, shape_ids)
+
+    def ungroup_shapes(self, slide: SlideKey, shape_id: str) -> "list[str]":
+        return self._inner.ungroup_shapes(slide, shape_id)
+
+    def set_shape_rotation(
+        self, slide: SlideKey, shape_id: str, degrees: float
+    ) -> RotationEdit:
+        """Turn a shape around its center to ``degrees`` clockwise."""
+        return self._inner.set_shape_rotation(slide, shape_id, degrees)
 
     def remove_shape(self, slide: SlideKey, shape_id: str) -> ShapeEdit:
         return self._inner.remove_shape(slide, shape_id)
@@ -1020,6 +1069,24 @@ class Presentation:
                    background: str = "slide", max_shadow_pixels: "int | None" = None) -> Png:
         return self._inner.render_png(
             target, scale=scale, background=background, max_shadow_pixels=max_shadow_pixels
+        )
+
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = None,
+        include_hidden: bool = False,
+        title: str | None = None,
+        author: str | None = None,
+        max_bytes: int | None = None,
+    ) -> PdfExport:
+        """Export slides in deck order. Zero-based indexes count hidden slides."""
+        return self._inner.export_pdf(
+            slides=slides,
+            include_hidden=include_hidden,
+            title=title,
+            author=author,
+            max_bytes=max_bytes,
         )
 
     def save(self) -> bytes:

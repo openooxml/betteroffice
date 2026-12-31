@@ -214,7 +214,11 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
             ParagraphContent::Tracked(change) => change.content.iter().any(|node| {
                 (matches!(
                     node,
-                    InlineNode::Run(_) | InlineNode::Hyperlink(_) | InlineNode::InlineSdt(_)
+                    InlineNode::Run(_)
+                        | InlineNode::Hyperlink(_)
+                        | InlineNode::SimpleField(_)
+                        | InlineNode::ComplexField(_)
+                        | InlineNode::InlineSdt(_)
                 ) || node.has_tracked_control(false, true))
                     && has_comment_reference(node, marker.id)
             }),
@@ -290,14 +294,22 @@ fn paragraph_content_zero_width(content: &ParagraphContent) -> bool {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Within {
+#[derive(Clone, Copy, Default)]
+pub(super) struct Within {
     control: bool,
     revision: bool,
     spanning_result: bool,
 }
 
 impl Within {
+    pub(super) fn new(control: bool, revision: bool) -> Self {
+        Self {
+            control,
+            revision,
+            spanning_result: false,
+        }
+    }
+
     fn of(context: &SerializerContext) -> Self {
         Self {
             control: context.in_control,
@@ -305,13 +317,30 @@ impl Within {
             spanning_result: context.in_spanning_result,
         }
     }
+
+    fn writes_structured_children(self, children: &[InlineNode]) -> bool {
+        self.spanning_result
+            || (self.control && self.revision)
+            || children.iter().any(|child| {
+                matches!(child, InlineNode::SimpleField(_))
+                    || child.has_tracked_control(false, self.revision)
+            })
+    }
+
+    pub(super) fn link_children_mut(self, link: &mut Hyperlink) -> &mut Vec<InlineNode> {
+        link.structured_children
+            .as_mut()
+            .filter(|children| self.writes_structured_children(children))
+            .unwrap_or(&mut link.children)
+    }
 }
 
 /// Whether a hyperlink written `within` writes its child `child`.
-fn link_writes(child: &InlineNode, within: Within) -> bool {
+pub(super) fn link_writes(child: &InlineNode, within: Within) -> bool {
     match child {
         _ if within.spanning_result || (within.control && within.revision) => true,
         InlineNode::Run(_)
+        | InlineNode::SimpleField(_)
         | InlineNode::BookmarkStart(_)
         | InlineNode::BookmarkEnd(_)
         | InlineNode::RawXml(_) => true,
@@ -321,19 +350,17 @@ fn link_writes(child: &InlineNode, within: Within) -> bool {
 }
 
 /// The children a hyperlink written `within` writes, in order.
-fn written_link_children(hyperlink: &Hyperlink, within: Within) -> Vec<&InlineNode> {
-    let expanded = within.spanning_result || (within.control && within.revision);
-    let nested = hyperlink.structured_children.as_ref().filter(|children| {
-        expanded
-            || children
-                .iter()
-                .any(|child| child.has_tracked_control(false, within.revision))
-    });
-    nested
+pub(super) fn written_link_children(
+    hyperlink: &Hyperlink,
+    within: Within,
+) -> impl Iterator<Item = &InlineNode> {
+    hyperlink
+        .structured_children
+        .as_ref()
+        .filter(|children| within.writes_structured_children(children))
         .unwrap_or(&hyperlink.children)
         .iter()
-        .filter(|child| link_writes(child, within))
-        .collect()
+        .filter(move |child| link_writes(child, within))
 }
 
 /// The scopes `node`, written `within`, keeps open where it starts.
@@ -442,11 +469,6 @@ pub fn serialize_paragraph_formatting(
         }
         on_off(&mut body, "w:keepNext", formatting.keep_next);
         on_off(&mut body, "w:keepLines", formatting.keep_lines);
-        on_off(
-            &mut body,
-            "w:contextualSpacing",
-            formatting.contextual_spacing,
-        );
         on_off(&mut body, "w:pageBreakBefore", formatting.page_break_before);
         write_frame(&mut body, formatting.frame.as_ref());
         on_off(&mut body, "w:widowControl", formatting.widow_control);
@@ -456,14 +478,14 @@ pub fn serialize_paragraph_formatting(
         {
             write_numbering(&mut body, formatting.num_pr.as_ref());
         }
-        write_paragraph_borders(&mut body, formatting.borders.as_ref());
-        write_shading(&mut body, formatting.shading.as_ref());
-        write_tabs(&mut body, formatting.tabs.as_deref());
         on_off(
             &mut body,
             "w:suppressLineNumbers",
             formatting.suppress_line_numbers,
         );
+        write_paragraph_borders(&mut body, formatting.borders.as_ref());
+        write_shading(&mut body, formatting.shading.as_ref());
+        write_tabs(&mut body, formatting.tabs.as_deref());
         on_off(
             &mut body,
             "w:suppressAutoHyphens",
@@ -476,6 +498,11 @@ pub fn serialize_paragraph_formatting(
         on_off(&mut body, "w:snapToGrid", formatting.snap_to_grid);
         write_spacing(&mut body, formatting);
         write_indentation(&mut body, formatting);
+        on_off(
+            &mut body,
+            "w:contextualSpacing",
+            formatting.contextual_spacing,
+        );
         if let Some(value) = nonempty(formatting.alignment.as_deref()) {
             empty_attr(&mut body, "w:jc", "w:val", value);
         }
@@ -712,21 +739,38 @@ fn shared_direction_scopes(nodes: &[InlineNode], within: Within) -> Option<&[Dir
     shared
 }
 
-/// Whether a link holds runs of text alone, so a reopened file reads its deleted text back.
+/// Whether a link holds only what a reopened file reads the deleted text of back: runs of text,
+/// and marks, fields and controls where the fields inside changes are read. A simple field is
+/// left out: whoever opens the file with others, or with an earlier version, reads its text as `w:t`.
 fn holds_only_text(link: &Hyperlink) -> bool {
+    let fields = crate::xml::reads_fields_in_changes();
     let children = link.structured_children.as_ref().unwrap_or(&link.children);
-    children.iter().all(|child| {
-        matches!(child, InlineNode::Run(run) if run.content.iter().all(|content| {
-            matches!(
-                content,
-                RunContent::Text { .. }
-                    | RunContent::Tab
-                    | RunContent::Break { .. }
-                    | RunContent::Symbol { .. }
-                    | RunContent::SoftHyphen
-                    | RunContent::NoBreakHyphen
-            )
-        }))
+    children.iter().all(|child| match child {
+        InlineNode::Run(run) => run.content.iter().all(|content| match content {
+            RunContent::Text { .. }
+            | RunContent::Tab
+            | RunContent::Break { .. }
+            | RunContent::Symbol { .. }
+            | RunContent::SoftHyphen
+            | RunContent::NoBreakHyphen => true,
+            RunContent::CommentReference { .. }
+            | RunContent::FieldChar { .. }
+            | RunContent::InstrText { .. } => fields,
+            _ => false,
+        }),
+        InlineNode::BookmarkStart(_) | InlineNode::BookmarkEnd(_) | InlineNode::ComplexField(_) => {
+            fields
+        }
+        InlineNode::InlineSdt(control) => fields && !holds_simple_field(&control.content),
+        _ => false,
+    })
+}
+
+fn holds_simple_field(nodes: &[InlineNode]) -> bool {
+    nodes.iter().any(|node| match node {
+        InlineNode::SimpleField(_) => true,
+        InlineNode::InlineSdt(control) => holds_simple_field(&control.content),
+        _ => false,
     })
 }
 
@@ -736,7 +780,7 @@ fn serialize_hyperlink(
 ) -> Result<String, ParseError> {
     let mut children = String::new();
     let within = Within::of(context);
-    let written = written_link_children(hyperlink, within);
+    let written: Vec<_> = written_link_children(hyperlink, within).collect();
     let mut shared = None;
     for &child in &written {
         merge_direction_scopes(child, &mut shared, within);
@@ -967,7 +1011,7 @@ fn field_result_bookmarks(field: &ComplexField) -> Vec<(usize, &InlineNode)> {
             after - 1
         };
     }
-    bookmarks.sort_by_key(|(boundary, _)| *boundary);
+    crate::sort::sort_by_key(&mut bookmarks, &|(boundary, _)| *boundary);
     bookmarks
 }
 
@@ -1410,7 +1454,7 @@ fn serialize_tracked_change(
     let (element, deletion) = match change.node_type.as_str() {
         "insertion" => ("w:ins", false),
         "deletion" => ("w:del", true),
-        "moveFrom" => ("w:moveFrom", true),
+        "moveFrom" => ("w:moveFrom", false),
         "moveTo" => ("w:moveTo", false),
         _ => return Ok(String::new()),
     };
@@ -1447,6 +1491,12 @@ fn serialize_tracked_change(
                 _ if context.in_control => {
                     upcoming.look_ahead(index, context);
                     serialize_inline_node(item, context)?
+                }
+                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => {
+                    context.deletion = deletion;
+                    let result = serialize_inline_node(item, context);
+                    context.deletion = false;
+                    result?
                 }
                 InlineNode::Run(run) => serialize_scoped_run(run, deletion, context)?,
                 InlineNode::Hyperlink(link) => {
@@ -1523,10 +1573,8 @@ fn run_has_comment_reference(run: &Run, id: f64) -> bool {
 fn has_comment_reference(node: &InlineNode, id: f64) -> bool {
     match node {
         InlineNode::Run(run) => run_has_comment_reference(run, id),
-        InlineNode::Hyperlink(hyperlink) => hyperlink
-            .children
-            .iter()
-            .any(|node| matches!(node, InlineNode::Run(run) if run_has_comment_reference(run, id))),
+        InlineNode::Hyperlink(link) => written_link_children(link, Within::default())
+            .any(|child| has_comment_reference(child, id)),
         InlineNode::InlineSdt(sdt) => sdt
             .content
             .iter()
@@ -1879,6 +1927,36 @@ mod tests {
             now: "2000-01-01T00:00:00.000Z".to_owned(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn paragraph_settings_follow_the_schema() {
+        let formatting = serde_json::from_value(serde_json::json!({
+            "keepLines": true, "pageBreakBefore": true, "widowControl": true,
+            "suppressLineNumbers": true, "suppressAutoHyphens": true, "bidi": true,
+            "tabs": [{"position": 720, "alignment": "left"}],
+            "spaceBefore": 120, "indentLeft": 240, "contextualSpacing": true,
+            "alignment": "center", "outlineLevel": 1
+        }))
+        .unwrap();
+        let xml = serialize_paragraph_formatting(Some(&formatting), None, None, None, false, None);
+        let xml = xml.unwrap();
+        let names = [
+            "keepLines",
+            "pageBreakBefore",
+            "widowControl",
+            "suppressLineNumbers",
+            "tabs",
+            "suppressAutoHyphens",
+            "bidi",
+            "spacing",
+            "ind",
+            "contextualSpacing",
+            "jc",
+            "outlineLvl",
+        ];
+        let places = names.map(|name| xml.find(&format!("<w:{name}")).expect(name));
+        assert!(places.is_sorted(), "{xml}");
     }
 
     #[test]
@@ -2399,6 +2477,32 @@ mod tests {
         let link = region(&saved, "<w:hyperlink", "</w:hyperlink>");
         assert_eq!(shown(link), "Link");
         assert!(!saved.contains("w:ruby"), "{saved}");
+    }
+
+    #[test]
+    fn hyperlink_keeps_a_styled_simple_field_after_the_tab() {
+        let link = concat!(
+            r#"<w:hyperlink w:anchor="Middle">"#,
+            "<w:r><w:t>Middle</w:t></w:r><w:r><w:tab/></w:r>",
+            r#"<w:fldSimple w:instr=" PAGEREF Middle \h ">"#,
+            "<w:r><w:rPr><w:b/></w:rPr><w:t>99</w:t></w:r></w:fldSimple></w:hyperlink>",
+        );
+        let saved = written(link);
+        assert!(saved.contains(link), "{saved}");
+        assert_eq!(saved.matches("<w:fldSimple").count(), 1);
+        assert_eq!(shown(&saved), "Middle99");
+    }
+
+    #[test]
+    fn hyperlink_keeps_complex_field_runs_once_with_or_without_a_simple_field() {
+        let complex = format!("{BEGIN}{INSTRUCTION}{SEPARATE}{}{END}", text_run("7"));
+        let simple = r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>8</w:t></w:r></w:fldSimple>"#;
+        for extra in ["", simple] {
+            let link = format!(r#"<w:hyperlink w:anchor="target">{complex}{extra}</w:hyperlink>"#);
+            let saved = written(&link);
+            assert!(saved.contains(&link), "{saved}");
+            assert_eq!(saved.matches("<w:fldChar ").count(), 3);
+        }
     }
 
     #[test]

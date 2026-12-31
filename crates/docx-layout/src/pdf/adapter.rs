@@ -29,6 +29,7 @@ pub struct AgreementRun {
 
 pub(super) struct Resources<'a> {
     pub document: ooxml_pdf::Document,
+    pub navigation: super::Navigation,
     pub warnings: Vec<PdfWarning>,
     pub fonts: HashMap<FontId, ooxml_pdf::FontId>,
     pub pictures: HashMap<PictureKey, Picture>,
@@ -54,13 +55,10 @@ impl<'a> Resources<'a> {
     ) -> Self {
         Self {
             document: ooxml_pdf::Document {
-                pages: Vec::new(),
-                fonts: Vec::new(),
-                images: Vec::new(),
-                outline: Vec::new(),
                 lang,
-                metadata: None,
+                ..Default::default()
             },
+            navigation: super::Navigation::default(),
             warnings: Vec::new(),
             fonts: HashMap::new(),
             pictures: HashMap::new(),
@@ -149,7 +147,7 @@ pub(super) struct Painter<'a, 'r> {
     pub reading_runs: Vec<(usize, usize, usize)>,
     paths_left: u64,
     page: u32,
-    missing_destinations: HashSet<String>,
+    rejected_links: HashSet<String>,
     warned_unmapped_text: bool,
     bounds: BoxPx,
     artifacts: Vec<Artifact>,
@@ -282,7 +280,7 @@ impl<'a, 'r> Painter<'a, 'r> {
             chains,
             specs: FontSpecCache::default(),
             page,
-            missing_destinations: HashSet::new(),
+            rejected_links: HashSet::new(),
             warned_unmapped_text: false,
             bounds,
             ops: Vec::new(),
@@ -621,8 +619,32 @@ impl<'a, 'r> Painter<'a, 'r> {
             pieces.push((start, end, text_len as i64, position));
         }
         let mut source_order = pieces.clone();
+        if rtl {
+            source_order.reverse();
+        }
         source_order.sort_by_key(|piece| piece.0);
-        if source_order.windows(2).any(|pair| pair[1].0 != pair[0].1) {
+        let edges = |piece: &(i64, i64, i64, usize)| {
+            let MergeItem::Glyph(index) = &items[piece.3] else {
+                return None;
+            };
+            let Op::GlyphRun(run) = &self.ops[self.glyph_candidates[*index].op] else {
+                return None;
+            };
+            let (first, last) = (run.glyphs.first()?, run.glyphs.last()?);
+            Some((run.origin.x + first.x, run.origin.x + last.x + last.advance))
+        };
+        // the drawn pieces of a note mark share its one position; the texts of a repeated table
+        // header do too, but do not touch
+        let one_position = |left: &(i64, i64, i64, usize), right: &(i64, i64, i64, usize)| {
+            (left.0, left.1) == (right.0, right.1)
+                && edges(left).zip(edges(right)).is_some_and(|(left, right)| {
+                    (right.0 - left.1).abs() < 0.5 || (left.0 - right.1).abs() < 0.5
+                })
+        };
+        if source_order
+            .windows(2)
+            .any(|pair| pair[1].0 != pair[0].1 && !one_position(&pair[0], &pair[1]))
+        {
             return None;
         }
         if source_order.iter().enumerate().any(|(index, piece)| {
@@ -637,9 +659,9 @@ impl<'a, 'r> Painter<'a, 'r> {
             .collect();
         if candidate_starts.windows(2).any(|pair| {
             if rtl {
-                pair[1] >= pair[0]
+                pair[1] > pair[0]
             } else {
-                pair[1] <= pair[0]
+                pair[1] < pair[0]
             }
         }) {
             return None;
@@ -993,8 +1015,15 @@ impl<'a, 'r> Painter<'a, 'r> {
                 kind,
             });
         }
-        if let (Some(href), Some(frame)) = (&attrs.href, link_box) {
-            self.link(href, frame.intersect(visible));
+        if let Some(frame) = link_box {
+            let frame = frame.intersect(visible);
+            if let Some(href) = &attrs.href {
+                self.link(href, frame);
+            } else if matches!(scope, Scope::Body) && attrs.field.is_some() {
+                self.resources
+                    .navigation
+                    .field_link(self.page, attrs, frame);
+            }
         }
         Ok(())
     }
@@ -1005,21 +1034,21 @@ impl<'a, 'r> Painter<'a, 'r> {
             return;
         }
         if let Some(name) = href.strip_prefix('#') {
-            if self.missing_destinations.insert(name.to_owned()) {
-                self.warn(PdfWarningKind::DestinationMissing {
-                    name: name.to_owned(),
-                });
-            }
+            self.resources.navigation.link(self.page, name, frame);
             return;
         }
-        let target = if href.split_once(':').is_some_and(|(scheme, _)| {
+        let allowed = href.split_once(':').is_some_and(|(scheme, _)| {
             ["http", "https", "mailto"]
                 .iter()
                 .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
-        }) {
+        });
+        let target = if allowed && !href.chars().any(char::is_control) {
             LinkTarget::Uri(href.to_owned())
         } else {
-            self.warn(PdfWarningKind::LinkSchemeRejected);
+            // One link is drawn in many pieces.
+            if self.rejected_links.insert(href.to_owned()) {
+                self.warn(PdfWarningKind::LinkSchemeRejected);
+            }
             return;
         };
         self.ops.push(Op::Link {

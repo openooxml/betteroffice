@@ -220,6 +220,12 @@
     "moveSheetLeft": "Przenieś w lewo",
     "moveSheetRight": "Przenieś w prawo"
   },
+  "connection": {
+    "ended": "Utracono połączenie.",
+    "notShared": "Inni nie zobaczą tego, co teraz wpiszesz.",
+    "saveCopy": "Najpierw zapisz kopię.",
+    "connectAgain": "Połącz ponownie"
+  },
   "editor": {
     "appLabel": "Edytor arkuszy kalkulacyjnych",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "Plik może być uszkodzony albo zawiera elementy, których ten edytor jeszcze nie potrafi odczytać.",
     "stoppedError": "W edytorze wystąpił problem",
     "stoppedErrorDescription": "Otwórz skoroszyt ponownie, aby kontynuować edycję.",
+    "recoveryDescription": "Edycja jest niedostępna. Pobierz odzyskany skoroszyt, aby zachować zmiany.",
+    "downloadRecovery": "Pobierz odzyskany skoroszyt",
+    "recoveryIncomplete": "Może brakować ostatnio wpisanego tekstu.",
+    "recoveryFailed": "Nie można pobrać odzyskanego skoroszytu. Spróbuj ponownie.",
     "loadError": "Nie udało się załadować edytora",
     "loadErrorDescription": "Sprawdź połączenie, a następnie odśwież stronę.",
+    "failedToSave": "Nie udało się zapisać skoroszytu. Zmiany nadal tu są.",
+    "slowSave": "Zapisywanie trwa dłużej niż zwykle.",
     "reloadPage": "Odśwież stronę",
     "showDetails": "Pokaż szczegóły",
     "openPrompt": "Otwórz plik XLSX",

@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { withoutMissingHeadersFooters } from './headerFooterSave';
+import { missingHeadersFooters, withoutMissingHeadersFooters } from './headerFooterSave';
 
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PACKAGE = 'http://schemas.openxmlformats.org/package/2006';
@@ -47,3 +47,28 @@ test('references to new headers without a relationship or part are left out, and
     'word/document.xml': document(paragraph('One', section(reference('rId5'))), paragraph('Tail'), section(reference('rIdOpened'))) });
   expect(withoutMissingHeadersFooters(before, new Set(['rId5']))).toBe(before);
 });
+
+for (const [name, lost] of Object.entries({
+  'other prefixes': `<x:sectPr xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:y="${R}"><x:headerReference y:id="rIdLost" x:type="default"/></x:sectPr>`,
+  'alternate content': `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps">${paragraph('In', section(reference('rIdLost')))}</mc:Choice><mc:Fallback/></mc:AlternateContent>`,
+  'behind another reference in a comment': `<!-- headerReference id="rId5" ${reference('rIdLost')} -->`,
+  'a closing tag': "<w:sectPr><w:footerReference\n r:id = 'rIdLost' w:type='even'></w:footerReference></w:sectPr>",
+})) for (const main of ['document', 'document2']) test(`a new reference without its header is found and left out: ${name}, word/${main}.xml`, () => {
+  const before = build({
+    '_rels/.rels': relationships(relationship('rId1', 'officeDocument', `word/${main}.xml`)),
+    [`word/${main}.xml`]: document(paragraph('One', section(reference('rId5'))), lost, paragraph('Tail')),
+    [`word/_rels/${main}.xml.rels`]: relationships(relationship('rId5', 'header', 'header1.xml')),
+    'word/header1.xml': header('Kept'),
+  });
+  expect([...missingHeadersFooters(before, new Set())]).toEqual(['rIdLost']);
+  expect(missingHeadersFooters(before, new Set(['rIdLost'])).size).toBe(0);
+  const after = withoutMissingHeadersFooters(before, new Set(['rId5', 'rIdLost']));
+  expect(read(after)[`word/${main}.xml`]).not.toContain('rIdLost');
+  expect(missingHeadersFooters(after, new Set()).size).toBe(0);
+});
+
+test('a text that repeats the name of a reference does not slow the search', () => {
+  const text = 'headerReference '.repeat(100_000);
+  const before = build({ 'word/document.xml': document(paragraph(text), paragraph('One', section(reference('rIdLost')))) });
+  expect(missingHeadersFooters(before, new Set()).has('rIdLost')).toBe(true);
+}, 5_000);

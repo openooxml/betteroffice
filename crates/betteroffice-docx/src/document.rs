@@ -39,6 +39,7 @@ use docx_parse::s9::{
     S9WireEnvelope,
 };
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
+use docx_parse::serializer::s13::write_docx_s13_parts_with_used_patches;
 use docx_parse::serializer::{
     S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest,
     S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
@@ -62,10 +63,12 @@ mod text_box_edit;
 const SAVE_SEED_MAX_PARAGRAPHS: u32 = 4096;
 const SAVE_SEED_MAX_INFLATED_BYTES: u32 = 16 * 1024 * 1024;
 
+type IssuedIds = BTreeSet<(String, Option<String>)>;
+
 pub struct Document {
     /// Inflated package parts retained from open for `save` to reuse.
-    pub(crate) original_parts: Vec<(String, Vec<u8>)>,
-    source: Vec<u8>,
+    pub(crate) original_parts: Arc<Vec<(String, Vec<u8>)>>,
+    source: Arc<Vec<u8>>,
     tracked_marks: Option<BTreeSet<u32>>,
     seed: String,
     model: ModelSlot,
@@ -82,6 +85,9 @@ pub struct Document {
     session_edits: Vec<SessionEdit>,
     /// The editing session after the last session edit, which the next one continues.
     session_checkpoint: Option<Arc<(SessionCheckpoint, Vec<u8>)>>,
+    /// Session keys and Word ids issued across all restores, including deleted paragraphs.
+    issued_ids: Option<Arc<IssuedIds>>,
+    reserve_ids: bool,
     /// The paragraph save plan of the session state the model holds.
     session_plan: Option<S13ParagraphIds>,
     /// The writer's input when reading back a splice changed the model.
@@ -107,6 +113,7 @@ pub struct Document {
 struct EmptyInsertion {
     xml: Arc<str>,
     paragraph: Arc<Paragraph>,
+    kept_markup: Option<Unsupported>,
 }
 
 struct ModelSlot(Option<DocumentModel>);
@@ -192,7 +199,7 @@ impl Document {
         let _ = options;
         #[cfg(feature = "fonts")]
         let font_manager = FontManager::new(&options.font_source, options.font_loading)?;
-        let (parsed, original_parts, nesting_depth) =
+        let (parsed, original_parts, nesting_depth, _) =
             docx_parse::s9::parse_docx_s9_wire_parts_with_depth(
                 bytes,
                 S9ParseOptions {
@@ -200,6 +207,7 @@ impl Document {
                     ..S9ParseOptions::default()
                 },
                 limits,
+                |_| None,
             )?;
         docx_parse::nesting::with_nesting_stack(nesting_depth, || {
             let mut document = parsed.document;
@@ -213,14 +221,16 @@ impl Document {
                 document.warnings.unwrap_or_default(),
             );
             let document = Self {
-                original_parts,
-                source: bytes.to_vec(),
+                original_parts: Arc::new(original_parts),
+                source: Arc::new(bytes.to_vec()),
                 tracked_marks: None,
                 seed: format!("{:x}", Sha256::digest(bytes)),
                 session_baseline: Some(SavedFields::of(&model)),
                 source_body: None,
                 session_edits: Vec::new(),
                 session_checkpoint: None,
+                issued_ids: None,
+                reserve_ids: false,
                 session_plan: None,
                 session_write_body: None,
                 empty_insertions: BTreeMap::new(),
@@ -286,8 +296,8 @@ impl Document {
     #[doc(hidden)]
     pub fn fork(&self) -> Self {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || Self {
-            original_parts: self.original_parts.clone(),
-            source: self.source.clone(),
+            original_parts: Arc::clone(&self.original_parts),
+            source: Arc::clone(&self.source),
             tracked_marks: self.tracked_marks.clone(),
             seed: self.seed.clone(),
             model: ModelSlot(self.model.0.clone()),
@@ -299,6 +309,8 @@ impl Document {
             source_body: self.source_body.clone(),
             session_edits: self.session_edits.clone(),
             session_checkpoint: self.session_checkpoint.clone(),
+            issued_ids: self.issued_ids.clone(),
+            reserve_ids: self.reserve_ids,
             session_plan: self.session_plan.clone(),
             session_write_body: self.session_write_body.clone(),
             empty_insertions: self.empty_insertions.clone(),
@@ -316,6 +328,21 @@ impl Document {
             #[cfg(feature = "raster")]
             images: self.images.fork(),
         })
+    }
+
+    /// Puts the state of `earlier`, a fork of this document, in place of the current one under a
+    /// new version. Fonts and registered images stay as they are.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn replace_state(&mut self, earlier: &Self) {
+        let mut next = earlier.fork();
+        next.generation = self.generation.max(earlier.generation) + 1;
+        next.issued_ids = self.issued_ids.clone();
+        next.reserve_ids = true;
+        #[cfg(feature = "raster")]
+        std::mem::swap(&mut next.images, &mut self.images);
+        *self = next;
     }
 
     pub fn into_model(mut self) -> DocumentModel {
@@ -809,11 +836,24 @@ impl Document {
                     options.modified_by,
                     self.session_plan.clone(),
                 );
-                let (bytes, report) = write_docx_s13_parts_with_complete_changes(
+                let (bytes, report, used) = write_docx_s13_parts_with_used_patches(
                     request,
                     &self.original_parts,
                     Some(&self.source),
                 )?;
+                let patched = self
+                    .session_plan
+                    .iter()
+                    .flat_map(|plan| &plan.spliced_parts)
+                    .find(|part| !part.changed.is_empty())
+                    .and_then(|part| used.get(&part.part));
+                for (ordinal, entry) in &self.empty_insertions {
+                    if let Some(refusal) = &entry.kept_markup
+                        && !patched.is_some_and(|set| set.contains(ordinal))
+                    {
+                        return Err(Error::SessionSave(refusal.clone().into()));
+                    }
+                }
                 return Ok(save_report(bytes, report, false));
             }
             if self.dirty == Dirty::Clean
@@ -822,7 +862,7 @@ impl Document {
             {
                 determinism.validate()?;
                 return Ok(SaveReport {
-                    bytes: self.source.clone(),
+                    bytes: self.source.to_vec(),
                     kept_unchanged: None,
                     structure_dropped: None,
                     whole_model_write: false,
@@ -900,6 +940,7 @@ impl Document {
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
+            false,
         );
         #[cfg(test)]
         let seeded = seeded.and_then(|()| session_save_tests::injected_seed_error());
@@ -994,10 +1035,16 @@ impl Document {
             if after == before && !edited.contains(ordinal) {
                 return true;
             }
-            model
-                .get(ordinal)
-                .is_some_and(|paragraph| get_paragraph_text(paragraph) == after.text)
-                && after.keeps_formatting_of(before)
+            model.get(ordinal).is_some_and(|paragraph| {
+                // Text in an empty cell gets what it inherits, which a save does not write.
+                let inherits = before.runs.is_empty()
+                    && paragraph
+                        .formatting
+                        .as_ref()
+                        .is_none_or(|formatting| formatting.run_properties.is_none());
+                get_paragraph_text(paragraph) == after.text
+                    && (inherits || after.keeps_formatting_of(before))
+            })
         })
     }
 
@@ -1366,10 +1413,12 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                     })
                     .collect(),
                 removed: part.removed,
+                replaced: part.replaced,
                 paragraph_patches: part.paragraph_patches,
                 legacy_paragraphs: part.legacy_paragraphs,
                 table_patches: part.table_patches,
                 format_only: part.format_only,
+                stayed: part.stayed,
             })
             .collect(),
         whole_parts: plan
@@ -1384,8 +1433,19 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
         touched_parts: plan
             .touched_parts
             .into_iter()
-            .map(|(part, touched)| S13TouchedPart { part, touched })
+            .map(|(part, touched)| {
+                let unedited = plan.unedited_parts.iter().find(|(path, _)| *path == part);
+                let lines = plan.edited_parts.iter().find(|(path, _)| *path == part);
+                S13TouchedPart {
+                    unedited: unedited.map_or_else(Vec::new, |(_, lines)| lines.clone()),
+                    lines: lines.map(|(_, lines)| lines.clone()),
+                    part,
+                    touched,
+                }
+            })
             .collect(),
+        page_numbers: None,
+        opened_watermarks: Vec::new(),
     }
 }
 
@@ -2132,7 +2192,7 @@ mod session_save_tests {
         docx_edit::seed_from_parsed_docx(
             engine.doc(),
             document.envelope(),
-            document.original_parts.clone(),
+            document.original_parts.to_vec(),
             document.source_bytes(),
             document.source_depth,
         )

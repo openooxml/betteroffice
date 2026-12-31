@@ -429,7 +429,7 @@ fn browser_painted_nonbreaking_hyphen_uses_the_resolved_glyph_text() {
         .unwrap();
     let text = "co\u{2011}op";
     for formatting in [
-        serde_json::json!({"allCaps": true}),
+        serde_json::json!({"allCaps": true, "textShadow": true}),
         serde_json::json!({"textShadow": true}),
     ] {
         let run = browser_text_run(&store, "Calibri", font, text, formatting);
@@ -470,7 +470,7 @@ fn browser_painted_nonbreaking_hyphen_uses_the_resolved_glyph_text() {
         "Inter",
         font,
         text,
-        serde_json::json!({"allCaps": true}),
+        serde_json::json!({"allCaps": true, "textShadow": true}),
     );
     assert_eq!(run.text, text);
     assert!(
@@ -488,7 +488,7 @@ fn browser_canvas_clusters_paint_the_same_nonbreaking_hyphen_stand_in() {
         .register(include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf").to_vec())
         .unwrap();
     let font = store.register_named_substitute(base, "MS Gothic").unwrap();
-    let formatting = serde_json::json!({"allCaps": true});
+    let formatting = serde_json::json!({"allCaps": true, "textShadow": true});
     let run = browser_text_run(
         &store,
         "MS Gothic",
@@ -622,7 +622,7 @@ fn browser_painted_all_caps_use_substitute_widths() {
             family,
             view,
             text,
-            serde_json::json!({"allCaps": true}),
+            serde_json::json!({"allCaps": true, "textShadow": true}),
         );
         let painted = text.to_uppercase();
         let own_width = shaped_width(&store, base, &painted);
@@ -648,7 +648,7 @@ fn browser_painted_matching_arial_keeps_its_horizontal_scale() {
     let view = store.register_named_substitute(base, "Arial").unwrap();
     assert_eq!(view, base);
     for formatting in [
-        serde_json::json!({"allCaps": true}),
+        serde_json::json!({"allCaps": true, "textShadow": true}),
         serde_json::json!({"textShadow": true}),
     ] {
         let run = browser_text_run(&store, "Arial", view, "Plain Arial", formatting);
@@ -700,7 +700,7 @@ fn browser_painted_japanese_substitutes_keep_cjk_outlines_at_full_scale() {
                 metrics
             ));
             for formatting in [
-                serde_json::json!({"allCaps": true, "bold": bold, "italic": italic}),
+                serde_json::json!({"allCaps": true, "textShadow": true, "bold": bold, "italic": italic}),
                 serde_json::json!({"textShadow": true, "bold": bold, "italic": italic}),
             ] {
                 let run = browser_text_run(&store, family, view, text, formatting);
@@ -782,7 +782,7 @@ fn browser_painted_substitute_keeps_existing_character_scale() {
         "Arial Narrow",
         view,
         text,
-        serde_json::json!({"allCaps": true, "horizontalScale": 150.0}),
+        serde_json::json!({"allCaps": true, "textShadow": true, "horizontalScale": 150.0}),
     );
     let painted = text.to_uppercase();
     let own_width = shaped_width(&store, base, &painted);
@@ -884,7 +884,7 @@ fn browser_painted_substitute_keeps_measured_tracking() {
         "Arial Narrow",
         view,
         "tracked heading",
-        serde_json::json!({"allCaps": true, "letterSpacing": 10.0}),
+        serde_json::json!({"allCaps": true, "textShadow": true, "letterSpacing": 10.0}),
     );
     assert!(run.substitute_scale.is_some());
     assert!(run.horizontal_scale.is_none());

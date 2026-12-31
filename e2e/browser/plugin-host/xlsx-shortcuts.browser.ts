@@ -1,4 +1,5 @@
 import { test, expect, type Page } from 'playwright/test';
+import { sheetKeyboard } from '../xlsx-keyboard';
 
 type Probe = {
   issues: { code: string; id: string; chord?: string; other?: string }[];
@@ -38,7 +39,7 @@ for (const scenario of ['default', 'disabled', 'cancelled', 'key cancelled', 'ou
     if (scenario === 'cancelled') await page.addInitScript(() => {
       window.addEventListener('paste', (event) => event.preventDefault(), true);
     });
-    const grid = await load(page, 'async', scenario === 'disabled' ? { paste: null } : {});
+    await load(page, 'async', scenario === 'disabled' ? { paste: null } : {});
     await page.evaluate(() => navigator.clipboard.writeText('outside text'));
     await page.evaluate((mode) => {
       document.addEventListener('paste', (event) => { document.body.dataset.paste = String(event.defaultPrevented); });
@@ -55,14 +56,14 @@ for (const scenario of ['default', 'disabled', 'cancelled', 'key cancelled', 'ou
     if (scenario === 'outside selection') expect(await page.evaluate(() => document.getSelection()?.toString())).toBe('page selection');
     const a1 = (await page.getByTestId('xlsx-selection').boundingBox())!;
     await page.mouse.click(a1.x + 8, a1.y + a1.height + 5);
-    await expect(grid).toBeFocused();
+    await expect(sheetKeyboard(page)).toHaveCount(1);
     await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A2');
     const version = () => read(page, (probe) => probe.version());
     const before = await version();
     await page.keyboard.press('ControlOrMeta+v');
     if (scenario === 'key cancelled') {
       expect(await version()).toBe(before);
-      await expect(grid).toBeFocused();
+      await expect(sheetKeyboard(page)).toHaveCount(1);
       await page.getByText('page selection').evaluate((p) => {
         const clipboardData = new DataTransfer();
         clipboardData.setData('text/plain', 'unrelated');
