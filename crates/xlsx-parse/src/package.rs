@@ -1533,7 +1533,9 @@ impl XmlTemplate {
             let before = bom + reader.buffer_position() as usize - context_len;
             let (namespace, event) = reader.read_resolved_event().map_err(xml_err)?;
             xlsx_model::progress::tick();
-            let namespace = resolved_namespace(namespace);
+            let namespace = (depth <= 1)
+                .then(|| resolved_namespace(namespace))
+                .flatten();
             let after = bom + reader.buffer_position() as usize - context_len;
             if active_child
                 .as_ref()

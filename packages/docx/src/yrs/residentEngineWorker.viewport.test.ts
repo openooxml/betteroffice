@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { caretAtEdge } from '../layout/render/caretEdge';
 import type { DisplayPage } from '../layout/render/displayList';
 import { createDisplayListQueries } from '../layout/render/displayListQueries';
 import { loadRustDisplayListQueryEngine, type RustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
@@ -130,7 +131,7 @@ function commandFrames(options: { cell?: boolean; range?: boolean; splitEnd?: bo
       source.indexOf('      if (!init.layoutWithRegions)', environmentStart)),
   )).bind(null, init);
   const stagedEcho = new StagedEchoPages();
-  const dependencies = { engine, fonts: new ResidentSessionFonts(engine), init, revision: 0,
+  const dependencies = { caretAtEdge, engine, fonts: new ResidentSessionFonts(engine), init, revision: 0,
     relayout() { state.layoutDirty = true; relaidBuild = true; },
     preparedFonts: new WeakMap(), registerCommandFonts, GlyphCache,
     commandFontSlots: null, openProgressiveFonts: () => null, setProgressiveFonts() {},

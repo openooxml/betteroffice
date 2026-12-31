@@ -15,7 +15,7 @@ use crate::PptxError;
 use crate::comments::{CommentFlavor, CommentSlide, CommentsWrite, authors_xml, comments_xml};
 use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
 use crate::model::{
-    Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TextAutofit,
+    Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TableProperties, TextAutofit,
 };
 use crate::regroup::{MovedShape, MovedShapes, group_element, take_moved_shapes};
 use crate::timing::{drawing_ids, remove_animations};
@@ -36,11 +36,14 @@ const SLIDE_CONTENT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 const IMAGE_RELATIONSHIP_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+const TABLE_GRAPHIC_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
 const MIN_SLIDE_ID: u32 = 256;
 const MAX_SLIDE_ID: u32 = 2_147_483_647;
 
 /// The desired final deck, expressed against the parsed source package.
 pub struct DeckWrite {
+    /// The new slide width and height in EMU; `None` keeps the source `sldSz`.
+    pub slide_size: Option<(i64, i64)>,
     pub slides: Vec<SlideWrite>,
     pub comments: Option<CommentsWrite>,
     pub notes: Option<NotesWrite>,
@@ -287,6 +290,21 @@ pub struct ShapeAdd {
     pub paragraphs: Option<Vec<ParagraphWrite>>,
     /// A picture instead of an autoshape; mints its own media part and relationship.
     pub picture: Option<PictureAdd>,
+    /// A table instead of an autoshape.
+    pub table: Option<TableAdd>,
+}
+
+/// A new `a:tbl`; every row holds one cell per grid column.
+pub struct TableAdd {
+    pub grid: Vec<i64>,
+    pub properties: TableProperties,
+    pub rows: Vec<TableRowAdd>,
+}
+
+pub struct TableRowAdd {
+    pub height: i64,
+    /// The paragraphs of each cell.
+    pub cells: Vec<Vec<ParagraphWrite>>,
 }
 
 pub struct PictureAdd {
@@ -602,6 +620,26 @@ fn write_deck(
             &removed,
             &orphans,
             &mut replacements,
+            &mut budget,
+        )?;
+    }
+    if let Some((width, height)) = deck.slide_size {
+        if ![width, height].iter().all(|side| SLIDE_SIDE.contains(side)) {
+            return Err(write_error(
+                &package.presentation.part_path,
+                format!("a slide of {width} by {height} EMU cannot be stored"),
+            ));
+        }
+        let mut sink = PartSink {
+            package,
+            replacements: &mut replacements,
+            new_parts: &mut new_parts,
+        };
+        patch_slide_size(
+            &mut sink,
+            &package.presentation.part_path,
+            width,
+            height,
             &mut budget,
         )?;
     }
@@ -1693,6 +1731,75 @@ fn remove_matching_descendants(element: &mut XmlElement, matches: &dyn Fn(&XmlEl
             remove_matching_descendants(child, matches);
         }
     }
+}
+
+/// The shortest and longest side of a slide a PPTX file may store, in EMU.
+pub const SLIDE_SIDE: std::ops::RangeInclusive<i64> = 914_400..=51_206_400;
+
+/// Sizes the presentation schema names, in landscape EMU.
+const SLIDE_SIZE_TYPES: [(i64, i64, &str); 10] = [
+    (9_144_000, 6_858_000, "screen4x3"),
+    (9_144_000, 5_143_500, "screen16x9"),
+    (9_144_000, 5_715_000, "screen16x10"),
+    (9_906_000, 6_858_000, "A4"),
+    (12_801_600, 9_601_200, "A3"),
+    (10_826_750, 8_120_063, "B4ISO"),
+    (7_169_150, 5_376_863, "B5ISO"),
+    (12_179_300, 9_134_475, "ledger"),
+    (10_287_000, 6_858_000, "35mm"),
+    (7_315_200, 914_400, "banner"),
+];
+
+fn patch_slide_size(
+    sink: &mut PartSink<'_>,
+    path: &str,
+    width: i64,
+    height: i64,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(), PptxError> {
+    let bytes = sink
+        .current(path)
+        .ok_or_else(|| PptxError::MissingPart(path.to_owned()))?;
+    let before = parse_xml(&bytes, path, budget)?;
+    let mut root = before.clone();
+    if root.child("sldSz").is_none() {
+        let prefix = root
+            .name
+            .rsplit_once(':')
+            .map_or("", |(prefix, _)| prefix)
+            .to_owned();
+        let position = root
+            .children
+            .iter()
+            .rposition(|child| {
+                matches!(child, XmlNode::Element(element) if matches!(
+                    element.local_name(),
+                    "sldMasterIdLst" | "notesMasterIdLst" | "handoutMasterIdLst" | "sldIdLst"
+                ))
+            })
+            .map_or(0, |index| index + 1);
+        let size = XmlElement::new(qualified(&prefix, "sldSz"));
+        root.children.insert(position, XmlNode::Element(size));
+    }
+    let size = root
+        .child_mut("sldSz")
+        .ok_or_else(|| write_error(path, "missing slide size"))?;
+    size.set_attribute("cx", width.to_string());
+    size.set_attribute("cy", height.to_string());
+    let long_short = (width.max(height), width.min(height));
+    match SLIDE_SIZE_TYPES
+        .iter()
+        .find(|(width, height, _)| (*width, *height) == long_short)
+    {
+        Some((_, _, name)) => size.set_attribute("type", *name),
+        None => {
+            size.attributes.remove("type");
+        }
+    }
+    let output = crate::slide_splice::splice_slide(&bytes, &before, &root)
+        .unwrap_or_else(|| serialize_xml(&root));
+    sink.store(path, output);
+    Ok(())
 }
 
 fn patch_slide_id_list(
@@ -5191,7 +5298,7 @@ fn connector_shape_element(
         .with_child(properties))
 }
 
-/// A new shape, connector, or picture that also needs a media part and relationship.
+/// A new shape, connector, table, or picture that also needs a media part and relationship.
 fn add_shape_element(
     add: &ShapeAdd,
     next_shape_id: &mut Option<u32>,
@@ -5200,6 +5307,9 @@ fn add_shape_element(
     sink: &mut PartSink<'_>,
     budget: &mut ParseBudget<'_>,
 ) -> Result<XmlElement, PptxError> {
+    if let Some(table) = &add.table {
+        return table_shape_element(add, table, next_shape_id, prefixes, part);
+    }
     match &add.picture {
         Some(picture) => {
             picture_shape_element(add, picture, next_shape_id, prefixes, part, sink, budget)
@@ -5385,6 +5495,119 @@ fn picture_shape_element(
         .with_child(non_visual)
         .with_child(blip_fill)
         .with_child(properties))
+}
+
+/// The run that keeps the look of a line without text in a new table's cell.
+fn empty_run(write: &ParagraphWrite, prefixes: &Prefixes) -> Option<XmlElement> {
+    let run = write.runs.first()?;
+    if write.runs.iter().any(|run| !run.text.is_empty()) {
+        return None;
+    }
+    let segment = RunSegment {
+        line_break: false,
+        text: "",
+        properties: &run.properties,
+    };
+    let run = segment_element(&segment, None, None, prefixes);
+    run.child("rPr").is_some().then_some(run)
+}
+
+fn table_shape_element(
+    add: &ShapeAdd,
+    table: &TableAdd,
+    next_shape_id: &mut Option<u32>,
+    prefixes: &Prefixes,
+    part: &str,
+) -> Result<XmlElement, PptxError> {
+    if table.grid.is_empty()
+        || table.rows.is_empty()
+        || table
+            .rows
+            .iter()
+            .any(|row| row.cells.len() != table.grid.len())
+    {
+        return Err(write_error(
+            part,
+            "a new table needs one cell per row and column",
+        ));
+    }
+    let shape_id = alloc_shape_id(next_shape_id, part)?;
+    let non_visual = XmlElement::new(prefixes.presentation("nvGraphicFramePr"))
+        .with_child(
+            XmlElement::new(prefixes.presentation("cNvPr"))
+                .with_attribute("id", shape_id.to_string())
+                .with_attribute("name", add.name.clone()),
+        )
+        .with_child(
+            XmlElement::new(prefixes.presentation("cNvGraphicFramePr")).with_child(
+                XmlElement::new(prefixes.drawing("graphicFrameLocks")).with_attribute("noGrp", "1"),
+            ),
+        )
+        .with_child(XmlElement::new(prefixes.presentation("nvPr")));
+    let mut transform = shape_add_transform(add, prefixes);
+    transform.name = prefixes.presentation("xfrm");
+    let flags = &table.properties;
+    let mut properties = XmlElement::new(prefixes.drawing("tblPr"));
+    for (name, set) in [
+        ("firstRow", flags.first_row),
+        ("firstCol", flags.first_col),
+        ("lastRow", flags.last_row),
+        ("lastCol", flags.last_col),
+        ("bandRow", flags.band_row),
+        ("bandCol", flags.band_col),
+    ] {
+        if set {
+            properties.set_attribute(name, "1");
+        }
+    }
+    if let Some(style_id) = &flags.style_id {
+        let mut style = XmlElement::new(prefixes.drawing("tableStyleId"));
+        style.children.push(XmlNode::Text(style_id.clone()));
+        properties = properties.with_child(style);
+    }
+    let mut grid = XmlElement::new(prefixes.drawing("tblGrid"));
+    for width in &table.grid {
+        grid = grid.with_child(
+            XmlElement::new(prefixes.drawing("gridCol")).with_attribute("w", width.to_string()),
+        );
+    }
+    let mut element = XmlElement::new(prefixes.drawing("tbl"))
+        .with_child(properties)
+        .with_child(grid);
+    for row in &table.rows {
+        let mut row_element =
+            XmlElement::new(prefixes.drawing("tr")).with_attribute("h", row.height.to_string());
+        for paragraphs in &row.cells {
+            let mut body = XmlElement::new(prefixes.drawing("txBody"))
+                .with_child(XmlElement::new(prefixes.drawing("bodyPr")))
+                .with_child(XmlElement::new(prefixes.drawing("lstStyle")));
+            for paragraph in paragraphs {
+                let mut line = build_paragraph(paragraph, None, None, prefixes);
+                if let Some(run) = empty_run(paragraph, prefixes) {
+                    line = line.with_child(run);
+                }
+                body = body.with_child(line);
+            }
+            if paragraphs.is_empty() {
+                body = body.with_child(XmlElement::new(prefixes.drawing("p")));
+            }
+            row_element = row_element.with_child(
+                XmlElement::new(prefixes.drawing("tc"))
+                    .with_child(body)
+                    .with_child(XmlElement::new(prefixes.drawing("tcPr"))),
+            );
+        }
+        element = element.with_child(row_element);
+    }
+    let data = XmlElement::new(prefixes.drawing("graphicData"))
+        .with_attribute("uri", TABLE_GRAPHIC_URI)
+        .with_child(element);
+    let mut frame = XmlElement::new(prefixes.presentation("graphicFrame"))
+        .with_child(non_visual)
+        .with_child(transform)
+        .with_child(XmlElement::new(prefixes.drawing("graphic")).with_child(data));
+    fit_table_grid(&mut frame, add.width);
+    Ok(frame)
 }
 
 fn slide_xml(
@@ -5614,6 +5837,7 @@ mod tests {
                 }],
             }]),
             picture: None,
+            table: None,
         };
         let mut root = XmlElement::new("p:sld");
         let prefixes = Prefixes::from_root(&mut root);
@@ -6895,6 +7119,7 @@ mod tests {
             inset_bottom: None,
             paragraphs: None,
             picture: None,
+            table: None,
         };
         let mut next_id = Some(7);
         let element =
@@ -6978,6 +7203,7 @@ mod tests {
                 }],
             }]),
             picture: None,
+            table: None,
         };
         let anchored =
             shape_element(&base, &mut Some(3), &prefixes, "ppt/slides/slide1.xml").unwrap();

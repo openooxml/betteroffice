@@ -11,6 +11,7 @@
 
 import React, { useEffect, useState, useRef } from 'react';
 import type { SelectionRect, CaretPosition } from '@betteroffice/docx/layout';
+import { caretBar, type CaretBox } from './caretBar';
 
 // =============================================================================
 // TYPES
@@ -66,7 +67,7 @@ const overlayStyles: React.CSSProperties = {
 };
 
 const caretStyles = (
-  caret: CaretPosition,
+  caret: CaretBox,
   color: string,
   width: number,
   visible: boolean
@@ -74,8 +75,7 @@ const caretStyles = (
   position: 'absolute',
   left: caret.x,
   top: caret.y,
-  width: width,
-  height: caret.height,
+  ...caretBar(caret, width),
   backgroundColor: color,
   opacity: visible ? 1 : 0,
   transition: 'opacity 0.05s ease-out',
