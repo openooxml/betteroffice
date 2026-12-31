@@ -667,7 +667,7 @@ dependencies = [
  "image",
  "png",
  "serde_json",
- "skrifa 0.45.0",
+ "skrifa 0.50.0",
  "tiny-skia",
 ]
 
@@ -683,7 +683,7 @@ dependencies = [
  "betteroffice-vsdx-resolve",
  "serde",
  "serde_json",
- "skrifa 0.45.0",
+ "skrifa 0.50.0",
  "thiserror",
  "unicode-bidi",
  "unicode-properties",
@@ -821,7 +821,7 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
- "skrifa 0.45.0",
+ "skrifa 0.50.0",
  "tiny-skia",
  "unicode-segmentation",
 ]

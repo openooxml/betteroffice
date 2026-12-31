@@ -319,7 +319,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "skrifa 0.45.0",
+ "skrifa 0.50.0",
  "tokio",
  "tokio-tungstenite",
  "url",
@@ -358,7 +358,7 @@ dependencies = [
  "rustybuzz",
  "serde",
  "serde_json",
- "skrifa 0.45.0",
+ "skrifa 0.50.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
@@ -516,7 +516,7 @@ dependencies = [
  "betteroffice-xlsx-render",
  "image",
  "libm",
- "skrifa 0.45.0",
+ "skrifa 0.50.0",
  "tiny-skia 0.12.0",
  "unicode-segmentation",
 ]
@@ -2600,17 +2600,6 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.42.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c69341f5f744623061a258e9d06a0213783a89ec23b6efb88a1c0c4ed285559"
-dependencies = [
- "bytemuck",
- "font-types",
- "once_cell",
-]
-
-[[package]]
-name = "read-fonts"
 version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
@@ -2979,12 +2968,15 @@ dependencies = [
 
 [[package]]
 name = "skrifa"
-version = "0.45.0"
+version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59c8f89e824f1cff425e9452ae023727e6608266cc247ea1bd44c4d752b392b1"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
- "read-fonts 0.42.1",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
