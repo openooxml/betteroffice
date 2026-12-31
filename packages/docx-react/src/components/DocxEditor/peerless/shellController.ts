@@ -456,7 +456,6 @@ export function createPeerlessShellController(initial: Options) {
     (await settleTicket(current, held)).result;
   const submit = (intent: PeerlessInputIntent): Promise<DocxCommandResult> => {
     const current = ready();
-    if (intent.kind !== 'select') editedHere = true;
     return settleCommand(current, current.commands.submit(intent, { fence: true }));
   };
   const format = (intent: PeerlessFormattingIntent): Promise<DocxCommandResult> => {
@@ -760,11 +759,23 @@ export function createPeerlessShellController(initial: Options) {
   const appliedBatches = new Map<{ readonly seq: number | undefined }, { binding: PeerlessEditSessionBinding; applied: (view: PeerlessViewSnapshot) => void }>();
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();
   let commentTail: Promise<unknown> = Promise.resolve();
-  let commentRounds = 0;
   /** The version of the opened document, whose comments the page shows until the worker gives a list. */
   let openedVersion: number | undefined;
-  /** Whether this page has sent an edit since its list of comments, which may hold what that edit made of them. */
-  let editedHere = false;
+  /** The words of every comment this page has shown, each with the number of the list that brought them. */
+  const shownWords = new Map<string, number>();
+  const ownWords = new Set<string>();
+  let shownLists = 0;
+  let lastShown: readonly Comment[] | undefined;
+  const wordsOf = ({ id, author, content, blockContent }: Comment) => JSON.stringify([id, author, getCommentText(content), blockContent && getCommentText(blockContent)]);
+  const rememberWords = (comments: readonly Comment[]) => {
+    if (comments === lastShown) return;
+    lastShown = comments;
+    shownLists += 1;
+    for (const comment of comments) {
+      const words = wordsOf(comment);
+      if (!shownWords.has(words)) shownWords.set(words, shownLists);
+    }
+  };
   let hadLiveAnchor = new Set<number>();
   const delisted = new Set<number>();
   const emptyComments: Comment[] = [];
@@ -777,7 +788,7 @@ export function createPeerlessShellController(initial: Options) {
   };
   const resetCommentCleanup = () => {
     cancelCommentCleanup();
-    hadLiveAnchor = new Set(); openedVersion = undefined; delisted.clear(); displayed = undefined;
+    hadLiveAnchor = new Set(); openedVersion = undefined; shownWords.clear(); ownWords.clear(); lastShown = undefined; delisted.clear(); displayed = undefined;
   };
   const transientCommentRead = (current: PeerlessEditSessionBinding, error: unknown) => {
     const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -881,7 +892,7 @@ export function createPeerlessShellController(initial: Options) {
     if (commentList?.binding === current && sameIdentity(commentList.identity, view.identity) && commentList.version > view.version) return;
     const first = comments.length > 0 && !engineComments().length;
     commentList = { binding: current, identity: { ...view.identity }, version: view.version, comments };
-    editedHere = false;
+    rememberWords(comments);
     if (first) scheduleCommentCleanup(view);
   };
   const flushComments = async () => {
@@ -892,7 +903,6 @@ export function createPeerlessShellController(initial: Options) {
   };
   const commentRound = <T>(refused: () => T, operation: (current: PeerlessEditSessionBinding) => Promise<T>, failed: (error: Error) => T = refused): Promise<T> => {
     const origin = binding;
-    commentRounds += 1;
     const pending = commentTail.then(async () => {
       const env = environment();
       if (!origin || origin !== binding || env.readOnly || env.mode === 'viewing') return refused();
@@ -905,8 +915,6 @@ export function createPeerlessShellController(initial: Options) {
         return failed(reported);
       }
     });
-    const done = () => { commentRounds -= 1; };
-    void pending.then(done, done);
     commentTail = pending.catch(() => null);
     return pending;
   };
@@ -932,7 +940,10 @@ export function createPeerlessShellController(initial: Options) {
   const addComment = async (current: PeerlessEditSessionBinding, payload: Extract<PeerlessInputIntent, { kind: 'addComment' }>['payload']) => {
     const { result, comment } = await commentTicket(current, { kind: 'addComment', payload });
     const added = comment?.comments.find(entry => entry.id === comment.id);
-    if (added) commentsChanged(current, comment, comments => [...comments, added]);
+    if (added) {
+      ownWords.add(wordsOf(added));
+      commentsChanged(current, comment, comments => [...comments, added]);
+    }
     return { result, added: added ?? null };
   };
   type AddedComment = { result: DocxCommandResult; added: Comment | null };
@@ -981,33 +992,33 @@ export function createPeerlessShellController(initial: Options) {
   const unknownComment: DocxCommandResult = { ok: false, failure: { code: 'command-failed', message: 'unknown-comment' } };
   const replacedComment: DocxCommandResult = { ok: false, failure: { code: 'document-replaced', message: 'Document was replaced.' } };
   const changedComment: DocxCommandResult = { ok: false, failure: { code: 'target-changed', message: 'changed-comment' } };
-  /** Whether the thread of `root`, replies to replies too, holds nothing now that `shown` did not; what is gone from it may be missing. */
-  const threadShown = (shown: readonly Comment[], now: readonly Comment[], root: number) => {
-    const words = ({ id, author, content, blockContent }: Comment) => JSON.stringify([id, author, getCommentText(content), blockContent && getCommentText(blockContent)]);
-    const seen = new Set(shown.map(words));
+  /** Whether the thread of `root`, replies to replies too, holds nothing now that is not `known`; what is gone from it may be missing. */
+  const threadKnown = (known: (comment: Comment) => boolean, shown: readonly Comment[], now: readonly Comment[], root: number) => {
     const thread = new Set([root]);
     for (let size = 0; size < thread.size;) {
       size = thread.size;
       for (const { id, parentId } of [...shown, ...now]) if (parentId != null && thread.has(parentId)) thread.add(id);
     }
-    return now.every(comment => !thread.has(comment.id) || seen.has(words(comment)));
+    return now.every(comment => !thread.has(comment.id) || known(comment));
   };
   /**
-   * Changes comments in turn, the root of their thread last. Tried again, behind the first of them, or with a list from before an edit of
-   * somebody else, one changes only while the thread holds nothing the page did not show. What this page sent before the press is no edit
-   * of somebody else. An app that holds the comments itself may show others: there each gets its one try.
+   * Changes comments in turn, the root of their thread last. Tried again, behind the first of them, or with a list from before the last
+   * edit, one changes only while the thread holds nothing the page had not shown by the time of the press. An app that holds the comments
+   * itself may show others: there each gets its one try.
    */
   const changeComments = (commentIds: number[], intent: (id: string, expectVersion: string) => PeerlessInputIntent,
     change: (comments: Comment[], changed: number[]) => Comment[]): Promise<DocxCommandResult> => {
+    const shown = options.hostComments ? null : engineComments();
     const root = commentIds.at(-1)!;
-    const onPage = () => ({ comments: engineComments(), version: snapshot.view && commentsMatch(snapshot.view) ? commentList!.version : openedVersion });
-    const pressed = options.hostComments ? null : onPage();
-    const behindOwn = commentRounds > 0 && commentIds.length === 1;
+    const listed = snapshot.view && commentsMatch(snapshot.view) ? commentList : null;
+    if (shown && !listed) rememberWords(shown);
+    const since = shown?.some(({ id }) => id === root) ? listed ? listed.version : openedVersion : undefined;
+    const press = shownLists;
+    const known = (comment: Comment) => {
+      const words = wordsOf(comment);
+      return (shownWords.get(words) ?? Infinity) <= press || (commentIds.length === 1 && ownWords.has(words));
+    };
     return commentRound(refusedComment, async current => {
-      const list = pressed && behindOwn ? onPage() : pressed;
-      const shown = list?.comments;
-      const passed = () => !!list && list.version !== undefined && list.version !== current.viewStore.getSnapshot().version &&
-        (commentIds.length > 1 || !editedHere) && list.comments.some(({ id }) => id === root);
       let receipt: { comments: Comment[] } | undefined;
       const changed: number[] = [];
       for (const [index, commentId] of commentIds.entries()) {
@@ -1020,15 +1031,16 @@ export function createPeerlessShellController(initial: Options) {
             if (!target.value) return { result: unknownComment, comment: undefined };
             ({ value: { id }, version } = target as typeof target & { value: { id: string } });
           }
-          if (shown && (again || index > 0 || passed())) {
-            const { identity, version: before } = current.viewStore.getSnapshot();
+          const { identity, version: before } = current.viewStore.getSnapshot();
+          if (shown && (again || index > 0 || (since !== undefined && since !== before))) {
             const now = await options.read({ kind: 'commentLiveness', includeComments: true });
             if (current !== binding) return { result: replacedComment, comment: undefined };
             const comments = now.value.comments ?? [];
             if (!comments.some(comment => comment.id === commentId)) return { result: unknownComment, comment: undefined };
-            if (!threadShown(shown, comments, root)) {
+            if (!threadKnown(known, shown, comments, root)) {
               // The page shows from now on what came in, so the next press is about that.
               if (!commentList || commentList.version <= before) commentList = { binding: current, identity: { ...identity }, version: before, comments };
+              rememberWords(comments);
               publish();
               return { result: changedComment, comment: { comments } };
             }
@@ -1261,7 +1273,6 @@ export function createPeerlessShellController(initial: Options) {
     if (denied) return denied as DocxEditResult;
     const policy = batchPolicy(request);
     if (policy) return policy;
-    editedHere = true;
     const admitted = current.commands.submit({ kind: 'applyEdits', payload: { request } }, { fence: true });
     if (admitted.status !== 'submitted') return { ok: false as const, version: request.expectVersion, failure: { code: 'read-only' as const, message: 'Worker batch was not admitted' } };
     if (applied) appliedBatches.set(admitted.ticket, { binding: current, applied });
