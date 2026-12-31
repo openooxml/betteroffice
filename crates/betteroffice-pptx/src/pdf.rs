@@ -126,7 +126,8 @@ impl Presentation {
     /// Exports slides as vector PDF pages through the deck's own layout and font registry.
     ///
     /// Each exported slide becomes one page at the slide size, with selectable glyph runs,
-    /// embedded fonts, vector shapes and gradients, pictures, and hyperlinks. A hidden slide is
+    /// embedded fonts, vector shapes and gradients, pictures, and hyperlinks. The links of whole
+    /// shapes come from the source file, so a session without one lacks them. A hidden slide is
     /// left out unless [`PdfOptions::include_hidden`] asks for it. Older sessions without
     /// a source file may lack visibility data. Those slides are exported with a
     /// [`VisibilityUnknown`](PdfWarningKind::VisibilityUnknown) warning each. Reopen with
@@ -167,6 +168,8 @@ impl Presentation {
             .collect();
         #[cfg(feature = "raster")]
         let mut pictures = pptx_raster::PdfPictures::default();
+        let slides = self.session.link_part_paths()?;
+        let mut links = pptx_render::pdf::DeckLinks::new(package, &slides);
         for &index in &selected {
             let (rendered, fallback) = self.render_slide_with_renderer(index, policy)?;
             let pending: Vec<(String, Vec<u8>)> = rendered
@@ -233,9 +236,15 @@ impl Presentation {
                 destination: &destination,
             };
             #[cfg(feature = "raster")]
-            builder.add_slide_with_pictures(slide, Some(&mut pictures), Some(&assets))?;
+            builder.add_rendered_slide(
+                &rendered,
+                &mut links,
+                slide,
+                Some(&mut pictures),
+                Some(&assets),
+            )?;
             #[cfg(not(feature = "raster"))]
-            builder.add_slide(slide)?;
+            builder.add_rendered_slide(&rendered, &mut links, slide, None, None)?;
         }
         let (mut document, mut warnings) = builder.finish();
         document.metadata = options.metadata();
