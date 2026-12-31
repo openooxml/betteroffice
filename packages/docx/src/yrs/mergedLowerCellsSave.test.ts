@@ -71,7 +71,7 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
       (session: YrsSession) => void session.setCellBorders(merged, { tr2bl: blue }), ['tl2br', 'tr2bl']],
     ['diagonals of their own that are taken away', [upper(lines(line('tl2br', '00FF00'))), covered(3, lines(line('bottom', 'FF0000'), line('tr2bl', '00FF00')))], grid, PLAIN_ROW,
       (session: YrsSession) => void session.setCellBorders(merged, { tl2br: null, tr2bl: null }), []],
-    ['a diagonal drawn and taken away', [upper(''), covered(3, lines(line('left', 'FF0000')))], sides('FF0000', ''), '',
+    ['a diagonal drawn and taken away', [upper(''), covered(3, lines(line('left', 'FF0000')))], `<w:tblBorders>${line('bottom', 'FF0000')}</w:tblBorders>`, '',
       (session: YrsSession) => { draw(session); session.setCellBorders(merged, { tl2br: null }); }, []],
   ] as const)('and the merged cell keep their own sides when only diagonals change: %s', async (_, column, inherited, last, edit, diagonals) => {
     const rows = column.map((source, index) => row(source, ...source.includes('gridSpan') ? [] : [cell(paragraph(10 + index, 'beside').replace('w14:paraId="0000000', 'w14:paraId="000000'))]));
