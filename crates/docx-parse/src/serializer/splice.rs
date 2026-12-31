@@ -3077,7 +3077,8 @@ fn row_bookmark_spans(source: &str, row: &Range<usize>) -> Option<Vec<Range<usiz
 struct SpliceOptions<'a> {
     sections: bool,
     /// Whether a paragraph written from the model may hold fields with data in its source, and a
-    /// removed one whole fields.
+    /// removed one whole fields without `w:fldData`: with it, a kept paragraph that reads like it
+    /// may be the one that went.
     field_data: bool,
     replace_reasons: &'a mut Vec<String>,
     comments: SavedComments<'a>,
@@ -3232,10 +3233,10 @@ fn placed_objects(xml: &str) -> Option<BTreeMap<(&str, String), usize>> {
 }
 
 /// [`splice_story_part`] where every changed paragraph is written from the model: those of
-/// `part`'s legacy paragraphs, and the removed ones, may hold fields, with data too, that begin
-/// and end in them. `None` also where the result holds other marks than `serialized` or holds
-/// them elsewhere, as the source of an unchanged paragraph can hold a break that the model keeps
-/// with the next one, and where it holds fewer objects.
+/// `part`'s legacy paragraphs may hold fields, with data too, that begin and end in them, and the
+/// removed ones such fields without `w:fldData`. `None` also where the result holds other marks
+/// than `serialized` or holds them elsewhere, as the source of an unchanged paragraph can hold a
+/// break that the model keeps with the next one, and where it holds fewer objects.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn splice_modeled_story_part(
     source: &str,
@@ -3570,7 +3571,8 @@ fn splice_story_part_inner(
                 simple(&without_field_characters(paragraph, false, false)?)?
             }
             None if options.field_data => {
-                simple(&without_field_characters(paragraph, true, true)?)?
+                let data = !paragraph.contains("fldData");
+                simple(&without_field_characters(paragraph, true, data)?)?
             }
             None => simple(paragraph)?,
         };
