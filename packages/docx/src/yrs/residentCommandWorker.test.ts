@@ -6447,7 +6447,7 @@ for (const story of ['body', 'header'] as const) for (const shape of [
         const files = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
         return new TextDecoder().decode(files[story === 'body' ? 'word/document.xml' : Object.keys(files).find(name => /^word\/header/.test(name))!]!);
       };
-      const written = (text: string) => text.split('<wps:wsp>').length - 1;
+      const written = (text: string) => text.split('<wps:wsp ').length - 1;
       const before = drawn();
       await select(offset - 3, offset);
       const placed = await edit('insertShape', { shape });
