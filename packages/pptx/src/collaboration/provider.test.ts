@@ -954,10 +954,30 @@ describe('CollaborationProvider lifecycle', () => {
         code,
       ]);
       expect(provider.ended).toBe(ended);
-      provider.destroy();
+      provider.disconnect();
       expect(provider.ended).toBeUndefined();
+      expect(events.at(-1)).toEqual({ status: 'disconnected', synced: false });
+      provider.destroy();
     });
   }
+
+  it('hides an end from later listeners when an earlier one connects again', () => {
+    const transport = new FakeTransport();
+    const provider = new CollaborationProvider(new FakeReplica(), transport);
+    provider.onStatus((change) => { if (change.ended) provider.connect(); });
+    const later: CollaborationStatusChange[] = [];
+    provider.onStatus((change) => later.push(change));
+    provider.connect();
+    transport.emit({ type: 'open' });
+    transport.emit({ type: 'error', error: new Error('offline') });
+    expect(later).toEqual([
+      { status: 'connecting', synced: false },
+      { status: 'connected', synced: false },
+      { status: 'connecting', synced: false },
+    ]);
+    expect(provider.ended).toBeUndefined();
+    provider.destroy();
+  });
 
   it('emits connection and initial-sync status changes', () => {
     const replica = new FakeReplica();

@@ -135,6 +135,7 @@ export class CollaborationProvider {
   private connectionStatus: CollaborationStatus = 'disconnected';
   private isSynced = false;
   private connectionEnded: CollaborationStatusChange['ended'];
+  private statusRevision = 0;
   private wantsConnection = false;
   private isOpen = false;
   private isDestroyed = false;
@@ -312,7 +313,7 @@ export class CollaborationProvider {
       this.isOpen ||
       this.hasTransportSubscription ||
       this.connectionStatus !== 'disconnected';
-    if (!active) return;
+    if (!active) return this.setStatus('disconnected', false);
 
     if (this.isOpen && this.wantsConnection) {
       const token = this.epoch;
@@ -927,9 +928,11 @@ export class CollaborationProvider {
     this.connectionStatus = status;
     this.isSynced = synced;
     this.connectionEnded = ended;
+    const revision = ++this.statusRevision;
     const change: CollaborationStatusChange = { status, synced };
     if (ended) change.ended = ended;
     for (const [id, listener] of [...this.statusListeners]) {
+      if (this.statusRevision !== revision) return;
       if (this.statusListeners.get(id) !== listener) continue;
       try {
         listener(change);

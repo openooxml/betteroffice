@@ -321,7 +321,7 @@ export class CollaborationProvider {
       this.isOpen ||
       this.hasTransportSubscription ||
       this.connectionStatus !== 'disconnected';
-    if (!active) return;
+    if (!active) return this.setStatus('disconnected', false);
 
     this.clearPending();
     this.resetReplicaQueue();
@@ -506,14 +506,15 @@ export class CollaborationProvider {
           })
           .finally(() => {
             if (this.transportCleanup !== cleanup) return;
-            if (failed && !this.isDestroyed) {
+            const retrying = failed && !this.isDestroyed && this.wantsConnection;
+            if (retrying) {
               this.wantsConnection = false;
-              this.piped?.disconnect();
+              this.piped?.disconnect('retry');
             }
             this.transportCleanup = undefined;
             if (this.isDestroyed) return;
             if (failed) {
-              if (!this.piped && this.connectionStatus !== 'disconnected') this.setStatus('disconnected', false);
+              if (retrying && !this.piped) this.setStatus('disconnected', false, 'retry');
             } else if (this.wantsConnection && !this.piped) {
               this.startConnection();
             }

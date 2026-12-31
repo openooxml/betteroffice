@@ -1,6 +1,7 @@
 import { connectionRecovery } from '../collaboration-errors';
 import { ROOM_FULL_REASON } from '../collaboration-limits';
 import {
+  REPLICA_RETIRED,
   clockOrigin,
   pipeOpBuffers,
   type PipeCursor,
@@ -89,6 +90,9 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   private connectionStatus: Status = 'disconnected';
   private isSynced = false;
   private connectionEnded: PipeStatusChange['ended'];
+  private statusRevision = 0;
+  /** What helps once the worker gave this provider up while the document stays open. */
+  private lost: PipeStatusChange['ended'];
   private peerList: readonly P[] = [];
   private seq = 0;
   /** The op of main's latest lifecycle call; older worker output describes a connection main has left. */
@@ -173,7 +177,8 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   connect(): void {
     if (this.isDestroyed || this.connectionStatus === 'connected' || this.connectionStatus === 'connecting') return;
     if (this.closed) {
-      this.report(this.options.makeError('replica', 'Collaboration replica is retired'));
+      if (this.lost) this.setStatus('disconnected', false, this.lost);
+      this.report(this.options.makeError('replica', REPLICA_RETIRED));
       return;
     }
     this.wantsConnection = true;
@@ -221,19 +226,18 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     }
   }
 
-  disconnect(): void {
+  disconnect(ended?: 'retry'): void {
     if (this.isDestroyed) return;
-    if (this.closed) {
+    const active = this.wantsConnection || this.unsubscribeTransport !== null || this.connectionStatus !== 'disconnected';
+    if (this.closed || !active) {
       this.setStatus('disconnected', false);
       return;
     }
-    const active = this.wantsConnection || this.unsubscribeTransport !== null || this.connectionStatus !== 'disconnected';
-    if (!active) return;
     this.sendLeave();
     this.floor = ++this.seq;
     this.enqueue({ op: 'disconnect', seq: this.floor });
     const errors = this.release(true);
-    this.setStatus('disconnected', false);
+    this.setStatus('disconnected', false, ended);
     for (const error of errors) this.report(error);
   }
 
@@ -408,13 +412,15 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   }
 
   private receive(out: readonly PipeOutput<P>[]): void {
+    const { floor } = this;
     for (const output of out) {
       if (this.closed || this.isDestroyed) return;
       if (output.do === 'lost') {
-        this.lose('Collaboration replica is retired');
+        this.lose(REPLICA_RETIRED, 'reload');
         return;
       }
-      if (output.through < this.floor) continue;
+      // A listener may connect again on the status before the error that came with it.
+      if (output.through < (output.do === 'error' ? floor : this.floor)) continue;
       switch (output.do) {
         case 'unsubscribe': {
           const errors = this.release(false);
@@ -520,15 +526,17 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
    * The worker no longer runs this provider. Hands the host transport back at once; reports the loss a task later,
    * so a host that destroys the provider on `onReplica(null)` hears nothing.
    */
-  private lose(reason: string): void {
+  private lose(reason: string, ended: PipeStatusChange['ended'] = reason === REPLICA_RETIRED ? undefined : 'reload'): void {
     if (this.closed) return;
     this.close();
     if (this.isDestroyed) return;
+    this.lost = ended;
     this.sendLeave();
-    const errors = this.release(this.wantsConnection || this.connectionStatus !== 'disconnected');
+    const active = this.wantsConnection || this.connectionStatus !== 'disconnected';
+    const errors = this.release(active);
     setTimeout(() => {
       if (this.isDestroyed) return;
-      this.setStatus('disconnected', false);
+      this.setStatus('disconnected', false, active || this.connectionEnded ? ended : undefined);
       this.report(this.options.makeError('replica', reason));
       for (const error of errors) this.report(error);
     }, 0);
@@ -554,7 +562,9 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     if (synced && !this.isSynced && this.queue.length > 0) this.schedule(false);
     this.isSynced = synced;
     this.connectionEnded = ended;
+    const revision = ++this.statusRevision;
     for (const [id, listener] of [...this.statusListeners]) {
+      if (this.statusRevision !== revision) return;
       if (this.statusListeners.get(id) !== listener) continue;
       try { listener(ended ? { status, synced, ended } : { status, synced }); } catch {}
     }

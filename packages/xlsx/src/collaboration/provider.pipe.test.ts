@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
+import { roomFullError } from '../../../../shared/collaboration-errors';
 import type { PipeOp, PipeOutput } from '../../../../shared/collaboration-pipe/protocol';
 import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
 import { attachCollaborationPipe, createAsyncCollaborationReplica } from './asyncReplica';
@@ -43,11 +44,31 @@ for (const fails of [false, true]) {
       expect(disconnects).toBe(1);
       expect(subscriptions).toBe(fails ? 1 : 2);
       expect(provider.status).toBe(fails ? 'disconnected' : 'connecting');
+      expect(provider.ended).toBe(fails ? 'retry' : undefined);
       expect(errors.map(({ code, message }) => ({ code, message }))).toEqual(fails
         ? [{ code: 'transport', message: 'Transport disconnect failed: Still connected' }] : []);
     } finally { provider.destroy(); await settle(); }
   });
 }
+
+test('a full room still asks for a reload when the teardown rejects', async () => {
+  const replica = createAsyncCollaborationReplica({ clientId: 73,
+    encodeStateVector: async () => Uint8Array.of(0), encodeStateAsUpdate: async () => Uint8Array.of(0, 0),
+    applyUpdate: async () => null, onUpdate: () => () => {},
+  });
+  attachCollaborationPipe(replica, { open: () => ({ post: async () => {}, close() {} }) });
+  let receive!: (event: CollaborationTransportEvent) => void;
+  const provider = new CollaborationProvider(replica, {
+    connect() {}, disconnect: () => Promise.reject(new Error('Still connected')),
+    send: () => true, onEvent(listener) { receive = listener; return () => {}; },
+  });
+  try {
+    provider.connect();
+    receive({ type: 'error', error: roomFullError() });
+    await settle();
+    expect(provider.ended).toBe('reload');
+  } finally { provider.destroy(); await settle(); }
+});
 
 for (const fails of [false, true]) {
   test(fails ? 'refused initial sync never reports synced' : 'initial sync waits for its arrival to merge', () => {

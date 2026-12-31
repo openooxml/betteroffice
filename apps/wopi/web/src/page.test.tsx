@@ -1030,6 +1030,20 @@ test("a page that was sent more than it can take asks for a reload, also after C
   } finally { warning.mockRestore(); }
 });
 
+test("the editor's own line about the connection hides only behind a banner that says the same", async () => {
+  const h = await mount();
+  const said = () => h.view.queryByRole("alert")?.className.split(" ").includes("wopi-cut-off") ?? false;
+  await act(async () => mounts[0]!.onError(new Error("Could not read a cursor.")));
+  expect(said()).toBe(false);
+  await act(async () => mounts[0]!.onError(new CollaborationError("transport", "Transport error: offline"), "retry"));
+  expect(said()).toBe(true);
+  await act(async () => { h.snapshotEvent(false, "lockedElsewhere"); });
+  expect(h.view.getByRole("alert").textContent).toContain("edited elsewhere");
+  expect(said()).toBe(false);
+  await act(async () => { h.snapshotEvent(true, null); });
+  expect(said()).toBe(false);
+});
+
 test("a stalled Close completes after timeout and a second Close is a no-op", async () => {
   const h = await mount();
   const signals: Array<AbortSignal | null | undefined> = [];

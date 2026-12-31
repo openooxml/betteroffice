@@ -6,6 +6,9 @@
 
 export type PipeErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport';
 
+/** Why the editor gives a replica up when it closes the document; every other loss ends the connection. */
+export const REPLICA_RETIRED = 'Collaboration replica is retired';
+
 export interface PipeError {
   code: PipeErrorCode;
   message: string;
