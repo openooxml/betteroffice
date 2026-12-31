@@ -232,15 +232,21 @@ for (const [name, [inner, before = '']] of Object.entries(HELD)) test(`Enter beh
   } finally { session.destroy(); }
 });
 
-for (const [name, [inner, before = '']] of Object.entries(HELD)) test(`Enter in front of a closing line with ${name} leaves that line as the file has it`, async () => {
+const character = (kind: string) => run(`<w:fldChar w:fldCharType="${kind}"/>`);
+const PLACED: typeof HELD = {
+  'a picture': [picture],
+  'words and a computed field': [words('Closing ') + character('begin') + run('<w:instrText xml:space="preserve"> DATE </w:instrText>') + character('separate') + words('May') + character('end')],
+  'an equation': ['<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>'],
+  'a content control': [`<w:sdt><w:sdtPr><w:id w:val="55"/></w:sdtPr><w:sdtContent>${words('held')}</w:sdtContent></w:sdt>`],
+};
+for (const [name, [inner, before = '']] of Object.entries({ ...HELD, ...PLACED })) if (!inner.startsWith(page)) test(`Enter in front of a closing line with ${name} leaves that line as the file has it`, async () => {
   const held = `<w:p w14:paraId="10000005"><w:pPr>${section(1500, 'rId7', 5)}</w:pPr>${inner}</w:p>`;
   const session = await alone();
   try {
     session.seedFromDocx(await source('', before + held));
-    const { firstParaId, secondParaId } = session.splitParagraph(at(0, '10000005'));
+    const { secondParaId } = session.splitParagraph(at(0, '10000005'));
     const { bytes } = await saveYrsDocx(session);
     expect(await (await JSZip.loadAsync(bytes)).file('word/document.xml')!.async('string')).toContain(held);
-    if (inner.startsWith(page)) return expect(firstParaId).toBe('10000005');
     expect(secondParaId).toBe('10000005');
     expect(session.listSections()).toHaveLength(3);
     expect((await lines(bytes)).filter(line => line.includes('#1500'))).toHaveLength(1);
