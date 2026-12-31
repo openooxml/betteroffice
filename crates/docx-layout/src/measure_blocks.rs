@@ -502,6 +502,7 @@ impl FontRequirementCollector {
             characters.insert(ch);
         }
         self.name(family, false, false, &scripts, true);
+        self.count_run(family, false, false);
         self.characters(family, false, false, characters);
     }
 
