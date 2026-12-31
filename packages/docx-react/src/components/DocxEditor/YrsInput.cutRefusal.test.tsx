@@ -37,10 +37,10 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function mount(body = BODY) {
+async function mount() {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
-  zip.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body>${body}<w:sectPr><w:cols w:num="2" w:space="720"/></w:sectPr></w:body></w:document>`);
+  zip.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body>${BODY}<w:sectPr><w:cols w:num="2" w:space="720"/></w:sectPr></w:body></w:document>`);
   const session = await createYrsSession();
   sessions.push(session);
   session.openDocx(await zip.generateAsync({ type: 'uint8array' }), true);
@@ -150,21 +150,4 @@ test('a Shift+Delete over a range with no clipboard available deletes nothing', 
   expect(session.storySegments('body')).toEqual(before);
   expect(written).toEqual([]);
   expect(refusals).toEqual([]);
-});
-
-test('Enter and pasted lines where the save has no place for the section end make no new line', async () => {
-  const A = 'http://schemas.openxmlformats.org/drawingml/2006', SHAPES = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
-  const box = `<w:r><w:drawing><wp:inline xmlns:wp="${A}/wordprocessingDrawing"><wp:extent cx="900000" cy="300000"/><wp:docPr id="1" name="Box"/><a:graphic xmlns:a="${A}/main"><a:graphicData uri="${SHAPES}"><wps:wsp xmlns:wps="${SHAPES}"><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>In the box</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
-  const h = await mount(`<w:p>${box}</w:p><w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Closing </w:t></w:r><w:sdt><w:sdtPr/><w:sdtContent><w:r><w:t>held</w:t></w:r></w:sdtContent></w:sdt></w:p><w:p/>`);
-  const { paraId } = h.session.paragraphs('body')[1]!, at = { story: 'body', paraId, offset: 3 };
-  const texts = () => h.session.paragraphs('body').map((paragraph) => paragraph.text);
-  const before = texts();
-  h.session.setSelection(at);
-  fireEvent.keyDown(h.textarea, { key: 'Enter' });
-  await h.flush();
-  expect(texts()).toEqual(before);
-  h.session.setSelection(at);
-  fireEvent.paste(h.textarea, { clipboardData: { files: [], items: [], types: ['text/plain'], getData: (type: string) => type === 'text/plain' ? 'One\nTwo' : '' } });
-  await h.flush();
-  expect(texts()).toEqual([before[0], 'CloOnesing ', before[2]]);
 });

@@ -50,7 +50,6 @@ import { registerSessionInternals } from './sessionInternals';
 import { sectionSavePlanTestSeam } from './sectionSavePlanTestSeam';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { finalSectionStartMetadata, pageBreakTarget, sectionClosingParaIds, splitSection } from './sectionBreak';
-import { holdsUnlistedParagraphs, splitMovesSectionEnd } from './sectionEndSplit';
 import type { ResidentPartMetadata } from './residentParts';
 import type { Document, DocumentBody, SectionProperties } from '../types/document';
 import { resolvedFinalSectionProperties } from '../editor/finalSection';
@@ -635,34 +634,6 @@ export function wrapSession(
         session.apply_local_update(update);
       }
     });
-  };
-
-  let unlisted: { source: Uint8Array; held: boolean } | null = null;
-  const hasUnlistedParagraphs = (): boolean => {
-    if (!docxSource) return false;
-    if (unlisted?.source !== docxSource) unlisted = { source: docxSource, held: holdsUnlistedParagraphs(facade.paragraphIdentities()) };
-    return unlisted.held;
-  };
-
-  const split: YrsSession['splitParagraph'] = (at, suggesting) => {
-    ensureUndo(at.story);
-    return mutate(
-      () =>
-        JSON.parse(
-          session.split_paragraph(
-            at.story,
-            at.paraId,
-            at.offset,
-            suggesting?.name,
-            suggesting?.date
-          )
-        ) as YrsSplitReceipt
-    );
-  };
-  const breaks: Pick<YrsSession, 'paragraphs' | 'splitParagraph' | 'setParagraphAttrs'> = {
-    paragraphs: (story) => facade.paragraphs(story),
-    splitParagraph: split,
-    setParagraphAttrs: (range, attrs, suggesting) => facade.setParagraphAttrs(range, attrs, suggesting),
   };
 
   const facade: YrsSession = {
@@ -1349,10 +1320,19 @@ export function wrapSession(
       );
     },
     splitParagraph: (at, suggesting) => {
-      if (at.story === 'body' && hasUnlistedParagraphs() && splitMovesSectionEnd(facade.paragraphSegments(at.story, at.paraId) ?? [], at.offset, at.offset, suggesting !== undefined)) {
-        throw new DocxSectionError('unsupported', 'A split here moves a picture, field, equation or content control out of the line that ends a section, and a save has no place for that section end');
-      }
-      return split(at, suggesting);
+      ensureUndo(at.story);
+      return mutate(
+        () =>
+          JSON.parse(
+            session.split_paragraph(
+              at.story,
+              at.paraId,
+              at.offset,
+              suggesting?.name,
+              suggesting?.date
+            )
+          ) as YrsSplitReceipt
+      );
     },
     mergeParagraphs: (story, paraId, suggesting) => {
       ensureUndo(story);
@@ -1508,7 +1488,7 @@ export function wrapSession(
     insertPageBreak: (at) => {
       ensureUndo(at.story);
       return mutate(() => {
-        const target = pageBreakTarget(breaks, session, at);
+        const target = pageBreakTarget(facade, session, at);
         session.insert_page_break(target.story, target.paraId, target.offset);
         return target;
       });
@@ -1517,7 +1497,7 @@ export function wrapSession(
       ensureUndo(at.story);
       mutate(() => {
         const final: { metadata?: ResidentPartMetadata } = {};
-        splitSection(breaks, session, at, (closing) => {
+        splitSection(facade, session, at, (closing) => {
           if (closing) return closing;
           const properties = finalSectionProperties();
           final.metadata = finalSectionStartMetadata(
