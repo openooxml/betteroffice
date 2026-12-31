@@ -8,7 +8,7 @@ import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxMarkdownOpti
 import { DocumentToolError, unknownMatchError, type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { initialize, integer, plainText, PrototypeDocument, textWindow, unwrap, type PrototypeOptions, type AgentProposal } from './prototype';
 
-export interface SlideTextChange { ref: string; slide: number; story: string; start: number; oldText: string; newText: string; kind?: 'content' | 'inserted' | 'deleted' | 'moved'; slideId?: string; beforeIndex?: number | null; afterIndex?: number | null }
+export interface SlideTextChange { ref: string; slide: number; story: string; start: number; oldText: string; newText: string; kind?: 'content' | 'inserted' | 'deleted' | 'moved'; slideId?: string; beforeIndex?: number | null; afterIndex?: number | null; action?: 'hide slide' | 'show slide' }
 interface Paragraph { ref: string; paragraphId: string; slide: number; story: PptxStoryText; start: number; end: number; editable: boolean }
 interface HeldMatch { ref: string; slide: number; target: PptxStoryTarget; start: number; paragraphStart: number; text: string; version: string }
 
@@ -214,12 +214,19 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
   private slideChanges(proposal: Proposal): SlideTextChange[] {
     const slides = new Map(this.handle.proposalSlideStrip(proposal.id).map(entry =>
       [entry.slideId, (entry.previewIndex ?? entry.liveIndex ?? 0) + 1] as const));
+    const hides = new Map(proposal.edits.flatMap(edit => {
+      if (edit.type !== 'setSlideHidden') return [];
+      const slideId = edit.slideId.startsWith('@') ? proposal.refs?.[edit.slideId.slice(1)] : edit.slideId;
+      return slideId ? [[slideId, edit.hidden ? 'hide slide' : 'show slide'] as const] : [];
+    }));
     return proposal.changes.map(change => {
+      const action = change.shapeId ? undefined : hides.get(change.slideId);
       const index = change.shapeId ? null : change.afterIndex ?? change.beforeIndex ?? null;
       return {
         ref: change.shapeId ?? change.slideId, slide: index === null ? slides.get(change.slideId) ?? 1 : index + 1,
         story: '', start: 0, oldText: change.oldText, newText: change.newText,
         kind: change.kind, slideId: change.slideId, beforeIndex: change.beforeIndex, afterIndex: change.afterIndex,
+        ...(action ? { action } : {}),
       };
     });
   }

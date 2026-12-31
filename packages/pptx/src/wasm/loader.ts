@@ -483,7 +483,7 @@ export function replayPresentation(
 
 type SessionMetadataDocument = PptxDocument & { sessionMetadataJson(): string };
 type PresentationMetadata = {
-  slides: { id: string; index: number; name: string | null; layoutPartPath: string | null }[];
+  slides: { id: string; index: number; name: string | null; layoutPartPath: string | null; hidden?: boolean }[];
   layouts?: {
     partPath: string;
     name: string | null;

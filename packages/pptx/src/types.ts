@@ -245,7 +245,7 @@ export interface SlideLayoutSnapshot {
 export interface SlideSnapshot {
   headerFooter?: SlideHeaderFooter | null;
   title?: string | null;
-  /** Left out of the slide show, as `readContent()` reports it; `null` when unknown and in other snapshots. */
+  /** Left out of the slide show, as `readContent()` reports it, `null` when unknown; other snapshots only say `true`. */
   hidden?: boolean | null;
   /** The visibility an edit gave the slide, where the file has another. */
   hiddenEdit?: boolean;

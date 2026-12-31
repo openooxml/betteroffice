@@ -4,7 +4,7 @@ mod support;
 
 use betteroffice_agents::pptx::{ProposalChange, ProposalChangeKind as Kind};
 use betteroffice_agents::{PptxAgentPresentation, open_pptx};
-use betteroffice_pptx::{EditHistory, EditRequest, EditSource, EditStep, SlideSnapshot};
+use betteroffice_pptx::{EditCtx, EditHistory, EditRequest, EditSource, EditStep, SlideSnapshot};
 use serde_json::{Value, json};
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
@@ -155,4 +155,32 @@ fn nothing_to_change_and_refusals() {
     assert!(dry.changes.is_empty());
     let refused = deck.dry_run(steps(notes("slide:none", "x"))).unwrap_err();
     assert_eq!(refused.code, "missing-target");
+}
+
+#[test]
+fn hiding_a_slide_is_a_change() {
+    let mut deck = open_pptx(FIXTURE).unwrap();
+    let slide = first_slide(&deck);
+    assert_eq!(slide.hidden, None);
+    let start = deck.checkpoint().unwrap();
+    let hide = |hidden: bool| {
+        steps(json!([
+            { "op": "setSlideHidden", "target": { "slideId": slide.id }, "hidden": hidden },
+        ]))
+    };
+    let dry = deck.dry_run(hide(true)).unwrap();
+    assert!(dry.would_apply);
+    assert_eq!(dry.changes.len(), 1);
+    assert_eq!(dry.changes[0].reference, slide.id);
+    assert!(deck.dry_run(hide(false)).unwrap().changes.is_empty());
+
+    let context = EditCtx::local("test");
+    let presentation = deck.presentation();
+    presentation
+        .set_slide_hidden(&context, &slide.id, true)
+        .unwrap();
+    assert_eq!(first_slide(&deck).hidden, Some(true));
+    assert_eq!(deck.changes_since(&start.id).unwrap().changes.len(), 1);
+    let saved = open_pptx(&deck.export(None).unwrap()).unwrap();
+    assert_eq!(first_slide(&saved).hidden, Some(true));
 }

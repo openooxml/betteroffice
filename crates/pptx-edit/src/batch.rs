@@ -762,6 +762,14 @@ fn mismatch(message: impl Into<String>, target: &EditTarget) -> EditFailure {
     failure(EditFailureCode::ContentMismatch, message, Some(target))
 }
 
+fn shared_failure(target: &EditTarget) -> EditFailure {
+    failure(
+        EditFailureCode::Unsupported,
+        EditError::CollaborativeStructureOperation.to_string(),
+        Some(target),
+    )
+}
+
 fn pending_failure() -> EditFailure {
     failure(
         EditFailureCode::Unsupported,
@@ -1626,6 +1634,15 @@ impl DeckSession {
             let deck = Deck::new(&before, &self.package);
             for (index, step) in request.steps.iter().enumerate() {
                 let index = index as u32;
+                let unshared = match step {
+                    EditStep::SetSlideHidden { target, .. } => {
+                        Some(EditTarget::Slide(target.clone()))
+                    }
+                    _ => None,
+                };
+                if let Some(target) = unshared.filter(|_| self.is_collaborative()) {
+                    return refuse(shared_failure(&target).at(index));
+                }
                 let mut planned = match plan_step(&deck, index, step) {
                     Ok(planned) => planned,
                     Err(failure) => return refuse(failure.at(index)),
