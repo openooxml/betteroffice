@@ -205,8 +205,11 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const latestEditState = () => (session.state.throughSeq >= viewStore.getSnapshot().throughSeq ? session.state.editState : undefined) ??
     viewStore.getSnapshot().editState;
   const documentVersion = () => latestEditState()?.documentVersion ?? viewStore.getSnapshot().editState?.documentVersion ?? '';
-  const refusal = (reason: string): CommandTicket => ({ id: --nextTicket, seq: undefined,
-    ack: Promise.resolve({ status: 'refused', reason }), presented: Promise.resolve('dropped') });
+  /** Settles behind `after`: what waits for the last command waits for those before it. */
+  const refusal = (reason: string, after?: CommandTicket): CommandTicket => {
+    const refused = (): TicketOutcome => ({ status: 'refused', reason });
+    return { id: --nextTicket, seq: undefined, ack: after ? after.ack.then(refused, refused) : Promise.resolve(refused()), presented: Promise.resolve('dropped') };
+  };
   const dependencyOf = (ticket: CommandTicket | undefined) => ticket && reviewDependencies.has(ticket) ? reviewDependencies.get(ticket) : ticket;
   const track = (ticket: CommandTicket, review = false, recover = false) => {
     const prefix = tail && !recover ? prefixes.get(tail) ?? Promise.resolve(true) : Promise.resolve(true);
@@ -475,15 +478,15 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         before.expectVersion === intent.payload.expectVersion && before.revisionId !== intent.payload.revisionId;
       const waitForSelection = shiftDelete !== undefined || tabDirection !== undefined || intent.kind === 'formatRange' ||
         (isRevision(intent) && !otherHalf) || deletionExtension || vertical !== undefined;
-      // The worker drops text for an older version, and a refused decision would take what hangs on it along.
-      const behindDecision = after !== undefined && decisions.has(after) && !waitForSelection && !captured &&
-        (isText(intent) || intent.kind === 'undo' || intent.kind === 'redo');
+      // The worker drops what works at the caret of an older version, and a refused decision would take what hangs on it along.
+      const behindDecision = after !== undefined && decisions.has(after) && !waitForSelection && !captured && worksAtCaret(intent);
       const sendBehindDecision = async (decision: CommandTicket | undefined) => {
         const taken = await decision?.ack.then(({ status }) => status === 'applied', () => false);
+        if (!taken) waiting.delete(ticket);
         return disposed ? undefined : send(decision, undefined, { taken });
       };
-      const refused = outdated ? refusal('stale-anchor') : undefined;
-      if (refused) deferred.set(refused, Promise.resolve({ blocked: true }));
+      const refused = outdated ? refusal('stale-anchor', after) : undefined;
+      if (refused) deferred.set(refused, refused.ack.then(() => ({ blocked: true })));
       const ticket = refused ?? (sendShiftDelete || deletionExtension || vertical || behindDecision || (after && (waitForSelection || deferred.has(after))) ||
         (intent.kind === 'formatRange' && !workerSelection())
         ? defer(after, waitForSelection, sendShiftDelete ?? (behindDecision ? sendBehindDecision : send), vertical, false,
@@ -1038,6 +1041,13 @@ function isRevision(intent: AdmissionIntent): intent is PeerlessRevisionIntent {
 function isSelection(intent: AdmissionIntent): boolean {
   return intent.kind === 'openPart' || intent.kind === 'select' || intent.kind === 'navigate' || intent.kind === 'navigateCell' ||
     intent.kind === 'selectTableCells' || intent.kind === 'selectPoint' || intent.kind === 'extendSelection';
+}
+
+/** Whether a command does its work where the caret stands by then: it names no version, and pastes nothing. */
+function worksAtCaret(intent: AdmissionIntent): boolean {
+  if (intent.kind === 'applyEdits' || intent.kind === 'pasteFragment' || intent.kind === 'replacePasteFragment') return false;
+  if ('expectVersion' in intent.payload && intent.payload.expectVersion !== undefined) return false;
+  return SUGGESTED[intent.kind] || intent.kind === 'undo' || intent.kind === 'redo' || intent.kind === 'navigate';
 }
 
 function isText(intent: AdmissionIntent): intent is PeerlessTextIntent {

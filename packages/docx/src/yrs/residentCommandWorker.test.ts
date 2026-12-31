@@ -363,7 +363,7 @@ test('a drag selection step transfers no page bitmap', async () => {
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-/** Records in `fed` the index of every page whose content the query engine is given to parse. */
+/** Records in `fed` the index of every page whose content the query engine is given to parse, by a stored list or with a question. */
 async function recordFedPages() {
   const queryEngine = await loadRustDisplayListQueryEngine();
   const { openDisplayList, updateDisplayList } = queryEngine;
@@ -379,10 +379,19 @@ async function recordFedPages() {
     feed((JSON.parse(json) as { replace?: [number, { primitives?: unknown[] }][] }).replace ?? []);
     updateDisplayList!.call(queryEngine, handle, json);
   };
-  return { fed, restore: () => Object.assign(queryEngine, { openDisplayList, updateDisplayList }) };
+  // Without a stored list, a question takes the whole list along.
+  const { hitTestRegionsJson, verticalMoveJson, rangeRectsJson, rangeRectsOnPagesJson, rangeRectsRegionJson } = queryEngine;
+  const whole = { hitTestRegionsJson, verticalMoveJson, rangeRectsJson, rangeRectsOnPagesJson, rangeRectsRegionJson };
+  for (const [name, ask] of Object.entries(whole)) {
+    Object.assign(queryEngine, { [name]: (json: string, ...args: unknown[]) => {
+      feed((JSON.parse(json) as { pages: { primitives?: unknown[] }[] }).pages.map((page, index) => [index, page]));
+      return (ask as (...all: unknown[]) => string).call(queryEngine, json, ...args);
+    } });
+  }
+  return { fed, restore: () => Object.assign(queryEngine, { openDisplayList, updateDisplayList, ...whole }) };
 }
 
-test('arrow keys feed the query engine an unchanged page at most once and an edited page again', async () => {
+test('arrow keys and typing send no page back into the engine that drew it', async () => {
   const texts = ['Alpha beta gamma', 'Second paragraph', 'Third paragraph', 'Fourth paragraph'];
   const { client, engine } = await openWorker({ bodyXml: texts.map((text, index) =>
     `<w:p w14:paraId="0000000${index + 1}"><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
@@ -410,23 +419,21 @@ test('arrow keys feed the query engine an unchanged page at most once and an edi
       return selection!;
     };
     await round();
-    fed.length = 0;
-    await round();
     const selection = await round();
-    expect(fed, 'pages fed again although nothing changed').toEqual([]);
+    expect(fed, 'pages sent by the arrow keys').toEqual([]);
     const at = selection.focus;
     const typed = await client.edit(intent(seq += 1, version, 'insertText', { text: 'X', selection: { anchor: at, focus: at } }));
     expect(typed.outcomes[0]?.status).toBe('applied');
     version = typed.version;
     await round();
-    expect(fed.length, 'times the edited page was fed after the edit').toBeWithin(1, 3);
+    expect(fed, 'pages sent after the edit').toEqual([]);
   } finally {
     restore();
     client.destroy();
   }
 }, TIMEOUT);
 
-test('drag selection steps feed the query engine an unchanged page at most once and an edited page again', async () => {
+test('a drag selection sends no page back into the engine that drew it, before and after an edit', async () => {
   const texts = ['Alpha beta gamma', 'Second paragraph', 'Third paragraph', 'Fourth paragraph'];
   const { client, engine } = await openWorker({ bodyXml: texts.map((text, index) =>
     `<w:p w14:paraId="0000000${index + 1}"><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
@@ -453,27 +460,19 @@ test('drag selection steps feed the query engine an unchanged page at most once 
       frame = ack.frame!;
       return ack;
     };
-    const timesFed = () => {
-      const counts = new Map<number, number>();
-      for (const index of fed) counts.set(index, (counts.get(index) ?? 0) + 1);
-      return counts;
-    };
-    fed.length = 0;
     const steps: ['selectPoint' | 'extendSelection', number, number][] = [
       ['selectPoint', 0, 0.2], ['extendSelection', 0, 0.6], ['extendSelection', 1, 0.5],
       ['extendSelection', 2, 0.5], ['extendSelection', 3, 0.8], ['extendSelection', 3, 0.3],
     ];
     for (const [index, [kind, row, fraction]] of steps.entries()) await step(2 + index, kind, row, fraction);
-    expect([...timesFed()].filter(([, times]) => times > 1), 'pages fed more than once during the drag').toEqual([]);
     const pressed = await step(8, 'selectPoint', 0, 0.3);
-    fed.length = 0;
     const typed = await client.edit(intent(9, version, 'insertText', { text: 'X', selection: pressed.selection! }));
     expect(typed.outcomes[0]?.status).toBe('applied');
     version = typed.version;
     if (typed.frame) frame = typed.frame;
     await step(10, 'extendSelection', 1, 0.5);
     await step(11, 'extendSelection', 2, 0.5);
-    expect(timesFed().get(rows[0]!.pageIndex), 'times the edited page was fed after the edit').toBe(1);
+    expect(fed, 'pages sent by the drag').toEqual([]);
   } finally {
     restore();
     client.destroy();
