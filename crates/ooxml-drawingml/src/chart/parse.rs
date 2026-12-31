@@ -645,6 +645,11 @@ fn draws_shapes<E: ChartXml>(chart: &E) -> bool {
     )
 }
 
+/// No fill, or a clear one: a point with a fill of its own is seen all the same.
+fn is_unseen(fill: &str) -> bool {
+    fill == NO_FILL || (fill.len() == 9 && fill.ends_with("00"))
+}
+
 /// Whether a point has a fill of its own, also one that is not a single colour.
 fn is_filled<E: ChartXml>(point: &E) -> bool {
     child(point, "spPr").is_some_and(|properties| {
@@ -792,7 +797,8 @@ fn parse_series<E: ChartXml>(
             // itself lends that fill to every point without its own.
             let series_fill = explicit_fill(chart, series);
             let hollow = series_fill.as_deref() == Some(NO_FILL);
-            let varied = varies && (hollow || series_fill.is_none());
+            let unseen = draws_shapes(chart) && series_fill.as_deref().is_some_and(is_unseen);
+            let varied = varies && (unseen || series_fill.is_none());
             let points = take_points(children(series, "dPt"), budget, |point| {
                 let point_index = match child(point, "idx") {
                     Some(idx) => Some(parse_index(val_attr(Some(idx)))?),
@@ -803,7 +809,7 @@ fn parse_series<E: ChartXml>(
                     _ => accent_color(point, index),
                 };
                 let color = explicit_fill(chart, point)
-                    .or_else(|| series_fill.clone().filter(|_| !hollow || !is_filled(point)))
+                    .or_else(|| series_fill.clone().filter(|_| !unseen || !is_filled(point)))
                     .unwrap_or_else(automatic);
                 Some(ChartPoint {
                     index: point_index,
@@ -1794,7 +1800,7 @@ mod tests {
     }
 
     #[test]
-    fn a_slice_takes_no_fill_from_its_series() {
+    fn a_slice_without_a_fill_of_its_own_has_its_series() {
         let outline = |color: &str| {
             let color = Node::val("a:srgbClr", color);
             Node::el("a:ln", vec![Node::el("a:solidFill", vec![color])])
@@ -1803,18 +1809,24 @@ mod tests {
             let properties = Node::el("c:spPr", properties);
             Node::el("c:dPt", vec![Node::val("c:idx", index), properties])
         };
-        let empty = Node::el("c:spPr", vec![Node::el("a:noFill", Vec::new())]);
-        let gradient = Node::el("a:gradFill", Vec::new());
-        let space = pie_with(vec![
-            empty,
-            slice("0", vec![outline("FF0000")]),
-            slice("1", vec![gradient, outline("FFFFFF")]),
-        ]);
-        let space = parse_chart_space(&space).unwrap();
-        let points = space.plot_groups[0].series[0].points.clone().unwrap();
-        let colors: Vec<_> = points.iter().map(|point| point.color.as_str()).collect();
-        assert_eq!(colors, [NO_FILL, DEFAULT_SERIES_COLORS[0]]);
-        assert_eq!(space.plot_groups[0].series[0].color, NO_FILL);
+        let clear = Node::el("a:solidFill", vec![Node::val("a:srgbClr", "11223300")]);
+        for (fill, color) in [
+            (Node::el("a:noFill", Vec::new()), NO_FILL),
+            (clear, "#11223300"),
+        ] {
+            let gradient = Node::el("a:gradFill", Vec::new());
+            let space = pie_with(vec![
+                Node::el("c:spPr", vec![fill]),
+                slice("0", vec![outline("FF0000")]),
+                slice("1", vec![gradient, outline("FFFFFF")]),
+            ]);
+            let space = parse_chart_space(&space).unwrap();
+            let series = &space.plot_groups[0].series[0];
+            let points = series.points.iter().flatten();
+            let colors: Vec<_> = points.map(|point| point.color.as_str()).collect();
+            assert_eq!(colors, [color, DEFAULT_SERIES_COLORS[0]]);
+            assert_eq!(series.color, color);
+        }
     }
 
     #[test]

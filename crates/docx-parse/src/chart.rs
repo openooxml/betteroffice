@@ -473,12 +473,12 @@ mod tests {
     #[test]
     fn a_hollow_slice_keeps_its_outline_in_a_theme_color() {
         let chart = parse(
-            r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:pieChart><c:ser><c:dPt><c:idx val="0"/><c:spPr><a:noFill/><a:ln w="28575"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:ln></c:spPr></c:dPt></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#,
+            r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:pieChart><c:ser><c:dPt><c:idx val="0"/><c:spPr><a:noFill/><a:ln w="28575"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:ln></c:spPr></c:dPt></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#,
         );
         let point = &chart.plot_groups[0].series[0].points.as_ref().unwrap()[0];
         let line = point.line.as_ref().unwrap();
         assert_eq!((point.color.as_str(), line.none), ("none", false));
-        assert_eq!(line.color.as_deref(), Some("#4472C4"));
+        assert_eq!(line.color.as_deref(), Some("#ED7D31"));
         assert_eq!(line.width_emu, Some(28575.0));
     }
 
