@@ -79,6 +79,8 @@ test('select_table_cells_covers_table_row_and_column_without_version_change', as
   expect(arm.engine.canUndo()).toBe(false);
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 1 } });
   expect(tabled.selection).toMatchObject({ anchor: { offset: 0 }, focus: { offset: 0 } });
+  // Selected cells leave a caret in the text: only the table context tells them apart.
+  expect(tabled.editState?.toolbar?.hasSelection).toBe(false);
   expect(tabled.editState?.tableContext).toMatchObject({
     rowIndex: 1, columnIndex: 1, rowCount: 2, columnCount: 2, hasMultiCellSelection: true, rowSpan: 1, columnSpan: 1,
   });

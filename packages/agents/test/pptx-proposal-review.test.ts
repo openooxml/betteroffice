@@ -5,7 +5,7 @@ import { blankDocument } from '../src/blank';
 import { slideChanges } from '../src/pptx-changes';
 import { pptxProposalEditSchema, type PptxProposalEdit } from '../src/pptx-schema';
 import { initialize } from '../src/prototype';
-import { tableFixture } from './pptx-fixture';
+import { presentationFixture, tableFixture } from './pptx-fixture';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const EMU = 12700;
@@ -78,6 +78,7 @@ const lines: Record<PptxProposalEdit['type'], () => [SlideTextChange[], object[]
     [review([{ type: 'setSlideLayout', ...one(), layoutPartPath: titleOnly, mapping: [[shapes['Title 1']!, Number(titlePlaceholder)]] }]), [{ kind: 'layout', after: { layoutName: 'Title Only', placeholders: [{ shape: shapes['Title 1'], layoutPlaceholder: titlePlaceholder }] } }]],
   ],
   setSlideBackground: () => [[review([{ type: 'setSlideBackground', ...one(), background: { type: 'solid', color: { rgb: 'AABBCC' } } }]), [{ ...bare, kind: 'background', before: { background: null }, after: { background: { type: 'solid', color: { rgb: 'AABBCC' } } } }]]],
+  setSlideTransition: () => [[review([{ type: 'setSlideTransition', ...one(), transition: { effect: { type: 'push', direction: 'up' }, advanceAfterMs: 4000 } }]), [{ ...bare, kind: 'changed', before: { transition: null }, after: { transition: { effect: { type: 'push', direction: 'up' }, advanceAfterMs: 4000 } } }]]],
   setSlideHidden: () => [[review([{ type: 'setSlideHidden', ...one(), hidden: true }]), [{ ...bare, kind: 'hidden' }]]],
   addTextBox: () => [[review([{ type: 'addTextBox', ...one(), draft: { name: 'New box', rect: rect(10, 10, 100, 30), text: 'Hello', style: {} } }]), [{ kind: 'inserted', oldText: '', newText: 'Hello', after: { name: 'New box', type: 'shape', position: points(10, 10, 100, 30) } }]]],
   addShape: () => [[review([{ type: 'addShape', ...one(), draft: { name: 'New shape', rect: rect(10, 10, 100, 30), geometry: 'ellipse', fill: '#FF0000' } }]), [{ ...bare, kind: 'inserted', after: { name: 'New shape', type: 'shape', geometry: 'ellipse', fill: '#FF0000', position: points(10, 10, 100, 30) } }]]],
@@ -110,6 +111,7 @@ const lines: Record<PptxProposalEdit['type'], () => [SlideTextChange[], object[]
     [review([{ type: 'formatText', storyId: story, start: 0, end: 15, patch: { bold: true } }]), [{ ...bare, kind: 'changed', after: { paragraphs: [{ runs: [{ text: 'Quarter results', formatting: { bold: true } }] }] } }]],
     [review([{ type: 'formatText', storyId: story, start: 0, end: 7, patch: { italic: true } }]), [{ ...bare, kind: 'changed', after: { paragraphs: [{ runs: [{ text: 'Quarter', formatting: { italic: true } }, { text: ' results' }] }] } }]],
   ],
+  setParagraphBullet: () => [[review([{ type: 'setParagraphBullet', storyId: story, start: 0, end: 1, bullet: { type: 'character', value: '•' } }]), [{ ...bare, kind: 'changed', before: { paragraphs: [{ bullet: null }] }, after: { paragraphs: [{ bullet: expect.stringContaining('•') }] } }]]],
   setParagraphAlignment: () => [[review([{ type: 'setParagraphAlignment', storyId: story, start: 0, end: 1, alignment: 'ctr' }]), [{ ...bare, kind: 'changed', before: { paragraphs: [{ alignment: null }] }, after: { paragraphs: [{ alignment: 'ctr' }] } }]]],
   setStoryParagraphs: () => [[review([{ type: 'setStoryParagraphs', storyId: story, paragraphs: [{ bullet: true, runs: [{ text: 'Quarter results' }] }] }]), [{ ...bare, kind: 'changed', before: { paragraphs: [{ bullet: null }] }, after: { paragraphs: [{ bullet: expect.stringContaining('•') }] } }]]],
   setShapeRect: () => [
@@ -257,6 +259,20 @@ test('a background is told as the deck holds it', async () => {
     }, { number: () => 1, before: () => slide, after: () => ({ ...slide, backgroundEdited: true }), state: () => ({}), layout: () => ({}) });
     expect(cleared).toMatchObject({ ...bare, kind: 'background' });
   } finally { copy.dispose(); }
+});
+
+test('a transition that is replaced, removed or copied is told', async () => {
+  const handle = openPresentation(await presentationFixture()), agent = attachPptx(handle);
+  const slide = handle.snapshot().slides[0]!, before = { transition: slide.transition }, slideId = slide.id;
+  expect(before).toMatchObject({ transition: { effect: { type: 'fade' }, speed: 'slow' } });
+  const told = (transition: Extract<PptxProposalEdit, { type: 'setSlideTransition' }>['transition']) =>
+    review([{ type: 'setSlideTransition', slideId, transition }], agent).map(change => ({ kind: change.kind, before: change.before, after: change.after }));
+  expect(told(null)).toEqual([{ kind: 'changed', before, after: { transition: null } }]);
+  expect(told({ effect: { type: 'cut' } })).toMatchObject([{ kind: 'changed', before, after: { transition: { effect: { type: 'cut' } } } }]);
+  const copy = review([{ type: 'duplicateSlide', slideId }], agent);
+  expect(copy).toMatchObject([{ kind: 'inserted', after: before }]);
+  agent.close();
+  handle.dispose();
 });
 
 test('formatting that moves with a new text is told', () => withText([{ runs: [{ text: 'Quarter ', bold: true }, { text: 'results' }] }], (agent, storyId) => {

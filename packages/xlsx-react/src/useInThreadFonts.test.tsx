@@ -121,6 +121,34 @@ test('packs that fail to preload are reported, and the app fonts and their famil
     'Could not decode font "Tahoma"', 'Could not load bundled font "Carlito": HTTP 404']);
 });
 
+test('a font painter that cannot load is reported once, and the PNG asks for no font', async () => {
+  painters().load.mockRejectedValue(new Error('chunk is gone'));
+  const onError = mock((..._report: unknown[]) => {});
+  const { result } = open({ fontLoading: 'preload', onError });
+  await waitFor(() => expect(result.current?.pending).toBe(false));
+  expect(onError.mock.calls).toMatchObject([[{ message: 'chunk is gone' }, { recoverable: true }]]);
+  expect(await inThreadExportFaces(result.current, [{ family: 'Garamond', bold: false, italic: false }], undefined, target)).toEqual([]);
+});
+
+for (const [name, fails, props] of [
+  ['a font painter that loads at the second try', { message: 'chunk is gone' }, { fontLoading: 'on-demand' }],
+  ['a pack address with a query', { code: 'InvalidFontOptions' }, { fontLoading: 'preload', fontSource: { bundled: { baseUrl: 'https://packs-page.example/packs/?v=1' } } }],
+] as [string, object, Partial<XlsxAsyncSessionProps>][]) {
+  test(`${name} is reported once, and the app's own font stays`, async () => {
+    const { load } = painters();
+    if ('message' in fails) load.mockRejectedValueOnce(new Error('chunk is gone'));
+    const added = browserFonts();
+    const onError = mock((..._report: unknown[]) => {});
+    const { result } = open({ ...props, onError, fonts: [{ family: 'App Sans', data: new Uint8Array(2) }, { family: 'Tahoma', data: new Uint8Array(1) }] });
+    await waitFor(() => expect(result.current?.current).toBeDefined());
+    const { prepared, source } = result.current!.current!;
+    expect([source.kind, prepared?.appFamilyFor('App Sans', false, false)]).toEqual(['bundled', added[added.length - 1]]);
+    const reports = onError.mock.calls.map(([error]) => error as Error);
+    expect(reports.filter(({ message }) => message.includes('Tahoma'))).toHaveLength(1);
+    expect(reports.filter(({ message }) => !message.includes('Tahoma'))).toMatchObject([fails]);
+  });
+}
+
 test('another workbook reads the options again and gives the earlier fonts back', async () => {
   const { disposed } = painters();
   const { result, rerender, unmount } = open({ fontSource: 'backstop' });

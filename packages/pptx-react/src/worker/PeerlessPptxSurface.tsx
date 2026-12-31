@@ -4,7 +4,7 @@ import { useAutosave } from '../../../../shared/autosave/useAutosave';
 import { useEditorRef } from '../../../../shared/editorRef';
 import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { initialPptxZoom } from '../initialPptxZoom';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, MouseEvent, PointerEvent, RefObject } from 'react';
 import { indexGeometry, transformedRect } from '@betteroffice/pptx/worker';
 import { passedDragThreshold, slidePoint } from '../interactions';
@@ -26,6 +26,7 @@ import { useTranslation } from '../i18n';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
 import { useCommandShortcuts } from '../commands/useCommandShortcuts';
 import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
+import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
 import { PluginDock, useDockArea } from '../plugins/PluginPanels';
 import { PluginOverlays } from '../plugins/PluginOverlays';
@@ -284,6 +285,9 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const zoomAt = usePptxPinchZoom(stage, canvas, fit?.scale ?? null, setZoom, props.file);
   const callbacks = useRef(props);
   callbacks.current = props;
+  /** Where a save goes: the props of the last committed render, asked when the bytes are there. */
+  const committed = useRef(props);
+  useInsertionEffect(() => { committed.current = props; });
   const reportError = useCallback((error: Error) => {
     if (presentation?.current) callbacks.current.onError?.(error, { recoverable: true });
     else callbacks.current.onError?.(error);
@@ -431,19 +435,19 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     try {
       const value = api.current;
       if (!value || !presentation?.current) return;
-      const request = callbacks.current.onSaveRequest;
+      const request = committed.current.onSaveRequest;
       if (request && await request() !== true) return;
       const bytes = await value.save();
       if (api.current !== value) return;
-      callbacks.current.onSave?.(bytes);
+      committed.current.onSave?.(bytes);
       setSaveFailed(false);
-      if (!(callbacks.current.downloadOnSave ?? !callbacks.current.onSave)) return;
+      if (!(committed.current.downloadOnSave ?? !committed.current.onSave)) return;
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], {
         type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       }));
       const link = document.createElement('a');
       link.href = url;
-      link.download = callbacks.current.fileName ?? 'presentation.pptx';
+      link.download = committed.current.fileName ?? 'presentation.pptx';
       link.click();
       URL.revokeObjectURL(url);
     } catch (error: unknown) {
@@ -472,7 +476,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   useCommandShortcuts({ commands: pptxCommandController(commands)!, containerRef: editor, editorInput: inputRef,
     suspended: () => review.presenting || Boolean(presentation?.store.getSnapshot().composition),
     shortcuts: props.shortcuts, onShortcutIssue: props.onShortcutIssue });
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     api.current = null;
     if (!presentation?.current || !canvas.current) return;
     const value = createPeerlessEditorApi(presentation, canvas.current, focus, allowsSelection, commands);
@@ -489,7 +493,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       while (current && presentation.current) {
         await presentation.ready;
         if (current && presentation.current && presentation.hydrated) {
-          cleanup = publish(() => notifyingSaveApi(value, (bytes) => callbacks.current.onSave?.(bytes)), callbacks.current.onReady,
+          cleanup = publish(() => notifyingSaveApi(value, (bytes) => committed.current.onSave?.(bytes)), callbacks.current.onReady,
             () => current && presentation.current && !presentation.failure, failed);
           return;
         }
@@ -701,12 +705,12 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     {plugins.managed && <PluginDock host={plugins.host} placement="bottom" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'bottom')} available={available} />}
     {props.showNotes !== false && presentation && <PeerlessNotes run={presentation} onError={reportError} />}
     {contextMenu.element}
-    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} presentation={presentation} api={api} saved={() => setSaveFailed(false)} />}
+    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} latest={committed} presentation={presentation} api={api} saved={() => setSaveFailed(false)} />}
   </div></PptxCommandContext.Provider>;
 }
 
-function AutosaveBridge({ props, presentation, api, saved }: {
-  props: PptxAsyncEditorInternalProps; presentation: PeerlessPresentation; api: RefObject<PptxAsyncEditorApi | null>;
+function AutosaveBridge({ props, latest, presentation, api, saved }: {
+  props: PptxAsyncEditorInternalProps; latest: { readonly current: PptxAsyncEditorInternalProps }; presentation: PeerlessPresentation; api: RefObject<PptxAsyncEditorApi | null>;
   saved(): void;
 }) {
   const postponed = useRef(false);
@@ -720,8 +724,9 @@ function AutosaveBridge({ props, presentation, api, saved }: {
       postponed.current = !presentation.hydrated;
       if (postponed.current || presentation.store.getSnapshot().editState.readOnly) return null;
       const bytes = await value.save();
-      if (api.current !== value) return null;
-      props.onSave?.(bytes);
+      const { onSave } = latest.current;
+      if (api.current !== value || !onSave) return null;
+      onSave(bytes);
       saved();
       return bytes.byteLength;
     },

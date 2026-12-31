@@ -58,20 +58,41 @@ export function fontPreparation(
   };
 }
 
-/** With `onFaceError`, an app face that cannot load is reported and left out; without it, it rejects. */
-export async function prepareWorkerFonts(
+/**
+ * The fonts of a workbook that opens whatever happens to them: an app face or a pack that cannot load is reported once and
+ * left out, and the text then asks for the faces it needs. Invalid options reject.
+ */
+export async function prepareFonts(
   { source, options, aliases }: FontPreparation, decoder: WorkbookSession['call']['decodeFontFace'] | null,
-  signal: AbortSignal, onMissing: (error: Error) => void,
-  { sessionPaint, onFaceError }: { sessionPaint?: XlsxSessionPaint; onFaceError?: (error: Error) => void } = {},
+  signal: AbortSignal, onError: (error: Error) => void, sessionPaint?: XlsxSessionPaint,
 ): Promise<WorkerFonts> {
+  const report = (error: Error) => { if (!signal.aborted) onError(error); };
+  let missing = false;
+  const onMissing = (error: Error) => {
+    if (missing) return;
+    missing = true;
+    report(error);
+  };
+  const faces = new Set<string>();
+  const onFaceError = (error: Error) => {
+    if (faces.has(error.message)) return;
+    faces.add(error.message);
+    report(error);
+  };
+  let onDemand = options.loading === 'on-demand';
+  const onPackError = (error: Error) => {
+    onDemand = true;
+    if ('code' in error && error.code === 'MissingFontPack') onMissing(error);
+    else report(error);
+  };
   const { createDefaultFontPainter, xlsxDefaultFontManager } = await defaultFontPainterModule.load();
   signal.throwIfAborted();
   const prepared = options.faces.length || (options.loading === 'preload' && source.kind === 'bundled' && source.packs.length)
-    ? await xlsxDefaultFontManager.prepare(options, decoder, signal, sessionPaint, onFaceError) : undefined;
+    ? await xlsxDefaultFontManager.prepare(options, decoder, signal, sessionPaint, onFaceError, onPackError) : undefined;
   signal.throwIfAborted();
   const worker: WorkerFonts = { source, prepared, painter: createDefaultFontPainter(decoder, () => worker.repaint?.(), {
     ...aliases, source, prepared, onSettled: () => worker.settled?.(), ...(sessionPaint ? { sessionPaint } : {}),
-    onMissing: options.loading === 'on-demand' ? onMissing : undefined,
+    onMissing: onDemand ? onMissing : undefined,
   }) };
   signal.addEventListener('abort', () => worker.painter.dispose(), { once: true });
   return worker;

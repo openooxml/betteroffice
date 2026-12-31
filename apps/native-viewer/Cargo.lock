@@ -355,6 +355,7 @@ dependencies = [
  "betteroffice-drawingml",
  "harfrust 0.16.2",
  "i_overlay",
+ "read-fonts 0.47.0",
  "rustybuzz",
  "serde",
  "serde_json",

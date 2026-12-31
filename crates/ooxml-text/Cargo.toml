@@ -21,6 +21,7 @@ i_overlay = "9.2"
 ooxml-drawingml.workspace = true
 skrifa = "0.50"
 harfrust = "=0.16.2"
+read-fonts = "0.47"
 rustybuzz = "0.20"
 unicode-linebreak = "0.1"
 unicode-bidi = "0.3"

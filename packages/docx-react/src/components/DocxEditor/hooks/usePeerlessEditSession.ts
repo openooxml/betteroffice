@@ -18,6 +18,7 @@ import type { Document } from '@betteroffice/docx/types/document';
 import { createInputAdmission, type PeerlessInputAdmission } from '../peerless/inputAdmission';
 import { createPeerlessViewStore, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewStore } from '../peerless/viewStore';
 import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
+import { useDocumentEffect } from '../../../../../../shared/documentEffect';
 
 type ResidentEdit = DocxCommandConnection['client']['call']['edit'];
 
@@ -82,7 +83,7 @@ export function usePeerlessEditSession(
   callbacks.current = options;
   const { source, rasterScale = 1 } = options;
   const appliedRasterScale = useRef(rasterScale);
-  useEffect(() => {
+  useDocumentEffect(() => {
     const controller = new AbortController();
     let binding: PeerlessEditSessionBinding | undefined;
     let connection: DocxCommandConnection | undefined;

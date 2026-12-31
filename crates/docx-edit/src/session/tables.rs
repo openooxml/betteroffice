@@ -306,6 +306,48 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn fitted_column_widths(&self, table_json: &str) -> EngineResult<Option<Vec<f64>>> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let _fonts = self.fonts.enter();
+        let widths = self
+            .engine
+            .fitted_column_widths(&table)
+            .map_err(EngineError::message)?;
+        *self.fitted_table.borrow_mut() = match widths.as_deref() {
+            None | Some([]) => None,
+            Some(_) => {
+                let story = self.table_story(&table)?;
+                Some((table, story))
+            }
+        };
+        Ok(widths)
+    }
+
+    fn table_story(&self, table: &TableLocator) -> EngineResult<Option<String>> {
+        self.engine
+            .doc()
+            .first_cell_story(table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn fit_table_columns(&self, table_json: &str, widths: &[f64]) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        if let Some((read, story)) = self.fitted_table.take()
+            && read == table
+            && story != self.table_story(&table)?
+        {
+            return Err(EngineError::message(
+                "another table took this place since its fitted widths were read",
+            ));
+        }
+        let receipt = self
+            .engine
+            .doc()
+            .fit_table_columns(&EditCtx::local("", ""), &table, widths)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
     pub fn set_table_properties(&self, table_json: &str, patch_json: &str) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
         let patch = parse_any_object(patch_json, "table properties patch")?;

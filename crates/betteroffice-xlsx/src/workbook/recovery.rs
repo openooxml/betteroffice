@@ -11,7 +11,7 @@ use super::*;
 mod binary;
 
 const MAGIC: &[u8; 8] = b"XLSXRECV";
-const CODEC_VERSION: u8 = 10;
+const CODEC_VERSION: u8 = 11;
 /// Bytes one capture may encode. wasm32 caps a `Vec` at 2 GiB and the heap at
 /// 4 GiB, and a capture holds its encoded parts and the framed output at once.
 const CAPTURE_BUDGET: usize = 1 << 30;
@@ -122,6 +122,24 @@ struct RecoveryPreservedHistory {
     active_sheet: Option<ActiveSheetHistory>,
     closed: bool,
     refused_before: bool,
+    written: Vec<RecoverySourceCell>,
+}
+
+/// A [`SourceCell`] as a checkpoint writes it.
+type RecoverySourceCell = (u32, u32, u32);
+
+fn capture_written<'a>(cells: impl IntoIterator<Item = &'a SourceCell>) -> Vec<RecoverySourceCell> {
+    let cells = cells.into_iter();
+    cells
+        .map(|&(sheet, row, col)| (sheet as u32, row, col))
+        .collect()
+}
+
+fn restore_written<T: FromIterator<SourceCell>>(cells: Vec<RecoverySourceCell>) -> T {
+    let cells = cells.into_iter();
+    cells
+        .map(|(sheet, row, col)| (sheet as usize, row, col))
+        .collect()
 }
 
 struct RecoveryPreserved {
@@ -183,6 +201,7 @@ impl RecoveryPreservedHistory {
             active_sheet: history.active_sheet,
             closed: history.closed,
             refused_before: history.refused_before,
+            written: capture_written(&history.written),
         };
         pulse();
         Ok(history)
@@ -198,6 +217,7 @@ impl RecoveryPreservedHistory {
             active_sheet: self.active_sheet,
             closed: self.closed,
             refused_before: self.refused_before,
+            written: restore_written(self.written),
         };
         pulse();
         Ok(history)
@@ -325,6 +345,8 @@ struct RecoveryHeader {
     client_id: u64,
     next_sheet_id: u64,
     formula_locale: Option<String>,
+    /// The source cells written since the file was opened, `None` where not every write is known.
+    written: Option<Vec<RecoverySourceCell>>,
 }
 
 struct RecoveryDiagnostics {
@@ -768,6 +790,9 @@ impl Workbook {
             client_id,
             next_sheet_id,
             formula_locale: self.model.styles.application_language().map(str::to_owned),
+            written: (!self.is_collaborative())
+                .then(|| self.invalidated_text_sources.as_ref().map(capture_written))
+                .flatten(),
         };
         let projection = built.materialize().map_err(authority_error)?;
         pulse();
@@ -977,7 +1002,7 @@ impl Workbook {
             workbook.pending_remote_updates.push(update.to_vec());
         }
         workbook.preserved = preserved;
-        workbook.invalidated_text_sources = None;
+        workbook.invalidated_text_sources = header.written.map(restore_written);
         workbook.edited_since_open = header.edited_since_open;
         workbook.recalculated_since_open = header.recalculated_since_open;
         workbook.moved_references_since_open = header.moved_references_since_open;
