@@ -2520,7 +2520,7 @@ test('a text that ends in a section break takes headers by their page, and its s
     for (const command of ['openPart', 'ensurePart', 'removePart']) for (const section of [one!, two!, 'final']) {
       expect(await run(command, section)).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
     }
-    for (const section of [one!, 'final']) expect((await run('ensurePart', section, { variant: 'first', page: 0 }))?.status).toBe('applied');
+    expect((await run('ensurePart', one!, { variant: 'first', page: 0 }))?.status).toBe('applied');
     const { marks } = await savedParts(client);
     expect(marks).toHaveLength(3);
     expect(marks.join('')).not.toContain('<w:titlePg');

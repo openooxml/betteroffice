@@ -98,6 +98,12 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     partDocument(): Document;
     /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
     inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
+    /**
+     * Whether `section` surely names one entry of the list of sections, as found when the document was opened. None does in a text that ended in a
+     * section break, whose last entry is the end of the text too; there headers and footers go by their page. Where the text has other sections than
+     * the file, as for who joins after one was put in, only `final` does.
+     */
+    namesSection(section: string): boolean;
     /** False once margins changed and this section's mark did too: in a shared document it takes no first header or footer then. */
     storesAddedReferences(section: string): boolean;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
