@@ -13,6 +13,7 @@ import { readCellSelection, resolveLiveCell, rootOf } from './residentCommandTab
 import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUnavailable';
 
 export type TableCommandKind =
+  | 'autoFitTable'
   | 'insertTableRow' | 'insertTableColumn'
   | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable'
   | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
@@ -33,11 +34,14 @@ export interface DocxTableCommandTarget {
   range: YrsTableRange;
   table: YrsTableLoc;
   near: YrsLoc | null;
+  /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
+  fittedColumns?: number[] | null;
 }
 
 const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  autoFitTable: true,
   setTableHeaderRows: true,
 } satisfies Record<TableCommandKind, true>;
 
@@ -178,12 +182,12 @@ export function preflightTableCommand(
   if (!resolved) {
     const held = unavailableTableHolding(engine, selection.focus.story);
     if (held === undefined) return { reason: 'invalid-cell-target' };
-    if (command.kind !== 'deleteTable' || !held) return { reason: 'table-unavailable' };
+    if (command.kind !== 'deleteTable' || command.payload.suggesting !== undefined || !held) return { reason: 'table-unavailable' };
     resolved = { focused: held.cell, range: { anchor: held.cell, head: held.cell }, table: held.table };
   }
   if (rootOf(resolved.table.story) !== 'body') return { reason: 'invalid-selection' };
   if (command.payload.suggesting !== undefined &&
-    command.kind !== 'insertTableRow' && command.kind !== 'deleteTableRow') {
+    command.kind !== 'insertTableRow' && command.kind !== 'deleteTableRow' && command.kind !== 'deleteTable') {
     return { reason: 'unsupported-suggesting' };
   }
   if (command.kind === 'mergeTableCells' &&
@@ -205,6 +209,9 @@ export function preflightTableCommand(
   if (command.kind === 'setTableProperties' && command.payload.expectVersion !== undefined &&
     command.payload.expectVersion !== engine.proposalEngine.version()) {
     return { reason: 'stale-version' };
+  }
+  if (command.kind === 'autoFitTable') {
+    return { target: { ...resolved, near: null, fittedColumns: engine.fittedColumnWidths(resolved.table) } };
   }
   if (command.kind === 'setTableProperties' && command.payload.op !== 'patch') {
     const data = engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null;
@@ -377,8 +384,8 @@ export function applyTableCommand(
       break;
     }
     case 'deleteTable':
-      engine.deleteTable(target.table);
-      place(target.near);
+      place(engine.deleteTable(target.table, command.payload.suggesting).deletedTable
+        ? target.near : caretInCellStory(engine, keep.story, keep));
       break;
     case 'mergeTableCells': {
       engine.mergeCells(target.range);
@@ -392,6 +399,9 @@ export function applyTableCommand(
       place(caretInCellStory(engine, topLeft, keep));
       break;
     }
+    case 'autoFitTable':
+      if (target.fittedColumns?.length) engine.fitTableColumns(target.table, target.fittedColumns);
+      break;
     case 'setTableCellShading':
       engine.setCellShading(target.range, command.payload.color);
       break;
@@ -399,11 +409,12 @@ export function applyTableCommand(
       engine.setCellBorders(target.range, command.payload.borders);
       break;
     case 'setTableProperties': {
-      const { table } = tableFormat(command.payload);
+      const { table, cells } = tableFormat(command.payload);
       const { columnWidths, fixedWidth, rowFormats } = target;
       if (fixedWidth || table) engine.setTableProperties(target.table, { ...fixedWidth, ...table });
       if (columnWidths) engine.setColumnWidths(target.table, columnWidths);
       if (rowFormats) engine.setRowFormats(target.table, rowFormats);
+      if (cells) engine.setCellTextFormat(target.range, { ...cells });
       break;
     }
     case 'setTableHeaderRows':

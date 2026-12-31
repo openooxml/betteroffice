@@ -6,6 +6,7 @@ import type { Comment } from '@betteroffice/docx/types/content';
 import { preloadOpcWasm } from '@betteroffice/docx/wasm/opc';
 import { createYrsSession } from '@betteroffice/docx/yrs';
 import { residentWorkerFactory } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
+import { makeDocx } from '@betteroffice/docx/yrs/__fixtures__/structureKeptDocx';
 import { preloadEditWasm } from '@betteroffice/docx/yrs/wasm/index';
 import { createDocxCommandConnection, createDocxWorkerEditSession, discardCommandPresentation, DocxSourceWorkerClient, SessionFailure, type DocxCommandFrame } from '@betteroffice/docx/worker';
 import { orphanedCommentDocument } from '../__fixtures__/orphanedCommentDocument';
@@ -32,18 +33,18 @@ const waitFor = async (condition: () => boolean) => {
   expect(condition()).toBe(true);
 };
 
-async function open({ controlled = false, collaboration = false, listed = true, multiRange = false } = {}) {
+async function open({ controlled = false, collaboration = false, listed = true, multiRange = false, joined = undefined as { source: Uint8Array; initialUpdate: Uint8Array } | undefined } = {}) {
   const id = ++clientId;
   const worker = startWorker(id);
   const client = new DocxSourceWorkerClient(worker);
   try {
-    const source = new Uint8Array(orphanedCommentDocument({ reply: true, bodyComment: true, multiRange }));
-    const opened = await client.openSource({ bytes: source, ...(collaboration ? { collaboration: { clientId: id } } : {}) });
+    const source = joined?.source.slice() ?? new Uint8Array(orphanedCommentDocument({ reply: true, bodyComment: true, multiRange }));
+    const opened = await client.openSource({ bytes: source, ...(collaboration ? { collaboration: { clientId: id, initialUpdate: joined?.initialUpdate } } : {}) });
     const comments = opened.document.package.document.comments!;
-    expect(comments.find(comment => comment.id === 1)?.parentId).toBe(0);
+    expect(comments.find(comment => comment.id === 1)?.parentId).toBe(joined ? undefined : 0);
     const engine = worker.sessions[0]!;
     const body = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 };
-    const cellStory = engine.geometryReader.storyIds().find(story => story.startsWith('body:'))!;
+    const cellStory = engine.geometryReader.storyIds().find(story => story.startsWith('body:')) ?? 'body';
     const cell = { story: cellStory, paraId: engine.paragraphs(cellStory)[0]!.paraId, offset: 1 };
     const fonts = [new Uint8Array(readFileSync(resolve(import.meta.dir, '../../../../../../crates/ooxml-text/tests/fonts/LiberationSans-Regular.ttf')))];
     const connection = await createDocxCommandConnection(client, {
@@ -465,6 +466,36 @@ test('an app that stops holding the comments itself decides no comment somebody 
     expect(engine.listComments().map(({ id }) => id).sort()).toEqual(['0', '1', '2', '3']);
     expect(await controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
   } finally { await editor.dispose(); }
+}, 20_000);
+
+test('an answer the app alone holds and the comments of two people never share a number', async () => {
+  const source = makeDocx('<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:ins w:id="70" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">new </w:t></w:r><w:commentRangeStart w:id="1"/><w:r><w:t>noted</w:t></w:r></w:ins><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> words</w:t></w:r></w:p>',
+    '<w:comment w:id="1" w:author="Lin" w:date="2026-01-01T00:00:00Z"><w:p><w:r><w:t>Remark</w:t></w:r></w:p></w:comment>');
+  const join = async (source: Uint8Array) => {
+    const opener = await createYrsSession({ clientId: ++clientId });
+    try { opener.openDocx(source.slice(), true); return { source, initialUpdate: opener.encodeState() }; } finally { opener.destroy(); }
+  };
+  const joined = await join(source);
+  const ada = await open({ controlled: true, collaboration: true, joined });
+  const ben = await open({ controlled: true, collaboration: true, joined });
+  try {
+    const answers = [await ada.controller.ref.insertCommentReply(1, 'Answer', 'Ada'), await ben.controller.ref.insertCommentReply(1, 'Another', 'Ben')];
+    expect(answers.map(id => typeof id)).toEqual(['number', 'number']);
+    expect(new Set([1, ...answers]).size).toBe(3);
+    expect(await ada.controller.ref.insertComment({ paraId: ada.body.paraId, search: 'See', text: 'Own', author: 'Ada' })).toBe(2);
+    expect(ids(ada.lists.at(-1)!)).toEqual([1, answers[0]!, 2]);
+    const saved = await ada.controller.ref.save();
+    const again = await open({ controlled: true, collaboration: true, joined: await join(new Uint8Array(saved!)) });
+    try { expect(await again.savedIds()).toEqual([1, 2, answers[0]!].sort()); } finally { await again.dispose(); }
+    const { version } = ben.viewStore.getSnapshot();
+    await ben.merge(ada.engine as never);
+    await waitFor(() => ben.viewStore.getSnapshot().version > version);
+    expect(ben.engine.commentProjection()!.ids).toEqual(ada.engine.commentProjection()!.ids);
+    expect(await ada.controller.comment({ kind: 'delete', id: 1 })).toEqual({ ok: true, status: 'executed' });
+    expect(ids(ada.lists.at(-1)!)).toEqual([2]);
+    expect(await ada.savedIds()).toEqual([2]);
+    expect([...ada.errors, ...ben.errors]).toEqual([]);
+  } finally { await ada.dispose(); await ben.dispose(); }
 }, 20_000);
 
 test('comments first learned from a review snapshot lose and regain their place with their anchor', async () => {

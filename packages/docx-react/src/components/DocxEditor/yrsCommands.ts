@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyInsideLockedBlockControl, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -65,6 +65,7 @@ export type YrsEditorCommand =
   | { type: 'tableMergeCells' }
   | { type: 'tableSplitCell'; rows?: number; columns?: number }
   | { type: 'tableCellShading'; color: string | null }
+  | { type: 'tableCellTextDirection'; direction: 'btLr' | 'tbRl' | null }
   | {
       type: 'tableProperties';
       properties: {
@@ -357,6 +358,14 @@ export function currentYrsTableTarget(session: YrsSession): YrsTableTarget | nul
   return resolveYrsTableTarget(session)?.target ?? null;
 }
 
+/** Turns the text of the selected cells; `false` outside a table and in a control that locks its contents. */
+export function setYrsCellTextDirection(session: YrsSession, direction: 'btLr' | 'tbRl' | null): boolean {
+  const target = currentYrsTableTarget(session);
+  if (!target || storyInsideLockedBlockControl(session, target.focused.story)) return false;
+  session.setCellTextFormat(target.range, { textDirection: direction });
+  return true;
+}
+
 /** The table target, with its table's payload read at most once. */
 function resolveYrsTableTarget(
   session: YrsSession
@@ -453,6 +462,7 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
     : undefined;
   const justification = payload.tblPr?.justification;
   const backgroundColor = focusedCell?.tcPr?.backgroundColor;
+  const textDirection = focusedCell?.tcPr?.textDirection;
   return {
     isInTable: true,
     table:
@@ -472,6 +482,7 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
     cellBorderColor: cellBorderColor(focusedCell?.tcPr),
     cellBackgroundColor:
       typeof backgroundColor === 'string' ? backgroundColor.replace(/^#/, '') : undefined,
+    cellTextDirection: typeof textDirection === 'string' ? textDirection : undefined,
   };
 }
 

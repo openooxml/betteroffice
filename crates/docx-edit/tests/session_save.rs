@@ -126,6 +126,69 @@ fn refusal(session: &EditSessionCore) -> Unsupported {
 }
 
 #[test]
+fn a_plain_save_request_still_refuses_a_text_edit_beside_a_link() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000040"><w:hyperlink w:anchor="target">"#,
+        "<w:r><w:t>Read</w:t></w:r></w:hyperlink>",
+        r#"<w:r><w:t xml:space="preserve"> before Friday.</w:t></w:r></w:p>"#
+    ));
+    let doc = EditingDoc::new(7);
+    seed_from_docx(&doc, &source).unwrap();
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    doc.replace_range(&ctx, StoryRange::new("body", 12, 18), "Saturday")
+        .unwrap();
+    let options = SessionSaveOptions::default();
+    let expected = Unsupported::Paragraph {
+        family: ProjectionFamily::Fields,
+        kind: "hyperlink".to_owned(),
+        paragraph: 0,
+    };
+    let (_, kept) = doc
+        .save_docx_request_with_kept_markup(&options, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept, [(0, expected.clone())]);
+    assert!(matches!(
+        doc.save_docx_request(&options),
+        Err(SessionSaveError::Unsupported(reason)) if reason == expected
+    ));
+}
+
+#[test]
+fn a_text_edit_beside_a_link_is_kept_once_where_a_citation_is_told() {
+    let cite = |id: u32, data: &str| {
+        format!(
+            r#"<w:p w14:paraId="1A00004{id}"><w:fldSimple w:instr=" ADDIN EN.CITE "><w:fldData xml:space="preserve">{data}</w:fldData><w:r><w:t>(1)</w:t></w:r></w:fldSimple></w:p>"#
+        )
+    };
+    let link = concat!(
+        r#"<w:p w14:paraId="1A000043"><w:hyperlink w:anchor="target">"#,
+        "<w:r><w:t>Read</w:t></w:r></w:hyperlink>",
+        r#"<w:r><w:t xml:space="preserve"> before Friday.</w:t></w:r></w:p>"#
+    );
+    let doc = EditingDoc::new(7);
+    let source = package(&[&cite(1, "QUFB"), &cite(2, "QkJC"), link].concat());
+    seed_from_docx(&doc, &source).unwrap();
+    let ctx = EditCtx::local(REVIEWER, DATE);
+    doc.delete_range(&ctx, StoryRange::new("body", 0, 2))
+        .unwrap();
+    doc.replace_range(&ctx, StoryRange::new("body", 14, 20), "Saturday")
+        .unwrap();
+    let options = SessionSaveOptions::default();
+    let (_, kept) = doc
+        .save_docx_request_with_kept_markup(&options, true)
+        .unwrap()
+        .unwrap();
+    let expected = Unsupported::Paragraph {
+        family: ProjectionFamily::Fields,
+        kind: "hyperlink".to_owned(),
+        paragraph: 1,
+    };
+    // The third line of the file, the second of the text.
+    assert_eq!(kept, [(2, expected)]);
+}
+
+#[test]
 fn unedited_session_saves_its_source_bytes() {
     let source = package(&body());
     let saved = save(&open(&source));
@@ -198,6 +261,83 @@ fn deleting_between_brackets_and_greater_than_keeps_saved_text_well_formed() {
             ..SessionSaveOptions::default()
         };
         check(&save_request_bytes(&doc, &source, &options));
+    }
+}
+
+#[test]
+fn a_line_that_took_over_a_like_citation_is_saved_without_its_data_and_named() {
+    let cite = |long: bool, id: u32, data: &str| {
+        let data = format!(r#"<w:fldData xml:space="preserve">{data}</w:fldData>"#);
+        let field = if long {
+            format!(
+                r#"<w:r><w:fldChar w:fldCharType="begin">{data}</w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> ADDIN EN.CITE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>(1)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+            )
+        } else {
+            format!(
+                r#"<w:fldSimple w:instr=" ADDIN EN.CITE ">{data}<w:r><w:t>(1)</w:t></w:r></w:fldSimple>"#
+            )
+        };
+        format!(r#"<w:p w14:paraId="1A00004{id}">{field}</w:p>"#)
+    };
+    // Without an undo manager the document collects what is deleted. The first range leaves the
+    // words of the second line under the ID of the first one, the second its own.
+    for (long, range, data) in [
+        (false, (0, 2), None),
+        (true, (0, 2), None),
+        (false, (1, 3), Some("QUFB")),
+    ] {
+        let body = [cite(long, 1, "QUFB"), cite(long, 2, "QkJC")].concat();
+        let doc = EditingDoc::new(7);
+        seed_from_docx(&doc, &package(&format!("{body}{UNTOUCHED}"))).unwrap();
+        doc.delete_range(
+            &EditCtx::local(REVIEWER, DATE),
+            StoryRange::new("body", range.0, range.1),
+        )
+        .unwrap();
+        let saved = doc.save_docx().unwrap();
+        let xml = document_xml(&saved.bytes);
+        assert_eq!(xml.matches("(1)").count(), 1, "{xml}");
+        assert!(xml.contains(UNTOUCHED), "{xml}");
+        for held in ["QUFB", "QkJC"] {
+            assert_eq!(xml.contains(held), data == Some(held), "{xml}");
+        }
+        let dropped = &saved.report.structure_dropped;
+        let named = serde_json::to_string(dropped).unwrap().contains("fldData");
+        assert_eq!(named, data.is_none(), "{dropped:?}");
+    }
+}
+
+#[test]
+fn a_line_that_took_over_a_like_citation_is_saved_whatever_came_with_it() {
+    for (front, told) in [
+        ("<w:r><w:tab/></w:r>", true),
+        ("<w:r><w:br/></w:r>", true),
+        (r#"<w:r><w:footnoteReference w:id="2"/></w:r>"#, true),
+        (
+            r#"<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>"#,
+            false,
+        ),
+    ] {
+        let cite = |id: u32, data: &str| {
+            format!(
+                r#"<w:p w14:paraId="1A00004{id}">{front}<w:fldSimple w:instr=" ADDIN EN.CITE "><w:fldData xml:space="preserve">{data}</w:fldData><w:r><w:t>(1)</w:t></w:r></w:fldSimple></w:p>"#
+            )
+        };
+        let body = [cite(1, "QUFB"), cite(2, "QkJC")].concat();
+        let doc = EditingDoc::new(7);
+        seed_from_docx(&doc, &package(&format!("{body}{UNTOUCHED}"))).unwrap();
+        let line = doc.paragraphs("body").unwrap()[0].para_id.clone();
+        let end = doc.paragraph_mark_position(&line).unwrap().index;
+        let range = StoryRange::new("body", 0, end + 1);
+        doc.delete_range(&EditCtx::local(REVIEWER, DATE), range)
+            .unwrap();
+        let saved = doc
+            .save_docx()
+            .unwrap_or_else(|error| panic!("{front}: {error}"));
+        let xml = document_xml(&saved.bytes);
+        assert_eq!(xml.matches("(1)").count(), 1, "{xml}");
+        assert!(xml.contains(UNTOUCHED), "{xml}");
+        assert!(!told || !xml.contains("fldData"), "{xml}");
     }
 }
 

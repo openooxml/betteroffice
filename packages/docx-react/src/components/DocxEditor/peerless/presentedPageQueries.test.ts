@@ -85,6 +85,30 @@ test('twelve presented pages share one handle and caret queries stay on the clic
   expect(update).toHaveBeenCalledTimes(12);
 });
 
+test('the caret in turned text lies across its line on every page that shows it', () => {
+  const { cache, page, engine } = setup();
+  let rotationDeg = 0;
+  let shown = 0;
+  const rects = (from: number, first: number, last: number) => JSON.stringify(from > 13 ? [] : [0, 1]
+    .filter((pageIndex) => pageIndex >= first && pageIndex <= last)
+    .map((pageIndex) => ({ pageIndex, x: 40, y: 100 - from, width: 18, height: 3, rotationDeg })));
+  engine.rangeRectsByHandle = (_handle, from) => rects(from, 0, shown - 1);
+  engine.hasRangeRectsOnPages = () => true;
+  engine.rangeRectsOnPagesJson = () => { throw new Error('Unexpected JSON fallback'); };
+  engine.rangeRectsOnPagesByHandle = (_handle, from, _to, first, last) => rects(from, first, last);
+  const carets = (presented: display.DisplayPage) => [12, 14].map((pos) => cache.get(presented)!.caretRect(pos));
+  const lying = (y: number) => ({ pageIndex: 0, x: 40, y, width: 18, height: 9 });
+  for (const [direction, start, end] of [[-90, 91, 87], [90, 88, 90]] as const) {
+    rotationDeg = direction;
+    const pages = [page, { ...page }, { ...page }];
+    for (const presented of [[page], pages]) {
+      shown = presented.length;
+      cache.retain(presented);
+      expect(presented.map(carets)).toEqual(presented.map((_, index) => index < 2 ? [lying(start), lying(end)] : [null, null]));
+    }
+  }
+});
+
 test('an owned position shift invalidates the presented page store', () => {
   const { cache, page, close, update } = setup();
   const delta = (frameEpoch: number, operations: display.FramePageOperation[]): display.DecodedFrameDelta => ({
@@ -156,3 +180,15 @@ for (const pageCount of [1, 2]) {
     });
   }
 }
+
+test('the line at a point in turned text is the letters there, not the caret across them', () => {
+  const { cache, page, engine } = setup();
+  engine.rangeRectsByHandle = () => '[{"pageIndex":0,"x":40,"y":88,"width":18,"height":12,"rotationDeg":90}]';
+  engine.hasRangeRectsOnPages = () => true;
+  engine.rangeRectsOnPagesByHandle = () => '[{"pageIndex":0,"x":40,"y":88,"width":18,"height":12,"rotationDeg":90}]';
+  cache.retain([page]);
+  const queries = cache.get(page)!;
+  expect(queries.caretRect(12)).toMatchObject({ x: 40, y: 88, width: 18 });
+  expect(queries.lineAt(50, 90)).toEqual({ x: 50, y: 88, height: 12 });
+  expect(queries.lineAt(70, 90)).toEqual({ x: 58, y: 88, height: 12 });
+});

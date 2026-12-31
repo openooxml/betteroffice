@@ -325,10 +325,10 @@ export class EditSession {
     delete_story(story_id: string): void;
     /**
      * Removes the table `table_json` ([`TableLocator`]) names plus every one
-     * of its reachable cell stories. Always a plain local edit; the receipt
-     * has `deletedTable: true`.
+     * of its reachable cell stories; the receipt has `deletedTable: true`. In
+     * suggesting mode every row is marked `trDel` instead.
      */
-    delete_table(table_json: string): string;
+    delete_table(table_json: string, author_name?: string | null, author_date?: string | null): string;
     /**
      * The number of text batches applied directly to the live document.
      */
@@ -551,6 +551,17 @@ export class EditSession {
      * when no comparison awaits its saved bytes.
      */
     finish_compared_docx_json(bytes: Uint8Array): string;
+    /**
+     * Gives the table `table_json` ([`TableLocator`]) names the grid `widths`, in twips, and
+     * automatic table and cell widths. Always a plain local edit.
+     */
+    fit_table_columns(table_json: string, widths: Float64Array): string;
+    /**
+     * The grid widths, in twips, that fit the columns of the body table `table_json`
+     * ([`TableLocator`]) names to their content. Empty when the table already is that way,
+     * `undefined` while the layout is not of the current document.
+     */
+    fitted_column_widths(table_json: string): Float64Array | undefined;
     /**
      * Applies a set-valued, tri-state inline formatting delta over
      * `[start, end)` in one transaction. An omitted key keeps the current
@@ -1994,7 +2005,7 @@ export interface InitOutput {
     readonly editsession_delete_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly editsession_delete_row: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_delete_story: (a: number, b: number, c: number) => [number, number];
-    readonly editsession_delete_table: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_delete_table: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_direct_batches_applied: (a: number) => number;
     readonly editsession_display_hit_test_regions_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly editsession_display_range_rects_batch: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
@@ -2028,6 +2039,8 @@ export interface InitOutput {
     readonly editsession_find_content_controls_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_find_text_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_finish_compared_docx_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_fit_table_columns: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly editsession_fitted_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_format_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_format_text_target_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_geometry_position_outline_json: (a: number, b: number, c: number) => [number, number, number, number];

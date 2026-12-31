@@ -23,7 +23,7 @@ import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionS
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
-import type { DeckSnapshot, ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
+import type { DeckSnapshot, ParagraphAlignment, ParagraphBullet, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
   canMoveShape, canResizeShape, effectiveShapeRect, findDrawnShape, findShape, findTopLevelShape, hasValidShapeSize,
   isConnectorGeometry, MIN_SHAPE_SIZE_EMU, resizedShapeRect,
@@ -170,6 +170,7 @@ export function registerPresentationCommandHandlers(
     | { kind: 'noop' }
     | { kind: 'format'; selection: PresentationCommandSelection; patch: TextStyle }
     | { kind: 'alignment'; selection: PresentationCommandSelection; alignment: ParagraphAlignment | null }
+    | { kind: 'bullet'; selection: PresentationCommandSelection; bullet: ParagraphBullet | null }
     | { kind: 'text'; selection: PresentationCommandSelection; start: number; end: number;
       text: string; style?: TextStyle };
   type Mutation = { seq: number; story: string; start: number; deleted: number; inserted: number;
@@ -1458,7 +1459,7 @@ export function registerPresentationCommandHandlers(
       const moved = navigateGeometry(geometry, at, motion, extend, story.text);
       return moved ? { kind: 'selection', selection: withinText(geometry, target(moved) ?? story, at, moved, motion, extend) } : 'bad-target';
     }
-    if (command.kind === 'formatText' || command.kind === 'setParagraphAlignment') {
+    if (command.kind === 'formatText' || command.kind === 'setParagraphAlignment' || command.kind === 'setParagraphBullet') {
       const start = Math.min(at.anchor, at.focus);
       const end = Math.max(at.anchor, at.focus);
       if (story.paragraphs.some((paragraph) => start <= paragraph.end && end >= paragraph.start &&
@@ -1469,6 +1470,11 @@ export function registerPresentationCommandHandlers(
         const alignment = command.payload.alignment;
         return alignment === null || ['l', 'ctr', 'r', 'just'].includes(alignment)
           ? { kind: 'alignment', selection: { ...at }, alignment } : 'invalid-payload';
+      }
+      if (command.kind === 'setParagraphBullet') {
+        const bullet = command.payload.bullet;
+        return bullet === null || validBullet(bullet)
+          ? { kind: 'bullet', selection: { ...at }, bullet } : 'invalid-payload';
       }
       const { patch, toggle, fontSizeStep } = command.payload;
       if (patch === undefined || !validStyle(patch) || toggle !== undefined &&
@@ -1741,7 +1747,8 @@ export function registerPresentationCommandHandlers(
       if (before === after) return false;
       const layoutSlideId = command.kind === 'invoke' && command.payload.method === 'setSlideLayout'
         ? command.payload.args[0] : undefined;
-      admitted.receipt = { applied: true, changedSlideIds: layoutSlideId === undefined ? [...revisions.keys()] : [layoutSlideId], deckSizeChanged: false,
+      admitted.receipt = { applied: true, changedSlideIds: layoutSlideId === undefined ? [...revisions.keys()] : [layoutSlideId],
+        deckSizeChanged: admitted.method === 'setSlideSize',
         slideOrderChanged: ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'acceptProposal'].includes(admitted.method) };
       refreshHistory(command.seq, admitted.receipt);
       if (layoutSlideId !== undefined) metadataVersion = after;
@@ -1772,7 +1779,9 @@ export function registerPresentationCommandHandlers(
       const anchored = selection ? anchor(selection) : null;
       admitted.result = opened.applyEdits(admitted.request);
       if (!admitted.result.ok || !admitted.result.applied) return false;
-      admitted.receipt = { applied: true, changedSlideIds: admitted.result.changedSlides, deckSizeChanged: false, slideOrderChanged: false };
+      admitted.receipt = { applied: true, changedSlideIds: admitted.result.changedSlides,
+        deckSizeChanged: admitted.result.receipts.some(({ target, changed }) => changed && target.kind === 'deck'),
+        slideOrderChanged: false };
       refreshHistory(command.seq, admitted.receipt);
       selection = anchored ? resolve(anchored) : null;
       objectSelection = null;
@@ -1854,7 +1863,7 @@ export function registerPresentationCommandHandlers(
       composition = { id: admitted.id, selection: { ...selection }, committed: false };
       return false;
     }
-    if (admitted.kind === 'format' || admitted.kind === 'alignment') {
+    if (admitted.kind === 'format' || admitted.kind === 'alignment' || admitted.kind === 'bullet') {
       const at = admitted.selection;
       if (at.kind !== 'shape' || !objectSelection || storyKey(at) !== storyKey(objectSelection)) objectSelection = null;
       if (marksAt(at) !== storedMarks) clearMarks();
@@ -1868,6 +1877,7 @@ export function registerPresentationCommandHandlers(
       }
       opened.addUndoBoundary();
       if (admitted.kind === 'format') opened.formatText(at.storyId, start, end, admitted.patch);
+      else if (admitted.kind === 'bullet') opened.setParagraphBullet(at.storyId, start, end, admitted.bullet);
       else opened.setParagraphAlignment(at.storyId, start, end, admitted.alignment);
       opened.addUndoBoundary();
       return true;
@@ -1981,7 +1991,7 @@ export function registerPresentationCommandHandlers(
         : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
           ? admitted.receipt?.changedSlideIds : undefined;
       if (committed && admitted.kind === 'text') refreshStory(admitted.selection, admitted.start, admitted.end);
-      if (committed && (admitted.kind === 'format' || admitted.kind === 'alignment')) {
+      if (committed && (admitted.kind === 'format' || admitted.kind === 'alignment' || admitted.kind === 'bullet')) {
         const cached = stories.get(storyKey(admitted.selection))!;
         cached.snapshot = presentation().story(admitted.selection.storyId);
         cached.formatting = undefined;
@@ -1996,7 +2006,7 @@ export function registerPresentationCommandHandlers(
         ? { seq: command.seq, status: 'noop', reason: 'stale-basis', committed } : { seq: command.seq,
         status: command.kind === 'compositionCommit' && command.payload.text === '' ? 'cancelled'
           : committed || admitted.kind === 'invoke' && admitted.method === 'propose' ||
-          admitted.kind === 'format' || admitted.kind === 'alignment' ||
+          admitted.kind === 'format' || admitted.kind === 'alignment' || admitted.kind === 'bullet' ||
           admitted.kind === 'font' || admitted.kind === 'activation' || admitted.kind === 'selection' || admitted.kind === 'object' || command.kind === 'setReadOnly' ||
           command.kind === 'compositionStart' || command.kind === 'compositionEnd' ? 'applied' : 'noop',
         committed };
@@ -2027,7 +2037,8 @@ export function registerPresentationCommandHandlers(
         const repainted = applyMetafileRepaint();
         const result = ack([outcome], faces.length || repainted ? [...new Set([...dirtySlideIds, ...revisions.keys()])] : dirtySlideIds,
           admitted.kind === 'history' || admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide' ||
-            admitted.kind === 'batch' && admitted.result?.ok === true && admitted.request.steps.some((step) => step.op === 'setSlideHidden'),
+            admitted.kind === 'batch' && (Boolean(admitted.receipt?.deckSizeChanged) ||
+              admitted.result?.ok === true && admitted.request.steps.some((step) => step.op === 'setSlideHidden')),
           admitted.kind === 'insertion' ? admitted.receipt : undefined,
           admitted.kind === 'batch' ? admitted.result : undefined, admitted.kind === 'font' ? admitted.fontId : undefined);
         if (admitted.kind === 'invoke') result.value.mutationResult = admitted.result;
@@ -2549,6 +2560,18 @@ function validText(value: unknown): value is string {
       (point >= 0xe000 && point <= 0xfffd) || point >= 0x10000)) return false;
   }
   return true;
+}
+
+function validBullet(value: unknown): value is ParagraphBullet {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const bullet = value as Record<string, unknown>;
+  switch (bullet.type) {
+    case 'none': return true;
+    case 'character': return typeof bullet.value === 'string' && bullet.value.trim() !== '' && [...bullet.value].length <= 8;
+    case 'autoNumber': return /^(?:(?:alpha|roman)(?:Lc|Uc)(?:ParenBoth|ParenR|Period)|arabic(?:ParenBoth|ParenR|Period|Plain))$/.test(String(bullet.scheme)) &&
+      (bullet.startAt === undefined || Number.isInteger(bullet.startAt) && Number(bullet.startAt) >= 1 && Number(bullet.startAt) <= 32_767);
+    default: return false;
+  }
 }
 
 function validStyle(value: unknown): value is TextStyle | undefined {

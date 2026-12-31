@@ -159,6 +159,35 @@ describe('canvas overlays under an ancestor CSS zoom', () => {
     }
   });
 
+  test('draw the caret upright, and lying across turned text', () => {
+    const zoom = 1.5;
+    for (const directProjection of [false, true]) {
+      for (const width of [undefined, 16]) {
+        const { overlayTarget, hostRef, displayList, queries } = scene(zoom, 1);
+        render(
+          <CanvasSelectionOverlay
+            selectionRects={[]}
+            caretPosition={{ x: 10, y: 20, height: 8, pageIndex: 0, ...(width && { width }) }}
+            isFocused
+            overlayTarget={overlayTarget}
+            canvasHostRef={hostRef}
+            displayList={displayList}
+            displayListQueries={queries}
+            directProjection={directProjection}
+            sidebarOpen={false}
+            zoom={zoom}
+          />
+        );
+        const caret = box(overlayTarget.querySelector('[data-testid="caret"]')!);
+        const [length, stroke] = width ? [caret.width, caret.height] : [caret.height, caret.width];
+        expect(length).toBeCloseTo((width ?? 8) * zoom, 6);
+        expect(stroke).toBe(2);
+        cleanup();
+        overlayTarget.remove();
+      }
+    }
+  });
+
   test('image handles sit on the image and resize by the pointer distance in page pixels', () => {
     for (const ancestor of [0.713, 1.25]) {
       const zoom = 1.5;

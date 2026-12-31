@@ -206,7 +206,7 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
 ];
 
 /** Available only where the shell names them in `tableActions`. */
-const TABLE_SIZE_ACTIONS: readonly string[] = ['rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns'];
+const TABLE_SIZE_ACTIONS: readonly string[] = ['rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents'];
 
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   ...TABLE_SIZE_ACTIONS,
@@ -218,12 +218,14 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'openTableProperties',
   'applyTableStyle',
   'toggleHeaderRow',
+  'cellTextDirection',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',
@@ -416,6 +418,8 @@ function validTableAction(value: unknown): boolean {
         finite(value.size) &&
         hex(value.color)
       );
+    case 'cellTextDirection':
+      return value.direction === null || value.direction === 'btLr' || value.direction === 'tbRl';
     case 'tableProperties':
       return isRecord(value.props);
     case 'rowHeight':
@@ -688,6 +692,7 @@ function evaluate<K extends DocxCommandId>(
                   ...(table.rowCantSplit === undefined ? {} : { rowCantSplit: table.rowCantSplit }),
                   ...(table.columnWidth === undefined ? {} : { columnWidth: table.columnWidth }),
                   ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
+                  ...(table.cellTextDirection === undefined ? {} : { cellTextDirection: table.cellTextDirection }),
                 }
               : null
             : undefined,

@@ -131,6 +131,57 @@ fn validate_insertion(text: &str, style: &TextStyle) -> EditResult<()> {
     )
 }
 
+/// Reads a paragraph's new bullet, a start other than 1 opening its own list.
+pub(crate) fn checked_bullet(bullet: &pptx_parse::Bullet) -> EditResult<pptx_parse::Bullet> {
+    use pptx_parse::Bullet;
+    let mut bullet = bullet.clone();
+    match &mut bullet {
+        Bullet::None => {}
+        Bullet::Character { value } => {
+            if value.trim().is_empty() || value.chars().count() > 8 {
+                return Err(EditError::InvalidText(
+                    "a bullet needs 1 to 8 characters".to_owned(),
+                ));
+            }
+            crate::model::validate_xml_text(value)?;
+        }
+        Bullet::AutoNumber {
+            scheme,
+            start_at,
+            restart,
+        } => {
+            if !NUMBER_SCHEMES.contains(&scheme.as_str()) {
+                return Err(EditError::InvalidText(format!(
+                    "unrecognized numbering scheme {scheme:?}"
+                )));
+            }
+            if !(1..=32_767).contains(start_at) {
+                return Err(EditError::InvalidText(format!(
+                    "a list cannot start at {start_at}"
+                )));
+            }
+            *restart |= *start_at != 1;
+        }
+    }
+    Ok(bullet)
+}
+
+fn set_margins(marker: &MapRef, txn: &mut TransactionMut<'_>, margins: Option<(i64, i64)>) {
+    for (key, value) in [
+        ("marginLeft", margins.map(|(left, _)| left)),
+        ("indent", margins.map(|(_, indent)| indent)),
+    ] {
+        match value {
+            Some(value) => {
+                marker.insert(txn, key, value as f64);
+            }
+            None => {
+                marker.remove(txn, key);
+            }
+        }
+    }
+}
+
 pub(crate) fn validate_alignment(alignment: Option<&str>) -> EditResult<()> {
     if let Some(alignment) = alignment
         && !ALIGNMENTS.contains(&alignment)
@@ -328,7 +379,33 @@ pub(crate) fn import_source_numbering_restarts(
 }
 
 /// A paragraph's own properties, kept on the pilcrow that ends it.
-const PARAGRAPH_PROPERTY_KEYS: [&str; 4] = ["alignment", "level", "bulletJson", "preservedXml"];
+const PARAGRAPH_PROPERTY_KEYS: [&str; 6] = [
+    "alignment",
+    "level",
+    "bulletJson",
+    "marginLeft",
+    "indent",
+    "preservedXml",
+];
+const NUMBER_SCHEMES: [&str; 16] = [
+    "alphaLcParenBoth",
+    "alphaUcParenBoth",
+    "alphaLcParenR",
+    "alphaUcParenR",
+    "alphaLcPeriod",
+    "alphaUcPeriod",
+    "arabicParenBoth",
+    "arabicParenR",
+    "arabicPeriod",
+    "arabicPlain",
+    "romanLcParenBoth",
+    "romanUcParenBoth",
+    "romanLcParenR",
+    "romanUcParenR",
+    "romanLcPeriod",
+    "romanUcPeriod",
+];
+const EMU_PER_POINT: f64 = 12_700.0;
 
 fn append_pilcrow(
     story: &TextRef,
@@ -879,6 +956,9 @@ impl DeckSession {
                 {
                     let mut properties = current.paragraphs[index].clone();
                     properties.bullet_json = Some(bullet.clone());
+                    if paragraph.bullet == Some(false) {
+                        (properties.margin_left, properties.indent) = (None, None);
+                    }
                     self.set_replacement_properties(context, story_id, starts[index], &properties)?;
                 }
             }
@@ -914,6 +994,11 @@ impl DeckSession {
                 }
             }
         }
+        set_margins(
+            &marker,
+            &mut txn,
+            properties.margin_left.zip(properties.indent),
+        );
         if properties.source_paragraphs.is_empty() {
             marker.remove(&mut txn, "sourceParagraphs");
         }
@@ -977,14 +1062,14 @@ impl DeckSession {
             let Some(part) = &slide.source_part_path else {
                 return Ok(Vec::new());
             };
-            let Some((_, path)) = shape.id.rsplit_once(":shape:") else {
+            // A shape that no file holds has no path, also when its slide was copied.
+            let path = shape.id.rsplit_once(":shape:").and_then(|(_, path)| {
+                let steps = path.split('.').map(|step| step.parse().ok());
+                steps.collect::<Option<Vec<usize>>>()
+            });
+            let Some(path) = path else {
                 return Ok(Vec::new());
             };
-            let path = path
-                .split('.')
-                .map(str::parse)
-                .collect::<Result<Vec<usize>, _>>()
-                .map_err(|error| EditError::Write(error.to_string()))?;
             let target = match crate::table::source_cell(shape, story_id) {
                 Some([row, cell]) => pptx_parse::TextTarget::TableCell { row, cell },
                 None => crate::save::text_target(story_id, &shape.id)?,
@@ -1518,6 +1603,133 @@ impl DeckSession {
         })
     }
 
+    /// Gives every paragraph the range touches a numbered or character bullet, with room for the
+    /// marker where the paragraph has none, or none at all. `None` restores the inherited bullet.
+    pub fn set_paragraph_bullet(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        bullet: Option<&pptx_parse::Bullet>,
+    ) -> EditResult<TextReceipt> {
+        self.mark_paragraphs(context, story_id, start, end, bullet, true)
+    }
+
+    /// [`Self::set_paragraph_bullet`]; without `keep_fields` the caller looks after the fields.
+    pub(crate) fn mark_paragraphs(
+        &self,
+        context: &crate::EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        bullet: Option<&pptx_parse::Bullet>,
+        keep_fields: bool,
+    ) -> EditResult<TextReceipt> {
+        // Peers on the previous release save the marker without its indent and font.
+        if self.is_collaborative() {
+            return Err(EditError::CollaborativeStructureOperation);
+        }
+        let bullet = bullet.map(checked_bullet).transpose()?;
+        let json = bullet
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| EditError::Json(error.to_string()))?;
+        let (slide_id, shape_id) =
+            crate::proposal_diff::story_owner(&self.doc.transact(), story_id)?
+                .ok_or_else(|| EditError::StoryNotFound(story_id.to_owned()))?;
+        let lines = self.story(story_id)?;
+        let margins = self.with_story_cascade(&slide_id, &shape_id, story_id, |cascade, _| {
+            let mut owns = crate::paragraph::OwnParagraphs::default();
+            lines
+                .paragraphs
+                .iter()
+                .enumerate()
+                .map(|(index, paragraph)| {
+                    let own = owns.of(&lines.id, paragraph);
+                    let inherited = cascade.story_properties(index, paragraph.level, None, &own);
+                    let left = inherited.margin_left.unwrap_or_default();
+                    let indent = inherited.indent.unwrap_or_default();
+                    match (&bullet, indent < 0) {
+                        (None, _) => None,
+                        (Some(pptx_parse::Bullet::None), true) => Some(((left + indent).max(0), 0)),
+                        (Some(pptx_parse::Bullet::None), false) | (Some(_), true) => None,
+                        (Some(_), false) => {
+                            let size = paragraph
+                                .runs
+                                .iter()
+                                .find_map(|run| run.style.font_size_pt)
+                                .or_else(|| inherited.default_run?.font_size_pt)
+                                .unwrap_or(18.0);
+                            let room = (size * 1.5 * EMU_PER_POINT).round() as i64;
+                            Some((left + room, -room))
+                        }
+                    }
+                })
+                .collect::<Vec<_>>()
+        })?;
+        let source = self.story_source(story_id)?;
+        let (text, changes) = {
+            let txn = self.doc.transact();
+            let story = story_ref(&txn, story_id)?;
+            check_text_bounds(&story, &txn, start, end)?;
+            let selected = selected_pilcrows(&story, &txn, story_id, start, end);
+            let first = paragraph_projections(&story, &txn, story_id)
+                .iter()
+                .position(|(_, pilcrow, _)| selected.first() == Some(pilcrow))
+                .unwrap_or_default();
+            let mut changes = Vec::new();
+            let wanted = lines.paragraphs.iter().zip(margins).skip(first);
+            for (pilcrow, (line, margins)) in selected.into_iter().zip(wanted) {
+                if line.bullet_json == json && line.margin_left.zip(line.indent) == margins {
+                    continue;
+                }
+                if keep_fields
+                    && map_string(&pilcrow, &txn, PARA_ID)
+                        .is_some_and(|id| source.fields.contains(&id))
+                    && !crate::target::keeps_fields(
+                        &self.package,
+                        &source.slide,
+                        story_id,
+                        &line.id,
+                    )
+                {
+                    return Err(EditError::InvalidText(
+                        "saving the marker would lose a field of its paragraph".to_owned(),
+                    ));
+                }
+                changes.push((pilcrow, margins));
+            }
+            (text_in_range(&story, &txn, start, end), changes)
+        };
+        if !changes.is_empty() {
+            if bullet.is_some() {
+                self.raise_version()?;
+            }
+            let mut txn = self.transact_for(context);
+            for (pilcrow, margins) in changes {
+                match &json {
+                    Some(json) => {
+                        pilcrow.insert(&mut txn, "bulletJson", json.as_str());
+                    }
+                    None => {
+                        pilcrow.remove(&mut txn, "bulletJson");
+                    }
+                }
+                set_margins(&pilcrow, &mut txn, margins);
+            }
+            drop(txn);
+            self.drop_history_when_shared();
+        }
+        Ok(TextReceipt {
+            story_id: story_id.to_owned(),
+            start,
+            end,
+            text,
+        })
+    }
+
     pub fn insert_paragraph_break(
         &self,
         context: &crate::EditCtx,
@@ -1828,6 +2040,8 @@ pub fn baseline_story(
             alignment: None,
             level: 0,
             bullet_json: None,
+            margin_left: None,
+            indent: None,
             runs: Vec::new(),
         });
     } else {
@@ -1871,6 +2085,8 @@ pub fn baseline_story(
                 alignment: paragraph.properties.alignment.clone(),
                 level: paragraph.properties.level,
                 bullet_json,
+                margin_left: None,
+                indent: None,
                 runs,
             });
         }
@@ -1970,6 +2186,8 @@ pub(crate) fn snapshot_story<T: ReadTxn>(
                     alignment: map_string(map, txn, "alignment"),
                     level: map_number(map, txn, "level").unwrap_or_default() as u32,
                     bullet_json: map_string(map, txn, "bulletJson"),
+                    margin_left: map_number(map, txn, "marginLeft").map(|value| value as i64),
+                    indent: map_number(map, txn, "indent").map(|value| value as i64),
                     runs: std::mem::take(&mut runs),
                 });
             }

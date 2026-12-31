@@ -370,6 +370,7 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.formatTextJson(json({ storyId: story(doc), start: 0, end: 5, patch: { bold: true, color: '#C00000', fontSizePt: 24 } })),
   },
   { method: 'PptxDocument.setParagraphAlignmentJson', mutates: true, call: ({ doc }) => doc.setParagraphAlignmentJson(json({ storyId: story(doc), start: 0, end: 5, alignment: 'ctr' })) },
+  { method: 'PptxDocument.setParagraphBulletJson', mutates: true, call: ({ doc }) => doc.setParagraphBulletJson(json({ storyId: story(doc), start: 0, end: 5, bullet: { type: 'autoNumber', scheme: 'arabicPeriod' } })) },
   { method: 'PptxDocument.insertParagraphBreakJson', mutates: true, call: ({ doc }) => doc.insertParagraphBreakJson(json({ storyId: story(doc), index: 5 })) },
   {
     method: 'PptxDocument.setStoryParagraphsJson',
@@ -404,6 +405,11 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.setSlideLayoutJson(json({ slideId: slideId(doc, 1), layoutPartPath: layoutPart(doc), mapping: [] })),
   },
   { method: 'PptxDocument.setSlideHiddenJson', mutates: true, call: ({ doc }) => doc.setSlideHiddenJson(json({ slideId: slideId(doc, 0), hidden: true })) },
+  {
+    method: 'PptxDocument.setSlideTransitionJson',
+    mutates: true,
+    call: ({ doc }) => doc.setSlideTransitionJson(json({ slideIds: [slideId(doc, 0), slideId(doc, 1)], transition: { effect: { type: 'fade' }, durationMs: 700 } })),
+  },
   { method: 'PptxDocument.setSlideNotesJson', mutates: true, call: ({ doc }) => doc.setSlideNotesJson(json({ slideId: slideId(doc, 0), text: 'Rewritten notes' })) },
   {
     method: 'PptxDocument.setSlideNotesJson',
@@ -438,6 +444,14 @@ const rows: Row<Pptx>[] = [
     method: 'PptxDocument.addPictureJson',
     mutates: true,
     call: ({ doc }) => doc.addPictureJson(json({ slideId: slideId(doc, 1), name: 'Added picture', rect: RECT, contentType: 'image/png', mediaBase64: PNG_BASE64 })),
+  },
+  {
+    method: 'PptxDocument.addTableJson',
+    mutates: true,
+    call: ({ doc }) => doc.addTableJson(json({
+      slideId: slideId(doc, 1),
+      draft: { name: 'Added table', rect: RECT, rows: 2, columns: 3, cells: [['Region', 'Q1', 'Q2'], ['North']] },
+    })),
   },
   {
     method: 'PptxDocument.groupShapesJson',
@@ -505,6 +519,7 @@ const rows: Row<Pptx>[] = [
     call: ({ doc }) => doc.setCommentStatusJson(json({ commentId: seededComment(doc), resolved: true })),
   },
   { method: 'PptxDocument.removeCommentJson', mutates: true, call: ({ doc }) => removeSeededComment(doc) },
+  { method: 'PptxDocument.setSlideSizeJson', mutates: true, call: ({ doc }) => doc.setSlideSizeJson(json({ width: 12_192_000, height: 6_858_000 })) },
   defineRow({
     method: 'PptxDocument.setCommentFlavorJson',
     mutates: true,

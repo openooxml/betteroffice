@@ -717,6 +717,20 @@ impl Workbook {
         op: &Op,
     ) -> Result<()> {
         let (sheet, allowed_by, action) = match *op {
+            Op::AddPicture { sheet, .. }
+            | Op::SetPictureAnchor { sheet, .. }
+            | Op::RemovePicture { sheet, .. } => {
+                if let Some(Some(origin)) = origins.get(sheet.0 as usize)
+                    && self
+                        .source_package
+                        .as_ref()
+                        .is_some_and(|slot| slot.facts().source_sheet_is_protected(*origin))
+                {
+                    let name = staged.sheet(sheet).map_or("", |sheet| sheet.name.as_str());
+                    return Err(Error::LockedTarget(format!("sheet {name:?} is protected")));
+                }
+                return Ok(());
+            }
             Op::InsertRows { sheet, .. } => (sheet, "insertRows", "inserting rows"),
             Op::DeleteRows { sheet, .. } => (sheet, "deleteRows", "deleting rows"),
             Op::InsertCols { sheet, .. } => (sheet, "insertColumns", "inserting columns"),

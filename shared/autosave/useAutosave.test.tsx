@@ -1,5 +1,6 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { afterAll, afterEach, beforeEach, describe, expect, it, jest, mock } from "bun:test";
+import { startTransition, Suspense, use } from "react";
 import { useAutosave, type UseAutosaveOptions } from "./useAutosave";
 import type { AutosaveInfo, AutosaveState } from "./autosave";
 
@@ -163,6 +164,22 @@ describe("useAutosave", () => {
     await advance(1_000);
     expect(save).not.toHaveBeenCalled();
     expect(states).toEqual(["idle", "dirty"]);
+  });
+
+  it("saves to the destination of the last committed render", async () => {
+    const kept = mock(async () => 8);
+    const dropped = mock(async () => 8);
+    const never = new Promise<never>(() => {});
+    function Loading() { use(never); return null; }
+    const page = (save: Options["save"], loading = false) => <Suspense fallback={null}>
+      <Host options={{ autosave: { idleMs: 20 }, save }} />{loading && <Loading />}
+    </Suspense>;
+    const view = render(page(kept));
+    act(() => emit("v1"));
+    await act(async () => { startTransition(() => view.rerender(page(dropped, true))); });
+    await advance(1_000);
+    expect(kept).toHaveBeenCalledTimes(1);
+    expect(dropped).not.toHaveBeenCalled();
   });
 
   it("calls the latest onSaveState", () => {
