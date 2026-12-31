@@ -36,16 +36,16 @@ pub struct SectionEdit {
     pub properties: Value,
 }
 
-struct Node<'a> {
-    tag: Tag<'a>,
-    span: Range<usize>,
-    close: usize,
-    parent: Option<usize>,
+pub(super) struct Node<'a> {
+    pub(super) tag: Tag<'a>,
+    pub(super) span: Range<usize>,
+    pub(super) close: usize,
+    pub(super) parent: Option<usize>,
     /// Shared with the parent unless this tag declares a namespace.
-    bindings: Rc<BTreeMap<String, String>>,
+    pub(super) bindings: Rc<BTreeMap<String, String>>,
 }
 
-fn expanded<'a>(
+pub(super) fn expanded<'a>(
     name: &'a str,
     bindings: &'a BTreeMap<String, String>,
     attribute: bool,
@@ -59,7 +59,10 @@ fn expanded<'a>(
     (uri, local)
 }
 
-fn nodes<'a>(xml: &'a str, inherited: &BTreeMap<String, String>) -> Option<Vec<Node<'a>>> {
+pub(super) fn nodes<'a>(
+    xml: &'a str,
+    inherited: &BTreeMap<String, String>,
+) -> Option<Vec<Node<'a>>> {
     let mut result: Vec<Node<'a>> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut root = inherited.clone();
@@ -437,7 +440,7 @@ fn loses_closing_section(
     )
 }
 
-fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
+pub(super) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     let mut output = String::new();
     let mut cursor = 0;
@@ -462,7 +465,7 @@ fn qname(node: &Node<'_>, local: &str) -> Option<String> {
     Some(format!("{prefix}:{local}"))
 }
 
-fn insert_child(xml: &str, node: &Node<'_>, at: usize, child: &str) -> Option<String> {
+pub(super) fn insert_child(xml: &str, node: &Node<'_>, at: usize, child: &str) -> Option<String> {
     if node.tag.empty {
         let slash = xml[node.tag.range.clone()].rfind('/')? + node.tag.range.start;
         apply(

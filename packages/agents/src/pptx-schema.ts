@@ -134,6 +134,7 @@ export const pptxProposalEditSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setShapeFill'), slideId: id, shapeId: id, color: color.nullable() }).strict(),
   z.object({ type: z.literal('setShapeStroke'), slideId: id, shapeId: id, stroke: z.object({ color: color.nullable().optional(), widthPt: z.number().nonnegative().nullable().optional() }).strict() }).strict(),
   z.object({ type: z.literal('setShapeAdjust'), slideId: id, shapeId: id, adjustments: z.record(z.string(), z.number().finite()) }).strict(),
+  z.object({ type: z.literal('setShapeRotation'), slideId: id, shapeId: id, degrees: z.number().finite() }).strict(),
 ]);
 export type PptxProposalShapeEdit = z.infer<typeof pptxProposalShapeEditSchema>;
 export type PptxProposalEdit = z.infer<typeof pptxProposalEditSchema>;

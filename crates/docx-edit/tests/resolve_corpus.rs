@@ -256,6 +256,44 @@ fn assert_only_pending_block_revision(doc: &EditingDoc, id: &str) {
     ));
 }
 
+/// No line holds a page or column break, so the mark before one stays when a plain edit takes it.
+fn keeps_its_mark(kind: &str) -> bool {
+    matches!(kind, "pageBreak" | "columnBreak")
+}
+
+/// A plain edit took the mark between two paragraphs with a pending block behind it, or the author
+/// of a suggested split took that back: the split ahead of a break stays a suggestion then.
+fn assert_waits_for_block(
+    doc: &EditingDoc,
+    kind: &str,
+    [split, block]: &[String; 2],
+    operation: &str,
+    text: &str,
+) {
+    if !keeps_its_mark(kind) {
+        assert_eq!(body_texts(doc), [text]);
+        assert_eq!(body_len(doc), text.len() as u32 + 2);
+        assert_only_pending_block_revision(doc, block);
+        return;
+    }
+    let first = text.strip_suffix("tail").unwrap();
+    assert_eq!(body_texts(doc), [first, "tail"]);
+    let blocks = yrs_doc_to_layout_blocks(doc, "body", &RenderEnv::default()).unwrap();
+    assert_eq!(blocks.len(), 3);
+    if operation == "retract" {
+        assert_eq!(pending(doc), BTreeSet::from([split.clone(), block.clone()]));
+    } else {
+        assert_only_pending_block_revision(doc, block);
+    }
+}
+
+fn pending(doc: &EditingDoc) -> BTreeSet<String> {
+    let revisions = doc.list_revisions().unwrap().into_iter();
+    revisions
+        .map(|revision| revision.change.revision_id)
+        .collect()
+}
+
 fn assert_pending_blocks_resolve_in_either_order(accept: bool) {
     for kind in ["table", "blockSdt", "pageBreak", "columnBreak"] {
         for mark_first in [false, true] {
@@ -505,7 +543,7 @@ fn plain_edits_and_split_retraction_remove_marks_before_pending_blocks() {
                 .unwrap();
                 assert_eq!(
                     receipt.revision_ids,
-                    if operation == "retract" {
+                    if operation == "retract" && !keeps_its_mark(kind) {
                         vec![ids[0].clone()]
                     } else {
                         vec![]
@@ -516,22 +554,27 @@ fn plain_edits_and_split_retraction_remove_marks_before_pending_blocks() {
                 } else {
                     "oldtail"
                 };
-                assert_eq!(body_texts(&doc), [text]);
-                assert_eq!(body_len(&doc), text.len() as u32 + 2);
+                assert_waits_for_block(&doc, kind, &ids, operation, text);
                 let paragraph = doc.paragraphs("body").unwrap().remove(0);
                 assert_eq!(paragraph.para_id, para);
                 assert_eq!(
                     paragraph.properties.get("alignment"),
                     Some(&Any::from("right"))
                 );
-                assert_only_pending_block_revision(&doc, &ids[1]);
                 let target = ChangeTarget::Revision(ids[1].clone());
                 if deleted_block {
                     doc.accept_change(&local(), &target).unwrap();
                 } else {
                     doc.reject_change(&local(), &target).unwrap();
                 }
-                assert_joined_body(&doc, text);
+                if keeps_its_mark(kind) {
+                    let first = text.strip_suffix("tail").unwrap();
+                    assert_eq!(body_texts(&doc), [first, "tail"]);
+                    let split = ids[..1].iter().filter(|_| operation == "retract");
+                    assert_eq!(pending(&doc), split.cloned().collect());
+                } else {
+                    assert_joined_body(&doc, text);
+                }
                 let paragraph = doc.paragraphs("body").unwrap().remove(0);
                 assert_eq!(paragraph.para_id, para);
                 assert_eq!(
@@ -576,12 +619,16 @@ fn plain_joins_preserve_the_first_paragraph_in_either_order() {
                     }
                     plain_join(&doc, &first, operation);
                     if !block_first {
-                        assert_eq!(body_texts(&doc), ["oldtail"]);
-                        assert_only_pending_block_revision(&doc, &ids[1]);
+                        assert_waits_for_block(&doc, kind, &ids, operation, "oldtail");
                         if deleted {
                             doc.accept_change(&local(), &target).unwrap();
                         } else {
                             doc.reject_change(&local(), &target).unwrap();
+                        }
+                        if keeps_its_mark(kind) {
+                            // With the break gone the same edit joins them, as in the other order.
+                            assert_eq!(body_texts(&doc), ["old", "tail"]);
+                            plain_join(&doc, &first, operation);
                         }
                     }
                     assert_joined_body(&doc, "oldtail");

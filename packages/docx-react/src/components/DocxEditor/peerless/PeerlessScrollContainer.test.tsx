@@ -91,10 +91,9 @@ async function mount(withCaret = false) {
     style={{ height: 60, width: 200 }} />);
   scroller = view.container.querySelector<HTMLElement>('.docx-editor__scroll-container') ?? (view.container.firstElementChild as HTMLElement);
   Object.defineProperties(scroller, { clientHeight: { value: 60 }, scrollHeight: { value: stride * 20 } });
-  await waitFor(() => expect(view.container.querySelector('[data-page-id="1"] canvas')).not.toBeNull());
+  await waitFor(() => expect(view.container.querySelector('canvas[data-page-id=\"1\"]')).not.toBeNull());
   await waitFor(() => expect(requests.length).toBeGreaterThan(0));
-  const canvas = view.container.querySelector<HTMLCanvasElement>('[data-page-id="1"] canvas')!;
-  return { ...view, scroller, column: canvas.parentElement!.parentElement!.parentElement!, requests };
+  return { ...view, scroller, column: view.container.querySelector<HTMLElement>('[data-docx-caret-host]')!, requests };
 }
 
 test('peerless_scroll_container_exposes_computed_overflow_before_document_open', () => {

@@ -303,8 +303,42 @@ fn with_comment(package: &[u8], anchor_part: &str, text: &str) -> Vec<u8> {
 }
 
 #[test]
-fn a_save_the_native_writer_refuses_is_a_serialization_diagnostic() {
+fn compare_preserves_a_body_comment_before_the_changed_paragraph() {
     let original = with_comment(&sample_docx(), "word/document.xml", "DOCX");
+    let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
+    let (docx, changes) = compared(compare_docx(&original, &revised, &options()).unwrap());
+
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].original.text, "Second");
+    assert_eq!(changes[0].revised.text, "Third");
+    let before = parts_of(&original);
+    let after = parts_of(&docx);
+    assert_eq!(
+        part(&after, "word/comments.xml"),
+        part(&before, "word/comments.xml")
+    );
+    let body = part(&after, "word/document.xml");
+    assert!(
+        body.contains(r#"<w:commentRangeStart w:id="7"/>"#),
+        "{body}"
+    );
+    assert!(body.contains(r#"<w:commentReference w:id="7"/>"#), "{body}");
+}
+
+#[test]
+fn a_save_the_native_writer_refuses_is_a_serialization_diagnostic() {
+    let original = with_document_xml(&sample_docx(), |xml| {
+        xml.replacen(
+            r#"<w:bookmarkEnd w:id="1"/></w:p>"#,
+            r#"<w:bookmarkEnd w:id="1"/><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> QUOTE </w:instrText></w:r></w:p>"#,
+            1,
+        )
+        .replacen(
+            "<w:t>section</w:t></w:r></w:p>",
+            r#"<w:t>section</w:t></w:r></w:p><w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>q</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+            1,
+        )
+    });
     let revised = replace_text(&original, "<w:t>Second</w:t>", "<w:t>Third</w:t>");
     let result = compare_docx(&original, &revised, &options()).unwrap();
     let CompareResult::Refused { diagnostics } = &result else {
@@ -315,7 +349,7 @@ fn a_save_the_native_writer_refuses_is_a_serialization_diagnostic() {
         vec![CompareDiagnosticCode::SerializationFailed]
     );
     assert!(
-        diagnostics[0].message.contains("commentRanges"),
+        diagnostics[0].message.contains("spanningField"),
         "{}",
         diagnostics[0].message
     );

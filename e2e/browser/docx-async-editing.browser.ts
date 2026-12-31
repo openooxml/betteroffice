@@ -39,7 +39,7 @@ async function fixture(paragraphs: string[], options: {
 async function open(page: Page, buffer: Buffer) {
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'editing.docx', mimeType, buffer });
-  await expect(page.locator(`${root} [data-page-index="0"] canvas`)).toBeVisible();
+  await expect(page.locator(`${root} canvas[data-page-index="0"]`)).toBeVisible();
   await expect(input(page)).toBeEditable();
   await input(page).focus();
   await input(page).press('ControlOrMeta+Home');
@@ -286,7 +286,7 @@ test('select all and typing replace the entire document body', async ({ page }) 
 test('drag across two pages replaces the selected text and merges paragraphs', async ({ page }) => {
   const original = ['Alpha on page one', 'Beta on page two', 'Untouched final paragraph'];
   await open(page, await fixture(original, { page: compactPage, pageBreaks: [1] }));
-  await expect(page.locator(`${root} [data-page-index="1"] canvas`)).toBeVisible();
+  await expect(page.locator(`${root} canvas[data-page-index="1"]`)).toBeVisible();
   const start = await caretBox(page);
   const first = await page.locator(`${root} .canvas-page[data-page-index="0"]`).boundingBox();
   const second = await page.locator(`${root} .canvas-page[data-page-index="1"]`).boundingBox();
@@ -364,11 +364,11 @@ test('typing in an empty document groups a sentence and clears redo after new ty
 test('typing a long paragraph flows across a page boundary without splitting it', async ({ page }) => {
   const prefix = 'A long paragraph keeps flowing. '.repeat(8);
   await open(page, await fixture([prefix], { page: compactPage }));
-  await expect(page.locator(`${root} [data-page-id]`)).toHaveCount(1);
+  await expect(page.locator(`${root} .canvas-page[data-page-id]`)).toHaveCount(1);
   await input(page).press('ControlOrMeta+End');
   const suffix = 'Additional words cross the page boundary. '.repeat(12) + 'Final marker.';
   await page.keyboard.insertText(suffix);
-  await expect.poll(() => page.locator(`${root} [data-page-id]`).count()).toBeGreaterThan(1);
+  await expect.poll(() => page.locator(`${root} .canvas-page[data-page-id]`).count()).toBeGreaterThan(1);
   await expect(page.locator(`${root} .canvas-page-mirror`).last()).toContainText('Final marker.');
   const edited = [prefix + suffix];
   await history(page, [prefix], edited);

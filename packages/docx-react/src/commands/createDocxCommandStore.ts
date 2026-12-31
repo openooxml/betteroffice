@@ -85,8 +85,8 @@ export interface DocxCommandBinding {
   environment(executing: boolean): DocxCommandEnvironment;
   /** Whether `id` must wait behind accepted input. */
   ordered<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K]): boolean;
-  /** Runs `operation` after input accepted before this call. */
-  admit<T>(operation: () => T | Promise<T>): Promise<T>;
+  /** Runs `operation`, the command `id`, after input accepted before this call. */
+  admit<T>(operation: () => T | Promise<T>, id?: string): Promise<T>;
   /** Starts a clipboard read before input admission. */
   readClipboardText?(): Promise<string>;
   /** Performs a command whose gate passed against `env`. */
@@ -466,7 +466,7 @@ export function createDocxCommandController(): DocxCommandController {
         }
         clipboardText.catch(() => {});
       }
-      return await (admitted ? current.admit(attempt) : attempt());
+      return await (admitted ? current.admit(attempt, id) : attempt());
     } catch (error) {
       if (error instanceof DocxCommandAdmissionError) return failure(error.code, environment(false));
       console.error(`[docx commands] ${id} failed`, error);

@@ -26,6 +26,7 @@ pub mod lexer;
 mod locale;
 pub mod parser;
 pub mod printer;
+mod rebase;
 mod reference;
 
 pub use array::{Array, MAX_ARRAY_CELLS, Spill, Value, evaluate_array, evaluate_spill};
@@ -40,6 +41,8 @@ pub use graph::UnevaluatedCell;
 pub use lexer::{ParseError, TokKind, Token, lex, lex_for_rewrite, lex_localized};
 pub use locale::{FormulaLocale, FormulaSeparators, is_localized_function};
 pub use parser::{BinaryOp, Expr, MAX_DEPTH, UnaryOp, parse_formula};
+#[doc(hidden)]
+pub use rebase::rebased_formula;
 pub use reference::{ColumnRange, RowRange, TableBand, TableSpec};
 
 /// the currency symbols whose text arithmetic coerces in `wb`; an edit that

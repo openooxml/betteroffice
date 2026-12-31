@@ -4,6 +4,7 @@ import { DocxSectionError, type SectionInfo } from './sections';
 import { formattingFailure } from './formattingError';
 import { PARAGRAPH_PATCH_WRITER_VERSION, paragraphPatchWriterVersionWire } from '../docx/parseWasm';
 import { normalizeSeedError } from './documentToYrs';
+import { isBlankCell } from './tableRowSpans';
 import { readRetainedLayoutMeta } from './layoutMeta';
 import type {
   YrsChangeTarget,
@@ -1682,7 +1683,13 @@ export function wrapSession(
           columnWidths: table.columnWidths,
           rows: table.rows.map((row) => ({
             formatting: row.formatting,
-            cells: row.cells.map((cell) => ({ formatting: cell.formatting })),
+            structuralChange: row.structuralChange,
+            structuralDeletion: row.structuralDeletion,
+            // Only whether a covered cell holds something matters: that keeps its row from joining the merge.
+            cells: row.cells.map((cell) => ({
+              formatting: cell.formatting,
+              ...(cell.formatting?.vMerge === 'continue' && !isBlankCell(cell) ? { content: [{ type: 'table' }] } : {}),
+            })),
           })),
         }))),
         dispose: () => inheritance.free(),
@@ -1876,6 +1883,10 @@ export function wrapSession(
   };
 
   registerSessionInternals(facade, {
+    partMetadata: () => {
+      const listed = JSON.parse(session.part_metadata_json()) as Partial<ResidentPartMetadata>;
+      return listed.body ? (listed as ResidentPartMetadata) : null;
+    },
     headerFooterAliases,
     unavailableTablesFrom: (roots) => JSON.parse(session.unavailable_tables_from(JSON.stringify(roots))) as YrsTableLoc[] | null,
     mediaSources: () => session.media_sources_json(),

@@ -43,6 +43,7 @@ import type { ResolveDisplayListQueries } from './hooks/displayListQueryEpochGat
 import { findWordBoundaries } from '@betteroffice/docx/utils';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
 import {
+  linkedPageNumber,
   yrsCellLocFromStory,
   yrsCellStory,
   yrsClipboardSlice,
@@ -99,6 +100,8 @@ export interface YrsInputRef {
   displaySelection(): YrsDisplaySelection | null;
   /** The current selection stays where it is on screen rather than scrolling into view. */
   keepSelectionInPlace(): void;
+  /** The view already shows the current selection and layout, so neither scrolls to the caret. */
+  settleCaretView?(): void;
   applyStoredFormatting(action: YrsStoredFormattingAction): void;
   clearStoredFormatting(): void;
   storedFormatting(): YrsStoredFormatting | null;
@@ -287,6 +290,22 @@ function nextWordOffset(text: string, offset: number): number {
   while (next < text.length && !/\s/u.test(text[next])) next += 1;
   while (next < text.length && /\s/u.test(text[next])) next += 1;
   return next;
+}
+
+/** A paragraph's text for offsets in it, with one character for each unit that is not text. */
+function unitText(session: YrsSession, story: string, paraId: string): string {
+  return (session.paragraphSegments(story, paraId) ?? [])
+    .map((segment) => segment.kind === 'text' ? segment.text
+      : segment.kind === 'pilcrow' ? '' : linkedPageNumber(segment) ? '0' : '\uFFFC')
+    .join('');
+}
+
+const LEADING_BLOCKS = new Set(['table', 'blockSdt', 'pageBreak', 'columnBreak']);
+
+/** Where a paragraph's text starts: its offsets count the tables and other blocks in front of it. */
+function textStart(session: YrsSession, story: string, paraId: string): number {
+  return Math.max(0, (session.paragraphSegments(story, paraId) ?? [])
+    .findIndex((segment) => segment.kind !== 'embed' || !LEADING_BLOCKS.has(segment.embedKind)));
 }
 
 function toRange(selection: YrsSelection, map: YrsInputPositionMap): YrsStoryRange {
@@ -719,17 +738,24 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   }, [canvasHostRef]);
 
   const setSelection = useCallback(
-    (anchor: YrsLoc, head: YrsLoc = anchor, emit = true): void => {
+    (anchor: YrsLoc, head: YrsLoc = anchor, emit = true, whole = false): void => {
       if (!session) return;
       defaultCaretRef.current = null;
-      session.setSelection(anchor, head);
+      // A selection from in front of a paragraph's tables would hold them unseen. Only going to the start of the
+      // document means what stands in front.
+      const map = whole ? null : inputPositionMap(anchor.story);
+      const start = map && toRange({ anchor, head }, map).start.paraId;
+      const inText = (at: YrsLoc): YrsLoc => at.paraId !== start ? at
+        : { ...at, offset: Math.max(at.offset, textStart(session, at.story, at.paraId)) };
+      const from = inText(anchor);
+      session.setSelection(from, head === anchor ? from : inText(head));
       if (emit) {
         if (!readOnly) requestLocalCaretReveal();
         onCaretInterrupt?.();
         emitSelection(false);
       }
     },
-    [emitSelection, onCaretInterrupt, readOnly, requestLocalCaretReveal, session]
+    [emitSelection, inputPositionMap, onCaretInterrupt, readOnly, requestLocalCaretReveal, session]
   );
 
   const finishMutation = useCallback(
@@ -1057,10 +1083,9 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const paragraphs = session.paragraphs(activeStory);
         const index = paragraphs.findIndex((paragraph) => paragraph.paraId === caret.paraId);
         if (index < 0) return;
-        const paragraph = paragraphs[index];
         if (direction === 'backward') {
           if (caret.offset > 0) {
-            const start = previousCodePointOffset(paragraph.text, caret.offset);
+            const start = previousCodePointOffset(unitText(session, activeStory, caret.paraId), caret.offset);
             const landed = session.deleteRange(
               {
                 story: activeStory,
@@ -1089,7 +1114,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         } else {
           const length = map.paragraphs.find((entry) => entry.paraId === caret.paraId)?.length ?? 0;
           if (caret.offset < length) {
-            const end = nextCodePointOffset(paragraph.text, caret.offset);
+            const end = nextCodePointOffset(unitText(session, activeStory, caret.paraId), caret.offset);
             const landed = session.deleteRange(
               {
                 story: activeStory,
@@ -1166,13 +1191,14 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       const inheritedStored = storedFormattingByParagraphRef.current.get(
         `${current.story}\u0000${current.paraId}`
       );
+      const endOffset = unitText(session, current.story, current.paraId).length;
       const receipt = session.splitParagraph(current, suggestingAuthor());
       const currentStyleId =
         typeof currentParagraph?.properties.pStyle === 'string'
           ? currentParagraph.properties.pStyle
           : null;
       const nextStyleId =
-        currentParagraph && current.offset === currentParagraph.text.length
+        currentParagraph && current.offset === endOffset
           ? (nextParagraphStyleId?.(currentStyleId) ?? null)
           : null;
       if (nextStyleId) {
@@ -1300,7 +1326,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         const index = map.paragraphs.findIndex((entry) => entry.paraId === head.paraId);
         if (index < 0) return;
         const entry = map.paragraphs[index];
-        const text = session.paragraphs(activeStory)[index]?.text ?? '';
+        const text = unitText(session, activeStory, entry.paraId);
         let next = head;
         if (direction === 'home') {
           const target = wholeDocument ? map.paragraphs[0] : entry;
@@ -1309,11 +1335,12 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           const target = wholeDocument ? map.paragraphs[map.paragraphs.length - 1] : entry;
           next = { story: activeStory, paraId: target.paraId, offset: target.length };
         } else if (direction === 'left') {
-          if (head.offset > 0)
+          const first = textStart(session, activeStory, entry.paraId);
+          if (head.offset > first)
             next = {
               ...head,
               offset: byWord
-                ? previousWordOffset(text, head.offset)
+                ? Math.max(first, previousWordOffset(text, head.offset))
                 : previousCodePointOffset(text, head.offset),
             };
           else if (index > 0) {
@@ -1321,18 +1348,16 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
             next = { story: activeStory, paraId: target.paraId, offset: target.length };
           }
         } else if (direction === 'right') {
-          if (head.offset < entry.length)
+          const offset = Math.max(head.offset, textStart(session, activeStory, entry.paraId));
+          if (offset >= entry.length && index + 1 < map.paragraphs.length) {
+            next = { story: activeStory, paraId: map.paragraphs[index + 1].paraId, offset: 0 };
+          } else
             next = {
               ...head,
-              offset: byWord
-                ? nextWordOffset(text, head.offset)
-                : nextCodePointOffset(text, head.offset),
+              offset: byWord ? nextWordOffset(text, offset) : nextCodePointOffset(text, offset),
             };
-          else if (index + 1 < map.paragraphs.length) {
-            next = { story: activeStory, paraId: map.paragraphs[index + 1].paraId, offset: 0 };
-          }
         }
-        setSelection(extend ? current.anchor : next, next);
+        setSelection(extend ? current.anchor : next, next, true, wholeDocument);
       });
     },
     [
@@ -1363,7 +1388,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       const last = map.paragraphs[map.paragraphs.length - 1];
       setSelection(
         { story: activeStory, paraId: first.paraId, offset: 0 },
-        { story: activeStory, paraId: last.paraId, offset: last.length }
+        { story: activeStory, paraId: last.paraId, offset: last.length }, true, true
       );
     });
   }, [enqueueInputOperation, ensureSelection, holdOperation, inputPositionMap, readOnly, session, setSelection, story]);
@@ -2190,9 +2215,10 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           const paraId = anchorLoc.paraId;
           const paragraph = session.paragraphs(anchorLoc.story).find((candidate) => candidate.paraId === paraId);
           if (!paragraph) return () => {};
+          const text = unitText(session, anchorLoc.story, paraId);
           const [start, end] = kind === 'word'
-            ? findWordBoundaries(paragraph.text, anchorLoc.offset)
-            : [0, paragraph.text.length];
+            ? findWordBoundaries(text, anchorLoc.offset)
+            : [0, text.length];
           headLoc = { ...anchorLoc, offset: end };
           anchorLoc = { ...anchorLoc, offset: start };
         }
@@ -2225,7 +2251,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           .paragraphs(loc.story)
           .find((candidate) => candidate.paraId === loc.paraId);
         if (!paragraph) return;
-        const [start, end] = findWordBoundaries(paragraph.text, loc.offset);
+        const [start, end] = findWordBoundaries(unitText(session, loc.story, loc.paraId), loc.offset);
         if (start < end) {
           advanceInteractionEpoch();
           verticalCaretGoalRef.current.reset();
@@ -2242,11 +2268,16 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         if (!paragraph) return;
         advanceInteractionEpoch();
         verticalCaretGoalRef.current.reset();
-        setSelection({ ...loc, offset: 0 }, { ...loc, offset: paragraph.text.length });
+        setSelection({ ...loc, offset: 0 }, { ...loc, offset: unitText(session, loc.story, loc.paraId).length });
       },
       displaySelection,
       keepSelectionInPlace() {
         quietSelectionRef.current = session?.selection() ?? null;
+      },
+      settleCaretView() {
+        lastCaretScrollSelectionRef.current = session?.selection() ?? null;
+        revealedLayoutCommitRef.current = layoutCommit;
+        pendingLocalCaretRevealRef.current = null;
       },
       applyStoredFormatting,
       clearStoredFormatting() {
@@ -2280,6 +2311,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       hasHeldInput,
       insertText,
       isCurrentInput,
+      layoutCommit,
       queueSelection,
       deleteSelection,
       hasTextRange,

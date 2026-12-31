@@ -15,8 +15,9 @@ use crate::batch::{
     ByteBudget, DocumentVersion, EditFailure, EditFailureCode, EditRefusal, EditTarget,
     MAX_REQUEST_BYTES, SlideTarget, failure, quoted, refusal, request_limit,
 };
+use crate::inherit::{SlideContext, layout_transform};
 use crate::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, effective_list, field_spans,
+    ListCounters, OwnParagraphs, ParagraphCascade, SlideParents, effective_list, field_spans,
     is_title_placeholder, resolved_field_text, shape_cascade, slide_hidden, source_paragraph,
 };
 use crate::search::Needle;
@@ -739,6 +740,22 @@ impl<'a> Deck<'a> {
             })
     }
 
+    /// Whether the shape has a size of its own or takes one from its layout.
+    pub fn has_size(&self, slide: &SlideSnapshot, shape: &ShapeSnapshot) -> bool {
+        if shape.width > 0 || shape.height > 0 {
+            return true;
+        }
+        let context = SlideContext::new(
+            self.package,
+            slide.source_part_path.as_deref(),
+            slide.layout_part_path.as_deref(),
+        );
+        shape
+            .placeholder
+            .as_ref()
+            .is_some_and(|placeholder| layout_transform(&context, placeholder).is_some())
+    }
+
     /// Whether the slide's source part declares `p:bg`, fills the model cannot
     /// hold included.
     pub fn declares_source_background(&self, slide: &SlideSnapshot) -> bool {
@@ -1132,6 +1149,7 @@ impl DeckSession {
                         )
                     };
                     let mut counters = ListCounters::default();
+                    let mut owns = OwnParagraphs::default();
                     for (index, (paragraph, source)) in record
                         .paragraphs
                         .iter_mut()
@@ -1142,7 +1160,12 @@ impl DeckSession {
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str::<pptx_parse::Bullet>(json).ok());
-                        let properties = cascade.properties(index, source.level, authored.as_ref());
+                        let properties = cascade.story_properties(
+                            index,
+                            source.level,
+                            authored.as_ref(),
+                            &owns.of(&view.story.id, source),
+                        );
                         paragraph.list = effective_list(
                             &mut counters,
                             &properties,

@@ -1469,6 +1469,18 @@ impl PyWorkbook {
             .map_err(map_error)
     }
 
+    #[pyo3(signature = (sheet, range = None))]
+    fn data_validations_json(
+        &self,
+        sheet: &Bound<'_, PyAny>,
+        range: Option<&str>,
+    ) -> PyResult<String> {
+        let sheet = self.resolve_sheet(sheet)?;
+        self.inner
+            .data_validations_json(sheet, range)
+            .map_err(map_error)
+    }
+
     #[pyo3(signature = (query, *, case_sensitive = false, limit = None))]
     fn search_text_json(
         &self,

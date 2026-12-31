@@ -14,7 +14,7 @@ import pixels from './native-pixels';
 const dpr = 1;
 const zoom = 1;
 const scale = dpr * zoom;
-const documentCanvas = '[data-docx-worker-editor] [data-page-id][data-page-index="0"] canvas';
+const documentCanvas = '[data-docx-worker-editor] canvas[data-page-id][data-page-index="0"]';
 const demo = new URL('../../apps/demo/public/betteroffice-demo.docx', import.meta.url);
 
 type FontInputs = {

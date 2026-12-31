@@ -71,6 +71,7 @@ export type ProposalEdit =
       shapeId: string;
       adjustments: Record<string, number>;
     }
+  | { type: 'setShapeRotation'; slideId: string; shapeId: string; degrees: number }
   | { type: 'setSlideLayout'; slideId: string; layoutPartPath: string; mapping?: [string, number][] }
   | { type: 'setSlideBackground'; slideId: string; background: ShapeFill | null }
   | { type: 'setSlideNotes'; slideId: string; text: string };

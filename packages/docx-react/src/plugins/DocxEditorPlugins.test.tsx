@@ -4177,7 +4177,8 @@ for (const engine of ['DI', 'DL', 'DP'] as const) describe(`selection matrix ${e
         } else if (family === 'keyboard navigation') {
           fireEvent.keyDown(h.input(), { key: 'ArrowRight' });
         } else if (family === 'pointer') {
-          const target = h.view.container.querySelector<HTMLElement>('[data-page-index="0"] canvas, canvas[data-page-index="0"]')!;
+          // a pointer lands on the page box; the page bitmap sits beneath it in a layer that takes no pointer events
+          const target = h.view.container.querySelector<HTMLElement>('.canvas-page[data-page-index="0"]')!;
           expect(target).not.toBeNull();
           const root = h.view.container.querySelector<HTMLElement>(controller ? '[data-docx-worker-editor]' : '.paged-editor');
           expect(root).not.toBeNull();

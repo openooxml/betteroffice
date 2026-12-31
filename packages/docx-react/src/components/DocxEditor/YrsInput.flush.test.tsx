@@ -378,8 +378,8 @@ test.each([false, true])('held Tab replayed outside a table leaves document, sel
     view.rerender(inputFor(session, input, undefined, undefined, props));
     await act(async () => { await bounded(input.current!.flushPendingInput()); });
     expect(verticalMove).toHaveBeenCalledTimes(1);
-    const caret = { ...body, offset: 0 };
-    expect(session.selection()).toEqual({ anchor: caret, head: caret });
+    const textBehindTable = { ...body, offset: 1 };
+    expect(session.selection()).toEqual({ anchor: textBehindTable, head: textBehindTable });
     expect(session.cellSelection()).toBeNull();
     expect(session.encodeState()).toEqual(state);
     expect(session.version()).toBe(version);

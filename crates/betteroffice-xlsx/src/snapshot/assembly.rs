@@ -15,8 +15,8 @@ use crate::snapshot::wire::{ChunkKind, Reader, Writer, frame, unframe};
 use crate::snapshot::{SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult};
 
 use super::{
-    Arc, BTreeMap, ChartAnchor, ChartCache, HashMap, Mutex, PackageSlot, PreservedSheetState,
-    ProposalSet, SheetId, UndoStack, UpdateObservers, Workbook, WorkbookMode,
+    Arc, BTreeMap, ChartAnchor, ChartCache, HashMap, Mutex, OnceLock, PackageSlot,
+    PreservedSheetState, ProposalSet, SheetId, UndoStack, UpdateObservers, Workbook, WorkbookMode,
 };
 use crate::{CalculationOptions, CalculationResult, CellAddress};
 
@@ -92,7 +92,9 @@ impl Lineage {
             version_nonce,
             committed_changes,
             chart_cache: _,
+            source_sheet_names: _,
             conditional_cache: _,
+            print_cache: _,
             source_part_hashes: _,
             calculated_now: _,
         } = workbook;
@@ -426,7 +428,7 @@ impl WorkbookSnapshotEncoder {
         let mut transport = prefix;
         transport.extend_from_slice(&chunk[self.offset..end]);
         if kind != ChunkKind::End {
-            self.digest.update(&chunk[self.offset..end]);
+            crate::sha256::update(&mut self.digest, &chunk[self.offset..end]);
         }
         self.ordinals[index(kind)] += 1;
         if end == chunk.len() {
@@ -1173,7 +1175,7 @@ impl WorkbookSnapshotBuilder {
             fragment.received += block.len();
         }
         if kind != ChunkKind::End {
-            self.digest.update(bytes);
+            crate::sha256::update(&mut self.digest, bytes);
         }
         self.snapshot_id = Some(snapshot_id);
         self.ordinals[index(kind)] = ordinal
@@ -2141,7 +2143,9 @@ impl WorkbookSnapshotBuilder {
             version_nonce,
             committed_changes,
             chart_cache: Mutex::new(ChartCache::default()),
+            source_sheet_names: OnceLock::new(),
             conditional_cache: Mutex::default(),
+            print_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             calculated_now: None,
         });

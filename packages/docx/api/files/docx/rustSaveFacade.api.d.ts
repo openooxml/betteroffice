@@ -65,6 +65,17 @@ export interface RustParagraphIds {
         part: string;
         touched: number[];
     }>;
+    /** Page numbers an update changed, by the ordinal of their paragraph: written into the source part, every other byte of which stays. */
+    pageNumbers?: {
+        part: string;
+        sha256: string;
+        paragraphs: Array<[number, Array<{
+            code: string;
+            locked: boolean;
+            from: string;
+            to: string;
+        }>]>;
+    };
     /**
      * Story parts written as their source bytes with only some paragraphs
      * re-serialized: those whose `sourceOrdinal` is in `changed`, or whose
@@ -92,6 +103,7 @@ export interface RustParagraphIds {
             after: number;
         }>;
         removed?: number[];
+        replaced?: Array<[number, string]>;
         formatOnly?: number[];
     }>;
 }

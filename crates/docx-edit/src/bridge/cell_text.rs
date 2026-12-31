@@ -180,7 +180,9 @@ impl CellParagraph {
         self.values
     }
 
-    /// Seeded run attributes, or in a new cell the live ones plus the seeded size and font.
+    /// Seeded run attributes, or in a new cell the live ones plus the seeded size and font. Kept
+    /// out of `walk_story_chunks`, whose frame repeats for every nesting level.
+    #[inline(never)]
     pub(super) fn run_attrs(&self, cell: &CellText, attributes: Option<&Attrs>) -> Option<Attrs> {
         if self.live.contains_key("_originalRunBoundaries") {
             return None;

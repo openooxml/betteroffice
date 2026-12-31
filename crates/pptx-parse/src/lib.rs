@@ -20,6 +20,7 @@ mod table_style;
 #[doc(hidden)]
 pub mod test_counters;
 mod theme;
+mod timing;
 mod write;
 mod xml;
 
@@ -28,6 +29,8 @@ pub use comments::{
     Comment, CommentAuthor, CommentAuthorWrite, CommentFlavor, CommentSlide, CommentWrite,
     CommentsWrite,
 };
+#[doc(hidden)]
+pub use drawing::paragraph_without_runs;
 pub use drawing::text_paragraph_properties;
 pub use error::PptxError;
 pub use inventory::{

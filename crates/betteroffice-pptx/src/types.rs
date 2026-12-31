@@ -23,12 +23,12 @@ pub use pptx_edit::{
     EditError, EditOrigin, GradientFill, GradientStop as ModelGradientStop, HeaderFooterSettings,
     HistoryReceipt, InheritedGeometry, LineDraft, LineEnd, ParagraphSnapshot, PatternFill,
     PictureDraft, PresetShapeDraft, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
-    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeSnapshot, ShapeStroke, ShapeStrokeReceipt,
-    ShapeZOrderReceipt, SlideBackgroundReceipt, SlideDateText, SlideHeaderFooter,
-    SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSnapshot, StorySnapshot,
-    TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextAutofitMode, TextInsets,
-    TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch, TextStyle,
-    TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
+    ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
+    ShapeStroke, ShapeStrokeReceipt, ShapeZOrderReceipt, SlideBackgroundReceipt, SlideDateText,
+    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideReceipt, SlideSnapshot,
+    StorySnapshot, TableColumnWidth, TableEdit, TableInsertPosition, TableReceipt, TextAutofitMode,
+    TextInsets, TextParagraphDraft, TextReceipt, TextRunDraft, TextRunSnapshot, TextSearchMatch,
+    TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent,
     UpdateOrigin, UpdateSubscription,
 };
 pub use pptx_edit::{

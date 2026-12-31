@@ -712,12 +712,7 @@ fn encode_ops(
             checked_u32(data_offset + relative as usize, "data offset")?,
         );
     }
-    // Assemble once: prepending `prefix` to `out` in place would reallocate and
-    // copy the data section, then memmove it again to make room.
-    let mut frame = Vec::with_capacity(prefix.len().saturating_add(out.len()));
-    frame.extend_from_slice(&prefix);
-    frame.extend_from_slice(&out);
-    drop(out);
+    let mut frame = prepend(prefix, out);
 
     let total_len = u32::try_from(frame.len())
         .map_err(|_| "FrameDelta exceeds the v1 u32 byte-length limit".to_owned())?;
@@ -755,6 +750,14 @@ fn encode_ops(
     patch_u32(&mut frame, 72, list.contract_version.unwrap_or_default());
 
     Ok(frame)
+}
+
+/// Puts `head` in front of `data` in the data's own buffer. A second buffer
+/// exists only where the allocator cannot enlarge the first one in place.
+fn prepend(head: Vec<u8>, mut data: Vec<u8>) -> Vec<u8> {
+    data.reserve_exact(head.len());
+    data.splice(0..0, head);
+    data
 }
 
 struct PrepareOptions {
@@ -2177,6 +2180,20 @@ mod tests {
     use super::*;
     use docx_layout::display_list::DisplayList;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_head_goes_in_front_in_the_buffer_of_the_data() {
+        let mut roomy = Vec::with_capacity(64);
+        roomy.extend_from_slice(b"data section");
+        let before = roomy.as_ptr();
+        let frame = prepend(b"head".to_vec(), roomy);
+        assert_eq!(frame, b"headdata section");
+        assert_eq!(frame.as_ptr(), before);
+
+        let full = b"data section".to_vec().into_boxed_slice().into_vec();
+        assert_eq!(prepend(b"head".to_vec(), full), b"headdata section");
+        assert_eq!(prepend(Vec::new(), Vec::new()), b"");
+    }
 
     fn list(text: &str) -> DisplayList {
         list_pages(&[("P1", text)])
