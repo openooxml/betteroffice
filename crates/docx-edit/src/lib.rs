@@ -2374,9 +2374,16 @@ impl EditingDoc {
     }
 
     pub fn comment_anchors(&self, comment_id: &str) -> EditResult<Vec<CommentAnchor>> {
-        let txn = self.doc.transact();
+        self.comment_anchors_in(&self.doc.transact(), comment_id)
+    }
+
+    fn comment_anchors_in<T: ReadTxn>(
+        &self,
+        txn: &T,
+        comment_id: &str,
+    ) -> EditResult<Vec<CommentAnchor>> {
         let anchors = self
-            .comment_anchor_values(&txn, comment_id)?
+            .comment_anchor_values(txn, comment_id)?
             .ok_or_else(|| EditError::InvalidComment("anchors must be an array".into()))?;
         anchors.iter().map(decode_anchor).collect()
     }
@@ -2407,11 +2414,18 @@ impl EditingDoc {
     /// importer rebuilds content with unrelated CRDT identities. UndoManager keeps its scoped
     /// deleted items from GC while they remain on an undo/redo stack.
     pub fn resolve_comment(&self, comment_id: &str) -> EditResult<Vec<ResolvedCommentAnchor>> {
-        let anchors = self.comment_anchors(comment_id)?;
-        let txn = self.doc.transact();
-        anchors
+        self.resolve_comment_in(&self.doc.transact(), comment_id)
+    }
+
+    /// [`Self::resolve_comment`] inside an open transaction, for many comments at one moment.
+    pub(crate) fn resolve_comment_in<T: ReadTxn>(
+        &self,
+        txn: &T,
+        comment_id: &str,
+    ) -> EditResult<Vec<ResolvedCommentAnchor>> {
+        self.comment_anchors_in(txn, comment_id)?
             .into_iter()
-            .map(|anchor| resolve_comment_anchor(&txn, anchor))
+            .map(|anchor| resolve_comment_anchor(txn, anchor))
             .collect()
     }
 
@@ -3752,6 +3766,46 @@ mod tests {
             doc.has_live_comment_anchor("missing"),
             Err(EditError::CommentNotFound("missing".into()))
         );
+    }
+
+    #[test]
+    fn listed_comments_stand_where_each_one_is_found_alone() {
+        let doc = seed("One two three");
+        let ctx = EditCtx::local("Ada", DATE);
+        for index in [3, 3, 8] {
+            doc.split_paragraph(&ctx, Position::new("body", index), None)
+                .unwrap();
+        }
+        for (story, len) in [("body", 16), (HEADER, 6)] {
+            for start in 0..len {
+                for end in start + 1..=len {
+                    let range = StoryRange::new(story, start, end);
+                    doc.add_comment(&[range], "Ada", DATE, Any::Null).unwrap();
+                }
+            }
+        }
+        comment_across_stories(&doc);
+        let agree = |count: usize| {
+            PILCROW_DIFFS_BUILT.set(0);
+            let listed = doc.list_comments().unwrap();
+            assert_eq!(PILCROW_DIFFS_BUILT.get(), 2, "one walk for each story");
+            assert_eq!(listed.len(), count);
+            for comment in listed {
+                let alone: Vec<_> = doc
+                    .resolve_comment(&comment.id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|anchor| StoryRange::new(anchor.story, anchor.start, anchor.end))
+                    .map(|range| doc.loc_range_of(&range).unwrap())
+                    .collect();
+                assert_eq!(comment.ranges, alone, "comment {}", comment.id);
+            }
+        };
+        let count = 16 * 17 / 2 + 6 * 7 / 2 + 1;
+        agree(count);
+        doc.delete_range(&ctx, StoryRange::new("body", 2, 9))
+            .unwrap();
+        agree(count);
     }
 
     #[test]
