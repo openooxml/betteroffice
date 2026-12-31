@@ -224,6 +224,19 @@ const dropParagraph = (id: string): Edit => (session) => expect(session.applyEdi
 }).ok).toBe(true);
 const undo: Edit = (session) => expect(session.undo()).toBe(true);
 
+test('letters typed anew before a simple field take no run where nothing proves their place', async () => {
+  const cell = PARA('00000033', text('Cell'));
+  const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${cell}</w:tc></w:tr></w:tbl>`;
+  const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+  const source = docx(paragraph(text('a') + text('b', FIT) + FIELDS['a simple field']) + table);
+  for (const before of [
+    (session: YrsSession) => void session.setCellShading({ anchor: at, head: at }, 'FFFF00'),
+    (session: YrsSession) => void session.splitParagraph({ story: 'body', paraId: PARAGRAPH, offset: 3 }),
+  ]) {
+    expect((await save(source, [before, replace(0, 2, 'xb')])).body).not.toContain(FIT);
+  }
+});
+
 test('a citation keeps its data when letters of two formats are replaced in front of a simple field', async () => {
   const line = text('a') + text('b', '<w:b/>') + FIELDS['a simple field'] + FIELDS['a field with data'];
   expect(await saved(line, replace(0, 2, 'X'))).toContain('QUFB');

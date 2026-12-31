@@ -318,6 +318,16 @@ fn source_with_gained_breaks<'s>(
     Some((Cow::Owned(written), true))
 }
 
+/// Whether the paragraph `xml` holds marks that [`Marks::admit`] compares one by one. The model may
+/// write such a mark twice or leave it out, and the paragraph is written anew then.
+#[doc(hidden)]
+pub fn holds_counted_marks(xml: &str) -> bool {
+    marks(xml).is_none_or(|marks| {
+        !(marks.comments.is_empty() && marks.permissions.is_empty() && marks.ids.is_empty())
+            || marks.footnote_refs + marks.endnote_refs > 0
+    })
+}
+
 fn marks(xml: &str) -> Option<Marks> {
     let mut marks = Marks::default();
     let mut offset = 0;

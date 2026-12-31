@@ -5264,8 +5264,8 @@ impl EditingDoc {
                             (seeded.markers(&was.markers), live.markers(&now.markers))
                         });
                         let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
-                        // The story's next paragraph may stand behind a table. One with a comment's
-                        // mark or a tracked change is also written where a break in front moves.
+                        // The story's next paragraph may stand behind a table. One with marks the save
+                        // counts is also written where a break in front moves.
                         let next_changes = || {
                             let last = spliced.paragraphs.last().map_or(0, |(last, _)| *last);
                             !steady
@@ -5277,9 +5277,9 @@ impl EditingDoc {
                                         let key = part.backed.get(&at)?.first()?;
                                         let (next, _) = seeded_units.get(key.as_str())?;
                                         (*next == story).then(|| {
-                                            source_paragraph(at).is_none_or(|xml| {
-                                                xml.contains(":comment") || xml.contains(":author")
-                                            }) || live_units
+                                            source_paragraph(at).is_none_or(
+                                                docx_parse::serializer::holds_counted_marks,
+                                            ) || live_units
                                                 .get(key.as_str())
                                                 .is_none_or(|(_, now)| !now.markers.is_empty())
                                         })
@@ -5373,30 +5373,31 @@ impl EditingDoc {
                                         widths,
                                     )
                                 };
-                                let proof = (unsure
-                                    && story == live_story
-                                    && !context.stays_with_the_part())
-                                .then(proof)
-                                .flatten();
-                                match (proof, by_text) {
-                                    (None, by_text) => by_text,
-                                    (Some(proof), by_text) => {
-                                        let proof = match shown.as_ref() {
+                                let stays = unsure && context.stays_with_the_part();
+                                let proof =
+                                    (unsure && story == live_story && (by_text.is_ok() || !stays))
+                                        .then(proof)
+                                        .flatten()
+                                        .map(|proof| match shown.as_ref() {
                                             Some((was, now)) => was.proof(now, &proof),
                                             None => proof,
-                                        };
-                                        use crate::paragraph_patch_plan as plan;
-                                        // Its text decides unless a unit it keeps stood elsewhere.
-                                        if by_text.as_ref().is_ok_and(|by| plan::agrees(by, &proof))
-                                        {
-                                            by_text
-                                        } else {
-                                            plan::diff_positioned_paragraph(
-                                                seeded, live, context, &proof,
-                                            )
-                                            .map_err(|placed| by_text.err().unwrap_or(placed))
-                                        }
+                                        });
+                                use crate::paragraph_patch_plan as plan;
+                                match (by_text, proof) {
+                                    (Ok(patch), _) if !unsure => Ok(patch),
+                                    // Its text decides where each unit it keeps stood there.
+                                    (Ok(patch), Some(proof)) if plan::agrees(&patch, &proof) => {
+                                        Ok(patch)
                                     }
+                                    (by_text, Some(proof)) if !stays => {
+                                        plan::diff_positioned_paragraph(
+                                            seeded, live, context, &proof,
+                                        )
+                                        .map_err(|placed| by_text.err().unwrap_or(placed))
+                                    }
+                                    (by_text, _) => Err(by_text
+                                        .err()
+                                        .unwrap_or_else(|| plan::unproven_paragraph(ordinal))),
                                 }
                             }
                         };

@@ -188,12 +188,16 @@ describe('with a page break in the document', () => {
   test.each([
     ['a letter typed again', text('aa') + LINE, 'a', 1],
     ['a letter behind a field', text('ab') + LINE + FIELD, 'X', 4],
-  ])('%s leaves the page break in front of a tracked format once', async (_name, line, letter, offset) => {
-    for (const parting of ['<w:br/>', '<w:tab/>']) {
-      const next = `<w:r><w:rPr><w:b/><w:rPrChange w:id="1" w:author="A"><w:rPr/></w:rPrChange></w:rPr><w:t>a</w:t>${parting}<w:t>b</w:t></w:r>`;
-      const saved = await save(lines(line + PAGE, next), (session, at) => void session.insertText(at(0, offset), letter));
-      expect(count(saved).breaks).toBe(1);
+  ])('%s leaves the page break in front of marks the save counts once', async (_name, line, letter, offset) => {
+    const tracked = (parting: string, author: string) =>
+      `<w:r><w:rPr><w:b/><w:rPrChange w:id="1"${author}><w:rPr/></w:rPrChange></w:rPr><w:t>a</w:t>${parting}<w:t>b</w:t></w:r>`;
+    const typed: Edit = (session, at) => void session.insertText(at(0, offset), letter);
+    for (const next of [tracked('<w:br/>', ' w:author="A"'), tracked('<w:tab/>', ' w:author="A"'), tracked('<w:br/>', '')]) {
+      expect(count(await save(lines(line + PAGE, next), typed)).breaks).toBe(1);
     }
+    const saved = await save(lines(line + PAGE, `<w:permStart w:id="5" w:edGrp="everyone"/>${text('Free')}<w:permEnd w:id="5"/>`), typed);
+    expect(count(saved).breaks).toBeLessThanOrEqual(1);
+    expect(saved).toContain('<w:permStart w:id="5" w:edGrp="everyone"/>');
   });
 
   const twice: Edit = (session, at) => void session.insertText(at(0, 3), 'b');

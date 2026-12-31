@@ -876,9 +876,12 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
                 if !field_atom(before.get(walk.cursor)?) {
                     return None;
                 }
+                let last = element.child_elements().last();
+                if last.is_some_and(|child| child.name != "w:r") {
+                    return None;
+                }
                 walk.cursor += 1;
-                let results = element.child_elements().filter(|child| child.name == "w:r");
-                walk.push(results.last());
+                walk.push(last);
             }
             "w:pPr"
             | "w:proofErr"
@@ -949,8 +952,8 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
     let mut walk = Walk::default();
     let _ = visit(document.root()?, before, &mut walk);
     Some(SourceRuns {
+        end: walk.runs.last().map_or(0, |(units, _)| units.end),
         runs: walk.runs,
-        end: walk.cursor,
     })
 }
 
