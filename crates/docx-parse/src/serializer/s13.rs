@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -239,11 +239,24 @@ pub fn write_docx_s13_parts_with_complete_changes(
     original_parts: &[(String, Vec<u8>)],
     source: Option<&[u8]>,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_docx_s13_parts_with_used_patches(request, original_parts, source)
+        .map(|(bytes, report, _)| (bytes, report))
+}
+
+type SaveWithPatches = (Vec<u8>, S13SaveReport, BTreeMap<String, BTreeSet<u32>>);
+
+/// For betteroffice-agents, no promise.
+#[doc(hidden)]
+pub fn write_docx_s13_parts_with_used_patches(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+) -> Result<SaveWithPatches, ParseError> {
     let mode = WriteMode {
         complete_changes: true,
         ..WriteMode::default()
     };
-    write_parts_with_report(request, original_parts, source, mode)
+    write_parts_with_patches(request, original_parts, source, mode)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -260,6 +273,16 @@ fn write_parts_with_report(
     source: Option<&[u8]>,
     mode: WriteMode,
 ) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+    write_parts_with_patches(request, original_parts, source, mode)
+        .map(|(bytes, report, _)| (bytes, report))
+}
+
+fn write_parts_with_patches(
+    request: S13SaveRequest,
+    original_parts: &[(String, Vec<u8>)],
+    source: Option<&[u8]>,
+    mode: WriteMode,
+) -> Result<SaveWithPatches, ParseError> {
     let limits = save_limits();
     let depth = crate::nesting::scan_package(original_parts, true);
     crate::nesting::with_nesting_stack(depth, move || {
@@ -304,6 +327,7 @@ pub(crate) fn write_json_with_report(
                 WriteMode::default(),
             )
         })
+        .map(|(bytes, report, _)| (bytes, report))
         .map_err(|error| error.to_string())
     })
 }
@@ -380,7 +404,7 @@ fn write_parts(
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
     mode: WriteMode,
-) -> Result<(Vec<u8>, S13SaveReport), ParseError> {
+) -> Result<SaveWithPatches, ParseError> {
     request.determinism.validate()?;
     let mut budget = crate::xml::ParseBudget::new(&limits);
     let document_path = crate::relationships::office_document_path(original_parts, &mut budget)?;
@@ -438,7 +462,7 @@ fn write_package(
     depth: usize,
     body_source_ordinals: Option<&BodySourceOrdinals>,
     mode: WriteMode,
-) -> Result<(Vec<u8>, S13SaveReport), WriteError> {
+) -> Result<SaveWithPatches, WriteError> {
     let original_parts = package.original;
     let complete_changes = mode.complete_changes;
     let comment_ids: HashSet<_> = request
@@ -569,7 +593,7 @@ fn write_package(
         package.set_text("word/document.xml", patched);
         update_core_part(&request.options, &mut package, context.now());
         let bytes = rezip_package(&package, source)?;
-        return Ok((bytes, context.take_report()));
+        return Ok((bytes, context.take_report(), context.patched_paragraphs));
     }
     let relationships: IndexMap<_, _> = request.relationship_entries.iter().cloned().collect();
     let projected = request.paragraph_ids.is_some();
@@ -596,7 +620,8 @@ fn write_package(
                 .ok_or_else(|| save_error("unsafe section XML patch"))?;
             package.set_text("word/document.xml", patched);
             update_core_part(&request.options, &mut package, &request.determinism.now);
-            return Ok((rezip_package(&package, source)?, S13SaveReport::default()));
+            let bytes = rezip_package(&package, source)?;
+            return Ok((bytes, S13SaveReport::default(), BTreeMap::new()));
         }
     }
     apply_paragraph_id_assignments(&mut request, &paragraph_ids, &relationships, &package)?;
@@ -1073,7 +1098,7 @@ fn write_package(
     number_copied_groups(&mut package);
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
-    Ok((bytes, context.take_report()))
+    Ok((bytes, context.take_report(), context.patched_paragraphs))
 }
 
 /// The part a save of the whole body names its paragraphs' source ordinals for, with them, when
@@ -2626,6 +2651,7 @@ impl StoryParts<'_> {
             }
             for reason in reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(&reason) {
+                    patched.remove(&ordinal);
                     record_kept(
                         context,
                         &kept,
@@ -2638,6 +2664,11 @@ impl StoryParts<'_> {
                 } else {
                     count_replace(context, &part.part, 0, &reason)?;
                 }
+            }
+            if !model_only && !patched.is_empty() {
+                context
+                    .patched_paragraphs
+                    .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
                 xml: spliced,
@@ -2686,6 +2717,7 @@ impl StoryParts<'_> {
             }
             for reason in &reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(reason) {
+                    patched.remove(&ordinal);
                     record_kept(
                         context,
                         &kept,
@@ -2696,6 +2728,11 @@ impl StoryParts<'_> {
                         dropped,
                     );
                 }
+            }
+            if !model_only && !patched.is_empty() {
+                context
+                    .patched_paragraphs
+                    .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
                 xml: replaced,

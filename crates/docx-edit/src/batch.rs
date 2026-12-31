@@ -30,8 +30,8 @@ use crate::ops::utf16_len;
 use crate::read_types::Anchor;
 use crate::seed::{Restoration, SourceMetadata, is_closed_pageref};
 use crate::target::{
-    EditTextView, ParagraphTarget, ParagraphView, SearchScope, Selection, StoryView, TextRange,
-    TextTarget, Views, comment_spans, field_result_blocks,
+    AtomKind, EditTextView, ParagraphTarget, ParagraphView, SearchScope, Selection, StoryView,
+    TextRange, TextTarget, Views, comment_spans, field_result_blocks,
 };
 use crate::{
     EditCtx, EditError, EditResult, EditingDoc, FormatPolicy, Position, StoryRange, UndoSession,
@@ -1485,6 +1485,27 @@ fn plan_selection<T: ReadTxn>(
             ));
         }
         if paragraph.has_atom_in(start, end) {
+            if let Some(atom) = paragraph
+                .atoms
+                .iter()
+                .find(|atom| (start..end).contains(&atom.offset))
+            {
+                let kind = match atom.kind {
+                    AtomKind::LineBreak => "a line break",
+                    AtomKind::Image => "an image",
+                    AtomKind::ContentControl => "a content control",
+                    AtomKind::NoteReference => "a note reference",
+                    AtomKind::Field => "a field",
+                    AtomKind::Other => "an inline object",
+                };
+                return Err(unsupported(
+                    format!(
+                        "the range includes {kind} at offset {}; replacing or deleting inline atoms is not supported, end the range before it or start after it",
+                        atom.offset
+                    ),
+                    &requested,
+                ));
+            }
             return Err(unsupported(
                 "replacing or deleting inline atoms is not supported",
                 &requested,

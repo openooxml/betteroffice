@@ -247,7 +247,7 @@ pub struct DefinedNamesResult {
 }
 
 /// A data validation rule and the cells it covers. Relative references in its
-/// formulas are read from the first cell of `ranges`.
+/// formulas are read from the top left corner of the rectangle around `ranges`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataValidationInfo {

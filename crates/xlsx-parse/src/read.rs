@@ -1146,10 +1146,7 @@ fn parse_worksheet(
 }
 
 fn parse_auto_filter(data: &[u8]) -> Result<Option<xlsx_model::AutoFilter>, ParseError> {
-    if !data
-        .windows(b"autoFilter".len())
-        .any(|window| window == b"autoFilter")
-    {
+    if memchr::memmem::find(data, b"autoFilter").is_none() {
         return Ok(None);
     }
     let template = crate::package::XmlTemplate::capture(data)?;
@@ -1201,6 +1198,9 @@ fn parse_conditional_formats(
     data: &[u8],
     dxfs: &[DifferentialFormat],
 ) -> Result<Vec<ConditionalFormatting>, ParseError> {
+    if memchr::memmem::find(data, b"conditionalFormatting").is_none() {
+        return Ok(Vec::new());
+    }
     let bom = crate::xml::utf8_bom_len(data);
     let mut reader = reader(data);
     let mut depth = 0usize;
