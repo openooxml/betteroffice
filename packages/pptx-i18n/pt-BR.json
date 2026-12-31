@@ -195,6 +195,7 @@
     "backgroundChanged": "Plano de fundo alterado",
     "slideHidden": "Slide ocultado",
     "slideShown": "Slide exibido",
+    "transitionChanged": "Transição alterada",
     "rowInserted": "Linha inserida",
     "rowDeleted": "Linha excluída",
     "columnInserted": "Coluna inserida",

@@ -5,14 +5,14 @@ import { imageSize } from 'image-size';
 import { pptxBatchSchema, pptxProposalEditSchema, type PptxAgentBatch, type PptxAgentEdit, type PptxProposalEdit } from './pptx-schema';
 import { slideChanges } from './pptx-changes';
 import { loadPptxFonts, pptxFontFaces, pptxThemeFonts, renderPptxSlide, type PptxThemeFonts } from './pptx-render';
-import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeFill, ShapeSnapshot, SlideSnapshot, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
+import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeFill, ShapeSnapshot, SlideSnapshot, SlideTransition, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
 import { DocumentToolError, unknownMatchError, type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { initialize, integer, plainText, PrototypeDocument, textWindow, unwrap, type PrototypeOptions, type AgentProposal } from './prototype';
 
 /** What a slide proposal changes. The texts are empty where no text changes; `before` and `after` hold only what differs, in the words of `pptx_outline` and `pptx_read_slide`. */
 export interface SlideTextChange { ref: string; slide: number; story: string; start: number; oldText: string; newText: string; kind?: 'content' | 'inserted' | 'deleted' | 'moved' | 'resized' | 'reordered' | 'changed' | 'layout' | 'background' | 'hidden' | 'shown'; before?: SlideChangeState; after?: SlideChangeState; slideId?: string; beforeIndex?: number | null; afterIndex?: number | null }
 interface SlideChangeState {
-  title?: string; layoutId?: string | null; layoutName?: string | null; background?: ShapeFill | null;
+  title?: string; layoutId?: string | null; layoutName?: string | null; background?: ShapeFill | null; transition?: SlideTransition | null;
   placeholders?: { shape: string; layoutPlaceholder: string }[];
   name?: string; type?: ShapeSnapshot['kind']; geometry?: string | null; position?: { points: Partial<Rectangle> };
   rotationDeg?: number; flipH?: boolean; flipV?: boolean;

@@ -153,7 +153,7 @@ explicit null indices.
 Edit objects support `replaceText`, `formatText`, `setParagraphAlignment`,
 `setStoryParagraphs`, `setShapeRect`, `setShapeFill`, `setShapeStroke`,
 `setShapeAdjust`, `setShapeRotation`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
-`setSlideHidden`, `addTextBox`, `addShape`, `addPicture`, `addTable`, `removeShape`, `groupShapes`, `ungroupShapes`, `insertSlide`,
+`setSlideTransition`, `addTextBox`, `addShape`, `addPicture`, `addTable`, `removeShape`, `groupShapes`, `ungroupShapes`, `insertSlide`, `setSlideHidden`,
 `duplicateSlide`, `moveSlide`, `deleteSlide`, `reorderShape`, `insertTableRow`, `deleteTableRow`,
 `insertTableColumn`, and `deleteTableColumn`. Table edits use `slideId`, `shapeId`,
 and a zero-based `index`. Inserts require `position` (`before` or `after`) and accept

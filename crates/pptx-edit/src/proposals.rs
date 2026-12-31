@@ -9,8 +9,8 @@ use crate::staging::Adoption;
 use crate::{
     CommentSnapshot, DeckSession, DeckSnapshot, EditCtx, EditError, LineDraft, PictureDraft,
     PresetShapeDraft, ShapeDraft, ShapeFill, ShapeRect, ShapeSnapshot, ShapeStroke,
-    TableColumnWidth, TableDraft, TableInsertPosition, TextParagraphDraft, TextStyle,
-    TextStylePatch,
+    SlideTransition, TableColumnWidth, TableDraft, TableInsertPosition, TextParagraphDraft,
+    TextStyle, TextStylePatch,
 };
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -193,6 +193,11 @@ pub enum ProposalEdit {
     SetSlideHidden {
         slide_id: String,
         hidden: bool,
+    },
+    SetSlideTransition {
+        slide_id: String,
+        #[serde(deserialize_with = "crate::batch::nullable")]
+        transition: Option<SlideTransition>,
     },
 }
 
@@ -556,7 +561,13 @@ impl DeckSession {
 
     pub fn proposal_preview_session(&self, id: &str) -> ProposalResult<DeckSession> {
         let proposal = self.preview_proposal(id)?.proposal;
-        Ok(self.preview_edits(&proposal.edits, true)?.session)
+        let mut session = self.preview_edits(&proposal.edits, true)?.session;
+        // no session adopts it, so it has to ask for this release itself
+        session.staged = false;
+        if session.newer.get() {
+            session.raise_version()?;
+        }
+        Ok(session)
     }
 
     pub fn accept_proposal(&self, id: &str, force: bool) -> ProposalResult<ProposalAcceptance> {
@@ -655,6 +666,7 @@ impl DeckSession {
                             | ProposalEdit::SetSlideLayout { .. }
                             | ProposalEdit::SetSlideBackground { .. }
                             | ProposalEdit::SetSlideHidden { .. }
+                            | ProposalEdit::SetSlideTransition { .. }
                             | ProposalEdit::InsertTableRow { .. }
                             | ProposalEdit::DeleteTableRow { .. }
                             | ProposalEdit::InsertTableColumn { .. }
@@ -910,6 +922,7 @@ fn resolve_edit(
         | ProposalEdit::SetSlideLayout { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. }
         | ProposalEdit::SetSlideHidden { slide_id, .. }
+        | ProposalEdit::SetSlideTransition { slide_id, .. }
         | ProposalEdit::AddTextBox { slide_id, .. }
         | ProposalEdit::AddShape { slide_id, .. }
         | ProposalEdit::AddLine { slide_id, .. }
@@ -1292,6 +1305,12 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
         } => {
             session.set_slide_background(&context, slide_id, background.as_ref())?;
         }
+        ProposalEdit::SetSlideTransition {
+            slide_id,
+            transition,
+        } => {
+            session.set_slide_transition(&context, &[slide_id], transition.as_ref())?;
+        }
         ProposalEdit::SetSlideNotes { slide_id, text } => {
             session.set_slide_notes(&context, slide_id, text)?
         }
@@ -1413,6 +1432,7 @@ fn target(
         | ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
         | ProposalEdit::SetSlideHidden { slide_id, .. }
+        | ProposalEdit::SetSlideTransition { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. } => Ok((slide_id.clone(), None)),
     }
 }
@@ -1496,6 +1516,12 @@ fn changes_for(
         let earlier: Option<&ProposalChange> = changes.get(&(slide_id.clone(), shape_id.clone()));
         let slide_content =
             earlier.is_some_and(|change| change.kind == Some(ProposalChangeKind::Content));
+        let transition = |deck: &DeckSnapshot| {
+            let slide = deck.slides.iter().find(|slide| slide.id == slide_id);
+            slide.and_then(|slide| slide.transition.clone())
+        };
+        let other_transition = matches!(edit, ProposalEdit::SetSlideTransition { .. })
+            && transition(before) != transition(after);
         // the notes are the text of a slide, and hiding it leaves them alone
         let (old_text, new_text) = match edit {
             ProposalEdit::SetSlideHidden { .. } if earlier.is_none() => Default::default(),
@@ -1508,6 +1534,7 @@ fn changes_for(
                     (None, Some(_), Some(_)) => Some(ProposalChangeKind::Inserted),
                     (Some(_), None, Some(_)) => Some(ProposalChangeKind::Deleted),
                     _ if slide_content
+                        || other_transition
                         || matches!(
                             edit,
                             ProposalEdit::SetSlideLayout { .. }
@@ -1810,6 +1837,7 @@ fn stale_targets(
                 | ProposalEdit::SetSlideLayout { .. }
                 | ProposalEdit::SetSlideBackground { .. }
                 | ProposalEdit::SetSlideHidden { .. }
+                | ProposalEdit::SetSlideTransition { .. }
         ) {
             continue;
         }
@@ -1837,6 +1865,14 @@ fn stale_targets(
                     .map_or(Some(slide_id.as_str()), |id| id.as_deref()),
                 true,
             ),
+            ProposalEdit::SetSlideTransition { slide_id, .. } => {
+                if let Some(before) = original(slide_id)
+                    && live(slide_id).map(|slide| &slide.transition) != Some(&before.transition)
+                {
+                    stale.insert(slide_id.clone());
+                }
+                continue;
+            }
             ProposalEdit::SetSlideBackground { slide_id, .. } => {
                 if let Some(before) = original(slide_id)
                     && live(slide_id).map(|slide| effective_background(package, slide))
