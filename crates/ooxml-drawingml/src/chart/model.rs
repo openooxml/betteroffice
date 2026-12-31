@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::GeometryPathCommand;
+
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
@@ -63,6 +65,54 @@ pub struct ChartUserShape {
     pub line: Option<ChartLine>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<ChartShapeText>,
+    /// `a:avLst` guide values that replace the preset's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adjustments: Vec<(String, f64)>,
+    /// `a:custGeom` paths in fractions of the shape's box.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<GeometryPathCommand>,
+    /// `a:xfrm/@rot`, clockwise.
+    #[serde(default, skip_serializing_if = "is_zero_angle")]
+    pub rotation_deg: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_h: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_v: bool,
+    /// Whether the line starts and ends with an arrow head.
+    #[serde(default, skip_serializing_if = "is_no_arrow")]
+    pub arrows: [bool; 2],
+}
+
+impl ChartUserShape {
+    /// An empty rectangle at `anchor`.
+    pub fn at(anchor: ChartUserShapeAnchor) -> Self {
+        Self {
+            anchor,
+            bounds: None,
+            geometry: None,
+            fill: None,
+            line: None,
+            text: None,
+            adjustments: Vec::new(),
+            path: Vec::new(),
+            rotation_deg: 0.0,
+            flip_h: false,
+            flip_v: false,
+            arrows: [false; 2],
+        }
+    }
+}
+
+fn is_zero_angle(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_no_arrow(arrows: &[bool; 2]) -> bool {
+    *arrows == [false, false]
 }
 
 /// `cdr:relSizeAnchor` or `cdr:absSizeAnchor`. Positions are fractions of the
@@ -100,6 +150,9 @@ pub struct ChartShapeText {
     pub insets_emu: [f64; 4],
     /// `a:bodyPr/@wrap` is not `none`.
     pub wrap: bool,
+    /// `a:bodyPr/@upright`: the text stays level when its shape is turned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upright: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -122,6 +175,39 @@ pub struct ChartShapeRun {
     pub text: String,
     #[serde(default, skip_serializing_if = "ChartTextProperties::is_empty")]
     pub style: ChartTextProperties,
+    /// An equation, which the run draws in place of its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formula: Option<ShapeFormula>,
+}
+
+/// An equation already laid out, in pixels from its left edge and baseline.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShapeFormula {
+    pub width: f64,
+    pub ascent: f64,
+    pub depth: f64,
+    pub items: Vec<ShapeFormulaItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ShapeFormulaItem {
+    /// `y` is the baseline.
+    Text {
+        text: String,
+        x: f64,
+        y: f64,
+        size: f64,
+        width: f64,
+        italic: bool,
+        bold: bool,
+    },
+    Rule {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
 }
 
 /// A `c:manualLayout` that places a chart part as fractions of the frame.
