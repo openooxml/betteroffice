@@ -1,6 +1,6 @@
 import {
   HOST_FONT_MAX_BYTES, type DefaultFontFace, type DefaultFontInstallRequest, type FontFaceLookup, type FontFaceLoadRequest,
-} from '../../../../shared/pptxDefaultFonts';
+} from '@betteroffice/shared/pptxDefaultFonts';
 
 export function createCommandFontInstallation(send: (request: DefaultFontInstallRequest, transfer: Transferable[]) => void) {
   let nextId = 0;

@@ -3,7 +3,7 @@ import { useTranslation } from '../../i18n';
 import { MaterialSymbol } from '../ui/Icons';
 import { useDisabledDescription } from '../ui/disabledDescription';
 import { EDITING_MODES, type EditorMode } from './internals/editing-modes';
-import { happenedIn } from '../../../../../shared/react-toolbar/treeEvents';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 export function EditingModeDropdown({
   mode,

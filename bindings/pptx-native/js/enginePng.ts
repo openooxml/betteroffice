@@ -1,4 +1,4 @@
-import { PngExportError } from '../../../shared/office-session/pngExportError';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
 import { slidePngRequest } from '../../../packages/pptx/src/render/png';
 import type { PptxEnginePngOptions, PptxPngEngine } from '../../../packages/pptx/src/wasm/enginePng';
 import { fontFaceBytes } from '../../../packages/pptx/src/wasm/fontFaceBytes';

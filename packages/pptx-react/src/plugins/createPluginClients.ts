@@ -1,12 +1,12 @@
-import { gestureFor, pluginActivationId } from '../../../../shared/plugin-host/gesture';
+import { gestureFor, pluginActivationId } from '@betteroffice/shared/plugin-host/gesture';
 import type {
   PptxEditRefusal,
   PptxEditRequest,
   PptxEditResult,
   PresentationHandle,
 } from '@betteroffice/pptx';
-import { grantsCommand, grantsEditBatch, grantsWrite } from '../../../../shared/plugin-host/grants';
-import type { InvocationRefusal, PluginInvocation } from '../../../../shared/plugin-host/runtime';
+import { grantsCommand, grantsEditBatch, grantsWrite } from '@betteroffice/shared/plugin-host/grants';
+import type { InvocationRefusal, PluginInvocation } from '@betteroffice/shared/plugin-host/runtime';
 import {
   UNAVAILABLE_PPTX_COMMANDS,
   type PptxCommandController,

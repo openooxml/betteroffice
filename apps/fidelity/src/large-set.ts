@@ -1,4 +1,4 @@
-import { parseLargeSetSummary } from '../../../shared/large-set';
+import { parseLargeSetSummary } from '@betteroffice/shared/large-set';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const escapeCell = (value: string) => escape(value.replaceAll('&nbsp;', '\u00a0'));

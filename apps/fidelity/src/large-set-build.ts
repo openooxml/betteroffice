@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { assertNumberedMatchesAggregate, parseCompactNumbered } from '../../../scripts/office-quality/numbered-data.mjs';
 import { filterLargeImages, validateLargeImagesScope } from '../../../scripts/office-quality/large-images-scope.mjs';
 import { largeSetTables } from '../../../scripts/office-quality/readme.mjs';
-import { parseLargeSet } from '../../../shared/large-set';
+import { parseLargeSet } from '@betteroffice/shared/large-set';
 import { largeSummary } from './large-summary';
 
 const readmePath = new URL('../../../README.md', import.meta.url);

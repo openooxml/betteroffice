@@ -1,9 +1,9 @@
-import { connectorHit, containsConnector } from '../../../../shared/bentConnectorHit';
-import { lineBreakOffsets, offsetPastLine } from '../../../../shared/pptxLineBreaks';
-import { isTextPlaceholderType } from '../../../../shared/pptxPlaceholders';
+import { connectorHit, containsConnector } from '@betteroffice/shared/bentConnectorHit';
+import { lineBreakOffsets, offsetPastLine } from '@betteroffice/shared/pptxLineBreaks';
+import { isTextPlaceholderType } from '@betteroffice/shared/pptxPlaceholders';
 import type { HitTestResult, PositionedTextLine, SlideDisplayList, SlidePrimitive, TextBoxPrimitive } from '../types';
 import type { PresentationCommandFrame, PresentationCommandMotion, PresentationCommandSelected, PresentationCommandSelection } from './commandProtocol';
-import { caretColumnOffset, graphemeBoundaries, verticalCaretMove, wordBoundary } from '../../../../shared/textSelection';
+import { caretColumnOffset, graphemeBoundaries, verticalCaretMove, wordBoundary } from '@betteroffice/shared/textSelection';
 
 export interface CommandRect { x: number; y: number; width: number; height: number }
 

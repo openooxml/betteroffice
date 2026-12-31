@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { missingWorkerRenderCapabilities } from '../../../shared/office-session/render/workerCapabilities';
+import { missingWorkerRenderCapabilities } from '@betteroffice/shared/office-session/render/workerCapabilities';
 import type {
   WorkerSessionProps, XlsxAsyncEditorProps, XlsxEditorProps, XlsxLegacyEditorProps,
   XlsxWorkerEditorProps, XlsxWorkerViewerProps,

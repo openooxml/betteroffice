@@ -1,11 +1,11 @@
-import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import { createSessionClient } from '../../../../shared/office-session/client';
-import type { Checkpoint } from '../../../../shared/office-session/commands/types';
-import { createWorkerTransport, type SessionTransport } from '../../../../shared/office-session/transport';
+import { getFontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import { createSessionClient } from '@betteroffice/shared/office-session/client';
+import type { Checkpoint } from '@betteroffice/shared/office-session/commands/types';
+import { createWorkerTransport, type SessionTransport } from '@betteroffice/shared/office-session/transport';
 import { createSessionWorker } from './sessionWorker';
-import { SessionFailure } from '../../../../shared/office-session/types';
-import { warnSaveWarnings } from '../../../../shared/office-session/saveWarnings';
-import { isWorkbookCalculationContextCommand, isValidWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
+import { warnSaveWarnings } from '@betteroffice/shared/office-session/saveWarnings';
+import { isWorkbookCalculationContextCommand, isValidWorkbookCalculationContext } from '@betteroffice/shared/office-session/workbookCalculationContext';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from './client';
 import type { CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookSharedCommand } from './commandProtocol';
 import { sampleCalculationContext } from './calculationClock';

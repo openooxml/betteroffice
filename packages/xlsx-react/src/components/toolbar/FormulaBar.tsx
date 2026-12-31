@@ -6,7 +6,7 @@ import {
   toolbarFieldStyle,
   toolbarTheme,
   useFocusRing,
-} from '../../../../../shared/react-toolbar/theme';
+} from '@betteroffice/shared/react-toolbar/theme';
 import { useTranslation } from '../../i18n';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../../sheetLimits';
 

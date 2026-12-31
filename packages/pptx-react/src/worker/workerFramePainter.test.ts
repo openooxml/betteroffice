@@ -1,11 +1,11 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import type { SlideDisplayList } from '@betteroffice/pptx';
-import type { PptxRenderReply, PptxWorkerRenderClient } from '../../../../shared/office-session/render/pptxWorkerRender';
+import type { PptxRenderReply, PptxWorkerRenderClient } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
 import { commandFrameRaster, retainCommandFrameRaster } from './commandFramePainter';
 import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { createCommandFrameImages } from './commandFramePainter';
-import { slideRasterCache } from '../../../../shared/office-session/render/pptxSlideRaster';
+import { slideRasterCache } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
 import { createLocalEchoPainter } from './localEchoPainter';
 import type { PeerlessConfirmedFrame, PeerlessViewSnapshot } from './peerlessViewStore';
 

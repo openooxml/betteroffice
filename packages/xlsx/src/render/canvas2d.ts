@@ -7,7 +7,7 @@
  * no allocation of app state and no reads back from the canvas.
  */
 
-import type { CellScriptFamilies, ScriptFontDisplayList } from '../../../../shared/office-session/xlsxScriptFonts';
+import type { CellScriptFamilies, ScriptFontDisplayList } from '@betteroffice/shared/office-session/xlsxScriptFonts';
 import type {
   DisplayList,
   DrawCmd,

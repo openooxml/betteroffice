@@ -1,7 +1,7 @@
-import type { TextPiece } from '../../../../shared/office-session/xlsxTextRuns';
+import type { TextPiece } from '@betteroffice/shared/office-session/xlsxTextRuns';
 import { wrapSpans } from './wrap';
 
-export { hasRightToLeft, runPieces, type PaintedTextRun, type TextPiece } from '../../../../shared/office-session/xlsxTextRuns';
+export { hasRightToLeft, runPieces, type PaintedTextRun, type TextPiece } from '@betteroffice/shared/office-session/xlsxTextRuns';
 
 /**
  * The pieces of each line a wrapped command paints, split where its lines break; `measure` gives the width of part of

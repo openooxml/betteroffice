@@ -30,7 +30,7 @@ import { registeredWorkerProposalAuthority, hasEditorWorkerProposalRounds } from
 import type { DocxEditorProps, DocxEditorSaveInfo } from '../../DocxEditor';
 import { useTranslation } from '../../../i18n';
 import { useFailedSaveNotice } from '../internals/useFailedSaveNotice';
-import { isWorkerEngineTrap } from '../../../../../../shared/office-session/trap';
+import { isWorkerEngineTrap } from '@betteroffice/shared/office-session/trap';
 import type { DocxImageInsert, DocxSaveOutcome } from './useDocxCommands';
 
 const INSERT_IMAGE_MAX_WIDTH_PX = 612;

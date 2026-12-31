@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react';
 
 import { useTranslation } from '../i18n';
 import { Z_INDEX } from '../styles/zIndex';
-import { happenedIn } from '../../../../shared/react-toolbar/treeEvents';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 export interface InlineHeaderFooterEditorProps {
   position: 'header' | 'footer';

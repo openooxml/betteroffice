@@ -99,11 +99,11 @@ import { geometryMatchesDocument, type PeerlessFrameGeometry, type PeerlessViewI
 import { useTranslation } from '../../../i18n';
 import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { visibleViewport } from '../../../plugins/geometry';
-import { createSelectionSettle } from '../../../../../../shared/plugin-host/selectionSettle';
-import { useAutosave } from '../../../../../../shared/autosave/useAutosave';
+import { createSelectionSettle } from '@betteroffice/shared/plugin-host/selectionSettle';
+import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
+import { trackFocus } from '@betteroffice/shared/plugin-host/focusTracker';
 import { EditorLoadError } from '../../DocxEditorHelpers';
-import { isEngineLoadError, markEngineLoadError } from '../../../../../../shared/office-session/engineLoad';
-import { trackFocus } from '../../../../../../shared/plugin-host/focusTracker';
+import { isEngineLoadError, markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { subscribeSelectionActivity } from '../../../plugins/selectionIdentity';
 
 const reloadPage = () => globalThis.location?.reload();
@@ -1695,3 +1695,4 @@ function AutosaveBridge({ props, controller, document, ready, readOnly }: {
   }, document);
   return null;
 }
+

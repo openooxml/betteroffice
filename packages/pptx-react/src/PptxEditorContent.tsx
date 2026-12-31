@@ -1,7 +1,7 @@
-import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
-import { isEngineTrap } from '../../../shared/office-session/trap';
-import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
-import { lineBreakOffsets, offsetPastLine } from '../../../shared/pptxLineBreaks';
+import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '@betteroffice/shared/clipboard-picture';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
+import { lineBreakOffsets, offsetPastLine } from '@betteroffice/shared/pptxLineBreaks';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
 import { installBrowserFonts, useFontWarning, useStableFonts as useStableFontFaces } from './fontFaces';
@@ -3946,3 +3946,4 @@ function isCharacter(input: KeyInput): boolean {
 function isEditingKey(input: KeyInput): boolean {
   return EDITING_KEYS.has(input.key) || isCharacter(input);
 }
+

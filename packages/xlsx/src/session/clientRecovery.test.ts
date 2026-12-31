@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { createWorkbookSessionRecovery, workbookRecoveryBackend, WorkbookRecoveryReplayError } from './clientRecovery';
 
 function admit(recovery: ReturnType<typeof createWorkbookSessionRecovery>, seq: number) {

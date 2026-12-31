@@ -1,7 +1,7 @@
 import { beforeAll, expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import type { CommandStatus, WorkbookAck, WorkbookCommand } from '@betteroffice/xlsx/worker';
-import { isTransferResult } from '../../../../shared/office-session/protocol';
+import { isTransferResult } from '@betteroffice/shared/office-session/protocol';
 import { createWorkbookCommandState } from '../../../xlsx/src/session/commandHandlers';
 import { createWorkbookCommandHost } from '../../../xlsx/src/session/commandHost';
 import { numbersWorkbook } from '../../../xlsx/src/session/testHelpers';

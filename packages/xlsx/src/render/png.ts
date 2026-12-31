@@ -1,8 +1,8 @@
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { fontUnavailable, installPngFaces, pngFontKey, pngFontSet, type PngFontFace, type PngRunFont } from '../../../../shared/office-session/pngFonts';
-import { textScripts } from '../../../../shared/office-session/textScripts';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { fontUnavailable, installPngFaces, pngFontKey, pngFontSet, type PngFontFace, type PngRunFont } from '@betteroffice/shared/office-session/pngFonts';
+import { textScripts } from '@betteroffice/shared/office-session/textScripts';
 import { untilAborted } from './untilAborted';
-import { textWithNumberFormatParts } from '../../../../shared/office-session/xlsxTextRuns';
+import { textWithNumberFormatParts } from '@betteroffice/shared/office-session/xlsxTextRuns';
 import type { DisplayList, TextCmd } from '../display-list/types';
 import { MAX_PNG_PIXELS, MAX_PNG_SIDE } from '../wasm/pngResolve';
 import { paintDisplayList } from './canvas2d';

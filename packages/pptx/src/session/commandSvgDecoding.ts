@@ -1,5 +1,5 @@
-import { isHostMessage } from '../../../../shared/office-session/protocol';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
 import {
   decodeSvgImage, MAX_IMAGE_DIMENSION, MAX_SVG_BYTES, rasterizeAndCloseBitmap, rasterizeImage, setImageDecodeScale,
 } from '../render/browserImage';

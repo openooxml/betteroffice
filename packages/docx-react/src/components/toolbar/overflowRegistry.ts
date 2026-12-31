@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef } from 'react';
-import type { OverflowMenuEntry } from '../../../../../shared/react-toolbar/OverflowMenu';
+import type { OverflowMenuEntry } from '@betteroffice/shared/react-toolbar/OverflowMenu';
 
 /** A control's representation in the overflow menu. */
 export interface OverflowSource {

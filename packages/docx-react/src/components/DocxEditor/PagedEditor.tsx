@@ -15,7 +15,7 @@
  */
 
 import { type ParagraphScroll } from './internals/paragraphScroll';
-import { docxInputText } from '../../../../../shared/docxText';
+import { docxInputText } from '@betteroffice/shared/docxText';
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
 import type { CSSProperties } from 'react';

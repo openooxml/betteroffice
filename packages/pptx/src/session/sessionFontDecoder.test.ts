@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
+import type { FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
 import { decodeLargeFacesOutsideEngine } from './sessionFontDecoder';
 
 const decoded = (mark: number) => ({ font: new Uint8Array([mark]).buffer });

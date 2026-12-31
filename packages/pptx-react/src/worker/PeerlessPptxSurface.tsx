@@ -1,6 +1,6 @@
-import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
-import { useAutosave } from '../../../../shared/autosave/useAutosave';
-import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
+import { useAutosave } from '@betteroffice/shared/autosave/useAutosave';
+import { isEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { initialPptxZoom } from '../initialPptxZoom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, MouseEvent, PointerEvent, RefObject } from 'react';
@@ -23,7 +23,7 @@ import type { TranslationKey } from '@betteroffice/pptx-i18n';
 import { useTranslation } from '../i18n';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
 import { useCommandShortcuts } from '../commands/useCommandShortcuts';
-import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
+import { isKeyReleasedFromInput, takeClipboardGesture } from '@betteroffice/shared/keyboard/nativeGesture';
 import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
 import { PluginDock, useDockArea } from '../plugins/PluginPanels';
 import { PluginOverlays } from '../plugins/PluginOverlays';
@@ -751,3 +751,4 @@ const styles: Record<string, CSSProperties> = {
   canvas: { display: 'block', touchAction: 'none' },
   slideCanvas: { display: 'block', background: '#ffffff', boxShadow: '0 8px 32px rgba(27, 39, 61, 0.2)', touchAction: 'none' },
 };
+

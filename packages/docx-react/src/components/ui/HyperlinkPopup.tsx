@@ -10,7 +10,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from
 import type { CSSProperties } from 'react';
 import { toast } from 'sonner';
 import { useTranslation } from '../../i18n';
-import { happenedIn } from '../../../../../shared/react-toolbar/treeEvents';
+import { happenedIn } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 // ============================================================================
 // TYPES

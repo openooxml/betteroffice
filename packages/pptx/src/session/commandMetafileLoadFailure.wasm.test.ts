@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { metafileWasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
 import { initWasm } from '../wasm/loader';

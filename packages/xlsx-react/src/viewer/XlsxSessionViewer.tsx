@@ -1,4 +1,4 @@
-import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
+import { isEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { copiedSelection, selectionDataRequest, selectionHidden, selectionMerges } from '../selectionData';
 import {
   buildA11yGrid, cellAtPoint, chartRegionAtPoint, extendTo, hyperlinkAtCell,

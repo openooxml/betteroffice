@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { missingWorkerRenderCapabilities, type WorkerRenderCapability } from '../../../../../../shared/office-session/render/workerCapabilities';
+import { missingWorkerRenderCapabilities, type WorkerRenderCapability } from '@betteroffice/shared/office-session/render/workerCapabilities';
 import type { DocxEditorProps } from '../../DocxEditor';
 import { LEGACY_SYNC_API_PROP } from '../peerless/contracts';
 

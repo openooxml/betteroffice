@@ -1,4 +1,4 @@
-import { isTiff } from '../../../../shared/media';
+import { isTiff } from '@betteroffice/shared/media';
 import { rasterImageSize, type ImageSize } from './imageSize';
 
 /** @internal */

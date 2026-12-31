@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { MAX_AWARENESS_PAYLOAD_BYTES } from "../../../shared/collaboration-limits";
+import { MAX_AWARENESS_PAYLOAD_BYTES } from "@betteroffice/shared/collaboration-limits";
 import { decodeMessages } from "../../../packages/docx/src/collaboration/protocol";
 import * as Y from "yjs";
 import { documentFrame, rehydrate } from "./fixtures";

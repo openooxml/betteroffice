@@ -1,4 +1,4 @@
-import { xlsxClearEdits, xlsxVisibleRowRuns } from '../../../shared/office-session/xlsxVisibleRowRuns';
+import { xlsxClearEdits, xlsxVisibleRowRuns } from '@betteroffice/shared/office-session/xlsxVisibleRowRuns';
 import { normalizeRange, selectionKeyReducer } from '@betteroffice/xlsx';
 import type {
   CellAddr, CellInputEdit, CellRange, Direction, GridMeta, KeyInput, MergedRange, Selection, SelectionData, SelectionHidden,

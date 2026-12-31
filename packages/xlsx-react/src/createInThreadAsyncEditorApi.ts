@@ -6,7 +6,7 @@ import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { guardAsyncEditorApi } from './worker/guardAsyncEditorApi';
 import { XlsxCommandAdmissionError, xlsxCommandController } from './commands/createXlsxCommandStore';
 import { commandReason } from './commands/evaluate';
-import { copyWorkbookCalculationContext } from '../../../shared/office-session/workbookCalculationContext';
+import { copyWorkbookCalculationContext } from '@betteroffice/shared/office-session/workbookCalculationContext';
 import { hasLoneSurrogate } from './mediaPath';
 
 export function createInThreadAsyncEditorApi(

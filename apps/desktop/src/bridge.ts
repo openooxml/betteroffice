@@ -1,4 +1,4 @@
-import type { Format } from "../../../shared/editor-host/Editor";
+import type { Format } from "@betteroffice/shared/editor-host/Editor";
 import { t } from "./i18n";
 
 export type { Format };

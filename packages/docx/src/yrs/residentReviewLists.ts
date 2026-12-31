@@ -1,4 +1,4 @@
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import { yrsIdToNumericId } from '../layout/render/yrsSidebarProjection';
 import type { TrackedChangeEntry } from '../utils/comments';
 import type { YrsRevisionInfo, YrsStorySegment } from './index';

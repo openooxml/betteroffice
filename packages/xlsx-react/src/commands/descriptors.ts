@@ -9,9 +9,9 @@ import type {
 import {
   normalizeChord as normalizeHostChord,
   parseChord,
-} from '../../../../shared/keyboard/chords';
+} from '@betteroffice/shared/keyboard/chords';
 
-export { formatChord, isMacPlatform, matchesChord } from '../../../../shared/keyboard/chords';
+export { formatChord, isMacPlatform, matchesChord } from '@betteroffice/shared/keyboard/chords';
 
 /** `chord` in canonical form, or null; contributed chords name `Mod`, never a physical `Ctrl`. */
 export function normalizeChord(chord: string): string | null {

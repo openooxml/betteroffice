@@ -2,7 +2,7 @@ import enJson from '../en.json';
 import {
   createT as createSharedT,
   deepMerge as mergeLocale,
-} from '../../../shared/i18n/runtime';
+} from '@betteroffice/shared/i18n/runtime';
 
 export type LocaleStrings = typeof en;
 export type LocaleCode = 'en';

@@ -11,9 +11,9 @@ import type { ResidentCommentInsertionRange } from './residentCommentProjection'
 import type { DocxToolbarMetadata } from './residentToolbarMetadata';
 import type { LayoutMetaV1 } from './layoutMeta';
 import type { DocxSavedDocument } from './saveYrsDocx';
-import type { Checkpoint } from '../../../../shared/office-session/commands/types';
-import type { ReplyError } from '../../../../shared/office-session/protocol';
-import type { SessionFailureCode } from '../../../../shared/office-session/types';
+import type { Checkpoint } from '@betteroffice/shared/office-session/commands/types';
+import type { ReplyError } from '@betteroffice/shared/office-session/protocol';
+import type { SessionFailureCode } from '@betteroffice/shared/office-session/types';
 import type {
   DocxCommandAck,
   DocxCommandEnvelope,

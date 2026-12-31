@@ -17,7 +17,7 @@ import {
 } from '../../index';
 import { createDocxCommandController } from '../../commands/createDocxCommandStore';
 import { testBinding } from '../../commands/testing';
-import { loadMenuList } from '../../../../../shared/react-toolbar/menuListLoader';
+import { loadMenuList } from '@betteroffice/shared/react-toolbar/menuListLoader';
 
 await loadMenuList();
 

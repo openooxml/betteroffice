@@ -1,7 +1,7 @@
-import { HOST_FONT_MAX_BYTES } from '../../../shared/pptxDefaultFonts';
-import { decodeWoff2AppFace } from '../../../shared/woff2AppFace';
+import { HOST_FONT_MAX_BYTES } from '@betteroffice/shared/pptxDefaultFonts';
+import { decodeWoff2AppFace } from '@betteroffice/shared/woff2AppFace';
 
-export { isWoff2 } from '../../../shared/woff2AppFace';
+export { isWoff2 } from '@betteroffice/shared/woff2AppFace';
 
 export const fontOptionsDeadline = {
   start(ms: number, expire: () => void) {

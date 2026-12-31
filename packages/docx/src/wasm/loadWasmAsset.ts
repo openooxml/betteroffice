@@ -21,8 +21,8 @@
  * package established the pattern).
  */
 
-import { fetchWasm } from '../../../../shared/office-session/fetchWasm';
-import { readWasmSync as readAssetSync } from '../../../../shared/office-session/readWasmAsset';
+import { readWasmSync as readAssetSync } from '@betteroffice/shared/office-session/readWasmAsset';
+import { fetchWasm } from '@betteroffice/shared/office-session/fetchWasm';
 
 export type WasmSyncInput = BufferSource | WebAssembly.Module;
 export type WasmAsyncInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -307,3 +307,4 @@ export function createWasmModuleState(options: {
     },
   };
 }
+

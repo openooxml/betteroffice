@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
-import { PICTURE_FRAME_RESERVE_BYTES, pictureFitsCollaborationFrame } from '../../../../shared/collaboration-limits';
+import { PICTURE_FRAME_RESERVE_BYTES, pictureFitsCollaborationFrame } from '@betteroffice/shared/collaboration-limits';
 import { MAX_UPDATE_BYTES, createResidentDocxCommandHooks } from './residentCommandActions';
 import { createResidentCollaboration, readResidentPresence } from './residentCollaboration';
 import { createYrsSession } from './index';

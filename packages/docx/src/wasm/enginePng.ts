@@ -1,9 +1,9 @@
-import { GlyphCache } from '../../../../shared/glyphCache';
+import { GlyphCache } from '@betteroffice/shared/glyphCache';
 import { createCanvasImageResolver } from '../layout/render/canvasImageResolver';
 import { rasterizeDisplayPageToBackBuffer, type PageCanvasBuffer } from '../layout/render/canvasBackend';
 import { canvasPngAvailable, canvasUnavailable, fontUnavailable, pagePngRequest, type DocxPngOptions } from '../layout/render/png';
-import type { PngPictureUnavailableReason, PngSkippedEffectKind, PngUnavailablePicture } from '../../../../shared/office-session/pngExportError';
-import { DEFAULT_STRICT_PICTURES, strictPicturesError } from '../../../../shared/office-session/strictPictures';
+import type { PngPictureUnavailableReason, PngSkippedEffectKind, PngUnavailablePicture } from '@betteroffice/shared/office-session/pngExportError';
+import { DEFAULT_STRICT_PICTURES, strictPicturesError } from '@betteroffice/shared/office-session/strictPictures';
 import type { DisplayList, DisplayPage, DisplayPrimitive } from '../layout/render/displayList';
 import { skippedEffectKinds } from './engineEdit';
 

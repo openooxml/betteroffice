@@ -1,5 +1,5 @@
 import type { YrsLoc, YrsSession } from './index';
-import { changeBeside } from '../../../../shared/office-session/docxReview';
+import { changeBeside } from '@betteroffice/shared/office-session/docxReview';
 import type { TrackedChangeEntry } from '../utils/comments';
 import {
   createYrsSidebarProjection,

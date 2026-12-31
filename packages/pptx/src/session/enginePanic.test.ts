@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
-import { SessionFailure } from '../../../../shared/office-session';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
+import { SessionFailure } from '@betteroffice/shared/office-session';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
 import { engineKind } from '../wasm/engine';
 import * as wasm from '../wasm/loader';
 import { createPresentationSession } from './client';

@@ -1,5 +1,5 @@
-import { commentLiveness } from '../../../../shared/office-session/docxReview';
-import type { PngUnavailablePicture } from '../../../../shared/office-session/pngExportError';
+import { commentLiveness } from '@betteroffice/shared/office-session/docxReview';
+import type { PngUnavailablePicture } from '@betteroffice/shared/office-session/pngExportError';
 import { DocxSectionError, type SectionInfo } from './sections';
 import { formattingFailure } from './formattingError';
 import { PARAGRAPH_PATCH_WRITER_VERSION, paragraphPatchWriterVersionWire } from '../docx/parseWasm';

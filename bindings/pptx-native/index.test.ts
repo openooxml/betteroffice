@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, spyOn, test } from 'bun:test';
-import { copyDecodedFace, fontBytes } from '../../shared/office-session/fontDecoder';
+import { copyDecodedFace, fontBytes } from '@betteroffice/shared/office-session/fontDecoder';
 
 const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const wasmManifest = JSON.parse(readFileSync(new URL('../../packages/pptx/package.json', import.meta.url), 'utf8'));

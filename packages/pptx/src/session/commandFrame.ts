@@ -1,7 +1,7 @@
 import { metafileImageBytes } from '../render/browserImage';
-import { transferable, type TransferResult } from '../../../../shared/office-session/protocol';
-import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
-import { graphemeBoundaries } from '../../../../shared/textSelection';
+import { transferable, type TransferResult } from '@betteroffice/shared/office-session/protocol';
+import { MAX_TIFF_BYTES, isTiff } from '@betteroffice/shared/media';
+import { graphemeBoundaries } from '@betteroffice/shared/textSelection';
 import type { ShapeRect, SlideDisplayList, SlidePrimitive } from '../types';
 import {
   decodeTiffImage, presentationDisplayListJson, presentationShapeRectPreview, type PresentationHandle,

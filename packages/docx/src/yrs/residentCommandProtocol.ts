@@ -1,4 +1,4 @@
-import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
+import type { PipeCommandPayload } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { DocxEditRequest, DocxEditResult, DocxTextRange } from './edits';
 import type { DisplayListRect } from '../layout/render/displayListQueries';
 import type { DocxFontEnvironment, DocxFontEnvironmentSnapshot } from './residentFontEnvironment';
@@ -18,9 +18,9 @@ import type {
   FrameEnvelope,
   RecoveryHooks,
   WorkerEditSessionOptions,
-} from '../../../../shared/office-session/commands/types';
-import type { TransferResult } from '../../../../shared/office-session/protocol';
-import type { MethodHandlers, MethodPolicies } from '../../../../shared/office-session/types';
+} from '@betteroffice/shared/office-session/commands/types';
+import type { TransferResult } from '@betteroffice/shared/office-session/protocol';
+import type { MethodHandlers, MethodPolicies } from '@betteroffice/shared/office-session/types';
 import type { ColorValue } from '../types/colors';
 import type { Comment } from '../types/content';
 import type {

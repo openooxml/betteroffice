@@ -1,5 +1,5 @@
 import { decodeStateVector, decodeUpdate, diffUpdate, encodeStateVectorFromUpdate, mergeUpdates } from "yjs";
-import { MAX_AWARENESS_PAYLOAD_BYTES } from "../../../shared/collaboration-limits";
+import { MAX_AWARENESS_PAYLOAD_BYTES } from "@betteroffice/shared/collaboration-limits";
 
 const TOP_LEVEL_SYNC = 0;
 const TOP_LEVEL_AWARENESS = 1;

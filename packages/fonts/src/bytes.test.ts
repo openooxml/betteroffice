@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from 'bun:test';
-import { withinTestBudget } from '../../../shared/office-session/testing/loadBudget';
+import { withinTestBudget } from '@betteroffice/shared/office-session/testing/loadBudget';
 import { readFontAsset } from './asset';
 import { readFontBytes } from './bytes';
 import { spyOnFontFetch } from './fontFetch.test-support';

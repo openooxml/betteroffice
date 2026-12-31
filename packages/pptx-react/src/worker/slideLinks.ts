@@ -1,7 +1,7 @@
 import type { MouseEvent } from 'react';
 import type { SlideDisplayList, SlidePrimitive, TextBoxPrimitive, TextLinkTarget } from '@betteroffice/pptx';
 import { hitGeometry } from '@betteroffice/pptx/worker';
-import { sanitizeHref } from '../../../../shared/safeHref';
+import { sanitizeHref } from '@betteroffice/shared/safeHref';
 import { localPoint, type SlidePoint } from '../interactions';
 import { pluginGeometryIndex } from '../plugins/geometry';
 import type { PptxLink } from '../PptxEditor';

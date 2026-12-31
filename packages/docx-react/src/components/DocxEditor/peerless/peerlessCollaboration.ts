@@ -3,7 +3,7 @@ import { attachCollaborationPipe, createAsyncCollaborationReplica, type AsyncRep
 import type { ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import { flushAdmittedInput, type PeerlessInputAdmission } from './inputAdmission';
-import type { PipeOutput } from '../../../../../../shared/collaboration-pipe/protocol';
+import type { PipeOutput } from '@betteroffice/shared/collaboration-pipe/protocol';
 
 const owned = (update: Uint8Array): ArrayBuffer =>
   update.buffer instanceof ArrayBuffer && update.byteOffset === 0 && update.byteLength === update.buffer.byteLength

@@ -1,6 +1,6 @@
-import { WorkerFontModuleUnavailableError } from '../../../../shared/office-session/optionalFontPacks';
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
-import { deferReply, transferable } from '../../../../shared/office-session/protocol';
+import { WorkerFontModuleUnavailableError } from '@betteroffice/shared/office-session/optionalFontPacks';
+import { PngExportError } from '@betteroffice/shared/office-session/pngExportError';
+import { deferReply, transferable } from '@betteroffice/shared/office-session/protocol';
 
 /** @internal */
 export function pngExportReply(rendered: Promise<Uint8Array>) {

@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
-import type { ShortcutIssue } from '../../../../shared/keyboard/resolve';
+import type { ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
 import {
   armClipboardGesture,
   disarmClipboardGesture,
   releaseKeyFromInput,
-} from '../../../../shared/keyboard/nativeGesture';
+} from '@betteroffice/shared/keyboard/nativeGesture';
 import type { PptxCommandController } from './createPptxCommandStore';
 import { isMacPlatform, isPluginCommandId, normalizeChord } from './descriptors';
-import { matchesChord } from '../../../../shared/keyboard/match';
+import { matchesChord } from '@betteroffice/shared/keyboard/match';
 import { pluginEventStore } from './pluginEvents';
 import { defaultShortcutTable, shortcutOwner, shortcutTable } from './shortcutTable';
 import { CLIPBOARD_IDS, inputKeepsChord, resolvePptxShortcuts, type PptxShortcuts } from './shortcuts';

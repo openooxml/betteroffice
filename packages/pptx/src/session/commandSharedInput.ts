@@ -1,4 +1,4 @@
-import type { CommandTicket } from '../../../../shared/office-session/commands/types';
+import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
 import type {
   PresentationCommandAck, PresentationCommandBasis, PresentationCommandClient, PresentationCommandIntent,
 } from './commandProtocol';

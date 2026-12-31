@@ -6,12 +6,12 @@ import {
   isPropertyAssignment, isStringLiteral, ScriptTarget, type Node,
 } from 'typescript';
 import { engineKind } from '../wasm/engine';
-import { OFFICE_SESSION_SILENCE_MS } from '../../../../shared/office-session/client';
-import { ENGINE_SILENCE_MS, isEngineLoadError } from '../../../../shared/office-session/engineLoad';
-import { isClientMessage } from '../../../../shared/office-session/protocol';
+import { isClientMessage } from '@betteroffice/shared/office-session/protocol';
+import { OFFICE_SESSION_SILENCE_MS } from '@betteroffice/shared/office-session/client';
+import { ENGINE_SILENCE_MS, isEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import {
   mainThreadWasmSpies, sessionWasmFactory, type WasmTestWorker,
-} from '../../../../shared/office-session/testing/wasmWorker';
+} from '@betteroffice/shared/office-session/testing/wasmWorker';
 
 type Client = typeof import('./client');
 let factory: Awaited<ReturnType<typeof sessionWasmFactory<Client>>>;
@@ -399,3 +399,4 @@ describe.skipIf(engineKind === 'native')('workbook session wasm reuse', () => {
     }
   });
 });
+

@@ -1,8 +1,8 @@
-import { createSessionHost } from '../../../../shared/office-session/host';
-import { transferable } from '../../../../shared/office-session/protocol';
-import { createScopeTransport, type SessionScope } from '../../../../shared/office-session/transport';
-import type { MethodHandlers, MethodPolicies } from '../../../../shared/office-session/types';
-import { packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
+import { createSessionHost } from '@betteroffice/shared/office-session/host';
+import { transferable } from '@betteroffice/shared/office-session/protocol';
+import { createScopeTransport, type SessionScope } from '@betteroffice/shared/office-session/transport';
+import type { MethodHandlers, MethodPolicies } from '@betteroffice/shared/office-session/types';
+import { packagedWasmInput } from '@betteroffice/shared/office-session/readWasmAsset';
 import { wasmAssetUrl } from '../wasm/asset';
 import { initWasm, openDiagram, type DiagramHandle } from '../wasm/loader';
 import {

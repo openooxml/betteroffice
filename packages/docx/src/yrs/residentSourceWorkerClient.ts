@@ -1,13 +1,13 @@
 import { ResidentEngineWorkerClient, ResidentWorkerCutKeptError, ResidentWorkerFailureError, takePreloadedResidentEngineWorker,
   type ResidentEngineWorkerPort, type ResidentEngineWorkerFrame } from './residentEngineWorkerClient';
-import { isCommandAck } from '../../../../shared/office-session/commands/types';
+import { isCommandAck } from '@betteroffice/shared/office-session/commands/types';
 import { validateResidentSource, type DocxSourceOpenRequest, type DocxSourcePreviewOptions } from './residentSource';
 import type { DocxFontEnvironmentEvent } from './residentFontEnvironment';
 import type { WasmModuleMemory } from '../wasm/loadWasmAsset';
 import type { DocxEngineWorkerResponse } from './residentEngineWorkerProtocol';
 import type { Document } from '../types/document';
 import { retainEmbeddedFontFaces } from '../utils/embeddedFonts';
-import { isFontPackRequest } from '../../../../shared/office-session/optionalFontPacks';
+import { isFontPackRequest } from '@betteroffice/shared/office-session/optionalFontPacks';
 import type { DocxSvgMedia } from './residentCommandProtocol';
 
 export interface DocxEngineWorkerSourceOpened {

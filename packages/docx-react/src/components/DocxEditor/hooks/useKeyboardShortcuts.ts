@@ -4,14 +4,14 @@ import { isMacPlatform, matchesChord } from '../../../commands/descriptors';
 import type { DocxCommandController } from '../../../commands/createDocxCommandStore';
 import type { DocxShortcuts } from '../../../commands/shortcuts';
 import type { DocxCommandId } from '../../../commands/types';
-import type { ShortcutIssue } from '../../../../../../shared/keyboard/resolve';
+import type { ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
 import {
   armClipboardGesture,
   disarmClipboardGesture,
   releaseKeyFromInput,
-} from '../../../../../../shared/keyboard/nativeGesture';
+} from '@betteroffice/shared/keyboard/nativeGesture';
 import type { PagedEditorRef } from '../PagedEditor';
-import { targetFrom } from '../../../../../../shared/react-toolbar/treeEvents';
+import { targetFrom } from '@betteroffice/shared/react-toolbar/treeEvents';
 
 /** Commands whose shortcuts also work while a text field inside the editor has focus. */
 const FIELD_COMMANDS: ReadonlySet<DocxCommandId> = new Set(['save', 'open', 'find', 'replace']);

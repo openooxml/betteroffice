@@ -21,10 +21,10 @@ import initWasmModule, {
 } from './engine';
 import type { Direction, SelectionData } from '../selection/types';
 import type { InitInput } from './generated/xlsx_wasm.js';
-import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
-import { warnSaveWarnings, type SaveResult, type SaveWarning } from '../../../../shared/office-session/saveWarnings';
-import { cellScriptFontRequests } from '../../../../shared/office-session/xlsxScriptFonts';
+import { copyDecodedFace, fontBytes, type FontDecoder } from '@betteroffice/shared/office-session/fontDecoder';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
+import { warnSaveWarnings, type SaveResult, type SaveWarning } from '@betteroffice/shared/office-session/saveWarnings';
+import { cellScriptFontRequests } from '@betteroffice/shared/office-session/xlsxScriptFonts';
 
 export const decodeFontFace: FontDecoder = async (bytes, { codec, dict, maxOutput }) => {
   await initWasm();
@@ -32,7 +32,7 @@ export const decodeFontFace: FontDecoder = async (bytes, { codec, dict, maxOutpu
     dict === undefined ? undefined : fontBytes(dict), maxOutput));
 };
 import { wasmAssetUrl } from './asset';
-import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
+import { packagedWasmError, packagedWasmInput } from '@betteroffice/shared/office-session/readWasmAsset';
 import { pngFontReaders, workbookPngFonts } from './pngDisplayList';
 import { renderPng as renderEnginePng, type XlsxPngEngine } from './enginePng';
 import { pngDisplayList, resolvePngTarget } from './pngResolve';

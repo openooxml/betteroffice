@@ -4,7 +4,7 @@ import type {
   HorizontalAlignment,
   VerticalAlignment,
 } from '../Toolbar';
-import { ToolbarSymbol } from '../../../../../shared/react-toolbar/icons';
+import { ToolbarSymbol } from '@betteroffice/shared/react-toolbar/icons';
 import {
   borderAll,
   borderBottom,
@@ -22,7 +22,7 @@ import {
   verticalAlignBottom,
   verticalAlignCenter,
   verticalAlignTop,
-} from '../../../../../shared/react-toolbar/symbols';
+} from '@betteroffice/shared/react-toolbar/symbols';
 
 const BORDER_SYMBOLS: Record<BorderPreset, string> = {
   all: borderAll,

@@ -1,8 +1,8 @@
-import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
+import type { PipeCommandPayload } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { AwarenessCursor } from '../collaboration/types';
 import { DEFAULT_MAX_FRAME_BYTES, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../collaboration/validation';
-import { SessionFailure } from '../../../../shared/office-session/types';
-import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
+import { isWorkbookCalculationContextCommand } from '@betteroffice/shared/office-session/workbookCalculationContext';
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
@@ -12,7 +12,7 @@ import {
 } from './commandProtocol';
 import { resolveWorkbookToolbar } from './commandToolbar';
 import { applyWorkbookReplayOp, findStructureEdit, hasLayoutEdit, workbookReplayRefused, type WorkbookReplayMethod, type WorkbookReplayOp } from './replay';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 
 const STATUS_CACHE_SIZE = 256;
 const FORMAT_TOKEN_CACHE_SIZE = 64;

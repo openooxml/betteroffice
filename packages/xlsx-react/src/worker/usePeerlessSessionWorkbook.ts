@@ -20,7 +20,7 @@ import { XlsxAsyncApiSyncAccessError, XlsxWorkerSessionFailedError } from './wor
 import { editableWorkbookSessionBackend } from './workbookSessionBackend';
 import type { EditableSessionWorkbookProps, EditableWorkbookSessionOptions } from './useEditableSessionWorkbook';
 import { xlsxSessionPaint, xlsxSessionPaintEnabled, xlsxSessionPaintOf,
-  type XlsxSessionPaint } from '../../../../shared/office-session/xlsxSessionPaint';
+  type XlsxSessionPaint } from '@betteroffice/shared/office-session/xlsxSessionPaint';
 
 interface SessionWorkbookOptions {
   backend: 'legacy' | 'peerless';

@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from 'bun:test';
-import type { PipeOp, PipeOutput } from '../../../../shared/collaboration-pipe/protocol';
-import type { PipeArrival } from '../../../../shared/collaboration-pipe/worker';
+import type { PipeOp, PipeOutput } from '@betteroffice/shared/collaboration-pipe/protocol';
+import type { PipeArrival } from '@betteroffice/shared/collaboration-pipe/worker';
 import { attachCollaborationPipe, createAsyncCollaborationReplica } from './asyncReplica';
 import { validAwarenessCursor } from './awareness';
 import { CollaborationProvider, providerArrival } from './provider';

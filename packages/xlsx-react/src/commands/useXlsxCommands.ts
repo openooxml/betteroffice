@@ -12,8 +12,8 @@ import type {
   WorkbookHandle,
   XlsxSheetEntry,
 } from '@betteroffice/xlsx';
-import type { TFunction, TranslationKey, Translations } from '@betteroffice/xlsx-i18n';
-import { isEngineTrap } from '../../../../shared/office-session/trap';
+import type { TFunction, Translations, TranslationKey } from '@betteroffice/xlsx-i18n';
+import { isEngineTrap } from '@betteroffice/shared/office-session/trap';
 import type { BorderStyle, MergeAction } from '../components/Toolbar';
 import type { XlsxCommandBinding, XlsxCommandController } from './createXlsxCommandStore';
 import {
@@ -668,3 +668,4 @@ export function useXlsxCommandBinding(
     controller.refresh();
   });
 }
+

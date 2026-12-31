@@ -1,4 +1,4 @@
-import { usePluginGestures } from '../../../../../shared/plugin-host/usePluginGestures';
+import { usePluginGestures } from '@betteroffice/shared/plugin-host/usePluginGestures';
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import type { SectionProperties, TabStop } from '@betteroffice/docx/types/document';

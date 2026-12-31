@@ -1,7 +1,7 @@
 export type { BundledFontFace } from '@betteroffice/fonts';
 export type { PptxBundledFont } from './bundledFonts';
-export type { FontFaceRequest } from '../../../shared/fontFaceRequest';
-export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '../../../shared/autosave/autosave';
+export type { FontFaceRequest } from '@betteroffice/shared/fontFaceRequest';
+export type { AutosaveInfo, AutosavePolicy, AutosaveState } from '@betteroffice/shared/autosave/autosave';
 export { PptxEditor, PptxWorkerEditorChunkLoadError } from './PptxEditor';
 export type { PptxAsyncEditorApi, PptxAsyncEditorAccess } from './worker/createPeerlessEditorApi';
 export type { PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
@@ -65,8 +65,8 @@ export type {
   PptxShortcutId,
   PptxShortcuts,
 } from './commands/shortcuts';
-export type { ShortcutChord } from '../../../shared/keyboard/chords';
-export type { ResolvedShortcuts, ShortcutBinding, ShortcutIssue } from '../../../shared/keyboard/resolve';
+export type { ShortcutChord } from '@betteroffice/shared/keyboard/chords';
+export type { ResolvedShortcuts, ShortcutBinding, ShortcutIssue } from '@betteroffice/shared/keyboard/resolve';
 export {
   usePptxCommands,
   usePptxCommandState,

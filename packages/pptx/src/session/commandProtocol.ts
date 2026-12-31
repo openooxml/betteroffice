@@ -1,8 +1,8 @@
-import type { FontDecoderMethods } from '../../../../shared/office-session/fontDecoder';
-import type { FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
-import type { PipeCommandPayload, PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import type { FontDecoderMethods } from '@betteroffice/shared/office-session/fontDecoder';
+import type { FontCdnConfiguration } from '@betteroffice/shared/office-session/fontCdn';
+import type { PipeCommandPayload, PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { PptxPresenceCursor, PptxPresencePeer } from '../collaboration/types';
-import type { SessionFailure } from '../../../../shared/office-session/types';
+import type { SessionFailure } from '@betteroffice/shared/office-session/types';
 import type { PresentationHandle, SavePresentationOptions } from '../wasm/loader';
 import type { PptxPngOptions, PptxPngTarget } from '../wasm/pngOptions';
 import type { PptxEditRequest, PptxEditResult, PptxReadRequest, PptxReadResult, PptxStoryTarget } from '../edits';
@@ -11,7 +11,7 @@ import type {
   PresentationSessionOpenOptions, PresentationSlideLayoutSummary, PresentationSlideSummary, PresentationWireFrame,
 } from './methods';
 import type { SlicedFontRead } from './commandSlicedFonts';
-import type { DefaultFontFace } from '../../../../shared/pptxDefaultFonts';
+import type { DefaultFontFace } from '@betteroffice/shared/pptxDefaultFonts';
 
 /** @internal */
 export const PRESENTATION_COMMAND_ACCESS_METHODS = Object.freeze([

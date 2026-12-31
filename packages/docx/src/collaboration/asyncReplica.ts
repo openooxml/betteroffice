@@ -1,5 +1,5 @@
 import type { AsyncCollaborationReplica, CollaborationReplica } from './types';
-import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
+import type { CollaborationPipeChannel } from '@betteroffice/shared/collaboration-pipe/main';
 
 /**
  * @experimental A `CollaborationReplica` whose state lives in a worker. `CollaborationProvider` reads it

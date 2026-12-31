@@ -1,22 +1,22 @@
 import './peerlessTestCapabilities';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn } from 'bun:test';
-import { budgetedTest, budgetedWaitFor } from '../../../../shared/office-session/testing/loadBudget';
+import { budgetedTest, budgetedWaitFor } from '@betteroffice/shared/office-session/testing/loadBudget';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import { StrictMode } from 'react';
 import * as pptx from '@betteroffice/pptx';
 import * as pptxWorker from '@betteroffice/pptx/worker';
 import * as browserImage from '../../../pptx/src/render/browserImage';
-import { createSessionHost } from '../../../../shared/office-session/host';
-import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
-import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
-import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
-import type { SessionTransport } from '../../../../shared/office-session/transport';
+import { createSessionHost } from '@betteroffice/shared/office-session/host';
+import { isClientMessage, isHostMessage } from '@betteroffice/shared/office-session/protocol';
+import { createInProcessPair } from '@betteroffice/shared/office-session/testing/inProcessTransport';
+import type { SessionTransport } from '@betteroffice/shared/office-session/transport';
+import { markEngineLoadError } from '@betteroffice/shared/office-session/engineLoad';
 import { createPresentationCommandClient } from '../../../pptx/src/session/commandClient';
 import { registerPresentationCommandHandlers } from '../../../pptx/src/session/commandHost';
 import { initWasm } from '../../../pptx/src/wasm/loader';
-import { SessionFailure } from '../../../../shared/office-session/types';
+import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import type { DeckSnapshot, PptxReadRequest, SlideDisplayList, TextBoxPrimitive } from '@betteroffice/pptx';
 import { en, type LocaleStrings } from '@betteroffice/pptx-i18n';
 import type {
@@ -36,8 +36,8 @@ import { PeerlessSlideStrip } from './PeerlessSlideStrip';
 import { UNAVAILABLE_PPTX_COMMANDS } from '../commands/createPptxCommandStore';
 import { commandFrameRaster, createCommandFrameImages, createCommandFramePainter,
   retainCommandFrameRaster } from './commandFramePainter';
-import { isCommandAck, isCommandEnvelope } from '../../../../shared/office-session/commands/types';
-import type { HostMessage } from '../../../../shared/office-session/protocol';
+import { isCommandAck, isCommandEnvelope } from '@betteroffice/shared/office-session/commands/types';
+import type { HostMessage } from '@betteroffice/shared/office-session/protocol';
 import { createPresentationSessionHost } from '../../../pptx/src/session/host';
 import { createLocalEchoPainter } from './localEchoPainter';
 import { peerlessPrerenders } from './workerFramePainter';
@@ -4604,3 +4604,4 @@ for (const transform of ['rotation', 'flipH', 'flipV', 'rotated-group-and-child'
     expect(await geometry.readAnchorGeometries(targets)).toEqual(answers);
   });
 }
+

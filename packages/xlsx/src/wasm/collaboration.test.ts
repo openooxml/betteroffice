@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
-import { xlsxClearEdits, xlsxVisibleRowRuns } from '../../../../shared/office-session/xlsxVisibleRowRuns';
+import { xlsxClearEdits, xlsxVisibleRowRuns } from '@betteroffice/shared/office-session/xlsxVisibleRowRuns';
 import { numbersWorkbook } from '../session/testHelpers';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

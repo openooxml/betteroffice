@@ -1,7 +1,7 @@
 import { decodePresentationImage } from '@betteroffice/pptx';
 import type { CanvasImageResolver } from '@betteroffice/pptx';
 import type { PresentationFrame } from '@betteroffice/pptx/worker';
-import { isTiff } from '../../../../shared/media';
+import { isTiff } from '@betteroffice/shared/media';
 
 export { installFonts, useStableFonts } from '../fontFaces';
 

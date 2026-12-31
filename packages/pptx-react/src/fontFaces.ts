@@ -1,5 +1,5 @@
 import type { PptxFontFace } from '@betteroffice/pptx';
-import type { PptxPaintFont } from '../../../shared/office-session/render/pptxWorkerRender';
+import type { PptxPaintFont } from '@betteroffice/shared/office-session/render/pptxWorkerRender';
 import { useMemo, useRef } from 'react';
 
 export const FONT_FALLBACK_MESSAGE = 'Font faces failed to load; text uses fallback fonts.';

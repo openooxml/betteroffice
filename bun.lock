@@ -5,6 +5,7 @@
     "": {
       "name": "betteroffice",
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@changesets/cli": "^2.31.0",
         "@napi-rs/cli": "^3.9.0",
         "esbuild": "^0.28.1",
@@ -45,6 +46,7 @@
         "tw-animate-css": "^1.4.0",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@opennextjs/cloudflare": "^1.20.12",
         "@types/node": "^26.1.0",
         "@types/react": "^19.2.17",
@@ -74,6 +76,7 @@
         "react-dom": "^19.2.7",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@happy-dom/global-registrator": "^21.0.4",
         "@testing-library/react": "^16.0.0",
         "@types/react": "^19.2.17",
@@ -97,6 +100,7 @@
         "react-dom": "^19.2.7",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@opennextjs/cloudflare": "^1.20.12",
         "@tailwindcss/postcss": "^4.3.2",
         "@types/mdx": "^2.0.14",
@@ -113,6 +117,7 @@
       "name": "@betteroffice/evals",
       "version": "0.0.1",
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@cloudflare/workers-types": "^5.20260708.1",
         "@fontsource-variable/geist": "^5.3.0",
         "@fontsource-variable/geist-mono": "^5.3.0",
@@ -128,6 +133,7 @@
       "name": "@betteroffice/fidelity",
       "version": "0.0.1",
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@cloudflare/workers-types": "^5.20260708.1",
         "@fontsource-variable/geist": "^5.3.0",
         "@fontsource-variable/geist-mono": "^5.3.0",
@@ -157,6 +163,7 @@
         "yjs": "^13.6.32",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@cloudflare/workers-types": "^5.20260708.1",
         "typescript": "^6.0.3",
         "wrangler": "^4.106.0",
@@ -184,6 +191,7 @@
         "yaml": "^2.9.0",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@opennextjs/cloudflare": "^1.20.12",
         "@types/node": "^26.1.0",
         "@types/react": "^19.2.17",
@@ -204,6 +212,7 @@
         "@betteroffice/fonts-latin": "workspace:*",
         "@betteroffice/pptx": "workspace:*",
         "@betteroffice/pptx-react": "workspace:*",
+        "@betteroffice/shared": "workspace:*",
         "@betteroffice/xlsx": "workspace:*",
         "@betteroffice/xlsx-react": "workspace:*",
         "jszip": "3.10.1",
@@ -229,6 +238,7 @@
         "@betteroffice/fonts-latin": "workspace:^",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@types/node": "^26.0.0",
         "tsup": "^8.5.1",
         "typescript": "^6.0.3",
@@ -244,6 +254,7 @@
         "@betteroffice/fonts-latin": "workspace:^",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@types/node": "^26.0.0",
         "tsup": "^8.5.1",
         "typescript": "^6.0.3",
@@ -304,6 +315,7 @@
         "zod": "^4.6.6",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@napi-rs/canvas": "^0.1.80",
         "@types/bun": "^1.3.14",
         "@types/node": "^26.0.0",
@@ -340,6 +352,7 @@
         "@betteroffice/fonts": "workspace:^",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@types/bun": "^1.0.0",
         "@types/node": "^26.0.0",
         "tsup": "^8.0.1",
@@ -366,6 +379,7 @@
         "sonner": "^2.0.7",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@happy-dom/global-registrator": "^21.0.4",
         "@testing-library/react": "^16.0.0",
         "@types/bun": "^1.0.0",
@@ -399,6 +413,7 @@
       "devDependencies": {
         "@betteroffice/fonts-cjk": "workspace:*",
         "@betteroffice/fonts-intl": "workspace:*",
+        "@betteroffice/shared": "workspace:*",
         "@types/bun": "^1.0.0",
         "@types/node": "^26.0.0",
         "esbuild": "^0.28.1",
@@ -445,6 +460,7 @@
         "@betteroffice/fonts": "workspace:^",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@types/bun": "^1.4.2",
         "@types/node": "^26.0.0",
         "tsup": "^8.5.1",
@@ -468,6 +484,7 @@
         "@betteroffice/pptx-i18n": "workspace:*",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@happy-dom/global-registrator": "^21.0.4",
         "@testing-library/react": "^16.0.0",
         "@types/bun": "^1.4.2",
@@ -490,6 +507,7 @@
         "@betteroffice/fonts": "workspace:^",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@types/bun": "^1.4.2",
         "@types/node": "^26.0.0",
         "tsup": "^8.5.1",
@@ -535,6 +553,7 @@
         "@betteroffice/fonts": "workspace:^",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@types/bun": "^1.4.2",
         "@types/node": "^26.0.0",
         "tsup": "^8.5.1",
@@ -558,6 +577,7 @@
         "@betteroffice/xlsx-i18n": "workspace:*",
       },
       "devDependencies": {
+        "@betteroffice/shared": "workspace:*",
         "@happy-dom/global-registrator": "^21.0.4",
         "@testing-library/react": "^16.0.0",
         "@types/bun": "^1.4.2",
@@ -572,6 +592,10 @@
         "react": "^18.0.0 || ^19.0.0",
         "react-dom": "^18.0.0 || ^19.0.0",
       },
+    },
+    "shared": {
+      "name": "@betteroffice/shared",
+      "version": "0.0.0",
     },
   },
   "overrides": {
@@ -820,6 +844,8 @@
     "@betteroffice/redact-worker": ["@betteroffice/redact-worker@workspace:apps/redact-worker"],
 
     "@betteroffice/rust-crates": ["@betteroffice/rust-crates@workspace:crates"],
+
+    "@betteroffice/shared": ["@betteroffice/shared@workspace:shared"],
 
     "@betteroffice/vsdx": ["@betteroffice/vsdx@workspace:packages/vsdx"],
 
