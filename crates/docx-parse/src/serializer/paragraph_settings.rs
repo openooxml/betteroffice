@@ -145,7 +145,7 @@ fn with_settings(source: &str, written: &str) -> Option<String> {
 }
 
 /// `paragraph`, one written as an empty tag with an end tag of its own.
-fn opened(paragraph: &str) -> Option<Cow<'_, str>> {
+pub(super) fn opened(paragraph: &str) -> Option<Cow<'_, str>> {
     Some(match tags(paragraph)?.as_slice() {
         [tag] if tag.empty => {
             let start = paragraph.strip_suffix("/>")?;
