@@ -7,7 +7,7 @@ use ooxml_opc::PackageBytes;
 use yrs::{StickyIndex, Subscription};
 
 use crate::compare::{CompareApplied, CompareLimits};
-use crate::{EngineSession, UndoSession};
+use crate::{EngineSession, TableLocator, UndoSession};
 
 pub use self::error::{EngineError, EngineErrorKind, EngineResult};
 pub use self::host::Host;
@@ -118,6 +118,8 @@ pub struct EditSessionCore {
     pub(crate) undo: UndoSession,
     pub(crate) selection: RefCell<Option<LocalSelection>>,
     cell_selection: RefCell<Option<LocalCellSelection>>,
+    /// The table whose fitted widths were read last, as asked for and by its first cell's story.
+    fitted_table: RefCell<Option<(TableLocator, Option<String>)>>,
     last_apply_profile_json: RefCell<String>,
     resident_deleted_units: Cell<u32>,
     /// The story and resulting doc epoch of the last resident text edit, until a relayout takes it.
@@ -158,6 +160,7 @@ impl EditSessionCore {
             undo: UndoSession::with_clock(Arc::new(move || clock_host.clock_ms())),
             selection: RefCell::new(None),
             cell_selection: RefCell::new(None),
+            fitted_table: RefCell::new(None),
             last_apply_profile_json: RefCell::new("{}".to_owned()),
             resident_deleted_units: Cell::new(0),
             resident_text_edit: RefCell::new(None),

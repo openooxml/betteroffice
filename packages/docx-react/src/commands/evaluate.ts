@@ -207,7 +207,7 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
 
 /** Available only where the shell names them in `tableActions`. */
 const NAMED_TABLE_ACTIONS: readonly string[] = [
-  'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'sortTable', 'openTableSort',
+  'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents', 'sortTable', 'openTableSort',
 ];
 
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([

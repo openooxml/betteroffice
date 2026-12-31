@@ -13,7 +13,7 @@ use pptx_parse::{
     CommentsWrite, DeckWrite, FileLines, GraphicFrameData, GroupAdd, InheritedTransform, Letters,
     LinkTextColor, NotesWrite, ParagraphWrite, PictureAdd, PptxPackage, RunProperties, RunWrite,
     ShapeAdd, ShapeNode, ShapePatch, ShapeWrite, SlideWrite, Table, TableAdd, TableRowAdd,
-    TextAutofit, TextTarget, TextWrite,
+    TextAutofit, TextTarget, TextWrite, TransitionWrite,
 };
 use yrs::Transact;
 
@@ -509,6 +509,7 @@ fn deck_write(
                             run_data,
                         )?,
                         background: background_write(slide, &base),
+                        transition: transition_write(slide, &base),
                         layout_part_path: changed_layout(slide, &base),
                         hidden: slide.hidden_edit,
                     }
@@ -539,6 +540,7 @@ fn deck_write(
                         run_data,
                     )?,
                     background: background_write(slide, &base),
+                    transition: transition_write(slide, &base),
                     layout_part_path: changed_layout(slide, &base),
                     hidden: slide.hidden_edit,
                 }
@@ -558,6 +560,7 @@ fn deck_write(
                 )?,
                 background: slide.background.clone().map(Box::new),
                 hidden: slide.hidden_edit == Some(true),
+                transition: slide.transition.clone(),
             },
         };
         slides.push(write);
@@ -605,6 +608,13 @@ fn background_write(current: &SlideSnapshot, baseline: &SlideSnapshot) -> Option
         }
         _ => None,
     }
+}
+
+fn transition_write(current: &SlideSnapshot, baseline: &SlideSnapshot) -> Option<TransitionWrite> {
+    (current.transition != baseline.transition).then(|| match &current.transition {
+        Some(transition) => TransitionWrite::Set(transition.clone()),
+        None => TransitionWrite::Clear,
+    })
 }
 
 fn notes_write(current: &DeckSnapshot, baseline: &DeckSnapshot) -> Option<NotesWrite> {
@@ -1345,6 +1355,8 @@ fn paragraph_writes(
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: Vec::new(),
             });
             continue;
@@ -1354,6 +1366,8 @@ fn paragraph_writes(
                 base.alignment != paragraph.alignment
                     || base.level != paragraph.level
                     || base.bullet_json != paragraph.bullet_json
+                    || base.margin_left != paragraph.margin_left
+                    || base.indent != paragraph.indent
             }
             None => true,
         };
@@ -1379,6 +1393,8 @@ fn paragraph_writes(
             alignment: paragraph.alignment.clone(),
             level: paragraph.level,
             bullet,
+            margin_left: paragraph.margin_left,
+            indent: paragraph.indent,
             runs: paragraph
                 .runs
                 .iter()
@@ -2019,6 +2035,32 @@ mod tests {
         }
     }
 
+    fn dash() -> Bullet {
+        Bullet::Character {
+            value: "-".to_owned(),
+        }
+    }
+
+    fn third() -> Bullet {
+        Bullet::AutoNumber {
+            scheme: "arabicPeriod".to_owned(),
+            start_at: 3,
+            restart: false,
+        }
+    }
+
+    fn fade() -> crate::SlideTransition {
+        crate::SlideTransition {
+            effect: crate::TransitionEffect::Fade {
+                through_black: true,
+            },
+            speed: None,
+            duration_ms: Some(700),
+            advance_on_click: true,
+            advance_after_ms: None,
+        }
+    }
+
     /// One edit out of many, a step of its own for undo; those a deck refuses change nothing.
     fn any_edit(session: &DeckSession, peer: &DeckSession, choice: u32) {
         let context = EditCtx::local("test");
@@ -2029,7 +2071,7 @@ mod tests {
         let stories = stories(session);
         let story = (!stories.is_empty()).then(|| &stories[choice as usize / 16 % stories.len()]);
         let typed = TextStyle::default();
-        match choice % 27 {
+        match choice % 29 {
             0..=3 => {
                 drop(story.map(|(id, _)| session.insert_text(&context, id, 0, "Typed ", &typed)))
             }
@@ -2080,6 +2122,15 @@ mod tests {
                 let width = [9_144_000, 9_906_000, 12_192_000][choice as usize / 27 % 3];
                 let height = 6_858_000;
                 drop(session.set_slide_size(&context, crate::SlideSize { width, height }));
+            }
+            27 => {
+                let transition = (!(choice / 28).is_multiple_of(3)).then(fade);
+                drop(session.set_slide_transition(&context, &[slide], transition.as_ref()));
+            }
+            28 => {
+                let bullet = [None, Some(Bullet::None), Some(dash()), Some(third())];
+                let bullet = bullet[choice as usize / 29 % 4].as_ref();
+                drop(story.map(|(id, _)| session.set_paragraph_bullet(&context, id, 0, 0, bullet)));
             }
             _ => {}
         }
@@ -2353,6 +2404,79 @@ mod tests {
         saved(source.width);
         assert!(session.redo());
         saved(9_144_000);
+    }
+
+    #[test]
+    fn a_list_marker_set_between_two_saves_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let (story, _) = stories(&session)[0].clone();
+        let place = |deck: &DeckSession| {
+            let line = deck.story(&story).unwrap().paragraphs[0].clone();
+            line.bullet_json
+                .map(|json| serde_json::from_str::<Bullet>(&json).unwrap())
+        };
+        let source = place(&session);
+        session.save().unwrap();
+        let saved = |marker: Option<Bullet>| {
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            assert_eq!(place(&DeckSession::open(&file, 503).unwrap()), marker);
+        };
+        let third = Bullet::AutoNumber {
+            scheme: "arabicPeriod".to_owned(),
+            start_at: 3,
+            restart: true,
+        };
+        for marker in [dash(), third.clone()] {
+            session.add_undo_barrier();
+            session
+                .set_paragraph_bullet(&context, &story, 0, 0, Some(&marker))
+                .unwrap();
+            saved(Some(marker));
+        }
+        assert!(session.undo());
+        saved(Some(dash()));
+        assert!(session.undo());
+        saved(source);
+        assert!(session.redo() && session.redo());
+        saved(Some(third));
+    }
+
+    #[test]
+    fn a_transition_set_between_two_saves_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        let saved = |fades: [bool; 3]| {
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            let opened = DeckSession::open(&file, 503).unwrap().snapshot().unwrap();
+            let effects = opened.slides.iter().map(|slide| {
+                let transition = slide.transition.as_ref();
+                transition.is_some_and(|transition| transition.effect == fade().effect)
+            });
+            assert_eq!(effects.collect::<Vec<_>>(), fades);
+        };
+        let set = |at: usize, transition: Option<&crate::SlideTransition>| {
+            session
+                .set_slide_transition(&context, &[&slides[at]], transition)
+                .unwrap()
+        };
+        set(1, Some(&fade()));
+        saved([false, true, false]);
+        set(2, Some(&fade()));
+        set(1, None);
+        saved([false, false, true]);
+        assert!(session.undo());
+        saved([false, true, true]);
+        assert!(session.undo());
+        saved([false, true, false]);
+        assert!(session.undo());
+        saved([false; 3]);
     }
 
     #[test]

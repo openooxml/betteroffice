@@ -93,6 +93,12 @@ class PptxParagraphAlignmentStep(_Step):
     alignment: Union[str, None]
 
 
+class PptxParagraphBulletStep(_Step):
+    op: Literal["setParagraphBullet"]
+    target: PptxTextTarget
+    bullet: Union[Dict[str, Any], None]
+
+
 class PptxSlideNotesStep(_Step):
     op: Literal["setSlideNotes"]
     target: PptxSlideTarget
@@ -114,6 +120,12 @@ class PptxSlideHiddenStep(TypedDict):
     op: Literal["setSlideHidden"]
     target: PptxSlideTarget
     hidden: bool
+
+
+class PptxSlideTransitionStep(TypedDict):
+    op: Literal["setSlideTransition"]
+    target: PptxSlideTarget
+    transition: Union[Dict[str, Any], None]
 
 
 class PptxShapeAdjustStep(TypedDict):
@@ -169,10 +181,12 @@ PptxEditStep = Union[
     PptxDeleteTextStep,
     PptxFormatTextStep,
     PptxParagraphAlignmentStep,
+    PptxParagraphBulletStep,
     PptxSlideNotesStep,
     PptxSlideBackgroundStep,
     PptxSlideSizeStep,
     PptxSlideHiddenStep,
+    PptxSlideTransitionStep,
     PptxShapeAdjustStep,
     PptxShapeRotationStep,
     PptxShapeRectStep,

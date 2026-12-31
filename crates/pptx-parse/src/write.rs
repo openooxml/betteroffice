@@ -13,12 +13,16 @@ use ooxml_drawingml::{
 
 use crate::PptxError;
 use crate::comments::{CommentFlavor, CommentSlide, CommentsWrite, authors_xml, comments_xml};
-use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
+use crate::drawing::{
+    MAX_SAFE_EMU, numeric_attribute, parse_paragraph_properties, parse_run_properties,
+};
 use crate::model::{
-    Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TableProperties, TextAutofit,
+    Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TableProperties,
+    TextAutofit, changed_marker_font,
 };
 use crate::regroup::{MovedShape, MovedShapes, group_element, take_moved_shapes};
 use crate::timing::{drawing_ids, remove_animations};
+use crate::transition::SlideTransition;
 use crate::xml::{
     DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
     alternate_content_branch_index, local_name, parse_xml, serialize_xml, serialize_xml_fragment,
@@ -68,6 +72,7 @@ pub enum SlideWrite {
         layout_part_path: Option<String>,
         /// `None` keeps the source `show` attribute.
         hidden: Option<bool>,
+        transition: Option<TransitionWrite>,
     },
     Clone {
         part_path: String,
@@ -76,6 +81,7 @@ pub enum SlideWrite {
         layout_part_path: Option<String>,
         /// `None` keeps the source `show` attribute.
         hidden: Option<bool>,
+        transition: Option<TransitionWrite>,
     },
     /// Mint a new slide part.
     Add {
@@ -85,6 +91,7 @@ pub enum SlideWrite {
         shapes: Vec<ShapeWrite>,
         background: Option<Box<ShapeFill>>,
         hidden: bool,
+        transition: Option<Box<SlideTransition>>,
     },
 }
 
@@ -94,6 +101,40 @@ pub enum SlideWrite {
 pub enum BackgroundWrite {
     Set(Box<ShapeFill>),
     Clear,
+}
+
+/// A slide transition write: `Set` replaces the slide's transition, `Clear` removes it. An effect
+/// that is not modeled can only be set where the slide has it already, and stays as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransitionWrite {
+    Set(Box<SlideTransition>),
+    Clear,
+}
+
+impl TransitionWrite {
+    fn apply(&self, root: &mut XmlElement, part_path: &str) -> Result<(), PptxError> {
+        let transition = match self {
+            Self::Set(transition) => Some(transition.as_ref()),
+            Self::Clear => None,
+        };
+        if transition.is_some() && crate::transition::parse_transition(root).as_ref() == transition
+        {
+            return Ok(());
+        }
+        known_effect(transition, part_path)?;
+        crate::transition::write_transition(root, transition);
+        Ok(())
+    }
+}
+
+fn known_effect(transition: Option<&SlideTransition>, part_path: &str) -> Result<(), PptxError> {
+    match transition.map(|transition| &transition.effect) {
+        Some(crate::TransitionEffect::Other { name }) => Err(write_error(
+            part_path,
+            format!("the transition effect {name:?} can only be kept, not written"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub enum ShapeWrite {
@@ -257,6 +298,10 @@ pub struct ParagraphWrite {
     pub alignment: Option<String>,
     pub level: u32,
     pub bullet: Option<Bullet>,
+    /// Replaces the paragraph's `marL`, in EMU.
+    pub margin_left: Option<i64>,
+    /// Replaces the paragraph's `indent`, in EMU.
+    pub indent: Option<i64>,
     pub runs: Vec<RunWrite>,
 }
 
@@ -380,6 +425,7 @@ fn write_deck(
                 background,
                 layout_part_path,
                 hidden,
+                transition,
             } = slide
             {
                 let bytes = package
@@ -399,7 +445,10 @@ fn write_deck(
                     &mut sink,
                     &mut budget,
                 )?;
-                if (layout_part_path.is_some() || hidden.is_some() || has_placeholder_patch(shapes))
+                if (layout_part_path.is_some()
+                    || hidden.is_some()
+                    || has_placeholder_patch(shapes)
+                    || transition.is_some())
                     && background.is_none()
                     && only_placeholder_edits(shapes)
                 {
@@ -407,6 +456,9 @@ fn write_deck(
                 }
                 if let Some(hidden) = hidden {
                     set_slide_hidden(&mut root, *hidden);
+                }
+                if let Some(transition) = transition {
+                    transition.apply(&mut root, part_path)?;
                 }
                 if root != original_root {
                     let xml = if layout_part_path.is_some() || has_placeholder_patch(shapes) {
@@ -464,6 +516,7 @@ fn write_deck(
                             background,
                             layout_part_path,
                             hidden,
+                            transition,
                         } => {
                             let bytes = package
                                 .part_bytes(source)
@@ -533,6 +586,9 @@ fn write_deck(
                             if let Some(hidden) = hidden {
                                 set_slide_hidden(&mut root, *hidden);
                             }
+                            if let Some(transition) = transition {
+                                transition.apply(&mut root, &part_path)?;
+                            }
                             sink.store(&part_path, serialize_xml(&root));
                         }
                         SlideWrite::Add {
@@ -541,6 +597,7 @@ fn write_deck(
                             shapes,
                             background,
                             hidden,
+                            transition,
                         } => {
                             let layout = layout_part_path
                                 .clone()
@@ -567,6 +624,7 @@ fn write_deck(
                                 shapes,
                                 background.as_deref(),
                                 *hidden,
+                                transition.as_deref(),
                                 &part_path,
                                 &mut sink,
                                 &mut budget,
@@ -4942,7 +5000,11 @@ fn apply_paragraph_properties(
     write: &ParagraphWrite,
     prefixes: &Prefixes,
 ) {
-    let needs_properties = write.alignment.is_some() || write.level > 0 || write.bullet.is_some();
+    let needs_properties = write.alignment.is_some()
+        || write.level > 0
+        || write.bullet.is_some()
+        || write.margin_left.is_some()
+        || write.indent.is_some();
     if paragraph.child_mut("pPr").is_none() {
         if !needs_properties {
             return;
@@ -4963,6 +5025,29 @@ fn apply_paragraph_properties(
         properties.set_attribute("lvl", write.level.to_string());
     } else {
         properties.attributes.remove("lvl");
+    }
+    for (name, value) in [("marL", write.margin_left), ("indent", write.indent)] {
+        if let Some(value) = value {
+            properties.set_attribute(name, value.to_string());
+        }
+    }
+    let own = parse_paragraph_properties(Some(&*properties)).bullet;
+    let font = write
+        .bullet
+        .as_ref()
+        .and_then(|bullet| changed_marker_font(own.as_ref(), bullet));
+    let taken_back = write.bullet.is_none() && own.is_some();
+    if font.is_some() || taken_back {
+        properties.children.retain(|child| {
+            let XmlNode::Element(element) = child else {
+                return true;
+            };
+            match element.local_name() {
+                "buFont" | "buFontTx" => false,
+                "buClr" | "buClrTx" | "buSzPct" | "buSzPts" | "buSzTx" => !taken_back,
+                _ => true,
+            }
+        });
     }
     properties.children.retain(|child| {
         !matches!(
@@ -4991,7 +5076,9 @@ fn apply_paragraph_properties(
         Some(Bullet::None) => Some(XmlElement::new(prefixes.drawing("buNone"))),
         None => None,
     };
-    if let Some(bullet) = bullet {
+    let font = font
+        .map(|font| XmlElement::new(prefixes.drawing("buFont")).with_attribute("typeface", font));
+    for bullet in font.into_iter().chain(bullet) {
         let position = properties
             .children
             .iter()
@@ -5610,11 +5697,13 @@ fn table_shape_element(
     Ok(frame)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn slide_xml(
     name: Option<&str>,
     shapes: &[ShapeWrite],
     background: Option<&ShapeFill>,
     hidden: bool,
+    transition: Option<&SlideTransition>,
     part: &str,
     sink: &mut PartSink<'_>,
     budget: &mut ParseBudget<'_>,
@@ -5685,6 +5774,10 @@ fn slide_xml(
         XmlElement::new(prefixes.presentation("clrMapOvr"))
             .with_child(XmlElement::new(prefixes.drawing("masterClrMapping"))),
     );
+    if transition.is_some() {
+        known_effect(transition, part)?;
+        crate::transition::write_transition(&mut root, transition);
+    }
     Ok(serialize_xml(&root))
 }
 
@@ -5831,6 +5924,8 @@ mod tests {
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: vec![RunWrite {
                     text: "Ellipse label".to_owned(),
                     properties: RunProperties::default(),
@@ -6246,6 +6341,7 @@ mod tests {
             &[],
             Some(&fill),
             false,
+            None,
             "ppt/slides/slide9.xml",
             &mut sink,
             &mut budget,
@@ -6555,6 +6651,8 @@ mod tests {
                     alignment: None,
                     level: 0,
                     bullet: bullet.clone(),
+                    margin_left: None,
+                    indent: None,
                     runs: Vec::new(),
                 };
                 apply_paragraph_properties(&mut root, &write, &prefixes);
@@ -6610,6 +6708,8 @@ mod tests {
             alignment: None,
             level: 0,
             bullet: None,
+            margin_left: None,
+            indent: None,
             runs: runs
                 .iter()
                 .map(|(text, properties)| RunWrite {
@@ -7197,6 +7297,8 @@ mod tests {
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: vec![RunWrite {
                     text: "Centered".to_owned(),
                     properties: RunProperties::default(),

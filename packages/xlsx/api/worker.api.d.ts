@@ -4170,6 +4170,8 @@ export interface CellEdit {
     input: string;
     isFormula: boolean;
     isArrayFormula?: boolean;
+    /** The cell's value is a picture placed in the cell; a picture floating over it does not count. */
+    isPicture?: boolean;
 }
 /**
  * Options for a direct cell or format write. `protectedSheets: 'allow'` writes locked cells,

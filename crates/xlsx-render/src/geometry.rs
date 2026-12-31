@@ -707,8 +707,13 @@ impl PrintMetrics {
     /// `baseColWidth` digits plus 5 device pixels of padding and gridline, at
     /// the schema default `baseColWidth` of 8.
     pub fn base_column_pixels(&self) -> f32 {
-        ((DEFAULT_BASE_COL_WIDTH * self.max_digit_width as f64 + 5.0) * 96.0 / self.dpi as f64)
-            as f32
+        self.unsized_column_pixels(None)
+    }
+
+    /// [`Self::base_column_pixels`] at the sheet's own `baseColWidth`, if any.
+    fn unsized_column_pixels(&self, base: Option<u32>) -> f32 {
+        let base = base.map_or(DEFAULT_BASE_COL_WIDTH, f64::from);
+        ((base * self.max_digit_width as f64 + 5.0) * 96.0 / self.dpi as f64) as f32
     }
 
     pub fn column_pixels(&self, width: f64) -> f32 {
@@ -1074,11 +1079,10 @@ impl GridGeometry {
         Self::with_sizes(
             sheet,
             styles,
-            metrics
-                .default_column_width
-                .map_or(metrics.base_column_pixels(), |width| {
-                    metrics.column_pixels(width)
-                }),
+            metrics.default_column_width.map_or_else(
+                || metrics.unsized_column_pixels(sheet.format.base_col_width),
+                |width| metrics.column_pixels(width),
+            ),
             metrics.default_row_height_pt as f64,
             NormalFace::from_metrics(metrics),
             metrics.column_scale(),
@@ -1917,6 +1921,37 @@ mod tests {
             (actual_width - 320.0).abs() < 0.01,
             "expected 320px, got {actual_width}px"
         );
+    }
+
+    #[test]
+    fn print_sizes_columns_without_a_width_from_the_sheets_base_width() {
+        for (format, points) in [
+            ("", 53.0),
+            (r#"baseColWidth="8""#, 53.0),
+            (r#"baseColWidth="10""#, 65.0),
+            (r#"baseColWidth="0""#, 5.0),
+            (r#"baseColWidth="10" defaultColWidth="12""#, 72.0),
+        ] {
+            let sheet_xml = format!(
+                r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetFormatPr {format} defaultRowHeight="15"/><cols><col min="1" max="1" width="10" customWidth="1"/></cols><sheetData/></worksheet>"#
+            );
+            let workbook = synthetic_print_workbook("Calibri", 11.0, &sheet_xml);
+            let sheet = &workbook.sheets[0];
+            let metrics = print_metrics_for_sheet(sheet, &workbook.styles, 72.0, |_, _, _, _| {
+                Ok::<_, ()>((6.0, 10.0, 3.0))
+            })
+            .unwrap();
+            let grid = GridGeometry::for_print(sheet, &workbook.styles, &metrics);
+            let width = |col| (grid.col_x(col + 1) - grid.col_x(col)) * 0.75;
+            assert!((width(0) - 60.0).abs() < 0.01, "{format}: {}", width(0));
+            for col in [1, 7] {
+                assert!(
+                    (width(col) - points).abs() < 0.01,
+                    "{format}: {}",
+                    width(col)
+                );
+            }
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useInsertionEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { SessionFailure } from '@betteroffice/docx/worker';
 import type { DocxInput } from '@betteroffice/docx/utils';
@@ -19,7 +19,7 @@ export function useWorkerFileIO(props: DocxEditorProps, ref: DocxEditorRef,
   const pending = useRef<Promise<DocxCommandResult> | null>(null);
   const { t } = useTranslation();
   const latest = useRef({ props, ref, load, identity, t });
-  latest.current = { props, ref, load, identity, t };
+  useInsertionEffect(() => { latest.current = { props, ref, load, identity, t }; });
   const interrupted = useRef<object | null>(null);
   const { show, clear: clearFailedSave } = useFailedSaveNotice();
   const notifyFailedSave = useCallback(() => show(latest.current.t('editor.failedToSave')), [show]);

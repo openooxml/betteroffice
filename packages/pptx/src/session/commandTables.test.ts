@@ -157,6 +157,19 @@ test('merged tables and collaborative sessions refuse table structure and stay w
   }
 });
 
+test('a collaborative session refuses a list marker and stays writable', async () => {
+  for (const collaboration of [false, true]) {
+    const session = await open({ collaboration });
+    try {
+      const at = { source: 'confirmed', selection: session.cell(0, 0) };
+      const marker = { kind: 'setParagraphBullet', payload: { ...input, at, bullet: { type: 'autoNumber', scheme: 'arabicPeriod' } } };
+      const applied = { status: 'applied', committed: true };
+      expect(await session.run(marker)).toMatchObject(collaboration ? refused : applied);
+      expect(await session.run({ kind: 'insertText', payload: { ...input, at, text: 'typed' } })).toMatchObject(applied);
+    } finally { await session.dispose(); }
+  }
+});
+
 test('copy column width commands preserve widths through undo and redo', async () => {
   const session = await open();
   try {

@@ -379,6 +379,12 @@ impl PreservedSheetState {
     }
 }
 
+/// Why cells that hold a picture are not moved.
+const PICTURES_STAY: &str = "Cells with pictures stay where they are.";
+
+/// A cell of the opened file: its sheet, row and column there.
+type SourceCell = (usize, u32, u32);
+
 /// Undo-issued identity token: the preserved sheet state on both sides of one
 /// committed transaction. Only replaying history restores a sheet's package
 /// identity; a fresh add never inherits one.
@@ -394,6 +400,8 @@ struct PreservedStateHistory {
     /// The step has a row or column edit that this workbook used to refuse.
     refused_before: bool,
     own_values: Option<own_values::OwnValues>,
+    /// The source cells this step was the first to write.
+    written: Vec<SourceCell>,
 }
 
 #[derive(Clone, Copy)]
@@ -589,7 +597,7 @@ pub struct Workbook {
     /// Source bytes for verbatim member passthrough on save.
     source_container: Option<ooxml_opc::SourceContainer>,
     preserved: PreservedSheetState,
-    invalidated_text_sources: Option<BTreeSet<(usize, u32, u32)>>,
+    invalidated_text_sources: Option<BTreeSet<SourceCell>>,
     preserved_undo: Vec<PreservedStateHistory>,
     preserved_redo: Vec<PreservedStateHistory>,
     edited_since_open: bool,
@@ -3096,7 +3104,7 @@ impl Workbook {
             let (mutation, update) =
                 self.commit_precalculated_cells(prepared, &touched, options, true)?;
             for cell in rewritten {
-                self.end_overwritten_pictures(sheet, cell, None);
+                self.end_overwritten_pictures(sheet, cell, None, true);
             }
             self.publish(update);
             return Ok(mutation);
@@ -3107,7 +3115,7 @@ impl Workbook {
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared_cell_inputs(prepared)?;
         for cell in rewritten {
-            self.end_overwritten_pictures(sheet, cell, None);
+            self.end_overwritten_pictures(sheet, cell, None, true);
         }
         let seeds: Vec<_> = touched
             .iter()
@@ -3144,8 +3152,8 @@ impl Workbook {
     ) -> Result<MutationResult> {
         let ops = self.plan_fill_range(sheet, source, destination, ProtectedSheets::Refuse)?;
         let result = self.apply_carried_ops(ops, options)?;
-        if self.end_overwritten_pictures(sheet, destination, Some(source)) && !result.applied {
-            self.bump_model_epoch();
+        if result.applied {
+            self.end_overwritten_pictures(sheet, destination, Some(source), true);
         }
         Ok(result)
     }
@@ -3164,7 +3172,7 @@ impl Workbook {
             cells_in(destination).filter(|at| !source.contains(*at)),
             protection,
         )?;
-        let ops = crate::fill::fill_range_ops(&self.model, sheet, source, destination)?;
+        let mut ops = crate::fill::fill_range_ops(&self.model, sheet, source, destination)?;
         if let Some(package) = self.source_package.as_ref()
             && let Some(error) =
                 crate::fill::preserved_fill_refusal(package.materialize()?, &self.preserved, sheet)
@@ -3180,6 +3188,15 @@ impl Workbook {
         });
         if restyled {
             self.ensure_cells_formattable(sheet, protection)?;
+        }
+        // Over a picture a fill is an edit also where it leaves the value the cell has.
+        let covered = self.known_pictures(sheet).into_iter();
+        for at in covered.filter(|&at| destination.contains(at) && !source.contains(at)) {
+            let writes = |op: &Op| matches!(op, Op::SetCell { at: cell, .. } if *cell == at);
+            if !ops.iter().any(writes) {
+                let cell = current_cell_state(&self.model, sheet, at);
+                ops.push(Op::SetCell { sheet, at, cell });
+            }
         }
         Ok(ops)
     }
@@ -3215,7 +3232,7 @@ impl Workbook {
             &mut |_| {},
         )?;
         if result.applied {
-            self.end_overwritten_pictures(sheet, target, None);
+            self.end_overwritten_pictures(sheet, target, None, true);
         }
         Ok(result)
     }
@@ -3252,6 +3269,11 @@ impl Workbook {
         self.ensure_cells_writable(sheet, cells_in(source).chain(cells_in(target)), protection)?;
         if source.start.row == target.start.row && source.start.col == target.start.col {
             return Ok(Vec::new());
+        }
+        let pictures = self.picture_cells(sheet);
+        if pictures.iter().any(|at| source.contains(*at)) {
+            let stay = Error::InvalidOperation(PICTURES_STAY.to_owned());
+            return Err(MoveError::Unsupported(stay));
         }
         xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)
             .map_err(|error| {
@@ -3398,7 +3420,10 @@ impl Workbook {
         } = self.stage_ops(&mut ops, entry, preview, false)?;
         let mut staged = apply;
         let model = &mut staged.model;
-        if !auxiliary_changed && self.with_staged_model(|baseline| *baseline == *model) {
+        if !auxiliary_changed
+            && self.with_staged_model(|baseline| *baseline == *model)
+            && !(entry == FormulaEntry::Carried && self.writes_pictures(&ops))
+        {
             if axes != self.preserved.axes || origins != self.preserved.origins {
                 self.validate_alternate_projection(&self.model, &origins, &axes)?;
             }
@@ -3974,6 +3999,7 @@ impl Workbook {
                 history.proposals_before = Some(self.proposals.list().to_vec());
             }
             self.preserved = history.before.clone();
+            self.forget_written(&history.written);
             if let Some(active) = &mut history.active_sheet {
                 active.after = self.active_sheet;
                 let fallback = active.recorded.map(|pair| pair.0).or(active_sheet);
@@ -4102,6 +4128,7 @@ impl Workbook {
                 history.proposals_after = Some(self.proposals.list().to_vec());
             }
             self.preserved = history.after.clone();
+            self.remember_written(&mut history.written);
             if let Some(active) = &mut history.active_sheet {
                 active.before = self.active_sheet;
                 let choice = active_sheet.unwrap_or(active.after);
@@ -4378,7 +4405,7 @@ impl Workbook {
             let (mutation, update) =
                 self.commit_precalculated_cells(prepared, &touched, options, false)?;
             for (sheet, cell) in rewritten {
-                self.end_overwritten_pictures(sheet, cell, None);
+                self.end_overwritten_pictures(sheet, cell, None, true);
             }
             self.proposals.remove(id);
             self.publish(update);
@@ -4393,7 +4420,7 @@ impl Workbook {
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared(prepared)?;
         for (sheet, cell) in rewritten {
-            self.end_overwritten_pictures(sheet, cell, None);
+            self.end_overwritten_pictures(sheet, cell, None, true);
         }
         let seeds: Vec<_> = touched
             .iter()
@@ -6228,7 +6255,7 @@ impl Workbook {
             self.update_sheet_info_cache(ops, &prior_styles);
             update
         };
-        self.apply_preserved_state_ops(&names_before, ops);
+        let written = self.apply_preserved_state_ops(&names_before, ops);
         if let Some((before, own_values)) = preserved_before {
             self.preserved_undo.push(PreservedStateHistory {
                 before,
@@ -6239,6 +6266,7 @@ impl Workbook {
                 active_sheet: None,
                 closed: false,
                 refused_before: false,
+                written,
             });
             self.preserved_redo.clear();
         }
@@ -6828,8 +6856,9 @@ impl Workbook {
 
     /// `before` are the sheet names as they stood when `ops` were applied, so
     /// each op is read against the names it actually named rather than the ones
-    /// the batch left behind.
-    fn apply_preserved_state_ops(&mut self, before: &[String], ops: &[Op]) {
+    /// the batch left behind. Returns the source cells written for the first time.
+    fn apply_preserved_state_ops(&mut self, before: &[String], ops: &[Op]) -> Vec<SourceCell> {
+        let mut written = Vec::new();
         let mut names = before.to_vec();
         for op in ops {
             self.moved_references_since_open |= self.moves_referenced_cells(&names, op);
@@ -6840,7 +6869,9 @@ impl Workbook {
                 // the text an emptied cell gets back by undo is the source's own
                 Op::SetCell { ref cell, .. }
                     if cell.value == CellValue::Empty && cell.formula.is_none() => {}
-                Op::SetCell { sheet, at, .. } => self.invalidate_text_source(sheet, at),
+                Op::SetCell { sheet, at, .. } => {
+                    written.extend(self.invalidate_text_source(sheet, at));
+                }
                 Op::AddSheet { index, .. } => self.preserved.insert(index),
                 Op::RemoveSheet { index } => self.preserved.remove(index),
                 Op::MoveSheet { from, to } => self.preserved.move_sheet(from, to),
@@ -6856,6 +6887,7 @@ impl Workbook {
                 _ => {}
             }
         }
+        written
     }
 
     /// A sheet leaving or joining the appended tail shifts the ones after it,
@@ -9609,6 +9641,59 @@ impl Workbook {
             shown.unread.retain(|at| !due.contains(at));
         }
         Arc::clone(&shown.pictures)
+    }
+
+    /// The cells of `sheet` whose value is a picture placed in them. In a shared workbook, which
+    /// shows none, those that still have the value of one.
+    pub(super) fn picture_cells(&self, sheet: SheetId) -> Vec<CellRef> {
+        let index = sheet.0 as usize;
+        let origin = self.preserved.origins.get(index).copied().flatten();
+        let axes = self.preserved.axes.get(index).and_then(Option::as_ref);
+        let (Some(origin), Some(axes)) = (origin, axes) else {
+            return Vec::new();
+        };
+        let Some(package) = self.source_package.as_ref() else {
+            return Vec::new();
+        };
+        let held = |picture: &SheetPicture| {
+            let PictureContent::CellImage { .. } = &picture.content else {
+                return None;
+            };
+            let ChartAnchor::TwoCell { from, .. } = &picture.anchor else {
+                return None;
+            };
+            let source = CellRef::new(from.row, from.col);
+            let row = axes.rows.current(source.row)?;
+            let at = CellRef::new(row, axes.cols.current(source.col)?);
+            let mut picture = picture.clone();
+            picture.anchor = xlsx_parse::followed_anchor(&picture.anchor, axes)?;
+            self.current_picture(sheet, picture)?;
+            (self.is_collaborative() || self.keeps_source_content(origin, source)).then_some(at)
+        };
+        let authored = self.source_pictures(package, origin);
+        authored.iter().filter_map(held).collect()
+    }
+
+    /// [`Self::picture_cells`], none in a shared workbook, whose writes are not all known.
+    pub(super) fn known_pictures(&self, sheet: SheetId) -> Vec<CellRef> {
+        match self.is_collaborative() {
+            true => Vec::new(),
+            false => self.picture_cells(sheet),
+        }
+    }
+
+    fn writes_pictures(&self, ops: &[Op]) -> bool {
+        let mut on: Option<(SheetId, Vec<CellRef>)> = None;
+        ops.iter().any(|op| {
+            let Op::SetCell { sheet, at, .. } = op else {
+                return false;
+            };
+            if on.as_ref().is_none_or(|(held, _)| held != sheet) {
+                on = Some((*sheet, self.known_pictures(*sheet)));
+            }
+            on.as_ref()
+                .is_some_and(|(_, pictures)| pictures.contains(at))
+        })
     }
 
     /// The `authored` pictures of source sheet `origin` as `sheet` shows them now, without the

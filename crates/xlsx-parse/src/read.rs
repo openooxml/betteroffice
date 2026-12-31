@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
+use quick_xml::Decoder;
 use quick_xml::events::{BytesStart, Event};
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::ColumnRuns;
@@ -17,6 +18,7 @@ use xlsx_model::{
 use crate::file_language::{PROPERTIES_PART, file_language, properties_part_name};
 use crate::formula::SharedFormulas;
 use crate::merges::normalize_merges;
+use crate::ordinary_rows::{self, Attributes};
 use crate::styles::{parse_color, parse_stylesheet};
 use crate::table_style::TableStyleInfo;
 use crate::xml::{
@@ -154,7 +156,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             legacy_dimensions.push(LegacySheetDimensions::default());
             continue;
         }
-        let (_, bytes) = found.ok_or_else(|| ParseError::MissingPart(path.clone()))?;
+        let (own, bytes) = found.ok_or_else(|| ParseError::MissingPart(path.clone()))?;
         let sheet_rels = find_part(parts, &relationship_part_path(&path))
             .map(parse_rels)
             .transpose()?
@@ -173,6 +175,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             &styles.dxfs,
             meta.date_system,
         )?;
+        facts.part = own.to_owned();
         sheet.charts = crate::chart::parse_sheet_charts(parts, &path, &mut declined_parts)?;
         if included.is_none() {
             collect_tables(parts, &path, &sheet_rels, SheetId(idx as u32), &mut tables)?;
@@ -698,8 +701,12 @@ fn row_count_attr(
 /// Decode the `_xHHHH_` escapes excel writes for characters a name cannot hold
 /// literally; `_x005F_` is its own escape for a leading underscore.
 pub(crate) fn unescape_name(source: &str) -> String {
+    unescape_text(Cow::Borrowed(source)).into_owned()
+}
+
+fn unescape_text(source: Cow<'_, str>) -> Cow<'_, str> {
     if !source.contains("_x") && !source.contains("_X") {
-        return source.to_string();
+        return source;
     }
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
@@ -724,7 +731,7 @@ pub(crate) fn unescape_name(source: &str) -> String {
         out.push(c);
         index += c.len_utf8();
     }
-    out
+    Cow::Owned(out)
 }
 
 /// pick the worksheet part path: the relationship target, else the
@@ -879,6 +886,9 @@ pub(crate) struct WorksheetCellFacts {
     pub(crate) alternate_cells: BTreeSet<(u32, u32)>,
     // The XML and model disagree about whether these cells hold a cache.
     cache_presence_overrides: BTreeSet<(u32, u32)>,
+    /// The part the cells were read from, and where they stand in it; see [`cells_apart`].
+    pub(crate) part: String,
+    pub(crate) cells: Option<Range<usize>>,
 }
 
 impl WorksheetCellFacts {
@@ -890,19 +900,162 @@ impl WorksheetCellFacts {
 
 /// in-progress cell state accumulated between a `<c>` start and its end.
 #[derive(Default)]
-struct CellBuild {
+struct CellBuild<'a> {
     depth: usize,
     addr: Option<CellRef>,
-    ty: Option<String>,
+    ty: Option<Cow<'a, str>>,
     style: Option<u32>,
-    value_text: Option<String>,
-    inline_text: Option<String>,
+    value_text: Option<Cow<'a, str>>,
+    inline_text: Option<Cow<'a, str>>,
     inline_runs: bool,
     formula: Option<String>,
     /// Depth of an `mc:AlternateContent` directly under the cell.
     alternate: Option<usize>,
     /// Depth of that block's `mc:Fallback`, whose children are read as the cell's own.
     fallback: Option<usize>,
+}
+
+struct SheetData<'a> {
+    sheet: Sheet,
+    rows: SheetRows,
+    columns: ColumnRuns,
+    col_cursor: u32,
+    cell_count: u64,
+    row_style_count: usize,
+    alternate_depth: usize,
+    shared_formulas: SharedFormulas,
+    shared: &'a [String],
+    shared_string_cells: &'a mut SharedStringCells,
+    legacy: &'a mut LegacySheetDimensions,
+    facts: &'a mut WorksheetCellFacts,
+    date_system: DateSystem,
+}
+
+impl SheetData<'_> {
+    fn start_row<'a>(
+        &mut self,
+        attrs: &impl Attributes<'a>,
+        depth: usize,
+    ) -> Result<(), ParseError> {
+        let Some(row) = self.rows.enter(attrs, depth)? else {
+            return Ok(());
+        };
+        self.col_cursor = 0;
+        if attrs.value(b"customFormat")?.is_some_and(|v| is_truthy(&v)) {
+            let style = attrs
+                .value(b"s")?
+                .and_then(|value| value.parse::<u32>().ok())
+                .unwrap_or(0);
+            self.row_style_count += 1;
+            if self.row_style_count > MAX_ROW_STYLES {
+                return Err(ParseError::TooManyRowStyles);
+            }
+            self.sheet.row_styles.insert(row, style);
+        }
+        let height = attrs
+            .value(b"ht")?
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|h| h.min(MAX_ROW_HEIGHT_PT));
+        if let Some(height) = height {
+            self.legacy.row_heights.insert(row, height);
+        }
+        if attrs
+            .value(b"hidden")?
+            .is_some_and(|value| is_truthy(&value))
+        {
+            self.sheet.row_heights.insert(row, 0.0);
+            if let Some(height) = height.filter(|height| *height > 0.0) {
+                self.sheet.hidden_row_heights.insert(row, height);
+            }
+        } else if let Some(height) = height {
+            self.sheet.row_heights.insert(row, height);
+        }
+        Ok(())
+    }
+
+    fn start_cell<'a>(
+        &mut self,
+        attrs: &impl Attributes<'a>,
+        depth: usize,
+    ) -> Result<CellBuild<'a>, ParseError> {
+        self.cell_count += 1;
+        xlsx_model::progress::tick();
+        if self.cell_count > MAX_CELLS {
+            return Err(ParseError::TooManyCells);
+        }
+        let addr = match attrs.value(b"r")? {
+            Some(v) => CellRef::parse_a1(&v)
+                .map_err(|_| ParseError::Malformed(format!("bad cell ref {v:?}")))?,
+            None => CellRef::new(self.rows.last.unwrap_or(0), self.col_cursor),
+        };
+        if self.alternate_depth > 0 {
+            self.facts.alternate_cells.insert((addr.row, addr.col));
+        }
+        self.col_cursor = addr.col;
+        let style = attrs.value(b"s")?.and_then(|v| v.parse::<u32>().ok());
+        Ok(CellBuild {
+            depth,
+            addr: Some(addr),
+            ty: attrs.value(b"t")?,
+            style,
+            ..CellBuild::default()
+        })
+    }
+
+    fn formula(
+        &mut self,
+        cell: &mut CellBuild<'_>,
+        element: &BytesStart<'_>,
+        text: String,
+    ) -> Result<(), ParseError> {
+        if let Some(origin) = cell.addr {
+            self.shared_formulas.record(element, origin, &text)?;
+            record_array_formula(element, origin, &mut self.sheet, self.facts)?;
+        }
+        cell.formula = Some(text);
+        self.facts.source.alternate_formulas |= self.alternate_depth > 0;
+        Ok(())
+    }
+
+    fn end_cell(&mut self, cell: Option<CellBuild<'_>>) -> Result<(), ParseError> {
+        if let Some(cell) = cell {
+            finalize_cell(
+                cell,
+                self.shared,
+                &mut self.sheet,
+                &self.columns,
+                self.shared_string_cells,
+                self.facts,
+                self.date_system,
+            )?;
+        }
+        self.col_cursor += 1;
+        Ok(())
+    }
+
+    fn ordinary_rows(&mut self, input: &[u8]) -> Result<usize, ParseError> {
+        ordinary_rows::consume(input, |row| {
+            self.start_row(row, 3)?;
+            for source in row.drain_cells() {
+                let mut cell = self.start_cell(&source, 4)?;
+                if let Some((tag, text)) = source.formula {
+                    let element = BytesStart::from_content(tag, 1);
+                    self.formula(&mut cell, &element, text.into_owned())?;
+                }
+                cell.value_text = source.value_text;
+                cell.inline_text = source.inline_text.map(unescape_text);
+                self.end_cell(Some(cell))?;
+            }
+            self.rows.leave(2);
+            Ok(())
+        })
+    }
+}
+
+/// Whether the XML reader takes text for UTF-8. It decodes by the first bytes of a part and by
+/// any declaration it passes; every other encoding gives these two bytes another meaning.
+fn reads_utf8(decoder: Decoder) -> bool {
+    decoder.decode("é".as_bytes()).is_ok_and(|text| text == "é")
 }
 
 /// parse one worksheet into a `Sheet`: cells (values, cached formulas, types),
@@ -921,25 +1074,36 @@ fn parse_worksheet(
 ) -> Result<Sheet, ParseError> {
     let mut reader = reader(data);
     let mut depth = 0;
-    let mut sheet = Sheet::new(name);
-    let mut rows = SheetRows::default();
-    let mut col_cursor: u32 = 0;
-    let mut cur: Option<CellBuild> = None;
-    let mut cell_count: u64 = 0;
+    let mut state = SheetData {
+        sheet: Sheet::new(name),
+        rows: SheetRows::default(),
+        columns: ColumnRuns::default(),
+        col_cursor: 0,
+        cell_count: 0,
+        row_style_count: 0,
+        alternate_depth: 0,
+        shared_formulas: SharedFormulas::default(),
+        shared,
+        shared_string_cells,
+        legacy,
+        facts,
+        date_system,
+    };
+    let mut cur: Option<CellBuild<'_>> = None;
     let mut hyperlink_count: usize = 0;
-    let mut row_style_count: usize = 0;
-    let mut columns = ColumnRuns::default();
-    let mut shared_formulas = SharedFormulas::default();
-    let mut alternate_depth: usize = 0;
     let mut seen_view = false;
     let mut in_sheet_views = false;
     let mut seen_scroll_view = false;
     let mut has_pane = false;
     let mut cells_from = None;
     let mut cells = None;
+    let mut skipped = 0;
+    let mut refused = 0;
+    let mut pause = 0u32;
 
     loop {
-        let before = reader.buffer_position() as usize;
+        let before = reader.buffer_position() as usize + skipped;
+        let mut try_rows = false;
         match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if cur.is_some() => {
                 let Some(c) = cur.as_mut() else {
@@ -963,22 +1127,19 @@ fn parse_worksheet(
                     continue;
                 }
                 match name.as_slice() {
-                    b"v" => c.value_text = Some(collect_text(&mut reader, &mut depth)?),
+                    b"v" => {
+                        c.value_text = Some(Cow::Owned(collect_text(&mut reader, &mut depth)?));
+                    }
                     b"f" => {
                         let text = collect_text(&mut reader, &mut depth)?;
                         if c.formula.is_some() && !direct {
                             continue;
                         }
-                        if let Some(origin) = c.addr {
-                            shared_formulas.record(&e, origin, &text)?;
-                            record_array_formula(&e, origin, &mut sheet, facts)?;
-                        }
-                        c.formula = Some(text);
-                        facts.source.alternate_formulas |= alternate_depth > 0;
+                        state.formula(c, &e, text)?;
                     }
                     b"is" => {
                         let (text, runs) = collect_string_item(&mut reader, &mut depth)?;
-                        c.inline_text = Some(text);
+                        c.inline_text = Some(Cow::Owned(text));
                         c.inline_runs = runs;
                     }
                     _ => {}
@@ -986,79 +1147,29 @@ fn parse_worksheet(
             }
             Event::Start(e) => match local_name(&e).as_slice() {
                 b"sheetData" => {
-                    rows.enter_data(depth);
+                    state.rows.enter_data(depth);
                     if depth == 2 {
-                        cells_from = Some(reader.buffer_position() as usize);
+                        cells_from = Some(reader.buffer_position() as usize + skipped);
+                        let end = data.len() - reader.get_ref().len();
+                        try_rows = !data[..end].ends_with(b"/>");
                     }
                 }
-                b"row" => {
-                    let Some(row) = rows.enter(&e, depth)? else {
-                        continue;
-                    };
-                    col_cursor = 0;
-                    if attr(&e, b"customFormat")?.is_some_and(|value| is_truthy(&value)) {
-                        let style = attr(&e, b"s")?
-                            .and_then(|value| value.parse::<u32>().ok())
-                            .unwrap_or(0);
-                        row_style_count += 1;
-                        if row_style_count > MAX_ROW_STYLES {
-                            return Err(ParseError::TooManyRowStyles);
-                        }
-                        sheet.row_styles.insert(row, style);
-                    }
-                    let height = attr(&e, b"ht")?
-                        .and_then(|v| v.parse::<f64>().ok())
-                        .map(|h| h.min(MAX_ROW_HEIGHT_PT));
-                    if let Some(height) = height {
-                        legacy.row_heights.insert(row, height);
-                    }
-                    if attr(&e, b"hidden")?.is_some_and(|value| is_truthy(&value)) {
-                        sheet.row_heights.insert(row, 0.0);
-                        if let Some(height) = height.filter(|height| *height > 0.0) {
-                            sheet.hidden_row_heights.insert(row, height);
-                        }
-                    } else if let Some(height) = height {
-                        sheet.row_heights.insert(row, height);
-                    }
-                }
-                b"c" => {
-                    cell_count += 1;
-                    xlsx_model::progress::tick();
-                    if cell_count > MAX_CELLS {
-                        return Err(ParseError::TooManyCells);
-                    }
-                    let addr = match attr(&e, b"r")? {
-                        Some(v) => CellRef::parse_a1(&v)
-                            .map_err(|_| ParseError::Malformed(format!("bad cell ref {v:?}")))?,
-                        None => CellRef::new(rows.last.unwrap_or(0), col_cursor),
-                    };
-                    if alternate_depth > 0 {
-                        facts.alternate_cells.insert((addr.row, addr.col));
-                    }
-                    col_cursor = addr.col;
-                    let style = attr(&e, b"s")?.and_then(|v| v.parse::<u32>().ok());
-                    cur = Some(CellBuild {
-                        depth,
-                        addr: Some(addr),
-                        ty: attr(&e, b"t")?,
-                        style,
-                        ..CellBuild::default()
-                    });
-                }
+                b"row" => state.start_row(&e, depth)?,
+                b"c" => cur = Some(state.start_cell(&e, depth)?),
                 b"AlternateContent" => {
-                    alternate_depth += 1;
+                    state.alternate_depth += 1;
                 }
                 b"mergeCell" => {
                     if let Some(r) = attr(&e, b"ref")? {
                         let range = CellRange::parse_a1(&r)
                             .map_err(|_| ParseError::Malformed(format!("bad merge ref {r:?}")))?;
-                        sheet.merges.push(range);
+                        state.sheet.merges.push(range);
                     }
                 }
                 b"pane" => {
                     has_pane = true;
-                    if sheet.freeze_pane.is_none() {
-                        sheet.freeze_pane = parse_freeze_pane(&e)?;
+                    if state.sheet.freeze_pane.is_none() {
+                        state.sheet.freeze_pane = parse_freeze_pane(&e)?;
                     }
                 }
                 b"hyperlink" => {
@@ -1067,12 +1178,12 @@ fn parse_worksheet(
                         return Err(ParseError::TooManyHyperlinks);
                     }
                     if let Some(link) = parse_hyperlink(&e, relationships)? {
-                        sheet.hyperlinks.push(link);
+                        state.sheet.hyperlinks.push(link);
                     }
                 }
-                b"col" => parse_col(&e, &mut sheet, &mut columns, legacy)?,
+                b"col" => parse_col(&e, &mut state.sheet, &mut state.columns, state.legacy)?,
                 b"sheetFormatPr" => {
-                    sheet.format = SheetFormat {
+                    state.sheet.format = SheetFormat {
                         default_row_height_pt: attr(&e, b"defaultRowHeight")?
                             .and_then(|v| v.parse::<f64>().ok())
                             .filter(|h| h.is_finite() && (0.0..=MAX_ROW_HEIGHT_PT).contains(h)),
@@ -1086,19 +1197,19 @@ fn parse_worksheet(
                         base_col_width: attr(&e, b"baseColWidth")?
                             .and_then(|v| v.parse::<u32>().ok())
                             .filter(|w| f64::from(*w) <= MAX_COL_WIDTH_CHARS),
-                        ..sheet.format
+                        ..state.sheet.format
                     };
                 }
                 b"sheetViews" if depth == 2 => in_sheet_views = true,
                 b"sheetView" => {
                     if !seen_view {
                         seen_view = true;
-                        sheet.format.hide_gridlines = attr(&e, b"showGridLines")?
+                        state.sheet.format.hide_gridlines = attr(&e, b"showGridLines")?
                             .is_some_and(|value| matches!(value.as_str(), "0" | "false"));
                     }
                     if in_sheet_views && depth == 3 && !seen_scroll_view {
                         seen_scroll_view = true;
-                        facts.saved_scroll_cell = e
+                        state.facts.saved_scroll_cell = e
                             .try_get_attribute(b"topLeftCell")
                             .ok()
                             .flatten()
@@ -1118,32 +1229,22 @@ fn parse_worksheet(
             Event::End(e) => {
                 let name = e.name();
                 match name.local_name().as_ref() {
-                    b"c" => {
-                        if let Some(c) = cur.take() {
-                            finalize_cell(
-                                c,
-                                shared,
-                                &mut sheet,
-                                &columns,
-                                shared_string_cells,
-                                facts,
-                                date_system,
-                            )?;
-                        }
-                        col_cursor += 1;
-                    }
+                    b"c" => state.end_cell(cur.take())?,
                     b"sheetData" => {
-                        rows.leave(depth);
+                        state.rows.leave(depth);
                         if depth == 1
                             && let Some(from) = cells_from.take()
                         {
                             cells.get_or_insert(from..before);
                         }
                     }
-                    b"row" => rows.leave(depth),
+                    b"row" => {
+                        state.rows.leave(depth);
+                        try_rows = depth == 2 && state.rows.data == Some(2);
+                    }
                     b"sheetViews" if depth == 1 => in_sheet_views = false,
                     b"AlternateContent" => {
-                        alternate_depth = alternate_depth.saturating_sub(1);
+                        state.alternate_depth = state.alternate_depth.saturating_sub(1);
                     }
                     _ => {}
                 }
@@ -1151,16 +1252,35 @@ fn parse_worksheet(
             Event::Eof => break,
             _ => {}
         }
+        if try_rows && state.alternate_depth == 0 && reads_utf8(reader.decoder()) {
+            if pause > 0 {
+                pause -= 1;
+                continue;
+            }
+            let input = *reader.get_ref();
+            let consumed = state.ordinary_rows(input)?;
+            *reader.get_mut() = &input[consumed..];
+            skipped += consumed;
+            // Each refusal in a row doubles the rows that the XML reader gets before the next try.
+            refused = if consumed == 0 {
+                (refused + 1).min(6)
+            } else {
+                0
+            };
+            pause = (1 << refused) - 1;
+        }
     }
     if has_pane {
-        facts.saved_scroll_cell = None;
+        state.facts.saved_scroll_cell = None;
     }
-    shared_formulas.resolve(&mut sheet)?;
+    let mut sheet = state.sheet;
+    state.shared_formulas.resolve(&mut sheet)?;
     normalize_merges(&mut sheet.merges);
+    state.facts.cells = cells_apart(data, cells);
     let names = |name: &[u8]| memchr::memmem::find(data, name).is_some();
     let (rules, filter) = (names(b"conditionalFormatting"), names(b"autoFilter"));
     if rules || filter {
-        let rest = without_cells(data, cells);
+        let rest = without_cells(data, &state.facts.cells);
         if rules {
             sheet.conditional_formats = parse_conditional_formats(&rest, dxfs)?;
         }
@@ -1171,24 +1291,28 @@ fn parse_worksheet(
     Ok(sheet)
 }
 
-/// `data` with an empty `<sheetData>`: `cells` is what stands in it, as a reader counts its
-/// bytes. Conditional formats and the filter are children of the root, so none is in there.
-/// Cells that declare a namespace or an encoding stay, for what a reader makes of either.
-fn without_cells(data: &[u8], cells: Option<Range<usize>>) -> Cow<'_, [u8]> {
+/// Where in `data` the cells stand that a reader counted at `cells`, when the rest of the sheet
+/// reads the same without them. Cells that declare a namespace or an encoding must stay, for
+/// what a reader makes of either.
+fn cells_apart(data: &[u8], cells: Option<Range<usize>>) -> Option<Range<usize>> {
     let bom = crate::xml::utf8_bom_len(data);
-    let Some(cells) = cells.map(|cells| bom + cells.start..bom + cells.end) else {
-        return Cow::Borrowed(data);
-    };
-    let (before, after) = (&data[..cells.start], &data[cells.end..]);
+    let cells = cells.map(|cells| bom + cells.start..bom + cells.end)?;
     let declares = |name: &[u8]| memchr::memmem::find(&data[cells.clone()], name).is_some();
-    if !before.ends_with(b">")
-        || !after.starts_with(b"</")
-        || declares(b"xmlns")
-        || declares(b"<?xml")
-    {
-        return Cow::Borrowed(data);
+    let apart = !cells.is_empty()
+        && data[..cells.start].ends_with(b">")
+        && data[cells.end..].starts_with(b"</")
+        && !declares(b"xmlns")
+        && !declares(b"<?xml");
+    apart.then_some(cells)
+}
+
+/// `data` with an empty `<sheetData>` where [`cells_apart`] found the cells. Conditional
+/// formats, the filter and all else directly under the root is still in it.
+pub(crate) fn without_cells<'a>(data: &'a [u8], cells: &Option<Range<usize>>) -> Cow<'a, [u8]> {
+    match cells {
+        Some(cells) => Cow::Owned([&data[..cells.start], &data[cells.end..]].concat()),
+        None => Cow::Borrowed(data),
     }
-    Cow::Owned([before, after].concat())
 }
 
 fn parse_auto_filter(data: &[u8]) -> Result<Option<xlsx_model::AutoFilter>, ParseError> {
@@ -1550,7 +1674,7 @@ fn parse_col(
 /// turn accumulated cell state into a stored `Cell`, decoding the value per its
 /// `t` type. an empty non-styled, non-formula cell is dropped.
 fn finalize_cell(
-    c: CellBuild,
+    c: CellBuild<'_>,
     shared: &[String],
     sheet: &mut Sheet,
     columns: &ColumnRuns,
@@ -1583,7 +1707,7 @@ fn finalize_cell(
         && c.ty.as_deref() == Some("inlineStr")
         && let Some(text) = &c.inline_text
     {
-        facts.source.rich_inline.insert(key, text.clone());
+        facts.source.rich_inline.insert(key, text.to_string());
     }
     let value = match c.ty.as_deref() {
         Some("s") => {
@@ -1601,11 +1725,13 @@ fn finalize_cell(
         }
         // a cell that declares inline text but carries no `<is>` holds no value
         Some("inlineStr") => match c.inline_text {
-            Some(value) => CellValue::Text { value },
+            Some(value) => CellValue::Text {
+                value: value.into_owned(),
+            },
             None => CellValue::Empty,
         },
         Some("str") => CellValue::Text {
-            value: unescape_name(&c.value_text.unwrap_or_default()),
+            value: unescape_text(c.value_text.unwrap_or_default()).into_owned(),
         },
         Some("b") => CellValue::Bool {
             value: c.value_text.as_deref() == Some("1"),
@@ -1613,7 +1739,7 @@ fn finalize_cell(
         Some("e") => match c.value_text.as_deref().and_then(error_from_str) {
             Some(err) => CellValue::Error { value: err },
             None => CellValue::Text {
-                value: c.value_text.clone().unwrap_or_default(),
+                value: c.value_text.unwrap_or_default().into_owned(),
             },
         },
         _ => match c.value_text.as_deref() {
@@ -1685,8 +1811,11 @@ pub(crate) fn is_truthy(v: &str) -> bool {
 }
 
 /// zero-based index of a `<row>`. `r` is optional: a row without it follows the previous one.
-pub(crate) fn row_position(row: &BytesStart<'_>, previous: Option<u32>) -> Result<u32, ParseError> {
-    match (attr(row, b"r")?, previous) {
+pub(crate) fn row_position<'a>(
+    row: &impl Attributes<'a>,
+    previous: Option<u32>,
+) -> Result<u32, ParseError> {
+    match (row.value(b"r")?, previous) {
         (Some(value), _) => parse_index(&value, MAX_ROWS),
         (None, None) => Ok(0),
         (None, Some(previous)) if previous + 1 < MAX_ROWS => Ok(previous + 1),
@@ -1709,9 +1838,9 @@ impl SheetRows {
     }
 
     /// The position of a sheet row that starts at `depth`, `None` for any other `row`.
-    pub(crate) fn enter(
+    pub(crate) fn enter<'a>(
         &mut self,
-        row: &BytesStart<'_>,
+        row: &impl Attributes<'a>,
         depth: usize,
     ) -> Result<Option<u32>, ParseError> {
         if self.data.is_none() || self.open.is_some() {

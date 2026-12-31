@@ -15,6 +15,7 @@ import { readCellSelection, resolveLiveCell, rootOf } from './residentCommandTab
 import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUnavailable';
 
 export type TableCommandKind =
+  | 'autoFitTable'
   | 'insertTableRow' | 'insertTableColumn'
   | 'deleteTableRow' | 'deleteTableColumn' | 'deleteTable'
   | 'mergeTableCells' | 'splitTableCell' | 'setTableCellShading' | 'setTableBorders' | 'setTableProperties'
@@ -35,6 +36,8 @@ export interface DocxTableCommandTarget {
   range: YrsTableRange;
   table: YrsTableLoc;
   near: YrsLoc | null;
+  /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
+  fittedColumns?: number[] | null;
   /** Current row indexes in their sorted order. */
   order?: number[];
 }
@@ -42,6 +45,7 @@ export interface DocxTableCommandTarget {
 const TABLE_COMMANDS = {
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  autoFitTable: true,
   setTableHeaderRows: true,
 } satisfies Record<TableCommandKind, true>;
 
@@ -209,6 +213,9 @@ export function preflightTableCommand(
   if (command.kind === 'setTableProperties' && command.payload.expectVersion !== undefined &&
     command.payload.expectVersion !== engine.proposalEngine.version()) {
     return { reason: 'stale-version' };
+  }
+  if (command.kind === 'autoFitTable') {
+    return { target: { ...resolved, near: null, fittedColumns: engine.fittedColumnWidths(resolved.table) } };
   }
   if (command.kind === 'setTableProperties' && command.payload.op === 'sort') {
     const order = sortedOrder(engine, resolved, command.payload.patch);
@@ -439,6 +446,9 @@ export function applyTableCommand(
       place(caretInCellStory(engine, topLeft, keep));
       break;
     }
+    case 'autoFitTable':
+      if (target.fittedColumns?.length) engine.fitTableColumns(target.table, target.fittedColumns);
+      break;
     case 'setTableCellShading':
       engine.setCellShading(target.range, command.payload.color);
       break;

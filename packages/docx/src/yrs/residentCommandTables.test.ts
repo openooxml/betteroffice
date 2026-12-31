@@ -1527,7 +1527,18 @@ const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unk
     { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
     { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
   setTableHeaderRows: [{ count: 1 }],
+  autoFitTable: [{}],
 };
+
+test('a fit names the lock of a table that is not laid out yet', async () => {
+  for (const [lock, reason] of [['contentLocked', 'locked-target'], ['sdtLocked', 'layout-pending']] as const) {
+    const bodyXml = `${paragraph('Before')}<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>${table([cell('A') + cell('B')])}</w:sdtContent></w:sdt>${paragraph('After')}`;
+    const arm = await openCommandEngine([], { bodyXml });
+    await inCellOn(arm, 'A');
+    arm.engine.fittedColumnWidths = () => null;
+    expect(execute(arm, tableCommand(arm, 'autoFitTable', {}))).toMatchObject({ status: 'refused', reason });
+  }
+}, TIMEOUT);
 
 test('no table command changes a table whose content control locks its contents', async () => {
   const held = (lock: string) => paragraph('Before') + `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>` +

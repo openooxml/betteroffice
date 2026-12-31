@@ -15,20 +15,21 @@ use serde_json::Value;
 use yrs::{ReadTxn, Transact, Update};
 
 use crate::deck::{
-    clamp_adjustment, is_connector_geometry, normalize_rotation, normalized_background, shape_fill,
-    stroked_outline, validate_adjustments, validate_background, validate_shape_rect,
+    clamp_adjustment, is_connector_geometry, normalize_rotation, normalized_background,
+    normalized_transition, shape_fill, stroked_outline, validate_adjustments, validate_background,
+    validate_shape_rect, validate_transition,
 };
 use crate::model::validate_xml_text;
 use crate::proposals::inherited_style;
 use crate::staging::Adoption;
-use crate::story::{validate_alignment, validate_style_values};
+use crate::story::{checked_bullet, validate_alignment, validate_style_values};
 use crate::target::{
     Deck, ParagraphView, Selection, ShapeTarget, StoryTarget, TextRange, TextTarget, keeps_fields,
 };
 use crate::{
     DeckSession, DeckSnapshot, EditCtx, EditError, EditResult, MAX_UPDATE_BYTES, ShapeKind,
-    ShapeRect, ShapeSnapshot, ShapeStroke, SlideSize, StorySnapshot, TableDraft, TextStyle,
-    TextStylePatch,
+    ShapeRect, ShapeSnapshot, ShapeStroke, SlideSize, SlideTransition, StorySnapshot, TableDraft,
+    TextStyle, TextStylePatch,
 };
 
 const MAX_STEPS: usize = 128;
@@ -165,7 +166,7 @@ pub enum TargetEdge {
 }
 
 /// A required field that may be `null`.
-fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+pub(crate) fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     Option::deserialize(deserializer)
@@ -217,8 +218,8 @@ pub struct SlideTarget {
     pub slide_id: String,
 }
 
-/// One batch step. Text steps stay inside one paragraph, except `formatText` and
-/// `setParagraphAlignment`, which may span paragraphs of one story.
+/// One batch step. Text steps stay inside one paragraph, except `formatText`,
+/// `setParagraphAlignment` and `setParagraphBullet`, which may span paragraphs of one story.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(
     tag = "op",
@@ -260,6 +261,14 @@ pub enum EditStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<TextGuard>,
     },
+    /// `None` restores the inherited bullet.
+    SetParagraphBullet {
+        target: TextTarget,
+        #[serde(deserialize_with = "nullable")]
+        bullet: Option<pptx_parse::Bullet>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<TextGuard>,
+    },
     /// Replaces the slide's speaker notes; empty text clears them.
     SetSlideNotes {
         target: SlideTarget,
@@ -279,6 +288,12 @@ pub enum EditStep {
     SetSlideSize { size: SlideSize },
     /// Leaves the slide out of the slide show, or puts it back in.
     SetSlideHidden { target: SlideTarget, hidden: bool },
+    /// Replaces the slide's transition; `null` removes it.
+    SetSlideTransition {
+        target: SlideTarget,
+        #[serde(deserialize_with = "nullable")]
+        transition: Option<Box<SlideTransition>>,
+    },
     SetShapeRect {
         target: ShapeTarget,
         rect: ShapeRect,
@@ -555,6 +570,7 @@ enum Property {
     Background,
     SlideSize,
     Hidden,
+    Transition,
     Rect,
     Fill,
     Stroke,
@@ -588,10 +604,16 @@ enum Effect {
         end: u32,
         alignment: Option<String>,
     },
+    Bullet {
+        start: u32,
+        end: u32,
+        bullet: Option<pptx_parse::Bullet>,
+    },
     Notes(String),
     Background(Option<Box<ShapeFill>>),
     SlideSize(SlideSize),
     Hidden(bool),
+    Transition(Option<Box<SlideTransition>>),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
@@ -698,9 +720,11 @@ impl Planned {
     fn owned_property(&self) -> Option<(&str, Property)> {
         let property = self.property?;
         let owner = match property {
-            Property::Notes | Property::Background | Property::Hidden | Property::SlideSize => {
-                self.slide_id.as_str()
-            }
+            Property::Notes
+            | Property::Background
+            | Property::Hidden
+            | Property::SlideSize
+            | Property::Transition => self.slide_id.as_str(),
             _ => self.shape_id.as_deref()?,
         };
         Some((owner, property))
@@ -1208,6 +1232,50 @@ fn plan_alignment(
     ))
 }
 
+fn plan_bullet(
+    deck: &Deck<'_>,
+    index: u32,
+    target: &TextTarget,
+    bullet: Option<&pptx_parse::Bullet>,
+    expect: Option<&TextGuard>,
+) -> Result<Planned, EditFailure> {
+    let requested = EditTarget::from(target.clone());
+    let selection = deck.text(target)?;
+    check_text(expect, &selection.text(), &requested)?;
+    let bullet = bullet
+        .map(checked_bullet)
+        .transpose()
+        .map_err(|error| invalid(error, &requested))?;
+    let selected = selection.selected();
+    let effect = selected
+        .iter()
+        .any(|paragraph| {
+            paragraph
+                .bullet_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str(json).ok())
+                != bullet
+        })
+        .then_some(Effect::Bullet {
+            start: selection.start,
+            end: selection.end,
+            bullet,
+        });
+    let paragraphs = selected
+        .iter()
+        .map(|paragraph| paragraph.id.clone())
+        .collect();
+    Ok(Planned::text(
+        index,
+        &selection,
+        Vec::new(),
+        paragraphs,
+        true,
+        effect,
+        Location::Kept,
+    ))
+}
+
 fn plan_notes(
     deck: &Deck<'_>,
     index: u32,
@@ -1434,6 +1502,11 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             alignment,
             expect,
         } => plan_alignment(deck, index, target, alignment, expect.as_ref()),
+        EditStep::SetParagraphBullet {
+            target,
+            bullet,
+            expect,
+        } => plan_bullet(deck, index, target, bullet.as_ref(), expect.as_ref()),
         EditStep::SetSlideNotes {
             target,
             text,
@@ -1473,6 +1546,29 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
                 &slide.id,
                 None,
                 Property::Hidden,
+                effect,
+            ))
+        }
+        EditStep::SetSlideTransition { target, transition } => {
+            let requested = EditTarget::Slide(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            let after = transition.as_deref().map(normalized_transition);
+            let current = slide.transition.as_deref();
+            let effect = if current == transition.as_deref() || current == after.as_ref() {
+                None
+            } else {
+                if !deck.declares_transition(slide, transition.as_deref()) {
+                    validate_transition(transition.as_deref())
+                        .map_err(|error| invalid(error, &requested))?;
+                }
+                Some(Effect::Transition(transition.clone()))
+            };
+            Ok(Planned::property(
+                index,
+                requested,
+                &slide.id,
+                None,
+                Property::Transition,
                 effect,
             ))
         }
@@ -1669,6 +1765,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<Vec<(u32, Strin
                     alignment.as_deref(),
                 )?;
             }
+            Some(Effect::Bullet { start, end, bullet }) => {
+                stage.mark_paragraphs(&context, story, *start, *end, bullet.as_ref(), false)?;
+            }
             Some(Effect::Notes(text)) => stage.set_slide_notes(&context, slide, text)?,
             Some(Effect::Background(background)) => {
                 stage.set_slide_background(&context, slide, background.as_deref())?;
@@ -1678,6 +1777,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<Vec<(u32, Strin
             }
             Some(Effect::Hidden(hidden)) => {
                 stage.set_slide_hidden(&context, slide, *hidden)?;
+            }
+            Some(Effect::Transition(transition)) => {
+                stage.set_slide_transition(&context, &[slide], transition.as_deref())?;
             }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;
@@ -1798,12 +1900,14 @@ impl DeckSession {
                 let index = index as u32;
                 let unshared = match step {
                     EditStep::SetSlideHidden { target, .. }
+                    | EditStep::SetSlideTransition { target, .. }
                     | EditStep::AddTable { target, .. }
                     | EditStep::GroupShapes { target, .. } => {
                         Some(EditTarget::Slide(target.clone()))
                     }
                     EditStep::UngroupShapes { target } => Some(EditTarget::Shape(target.clone())),
                     EditStep::SetSlideSize { .. } => Some(EditTarget::Deck),
+                    EditStep::SetParagraphBullet { target, .. } => Some(target.clone().into()),
                     _ => None,
                 };
                 if let Some(target) = unshared.filter(|_| self.is_collaborative()) {
