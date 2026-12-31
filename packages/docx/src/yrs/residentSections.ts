@@ -117,8 +117,24 @@ export function withSectionIds(document: Document, closing: readonly string[]): 
   } } };
 }
 
+/** A paragraph that closes a section, and what its mark says. */
+export interface SectionMark { paraId: string; mark: SectionProperties }
+
+/** `document` with its earlier sections as their marks say. Which headers and footers each shows is what the list says. */
+export function withSectionMarks(document: Document, closing: readonly SectionMark[]): Document {
+  const body = document.package.document, marks = new Map(closing.map(({ paraId, mark }) => [paraId, mark]));
+  if (!body.sections || marks.size === 0) return document;
+  return { ...document, package: { ...document.package, document: { ...body,
+    sections: body.sections.map((section, index, all) => {
+      const mark = index === all.length - 1 || section.id === undefined ? undefined : marks.get(section.id);
+      const { headerReferences, footerReferences } = section.properties;
+      return mark ? { ...section, properties: { ...mark, headerReferences, footerReferences } } : section;
+    }),
+  } } };
+}
+
 /** `document` with the sections of its text: those that `closing` closes with their marks, and the end. Each takes over the headers and footers it does not name. */
-export function withTextSections(document: Document, closing: readonly { paraId: string; mark: SectionProperties }[]): Document {
+export function withTextSections(document: Document, closing: readonly SectionMark[]): Document {
   const body = document.package.document;
   const sections: Section[] = [];
   const assumed: SectionProperties = { ...body.sections?.at(-1)?.properties, headerReferences: undefined, footerReferences: undefined };

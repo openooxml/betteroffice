@@ -75,7 +75,7 @@ import { withPackageMetadata, type ResidentPackageMetadata } from './residentPro
 import { getDocumentWatermark } from '../docx/watermarkApi';
 import { layoutWatermarks } from '../docx/layoutWatermarks';
 import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '../editor/finalSection';
-import { nativeTabStops, readSectionSnapshot, residentSectionPropertiesAt, sectionMarkKey, withSectionIds, withSectionNames, withSectionSnapshot, withTextSections, type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot } from './residentSections';
+import { nativeTabStops, readSectionSnapshot, residentSectionPropertiesAt, sectionMarkKey, withSectionIds, withSectionNames, withSectionSnapshot, withSectionMarks, withTextSections, type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot, type SectionMark } from './residentSections';
 import { pageBreakTarget, splitSection } from './sectionBreak';
 
 /** @internal */
@@ -396,24 +396,17 @@ function inDocumentOrder(reader: ResidentEngineSession['geometryReader'], paragr
 /**
  * `stored` with the headers, footers, notes and relationships of `opened` that it leaves out: page setup or a section
  * break by a program stores the last section alone. A part is there while its text is, `hasText`; removing one removes its text.
- * The earlier sections are those of `opened` while the text has the `sameSections`.
  */
-function withOpenedParts(stored: ResidentPartMetadata, opened: Document, hasText: (part: string, kind: 'hf' | 'fn' | 'en') => boolean, sameSections: () => boolean): ResidentPartMetadata {
+function withOpenedParts(stored: ResidentPartMetadata, opened: Document, hasText: (part: string, kind: 'hf' | 'fn' | 'en') => boolean): ResidentPartMetadata {
   if (stored.body.sections) return stored;
   const source = partMetadata(opened), final = stored.body.finalSectionProperties;
   const gone = new Set([...source.headers ?? [], ...source.footers ?? []].flatMap(([id]) => hasText(id, 'hf') ? [] : [id]));
   const parts = <T>(own: [string, T][] = [], listed: [string, T][] = []) => [...new Map([...own.filter(([id]) => !gone.has(id)), ...listed])];
   const notes = <T extends { id: number }>(kind: 'fn' | 'en', own: T[] = [], listed: T[] = []) =>
     [...new Map([...own.filter(({ id }) => hasText(String(id), kind)), ...listed].map(note => [note.id, note])).values()];
-  const end = final && { ...final,
-    headerReferences: final.headerReferences?.filter(({ rId }) => !gone.has(rId)), footerReferences: final.footerReferences?.filter(({ rId }) => !gone.has(rId)) };
-  // The last section lists the headers and footers it takes over as well.
-  const withTakenOver = (listed: SectionProperties): SectionProperties => {
-    const refs = (key: 'headerReferences' | 'footerReferences') => [...end![key] ?? [], ...(listed[key] ?? []).filter(({ type, rId }) => !gone.has(rId) && !end![key]?.some(ref => ref.type === type))];
-    return { ...end, headerReferences: refs('headerReferences'), footerReferences: refs('footerReferences') };
-  };
   return {
-    body: { sections: end && sameSections() ? source.body.sections?.map((section, index, all) => index === all.length - 1 ? { ...section, properties: withTakenOver(section.properties) } : section) : undefined, finalSectionProperties: end },
+    body: { sections: undefined, finalSectionProperties: final && { ...final,
+      headerReferences: final.headerReferences?.filter(({ rId }) => !gone.has(rId)), footerReferences: final.footerReferences?.filter(({ rId }) => !gone.has(rId)) } },
     headers: parts(source.headers, stored.headers), footers: parts(source.footers, stored.footers),
     footnotes: notes('fn', source.footnotes, stored.footnotes), endnotes: notes('en', source.endnotes, stored.endnotes),
     relationships: parts(source.relationships, stored.relationships),
@@ -435,6 +428,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let marginsTouched = false;
   let sectionsTouched = false;
   let endsInBreak = false;
+  /** What the engine said of the section marks when the document was opened. */
+  let openedSectionRevision: string | undefined;
   let otherSections = false;
   /** The text as its file has it. */
   let fileBody: DocumentBody | undefined;
@@ -478,23 +473,29 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     noteRevision = changes.revision;
     footnotesAdded = changes.stories.some((story) => isAddedFootnote(story, opened));
   };
-  let sectionCheck: { base: Document | undefined; revision: string | undefined; same: boolean } | undefined;
-  /** Whether the paragraphs that close a section are those of the opened document. Reading them all is dear in a long document, so only after one changed. */
-  const hasOpenedSections = (): boolean => {
-    const revision = session.resident_section_revision().split(':')[1];
-    if (sectionCheck?.base !== partBase || sectionCheck?.revision !== revision) {
-      const listed = partBase?.package.document.sections ?? [], closing = resident.paragraphs('body').filter(({ properties }) => properties.sectPr ?? properties._sectionProperties);
-      sectionCheck = { base: partBase, revision, same: !endsInBreak && closing.length === listed.length - 1 && closing.every(({ paraId }, index) => listed[index]!.id === paraId) };
-    }
-    return sectionCheck!.same;
+  let closingMarks: { revision: string; marks: SectionMark[] } | undefined;
+  /** The paragraphs of the body that close a section, with their marks. Reading them all is dear in a long document, so only after one can have changed or gone. */
+  const readClosingMarks = (): SectionMark[] => {
+    const [, sections, tables] = session.resident_section_revision().split(':'), revision = `${sections}:${tables}`;
+    if (closingMarks?.revision !== revision) closingMarks = { revision, marks: resident.paragraphs('body').flatMap(({ paraId, properties }) => {
+      const mark = (properties.sectPr ?? properties._sectionProperties) as SectionProperties | undefined;
+      return mark ? [{ paraId, mark }] : [];
+    }) };
+    return closingMarks.marks;
+  };
+  /** `document` with its sections as the text has them now: a program can change them, and stores no list of them. */
+  const withLiveSections = (document: Document, listed: boolean): Document => {
+    if (endsInBreak || otherSections) return document;
+    if (!listed) return withTextSections(document, readClosingMarks());
+    return sectionsTouched || session.resident_section_revision().split(':')[1] === openedSectionRevision ? document : withSectionMarks(document, readClosingMarks());
   };
   const partDocument = (): Document => {
     if (!partBase) throw new Error('Part metadata requires an opened package');
     const stored = JSON.parse(session.part_metadata_json()) as ResidentPartMetadata;
     const properties = JSON.parse(session.document_properties_json()) as { metadata?: ResidentPackageMetadata };
     const opened = properties.metadata ? withPackageMetadata(partBase, properties.metadata) : partBase;
-    const whole = stored.body && withOpenedParts(stored, opened, (id, kind) => session.has_story(kind === 'hf' ? resident.partStory(id) : `${kind}:${id}`), hasOpenedSections);
-    const listed = whole ? withPackageMetadata(withPartMetadata(whole === stored ? partBase : opened, whole), whole) : opened;
+    const whole = stored.body && withOpenedParts(stored, opened, (id, kind) => session.has_story(kind === 'hf' ? resident.partStory(id) : `${kind}:${id}`));
+    const listed = withLiveSections(whole ? withPackageMetadata(withPartMetadata(whole === stored ? partBase : opened, whole), whole) : opened, !whole?.body.finalSectionProperties || !!whole.body.sections);
     const document = footnotesAdded ? withAddedFootnotes(listed, partBase, footnoteStories()) : listed;
     const margins = JSON.parse(session.section_margins_json()) as Record<string, DocxSectionMargins>;
     if (sectionsTouched) {
@@ -552,7 +553,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
     const same = !endsInBreak && (!early || session.resident_section_revision() === revision || orderOf(readSections()) === orderOf(sections));
     const aliases = JSON.parse(session.header_footer_aliases_json()) as Record<string, string>;
-    const storyOf = (id: string) => `hf:${aliases[id] ?? id}`;
+    const storyOf = (id: string) => `hf:${Object.hasOwn(aliases, id) ? aliases[id] : id}`;
     const hasStory = (story: string) => geometryReader.hasStory(story);
     // Of the opened document, because who joins later finds sections that others have split or joined since.
     const openedSections = ({ originalBuffer, package: { document } }: Document) => originalBuffer ? namedReferences(originalBuffer)
@@ -596,6 +597,8 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     seededSectionMarks.clear();
     savedParts.clear();
     endsInBreak = otherSections = false;
+    closingMarks = undefined;
+    openedSectionRevision = session.resident_section_revision().split(':')[1];
     fileBody = document.package.document;
     if (!geometryReader.hasStory('body')) return document;
     const body = resident.paragraphs('body');
@@ -971,10 +974,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       const document = withSectionNames(input, sectionNames.resident);
       const margins = JSON.parse(session.section_margins_json()) as Record<string, DocxSectionMargins>;
       let changed = false;
-      const marks = readSectionSnapshot(resident, partDocument(), undefined, margins, seededSectionMarks, sectionsTouched, []).sections;
+      const current = partDocument(), listed = new Map(current.package.document.sections?.map(({ id, properties }) => [id, JSON.stringify(properties)]));
+      const marks = readSectionSnapshot(resident, current, undefined, margins, seededSectionMarks, sectionsTouched, []).sections;
       for (const section of marks.slice(0, -1)) {
         const desired = document.package.document.sections?.find(entry => entry.id === section.section)?.properties;
-        if (desired && JSON.stringify(section.properties) !== JSON.stringify(desired)) changed = setSectionMark(section.section, desired) || changed;
+        // One that is as it was listed keeps its mark, which does not name the headers and footers it takes over.
+        if (desired && JSON.stringify(desired) !== listed.get(section.section) && JSON.stringify(section.properties) !== JSON.stringify(desired)) changed = setSectionMark(section.section, desired) || changed;
       }
       for (const [section, current] of Object.entries(margins)) {
         const desired = section === 'final' ? resolvedFinalSectionProperties(document.package.document)

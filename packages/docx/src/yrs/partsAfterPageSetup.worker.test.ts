@@ -149,17 +149,30 @@ for (const set of ['first', 'final'] as const) for (const added of ['first', 'fi
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
-test('a_header_for_an_earlier_section_is_refused_after_a_program_put_a_section_break_and_set_the_width_of_the_last_one', async () => {
+test('a_header_goes_into_each_section_after_a_program_put_a_section_break_and_set_the_width_of_the_last_one', async () => {
   const page = await open(documentBytes({ sections: 2 }));
   try {
     await page.applied('applyEdits', { request: { expectVersion: page.version(), steps: [{ op: 'insertSectionBreakAfter', target: { story: 'body', paraId: page.at.paraId }, kind: 'nextPage' }] } });
     await page.setWidth('program');
-    const before = await page.saved(), answer = await page.send('ensurePart', { kind: 'header', variant: 'first', section: page.engine.paragraphs('body')[1]!.paraId, page: 0, expectVersion: page.version() });
-    expect(answer).toMatchObject({ status: 'refused', reason: 'unknown-part' });
-    expect(await page.saved()).toEqual(before);
-    await page.insert('body', 'Typed ');
-    await page.add('header', 'first');
-    expect((await page.saved()).sections.at(-1)!.parts).toContain(`first header: ${ADDED}`);
+    const before = (await page.saved()).sections, closing = page.engine.paragraphs('body').slice(0, 2).map(({ paraId }) => paraId);
+    expect(before.map(({ width }) => width)).toEqual(['12240', '12240', '15000']);
+    for (const [index, section] of [...closing, 'final'].entries()) {
+      await page.add('header', 'first', section);
+      const { broken, sections } = await page.saved();
+      expect([broken, sections.map(({ width, parts }) => [width, parts.filter(part => part.startsWith('first header')).length])]).toEqual([[], before.map(({ width }, at) => [width, Number(at <= index)])]);
+      expect(sections.map(({ parts }) => parts.filter(part => !part.startsWith('first header')))).toEqual(before.map(({ parts }) => parts));
+    }
+  } finally { page.session.dispose(); }
+}, TIMEOUT);
+
+for (const between of ['nothing', 'a_header'] as const) test(`the_width_a_program_gave_the_first_section_alone_stays_when_the_dialog_sets_the_last_one_with_${between}_in_between`, async () => {
+  const page = await open(documentBytes({ sections: 3 }));
+  try {
+    await page.setWidth('program', page.engine.paragraphs('body')[1]!.paraId);
+    if (between === 'a_header') await page.add('header', 'even');
+    const parts = (await page.saved()).sections.map(({ parts }) => parts);
+    await page.setWidth('dialog', 'final', 17000);
+    expect((await page.saved()).sections).toEqual(['15000', '12240', '17000'].map((width, index) => ({ width, parts: parts[index]! })));
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
