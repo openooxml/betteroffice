@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import { createPeerlessShellController } from './shellController';
 import { createPeerlessViewStore } from './viewStore';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
@@ -472,13 +472,28 @@ test('controlled comment actions change only the requested entries of the host l
     ['change', [hosted[0], { ...hosted[1], done: undefined }]]]);
   expect(await controller.comment({ kind: 'reply', id: 30, text: 'Metadata reply' })).toMatchObject({ ok: true });
   const [[, changed], [, reply, parent]] = events.splice(0) as [[string, Note[]], [string, Note, Note]];
-  expect(reply).toMatchObject({ id: 31, parentId: 30, author: 'Me' });
+  expect(reply).toMatchObject({ parentId: 30, author: 'Me' });
+  expect(reply.id).toBeGreaterThan(30);
   expect(changed).toEqual([...hosted, reply]);
   expect(parent).toEqual(hosted[1]);
   expect(await controller.comment({ kind: 'delete', id: 30 })).toMatchObject({ ok: true });
   expect(submit).toHaveBeenCalledTimes(1);
   expect(events).toEqual([['change', [hosted[0]]], ['delete', hosted[1]]]);
   expect(controller.ref.getComments()).toEqual(hosted as never);
+});
+
+test('an answer the app alone holds takes a number that is free and that Word reads', async () => {
+  const taken = 2 ** 30;
+  for (const [drawn, expected] of [[[0, 8], taken + 1], [[2 ** 32 - 1], 2 ** 30 + 2 ** 29 - 1]] as const) {
+    const { controller, events } = sidebarFixture({ hostComments: [note(7, 'Host root'), note(taken, 'Host only')] });
+    let draws = 0;
+    const random = spyOn(crypto, 'getRandomValues').mockImplementation(<T extends ArrayBufferView | null>(array: T) => { (array as unknown as Uint32Array)[0] = drawn[draws++]!; return array; });
+    try { expect(await controller.comment({ kind: 'reply', id: taken, text: 'Answer' })).toMatchObject({ ok: true }); } finally { random.mockRestore(); }
+    expect(draws).toBe(drawn.length);
+    const [, reply] = events.at(-1) as [string, Note];
+    expect(reply).toMatchObject({ id: expected, parentId: taken });
+    expect(reply.id).toBeLessThan(2 ** 31);
+  }
 });
 
 test('a composer draft re-reads its anchor when another change lands first and adds at the current version', async () => {

@@ -86,10 +86,17 @@ test('indent and margin markers name their value in the ruler unit on hover, foc
   fireEvent.mouseUp(document);
   fireEvent.mouseLeave(marginZone);
   expect(queryByRole('tooltip')).toBeNull();
-  rerender(<HorizontalRuler editable showFirstLineIndent hangingIndent firstLineIndent={360} indentLeft={720}
-    onIndentLeftChange={() => {}} />);
-  fireEvent.mouseEnter(getByRole('slider', { name: 'First line indent' }));
-  expect(getByRole('tooltip').textContent).toBe('Hanging indent: 0.25"');
+  const marker = () => getByRole('slider', { name: 'First line indent' });
+  const places: string[] = [];
+  for (const amount of [360, -360]) {
+    rerender(<HorizontalRuler editable showFirstLineIndent hangingIndent firstLineIndent={amount} indentLeft={720}
+      onIndentLeftChange={() => {}} />);
+    fireEvent.mouseEnter(marker());
+    expect(getByRole('tooltip').textContent).toBe('Hanging indent: 0.25"');
+    places.push(marker().style.left);
+  }
+  expect(parseFloat(places[0]!)).toBeLessThan(parseFloat(getByRole('slider', { name: 'Left indent' }).style.left));
+  expect(places[1]).toBe(places[0]);
 });
 
 test('vertical margin markers name their value on hover and drag, and tab stops use the ruler unit', () => {

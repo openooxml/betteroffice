@@ -132,6 +132,7 @@ fn save(bytes: &[u8], shapes: Vec<ShapeWrite>, background: Option<BackgroundWrit
     write_pptx_with_edits(
         &package,
         &DeckWrite {
+            slide_size: None,
             slides: vec![SlideWrite::Patch {
                 part_path: "ppt/slides/slide1.xml".to_owned(),
                 shapes,
@@ -315,6 +316,7 @@ fn an_added_and_a_removed_shape_keep_the_survivors_byte_identical() {
                     }],
                 }]),
                 picture: None,
+                table: None,
             })),
             ShapeWrite::Keep { source_index: 2 },
         ],
@@ -1049,4 +1051,33 @@ fn only_matching_corners_change_and_each_shape_keeps_its_own_text_and_fill() {
     assert_eq!(xml.matches("<a:noFill/>").count(), 1);
     assert!(xml.contains(UNTOUCHED));
     assert!(xml.contains(&different));
+}
+
+#[test]
+fn a_slide_size_that_no_file_may_hold_is_not_written() {
+    let package = parse_pptx(&deck(&slide_xml(&sp_tree("")))).unwrap();
+    let write = |size| {
+        let deck = DeckWrite {
+            slide_size: Some(size),
+            slides: vec![SlideWrite::Keep {
+                part_path: "ppt/slides/slide1.xml".to_owned(),
+            }],
+            comments: None,
+            notes: None,
+        };
+        write_pptx_with_edits(&package, &deck)
+    };
+    for size in [
+        (0, 6_858_000),
+        (914_399, 6_858_000),
+        (9_144_000, 51_206_401),
+    ] {
+        assert!(write(size).is_err(), "{size:?}");
+    }
+    let saved = parse_pptx(&write((914_400, 51_206_400)).unwrap()).unwrap();
+    let presentation = &saved.presentation;
+    assert_eq!(
+        (presentation.width_emu, presentation.height_emu),
+        (914_400, 51_206_400)
+    );
 }

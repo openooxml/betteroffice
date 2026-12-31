@@ -24,11 +24,12 @@ use betteroffice_pptx::{
     Presentation as CorePresentation, PresetShapeDraft, ProposalError, ProposalRequest,
     ReadRequest, RenderOptions, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeKind, ShapePoint, ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeSnapshot,
-    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSnapshot, StorySnapshot, TableColumnWidth,
-    TableEdit, TableInsertPosition, TextAutofitMode, TextInsets, TextParagraphDraft, TextReceipt,
-    TextRunSnapshot, TextStyle, TextStylePatch, TextVerticalAnchor, TransformReceipt,
-    UndoCaptureMode, UpdateEvent, UpdateOrigin, UpdateSubscription, export_outcome_json,
-    outcome_json, oversized_request, pdf_warning_kind_name, snapshot_outcome_json,
+    ShapeStroke, ShapeStrokeReceipt, SlideReceipt, SlideSize, SlideSnapshot, StorySnapshot,
+    TableColumnWidth, TableDraft, TableEdit, TableInsertPosition, TextAutofitMode, TextInsets,
+    TextParagraphDraft, TextReceipt, TextRunSnapshot, TextStyle, TextStylePatch,
+    TextVerticalAnchor, TransformReceipt, UndoCaptureMode, UpdateEvent, UpdateOrigin,
+    UpdateSubscription, export_outcome_json, outcome_json, oversized_request,
+    pdf_warning_kind_name, snapshot_outcome_json,
 };
 
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -84,6 +85,7 @@ fn map_edit_error(error: EditError, message: String) -> PyErr {
         }
         EditError::InvalidClientId(_)
         | EditError::InvalidGeometry(_)
+        | EditError::InvalidSlideSize { .. }
         | EditError::InvalidFill(_)
         | EditError::InvalidAdjustment(_)
         | EditError::InvalidText(_)
@@ -1969,6 +1971,12 @@ impl PyPresentation {
         Ok(self.presentation.snapshot().map_err(map_error)?.height_emu)
     }
 
+    fn set_slide_size(&self, width: i64, height: i64) -> PyResult<bool> {
+        let size = SlideSize { width, height };
+        let receipt = self.committed(self.presentation.set_slide_size(&self.edit_ctx(), size))?;
+        Ok(receipt.before != receipt.after)
+    }
+
     /// Layout part paths, as `insert_slide` expects them.
     #[getter]
     fn layouts(&self) -> Vec<String> {
@@ -2159,6 +2167,36 @@ impl PyPresentation {
             media_bytes: data.as_bytes().to_vec(),
         };
         let receipt = self.committed(self.presentation.add_picture(
+            &self.edit_ctx(),
+            &slide_id,
+            &draft,
+        ))?;
+        Ok(PyShapeEdit::from_core(receipt))
+    }
+
+    #[pyo3(signature = (slide, rows, columns, *, x, y, width, height, cells = Vec::new(), name = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_table(
+        &self,
+        slide: &Bound<'_, PyAny>,
+        rows: u32,
+        columns: u32,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        cells: Vec<Vec<String>>,
+        name: Option<String>,
+    ) -> PyResult<PyShapeEdit> {
+        let slide_id = self.resolve_slide_id(slide)?;
+        let draft = TableDraft {
+            name: name.unwrap_or_else(|| "Table".to_owned()),
+            rect: rect(x, y, width, height),
+            rows,
+            columns,
+            cells,
+        };
+        let receipt = self.committed(self.presentation.add_table(
             &self.edit_ctx(),
             &slide_id,
             &draft,
