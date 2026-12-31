@@ -113,6 +113,32 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
     expect(second).not.toContain('FF0000');
   });
 
+  test.each([['alone', false], ['merged downwards', true]] as const)('of a diagonal and a letter beside a citation in one save, a cell %s keeps the data and the lines', async (_, down) => {
+    const part = (type: string, data = '') => `<w:r><w:fldChar w:fldCharType="${type}">${data}</w:fldChar></w:r>`;
+    const citation = part('begin', '<w:fldData xml:space="preserve">QUFBQUFB\nQkJCQkJC\n</w:fldData>') +
+      '<w:r><w:instrText xml:space="preserve"> ADDIN EN.CITE.DATA </w:instrText></w:r>' +
+      part('separate') + '<w:r><w:t>(1)</w:t></w:r>' + part('end');
+    const quoted = (first: string) => `<w:p w14:paraId="00000001"><w:r><w:t>${first}</w:t></w:r>${citation}<w:r><w:t>.</w:t></w:r></w:p>`;
+    const red = line('left', 'FF0000');
+    for (const [before, tl2br, after] of [['', blue, ['0000FF']], [green('tl2br'), null, []], [green('tl2br'), blue, ['0000FF']]] as const) {
+      for (const letter of ['', 'X']) {
+        const owner = cell(quoted('Cited'), `${down ? '<w:vMerge w:val="restart"/>' : ''}${lines(red, before)}`);
+        const rows = [row(owner, cell(paragraph(2, 'a'))), row(down ? covered(3, lines(line('bottom', 'FF0000'))) : cell(paragraph(3, 'c')), cell(paragraph(4, 'b')))];
+        const xml = documentXml(await save(path, docx('', rows, grid), (engine) => {
+          const session = engine as YrsSession;
+          session.setCellBorders(merged, { tl2br });
+          if (letter) session.insertText({ story: 'body:t0:r0c0', paraId: '00000001', offset: 5 }, letter);
+        }));
+        const [first, , below] = cells(xml);
+        expect(first).toContain(citation);
+        expect(first!.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ')).toContain(`Cited${letter}`);
+        expect(first).toContain('w:color="FF0000"');
+        expect(Array.from(first!.matchAll(/<w:tl2br [^>]*w:color="([^"]*)"/g), ([, color]) => color)).toEqual([...after]);
+        if (down) expect(below).toContain('<w:bottom w:val="single" w:sz="12" w:space="0" w:color="FF0000"/>');
+      }
+    }
+  });
+
   test('lose their own lines with those of the merged cell', async () => {
     const none = { top: null, bottom: null, left: null, right: null };
     const xml = documentXml(await save(path, docx(), (engine) => void (engine as YrsSession).setCellBorders(merged, none)));
