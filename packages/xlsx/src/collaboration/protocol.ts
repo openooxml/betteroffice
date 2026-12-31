@@ -1,3 +1,4 @@
+import { FrameSizeError, ProtocolError } from '../../../../shared/collaboration-errors';
 import { DEFAULT_MAX_FRAME_BYTES, OPEN_SYNC_CLIENT } from './validation';
 import type { AwarenessPayload, AwarenessUpdate } from './types';
 import {
@@ -35,12 +36,7 @@ export type DecodedProtocolMessage =
   | { type: 'auth'; reason: string }
   | { type: 'query-awareness' };
 
-export class ProtocolError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ProtocolError';
-  }
-}
+export { ProtocolError };
 
 class Decoder {
   private offset = 0;
@@ -127,7 +123,7 @@ function encodeFrame(parts: readonly Uint8Array[], maxFrameBytes: number): Uint8
   for (const part of parts) {
     length += part.byteLength;
     if (length > maxFrameBytes) {
-      throw new ProtocolError(`Frame exceeds ${maxFrameBytes} bytes`);
+      throw new FrameSizeError(maxFrameBytes);
     }
   }
 

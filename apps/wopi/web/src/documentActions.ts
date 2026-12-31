@@ -230,12 +230,12 @@ export async function closeDocument(
 }
 
 export function finishClose(
-  config: { closePostMessage: boolean; closeUrl: string },
+  config: { closePostMessage?: boolean; closeUrl: string },
   bridge: { enabled: boolean; uiClose(): void },
   win: { top: { location: { href: string } } | null },
   showClosed: () => void,
 ): void {
-  if (config.closePostMessage && bridge.enabled) bridge.uiClose();
+  if (bridge.enabled && (config.closePostMessage ?? config.closeUrl === "")) bridge.uiClose();
   else if (config.closeUrl !== "" && win.top) win.top.location.href = config.closeUrl;
   else showClosed();
 }

@@ -6,6 +6,9 @@
     "failed": "편집할 수 없습니다. 복구된 프레젠테이션을 다운로드하세요.",
     "disabled": "이 편집 모드에서는 이 기능을 사용할 수 없습니다.",
     "recovery": "복구된 프레젠테이션 다운로드",
+    "recoveryFailed": "복구된 프레젠테이션을 다운로드할 수 없습니다. 다시 시도하세요.",
+    "recoveryIncomplete": "마지막 변경 내용이 빠져 있을 수 있습니다.",
+    "recoveryOlder": "최근 변경 내용을 복구하지 못했습니다. {time} 시점의 프레젠테이션을 다운로드할 수 있습니다.",
     "image": "이미지 준비 중"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} 선택됨",
     "editingText": "{name} 편집 중"
   },
+  "connection": {
+    "ended": "연결이 끊어졌습니다.",
+    "notShared": "지금부터 입력하는 내용은 다른 사용자와 공유되지 않습니다.",
+    "saveCopy": "먼저 복사본을 저장하세요.",
+    "connectAgain": "다시 연결"
+  },
   "editor": {
     "appLabel": "프레젠테이션 슬라이드 편집기",
     "opening": "프레젠테이션을 여는 중…",
@@ -125,6 +134,7 @@
     "stoppedErrorDescription": "편집할 수 없습니다. 변경 내용을 유지하려면 복구된 프레젠테이션을 다운로드하세요.",
     "loadError": "편집기를 불러올 수 없습니다",
     "loadErrorDescription": "연결을 확인한 후 페이지를 새로 고치세요.",
+    "failedToSave": "프레젠테이션을 저장할 수 없습니다. 변경 내용은 그대로 남아 있습니다.",
     "reloadPage": "페이지 새로 고침",
     "showDetails": "자세히 보기",
     "placeholders": {
@@ -183,6 +193,8 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "레이아웃 변경됨",
     "backgroundChanged": "배경 변경됨",
+    "slideHidden": "슬라이드 숨겨짐",
+    "slideShown": "슬라이드 표시됨",
     "rowInserted": "행 삽입됨",
     "rowDeleted": "행 삭제됨",
     "columnInserted": "열 삽입됨",

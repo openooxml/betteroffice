@@ -235,75 +235,53 @@ pub fn note_reference_map_id(note_id: i64, kind: NoteKind) -> i64 {
     }
 }
 
-pub fn collect_note_refs(blocks: &[LayoutBlock]) -> Vec<NoteRefLocation> {
-    struct TableContext<'a> {
-        id: &'a BlockId,
-        row_index: usize,
-    }
+type TableRow<'a> = (&'a BlockId, usize);
 
-    fn collect_paragraph(
-        paragraph: &ParagraphBlock,
-        table: Option<&TableContext<'_>>,
-        refs: &mut Vec<NoteRefLocation>,
-    ) {
-        for run in &paragraph.runs {
+fn any_note_ref(
+    block: &LayoutBlock,
+    table: Option<TableRow<'_>>,
+    visit: &mut impl FnMut(i64, NoteKind, &TextRun, Option<TableRow<'_>>) -> bool,
+) -> bool {
+    let mut paragraph_has_match = |paragraph: &ParagraphBlock| {
+        paragraph.runs.iter().any(|run| {
             let Run::Text(text) = run else {
-                continue;
+                return false;
             };
-            let (note_id, note_kind) = if let Some(id) = text.fmt.footnote_ref_id {
-                (id as i64, NoteKind::Footnote)
-            } else if let Some(id) = text.fmt.endnote_ref_id {
-                (id as i64, NoteKind::Endnote)
-            } else {
-                continue;
-            };
+            referenced_note(text).is_some_and(|(id, kind)| visit(id, kind, text, table))
+        })
+    };
+    match block {
+        LayoutBlock::Paragraph(paragraph) => paragraph_has_match(paragraph),
+        LayoutBlock::Table(inner) => inner.rows.iter().enumerate().any(|(index, row)| {
+            let context = table.or(Some((&inner.id, index)));
+            row.cells
+                .iter()
+                .flat_map(|cell| &cell.blocks)
+                .any(|block| any_note_ref(block, context, visit))
+        }),
+        LayoutBlock::TextBox(text_box) => text_box.content.iter().any(paragraph_has_match),
+        _ => false,
+    }
+}
+
+pub(crate) fn has_note_ref(block: &LayoutBlock) -> bool {
+    any_note_ref(block, None, &mut |_, _, _, _| true)
+}
+
+pub fn collect_note_refs(blocks: &[LayoutBlock]) -> Vec<NoteRefLocation> {
+    let mut refs = Vec::new();
+    for block in blocks {
+        any_note_ref(block, None, &mut |note_id, note_kind, text, table| {
             refs.push(NoteRefLocation {
                 note_id,
                 note_kind,
                 pm_pos: text.pm_start.unwrap_or(0.0),
-                table_block_id: table.map(|context| context.id.clone()),
-                row_index: table.map(|context| context.row_index),
+                table_block_id: table.map(|(id, _)| id.clone()),
+                row_index: table.map(|(_, index)| index),
             });
-        }
+            false
+        });
     }
-
-    fn walk(
-        blocks: &[LayoutBlock],
-        table: Option<&TableContext<'_>>,
-        refs: &mut Vec<NoteRefLocation>,
-    ) {
-        for block in blocks {
-            match block {
-                LayoutBlock::Paragraph(paragraph) => collect_paragraph(paragraph, table, refs),
-                LayoutBlock::Table(table_block) => {
-                    for (row_index, row) in table_block.rows.iter().enumerate() {
-                        let own_context;
-                        let context = if let Some(table) = table {
-                            table
-                        } else {
-                            own_context = TableContext {
-                                id: &table_block.id,
-                                row_index,
-                            };
-                            &own_context
-                        };
-                        for cell in &row.cells {
-                            walk(&cell.blocks, Some(context), refs);
-                        }
-                    }
-                }
-                LayoutBlock::TextBox(text_box) => {
-                    for paragraph in &text_box.content {
-                        collect_paragraph(paragraph, table, refs);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut refs = Vec::new();
-    walk(blocks, None, &mut refs);
     refs
 }
 
@@ -1757,6 +1735,32 @@ mod tests {
         let mapped = map_notes_to_pages(&pages, &refs, &DocumentRegions::default());
         assert_eq!(mapped.get(&1), Some(&vec![1]));
         assert_eq!(mapped.get(&2), None);
+    }
+
+    #[test]
+    fn page_bottom_endnotes_reserve_room_but_section_and_document_endnotes_flow() {
+        let pages = [page(1, 0, vec![paragraph_fragment(0.0, 20.0)])];
+        let refs = [text_ref(7, NoteKind::Endnote, 5.0)];
+        let contents = [content(7, NoteKind::Endnote, 8.0)];
+        let mut regions = DocumentRegions::default();
+        for position in ["docEnd", "sectEnd", "pageBottom"] {
+            regions.note_settings.endnote.position = Some(position.to_owned());
+            let mapped = map_notes_to_pages(&pages, &refs, &regions);
+            let reserved = calculate_note_reserved_heights(
+                &mapped,
+                &contents,
+                &pages,
+                &Default::default(),
+                &regions,
+            );
+            if position == "pageBottom" {
+                assert_eq!(mapped.get(&1), Some(&vec![-8]));
+                assert_eq!(reserved.get(&1), Some(&20.0));
+            } else {
+                assert!(mapped.is_empty());
+                assert!(reserved.is_empty());
+            }
+        }
     }
 
     #[test]

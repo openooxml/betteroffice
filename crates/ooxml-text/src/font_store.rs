@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use skrifa::raw::TableProvider;
+use skrifa::raw::tables::head::MacStyle;
 use skrifa::raw::tables::os2::SelectionFlags;
 use skrifa::{FontRef, MetadataProvider};
 
@@ -448,6 +449,10 @@ impl Deref for FontBytes {
 
 struct FontEntry {
     backstop_style: OnceLock<Option<(bool, bool)>>,
+    /// The face declares italic or oblique styling (`OS/2` italic or oblique
+    /// selection bit), so an italic request needs no synthetic shear. Views
+    /// and aliases inherit their face's answer.
+    declared_italic: bool,
     /// The face's own weight reaches bold (`OS/2` bold selection bit or a
     /// weight class of 600+), so a bold request needs no synthetic
     /// emboldening. Views and aliases inherit their face's answer.
@@ -691,11 +696,13 @@ impl FontStore {
     fn register_alias(&mut self, owner: FontId) -> FontId {
         let metrics = self.fonts[owner.0 as usize].metrics;
         let line_metrics = self.fonts[owner.0 as usize].line_metrics;
+        let declared_italic = self.fonts[owner.0 as usize].declared_italic;
         let declared_bold = self.fonts[owner.0 as usize].declared_bold;
         let id = FontId(self.fonts.len() as u32);
         self.fonts.push(
             FontEntry {
                 backstop_style: OnceLock::new(),
+                declared_italic,
                 declared_bold,
                 bytes_of: Some(owner.0 as usize),
                 face: None,
@@ -747,6 +754,13 @@ impl FontStore {
             os2_version: os2.version(),
             os2_code_page_range1: os2.ul_code_page_range_1().unwrap_or(0),
         };
+        let declared_italic = os2
+            .fs_selection()
+            .intersects(SelectionFlags::ITALIC | SelectionFlags::OBLIQUE)
+            || head.mac_style().contains(MacStyle::ITALIC)
+            || font
+                .post()
+                .is_ok_and(|post| post.italic_angle().to_bits() != 0);
         let declared_bold =
             os2.fs_selection().contains(SelectionFlags::BOLD) || os2.us_weight_class() >= 600;
 
@@ -760,6 +774,7 @@ impl FontStore {
 
         Ok(FontEntry {
             backstop_style: OnceLock::new(),
+            declared_italic,
             declared_bold,
             bytes_of: None,
             face,
@@ -835,6 +850,7 @@ impl FontStore {
     ) -> Result<FontId, FontError> {
         let entry = self.entry(base)?;
         let owner = entry.bytes_of.unwrap_or(base.0 as usize);
+        let declared_italic = entry.declared_italic;
         let declared_bold = entry.declared_bold;
         let mut metrics = entry.metrics;
         let mut line_metrics = entry.line_metrics;
@@ -881,6 +897,7 @@ impl FontStore {
         self.fonts.push(
             FontEntry {
                 backstop_style: OnceLock::new(),
+                declared_italic,
                 declared_bold,
                 bytes_of: Some(owner),
                 face: None,
@@ -1223,6 +1240,13 @@ impl FontStore {
         italic: bool,
     ) -> Option<FontId> {
         self.resolve_with_family(chain, ch, bold, italic, "")
+    }
+
+    /// Whether the face behind `id` is itself italic or oblique, so an italic
+    /// request can use its outlines instead of synthetic shear. Views and
+    /// aliases answer for the face whose bytes they draw.
+    pub fn face_is_italic(&self, id: FontId) -> Result<bool, FontError> {
+        self.entry(id).map(|entry| entry.declared_italic)
     }
 
     /// Whether the face behind `id` is itself bold, so a bold request can use
@@ -1738,5 +1762,100 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    #[test]
+    fn declared_italic_follows_the_face_and_its_views() {
+        let mut store = FontStore::new();
+        let regular = store.register(LIBERATION_SANS.to_vec()).unwrap();
+        let italic = store
+            .register(
+                include_bytes!("../../../packages/fonts/assets/LiberationSans-Italic.ttf").to_vec(),
+            )
+            .unwrap();
+        assert!(!store.face_is_italic(regular).unwrap());
+        assert!(store.face_is_italic(italic).unwrap());
+        let alias = store.register_slice(LIBERATION_SANS).unwrap();
+        assert!(!store.face_is_italic(alias).unwrap());
+        let italic_alias = store
+            .register_slice(include_bytes!(
+                "../../../packages/fonts/assets/LiberationSans-Italic.ttf"
+            ))
+            .unwrap();
+        assert!(store.face_is_italic(italic_alias).unwrap());
+        let metrics = *store.metrics(regular).unwrap();
+        let view = store
+            .register_substitute(
+                regular,
+                RequestedLineMetrics {
+                    units_per_em: metrics.units_per_em,
+                    hhea_ascender: metrics.hhea_ascender,
+                    hhea_descender: metrics.hhea_descender,
+                    hhea_line_gap: metrics.hhea_line_gap,
+                    east_asian: false,
+                    advance_scale: 1.0,
+                },
+            )
+            .unwrap();
+        assert!(!store.face_is_italic(view).unwrap());
+        assert_eq!(
+            store.face_is_italic(FontId::from_u32(u32::MAX)),
+            Err(FontError::UnknownFont)
+        );
+        #[cfg(feature = "base-latin")]
+        {
+            assert!(
+                store
+                    .face_is_italic(FontId::base_latin(false, true))
+                    .unwrap()
+            );
+            assert!(
+                !store
+                    .face_is_italic(FontId::base_latin(false, false))
+                    .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn declared_italic_detects_oblique_mac_style_and_post_italic_angle() {
+        fn table_offset(bytes: &[u8], tag: &[u8; 4]) -> usize {
+            let num_tables = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+            for index in 0..num_tables {
+                let entry = 12 + index * 16;
+                if &bytes[entry..entry + 4] == tag {
+                    return u32::from_be_bytes(bytes[entry + 8..entry + 12].try_into().unwrap())
+                        as usize;
+                }
+            }
+            panic!("missing table {:?}", std::str::from_utf8(tag));
+        }
+
+        let mut store = FontStore::new();
+        let upright = store.register(LIBERATION_SANS.to_vec()).unwrap();
+        assert!(!store.face_is_italic(upright).unwrap());
+
+        // OS/2.fsSelection OBLIQUE bit (0x0200) at offset 62 in OS/2
+        let mut oblique_bytes = LIBERATION_SANS.to_vec();
+        let os2_off = table_offset(&oblique_bytes, b"OS/2");
+        let fs = u16::from_be_bytes([oblique_bytes[os2_off + 62], oblique_bytes[os2_off + 63]]);
+        oblique_bytes[os2_off + 62..os2_off + 64].copy_from_slice(&(fs | 0x0200).to_be_bytes());
+        let oblique = store.register(oblique_bytes).unwrap();
+        assert!(store.face_is_italic(oblique).unwrap());
+
+        // head.macStyle ITALIC bit (0x0002) at offset 44 in head
+        let mut mac_bytes = LIBERATION_SANS.to_vec();
+        let head_off = table_offset(&mac_bytes, b"head");
+        let mac = u16::from_be_bytes([mac_bytes[head_off + 44], mac_bytes[head_off + 45]]);
+        mac_bytes[head_off + 44..head_off + 46].copy_from_slice(&(mac | 0x0002).to_be_bytes());
+        let mac_italic = store.register(mac_bytes).unwrap();
+        assert!(store.face_is_italic(mac_italic).unwrap());
+
+        // post.italicAngle (Fixed 16.16) at offset 4 in post (-12.0 deg)
+        let mut post_bytes = LIBERATION_SANS.to_vec();
+        let post_off = table_offset(&post_bytes, b"post");
+        post_bytes[post_off + 4..post_off + 8].copy_from_slice(&((-12i32) << 16).to_be_bytes());
+        let post_italic = store.register(post_bytes).unwrap();
+        assert!(store.face_is_italic(post_italic).unwrap());
     }
 }

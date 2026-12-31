@@ -353,7 +353,14 @@
         "left": "Links",
         "center": "Zentriert",
         "right": "Rechts"
-      }
+      },
+      "rowHeight": "Zeilenhöhe",
+      "heightRules": {
+        "atLeast": "Mindestens",
+        "exact": "Genau"
+      },
+      "allowRowBreak": "Zeilenwechsel auf Seiten zulassen",
+      "columnWidth": "Spaltenbreite"
     },
     "footnoteProperties": {
       "title": "Fuß- und Endnoteneinstellungen",
@@ -543,6 +550,10 @@
     "tableDeleted": "Tabelle gelöscht"
   },
   "pasteOptions": {
+    "menu": "Einfügeoptionen",
+    "pasteTextOnly": "Nur Text einfügen",
+    "clipboardUnsupported": "Dieser Browser kann die Zwischenablage nicht lesen.",
+    "clipboardDenied": "Der Lesezugriff auf die Zwischenablage wurde verweigert.",
     "button": "Einfügeoptionen (Strg)",
     "keepSource": "Ursprüngliche Formatierung beibehalten",
     "merge": "Formatierung zusammenführen",
@@ -567,7 +578,8 @@
     "addComment": "Kommentieren",
     "resizeImage": "Bildgröße ändern",
     "moveImage": "Bild verschieben",
-    "columnWidth": "Spaltenbreite"
+    "columnWidth": "Spaltenbreite",
+    "updatePageNumbers": "Seitenzahlen aktualisieren"
   },
   "documentOutline": {
     "ariaLabel": "Dokumentgliederung",
@@ -649,6 +661,8 @@
       "bottom": "Unterer Rahmen",
       "left": "Linker Rahmen",
       "right": "Rechter Rahmen",
+      "diagonalDown": "Diagonale Rahmenlinie nach unten",
+      "diagonalUp": "Diagonale Rahmenlinie nach oben",
       "styleAriaLabel": "Rahmenart",
       "tooltip": "Rahmen"
     },
@@ -680,6 +694,7 @@
     "toggleNoWrap": "Textumbruch umschalten",
     "height": "Höhe",
     "toggleHeaderRow": "Überschriftenzeile umschalten",
+    "distributeRows": "Zeilen gleichmäßig verteilen",
     "distributeColumns": "Spalten gleichmäßig verteilen",
     "autoFit": "An Inhalt anpassen",
     "tableProperties": "Tabelleneigenschaften...",
@@ -724,6 +739,12 @@
     "resolvedComment": "Aufgelöster Kommentar",
     "comment": "Kommentar"
   },
+  "connection": {
+    "ended": "Sie sind nicht mehr verbunden.",
+    "notShared": "Was Sie jetzt eingeben, sehen die anderen nicht.",
+    "saveCopy": "Speichern Sie zuerst eine Kopie.",
+    "connectAgain": "Erneut verbinden"
+  },
   "editor": {
     "toggleCommentsSidebar": "Kommentarleiste umschalten",
     "showDocumentOutline": "Dokumentgliederung anzeigen",
@@ -737,9 +758,11 @@
     "linkRemoved": "Link entfernt",
     "linkCopied": "Link in Zwischenablage kopiert",
     "pasteFailed": "Das Einfügen konnte nicht abgeschlossen werden. Es wurde nichts geändert.",
+    "tableChangeFailed": "Die Tabellenänderung konnte nicht abgeschlossen werden. Es wurde nichts geändert.",
     "cutRefused": "Die Auswahl enthält Objekte, die nicht ausgeschnitten werden können. Es wurde nichts geändert.",
-    "failedToSave": "Dokument konnte nicht gespeichert werden",
+    "failedToSave": "Das Dokument konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
     "documentInput": "Dokumenteingabe",
+    "leaveDocument": "Um den Fokus aus dem Dokument zu bewegen, drücken Sie Esc, lassen Sie die Taste los und drücken Sie dann Tab, oder Umschalt und Tab gleichzeitig, um zurückzugehen.",
     "documentPreview": "Dokumentvorschau",
     "closeNote": "Notiz schließen",
     "recoverableText": "Wiederherstellbarer Dokumenttext",
@@ -825,6 +848,8 @@
     "removeRepeatingItem": "Element entfernen"
   },
   "commands": {
+    "insertFootnote": "Fußnote einfügen",
+    "deleteFootnote": "Fußnote entfernen",
     "paragraphStyle": "Absatzformatvorlage",
     "fontFamily": "Schriftart",
     "imageWrap": "Textumbruch",

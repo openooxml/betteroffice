@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { isEngineLoadError } from './engineLoad';
 import { createScopeTransport, createWorkerTransport, type SessionScope } from './transport';
 import { createInProcessPair } from './testing/inProcessTransport';
 import { SessionFailure } from './types';
@@ -78,6 +79,15 @@ describe('session transports', () => {
     s.dispatch('messageerror', {});
     expect(errors.map((error) => error.code)).toEqual(['crash', 'message']);
     expect(errors[0]?.message).toBe('crashed');
+    expect(isEngineLoadError(errors[0])).toBe(false);
+    s.dispatch('error', {});
+    const unloaded = errors.pop();
+    expect(unloaded).toMatchObject({ code: 'crash', message: 'Session worker crashed' });
+    expect(isEngineLoadError(unloaded)).toBe(true);
+    transport.listen(() => {});
+    s.dispatch('message', { data: 1 });
+    s.dispatch('error', {});
+    expect(isEngineLoadError(errors.pop())).toBe(false);
     off();
     s.dispatch('error', { message: 'ignored' });
     transport.close();

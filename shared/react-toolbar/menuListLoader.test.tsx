@@ -27,6 +27,52 @@ test('an idle preload makes the next overflow menu open in the same turn', async
   expect(screen.getByRole('menu', { name: 'More' })).toBeDefined();
 });
 
+test('the menu list is loaded ahead when the browser never goes idle', async () => {
+  const originalRequest = Object.getOwnPropertyDescriptor(globalThis, 'requestIdleCallback');
+  const originalCancel = Object.getOwnPropertyDescriptor(globalThis, 'cancelIdleCallback');
+  let now = 0, nextId = 0;
+  const pending = new Map<number, { callback: IdleRequestCallback; due: number }>();
+  globalThis.requestIdleCallback = (callback, options) => {
+    pending.set(++nextId, { callback, due: now + (options?.timeout ?? Infinity) });
+    return nextId;
+  };
+  globalThis.cancelIdleCallback = (id) => { pending.delete(id); };
+  const advance = (ms: number) => {
+    now += ms;
+    for (const [id, { callback, due }] of pending) {
+      if (due > now) continue;
+      pending.delete(id);
+      callback({ didTimeout: true, timeRemaining: () => 0 });
+    }
+  };
+  try {
+    let loads = 0;
+    menuListLoader.load = () => { loads += 1; return original(); };
+    preloadMenuList();
+    advance(499);
+    expect(loads).toBe(0);
+    expect(loadedMenuList()).toBeUndefined();
+    advance(1);
+    expect(loads).toBe(1);
+    await settle();
+    expect(loads).toBe(1);
+    expect(loadedMenuList()).toBeDefined();
+    render(<OverflowMenu label="More" trigger="More" entries={entries} testId="more" />);
+    fireEvent.click(screen.getByTestId('more'));
+    expect(screen.getByRole('menu', { name: 'More' })).toBeDefined();
+    resetMenuList();
+    preloadMenuList()();
+    advance(500);
+    await settle();
+    expect(loads).toBe(1);
+  } finally {
+    if (originalRequest) Object.defineProperty(globalThis, 'requestIdleCallback', originalRequest);
+    else Reflect.deleteProperty(globalThis, 'requestIdleCallback');
+    if (originalCancel) Object.defineProperty(globalThis, 'cancelIdleCallback', originalCancel);
+    else Reflect.deleteProperty(globalThis, 'cancelIdleCallback');
+  }
+});
+
 test('an overflow menu opened before the list arrives shows once it has loaded', async () => {
   let finish!: () => void;
   const held = new Promise<void>((resolve) => { finish = resolve; });

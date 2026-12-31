@@ -42,6 +42,8 @@ import { inputs, proposalHost } from './workerProposalHost.testing';
 import { peerlessPreviewPaint } from './WorkerDocumentPreview';
 import * as clipboard from './clipboard';
 import * as clipboardHtml from '../internals/clipboardHtml';
+import { pictureCases, pictureSource, smallPicture } from '../internals/pictureSize.testing';
+import { PeerlessInput } from './PeerlessInput';
 import * as pasteText from '../pasteOptions/pasteText';
 import * as reviewLayer from '../../sidebar/TrackedChangesReview';
 import * as sidebarView from '../../UnifiedSidebar';
@@ -49,7 +51,8 @@ import * as workerCommentsHook from './useWorkerComments';
 import type { ReactSidebarItem } from '../../../plugin-api/types';
 import { toast } from 'sonner';
 import { buildReportIssueUrl } from '../../reportIssue';
-import { ToolbarCommandButton } from '../../toolbar/ToolbarCommand';
+import { ToolbarCommand, ToolbarCommandButton } from '../../toolbar/ToolbarCommand';
+import { isMacPlatform } from '../../../commands/descriptors';
 import * as toolbarView from '../DocxEditorToolbar';
 import { useEditorChrome } from '../../EditorToolbarContext';
 import { systemAutosaveTimers } from '../../../../../../shared/autosave/autosave';
@@ -60,7 +63,7 @@ await loadMenuList();
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, waitFor, within } = await import('@testing-library/react');
 const restorers: (() => void)[] = [];
 const source = Uint8Array.of(1, 2, 3);
 const peerlessProps: DocxEditorProps = {
@@ -79,6 +82,7 @@ let failPreview = false;
 let refuseCut = false;
 let holdCut = false;
 let failWholeOpen = false;
+let failWarm: { error: string; terminal?: true; outOfMemory?: true } | null = null;
 let recoverSurface = false;
 let realSurface = false;
 let documentVersions = false;
@@ -155,7 +159,9 @@ class FakeWorker {
     requests.push(message);
     if (message.type === 'prepare-save') return;
     let response: DocxEngineWorkerResponse;
-    if (this.outOfMemory) {
+    if (message.type === 'warm' && failWarm) {
+      response = { id: message.id, ok: false, ...failWarm };
+    } else if (this.outOfMemory) {
       response = { id: message.id, ok: false, error: 'Worker heap limit exceeded', terminal: true, outOfMemory: true };
     } else if (message.type === 'checkpoint' && this.initial) {
       const { epoch, version, throughSeq } = this.initial;
@@ -395,6 +401,7 @@ beforeEach(() => {
   refuseCut = false;
   holdCut = false;
   failWholeOpen = false;
+  failWarm = null;
   recoverSurface = false;
   realSurface = false;
   documentVersions = false;
@@ -470,6 +477,19 @@ test('paint-only frame bursts keep the shell toolbar stable and point reads use 
   restorers.push(() => query.mockRestore());
   await act(async () => { onPartPoint({ page: initialPage, x: 10, y: 100, clickCount: 1, intent: { ...intent, clickCount: 1 } }); });
   expect(query.mock.calls.at(-1)![0].pages[0]!.sectionIndex).toBe(40);
+  view.unmount(); h.controller.dispose();
+});
+
+test('a press in a note goes the way of every press, in order with what follows it', async () => {
+  const { h, view, present } = await shellRenderFixture();
+  await present(geometry => {
+    const { page: { pageId, pageIndex } } = geometry.pages[0]!;
+    geometry.parts = [{ kind: 'footnote', story: 'fn:2', pageId, pageIndex, x: 0, y: 90, width: 100, height: 20 }];
+  });
+  const page = h.binding.viewStore.getSnapshot().geometry!.pages[0]!;
+  const intent = { page: page.page, x: 10, y: 100, clickCount: 1, frameEpoch: 1, layoutRevision: 1,
+    modifiers: { shift: false, alt: false, ctrl: false, meta: false } };
+  expect(surface.mock.calls.at(-1)![0].onPartPoint!({ page, x: 10, y: 100, clickCount: 1, intent })).toBe(false);
   view.unmount(); h.controller.dispose();
 });
 
@@ -742,7 +762,7 @@ async function reviewCardRenderFixture() {
 test('forty paint-only scroll frames keep real tracked change and comment card renders flat', async () => {
   const { h, view, counts, paint } = await reviewCardRenderFixture();
   const before = new Map(counts);
-  expect([...before.keys()].sort()).toEqual(['comment-3', 'comment-4', 'tc-7-0', 'tc-8-1']);
+  expect([...before.keys()].sort()).toEqual(['comment-3', 'comment-4', 'tc-7-0', 'tc-8-0']);
   for (let index = 0; index < 40; index++) {
     await paint();
     expect(counts).toEqual(before);
@@ -792,10 +812,27 @@ test('real review cards update their data, replies, expansion and positions inde
   expect(counts).toEqual(before);
   fireEvent.click(view.container.querySelector('[data-revision-id="7"] .docx-review-accept')!);
   await waitFor(() => expect(h.submit.mock.calls.filter(call => call[0] === 'acceptRevision').at(-1)?.[1])
-    .toEqual({ revisionId: '7', expectVersion: h.snapshot().version }));
+    .toEqual({ revisionId: '7', expectVersion: 'worker-version' }));
   fireEvent.click(view.container.querySelector('[data-revision-id="7"] .docx-review-reject')!);
   await waitFor(() => expect(h.submit.mock.calls.filter(call => call[0] === 'rejectRevision').at(-1)?.[1])
-    .toEqual({ revisionId: '7', expectVersion: h.snapshot().version }));
+    .toEqual({ revisionId: '7', expectVersion: 'worker-version' }));
+  view.unmount(); h.controller.dispose();
+});
+
+test('an answer to a thread that is gone stays readable in its notice', async () => {
+  const { h, view } = await reviewCardRenderFixture();
+  const box = () => view.container.querySelector<HTMLInputElement>('[data-comment-id="3"] .docx-review-input')!;
+  fireEvent.click(view.container.querySelector('[data-comment-id="3"]')!);
+  fireEvent.click(box());
+  fireEvent.change(box(), { target: { value: 'My answer' } });
+  const before = toast.getHistory().length;
+  fireEvent.keyDown(box(), { key: 'Enter' });
+  await waitFor(() => expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: 'The command could not be completed.', description: 'My answer', duration: Infinity, closeButton: true })]));
+  expect(box().value).toBe('My answer');
+  const told = () => toast.getToasts().some(entry => 'description' in entry && entry.description === 'My answer');
+  expect(told()).toBe(true);
+  view.rerender(<DocxEditor documentBuffer={Uint8Array.of(7, 8)} showToolbar={false} />);
+  await waitFor(() => expect(told()).toBe(false));
   view.unmount(); h.controller.dispose();
 });
 
@@ -821,9 +858,9 @@ test('worker tracked change cards accept and reject through worker review comman
   fireEvent.click(view.container.querySelector('.docx-tracked-change-card')!);
   const reviewed = (kind: string) => h.submit.mock.calls.filter(call => call[0] === kind).map(call => call[1]);
   fireEvent.click(await view.findByTitle('Accept change'));
-  await waitFor(() => expect(reviewed('acceptRevision')).toEqual([{ revisionId: '7', expectVersion: 'native-0' }]));
+  await waitFor(() => expect(reviewed('acceptRevision')).toEqual([{ revisionId: '7', expectVersion: 'worker-version' }]));
   fireEvent.click(await view.findByTitle('Reject change'));
-  await waitFor(() => expect(reviewed('rejectRevision')).toEqual([{ revisionId: '7', expectVersion: 'native-0' }]));
+  await waitFor(() => expect(reviewed('rejectRevision')).toEqual([{ revisionId: '7', expectVersion: 'worker-version' }]));
   view.unmount();
   h.controller.dispose();
 });
@@ -872,6 +909,72 @@ test('dots review keeps revisions out of the sidebar, preserves comment space an
   h.controller.dispose();
 });
 
+for (const reason of ['unknown-revision', 'stale-version'] as const) {
+  test(`accepting everything ${reason === 'unknown-revision' ? 'goes on after a change that an earlier one took along' : 'stops at a change it cannot accept and says so'}`, async () => {
+    const h = proposalHost();
+    await h.submit('propose', { proposals: inputs }, {}).ack;
+    h.binding.viewStore.getSnapshot().geometry!.pages = [0, 1].map(pageIndex => ({
+      page: { pageId: String(pageIndex), pageIndex }, bounds: { x: 0, y: pageIndex * 820, width: 600, height: 800 },
+      transform: [1, 0, 0, 1, 0, pageIndex * 820] as const,
+    }));
+    const base = await h.readAt({ kind: 'reviewSnapshot', expectPreviewVersion: h.snapshot().previewVersion }, h.snapshot().version) as { value: yrs.DocxReviewSnapshot };
+    const changes = [7, 8, 9].map(id => ({ revisionId: String(id), kind: 'deletion', story: 'body', author: 'Editor', date: '2026-10-01T09:00:00Z', preview: `Change ${id}`,
+      range: { story: 'body', start: { paraId: 'p0', offset: id }, end: { paraId: 'p0', offset: id + 1 } } }));
+    const revisionGeometry = Object.fromEntries([7, 8, 9].map(id => [id, [{ pageIndex: 0, x: id * 10, y: 40, width: 8, height: 12 }]]));
+    const sidebar = { comments: [], revisions: [...base.value.revisions, ...changes].map(({ revisionId }, position) => ({ key: `revision-${frameRender.yrsIdToNumericId(revisionId)}`, start: { story: 'body', position } })), trackedChanges: {
+      entries: [7, 8, 9].map(id => ({ revisionId: id, type: 'deletion', text: `Change ${id}`, author: 'Editor', from: id, to: id + 1 })), commentToRevision: [] } };
+    const readAt = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentReadAt').mockImplementation((async (request: { kind: string; expectPreviewVersion?: number }, version: string) => {
+      if (request.kind === 'sidebar') return { status: 'ok', version, value: sidebar };
+      if (request.kind !== 'reviewSnapshot') return h.readAt(request, version);
+      const live = await h.readAt(request, h.snapshot().version) as { value?: yrs.DocxReviewSnapshot | null };
+      const value = live.value ?? (request.expectPreviewVersion === undefined ? base.value : null);
+      return { status: 'ok', version, value: value && { ...value, revisions: [...value.revisions, ...changes], revisionGeometry } };
+    }) as never);
+    restorers.push(() => readAt.mockRestore(), () => h.controller.dispose());
+    const submit = h.submit.getMockImplementation()!;
+    h.submit.mockImplementation((kind, payload, metadata) => {
+      const ticket = submit(kind, payload, metadata);
+      return kind === 'acceptRevision' && (payload as { revisionId: string }).revisionId === '8'
+        ? { ...ticket, ack: ticket.ack.then(outcome => ({ ...outcome, status: 'refused' as const, reason })) } : ticket;
+    });
+    const errors: string[] = [];
+    const view = render(<DocxEditor {...peerlessProps} allowHostProposals showHostProposalsInSidebar showToolbar={false}
+      trackedChanges={{ display: 'dots' }} onError={error => { errors.push(error.message); }} />);
+    await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+    await act(async () => { surface.mock.calls[0]![0].onReady!(h.binding); });
+    await waitFor(() => expect(view.container.querySelectorAll('.docx-review-dot')).toHaveLength(7));
+    fireEvent.click(view.getByRole('button', { name: 'Accept all changes' }));
+    const sent = () => h.submit.mock.calls.filter(call => call[0] === 'acceptRevision').map(call => (call[1] as { revisionId: string }).revisionId);
+    if (reason === 'unknown-revision') {
+      await waitFor(() => expect([errors, ...h.snapshot().proposals.map(proposal => proposal.state)]).toEqual([[], ...inputs.map(() => 'accepted' as const)]));
+      expect(sent()).toEqual(['7', '8', '9']);
+    } else {
+      await waitFor(() => expect(errors).toEqual(['stale-version']));
+      expect(sent()).toEqual(['7', '8']);
+      expect(h.snapshot().proposals.some(proposal => proposal.state === 'accepted')).toBe(false);
+    }
+  });
+}
+
+test('the toolbar does not mean the proposal of an agent whose dot was pressed', async () => {
+  const h = proposalHost();
+  await h.submit('propose', { proposals: inputs }, {}).ack;
+  h.binding.viewStore.getSnapshot().geometry!.pages = [{ page: { pageId: '0', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] as const }];
+  const readAt = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentReadAt').mockImplementation(h.readAt as never);
+  restorers.push(() => readAt.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} allowHostProposals showHostProposalsInSidebar showToolbar={undefined} trackedChanges={{ display: 'dots' }}
+    toolbar={<ToolbarCommandButton id="reviewAccept" />} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await act(async () => { surface.mock.calls[0]![0].onReady!(h.binding); });
+  await waitFor(() => expect(view.container.querySelector('.docx-review-dot[data-kind="agent"]')).not.toBeNull());
+  fireEvent.click(view.container.querySelector('.docx-review-dot[data-kind="agent"]')!);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
+  const accept = view.getAllByRole('button', { name: /^accept change/i }).find(button => !button.closest('.docx-review-card'))!;
+  expect(accept.getAttribute('aria-disabled') === 'true' || (accept as HTMLButtonElement).disabled).toBe(true);
+  view.unmount();
+  h.controller.dispose();
+});
+
 test('dots review includes proposals as agent dots and accepts them through proposal decisions', async () => {
   const h = proposalHost();
   await h.submit('propose', { proposals: inputs }, {}).ack;
@@ -895,6 +998,195 @@ test('dots review includes proposals as agent dots and accepts them through prop
   await waitFor(() => expect(h.snapshot().proposals.every(proposal => proposal.state === 'accepted')).toBe(true));
   view.unmount();
   h.controller.dispose();
+});
+
+const changedNotice = 'The content this action was opened for changed before it could be applied.';
+const goneNotice = 'That tracked change no longer exists.';
+/** An editor that shows insertions with these ids; `answer` gives the reason to refuse a decision, and none is answered before `release`. */
+async function reviewEditor(ids: number[], answer: (revisionId: string) => string | undefined, props: Pick<DocxEditorProps, 'showToolbar' | 'toolbar'> = {}) {
+  const h = proposalHost({ automatic: false });
+  h.binding.viewStore.getSnapshot().geometry!.pages = [{ page: { pageId: '0', pageIndex: 0 },
+    bounds: { x: 0, y: 0, width: 600, height: 800 }, transform: [1, 0, 0, 1, 0, 0] as const }];
+  const base = await h.readAt({ kind: 'reviewSnapshot', expectPreviewVersion: 0 }, h.snapshot().version) as { value: yrs.DocxReviewSnapshot };
+  const review = { ...base.value, revisions: ids.map(id => ({ revisionId: String(id), kind: 'pPrIns', story: 'body', author: 'Editor', date: '2026-10-01T09:00:00Z', preview: `Change ${id}`,
+    range: { story: 'body', start: { paraId: 'p0', offset: id }, end: { paraId: 'p0', offset: id + 1 } } })),
+    revisionGeometry: Object.fromEntries(ids.map(id => [id, [{ pageIndex: 0, x: 30, y: id * 20, width: 50, height: 12 }]])) };
+  const sidebar = { comments: [], revisions: ids.map(id => ({ key: `revision-${id}`, start: { story: 'body', position: id } })), trackedChanges: {
+    entries: ids.map(id => ({ revisionId: id, type: 'insertion', text: `Change ${id}`, author: 'Editor', from: id, to: id + 1 })), commentToRevision: [] } };
+  const readAt = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentReadAt').mockImplementation((async (request: { kind: string }, version: string) =>
+    ({ status: 'ok', version, value: request.kind === 'sidebar' ? sidebar : request.kind === 'reviewSnapshot' ? review
+      : request.kind === 'toolbarMetadata' ? { styles: [], fontFamilies: [] } : null })) as never);
+  restorers.push(() => readAt.mockRestore());
+  const released = Promise.withResolvers<void>();
+  const decided: string[] = [];
+  const submit = h.submit.getMockImplementation()!;
+  h.submit.mockImplementation((kind, payload, metadata) => {
+    if (kind !== 'acceptRevision' && kind !== 'rejectRevision') return submit(kind, payload, metadata);
+    const { revisionId } = payload as { revisionId: string };
+    decided.push(`${kind === 'acceptRevision' ? 'accept' : 'reject'} ${revisionId}`);
+    const reason = answer(revisionId);
+    if (reason) h.refuse(reason);
+    const ticket = submit(kind, payload, metadata);
+    return { ...ticket, ack: released.promise.then(() => ticket.ack) };
+  });
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} {...props} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await act(async () => { surface.mock.calls[0]![0].onReady!(h.binding); });
+  await waitFor(() => expect(view.container.querySelectorAll('.docx-tracked-change-card')).toHaveLength(ids.length));
+  const before = toast.getHistory().length;
+  return { view, decided, release: () => act(async () => { released.resolve(); }),
+    press: (id: number, button: 'accept' | 'reject') => fireEvent.click(view.container.querySelectorAll(`.docx-review-${button}`)[ids.indexOf(id)]!),
+    told: () => toast.getHistory().slice(before).map(entry => 'title' in entry ? entry.title : undefined),
+    close() { view.unmount(); h.controller.dispose(); } };
+}
+
+test('the document has the keyboard from the press on a card, and a key press on its button leaves it there', async () => {
+  const editor = await reviewEditor([7, 8], () => undefined);
+  const [first, second] = editor.view.container.querySelectorAll<HTMLElement>('.docx-review-accept');
+  first!.focus();
+  fireEvent.mouseDown(first!);
+  editor.press(7, 'accept');
+  await waitFor(() => expect(document.activeElement !== first && editor.view.container.contains(document.activeElement)).toBe(true));
+  second!.focus();
+  fireEvent.keyDown(second!, { key: 'Enter' });
+  editor.press(8, 'accept');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  expect(document.activeElement).toBe(second!);
+  await editor.release();
+  await waitFor(() => expect(editor.decided).toEqual(['accept 7', 'accept 8']));
+  editor.close();
+});
+
+test('a tap on a card does not open the keyboard of a phone for somebody who only reviews', async () => {
+  const editor = await reviewEditor([7, 8], () => undefined);
+  const accept = editor.view.container.querySelector<HTMLElement>('.docx-review-accept')!;
+  const pressed = async (pointerType: string) => {
+    accept.focus();
+    accept.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true, composed: true }), { pointerType }));
+    fireEvent.mouseDown(accept);
+    editor.press(7, 'accept');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    return document.activeElement === accept;
+  };
+  expect([await pressed('touch'), await pressed('pen'), await pressed('mouse')]).toEqual([true, true, false]);
+  await editor.release();
+  editor.close();
+});
+
+test('a press on a card beside its fields and buttons leaves the keyboard with the text', async () => {
+  const { h, view } = await reviewCardRenderFixture();
+  const text = document.createElement('textarea');
+  text.className = 'paged-editor__input';
+  view.getByTestId('docx-worker-paged-editor').append(text);
+  const find = (selector: string) => view.container.querySelector<HTMLElement>(selector)!;
+  const selects = () => h.submit.mock.calls.filter(call => call[0] === 'select').length;
+  /** A press as a browser does it: what can hold the keyboard takes it, anything else takes it from the text. */
+  const press = async (target: HTMLElement, from: HTMLElement | null) => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    from?.focus();
+    fireEvent.pointerDown(target);
+    fireEvent.mouseDown(target);
+    (document.activeElement as HTMLElement | null)?.blur();
+    if (target.matches('input, button')) target.focus();
+    else target.closest<HTMLElement>('[tabindex="0"]')?.focus();
+    fireEvent.click(target);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+    return document.activeElement;
+  };
+  const before = selects();
+  for (const card of ['[data-revision-id="7"]', '[data-comment-id="3"]']) {
+    expect(await press(find(`${card} .docx-review-card__name`), text)).toBe(text);
+    expect(find(card).getAttribute('data-active')).toBe('true');
+    expect(await press(find(`${card} .docx-review-card__header`), null)).not.toBe(text);
+    expect(await press(find(`${card} .docx-review-card__header`), text)).toBe(text);
+  }
+  expect(await press(find('[data-comment-id="3"] .docx-review-input'), text)).toBe(find('[data-comment-id="3"] .docx-review-input'));
+  const marked = spyOn(document, 'getSelection').mockReturnValue({ isCollapsed: false } as Selection);
+  expect(await press(find('[data-comment-id="4"] .docx-review-card__body'), text)).not.toBe(text);
+  marked.mockRestore();
+  expect(await press(find('[data-comment-id="4"] .docx-review-card__body'), text)).toBe(text);
+
+  const field = document.body.appendChild(document.createElement('input'));
+  expect(await press(field, text)).toBe(field);
+  fireEvent.click(find('[data-comment-id="3"]'));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+  expect(document.activeElement).toBe(field);
+  field.remove();
+
+  const other = document.body.appendChild(document.createElement('textarea'));
+  other.className = 'paged-editor__input';
+  for (const target of ['[data-comment-id="3"] .docx-review-card__name', '[data-revision-id="8"] .docx-review-accept']) {
+    expect(await press(find(target), other)).not.toBe(text);
+    expect(document.activeElement).not.toBe(other);
+  }
+  other.remove();
+
+  const opened = document.createElement('input');
+  text.focus();
+  fireEvent.mouseDown(find('[data-comment-id="4"] .docx-review-card__name'));
+  text.blur();
+  fireEvent.click(find('[data-comment-id="4"] .docx-review-card__name'));
+  find('[data-comment-id="4"]').append(opened);
+  opened.focus();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+  expect(document.activeElement).toBe(opened);
+  opened.remove();
+
+  if (find('[data-comment-id="4"]').getAttribute('data-active') !== 'true') await press(find('[data-comment-id="4"] .docx-review-card__name'), text);
+  expect(await press(find('[data-comment-id="4"] .docx-review-resolve'), text)).toBe(text);
+  expect(selects()).toBe(before);
+  view.unmount(); h.controller.dispose();
+});
+
+test('a refused press on a card is told, and a double click counts once', async () => {
+  const editor = await reviewEditor([7, 8, 9], id => ({ 7: 'changed-revision', 8: 'unknown-revision' })[id]);
+  editor.press(7, 'accept');
+  editor.press(7, 'accept');
+  editor.press(8, 'reject');
+  editor.press(9, 'accept');
+  await editor.release();
+  await waitFor(() => expect(editor.told()).toEqual([changedNotice, goneNotice]));
+  expect(editor.decided).toEqual(['accept 7', 'reject 8', 'accept 9']);
+  editor.close();
+});
+
+test('opening a card opens it and nothing else', async () => {
+  const editor = await reviewEditor([7, 8], () => undefined, { showToolbar: undefined, toolbar: <ToolbarCommandButton id="reviewAccept" /> });
+  await editor.release();
+  const card = editor.view.container.querySelector('.docx-tracked-change-card[data-revision-id="8"]')!;
+  const accept = editor.view.getAllByRole('button', { name: /accept/i }).find(button => !button.closest('.docx-tracked-change-card'))!;
+  fireEvent.click(card);
+  await waitFor(() => expect(card.getAttribute('data-active')).toBe('true'));
+  fireEvent.click(accept);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  expect(editor.decided).toEqual([]);
+  expect(card.getAttribute('data-active')).toBe('true');
+  editor.close();
+});
+
+test.each(['changed-revision', 'stale-version'])('a press in the toolbar that is refused as %s is told', async (reason) => {
+  const editor = await reviewEditor([7], () => reason, { showToolbar: undefined, toolbar: <ToolbarCommandButton id="reviewReject" args={{ revisionId: '7' }} /> });
+  await editor.release();
+  fireEvent.click(editor.view.getAllByRole('button', { name: /reject/i }).find(button => !button.closest('.docx-tracked-change-card'))!);
+  await waitFor(() => expect(editor.told()).toEqual([changedNotice]));
+  expect(editor.decided).toEqual(['reject 7']);
+  editor.close();
+});
+
+test.each([
+  ['its editor is closed', (view: ReturnType<typeof render>) => view.unmount()],
+  ['another document is open', (view: ReturnType<typeof render>) => view.rerender(<DocxEditor documentBuffer={Uint8Array.of(7, 8)} showToolbar={false} />)],
+])('a refused press is not told once %s', async (_what, leave) => {
+  const editor = await reviewEditor([7], () => 'changed-revision');
+  editor.press(7, 'accept');
+  await waitFor(() => expect(editor.decided).toHaveLength(1));
+  leave(editor.view);
+  for (const step of [() => {}, editor.release]) {
+    await step();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+  }
+  expect(editor.told()).toEqual([]);
+  editor.close();
 });
 
 test('worker shell draws unmanaged plugin overlays under the managed overlay layer', async () => {
@@ -1678,9 +1970,29 @@ test('worker render props initialize layout and update through the shared comman
   expect(requests.find((request) => request.type === 'edit' && request.command.kind === 'setRenderEnvironment')).toMatchObject({ command: {
     payload: { themeColors: { accent1: '0000FF' }, showHiddenText: false, showTableGridlines: false },
   } });
+  await expect(ref.current!.refreshPageNumbers()).resolves.toEqual({ ok: false, reason: 'read-only' });
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toHaveLength(0);
+  const editsBeforePrint = requests.filter((request) => request.type === 'edit').length;
+  act(() => ref.current!.print());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(requests.filter((request) => request.type === 'edit' && request.command.kind === 'refreshPageNumbers')).toHaveLength(0);
+  expect(requests.filter((request) => request.type === 'edit').length).toBe(editsBeforePrint);
   expect(view.getByTestId('docx-editor').classList.contains('dark')).toBe(false);
   expect(requests.filter((request) => request.type === 'openSource')).toHaveLength(1);
   expect(coreSession).not.toHaveBeenCalled();
+});
+
+test('refreshPageNumbers sends one worker command', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  await ref.current!.refreshPageNumbers();
+  const edits = () => requests.filter((request) => request.type === 'edit');
+  expect(edits().filter((request) => request.command.kind === 'refreshPageNumbers')).toMatchObject([{ command: { payload: {} } }]);
+  const before = edits().length;
+  act(() => ref.current!.print());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(edits()).toHaveLength(before);
 });
 
 test('font callbacks follow worker readiness and a reverted provider is reapplied after a held acknowledgement', async () => {
@@ -1732,6 +2044,70 @@ test('changing preloadFontScripts refreshes the open worker font environment', a
   view.rerender(<DocxEditor {...peerlessProps} />);
   await waitFor(() => expect(environments()).toEqual([[spec], undefined]));
   expect(requests.filter(request => request.type === 'commandInit')).toHaveLength(1);
+});
+
+test('a failed save command says that the changes are still there, unless the session has ended', async () => {
+  const ref = createRef<DocxEditorRef>();
+  const onError = mock((_error: Error) => {});
+  let failure: Error = new peerless.SessionFailure('crash', 'Worker stopped');
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} downloadOnSave={false} onError={onError}
+    onSave={() => { throw failure; }} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const before = toast.getHistory().length;
+  const save = () => act(async () => { await ref.current!.commands.execute('save', null); });
+  await save();
+  failure = new Error('raw text');
+  await expect(ref.current!.save()).rejects.toThrow('raw text');
+  expect(toast.getHistory()).toHaveLength(before);
+  await save();
+  expect(toast.getHistory().slice(before)).toEqual([
+    expect.objectContaining({ title: 'The document could not be saved. Your changes are still here.' }),
+  ]);
+  expect(onError.mock.calls.map(([error]) => error.message)).toEqual(['Worker stopped', 'raw text']);
+});
+
+test('the notice of a failed save goes when a save works and when another document opens', async () => {
+  const ref = createRef<DocxEditorRef>();
+  let fails = true;
+  const ui = (documentBuffer: Uint8Array) => <DocxEditor {...peerlessProps} documentBuffer={documentBuffer} ref={ref} downloadOnSave={false}
+    onSave={() => { if (fails) throw new Error('raw text'); }} />;
+  const view = render(ui(source));
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const save = () => act(async () => { await ref.current!.commands.execute('save', null); });
+  const shown = () => toast.getToasts().filter((entry) => 'title' in entry &&
+    entry.title === 'The document could not be saved. Your changes are still here.').length;
+  await save();
+  await save();
+  expect(shown()).toBe(1);
+  fails = false;
+  await save();
+  expect(shown()).toBe(0);
+  fails = true;
+  await save();
+  expect(shown()).toBe(1);
+  view.rerender(ui(source.slice()));
+  await waitFor(() => expect(shown()).toBe(0));
+});
+
+test('a save asked for while the editor stops for good does not say that the changes are still there', async () => {
+  surface.mockRestore();
+  realSurface = true;
+  const ref = createRef<DocxEditorRef>();
+  const onError = mock((_error: Error) => {});
+  let allow!: (value: boolean) => void;
+  const request = mock(() => new Promise<boolean>((resolve) => { allow = resolve; }));
+  const view = render(<DocxEditor {...peerlessProps} ref={ref} collaboration={{ onReplica() {} }} downloadOnSave={false}
+    onSaveRequest={request} onError={onError} />);
+  await waitFor(() => expect(view.container.querySelector('.paged-editor__input')).toBeTruthy());
+  const before = toast.getHistory().length;
+  let saving!: Promise<unknown>;
+  await act(async () => { saving = ref.current!.commands.execute('save', null); });
+  expect(request).toHaveBeenCalledTimes(1);
+  act(() => workers[0]!.onerror?.({ message: 'Worker stopped' } as ErrorEvent));
+  await view.findByRole('alert');
+  await act(async () => { allow(true); await saving; });
+  expect(await saving).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+  expect(toast.getHistory()).toHaveLength(before);
 });
 
 test('a 404 URL font reports a recoverable error after the peerless editor opens', async () => {
@@ -2723,6 +3099,31 @@ test('a failed open reaches the host without recoverable metadata', async () => 
   expect(onError.mock.calls).toEqual([[expect.objectContaining({ message: expect.stringContaining('Whole source failed to open') })]]);
 });
 
+test('an engine that could not be loaded is not blamed on the file', async () => {
+  failWarm = { error: 'Load failed' };
+  surface.mockRestore();
+  realSurface = true;
+  const onError = mock((_error: Error, _info?: DocxErrorInfo) => {});
+  const view = render(<DocxEditor {...peerlessProps} onError={onError} />);
+  const failure = await view.findByRole('alert');
+  expect(failure.textContent).toContain("The editor couldn't load");
+  expect(failure.textContent).toContain('Check your connection, then reload the page.');
+  expect(failure.textContent).not.toMatch(/The file may be damaged|Couldn't open this document/);
+  expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(onError.mock.calls[0]![0]).toMatchObject({ message: 'Load failed', reason: 'engine-load-failed' });
+  expect(onError.mock.calls[0]![0]).not.toHaveProperty('code');
+});
+
+// The worker does not answer 'warm' with outOfMemory yet; this covers the editor's side only.
+test('an engine that ran out of memory while loading is not blamed on the connection', async () => {
+  failWarm = { error: 'Worker heap limit exceeded', terminal: true, outOfMemory: true };
+  surface.mockRestore();
+  realSurface = true;
+  const view = render(<DocxEditor {...peerlessProps} />);
+  expect((await view.findByRole('alert')).textContent).not.toContain('Check your connection');
+});
+
 test('a failed Blob read ends opening and reaches the shell error banner', async () => {
   const conversion = spyOn(utils, 'toArrayBuffer').mockRejectedValue(new Error('source read failed'));
   restorers.push(() => conversion.mockRestore());
@@ -3048,6 +3449,226 @@ test('hybrid opt-in remounts the editor when toggled', async () => {
   expect(workers).toHaveLength(1);
 });
 
+async function workerPasteMenu(fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Rich sample' }] }, shared = false) {
+  const read = mock(async () => [{
+    types: ['text/html'],
+    getType: async () => new Blob([clipboardHtml.clipboardFragmentHtml(fragment)]),
+  }]);
+  const readText = mock(async () => 'Plain sample');
+  const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { read, readText } });
+  restorers.push(() => {
+    if (original) Object.defineProperty(navigator, 'clipboard', original);
+    else Reflect.deleteProperty(navigator, 'clipboard');
+  });
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+  restorers.push(() => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} collaboration={shared ? {} : undefined} toolbar={<ToolbarCommand id="paste" />} />);
+  await waitFor(() => expect(view.getByRole('button', { name: 'Paste' }).getAttribute('aria-disabled')).toBeNull());
+  const arrow = view.queryByRole('button', { name: 'Paste options' });
+  expect(arrow).not.toBeNull();
+  fireEvent.click(arrow!);
+  const [paste, merge, plain] = within(view.getByRole('menu', { name: 'Paste options' })).getAllByRole('menuitem');
+  return { view, paste, merge, plain, read, readText };
+}
+
+test('worker Paste reads a rich fragment once', async () => {
+  const { paste, read, readText } = await workerPasteMenu();
+  const before = toast.getHistory().length;
+  fireEvent.click(paste!);
+  await waitFor(() => expect(workers[0]!.text).toBe('Rich sample'));
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+  expect(toast.getHistory()).toHaveLength(before);
+});
+
+test.each(['Paste', 'Merge Formatting'])('worker %s reports a version change during the read once', async label => {
+  const { paste, merge, read, readText } = await workerPasteMenu();
+  const pending = Promise.withResolvers<string>();
+  read.mockResolvedValueOnce([]);
+  readText.mockReturnValueOnce(pending.promise);
+  const before = toast.getHistory().length;
+  fireEvent.click(label === 'Paste' ? paste! : merge!);
+  await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+  const start = requests.length;
+  binding!.viewStore.getSnapshot().version += 1;
+  await act(async () => pending.resolve('Stale paste'));
+  await waitFor(() => expect(toast.getHistory().length).toBe(before + 1));
+  expect(requests.slice(start).filter(request => request.type === 'edit')).toHaveLength(0);
+  expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
+});
+
+test('the shared worker Paste command currently reads twice when the clipboard has no HTML', async () => {
+  const { paste, read, readText } = await workerPasteMenu();
+  read.mockResolvedValueOnce([{
+    types: ['text/plain'],
+    getType: async () => new Blob(['Plain sample']),
+  }]);
+  fireEvent.click(paste!);
+  await waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+    type: 'edit',
+    command: expect.objectContaining({ kind: 'replaceSelection', payload: expect.objectContaining({ text: 'Plain sample' }) }),
+  })));
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(readText).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(2);
+});
+
+test('worker Merge Formatting reads once and pastes with the formatting at the caret', async () => {
+  const source: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'Rich sample', runs: [
+    { text: 'Rich', format: { other: { bold: true, fontSize: { size: 40 }, textColor: { rgb: 'FF0000' } } } },
+    { text: ' sample', format: { other: { fontSize: { size: 40 } } } },
+  ] }] };
+  const { merge, read, readText } = await workerPasteMenu(source);
+  const recorded = mock((..._paste: unknown[]) => {});
+  (surface.mock.calls.at(-1)![0] as { pasteRecorder: { current: unknown } }).pasteRecorder.current = recorded;
+  expect(merge!.textContent).toBe('Merge Formatting');
+  fireEvent.click(merge!);
+  await waitFor(() => expect(workers[0]!.text).toBe('Rich sample'));
+  const pasted = requests.flatMap(request => request.type === 'edit' && request.command.kind === 'pasteFragment' ? [request.command.payload] : []);
+  expect(pasted).toEqual([expect.objectContaining({ merge: true, fragment: { paragraphs: [{ text: 'Rich sample', runs: [
+    { text: 'Rich', format: { other: { bold: true } } }, { text: ' sample', format: { other: {} } },
+  ] }] } })]);
+  expect(recorded.mock.calls).toEqual([[source, expect.objectContaining({ status: 'submitted' }), 'merge']]);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+});
+
+for (const { shared, fits } of pictureCases) {
+  test(`worker Merge Formatting checks picture size (shared=${shared}, fits=${fits})`, async () => {
+    const fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'X', inlines: [{ text: 'X' }, { image: { src: pictureSource(fits) } }] }] };
+    const content = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(fragment);
+    restorers.push(() => content.mockRestore());
+    const { merge, readText } = await workerPasteMenu(undefined, shared);
+    const before = toast.getHistory().length;
+    const start = requests.length;
+    await act(async () => {
+      fireEvent.click(merge!);
+      await binding!.session.flush();
+    });
+    const refused = shared && !fits;
+    const edits = () => requests.slice(start).flatMap(request => request.type === 'edit' ? [request.command] : []);
+    if (refused) await waitFor(() => expect(toast.getHistory().length).toBe(before + 1));
+    else await waitFor(() => expect(edits()).toHaveLength(1));
+    expect(edits().map(({ kind, payload }) => [kind, (payload as { merge?: boolean }).merge])).toEqual(refused ? [] : [['pasteFragment', true]]);
+    expect(toast.getHistory().slice(before)).toEqual(refused
+      ? [expect.objectContaining({ title: 'The paste could not be completed. Nothing was changed.' })] : []);
+    expect(readText).not.toHaveBeenCalled();
+  });
+}
+
+test('worker Paste text only reads plain text once', async () => {
+  const { plain, read, readText } = await workerPasteMenu();
+  fireEvent.click(plain!);
+  await waitFor(() => expect(requests).toContainEqual(expect.objectContaining({
+    type: 'edit',
+    command: expect.objectContaining({ kind: 'replaceSelection', payload: expect.objectContaining({ text: 'Plain sample' }) }),
+  })));
+  expect(readText).toHaveBeenCalledTimes(1);
+  expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+});
+
+test('worker Paste shows the existing message for a refused fragment submission', async () => {
+  const { view, paste } = await workerPasteMenu();
+  const before = toast.getHistory().length;
+  workers[0]!.refuseNextEdit = true;
+  fireEvent.click(paste!);
+  await waitFor(() => expect(view.getByText('The paste could not be completed. Nothing was changed.')).toBeTruthy());
+  expect(workers[0]!.text).toBe('');
+  expect(toast.getHistory().slice(before)).toEqual([expect.objectContaining({ title: pasteFailed })]);
+});
+
+const picture: yrs.DocxClipboardFragment = { paragraphs: [{ text: '', inlines: [{ image: { src: 'data:image/png;base64,AA==', width: 24, height: 12 } }] }] };
+const pasteFailed = 'The paste could not be completed. Nothing was changed.';
+const suggestingUnsupported = "This change can't be recorded as a suggestion.";
+
+for (const { name, fragment = picture, html = '', text = '', notice, select = true, worker = false, readOnly = false, viewing = false } of [
+  { name: 'usable picture in suggesting mode', notice: suggestingUnsupported },
+  { name: 'internally copied picture in suggesting mode', html: clipboardHtml.clipboardFragmentHtml(picture), notice: suggestingUnsupported },
+  { name: 'broken picture in suggesting mode', fragment: null, notice: pasteFailed },
+  { name: 'missing selection in suggesting mode', select: false, notice: pasteFailed },
+  { name: 'text fallback in suggesting mode', text: 'fallback' },
+  { name: 'worker refusal', worker: true, notice: pasteFailed },
+  { name: 'read-only document', readOnly: true },
+  { name: 'viewing mode', viewing: true },
+]) {
+  test(`keyboard picture paste with ${name}`, async () => {
+    captureRealBinding();
+    const view = render(<DocxEditor {...peerlessProps} showToolbar={false} readOnly={readOnly}
+      mode={viewing ? 'viewing' : worker ? 'editing' : 'suggesting'} author="Writer" />);
+    const input = await view.findByLabelText('Document input');
+    if (select) selectWorkerText();
+    const content = spyOn(clipboardHtml, 'clipboardContent');
+    if (!html) content.mockReturnValueOnce(Promise.resolve(fragment));
+    restorers.push(() => content.mockRestore());
+    workers[0]!.refuseNextEdit = worker;
+    const before = toast.getHistory().length;
+    const start = requests.length;
+    await act(async () => {
+      fireEvent.paste(input, { clipboardData: { files: [], getData: (type: string) => type === 'text/html' ? html : text } });
+      await binding!.admission.getSnapshot().tail?.ack;
+    });
+    expect(content).toHaveBeenCalledTimes(1);
+    expect(toast.getHistory().slice(before)).toEqual(notice ? [expect.objectContaining({ title: notice })] : []);
+    const edits = requests.slice(start).filter(request => request.type === 'edit');
+    if (text) expect(edits).toMatchObject([{ command: { kind: 'replaceSelection', payload: { text } } }]);
+    else if (worker) expect(edits).toMatchObject([{ command: { kind: 'pasteFragment' } }]);
+    else expect(edits).toEqual([]);
+  });
+}
+
+for (const via of ['menu', 'shortcut'] as const) {
+  for (const text of ['', 'fallback']) {
+    test(`suggesting picture paste via ${via} ${text ? 'uses text silently' : 'reports one reason'}`, async () => {
+      const onError = mock(() => {});
+      const read = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(picture);
+      const readText = spyOn(navigator.clipboard, 'readText').mockResolvedValue(text);
+      restorers.push(() => read.mockRestore(), () => readText.mockRestore());
+      const view = render(<DocxEditor {...peerlessProps} showToolbar={false} mode="suggesting" author="Writer"
+        shortcuts={{ paste: 'Mod+Alt+V' }} onError={onError} />);
+      await waitFor(() => expect(binding).toBeDefined());
+      selectWorkerText();
+      const editor = view.getByTestId('docx-worker-paged-editor');
+      const before = toast.getHistory().length;
+      if (via === 'menu') {
+        fireEvent.contextMenu(editor);
+        fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
+      } else {
+        fireEvent.keyDown(editor, { key: 'v', code: 'KeyV', ctrlKey: !isMacPlatform(), metaKey: isMacPlatform(), altKey: true });
+      }
+      await waitFor(() => expect(readText).toHaveBeenCalledTimes(1));
+      expect(read).toHaveBeenCalledTimes(1);
+      const edits = requests.filter(request => request.type === 'edit');
+      if (text) expect(edits).toMatchObject([{ command: { kind: 'replaceSelection', payload: { text } } }]);
+      else expect(edits).toEqual([]);
+      expect(toast.getHistory().slice(before)).toEqual(text ? [] : [expect.objectContaining({ title: suggestingUnsupported })]);
+      expect(onError).toHaveBeenCalledTimes(!text && via === 'menu' ? 1 : 0);
+      if (!text && via === 'menu') expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Clipboard is empty' }), { recoverable: true });
+    });
+  }
+}
+
+test('context paste keeps the text when the clipboard also offers a PNG', async () => {
+  const text = 'Q1\t10';
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=';
+  const getType = mock(async (type: string) => type === 'image/png'
+    ? new Blob([Uint8Array.from(atob(png), c => c.charCodeAt(0))], { type })
+    : new Blob([text], { type }));
+  const read = spyOn(navigator.clipboard, 'read').mockResolvedValue([{
+    types: ['text/plain', 'image/png'], presentationStyle: 'unspecified', getType,
+  }]);
+  const readText = spyOn(navigator.clipboard, 'readText').mockResolvedValue(text);
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+  restorers.push(() => read.mockRestore(), () => readText.mockRestore(), () => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+  fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ }));
+  await waitFor(() => expect(requests.filter(request => request.type === 'edit')).toMatchObject([
+    { command: { kind: 'replaceSelection', payload: { text } } },
+  ]));
+  expect(getType).not.toHaveBeenCalledWith('image/png');
+});
+
 test('context paste follows a peer edit but refuses a document replacement while the clipboard read is pending', async () => {
   const onError = mock(() => {});
   const view = render(<DocxEditor {...peerlessProps} showToolbar={false} onError={onError} />);
@@ -3088,6 +3709,121 @@ test('context paste follows a peer edit but refuses a document replacement while
   expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true');
 });
 
+for (const { shared, fits } of pictureCases) {
+  test(`worker keyboard, replacement, menu and command Paste check picture size (shared=${shared}, fits=${fits})`, async () => {
+    const fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: 'X', inlines: [
+      { text: 'X' }, { image: { src: smallPicture } }, { image: { src: pictureSource(fits) } },
+    ] }] };
+    const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+    const read = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(fragment);
+    const plain = spyOn(navigator.clipboard, 'readText').mockResolvedValue('fallback');
+    restorers.push(() => allowed.mockRestore(), () => read.mockRestore(), () => plain.mockRestore());
+    const onPaste = mock(() => {});
+    const onError = mock(() => {});
+    const ref = createRef<DocxEditorRef>();
+    const view = render(<DocxEditor {...peerlessProps} ref={ref} showToolbar={false}
+      collaboration={shared ? {} : undefined} onPaste={onPaste} onError={onError} />);
+    await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+    const props = surface.mock.calls.at(-1)![0];
+    const at = { story: 'body', paraId: 'a', offset: 1 };
+    const refused = shared && !fits;
+    const original = binding!.session.state;
+    let start = toast.getHistory().length;
+    const checkMessage = () => {
+      expect(toast.getHistory().slice(start)).toEqual(refused
+        ? [expect.objectContaining({ title: 'The paste could not be completed. Nothing was changed.' })] : []);
+      start = toast.getHistory().length;
+    };
+    await act(async () => {
+      expect(props.onPasteFragment!(fragment, 0)).toBe(true);
+      await binding!.session.flush();
+    });
+    checkMessage();
+    await act(async () => {
+      expect(props.onReplacePasteFragment!(fragment, { anchor: at, focus: at }) === false).toBe(refused);
+      await binding!.session.flush();
+    });
+    checkMessage();
+    fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+    await act(async () => { fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ })); });
+    checkMessage();
+    expect(onError).toHaveBeenCalledTimes(refused ? 1 : 0);
+    await act(async () => {
+      expect(await ref.current!.commands.execute('paste', null)).toEqual({ ok: true, status: 'executed' });
+      await binding!.session.flush();
+    });
+    checkMessage();
+    expect(plain).not.toHaveBeenCalled();
+    expect(onPaste).toHaveBeenCalledTimes(refused ? 0 : 3);
+    expect(requests.flatMap(r => r.type === 'edit' ? [r.command.kind] : [])).toEqual(refused
+      ? [] : ['pasteFragment', 'replacePasteFragment', 'pasteFragment', 'pasteFragment']);
+    if (refused) {
+      const { selection, version, editState } = original;
+      expect(binding!.session.state).toMatchObject({ selection, version, editState });
+    }
+  });
+}
+
+test.each(['viewing', 'suggesting'] as const)('a disallowed oversized picture keeps the usual paste behavior in %s mode', async mode => {
+  const fragment: yrs.DocxClipboardFragment = { paragraphs: [{ text: '', inlines: [{ image: { src: pictureSource(false) } }] }] };
+  const content = spyOn(clipboardHtml, 'clipboardContent').mockReturnValue(fragment);
+  const read = spyOn(clipboardHtml, 'readClipboardFragment').mockResolvedValue(fragment);
+  const plain = spyOn(navigator.clipboard, 'readText').mockResolvedValue('menu');
+  restorers.push(() => content.mockRestore(), () => read.mockRestore(), () => plain.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} collaboration={{}} mode={mode} author="Writer" />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const props = surface.mock.calls.at(-1)![0];
+  const input = render(<PeerlessInput admission={binding!.admission} viewStore={binding!.viewStore}
+    onPasteFragment={props.onPasteFragment} />).container.querySelector('textarea')!;
+  const start = toast.getHistory().length;
+  const at = { story: 'body', paraId: 'a', offset: 0 };
+  expect(props.onReplacePasteFragment!(fragment, { anchor: at, focus: at })).toBe(false);
+  await act(async () => {
+    fireEvent.paste(input, { clipboardData: { getData: () => 'keyboard' } });
+    await binding!.session.flush();
+  });
+  expect(content).toHaveBeenCalledTimes(1);
+  if (mode === 'suggesting') {
+    fireEvent.contextMenu(view.getByTestId('docx-worker-paged-editor'));
+    await act(async () => { fireEvent.click(view.getByRole('menuitem', { name: /^Paste$/ })); });
+    await act(async () => { await binding!.session.flush(); });
+    expect(plain).toHaveBeenCalledTimes(1);
+  }
+  const edits = requests.flatMap(r => r.type === 'edit' ? [r.command] : []);
+  if (mode === 'viewing') expect(edits).toHaveLength(0);
+  else expect(edits).toMatchObject([
+    { kind: 'replaceSelection', payload: { text: 'keyboard' } },
+    { kind: 'replaceSelection', payload: { text: 'menu' } },
+  ]);
+  expect(toast.getHistory()).toHaveLength(start);
+});
+
+test('a refused queued picture paste skips fallback text and releases letters typed during decoding', async () => {
+  const pending = Promise.withResolvers<yrs.DocxClipboardFragment>();
+  const content = spyOn(clipboardHtml, 'clipboardContent').mockReturnValue(pending.promise);
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockReturnValue(true);
+  restorers.push(() => content.mockRestore(), () => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} collaboration={{}} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const input = render(<PeerlessInput admission={binding!.admission} viewStore={binding!.viewStore}
+    onPasteFragment={surface.mock.calls.at(-1)![0].onPasteFragment} />).container.querySelector('textarea')!;
+  const start = toast.getHistory().length;
+  fireEvent.paste(input, { clipboardData: { getData: () => 'fallback' } });
+  for (const data of 'abc') {
+    fireEvent(input, new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data }));
+  }
+  expect(requests.filter(r => r.type === 'edit')).toHaveLength(0);
+  await act(async () => {
+    pending.resolve({ paragraphs: [{ text: '', inlines: [{ image: { src: pictureSource(false) } }] }] });
+    await binding!.admission.getSnapshot().tail!.ack;
+  });
+  expect(workers[0]!.text).toBe('abc');
+  expect(requests.flatMap(r => r.type === 'edit' ? [r.command.kind] : [])).toEqual(['insertText', 'insertText', 'insertText']);
+  expect(toast.getHistory().slice(start)).toEqual([
+    expect.objectContaining({ title: 'The paste could not be completed. Nothing was changed.' }),
+  ]);
+});
+
 test('a keyboard paste hands its submission to the paste recorder', async () => {
   const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockImplementation(() => true);
   restorers.push(() => allowed.mockRestore());
@@ -3105,6 +3841,36 @@ test('a keyboard paste hands its submission to the paste recorder', async () => 
   const [fragment, submission] = recorded.mock.calls[0]!;
   expect(fragment).toEqual(bold);
   expect((submission as { status?: unknown } | undefined)?.status).toBe('submitted');
+});
+
+test('a queued keyboard paste submits through the reserved paste slot and respects paste permission', async () => {
+  let allow = true;
+  const allowed = spyOn(clipboard, 'isPasteFragmentAllowed').mockImplementation(() => allow);
+  const onPaste = mock(() => {});
+  restorers.push(() => allowed.mockRestore());
+  const view = render(<DocxEditor {...peerlessProps} showToolbar={false} onPaste={onPaste} />);
+  await waitFor(() => expect(view.getByTestId('docx-worker-paged-editor').dataset.opened).toBe('true'));
+  const props = surface.mock.calls.at(-1)![0] as {
+    onPasteFragment?: (fragment: yrs.DocxClipboardFragment, inputTime: number, queuedPaste?: { isCurrent(): boolean; pasteFragment(fragment: yrs.DocxClipboardFragment, onRefused: () => void): unknown }) => boolean;
+  };
+  const queuedCalls: yrs.DocxClipboardFragment[] = [];
+  const queuedPaste = {
+    isCurrent: () => true,
+    pasteFragment: (fragment: yrs.DocxClipboardFragment, _onRefused: () => void) => {
+      queuedCalls.push(fragment);
+      return { status: 'submitted' as const, ticket: { id: 1, seq: 1, ack: new Promise(() => {}), presented: new Promise(() => {}) }, echoEnabled: false };
+    },
+  };
+  allow = false;
+  expect(props.onPasteFragment?.(picture, 10, queuedPaste)).toBe(false);
+  expect(queuedCalls).toEqual([]);
+  expect(onPaste).not.toHaveBeenCalled();
+
+  allow = true;
+  expect(props.onPasteFragment?.(picture, 20, queuedPaste)).toBe(true);
+  expect(queuedCalls).toEqual([picture]);
+  expect(onPaste).toHaveBeenCalledTimes(1);
+  expect(requests.filter(request => request.type === 'edit' && request.command.kind === 'pasteFragment')).toEqual([]);
 });
 
 test('replacing a paste checks the replacement fragment and submits only an allowed one', async () => {
@@ -3590,6 +4356,7 @@ test('an out-of-memory worker reopens in a fresh worker from its checkpoint and 
   const opens = requests.filter((request): request is Extract<DocxEngineWorkerRequest, { type: 'openSource' }> =>
     request.type === 'openSource');
   expect(opens.map(({ source }) => source.state)).toEqual([undefined, checkpoint.state]);
+  expect(opens[1]!.source).toMatchObject({ fieldsInChanges: true });
   const inits = requests.filter((request): request is Extract<DocxEngineWorkerRequest, { type: 'commandInit' }> =>
     request.type === 'commandInit').map(({ request }) => request);
   expect(inits).toHaveLength(2);
@@ -3605,6 +4372,13 @@ test('an out-of-memory worker reopens in a fresh worker from its checkpoint and 
 
 });
 
+/** Inserts 'kept....' as that many edits, submitted at once because the editor would render after each of them. */
+async function insertInEdits(count: number) {
+  await act(async () => {
+    const edits = Array.from({ length: count }, (_, index) => binding!.session.submit('insertText', { text: index === 0 ? 'kept' : '.' }).ack);
+    for (const { status } of await Promise.all(edits)) expect(status).toBe('applied');
+  });
+}
 
 test('the real paged editor recovers the full checkpoint document and fails on a second crash', async () => {
   surface.mockRestore();
@@ -3622,13 +4396,7 @@ test('the real paged editor recovers the full checkpoint document and fails on a
   await waitFor(() => expect(binding).toBeDefined());
   const first = workers[0]!;
   const expected = 'kept' + '.'.repeat(127);
-  for (let index = 0; index < 128; index++) {
-    await act(async () => {
-      const submitted = binding!.commands.submit({ kind: 'insertText', payload: { text: index === 0 ? 'kept' : '.' } });
-      if (submitted.status !== 'submitted') throw new Error('edit not submitted');
-      expect((await submitted.ticket.ack).status).toBe('applied');
-    });
-  }
+  await insertInEdits(128);
   await waitFor(() => expect(first.checkpoints.length).toBeGreaterThan(0));
   await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
   first.outOfMemory = true;
@@ -3670,13 +4438,7 @@ async function pasteOptionsSession() {
   const view = render(<DocxEditor {...peerlessProps} onError={onError} showToolbar={false} />);
   await waitFor(() => expect(binding).toBeDefined());
   const first = workers[0]!;
-  for (let index = 0; index < 127; index++) {
-    await act(async () => {
-      const submitted = binding!.commands.submit({ kind: 'insertText', payload: { text: index === 0 ? 'kept' : '.' } });
-      if (submitted.status !== 'submitted') throw new Error('edit not submitted');
-      expect((await submitted.ticket.ack).status).toBe('applied');
-    });
-  }
+  await insertInEdits(127);
   await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
   expect(first.text).toBe(PASTE_PREFIX);
   expect(first.checkpoints).toHaveLength(0);

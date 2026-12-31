@@ -1,6 +1,7 @@
 //! grid geometry and the target-agnostic display list: turns a workbook
 //! viewport into draw commands. never imports canvas, dom, or any raster backend.
 
+mod box_plot;
 pub mod chart;
 pub mod display_list;
 mod fmath;
@@ -13,12 +14,16 @@ mod picture;
 mod print_header_footer;
 mod print_layout;
 mod print_page;
+#[doc(hidden)]
+pub mod print_spill;
 pub mod region;
 mod table_style;
 pub mod text_runs;
 pub mod wrap;
 
 pub use ooxml_drawingml::GeometryPathCommand;
+#[doc(hidden)]
+pub use picture::cell_of as picture_cell;
 use std::sync::Arc;
 pub use xlsx_model::{PatternType, RunUnderline};
 
@@ -29,7 +34,10 @@ use std::ops::{Range, RangeInclusive};
 
 use serde::{Deserialize, Serialize};
 
-use xlsx_model::numfmt::{builtin_format_code, format_value};
+use xlsx_model::numfmt::{
+    DateConventions, FormatConventions, builtin_format_code, format_value,
+    format_value_with_separators, renders_output,
+};
 use xlsx_model::styles::{BorderEdge, BorderStyle, FormatCode, Stylesheet};
 use xlsx_model::value::CellValue;
 use xlsx_model::workbook::{ColumnDefaults, Hyperlink, Sheet};
@@ -66,6 +74,14 @@ pub use paginate::{
 };
 pub use print_header_footer::{PrintPageHeaderFooter, render_print_header_footer};
 pub use print_layout::{select_print_worksheet, with_print_layout_input, worksheet_print_ranges};
+#[doc(hidden)]
+pub use print_layout::{
+    visit_print_drawings, visit_printed_cells, visit_styled_tracks, worksheet_print_ranges_from_a1,
+};
+#[doc(hidden)]
+pub use print_page::{
+    PrintHeadings, compose_print_page_with_links, compose_print_page_with_settings, hyperlink_rect,
+};
 pub use print_page::{PrintPageBands, compose_print_page, paper_size_pixels, track_sizes_pt};
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
 pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
@@ -831,6 +847,7 @@ where
         Some(geometry),
         max_cells,
         text_runs,
+        &FormatConventions::default(),
         formats,
     )
 }
@@ -899,18 +916,90 @@ where
     F: FnMut(&SheetChart) -> Result<R, RenderError>,
     R: Into<Arc<ChartSpace>>,
 {
-    build_frame_with_geometry(
+    build_print_range_with_geometry(
         wb,
         sheet,
         viewport,
-        &[],
+        geometry,
+        metrics,
+        gridlines,
+        true,
         pictures,
-        resolver,
-        Some((metrics, gridlines)),
-        Some(geometry),
-        None,
         text_runs,
+        resolver,
         |_, _| CellFormats::new(),
+    )
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_print_range_with_geometry<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    geometry: &GridGeometry,
+    metrics: &PrintMetrics,
+    gridlines: bool,
+    include_hidden_spans: bool,
+    pictures: &[SheetPicture],
+    text_runs: Option<&CellTextRuns<'_>>,
+    resolver: F,
+    formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
+    build_print_range_with_setup(
+        wb,
+        sheet,
+        viewport,
+        geometry,
+        metrics,
+        gridlines,
+        include_hidden_spans,
+        None,
+        pictures,
+        text_runs,
+        resolver,
+        formats,
+    )
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_print_range_with_setup<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    geometry: &GridGeometry,
+    metrics: &PrintMetrics,
+    gridlines: bool,
+    include_hidden_spans: bool,
+    setup: Option<&xlsx_parse::SheetPageSetup>,
+    pictures: &[SheetPicture],
+    text_runs: Option<&CellTextRuns<'_>>,
+    resolver: F,
+    formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
+    print_spill::build_range(
+        wb,
+        sheet,
+        viewport,
+        geometry,
+        metrics,
+        gridlines,
+        include_hidden_spans,
+        setup,
+        pictures,
+        text_runs,
+        &mut print_spill::Band::default(),
+        resolver,
+        formats,
     )
 }
 
@@ -945,12 +1034,6 @@ where
     F: FnMut(&SheetChart) -> Result<R, RenderError>,
     R: Into<Arc<ChartSpace>>,
 {
-    let geometry = wb.sheet(sheet).map(|sheet| {
-        print.map_or_else(
-            || GridGeometry::new(sheet, &wb.styles),
-            |(metrics, _)| GridGeometry::for_print(sheet, &wb.styles, metrics),
-        )
-    });
     build_frame_with_geometry(
         wb,
         sheet,
@@ -959,15 +1042,55 @@ where
         pictures,
         resolver,
         print,
-        geometry.as_ref(),
+        None,
         None,
         text_runs,
+        &FormatConventions::default(),
         |_, _| CellFormats::new(),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_frame_with_geometry<F, R>(
+#[doc(hidden)]
+pub fn build_frame_with_geometry<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    ghosts: &[GhostEdit],
+    pictures: &[SheetPicture],
+    resolver: F,
+    print: Option<(&PrintMetrics, bool)>,
+    geometry: Option<&GridGeometry>,
+    max_cells: Option<u64>,
+    text_runs: Option<&CellTextRuns<'_>>,
+    conventions: &FormatConventions,
+    formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
+    render_frame(
+        wb,
+        sheet,
+        viewport,
+        ghosts,
+        pictures,
+        resolver,
+        print,
+        None,
+        geometry,
+        true,
+        max_cells,
+        text_runs,
+        conventions,
+        &mut print_spill::Band::default(),
+        formats,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_frame<F, R>(
     wb: &Workbook,
     sheet: SheetId,
     viewport: &Viewport,
@@ -975,9 +1098,13 @@ fn build_frame_with_geometry<F, R>(
     pictures: &[SheetPicture],
     mut resolver: F,
     print: Option<(&PrintMetrics, bool)>,
+    setup: Option<&xlsx_parse::SheetPageSetup>,
     geometry: Option<&GridGeometry>,
+    include_hidden_spans: bool,
     max_cells: Option<u64>,
     text_runs: Option<&CellTextRuns<'_>>,
+    conventions: &FormatConventions,
+    band: &mut print_spill::Band<'_>,
     formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
 ) -> Result<DisplayList, RenderError>
 where
@@ -1009,9 +1136,7 @@ where
     };
 
     let styles = &wb.styles;
-    let theme = &styles.theme;
-    let hyperlink_color: Arc<str> = theme.slot(10).unwrap_or(HYPERLINK_COLOR).into();
-    let text_color: Arc<str> = TEXT_COLOR.into();
+    let labels = CellLabels::new(wb, conventions, print.map(|(metrics, _)| metrics));
     let gridline_color: Arc<str> = if print.is_some() {
         TEXT_COLOR
     } else {
@@ -1019,34 +1144,42 @@ where
     }
     .into();
     let pane_divider_color: Arc<str> = PANE_DIVIDER_COLOR.into();
-    let print_font_family: Option<Arc<str>> = print.map(|(m, _)| m.font_family.as_str().into());
-    let fallback_font_family: Arc<str> = print_font_family
-        .clone()
-        .unwrap_or_else(|| geometry::normal_font_family(styles).into());
-    let indent_step = geometry::indent_step_px(styles, print.map(|(m, _)| m));
-    let mut fx = FrameStyles::new(styles, sheet_ref, &wb.tables, sheet);
-    let geom = geometry.expect("sheet geometry initialized");
+    let mut fx = FrameStyles::new(styles, sheet_ref, &wb.tables, sheet, conventions);
+    let computed;
+    let geom = match geometry {
+        Some(geom) => geom,
+        None => {
+            computed = print.map_or_else(
+                || GridGeometry::new(sheet_ref, styles),
+                |(metrics, _)| GridGeometry::for_print(sheet_ref, styles, metrics),
+            );
+            &computed
+        }
+    };
     let (rows, cols, frozen_rows, frozen_cols) =
         viewport_axes(sheet_ref, viewport, geom, print.is_some(), max_cells);
     let paint_viewport = viewport_for_axes(viewport, &rows);
     let mut formats = formats(&rows.ranges, &cols.ranges);
 
-    let grid = GridMeta {
+    let mut grid = GridMeta {
         start_row: rows.start(),
         start_col: cols.start(),
         frozen_rows: (rows.frozen > 0).then_some(rows.frozen),
         frozen_cols: (cols.frozen > 0).then_some(cols.frozen),
         divider_x: cols.divider,
         divider_y: rows.divider,
-        hidden_row_spans: sheet_ref.hidden_row_spans(0..=MAX_ROWS - 1).collect(),
-        hidden_col_spans: sheet_ref.hidden_col_spans(0..=MAX_COLS - 1).collect(),
         row_indices: rows.indices(),
         col_indices: cols.indices(),
         row_offsets: rows.offsets(),
         col_offsets: cols.offsets(),
         row_sizes: rows.sizes(),
         col_sizes: cols.sizes(),
+        ..GridMeta::default()
     };
+    if include_hidden_spans {
+        grid.hidden_row_spans = sheet_ref.hidden_row_spans(0..=MAX_ROWS - 1).collect();
+        grid.hidden_col_spans = sheet_ref.hidden_col_spans(0..=MAX_COLS - 1).collect();
+    }
     let row_hint = match (rows.ranges.first(), rows.ranges.last()) {
         (Some(first), Some(last)) => first.start..=last.end.saturating_sub(1),
         _ => RangeInclusive::new(1, 0),
@@ -1231,7 +1364,7 @@ where
                 x2,
                 y2,
                 width,
-                color: text_color.clone(),
+                color: labels.text_color.clone(),
                 style: None,
                 rail: None,
                 clip: None,
@@ -1239,188 +1372,72 @@ where
         }
     }
 
-    emit_inherited_borders(
-        &mut commands,
-        sheet_ref,
-        &mut fx,
-        &rows,
-        &cols,
-        &merge_index,
-        geom,
-    );
-    for (&(at, _), xf) in anchors.iter().zip(&anchor_xfs) {
-        let Some(border) = &xf.border else {
-            continue;
-        };
-        emit_borders(
+    let draft = setup.is_some_and(|setup| setup.draft);
+    if !draft {
+        emit_inherited_borders(
             &mut commands,
-            geom,
+            sheet_ref,
+            &mut fx,
             &rows,
             &cols,
             &merge_index,
-            &mut fx,
-            at,
-            border,
+            geom,
         );
+        for (&(at, _), xf) in anchors.iter().zip(&anchor_xfs) {
+            let Some(border) = &xf.border else {
+                continue;
+            };
+            emit_borders(
+                &mut commands,
+                geom,
+                &rows,
+                &cols,
+                &merge_index,
+                &mut fx,
+                at,
+                border,
+            );
+        }
     }
 
+    let error_text = match setup.and_then(|setup| setup.errors.as_deref()) {
+        Some("blank") => Some(""),
+        Some("dash") => Some("--"),
+        Some("NA") => Some("#N/A"),
+        _ => None,
+    };
+    let picture_cells = picture::picture_cells(pictures);
     for (&(at, cell), xf) in anchors.iter().zip(&anchor_xfs) {
-        if changed_ghost_cells.contains(&(at.row, at.col)) {
+        if changed_ghost_cells.contains(&(at.row, at.col)) || picture_cells.contains(&at) {
             continue;
         }
-        let hyperlink = link_index.at(at);
-        let xf = &**xf;
-        let conditional = formats.get(&(at.row, at.col));
-        let primary = cell_display_text(
-            xf,
-            wb.date_system,
+        let mut bx = None;
+        let Some(mut command) = labels.command(
+            at,
             cell,
-            conditional.and_then(|format| format.font_color.as_deref()),
-            &text_color,
-        );
-        let hyperlink_only = primary.is_none();
-        let Some((text, color, parts)) = primary.or_else(|| {
-            hyperlink
-                .filter(|link| link.range.start == at)
-                .and_then(|link| link.display.clone())
-                .filter(|display| !display.is_empty())
-                .map(|display| (display.into(), hyperlink_color.clone(), Vec::new()))
-        }) else {
+            xf,
+            || {
+                bx = cell_box(geom, &rows, &cols, &merge_index, at);
+                bx
+            },
+            link_index.at(at),
+            formats.get(&(at.row, at.col)).map(AsRef::as_ref),
+            text_runs,
+            error_text,
+        ) else {
             continue;
         };
-        let use_link_style =
-            hyperlink.is_some() && styles.font_for(cell.style.unwrap_or(0)).is_none();
-        let color = if use_link_style {
-            hyperlink_color.clone()
-        } else {
-            color
-        };
-
-        let Some(cell_box) = cell_box(geom, &rows, &cols, &merge_index, at) else {
-            continue;
-        };
-        let font = xf.font.as_ref();
-        let size = font
-            .and_then(|f| f.size_pt)
-            .map(|p| p as f32)
-            .unwrap_or_else(|| print.map_or(FONT_SIZE_PT, |(m, _)| m.font_size_pt));
-        let align = resolve_align(xf.h, &cell.value);
-        let valign = xf.v;
-        let wraps = xf.wrap;
-        let bold = conditional
-            .and_then(|format| format.bold)
-            .unwrap_or_else(|| font.is_some_and(|f| f.bold));
-        let italic = conditional
-            .and_then(|format| format.italic)
-            .unwrap_or_else(|| font.is_some_and(|f| f.italic));
-        let underline = font.is_some_and(|f| f.underline);
-        let underline_style = font.and_then(|f| f.underline_style);
-        let strike = font.is_some_and(|f| f.strike);
-        let font_family = font
-            .and_then(|f| f.family.clone())
-            .or_else(|| Some(fallback_font_family.clone()));
-        let text = match font_family
-            .as_deref()
-            .and_then(ooxml_drawingml::SymbolFont::named)
+        if let DrawCmd::Text {
+            clip,
+            align,
+            rotation_deg: None,
+            stacked: false,
+            ..
+        } = &mut command
+            && let Some(bx) = bx
+            && merge_index.scrolled_at(at).is_none()
         {
-            Some(face) if parts.is_empty() && matches!(cell.value, CellValue::Text { .. }) => face
-                .display_text(&text)
-                .map_or(text, |symbol| symbol.text.into()),
-            _ => text,
-        };
-        let runs = match (text_runs, &cell.value) {
-            (Some(lookup), CellValue::Text { value })
-                if !hyperlink_only && parts.is_empty() && cell.formula.is_none() =>
-            {
-                match lookup(at) {
-                    Some(runs)
-                        if *text == **value
-                            && !has_right_to_left(&text)
-                            && resolve_text_rotation(xf.text_rotation) == (None, false) =>
-                    {
-                        text_runs::cell_runs(&text, runs, styles, use_link_style)
-                    }
-                    _ => Vec::new(),
-                }
-            }
-            _ => Vec::new(),
-        };
-
-        let left_pad = print.map_or(TEXT_PAD_PX, |(m, _)| 3.0 * 96.0 / m.dpi);
-        let right_pad = print.map_or(TEXT_PAD_PX, |(m, _)| 2.0 * 96.0 / m.dpi);
-        let pad_width = print.map_or(2.0 * TEXT_PAD_PX, |(m, _)| 5.0 * 96.0 / m.dpi);
-        let indent = xf.indent as f32 * indent_step;
-        let (left_indent, right_indent) = match xf.h {
-            Some(HAlign::Left) => (indent, 0.0),
-            Some(HAlign::Right) => (0.0, indent),
-            _ => (0.0, 0.0),
-        };
-        let tx = match align {
-            Align::Left => cell_box.x + left_pad + left_indent,
-            Align::Right => cell_box.x + cell_box.w - right_pad - right_indent,
-            Align::Center => cell_box.x + cell_box.w / 2.0,
-        };
-        let text_width = (cell_box.w - pad_width - left_indent - right_indent).max(0.0);
-        let print_dpi = print.map(|(m, _)| f64::from(m.dpi));
-        let run_sizes = (!runs.is_empty()).then(|| text_runs::size_range(size, &text, &runs));
-        let variable_wrap = wraps
-            && run_sizes.is_some_and(|(smallest, largest)| smallest < largest)
-            && size.is_finite()
-            && size > 0.0;
-        let run_size = run_sizes.and_then(|(_, largest)| {
-            if variable_wrap {
-                Some(size)
-            } else {
-                rich_runs_have_room(
-                    &text,
-                    text_width,
-                    cell_box.whole_h,
-                    size,
-                    largest,
-                    wraps,
-                    print.map(|(m, _)| m),
-                )
-                .then_some(largest)
-            }
-        });
-        let (runs, line_size) = match run_size {
-            Some(run_size) => (runs, run_size),
-            None => (Vec::new(), size),
-        };
-        let ty = text_baseline(cell_box, line_size, valign, print.map(|(m, _)| m));
-        let number_format = (!parts.is_empty() || matches!(cell.value, CellValue::Number { .. }))
-            .then(|| NumberFormatLayout {
-                left: cell_box.x + left_pad + left_indent,
-                width: text_width,
-                parts,
-                general: match cell.value {
-                    CellValue::Number { value }
-                        if value.is_finite()
-                            && xlsx_model::numfmt::is_general(&cell.value, &xf.format_code) =>
-                    {
-                        Some(value)
-                    }
-                    _ => None,
-                },
-                overflow: matches!(cell.value, CellValue::Number { .. }),
-            });
-        let (rotation_deg, stacked) = if hyperlink_only {
-            (None, false)
-        } else {
-            resolve_text_rotation(xf.text_rotation)
-        };
-        let align = if rotation_deg == Some(90.0)
-            && matches!(xf.h, None | Some(HAlign::General))
-            && matches!(cell.value, CellValue::Text { .. })
-        {
-            Align::Right
-        } else {
-            align
-        };
-        let clip = if merge_index.scrolled_at(at).is_some() {
-            cell_box.clip
-        } else {
-            spill_clip(
+            *clip = spill_clip(
                 geom,
                 &cols,
                 sheet_ref,
@@ -1430,106 +1447,21 @@ where
                 wb.date_system,
                 at,
                 cell,
-                align,
-                cell_box,
-                &text_color,
-            )
-        };
-        let stacked = stacked && !matches!(cell.value, CellValue::Number { .. });
-        let rotated = rotation_deg.is_some() || stacked;
-        let rotation_valign = rotated.then_some(resolve_rotation_valign(valign));
-        let mut text_box = Rect {
-            x: cell_box.x,
-            y: cell_box.y,
-            w: cell_box.w,
-            h: cell_box.h,
-        };
-        if rotation_deg == Some(90.0) && matches!(cell.value, CellValue::Text { .. }) {
-            let horizontal_pad = print
-                .map_or(TEXT_PAD_PX, |(m, _)| 2.0 * 96.0 / m.dpi)
-                .min(text_box.w / 2.0);
-            text_box.x += horizontal_pad;
-            text_box.w -= 2.0 * horizontal_pad;
-            if rotation_valign == Some(TextValign::Bottom) {
-                let bottom_pad = print.map_or(TEXT_PAD_PX, |(m, _)| 3.0 * 96.0 / m.dpi);
-                text_box.h = (text_box.h - bottom_pad).max(0.0);
-            }
+                *align,
+                bx,
+            );
         }
-        let rotation_box = rotated.then_some(text_box);
-        let wrap = (wraps
-            && !rotated
-            && matches!(cell.value, CellValue::Text { .. })
-            && number_format.as_ref().is_none_or(|layout| {
-                layout
-                    .parts
-                    .iter()
-                    .all(|part| part.kind == xlsx_model::numfmt::FormatPartKind::Padding)
-            }))
-        .then(|| {
-            let mut line_height = wrapped_line_height(line_size, print_dpi);
-            if variable_wrap && line_height == 0.0 {
-                line_height = size * geometry::PX_PER_PT as f32;
-            }
-            TextWrap {
-                width: text_width,
-                line_height,
-                valign: resolve_rotation_valign(valign),
-                max_lines: if variable_wrap {
-                    None
-                } else {
-                    wrap::max_wrapped_lines(cell_box.whole_h + 1.0, line_height, line_size)
-                },
-            }
-        });
-        let number_format = number_format.filter(|_| wrap.is_none());
-        let (tx, ty, clip, number_format) = if stacked {
-            (
-                cell_box.x + cell_box.w / 2.0,
-                cell_box.y + cell_box.h / 2.0,
-                cell_box.clip,
-                None,
-            )
-        } else if let Some(deg) = rotation_deg {
-            let number_format = number_format.map(|mut layout| {
-                layout.left = 0.0;
-                layout.width = rotated_available_length(text_box.w, text_box.h, deg, size);
-                layout
-            });
-            (
-                cell_box.x + cell_box.w / 2.0,
-                cell_box.y + cell_box.h / 2.0,
-                cell_box.clip,
-                number_format,
-            )
-        } else {
-            (tx, ty, clip, number_format)
-        };
-        commands.push(DrawCmd::Text {
-            x: tx,
-            y: ty,
-            text,
-            font_size: size,
-            color,
-            clip,
-            align,
-            bold,
-            italic,
-            underline: hyperlink_only || use_link_style || underline,
-            underline_style,
-            strike,
-            highlight: None,
-            dashed_underline: false,
-            font_family,
-            number_format,
-            ghost: false,
-            chart: false,
-            rotation_deg,
-            rotation_box,
-            rotation_valign,
-            stacked,
-            wrap,
-            runs,
-        });
+        if !band.edges.is_empty() {
+            band.record(at, commands.len());
+        }
+        commands.push(command);
+    }
+
+    for spill in std::mem::take(&mut band.continuations) {
+        if let Some(command) = spill.in_viewport(geom, viewport) {
+            band.record(spill.at, commands.len());
+            commands.push(command);
+        }
     }
 
     for link in &sheet_ref.hyperlinks {
@@ -1553,7 +1485,7 @@ where
             y: text_baseline(cell_box, size, None, print.map(|(m, _)| m)),
             text: text.as_str().into(),
             font_size: size,
-            color: hyperlink_color.clone(),
+            color: labels.hyperlink_color.clone(),
             clip: cell_box.clip,
             align: Align::Left,
             bold: false,
@@ -1563,7 +1495,7 @@ where
             strike: false,
             highlight: None,
             dashed_underline: false,
-            font_family: Some(fallback_font_family.clone()),
+            font_family: Some(labels.fallback_font_family.clone()),
             number_format: None,
             ghost: false,
             chart: false,
@@ -1603,21 +1535,33 @@ where
         emit_ghost(&mut commands, ghost, bx, font, align);
     }
 
+    if setup.is_some_and(|setup| setup.black_and_white) {
+        let before = commands.len();
+        print_monochrome(&mut commands);
+        let removed = before - commands.len();
+        for (index, _) in &mut band.cuts {
+            *index -= removed;
+        }
+    }
     let mut charts = Vec::new();
     let mut pictures =
         picture::PictureLayer::new(pictures, geom, &paint_viewport, frozen_rows, frozen_cols);
-    chart::render_charts(
-        sheet_ref,
-        geom,
-        &paint_viewport,
-        frozen_rows,
-        frozen_cols,
-        &mut commands,
-        &mut charts,
-        &mut resolver,
-        &mut |chart, commands| pictures.paint_below(chart, commands),
-    )?;
-    pictures.paint_rest(&mut commands);
+    // A picture in a cell is its value: draft quality leaves out what lies over the cells.
+    pictures.paint_cells(&changed_ghost_cells, &mut commands);
+    if !draft {
+        chart::render_charts(
+            sheet_ref,
+            geom,
+            &paint_viewport,
+            frozen_rows,
+            frozen_cols,
+            &mut commands,
+            &mut charts,
+            &mut resolver,
+            &mut |chart, commands| pictures.paint_below(chart, commands),
+        )?;
+        pictures.paint_rest(&mut commands);
+    }
 
     if let Some(x) = cols.divider {
         commands.push(DrawCmd::Line {
@@ -1655,6 +1599,24 @@ where
         charts,
         truncated: rows.truncated,
     })
+}
+
+fn print_monochrome(commands: &mut Vec<DrawCmd>) {
+    let black: Arc<str> = TEXT_COLOR.into();
+    commands.retain_mut(|command| {
+        match command {
+            DrawCmd::FillRect { .. } | DrawCmd::PatternFill { .. } => return false,
+            DrawCmd::Line { color, .. } => *color = black.clone(),
+            DrawCmd::Text { color, runs, .. } => {
+                *color = black.clone();
+                for run in runs {
+                    run.color = None;
+                }
+            }
+            _ => {}
+        }
+        true
+    });
 }
 
 /// paint one pending edit inside a cell box.
@@ -2064,6 +2026,7 @@ type ScrolledAnchor = (CellRange, CellRef, CellBox);
 #[cfg(test)]
 thread_local! {
     static MERGE_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MERGE_INDEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static MERGE_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LINK_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SKIP_SCROLLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2102,6 +2065,8 @@ impl<'a> MergeIndex<'a> {
     /// indexes short merges over `hint` rows (plus every anchor row); other
     /// merges — inverted, taller than `MERGE_ROW_CAP` — are scanned per query.
     fn new(merges: &'a [CellRange], hint: RangeInclusive<u32>) -> Self {
+        #[cfg(test)]
+        MERGE_INDEXES.set(MERGE_INDEXES.get() + 1);
         let (hint_start, hint_end) = (*hint.start(), *hint.end());
         let mut entries: Vec<(u32, u32, u32, u32)> = Vec::new();
         let mut scanned = Vec::new();
@@ -2452,6 +2417,23 @@ impl<'a> MergeIndex<'a> {
     }
 }
 
+fn spill_blank(
+    sheet: &Sheet,
+    links: &HyperlinkIndex,
+    merges: &MergeIndex,
+    fx: &mut FrameStyles,
+    date_system: xlsx_model::DateSystem,
+    neighbour: CellRef,
+) -> bool {
+    let dates = fx.conventions.dates.as_deref();
+    merges.covering(neighbour).is_none()
+        && sheet.cell(neighbour).is_none_or(|cell| {
+            let xf = fx.xf(cell.style);
+            !renders_output(&cell.value, &xf.format_code, date_system, dates)
+        })
+        && !draws_hyperlink_label(links, neighbour)
+}
+
 /// Excel lets text that outgrows its cell run into the blank cells beside it,
 /// towards whichever side its alignment points. The run stops at the first
 /// neighbour that draws something, at a merge, at a frozen-pane split, and at
@@ -2469,7 +2451,6 @@ fn spill_clip(
     cell: &xlsx_model::Cell,
     align: Align,
     cell_box: CellBox,
-    default_color: &Arc<str>,
 ) -> Rect {
     if !matches!(cell.value, CellValue::Text { .. })
         || merges.covering(at).is_some()
@@ -2483,14 +2464,15 @@ fn spill_clip(
     else {
         return cell_box.clip;
     };
-    let mut blank = |col: u32| {
-        let neighbour = CellRef::new(at.row, col);
-        merges.covering(neighbour).is_none()
-            && sheet.cell(neighbour).is_none_or(|cell| {
-                cell_display_text(fx.xf(cell.style), date_system, cell, None, default_color)
-                    .is_none()
-            })
-            && !draws_hyperlink_label(links, neighbour)
+    let mut blank = |col| {
+        spill_blank(
+            sheet,
+            links,
+            merges,
+            fx,
+            date_system,
+            CellRef::new(at.row, col),
+        )
     };
     let pane = cols.tracks[anchor].pinned;
     let mut first = anchor;
@@ -2821,6 +2803,7 @@ struct ResolvedBorderEdge {
 /// ids are workbook-controlled `u32`s, so indexing a vec by them is unsafe.
 struct FrameStyles<'a> {
     styles: &'a Stylesheet,
+    conventions: &'a FormatConventions,
     xfs: HashMap<u32, Arc<ResolvedXf>>,
     defaults: ColumnDefaults<'a>,
     tables: SheetTables<'a>,
@@ -2828,9 +2811,16 @@ struct FrameStyles<'a> {
 }
 
 impl<'a> FrameStyles<'a> {
-    fn new(styles: &'a Stylesheet, sheet: &'a Sheet, tables: &'a [Table], id: SheetId) -> Self {
+    fn new(
+        styles: &'a Stylesheet,
+        sheet: &'a Sheet,
+        tables: &'a [Table],
+        id: SheetId,
+        conventions: &'a FormatConventions,
+    ) -> Self {
         FrameStyles {
             styles,
+            conventions,
             xfs: HashMap::new(),
             defaults: ColumnDefaults::new(sheet),
             tables: SheetTables::new(tables, id),
@@ -2849,37 +2839,57 @@ impl<'a> FrameStyles<'a> {
             return self.xf(style);
         };
         let (styles, xfs, tables) = (self.styles, &mut self.xfs, &self.tables);
+        let dates = self.conventions.dates.as_deref();
         self.table_xfs
             .entry((style.unwrap_or(0), table, mask))
             .or_insert_with(|| {
                 let format = tables.format(table, mask);
-                let normal = Self::cached(xfs, styles, Some(0)).font.clone();
-                let xf = Self::cached(xfs, styles, style);
+                let normal = Self::cached(xfs, styles, Some(0), dates).font.clone();
+                let xf = Self::cached(xfs, styles, style, dates);
                 Arc::new(xf.under_table(&format, &normal.unwrap_or_default()))
             })
     }
 
     fn xf(&mut self, style: Option<u32>) -> &Arc<ResolvedXf> {
-        Self::cached(&mut self.xfs, self.styles, style)
+        Self::cached(
+            &mut self.xfs,
+            self.styles,
+            style,
+            self.conventions.dates.as_deref(),
+        )
     }
 
     fn cached<'x>(
         xfs: &'x mut HashMap<u32, Arc<ResolvedXf>>,
         styles: &Stylesheet,
         style: Option<u32>,
+        dates: Option<&DateConventions>,
     ) -> &'x Arc<ResolvedXf> {
         let style = style.unwrap_or(0);
         xfs.entry(style)
-            .or_insert_with(|| Arc::new(Self::resolve(styles, Some(style))))
+            .or_insert_with(|| Arc::new(Self::resolve(styles, Some(style), dates)))
     }
 
-    fn resolve(styles: &Stylesheet, style: Option<u32>) -> ResolvedXf {
-        let format_code = match style.map(|s| styles.format_code_for(s)) {
-            Some(FormatCode::Custom(code)) => Arc::from(code),
-            Some(FormatCode::Builtin(id)) => {
+    fn resolve(
+        styles: &Stylesheet,
+        style: Option<u32>,
+        dates: Option<&DateConventions>,
+    ) -> ResolvedXf {
+        let format_code = match (style.map(|s| styles.format_code_for(s)), dates) {
+            (Some(FormatCode::Custom(code)), _) => Arc::from(code),
+            (Some(FormatCode::Builtin(14)), Some(dates)) => Arc::from(dates.short_date.as_str()),
+            (Some(FormatCode::Builtin(22)), Some(dates)) => {
+                let hour = if dates.time.starts_with("hh") {
+                    "hh"
+                } else {
+                    "h"
+                };
+                Arc::from(format!("{} {hour}:mm", dates.short_date))
+            }
+            (Some(FormatCode::Builtin(id)), _) => {
                 Arc::from(builtin_format_code(id).unwrap_or("General"))
             }
-            None => Arc::from("General"),
+            (None, _) => Arc::from("General"),
         };
         let font = style
             .and_then(|s| styles.font_for(s))
@@ -2964,6 +2974,303 @@ impl<'a> FrameStyles<'a> {
     }
 }
 
+struct CellLabels<'a> {
+    wb: &'a Workbook,
+    conventions: &'a FormatConventions,
+    print: Option<&'a PrintMetrics>,
+    hyperlink_color: Arc<str>,
+    text_color: Arc<str>,
+    fallback_font_family: Arc<str>,
+    indent_step: f32,
+}
+
+impl<'a> CellLabels<'a> {
+    fn new(
+        wb: &'a Workbook,
+        conventions: &'a FormatConventions,
+        print: Option<&'a PrintMetrics>,
+    ) -> Self {
+        let styles = &wb.styles;
+        Self {
+            wb,
+            conventions,
+            print,
+            hyperlink_color: styles.theme.slot(10).unwrap_or(HYPERLINK_COLOR).into(),
+            text_color: TEXT_COLOR.into(),
+            fallback_font_family: print.map_or_else(
+                || geometry::normal_font_family(styles).into(),
+                |m| m.font_family.as_str().into(),
+            ),
+            indent_step: geometry::indent_step_px(styles, print),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn command(
+        &self,
+        at: CellRef,
+        cell: &xlsx_model::Cell,
+        xf: &ResolvedXf,
+        cell_box: impl FnOnce() -> Option<CellBox>,
+        hyperlink: Option<&Hyperlink>,
+        conditional: Option<&DifferentialFormat>,
+        text_runs: Option<&CellTextRuns<'_>>,
+        error_text: Option<&str>,
+    ) -> Option<DrawCmd> {
+        let wb = self.wb;
+        let styles = &wb.styles;
+        let conventions = self.conventions;
+        let print = self.print;
+        let primary = cell_display_text(
+            xf,
+            wb.date_system,
+            cell,
+            conventions,
+            conditional.and_then(|format| format.font_color.as_deref()),
+            &self.text_color,
+        );
+        let hyperlink_only = primary.is_none();
+        let (mut text, color, parts) = primary.or_else(|| {
+            hyperlink
+                .filter(|link| link.range.start == at)
+                .and_then(|link| link.display.clone())
+                .filter(|display| !display.is_empty())
+                .map(|display| (display.into(), self.hyperlink_color.clone(), Vec::new()))
+        })?;
+        if matches!(cell.value, CellValue::Error { .. })
+            && let Some(replacement) = error_text
+        {
+            if replacement.is_empty() {
+                return None;
+            }
+            text = replacement.into();
+        }
+        let use_link_style =
+            hyperlink.is_some() && styles.font_for(cell.style.unwrap_or(0)).is_none();
+        let color = if use_link_style {
+            self.hyperlink_color.clone()
+        } else {
+            color
+        };
+
+        let cell_box = cell_box()?;
+        let font = xf.font.as_ref();
+        let size = font
+            .and_then(|f| f.size_pt)
+            .map(|p| p as f32)
+            .unwrap_or_else(|| print.map_or(FONT_SIZE_PT, |m| m.font_size_pt));
+        let align = resolve_align(xf.h, &cell.value);
+        let valign = xf.v;
+        let wraps = xf.wrap;
+        let bold = conditional
+            .and_then(|format| format.bold)
+            .unwrap_or_else(|| font.is_some_and(|f| f.bold));
+        let italic = conditional
+            .and_then(|format| format.italic)
+            .unwrap_or_else(|| font.is_some_and(|f| f.italic));
+        let underline = font.is_some_and(|f| f.underline);
+        let underline_style = font.and_then(|f| f.underline_style);
+        let strike = font.is_some_and(|f| f.strike);
+        let font_family = font
+            .and_then(|f| f.family.clone())
+            .or_else(|| Some(self.fallback_font_family.clone()));
+        let text = match font_family
+            .as_deref()
+            .and_then(ooxml_drawingml::SymbolFont::named)
+        {
+            Some(face) if parts.is_empty() && matches!(cell.value, CellValue::Text { .. }) => face
+                .display_text(&text)
+                .map_or(text, |symbol| symbol.text.into()),
+            _ => text,
+        };
+        let runs = match (text_runs, &cell.value) {
+            (Some(lookup), CellValue::Text { value })
+                if !hyperlink_only && parts.is_empty() && cell.formula.is_none() =>
+            {
+                match lookup(at) {
+                    Some(runs)
+                        if *text == **value
+                            && !has_right_to_left(&text)
+                            && resolve_text_rotation(xf.text_rotation) == (None, false) =>
+                    {
+                        text_runs::cell_runs(&text, runs, styles, use_link_style)
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+
+        let left_pad = print.map_or(TEXT_PAD_PX, |m| 3.0 * 96.0 / m.dpi);
+        let right_pad = print.map_or(TEXT_PAD_PX, |m| 2.0 * 96.0 / m.dpi);
+        let pad_width = print.map_or(2.0 * TEXT_PAD_PX, |m| 5.0 * 96.0 / m.dpi);
+        let indent = xf.indent as f32 * self.indent_step;
+        let (left_indent, right_indent) = match xf.h {
+            Some(HAlign::Left) => (indent, 0.0),
+            Some(HAlign::Right) => (0.0, indent),
+            _ => (0.0, 0.0),
+        };
+        let tx = match align {
+            Align::Left => cell_box.x + left_pad + left_indent,
+            Align::Right => cell_box.x + cell_box.w - right_pad - right_indent,
+            Align::Center => cell_box.x + cell_box.w / 2.0,
+        };
+        let text_width = (cell_box.w - pad_width - left_indent - right_indent).max(0.0);
+        let print_dpi = print.map(|m| f64::from(m.dpi));
+        let run_sizes = (!runs.is_empty()).then(|| text_runs::size_range(size, &text, &runs));
+        let variable_wrap = wraps
+            && run_sizes.is_some_and(|(smallest, largest)| smallest < largest)
+            && size.is_finite()
+            && size > 0.0;
+        let run_size = run_sizes.and_then(|(_, largest)| {
+            if variable_wrap {
+                Some(size)
+            } else {
+                rich_runs_have_room(
+                    &text,
+                    text_width,
+                    cell_box.whole_h,
+                    size,
+                    largest,
+                    wraps,
+                    print,
+                )
+                .then_some(largest)
+            }
+        });
+        let (runs, line_size) = match run_size {
+            Some(run_size) => (runs, run_size),
+            None => (Vec::new(), size),
+        };
+        let ty = text_baseline(cell_box, line_size, valign, print);
+        let number_format = (!parts.is_empty() || matches!(cell.value, CellValue::Number { .. }))
+            .then(|| NumberFormatLayout {
+                left: cell_box.x + left_pad + left_indent,
+                width: text_width,
+                parts,
+                general: match cell.value {
+                    CellValue::Number { value }
+                        if value.is_finite()
+                            && xlsx_model::numfmt::is_general(&cell.value, &xf.format_code) =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                },
+                overflow: matches!(cell.value, CellValue::Number { .. }),
+            });
+        let (rotation_deg, stacked) = if hyperlink_only {
+            (None, false)
+        } else {
+            resolve_text_rotation(xf.text_rotation)
+        };
+        let align = if rotation_deg == Some(90.0)
+            && matches!(xf.h, None | Some(HAlign::General))
+            && matches!(cell.value, CellValue::Text { .. })
+        {
+            Align::Right
+        } else {
+            align
+        };
+        let clip = cell_box.clip;
+        let stacked = stacked && !matches!(cell.value, CellValue::Number { .. });
+        let rotated = rotation_deg.is_some() || stacked;
+        let rotation_valign = rotated.then_some(resolve_rotation_valign(valign));
+        let mut text_box = Rect {
+            x: cell_box.x,
+            y: cell_box.y,
+            w: cell_box.w,
+            h: cell_box.h,
+        };
+        if rotation_deg == Some(90.0) && matches!(cell.value, CellValue::Text { .. }) {
+            let horizontal_pad = print
+                .map_or(TEXT_PAD_PX, |m| 2.0 * 96.0 / m.dpi)
+                .min(text_box.w / 2.0);
+            text_box.x += horizontal_pad;
+            text_box.w -= 2.0 * horizontal_pad;
+            if rotation_valign == Some(TextValign::Bottom) {
+                let bottom_pad = print.map_or(TEXT_PAD_PX, |m| 3.0 * 96.0 / m.dpi);
+                text_box.h = (text_box.h - bottom_pad).max(0.0);
+            }
+        }
+        let rotation_box = rotated.then_some(text_box);
+        let wrap = (wraps
+            && !rotated
+            && matches!(cell.value, CellValue::Text { .. })
+            && number_format.as_ref().is_none_or(|layout| {
+                layout
+                    .parts
+                    .iter()
+                    .all(|part| part.kind == xlsx_model::numfmt::FormatPartKind::Padding)
+            }))
+        .then(|| {
+            let mut line_height = wrapped_line_height(line_size, print_dpi);
+            if variable_wrap && line_height == 0.0 {
+                line_height = size * geometry::PX_PER_PT as f32;
+            }
+            TextWrap {
+                width: text_width,
+                line_height,
+                valign: resolve_rotation_valign(valign),
+                max_lines: if variable_wrap {
+                    None
+                } else {
+                    wrap::max_wrapped_lines(cell_box.whole_h + 1.0, line_height, line_size)
+                },
+            }
+        });
+        let number_format = number_format.filter(|_| wrap.is_none());
+        let (tx, ty, clip, number_format) = if stacked {
+            (
+                cell_box.x + cell_box.w / 2.0,
+                cell_box.y + cell_box.h / 2.0,
+                cell_box.clip,
+                None,
+            )
+        } else if let Some(deg) = rotation_deg {
+            let number_format = number_format.map(|mut layout| {
+                layout.left = 0.0;
+                layout.width = rotated_available_length(text_box.w, text_box.h, deg, size);
+                layout
+            });
+            (
+                cell_box.x + cell_box.w / 2.0,
+                cell_box.y + cell_box.h / 2.0,
+                cell_box.clip,
+                number_format,
+            )
+        } else {
+            (tx, ty, clip, number_format)
+        };
+        Some(DrawCmd::Text {
+            x: tx,
+            y: ty,
+            text,
+            font_size: size,
+            color,
+            clip,
+            align,
+            bold,
+            italic,
+            underline: hyperlink_only || use_link_style || underline,
+            underline_style,
+            strike,
+            highlight: None,
+            dashed_underline: false,
+            font_family,
+            number_format,
+            ghost: false,
+            chart: false,
+            rotation_deg,
+            rotation_box,
+            rotation_valign,
+            stacked,
+            wrap,
+            runs,
+        })
+    }
+}
+
 /// display string and resolved font color for a cell, or `None` when it renders
 /// nothing. a `[Red]`-style number-format color overrides `font_color`, which
 /// overrides the xf's font color.
@@ -2971,13 +3278,15 @@ fn cell_display_text(
     xf: &ResolvedXf,
     date_system: xlsx_model::DateSystem,
     cell: &xlsx_model::Cell,
+    conventions: &FormatConventions,
     font_color: Option<&str>,
     default_color: &Arc<str>,
 ) -> Option<(Arc<str>, Arc<str>, Vec<xlsx_model::numfmt::FormatPart>)> {
     if matches!(cell.value, CellValue::Empty) {
         return None;
     }
-    let formatted = format_value(&cell.value, &xf.format_code, date_system);
+    let formatted =
+        format_value_with_separators(&cell.value, &xf.format_code, date_system, conventions);
     if formatted.text.is_empty() && formatted.layout.is_empty() {
         return None;
     }
@@ -3511,6 +3820,154 @@ mod tests {
     }
 
     #[test]
+    fn regional_date_formats() {
+        let mut styles = Stylesheet::default();
+        let codes = [
+            "d/m/yyyy",
+            r"d\/m\/yyyy",
+            "[$-407]d. mmmm yyyy",
+            "[$-409]d mmmm yyyy",
+            "[$-40C]mmmm",
+            "[$-F800]",
+            "[$-F400]",
+            "m/d/yy",
+            "[$-x-sysdate]yyyy",
+            "[$-x-systime]h",
+        ];
+        for id in [14, 22, 15, 16, 17, 20].into_iter().chain(164..174) {
+            styles.cell_xfs.push(Xf {
+                num_fmt_id: Some(id),
+                ..Xf::default()
+            });
+        }
+        for (index, code) in codes.iter().enumerate() {
+            styles.num_fmts.push((164 + index as u16, code.to_string()));
+        }
+        for (locale, short, long, month, abbr, sunday, date, full) in [
+            (
+                "de-DE",
+                "dd.mm.yyyy",
+                r#"dddd", "d". "mmmm" "yyyy"#,
+                "Februar",
+                "Feb",
+                "Sonntag",
+                "01.02.2026",
+                "Sonntag, 1. Februar 2026",
+            ),
+            (
+                "fr-FR",
+                "dd/mm/yyyy",
+                r#"dddd" "d" "mmmm" "yyyy"#,
+                "février",
+                "févr.",
+                "dimanche",
+                "01/02/2026",
+                "dimanche 1 février 2026",
+            ),
+            (
+                "en-GB",
+                "dd/mm/yyyy",
+                r#"dddd", "d" "mmmm" "yyyy"#,
+                "February",
+                "Feb",
+                "Sunday",
+                "01/02/2026",
+                "Sunday, 1 February 2026",
+            ),
+            (
+                "de-CH",
+                "dd.mm.yyyy",
+                r#"dddd", "d". "mmmm" "yyyy"#,
+                "Februar",
+                "Feb.",
+                "Sonntag",
+                "01.02.2026",
+                "Sonntag, 1. Februar 2026",
+            ),
+            (
+                "ja-JP",
+                "yyyy/mm/dd",
+                r#"yyyy"年"mmmmd"日"dddd"#,
+                "2月",
+                "2月",
+                "日曜日",
+                "2026/02/01",
+                "2026年2月1日日曜日",
+            ),
+            ("en-US", "", "", "February", "Feb", "Sunday", "2/1/26", ""),
+        ] {
+            let language = &locale[..2];
+            let us = locale == "en-US";
+            let mut conventions = FormatConventions::default();
+            if !us {
+                conventions = serde_json::from_value(serde_json::json!({
+                    "decimal": ".", "group": ",", "dates": {
+                        "language": language, "shortDate": short, "longDate": long,
+                        "time": if language == "ja" { "h:mm:ss" } else { "hh:mm:ss" },
+                        "months": vec![month; 12], "monthsShort": vec![abbr; 12],
+                        "weekdays": vec![sunday; 7]
+                    }
+                }))
+                .unwrap();
+            }
+            for (value, hour) in [(46054.0, "0"), (46054.604166666664, "14")] {
+                let padded = if us || language == "ja" {
+                    hour.to_string()
+                } else {
+                    format!("{hour:0>2}")
+                };
+                let minute = if hour == "0" { "00" } else { "30" };
+                let time = format!("{padded}:{minute}:00");
+                let de = language == "de";
+                let expected = [
+                    date.to_string(),
+                    format!("{date} {padded}:{minute}"),
+                    format!("1-{abbr}-26"),
+                    format!("1-{abbr}"),
+                    format!("{abbr}-26"),
+                    format!("{hour}:{minute}"),
+                    if de { "1.2.2026" } else { "1/2/2026" }.into(),
+                    "1/2/2026".into(),
+                    if de {
+                        "1. Februar 2026"
+                    } else {
+                        "1. February 2026"
+                    }
+                    .into(),
+                    "1 February 2026".into(),
+                    if language == "fr" {
+                        "février"
+                    } else {
+                        "February"
+                    }
+                    .into(),
+                    full.into(),
+                    if us { String::new() } else { time.clone() },
+                    if de { "2.1.26" } else { "2/1/26" }.into(),
+                    if us { "2026" } else { full }.into(),
+                    if us { hour.into() } else { time },
+                ];
+                for (i, expected) in expected.iter().enumerate() {
+                    let xf =
+                        FrameStyles::resolve(&styles, Some(i as u32), conventions.dates.as_deref());
+                    let cell = num_cell(value);
+                    let ds = xlsx_model::DateSystem::V1900;
+                    let actual = format_value_with_separators(
+                        &cell.value,
+                        &xf.format_code,
+                        ds,
+                        &conventions,
+                    );
+                    assert_eq!(&actual.text, expected, "{locale} {i} {value}");
+                    if us {
+                        assert_eq!(actual, format_value(&cell.value, &xf.format_code, ds));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn narrow_date_display_list_enables_numeric_overflow() {
         let mut wb = Workbook::default();
         wb.styles.cell_xfs.push(Xf {
@@ -3673,6 +4130,111 @@ mod tests {
         assert_eq!(long_text.w, dc * 5.0);
     }
 
+    #[test]
+    fn planned_spills_end_at_the_last_touched_column() {
+        let mut sheet = Sheet::new("Data");
+        sheet.set_cell(CellRef::new(0, 0), text_cell("edge"));
+        sheet.set_cell(CellRef::new(1, 0), text_cell("past"));
+        sheet.set_cell(CellRef::new(2, 0), text_cell("fits"));
+        let mut wb = Workbook::default();
+        wb.sheets.push(sheet);
+        let metrics = print_metrics_72("Calibri", 11.0);
+        let geom = GridGeometry::for_print(&wb.sheets[0], &wb.styles, &metrics);
+        let edge = geom.col_x(2);
+        let spills = print_spill::collect(
+            &wb,
+            SheetId(0),
+            &geom,
+            &metrics,
+            None,
+            None,
+            None,
+            |_| None,
+            |command, _| {
+                let DrawCmd::Text { text, .. } = command else {
+                    unreachable!()
+                };
+                let end = match &**text {
+                    "edge" => edge,
+                    "past" => edge.next_up(),
+                    _ => geom.col_x(1),
+                };
+                Ok::<_, ()>((0.0, end))
+            },
+        )
+        .unwrap();
+        let ends: Vec<_> = spills.iter().map(|s| (s.at.row, s.last)).collect();
+        assert_eq!(ends, [(0, 1), (1, 2)]);
+        let viewport = Viewport {
+            x: edge,
+            y: 0.0,
+            width: geom.col_x(3) - edge,
+            height: geom.row_y(3),
+        };
+        assert!(spills[0].in_viewport(&geom, &viewport).is_none());
+        let continuation = spills[1].in_viewport(&geom, &viewport).unwrap();
+        assert!(matches!(
+            continuation, DrawCmd::Text { x, clip, .. }
+                if x < 0.0 && clip.x == 0.0 && clip.w == viewport.width
+        ));
+    }
+
+    #[test]
+    fn spill_measurements_share_text_and_stop_at_whole_clusters() {
+        let label = "א\u{05b0}".repeat(16_383);
+        let mut sheet = Sheet::new("Data");
+        for row in 0..4 {
+            sheet.set_cell(CellRef::new(row, 0), text_cell(&label));
+            let stop = if row == 3 { 3 } else { 2 };
+            sheet.set_cell(CellRef::new(row, stop), num_cell(1.0));
+        }
+        let mut wb = Workbook::default();
+        wb.sheets.push(sheet);
+        let metrics = print_metrics_72("Calibri", 11.0);
+        let geom = GridGeometry::for_print(&wb.sheets[0], &wb.styles, &metrics);
+        let mut calls = Vec::new();
+        let spills = print_spill::collect(
+            &wb,
+            SheetId(0),
+            &geom,
+            &metrics,
+            None,
+            None,
+            None,
+            |_| None,
+            |command, limit| {
+                let DrawCmd::Text { text, x, .. } = command else {
+                    unreachable!()
+                };
+                calls.push(limit + x);
+                let width = print_spill::bounded_width(text, limit, 11.0, |prefix| {
+                    assert!(prefix.ends_with('\u{05b0}'));
+                    assert!(prefix.len() <= 512);
+                    prefix.chars().count() as f32 * 5.0
+                });
+                Ok::<_, ()>((*x, x + width))
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, [geom.col_x(2), geom.col_x(3)]);
+        assert_eq!(spills.len(), 4);
+        let viewport = Viewport {
+            x: geom.col_x(1),
+            y: 0.0,
+            width: geom.col_x(3) - geom.col_x(1),
+            height: geom.row_y(4),
+        };
+        let labels: Vec<_> = spills
+            .iter()
+            .map(|spill| match spill.in_viewport(&geom, &viewport).unwrap() {
+                DrawCmd::Text { text, .. } => text,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert!(labels.iter().all(|text| Arc::ptr_eq(&labels[0], text)));
+        assert_eq!(&*labels[0], label);
+    }
+
     /// A neighbour the painter draws is not blank, whatever draws it: it also
     /// paints a hyperlink's own label where the cell carries no text.
     #[test]
@@ -3828,6 +4390,65 @@ mod tests {
             })
             .unwrap();
         assert_eq!((clip.x, clip.w), (dc, dc));
+    }
+
+    #[test]
+    fn spilling_text_stops_at_a_system_date_of_the_region() {
+        let region: FormatConventions = serde_json::from_value(serde_json::json!({
+            "decimal": ",", "group": ".", "dates": {
+                "language": "de", "shortDate": "dd.mm.yyyy", "longDate": "d. mmmm yyyy",
+                "time": "hh:mm:ss"
+            }
+        }))
+        .unwrap();
+        let long = "a very long label that overflows its cell";
+        let dc = geometry::col_chars_to_px(geometry::DEFAULT_COL_WIDTH_CHARS);
+        let vp = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: dc * 3.0,
+            height: 100.0,
+        };
+        for code in ["[$-F800]", "[$-F400]"] {
+            let mut wb = Workbook::default();
+            wb.styles.num_fmts.push((164, code.into()));
+            wb.styles.cell_xfs.push(Xf {
+                num_fmt_id: Some(164),
+                ..Xf::default()
+            });
+            let mut sheet = Sheet::new("Sheet1");
+            sheet.set_cell(CellRef::new(0, 0), text_cell(long));
+            sheet.set_cell(
+                CellRef::new(0, 1),
+                Cell {
+                    style: Some(0),
+                    ..num_cell(46054.0)
+                },
+            );
+            wb.sheets.push(sheet);
+            for (conventions, columns) in [(&region, 1.0), (&FormatConventions::default(), 4.0)] {
+                let frame = build_frame_with_geometry(
+                    &wb,
+                    SheetId(0),
+                    &vp,
+                    &[],
+                    &[],
+                    |_| -> Result<ChartSpace, _> { unreachable!() },
+                    None,
+                    None,
+                    None,
+                    None,
+                    conventions,
+                    |_, _| CellFormats::new(),
+                )
+                .unwrap();
+                let clip = frame.commands.iter().find_map(|command| match command {
+                    DrawCmd::Text { text, clip, .. } if &**text == long => Some(*clip),
+                    _ => None,
+                });
+                assert_eq!(clip.unwrap().w, dc * columns, "{code}");
+            }
+        }
     }
 
     #[test]

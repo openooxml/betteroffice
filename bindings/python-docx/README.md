@@ -96,10 +96,17 @@ items, tables and content controls, each with the location it was read from, and
 `diagnostics` for everything omitted or not represented. `revision_view` is
 required (`accepted`, `original`, or `markup`); only the body is exported unless
 `stories` selects `headers`, `footers`, `footnotes`, `endnotes` or `comments`.
-Fields export cached results; images export alt text and relationship metadata.
-`max_blocks` and `max_bytes` stop the export at a whole block and set
-`truncated`. `export_markdown` and `render_docx_markdown(content)` add a
-`<!-- docx-export:N -->` marker per block, mapped to its anchor in `anchors`.
+Fields export cached results; images export alt text and relationship metadata;
+equations export LaTeX.
+Only direct Markdown export includes the text of text boxes and the state
+of empty checkbox and drop-down fields and empty checkbox controls.
+`max_blocks` and `max_bytes` stop the export at a whole block, or at a whole row
+of a table, and set `truncated`; `max_bytes` counts the compact JSON of a
+structured export and the text of a Markdown export. `export_markdown` and
+`render_docx_markdown(content)` add a `<!-- docx-export:N -->` marker per block,
+mapped to its anchor in `anchors`. Pass `block_markers=False` to either to omit
+the markers and return an empty `anchors` list; neighbouring lists then alternate
+their signs (`-` and `*`, `1.` and `1)`).
 Content with no location of its own is anchored
 `{"kind": "unlocated", "story": ..., "reason": ...}`, never as a paragraph.
 
@@ -137,6 +144,41 @@ print(len(pages), pages.primitives)
 `layout()` takes the envelope as a `dict` or as a JSON string, and returns the
 page boxes (`layout.json`, `layout.to_dict()`) beside the display list that
 paints them.
+
+## Read by page
+
+`read_pages(start=0, limit=None)` tells what stands on each page, with the page
+breaks of `render_png`, and draws nothing:
+
+```python
+pages = document.read_pages()
+print(pages.page_count)
+for page in pages:
+    print(page.index, page.text)
+    for table in page.tables:
+        print([[cell.text for cell in row.cells] for row in table.rows])
+    for chart in page.charts:
+        print(chart.title, chart.categories, [(s.name, s.values) for s in chart.series])
+```
+
+`start` is zero-based; `limit=None` reads to the end. Every call lays the whole
+document out once, so read the pages you need in one call. The layout releases
+the GIL.
+
+A font that is neither bundled nor registered is measured with another one, which
+can move page breaks. Each call then gives one `RuntimeWarning` that names the
+missing fonts; `register_font` adds them. Symbol and maths fonts, such as Symbol,
+Wingdings and Cambria Math, are not named.
+
+A paragraph or table row that runs over a page break is read on each page with
+the lines that stand there. Text deleted with tracked changes is left out and
+inserted text is in. `page.header`, `page.footer` and `page.notes` are separate
+from `page.text`. Edits are read without saving first.
+
+Chart values are the numbers cached in the file, with `number_format` beside
+them. `omitted_series` and `omitted_points` count what a chart past the reader's
+limits (64 plots, 1,024 series, 100,000 points a series, 200,000 a chart)
+leaves out. An equation reads as its characters, without its structure.
 
 ## Rasterize
 
@@ -207,9 +249,10 @@ is the gap this fills.
 | `document.replace_text_at(index, text)` | rewrite one paragraph by index, ID or not |
 | `document.export_structured(...)` / `export_markdown(...)` | read-only structured content or Markdown |
 | `document.list_content_controls(...)` / `find_content_controls(query)` | the document's content controls |
-| `render_docx_markdown(content)` | render exported content as Markdown |
+| `render_docx_markdown(content)` | render exported content as Markdown including hidden text, which `export_markdown` leaves out |
 | `document.author` / `origin` / `timestamp` | how an edit is attributed and stamped |
 | `document.layout(input)` | paginate a measured envelope |
+| `document.read_pages(start=0, limit=None)` | read text, tables, pictures and chart values by page |
 | `document.register_font` / `register_image` | raster resources |
 | `document.render_png(target, *, scale=1.0)` | lay out and rasterize a zero-based page |
 | `document.render_display_list_png(display_list, page=0)` | rasterize an existing layout |

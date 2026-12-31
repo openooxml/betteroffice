@@ -7,6 +7,33 @@ export interface NativeExtras {
   members: Record<string, object>;
 }
 
+/** @internal */
+export interface XlsxPdfWarning {
+  page: number | null;
+  kind: 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'cell_comments_unsupported' | 'print_errors_unsupported' | 'other';
+  name: string | null;
+}
+
+/** @internal */
+export interface XlsxPdfResult {
+  bytes: Buffer;
+  warnings: XlsxPdfWarning[];
+  pageSources: Array<{ sheet: number; page: number }>;
+}
+
+/** @internal */
+export interface XlsxPdfOptions {
+  sheets?: readonly number[];
+  includeHidden?: boolean;
+  title?: string;
+  author?: string;
+  fileName?: string;
+  date?: string;
+  time?: string;
+  maxBytes?: number;
+  maxPages?: number;
+}
+
 export interface XlsxNativeExtras {
   functions: {
     configureFontPacks(latin?: string, intl?: string, cjk?: string): boolean;
@@ -17,6 +44,7 @@ export interface XlsxNativeExtras {
   };
   members: {
     XlsxDocument: {
+      exportPdf(optionsJson: string): XlsxPdfResult;
       renderPngTarget(targetJson: string, optionsJson: string, fonts?: ReadonlyArray<XlsxFontFace>): Uint8Array;
     };
   };
@@ -58,7 +86,17 @@ export interface DocxPdfOptions {
 }
 
 export interface DocxNativeExtras {
-  functions: {};
+  functions: {
+    layout_document_json(input: string): string;
+    parse_docx_relationships(data: Uint8Array): string;
+    parse_docx_s2(data: Uint8Array): string;
+    parse_docx_s3(data: Uint8Array): string;
+    parse_docx_s4(data: Uint8Array): string;
+    parse_docx_s5(data: Uint8Array): string;
+    parse_docx_s6(data: Uint8Array): string;
+    parse_docx_s7(data: Uint8Array): string;
+    parse_docx_s8(data: Uint8Array): string;
+  };
   members: {
     EditSession: {
       renderPngTarget(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;

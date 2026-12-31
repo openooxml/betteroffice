@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             text: "persisted on v2".to_owned(),
             style: TextStyle::default(),
+            text_anchor: None,
             autofit: None,
             text_insets: None,
         },

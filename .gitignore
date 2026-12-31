@@ -31,6 +31,7 @@ cloudflare-env.d.ts
 packages/docx/src/wasm/generated/**/*.wasm
 packages/docx/src/wasm/generated/**/*.js
 packages/docx/src/wasm/generated-nesting-128/
+packages/docx/src/wasm/generated-parity/
 apps/redact-worker/src/wasm/generated/*.wasm
 apps/redact-worker/src/wasm/generated/*.js
 screenshots/

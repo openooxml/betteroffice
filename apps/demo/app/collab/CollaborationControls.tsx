@@ -31,7 +31,7 @@ export function CollaborationControls({
 
   const label = shared
     ? [
-        error ? "error" : status,
+        status,
         synced ? "synced" : null,
         peerCount === null
           ? null
@@ -44,16 +44,16 @@ export function CollaborationControls({
   const indicator = shared ? (error ? "error" : status) : "disconnected";
 
   return (
-    <div className="inline-flex flex-none items-center gap-1.5 text-[12.5px] leading-none">
+    <div className="inline-flex min-w-0 items-center gap-1.5 text-[12.5px] leading-none max-[720px]:flex-none">
       <span
-        className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[rgba(31,31,31,0.16)] bg-white px-2.5 whitespace-nowrap text-[#444746]"
+        className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-[rgba(31,31,31,0.16)] bg-white px-2.5 whitespace-nowrap text-[#444746]"
         data-status={indicator}
         role="status"
         title={error ?? undefined}
       >
         <span
           className={cn(
-            "size-[7px] rounded-full",
+            "size-[7px] shrink-0 rounded-full",
             indicator === "connected"
               ? "bg-acc"
               : indicator === "connecting"
@@ -62,7 +62,9 @@ export function CollaborationControls({
           )}
           aria-hidden="true"
         />
-        {label}
+        {shared && error ? (
+          <span className="max-w-[min(30vw,28rem)] truncate">{error}</span>
+        ) : label}
       </span>
       {shared && (
         <button

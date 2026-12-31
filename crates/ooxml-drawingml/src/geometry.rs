@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::GeometryPathCommand;
@@ -101,6 +101,36 @@ pub fn preset_geometry_default_adjustments(shape_type: &str) -> HashMap<String, 
     values
         .into_iter()
         .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+}
+
+/// Every adjustment ECMA-376 defines for a preset, at its default. Besides the ones above it
+/// has those of connectors and double arrows, and the `hf` and `vf` that fit a star or polygon
+/// to its frame.
+#[doc(hidden)]
+pub fn preset_geometry_adjustment_list(shape_type: &str) -> BTreeMap<String, f64> {
+    let (hf, vf) = match shape_type {
+        "pentagon" => (1.051_46, 1.105_57),
+        "hexagon" => (1.0, HEXAGON_VERTICAL_FACTOR),
+        "heptagon" => (1.025_72, 1.052_1),
+        "decagon" => (1.0, 1.051_46),
+        _ => star_preset(shape_type).map_or((1.0, 1.0), |star| (star.hf, star.vf)),
+    };
+    let halves: &[&str] = match shape_type {
+        "bentConnector3" | "curvedConnector3" => &["adj1"],
+        "bentConnector4" | "curvedConnector4" | "leftRightArrow" | "upDownArrow" => {
+            &["adj1", "adj2"]
+        }
+        "bentConnector5" | "curvedConnector5" => &["adj1", "adj2", "adj3"],
+        _ => &[],
+    };
+    let factors = [("hf", hf), ("vf", vf)];
+    factors
+        .into_iter()
+        .filter(|(_, factor)| *factor != 1.0)
+        .chain(halves.iter().map(|name| (*name, 0.5)))
+        .map(|(name, value)| (name.to_owned(), value))
+        .chain(preset_geometry_default_adjustments(shape_type))
         .collect()
 }
 

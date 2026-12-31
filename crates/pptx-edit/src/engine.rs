@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -153,6 +154,7 @@ pub struct Host {
 
 pub struct Document {
     session: DeckSession,
+    published: RefCell<crate::deck::PublishedDeck>,
     update_observer: Option<UpdateObserver>,
     host: Host,
 }
@@ -204,6 +206,9 @@ struct CaretAnchorJson {
 #[serde(rename_all = "camelCase")]
 struct InsertTextArgs {
     story_id: String,
+    replace_end: Option<u32>,
+    #[serde(default)]
+    color_chosen: bool,
     index: u32,
     text: String,
     #[serde(default)]
@@ -324,6 +329,13 @@ struct SetSlideNotesArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetSlideHiddenArgs {
+    slide_id: String,
+    hidden: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetSlideLayoutArgs {
     slide_id: String,
     layout_part_path: String,
@@ -364,6 +376,13 @@ struct AddShapeArgs {
 struct AddLineArgs {
     slide_id: String,
     draft: LineDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupShapesArgs {
+    slide_id: String,
+    shape_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -464,6 +483,14 @@ struct SetShapeAdjustArgs {
     adjustments: BTreeMap<String, f64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetShapeRotationArgs {
+    slide_id: String,
+    shape_id: String,
+    degrees: f64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryResult {
@@ -536,6 +563,7 @@ impl Document {
         DeckSession::open_peer_deck(source, identity_json, initial_update.as_deref())
             .map(|session| Self {
                 session,
+                published: RefCell::default(),
                 update_observer: None,
                 host,
             })
@@ -646,6 +674,17 @@ impl Document {
         json(self.session.snapshot().map_err(message_error)?)
     }
 
+    #[doc(hidden)]
+    pub fn change_snapshot_json(&self, slide_id: Option<&str>) -> Result<String, EngineError> {
+        match slide_id {
+            Some(slide_id) => self.session.slide_snapshot_json(slide_id),
+            None => self
+                .session
+                .publish_change(&mut self.published.borrow_mut()),
+        }
+        .map_err(message_error)
+    }
+
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
         json(self.session.session_metadata().map_err(message_error)?)
     }
@@ -735,14 +774,21 @@ impl Document {
         .map_err(message_error)
     }
 
-    /// `exportStructuredJson` rendered as Markdown from the same read:
+    /// Markdown export of the committed deck with `maxBytes` applied to the Markdown text.
     /// `{"ok":true,"version","content":{"markdown","anchors","diagnostics","truncated"}}`.
     pub fn export_markdown_json(&self, options: &str) -> Result<String, EngineError> {
-        let options: PptxExportOptions = parse_args(options)?;
+        self.export_markdown_json_with_options(options, "{}")
+    }
+
+    pub fn export_markdown_json_with_options(
+        &self,
+        options: &str,
+        markdown_options: &str,
+    ) -> Result<String, EngineError> {
         export_outcome_json(
             &self
                 .session
-                .export_markdown(&options)
+                .export_markdown_with_options(&parse_args(options)?, &parse_args(markdown_options)?)
                 .map_err(message_error)?,
         )
         .map_err(message_error)
@@ -834,6 +880,29 @@ impl Document {
                 .apply_update_v1(update)
                 .map_err(message_error)?,
         )
+    }
+
+    /// Applies updates that follow each other in one step, `lengths` naming where each ends. When
+    /// they are refused, nothing of them is applied.
+    #[doc(hidden)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), EngineError> {
+        let mut rest = updates;
+        let mut parts = Vec::with_capacity(lengths.len());
+        for length in lengths {
+            let (part, after) = rest
+                .split_at_checked(*length as usize)
+                .ok_or_else(|| message_error("the updates end before their last one does"))?;
+            parts.push(part);
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(message_error("the updates go on after their last one"));
+        }
+        let joined = yrs::merge_updates_v1(parts).map_err(message_error)?;
+        self.session
+            .apply_update_v1(&joined)
+            .map(drop)
+            .map_err(message_error)
     }
 
     pub fn start_update_observation(&mut self) -> Result<(), EngineError> {
@@ -1148,6 +1217,15 @@ impl Document {
         json(())
     }
 
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideHiddenArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_hidden(&local_context(), &args.slide_id, args.hidden)
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {
         let args: MoveSlideArgs = parse_args(args)?;
         json(
@@ -1198,6 +1276,24 @@ impl Document {
         json(
             self.session
                 .add_picture(&local_context(), &args.slide_id, &draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: GroupShapesArgs = parse_args(args)?;
+        json(
+            self.session
+                .group_shapes(&local_context(), &args.slide_id, &args.shape_ids)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: ShapeArgs = parse_args(args)?;
+        json(
+            self.session
+                .ungroup_shapes(&local_context(), &args.slide_id, &args.shape_id)
                 .map_err(message_error)?,
         )
     }
@@ -1322,6 +1418,20 @@ impl Document {
         )
     }
 
+    pub fn set_shape_rotation_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetShapeRotationArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_shape_rotation(
+                    &local_context(),
+                    &args.slide_id,
+                    &args.shape_id,
+                    args.degrees,
+                )
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn undo_capture_mode(&self) -> String {
         match self.session.undo_capture_mode() {
             crate::UndoCaptureMode::Auto => "auto",
@@ -1402,6 +1512,7 @@ impl Document {
         session.rotate_version((host.entropy)());
         Self {
             session,
+            published: RefCell::default(),
             update_observer: None,
             host,
         }
@@ -1412,6 +1523,19 @@ impl Document {
     }
 
     fn insert_text(&self, args: InsertTextArgs) -> Result<TextReceipt, EngineError> {
+        if let Some(end) = args.replace_end {
+            return self
+                .session
+                .replace_input(
+                    &local_context(),
+                    &args.story_id,
+                    args.index..end,
+                    &args.text,
+                    &args.style,
+                    args.color_chosen,
+                )
+                .map_err(message_error);
+        }
         self.session
             .insert_text(
                 &local_context(),
@@ -1597,6 +1721,37 @@ mod tests {
         ] {
             assert!(matches!(result, Err(error) if error.message.contains("unknown field `lIns`")));
         }
+    }
+
+    #[test]
+    fn shape_json_adds_anchored_text_and_ignores_unknown_fields() {
+        let document = Document::open_collaborative(DECK, 92.0, TEST_HOST).unwrap();
+        let slide_id = &document.session().slide_ids().unwrap()[0];
+        let add = |anchor: &str| {
+            let draft = json!({
+                "name": "Card",
+                "geometry": "roundRect",
+                "rect": {"x": 0, "y": 0, "width": 1_000_000, "height": 500_000},
+                "text": "Node",
+                "style": {"bold": true, "fontSizePt": 14},
+                "textAnchor": anchor,
+                "unknownField": true,
+            });
+            document.add_shape_json(&json!({"slideId": slide_id, "draft": draft}).to_string())
+        };
+        assert!(matches!(
+            add("middle"),
+            Err(error) if error.message.contains("unknown variant `middle`")
+        ));
+        let receipt = envelope(&add("ctr").unwrap());
+        let snapshot = document.session().snapshot().unwrap();
+        let shape = snapshot.slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.id == receipt["shapeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(shape.text_anchor, Some(crate::TextVerticalAnchor::Center));
+        assert_eq!(shape.text_stories[0].plain_text(), "Node");
     }
 
     #[test]

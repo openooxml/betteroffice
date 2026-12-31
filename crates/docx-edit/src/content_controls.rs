@@ -53,7 +53,8 @@ pub enum ControlPlacement {
     Block,
 }
 
-/// A control's canonical displayed text, or why it has no faithful text projection.
+/// A control's canonical displayed text, a checkbox's state, or why the control has no faithful
+/// text projection.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
@@ -64,6 +65,10 @@ pub enum ControlValue {
     /// Tabs stay tabs; line breaks and paragraph boundaries read as LF.
     Text {
         text: String,
+    },
+    /// A `w14:checkbox` control's state.
+    Checkbox {
+        checked: bool,
     },
     Unavailable {
         reason: ValueUnavailable,
@@ -269,6 +274,28 @@ fn effective_lock(own: Option<&str>, ancestors: &[Ancestor]) -> EffectiveLock {
         lock.known &= known;
     }
     lock
+}
+
+/// Whether a checkbox control's payload is checked: a typed value a setter wrote, else the
+/// `w14:checked` of its captured properties, which is what a save writes, else its parsed state.
+pub(crate) fn checkbox_state(payload: &HashMap<String, Any>) -> Option<bool> {
+    if let Some(Any::Map(value)) = payload.get("value")
+        && any_str(value.get("kind")) == Some("checkbox")
+    {
+        return match value.get("checked") {
+            Some(Any::Bool(checked)) => Some(*checked),
+            _ => None,
+        };
+    }
+    if let Some(Any::String(raw)) = payload.get("rawPropertiesXml")
+        && let Ok(checked) = docx_parse::checkbox_checked_xml(raw)
+    {
+        return Some(checked);
+    }
+    match payload.get("checked") {
+        Some(Any::Bool(checked)) => Some(*checked),
+        _ => None,
+    }
 }
 
 fn active(value: Option<&Any>) -> bool {
@@ -517,9 +544,13 @@ impl<'a, T: ReadTxn> Builder<'a, T> {
                 _ => Ok(text),
             }
         });
-        record.control.value = match text {
-            Ok(text) => ControlValue::Text { text },
-            Err(reason) => ControlValue::Unavailable { reason },
+        let checked = (record.control.metadata.control_type == "checkbox")
+            .then(|| checkbox_state(&record.payload))
+            .flatten();
+        record.control.value = match (text, checked) {
+            (Ok(_), Some(checked)) => ControlValue::Checkbox { checked },
+            (Ok(text), None) => ControlValue::Text { text },
+            (Err(reason), _) => ControlValue::Unavailable { reason },
         };
         record.children = children;
     }
@@ -968,8 +999,13 @@ fn same_control(copy: &ControlRecord, control: &ControlRecord) -> bool {
         control_id: original.metadata.control_id.clone(),
         ..copy_control.metadata.clone()
     };
+    let values_match = copy_control.value == original.value
+        || matches!(
+            (&copy_control.value, &original.value),
+            (ControlValue::Checkbox { .. }, ControlValue::Checkbox { .. })
+        );
     metadata == original.metadata
-        && copy_control.value == original.value
+        && values_match
         && copy_control.placement == original.placement
         && copy_control.multi_line == original.multi_line
         && copy_control.effective_lock == original.effective_lock

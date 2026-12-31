@@ -1,9 +1,10 @@
 import type {
-  CalculationStatus, ConditionalFormatInfo, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle,
+  CalculationStatus, ConditionalFormatInfo, DataValidationInfo, Proposal, ProposalEdit, SaveResult, WorkbookCalculationContext, WorkbookHandle,
   XlsxDefinedNamesRequest, XlsxDefinedNamesResult, XlsxPngOptions, XlsxPngTarget, XlsxReadRequest, XlsxReadResult,
   XlsxFindRequest, XlsxFindResult, XlsxEditRequest, XlsxEditResult, XlsxFontFace, XlsxPngFont, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import { editorExportFaces } from '../useDefaultFonts';
+import type { XlsxPointPosition } from '../XlsxEditor.types';
 import { hasLoneSurrogate } from '../mediaPath';
 import type { XlsxPluginDocumentAccess } from '../plugins/createPluginDocumentAccess';
 import type { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDocument';
@@ -39,6 +40,12 @@ export interface XlsxAsyncEditorApi {
   readonly failure: Error | null;
   whenHydrated(): Promise<void>;
   recoverySave(): Promise<{ bytes: Uint8Array; recovery: true }>;
+  /** Commits pending input and waits for acknowledgement. */
+  flushPendingInput(): Promise<void>;
+  /** Returns the painted cell at client coordinates, or null outside the grid. */
+  readPositionAtPoint(clientX: number, clientY: number): Promise<XlsxPointPosition | null>;
+  /** Commits pending input and clears the cell or chart selection. */
+  clearSelection(): Promise<void>;
   /** Commits pending input before reading the workbook version. */
   version(): Promise<string>;
   calculationStatus(): Promise<CalculationStatus>;
@@ -52,6 +59,8 @@ export interface XlsxAsyncEditorApi {
   mediaBytes(path: string): Promise<Uint8Array | undefined>;
   readProposals(): Promise<{ ok: true; version: string; proposals: (Proposal & { stale: boolean })[] }>;
   readConditionalFormats(request: { sheetId: string }): Promise<{ ok: boolean; version: string; rules: ConditionalFormatInfo[] }>;
+  /** The sheet's data validation rules, or only those on an A1 `range`, after pending input commits. */
+  readDataValidations(request: { sheetId: string; range?: string }): Promise<{ ok: boolean; version: string; rules: DataValidationInfo[] }>;
   /**
    * Column widths and row heights after pending input commits: one entry per index of the
    * inclusive A1 spans (`"B:D"`, `"C"`, `"2:5"`, `"7"`), in setColumnWidth and setRowHeight
@@ -75,7 +84,7 @@ export interface XlsxAsyncEditorApi {
   readonly commands: XlsxCommandStore;
   readonly collaboration: AsyncCollaborationReplica | null;
   /** Stages tracked cell edits after pending input drains. */
-  proposeChanges?(request: XlsxProposalRequest): Promise<XlsxProposalResult>;
+  proposeChanges(request: XlsxProposalRequest): Promise<XlsxProposalResult>;
   focus(): void;
   /** Draws a viewport or a cell range of a sheet as PNG bytes, after pending input. */
   renderPng(target: XlsxPngTarget, options?: XlsxPngOptions): Promise<Uint8Array>;
@@ -84,7 +93,7 @@ export interface XlsxAsyncEditorApi {
   printDisplayList(...args: Parameters<WorkbookHandle['printDisplayList']>): Promise<ReturnType<WorkbookHandle['printDisplayList']>>;
 }
 
-export { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
+export { XlsxAsyncApiSyncAccessError } from './workerEditorErrors';
 
 export interface XlsxAsyncExportBridge {
   editorDocument?(): ReturnType<typeof createPeerlessPluginDocument> | null;
@@ -213,6 +222,9 @@ export function createAsyncEditorApi(
     get failure() { return session.failure; },
     whenHydrated: () => session.whenReady(),
     recoverySave: () => session.recoverySave(),
+    flushPendingInput: () => hostRead(async () => {}),
+    readPositionAtPoint: (x, y) => call(async () => bridge().getPositionAtPoint?.(x, y) ?? null),
+    clearSelection: () => hostRead(async () => bridge().clearSelection()),
     version: () => hostRead(async (document) => {
       const result = await document.readVersion(session);
       if (!result.ok) throw new XlsxCommandAdmissionError('input-failed');
@@ -268,6 +280,9 @@ export function createAsyncEditorApi(
     readProposals: () => hostRead(() => session.readProposals()),
     readConditionalFormats({ sheetId }) {
       return hostRead(() => session.session.call.readConditionalFormats({ sheetId }));
+    },
+    readDataValidations({ sheetId, range }) {
+      return hostRead(() => session.session.call.readDataValidations({ sheetId, range }));
     },
     readSheetLayout({ sheetId, columns, rows }) {
       return hostRead(() => session.session.call.readSheetLayout({ sheetId, columns, rows }));

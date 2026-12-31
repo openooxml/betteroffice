@@ -28,10 +28,19 @@ pub fn export_pptx_structured_json(data: &[u8], options: &str) -> Result<String,
         .map_err(EngineError::message)
 }
 
-pub fn export_pptx_markdown_json(data: &[u8], options: &str) -> Result<String, EngineError> {
+pub fn export_pptx_markdown_json(
+    data: &[u8],
+    options: &str,
+    markdown_options: &str,
+) -> Result<String, EngineError> {
     let options = serde_json::from_str(options).map_err(engine_error)?;
-    structured::snapshot_outcome_json(structured::export_pptx_markdown(data, &options))
-        .map_err(EngineError::message)
+    let markdown_options = serde_json::from_str(markdown_options).map_err(engine_error)?;
+    structured::snapshot_outcome_json(structured::export_pptx_markdown_with_options(
+        data,
+        &options,
+        &markdown_options,
+    ))
+    .map_err(EngineError::message)
 }
 
 pub fn render_pptx_markdown_json(content: &str, options: &str) -> Result<String, EngineError> {

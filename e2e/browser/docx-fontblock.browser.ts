@@ -51,7 +51,7 @@ for (const explicitBreaks of [true, false]) {
       try {
         await page.goto('http://127.0.0.1:4186/?format=docx');
         await page.locator('input[type=file]').last().setInputFiles({ name: 'fontblock.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer });
-        await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60000 });
+        await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60000 });
         await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false', { timeout: 60000 });
         const count = await settledPages(page);
         expect(count).toBeGreaterThanOrEqual(6);
@@ -59,8 +59,9 @@ for (const explicitBreaks of [true, false]) {
         counts.push(count);
         await page.locator('.docx-editor__scroll-container').evaluate(element => { element.scrollTop = element.scrollHeight; });
         const lastPage = page.locator(`.paged-editor__page[data-page-index="${count - 1}"]`);
-        await expect(lastPage.locator('canvas')).toBeVisible({ timeout: 30000 });
-        await expect.poll(() => lastPage.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
+        const lastCanvas = page.locator(`canvas[data-page-index="${count - 1}"]`);
+        await expect(lastCanvas).toBeVisible({ timeout: 30000 });
+        await expect.poll(() => lastCanvas.evaluate((canvas: HTMLCanvasElement) => {
           const data = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
           for (let i = 0; i < data.length; i += 4) {
             if (data[i + 3]! > 0 && Math.min(data[i]!, data[i + 1]!, data[i + 2]!) < 128) return true;

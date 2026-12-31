@@ -363,11 +363,7 @@ fn an_untouched_field_over_a_raised_style_is_written_as_read() {
 #[test]
 fn a_field_moved_into_a_tracked_change_in_a_control_is_written_as_main_writes_it() {
     let source = field_run();
-    for (wrapper, tag) in [
-        ("del", "w:delText"),
-        ("moveFrom", "w:delText"),
-        ("ins", "w:t"),
-    ] {
+    for (wrapper, tag) in [("del", "w:delText"), ("moveFrom", "w:t"), ("ins", "w:t")] {
         let change = format!(
             r#"<w:{wrapper} w:id="1" w:author="A">{}</w:{wrapper}>"#,
             run(&format!("<{tag}>x</{tag}>"))
@@ -542,11 +538,7 @@ fn an_edited_instruction_on_a_run_holding_one_field_is_written_as_main_writes_it
 #[test]
 fn a_run_holding_one_field_moved_into_a_tracked_change_is_written_as_main_writes_it() {
     let source = one_field_run();
-    for (wrapper, tag) in [
-        ("del", "w:delText"),
-        ("moveFrom", "w:delText"),
-        ("ins", "w:t"),
-    ] {
+    for (wrapper, tag) in [("del", "w:delText"), ("moveFrom", "w:t"), ("ins", "w:t")] {
         let change = format!(
             r#"<w:{wrapper} w:id="1" w:author="A">{}</w:{wrapper}>"#,
             run(&format!("<{tag}>x</{tag}>"))

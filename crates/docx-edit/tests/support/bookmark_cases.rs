@@ -1,4 +1,4 @@
-use docx_edit::{OpError, RawOp};
+include!("bookmark_insert.rs");
 
 const ID: &str = "1A000001";
 const START: &str = r#"<w:bookmarkStart w:id="9" w:name="mark"/>"#;
@@ -6,55 +6,10 @@ const END: &str = r#"<w:bookmarkEnd w:id="9"/>"#;
 const FONT: &str =
     r#"<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial" w:cs="Arial"/></w:rPr>"#;
 
-fn ctx() -> EditCtx {
-    EditCtx::local("Editor", "2026-01-01T00:00:00Z")
-}
-
 fn open(bytes: &[u8]) -> EditingDoc {
     let doc = EditingDoc::new(7);
     seed_from_docx(&doc, bytes).unwrap();
     doc
-}
-
-fn insert(doc: &EditingDoc, index: u32, text: &str) {
-    let type_text = |text: &str| {
-        doc.insert_text(
-            &ctx(),
-            Position::new("body", index),
-            text,
-            FormatPolicy::Inherit,
-        )
-    };
-    match type_text(text) {
-        Ok(_) => {}
-        Err(OpError::TextContainsBreak) => {
-            let len = text.encode_utf16().count();
-            type_text(&"x".repeat(len)).unwrap();
-            let first = doc.story_segments("body").unwrap().remove(0);
-            let attrs = first
-                .attributes
-                .into_iter()
-                .map(|(key, value)| (key.into(), value))
-                .collect();
-            doc.apply_raw_ops(
-                "body",
-                vec![
-                    RawOp::Delete {
-                        index,
-                        len: len as u32,
-                    },
-                    RawOp::Insert {
-                        index,
-                        text: text.to_owned(),
-                        attrs,
-                    },
-                ],
-                &ctx(),
-            )
-            .unwrap();
-        }
-        Err(error) => panic!("{error:?}"),
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

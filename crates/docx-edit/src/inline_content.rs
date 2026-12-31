@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 
+use serde_json::Value;
 use yrs::Any;
 
-pub(crate) fn visit(content: &Any, visitor: &mut impl FnMut(&HashMap<String, Any>)) {
+pub(crate) fn visit(content: &Any, visitor: &mut dyn FnMut(&HashMap<String, Any>)) {
     let Any::Array(children) = content else {
         return;
     };
@@ -14,6 +15,41 @@ pub(crate) fn visit(content: &Any, visitor: &mut impl FnMut(&HashMap<String, Any
         {
             visit(content, visitor);
         }
+    }
+}
+
+/// The words of a field's `displayText`, or one U+FFFC if it shows none.
+pub(crate) fn field_words(display: Option<&Any>) -> &str {
+    match display {
+        Some(Any::String(words)) if !words.trim().is_empty() => words,
+        _ => "\u{FFFC}",
+    }
+}
+
+/// The words of a node of a field's result, as the field's model holds them. Of what is nested
+/// in it, hidden runs are left out, as the field itself leaves them out.
+pub(crate) fn node_words(node: &Value, nested: bool, words: &mut String) {
+    match node["type"].as_str() {
+        Some("run") if !nested || node["formatting"]["hidden"] != true => {
+            for item in node["content"].as_array().into_iter().flatten() {
+                match item["type"].as_str() {
+                    Some("text") => words.push_str(item["text"].as_str().unwrap_or_default()),
+                    Some("tab") => words.push('\t'),
+                    Some("break") => words.push('\n'),
+                    _ => {}
+                }
+            }
+        }
+        Some("complexField" | "simpleField" | "hyperlink" | "inlineSdt") => {
+            let keys = ["fieldResult", "structuredChildren", "children", "content"];
+            let inner = std::iter::once(&node["structuredResult"]["inline"])
+                .chain(keys.map(|key| &node[key]))
+                .find_map(Value::as_array);
+            for node in inner.into_iter().flatten() {
+                node_words(node, true, words);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -30,6 +66,13 @@ fn append_text(child: &HashMap<String, Any>, text: &mut String) {
         Some("tab") => text.push('\t'),
         Some("break") => text.push('\n'),
         Some("sdt") => {}
+        Some("field") => {
+            let display = match child.get("payload") {
+                Some(Any::Map(payload)) => payload.get("displayText"),
+                _ => None,
+            };
+            text.push_str(field_words(display));
+        }
         _ => text.push('\u{FFFC}'),
     }
 }

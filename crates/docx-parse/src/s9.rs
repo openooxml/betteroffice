@@ -7,7 +7,6 @@ use base64::Engine as _;
 use indexmap::IndexMap;
 use ooxml_opc::PackageBytes;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::block::{BlockContent, StoryParser};
 use crate::canonical::{CanonicalValue, canonical_sha256, from_serializable, to_canonical_bytes};
@@ -27,7 +26,9 @@ use crate::s8::{find_part, parse_comment_part, parse_note_part, partition_notes}
 use crate::settings::{DocumentSettings, is_valid_utf8_xml_text, parse_settings};
 use crate::shape::Shape;
 use crate::smart_art::create_smart_art_context;
-use crate::styles::{StyleDefinitions, StyleMap, parse_style_definitions};
+use crate::styles::{
+    DocDefaults, StyleDefinitions, StyleMap, parse_style_definitions, word_paragraph_defaults,
+};
 use crate::theme::{Theme, apply_theme_font_lang, parse_theme};
 use crate::xml::{ParseBudget, ParseError, ParseLimits, parse_xml};
 
@@ -213,20 +214,48 @@ pub fn parse_docx_s9_wire_parts_with_limits(
     options: S9ParseOptions,
     limits: &ParseLimits,
 ) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>), ParseError> {
-    parse_docx_s9_wire_parts_with_depth(data, options, limits)
-        .map(|(envelope, parts, _)| (envelope, parts))
+    parse_docx_s9_wire_parts_with_depth(data, options, limits, |_| None)
+        .map(|(envelope, parts, _, _)| (envelope, parts))
 }
 
+/// Also returns the package's nesting depth. `leading` may name how many blocks of the body the
+/// envelope needs, and up to which size, two for an element and one for a byte of text, a body
+/// may be read in part. For a body read in part the last result is how many blocks it holds and
+/// its size, or `usize::MAX` where that was the size to stay within: after those blocks it holds
+/// an empty paragraph and, without their content, the later paragraphs that end a section.
 #[doc(hidden)]
+#[allow(clippy::type_complexity)]
 pub fn parse_docx_s9_wire_parts_with_depth(
     data: &[u8],
     options: S9ParseOptions,
     limits: &ParseLimits,
-) -> Result<(S9WireEnvelope, Vec<(String, Vec<u8>)>, usize), ParseError> {
+    leading: impl FnOnce(&[(String, Vec<u8>)]) -> Option<(usize, usize)>,
+) -> Result<
+    (
+        S9WireEnvelope,
+        Vec<(String, Vec<u8>)>,
+        usize,
+        Option<(usize, usize)>,
+    ),
+    ParseError,
+> {
     let parts = ooxml_opc::unzip_parts(data).map_err(ParseError::Container)?;
-    let (envelope, depth) = parse_s9_package(&parts, data, options, limits, None, None)?;
-    let envelope = envelope.ok_or_else(|| ParseError::Container("missing document body".into()))?;
-    Ok((envelope, parts, depth))
+    let mut leading = leading(&parts);
+    let (parsed, depth) = parse_s9_package_impl(
+        &parts,
+        data,
+        options,
+        limits,
+        None,
+        None,
+        true,
+        None,
+        false,
+        &mut leading,
+    )?;
+    let (envelope, _, _) =
+        parsed.ok_or_else(|| ParseError::Container("missing document body".into()))?;
+    Ok((envelope, parts, depth, leading))
 }
 
 pub(crate) fn source_body_blocks(
@@ -361,6 +390,7 @@ pub fn parse_docx_s9_preview_from_parts_with_budget(
         true,
         paragraph_budget,
         false,
+        &mut None,
     )
     .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
@@ -399,6 +429,7 @@ pub fn parse_docx_s9_preview_from_parts_full_dom_with_budget(
         false,
         paragraph_budget,
         false,
+        &mut None,
     )
     .map(|(preview, _)| preview.map(|(envelope, stopped, _)| (envelope, stopped)))
 }
@@ -502,6 +533,7 @@ fn parse_media_preview(
         true,
         paragraph_budget,
         capture_connectors,
+        &mut None,
     )
 }
 
@@ -525,6 +557,7 @@ fn parse_s9_package(
         true,
         None,
         false,
+        &mut None,
     )
     .map(|(preview, depth)| (preview.map(|(envelope, _, _)| envelope), depth))
 }
@@ -547,6 +580,59 @@ fn validate_main_root(name: &str, namespace: Option<&str>, path: &str) -> Result
     Ok(())
 }
 
+fn is_styles_relationship(kind: &str) -> bool {
+    matches!(
+        kind,
+        crate::relationships::relationship_types::STYLES
+            | "http://purl.oclc.org/ooxml/officeDocument/relationships/styles"
+    )
+}
+
+#[doc(hidden)]
+pub fn absent_styles_defaults(
+    parts: &[(String, Vec<u8>)],
+    document_path: Option<&str>,
+    limits: &ParseLimits,
+) -> Option<StyleDefinitions> {
+    if find_part(parts, "word/styles.xml").is_some() {
+        return None;
+    }
+    let types = ooxml_opc::parse_content_types(parts).ok()?;
+    if types.declares("application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml") {
+        return None;
+    }
+    let mut budget = ParseBudget::new(limits);
+    let resolved;
+    let document_path = match document_path {
+        Some(path) => path,
+        None => {
+            resolved = crate::relationships::office_document_target(parts, &mut budget).ok()?;
+            resolved.as_deref().unwrap_or("word/document.xml")
+        }
+    };
+    let rels = crate::relationships::relationship_part_path(document_path);
+    if let Some((path, xml)) = find_part(parts, &rels) {
+        let document = crate::xml::parse_xml(xml, path, &mut budget).ok()?;
+        let root = document.root()?;
+        if document.roots.len() != 1
+            || root.local_name() != "Relationships"
+            || root
+                .children_by_local_name("Relationship")
+                .filter_map(|rel| rel.attribute(None, "Type"))
+                .any(is_styles_relationship)
+        {
+            return None;
+        }
+    }
+    Some(StyleDefinitions {
+        doc_defaults: Some(DocDefaults {
+            p_pr: Some(word_paragraph_defaults()),
+            r_pr: Some(Default::default()),
+        }),
+        ..Default::default()
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn parse_s9_package_impl(
     parts: &[(String, Vec<u8>)],
@@ -558,6 +644,7 @@ fn parse_s9_package_impl(
     prefix_preview: bool,
     paragraph_budget: Option<usize>,
     capture_connectors: bool,
+    leading: &mut Option<(usize, usize)>,
 ) -> Result<(Option<PreviewWithConnectors>, usize), ParseError> {
     if media_table.is_some() && options.include_canonical {
         return Err(ParseError::Canonical(
@@ -578,6 +665,7 @@ fn parse_s9_package_impl(
             prefix_preview,
             paragraph_budget,
             capture_connectors,
+            leading,
             document_path,
             budget,
             depth,
@@ -596,6 +684,7 @@ fn parse_s9_package_inner<'a>(
     prefix_preview: bool,
     paragraph_budget: Option<usize>,
     capture_connectors: bool,
+    leading: &mut Option<(usize, usize)>,
     document_path: String,
     mut budget: ParseBudget<'a>,
     depth: usize,
@@ -624,7 +713,8 @@ fn parse_s9_package_inner<'a>(
     let styles = find_part(parts, "word/styles.xml")
         .filter(|(_, xml)| !xml.is_empty())
         .map(|(path, xml)| parse_style_definitions(xml, Some(&theme), path, &mut budget))
-        .transpose()?;
+        .transpose()?
+        .or_else(|| absent_styles_defaults(parts, Some(&document_path), limits));
     let style_map: StyleMap = styles
         .as_ref()
         .map(|definitions| {
@@ -669,11 +759,12 @@ fn parse_s9_package_inner<'a>(
     let digest = options
         .determinism_seed
         .clone()
-        .unwrap_or_else(|| format!("{:x}", Sha256::digest(data)));
+        .unwrap_or_else(|| format!("{:x}", crate::sha256::digest(data)));
     let mut ids = HexIdAllocator::from_sha256(&digest)?;
 
     let document_part = find_part(parts, &document_path);
     let mut warnings = crate::package_integrity::package_warnings(parts, media_table, limits);
+    let mut later_para_ids = Vec::new();
     let (mut body, budget_stopped) = match document_part {
         Some((path, xml)) => {
             let mut legacy_partial = None;
@@ -735,7 +826,19 @@ fn parse_s9_package_inner<'a>(
                         ids: &mut ids,
                         part: path,
                     };
-                    if let Some(keep) = prefix_keep {
+                    if let Some((blocks, size)) = leading.take() {
+                        let (body, later) = crate::document::parse_leading_document_body(
+                            root,
+                            &mut parser,
+                            blocks,
+                            size,
+                        )?;
+                        if let Some(later) = later {
+                            *leading = Some((later.leading, later.body_size));
+                            later_para_ids = later.para_ids;
+                        }
+                        (body, false)
+                    } else if let Some(keep) = prefix_keep {
                         let kept_children = root.child("w", "body").map_or(0, |body| {
                             body.child_elements()
                                 .take(keep)
@@ -768,6 +871,7 @@ fn parse_s9_package_inner<'a>(
                                 false,
                                 paragraph_budget,
                                 capture_connectors,
+                                leading,
                             );
                         }
                         (body, budget_stopped)
@@ -909,6 +1013,7 @@ fn parse_s9_package_inner<'a>(
 
     let repeated_para_ids = dedupe_package_paragraph_ids(
         &mut body,
+        &later_para_ids,
         headers.as_mut(),
         footers.as_mut(),
         footnotes.as_mut(),
@@ -1017,6 +1122,7 @@ fn parse_s9_package_inner<'a>(
 /// comparing values numerically; each keeps its authored ID.
 fn dedupe_package_paragraph_ids(
     body: &mut DocumentBody,
+    later: &[u32],
     headers: Option<&mut IndexMap<String, HeaderFooter>>,
     footers: Option<&mut IndexMap<String, HeaderFooter>>,
     footnotes: Option<&mut Vec<Note>>,
@@ -1026,6 +1132,7 @@ fn dedupe_package_paragraph_ids(
 ) -> usize {
     let mut seen = HashSet::new();
     let mut repeated = dedupe_blocks(&mut body.content, &mut seen);
+    repeated += later.iter().filter(|id| !seen.insert(**id)).count();
     for story in headers.into_iter().flat_map(IndexMap::values_mut) {
         repeated += dedupe_blocks(&mut story.content, &mut seen);
     }
@@ -1264,6 +1371,121 @@ fn canonical_media(entries: &[(String, Arc<MediaFile>)]) -> Result<CanonicalValu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_defaults_require_an_absent_styles_part() {
+        use crate::relationships::relationship_types::{OFFICE_DOCUMENT, STYLES};
+        use crate::xml::namespaces::{CT, PR, W};
+
+        let strict = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+        let strict_rel = "http://purl.oclc.org/ooxml/officeDocument/relationships/styles";
+        let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
+        let word = StyleDefinitions {
+            doc_defaults: Some(DocDefaults {
+                p_pr: Some(word_paragraph_defaults()),
+                r_pr: None,
+            }),
+            ..Default::default()
+        };
+        let mut absent = word.clone();
+        absent.doc_defaults.as_mut().unwrap().r_pr = Some(Default::default());
+        let empty = StyleDefinitions::default();
+        let inherited = Ok(Some(&absent));
+        let present = Ok(Some(&word));
+        let unchanged = Ok(Some(&empty));
+        let none = Ok(None);
+        let part = |name: &str, xml: &[u8]| (name.to_owned(), xml.to_vec());
+        let styles = |xml: &[u8]| part("word/styles.xml", xml);
+        let bare = format!("<w:styles xmlns:w='{W}'/>");
+        let strict_styles = format!("<w:styles xmlns:w='{strict}'/>");
+        let link =
+            |target: &str| format!("<Relationship Id='s' Type='{STYLES}' Target='{target}'/>");
+        let dangling = link("alt.xml");
+        let external = format!(
+            "<Relationship Id='s' Type='{strict_rel}' Target='elsewhere' TargetMode='External'/>"
+        );
+        let query = "<Relationship Id='h' Type='link' Target='x?a=1&b=2' TargetMode='External'/>";
+        let glossary = "word/glossary/styles.xml";
+        let override_only = format!("<Override PartName='/word/styles.xml' ContentType='{mime}'/>");
+        let default_only = format!("<Default Extension='other' ContentType='{mime}'/>");
+        let parameter =
+            format!("<Override PartName='/word/alt.xml' ContentType='{mime}; charset=utf-8'/>");
+        let glossary_type = format!("<Override PartName='/{glossary}' ContentType='{mime}'/>");
+        let wrong = "<Override PartName='/word/styles.xml' ContentType='text/xml'/>";
+        let alt = Some(part("word/alt.xml", bare.as_bytes()));
+        let other_case = Some(part("WORD/Styles.XML", b"<styles/>"));
+        let glossary_part = Some(part(glossary, bare.as_bytes()));
+        let linked = Some(styles(bare.as_bytes()));
+        let strict_part = Some(styles(strict_styles.as_bytes()));
+        let malformed = Some(styles(b"<w:styles>"));
+        let plain = || Some(styles(b"<styles/>"));
+        for (case, rel, declaration, extra, expected) in [
+            ("absent", "", "", None, inherited),
+            ("no relationships", "", "", None, inherited),
+            ("strict document", "", "", None, inherited),
+            ("relocated document", "", "", None, inherited),
+            ("stray ampersand", query, "", None, inherited),
+            ("relocated dangling", &dangling, "", None, none),
+            ("dangling", &dangling, "", None, none),
+            ("strict dangling", &external, "", None, none),
+            ("empty target", &link(""), "", None, none),
+            ("override", "", &override_only, None, none),
+            ("default", "", &default_only, None, none),
+            ("other case", "", "", other_case, unchanged),
+            ("unlinked", "", "", plain(), unchanged),
+            ("type parameter", "", &parameter, alt.clone(), none),
+            ("other path", &dangling, "", alt, none),
+            ("wrong type", "", wrong, plain(), unchanged),
+            ("glossary", "", &glossary_type, glossary_part, none),
+            ("zero bytes", "", "", Some(styles(b"")), none),
+            ("empty styles", &link("styles.xml"), "", linked, present),
+            ("strict styles", "", "", strict_part, unchanged),
+            ("malformed styles", "", "", malformed, Err(())),
+            ("bad utf8", "", "", Some(styles(&[0xff])), unchanged),
+            ("malformed relationships", "<bad>", "", None, Err(())),
+            ("empty relationships", "", "", None, none),
+            ("malformed types", "", "<bad>", None, none),
+            ("missing types", "", "", None, none),
+        ] {
+            let main = if case.starts_with("relocated") {
+                "other/main.xml"
+            } else {
+                "word/document.xml"
+            };
+            let ns = if case == "strict document" { strict } else { W };
+            let document =
+                format!("<w:document xmlns:w='{ns}'><w:body><w:p/></w:body></w:document>");
+            let root = format!(
+                "<Relationships xmlns='{PR}'><Relationship Id='d' Type='{OFFICE_DOCUMENT}' Target='{main}'/></Relationships>"
+            );
+            let mut parts = vec![
+                part("_rels/.rels", root.as_bytes()),
+                part(main, document.as_bytes()),
+            ];
+            parts.extend(extra);
+            if case != "no relationships" {
+                let path = crate::relationships::relationship_part_path(main);
+                let mut xml = format!("<Relationships xmlns='{PR}'>{rel}</Relationships>");
+                if case == "empty relationships" {
+                    xml.clear();
+                }
+                parts.push((path, xml.into_bytes()));
+            }
+            if case != "missing types" {
+                let xml = format!(
+                    "<Types xmlns='{CT}'><Override PartName='/{main}' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'/>{declaration}</Types>"
+                );
+                parts.push(part("[Content_Types].xml", xml.as_bytes()));
+            }
+            let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+            let parsed = parse_docx_s9_wire(&bytes, S9ParseOptions::default());
+            let actual = parsed
+                .as_ref()
+                .map(|wire| wire.document.package.styles.as_ref())
+                .map_err(|_| ());
+            assert_eq!(actual, expected, "{case}");
+        }
+    }
 
     #[test]
     fn connector_canonical_output_keeps_the_released_path() {

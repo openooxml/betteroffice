@@ -1,6 +1,6 @@
 use betteroffice_xlsx::{
     CalculationOptions, CapturedFormat, CellAddress, CellInput as WorkbookCellInput, CellRange,
-    CellRef, DisplayList, EditProfile, Error, HydratedWorkbook, MutationResult,
+    CellRef, DisplayList, EditProfile, Error, FormatConventions, HydratedWorkbook, MutationResult,
     NumberFormatMutation, Op, PeerHydration as WorkbookPeerHydration, PrintMetrics, Proposal,
     ProposalEditInput as WorkbookProposalEditInput, ProposalRequest, ProtectedSheets,
     RenderOptions, SelectionDirection, SheetId, SheetInfoWire as SheetInfo, SnapshotBudget,
@@ -46,26 +46,39 @@ struct PeerHydration {
     calculation_context: Option<CalculationOptions>,
 }
 
+/// A clock and a seed, the language an application shows formulas in, or all.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkbookCalculationContext {
-    now_serial: f64,
-    rand_seed: u32,
+    now_serial: Option<f64>,
+    rand_seed: Option<u32>,
+    formula_locale: Option<String>,
 }
 
 impl WorkbookCalculationContext {
-    fn options(self) -> Result<CalculationOptions, String> {
-        if !self.now_serial.is_finite() {
-            return Err("nowSerial must be finite".to_owned());
+    fn read(context: &str) -> Result<Self, String> {
+        serde_json::from_str(context).map_err(|error| format!("bad calculation context: {error}"))
+    }
+
+    /// The clock; without one, which only a language allows, the host's counts.
+    fn options(&self) -> Result<Option<CalculationOptions>, String> {
+        match (self.now_serial, self.rand_seed) {
+            (Some(now_serial), Some(_)) if !now_serial.is_finite() => {
+                Err("nowSerial must be finite".to_owned())
+            }
+            (Some(_), Some(_)) => Ok(Some(CalculationOptions {
+                now_serial: self.now_serial,
+            })),
+            (None, None) if self.formula_locale.is_some() => Ok(None),
+            _ => Err("a calculation context needs nowSerial and randSeed".to_owned()),
         }
-        Ok(CalculationOptions {
-            now_serial: Some(self.now_serial),
-        })
     }
 }
 
 #[derive(Deserialize)]
 struct EditArgs {
+    #[serde(default, rename = "formatConventions")]
+    conventions: FormatConventions,
     sheet: u32,
     row: u32,
     col: u32,
@@ -165,6 +178,8 @@ struct CellPosition {
 
 #[derive(Deserialize)]
 struct RangeArgs {
+    #[serde(rename = "formatConventions")]
+    conventions: Option<FormatConventions>,
     sheet: u32,
     range: String,
 }
@@ -255,12 +270,22 @@ struct DisplayListProfile {
     encode_ms: f64,
 }
 
+#[derive(Deserialize)]
+struct ScreenViewport {
+    #[serde(flatten)]
+    viewport: Viewport,
+    #[serde(default, rename = "formatConventions")]
+    conventions: FormatConventions,
+}
+
 /// A screen frame's display list with the visible cells whose conditional
 /// formats it left undecided.
 #[derive(Serialize)]
 struct ScreenFrame<'a> {
     #[serde(flatten)]
     display_list: &'a DisplayList,
+    #[serde(rename = "numberDecimal", skip_serializing_if = "Option::is_none")]
+    decimal: Option<char>,
     #[serde(rename = "conditionalPending", skip_serializing_if = "is_zero")]
     pending: u32,
 }
@@ -472,15 +497,19 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    pub fn open_with_calculation_json(bytes: &[u8], context: &str) -> Result<Self, String> {
-        let context: WorkbookCalculationContext = serde_json::from_str(context)
-            .map_err(|error| format!("bad calculation context: {error}"))?;
-        let rand_seed = context.rand_seed;
-        let options = context.options()?;
-        Workbook::open_recalculated_with_seed(bytes, options, Some(rand_seed))
+    pub fn open_with_calculation_json(
+        bytes: &[u8],
+        context: &str,
+        now_serial: Option<f64>,
+    ) -> Result<Self, String> {
+        let context = WorkbookCalculationContext::read(context)?;
+        let calculation_context = context.options()?;
+        let options = calculation_context.unwrap_or_else(|| calculation_options(now_serial));
+        let locale = context.formula_locale.as_deref();
+        Workbook::open_recalculated_in(bytes, options, context.rand_seed, locale)
             .map(|workbook| Self {
                 workbook,
-                calculation_context: Some(options),
+                calculation_context,
                 snapshot: None,
             })
             .map_err(|error| error.to_string())
@@ -493,16 +522,16 @@ impl Session {
         now_serial: Option<f64>,
         context: Option<&str>,
     ) -> Result<Self, String> {
-        let context: Option<WorkbookCalculationContext> = context
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|error| format!("bad calculation context: {error}"))?;
-        let rand_seed = context.as_ref().map(|context| context.rand_seed);
-        let calculation_context = context
-            .map(WorkbookCalculationContext::options)
-            .transpose()?;
+        let context = context.map(WorkbookCalculationContext::read).transpose()?;
+        let context = context.as_ref();
+        let calculation_context = match context {
+            Some(context) => context.options()?,
+            None => None,
+        };
         let options = calculation_context.unwrap_or_else(|| calculation_options(now_serial));
-        Workbook::open_recalculating_stale(bytes, options, rand_seed)
+        let rand_seed = context.and_then(|context| context.rand_seed);
+        let locale = context.and_then(|context| context.formula_locale.as_deref());
+        Workbook::open_recalculating_stale_in(bytes, options, rand_seed, locale)
             .map(|workbook| Self {
                 workbook,
                 calculation_context,
@@ -511,20 +540,33 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    pub fn set_calculation_context_json(&mut self, context: &str) -> Result<(), String> {
+    /// Sets the clock and the seed, or gives both back to the host by `null`. A
+    /// language alone leaves them as they are.
+    pub fn set_calculation_context_json(
+        &mut self,
+        context: &str,
+        now_serial: Option<f64>,
+    ) -> Result<(), String> {
         let context: Option<WorkbookCalculationContext> = serde_json::from_str(context)
             .map_err(|error| format!("bad calculation context: {error}"))?;
-        if context.is_some() && self.workbook.is_collaborative() {
+        let options = match &context {
+            Some(context) => context.options()?,
+            None => None,
+        };
+        if options.is_some() && self.workbook.is_collaborative() {
             return Err(
                 "calculation context is unavailable for collaborative workbooks".to_owned(),
             );
         }
-        let rand_seed = context.as_ref().map(|context| context.rand_seed);
-        let options = context
-            .map(WorkbookCalculationContext::options)
-            .transpose()?;
-        self.workbook.set_rand_seed(rand_seed);
-        self.calculation_context = options;
+        if options.is_some() || context.is_none() {
+            let rand_seed = context.as_ref().and_then(|context| context.rand_seed);
+            self.workbook.set_rand_seed(rand_seed);
+            self.calculation_context = options;
+        }
+        if let Some(locale) = context.and_then(|context| context.formula_locale) {
+            let options = self.calculation_options(now_serial);
+            self.workbook.show_formulas_in(&locale, options);
+        }
         Ok(())
     }
 
@@ -555,8 +597,10 @@ impl Session {
         self.workbook.encode_state_vector_v1()
     }
 
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.workbook.encode_state_as_update_v1()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, String> {
+        self.workbook
+            .try_encode_state_as_update_v1()
+            .map_err(|error| error.to_string())
     }
 
     pub fn encode_diff(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>, String> {
@@ -630,17 +674,19 @@ impl Session {
         viewport_json: &str,
         clock: Option<&dyn betteroffice_xlsx::FrameClock>,
     ) -> Result<String, String> {
-        let viewport: Viewport = serde_json::from_str(viewport_json)
+        let ScreenViewport {
+            viewport,
+            conventions,
+        } = serde_json::from_str(viewport_json)
             .map_err(|error| format!("bad viewport: {error}"))?;
-        let (display_list, pending) = match clock {
-            Some(clock) => self
-                .workbook
-                .display_list_frame_timed(sheet, &viewport, clock),
-            None => self.workbook.display_list_frame_for(sheet, &viewport),
-        }
-        .map_err(display_error)?;
+        let (display_list, pending) = self
+            .workbook
+            .display_list_frame_with_separators(sheet, &viewport, clock, &conventions)
+            .map_err(display_error)?;
+        let decimal = conventions.separators.decimal;
         serde_json::to_string(&ScreenFrame {
             display_list: &display_list,
+            decimal: (decimal != '.').then_some(decimal),
             pending,
         })
         .map_err(|error| error.to_string())
@@ -654,18 +700,28 @@ impl Session {
         viewport_json: &str,
         now: &mut impl FnMut() -> f64,
     ) -> Result<String, String> {
-        let viewport: Viewport = serde_json::from_str(viewport_json)
+        let ScreenViewport {
+            viewport,
+            conventions,
+        } = serde_json::from_str(viewport_json)
             .map_err(|error| format!("bad viewport: {error}"))?;
         let now = std::cell::RefCell::new(now);
         let clock = || (*now.borrow_mut())();
         let started = clock();
         let (display_list, pending) = self
             .workbook
-            .display_list_frame_timed(self.workbook.active_sheet(), &viewport, &clock)
+            .display_list_frame_with_separators(
+                self.workbook.active_sheet(),
+                &viewport,
+                Some(&clock),
+                &conventions,
+            )
             .map_err(display_error)?;
         let built = clock();
+        let decimal = conventions.separators.decimal;
         let json = serde_json::to_string(&ScreenFrame {
             display_list: &display_list,
+            decimal: (decimal != '.').then_some(decimal),
             pending,
         })
         .map_err(|error| error.to_string())?;
@@ -738,6 +794,14 @@ impl Session {
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
+    }
+
+    #[cfg(feature = "pdf")]
+    pub(crate) fn export_pdf(
+        &self,
+        options: &crate::PdfOptions,
+    ) -> betteroffice_xlsx::Result<betteroffice_xlsx::PdfExport> {
+        self.workbook.export_pdf(options)
     }
 
     #[cfg(feature = "raster")]
@@ -938,6 +1002,12 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
+    pub fn data_validations_json(&self, sheet: u32, range: Option<&str>) -> Result<String, String> {
+        self.workbook
+            .data_validations_json(SheetId(sheet), range)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn read_sheet_layout_json(&self, sheet: u32, request: &str) -> Result<String, String> {
         self.workbook
             .read_sheet_layout_json(SheetId(sheet), request)
@@ -974,12 +1044,13 @@ impl Session {
             serde_json::from_str(args).map_err(|error| format!("bad edit args: {error}"))?;
         let result = self
             .workbook
-            .edit_cell_with_protection(
+            .edit_cell_with_separators(
                 SheetId(args.sheet),
                 CellRef::new(args.row, args.col),
                 &args.input,
                 self.calculation_options(now_serial),
                 protected_sheets(args.protected_sheets.as_ref())?,
+                &args.conventions,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1217,7 +1288,7 @@ impl Session {
         let range = parse_range(&args.range)?;
         let cells = self
             .workbook
-            .range_cells_json(SheetId(args.sheet), range)
+            .range_cells_json_with_separators(SheetId(args.sheet), range, args.conventions.as_ref())
             .map_err(|error| error.to_string())?;
         Ok(format!(r#"{{"cells":{cells}}}"#))
     }
@@ -1807,9 +1878,12 @@ mod tests {
     #[test]
     fn peer_hydration_nests_workbook_state_and_preserves_calculation_context() {
         let bytes = formula_xlsx();
-        let mut worker =
-            Session::open_with_calculation_json(&bytes, r#"{"nowSerial":45000.75,"randSeed":42}"#)
-                .unwrap();
+        let mut worker = Session::open_with_calculation_json(
+            &bytes,
+            r#"{"nowSerial":45000.75,"randSeed":42}"#,
+            None,
+        )
+        .unwrap();
         let hydration = worker.peer_hydration_json().unwrap();
         let transferred: serde_json::Value = serde_json::from_str(&hydration).unwrap();
         assert!(transferred["workbook"].is_object());
@@ -1866,9 +1940,12 @@ mod tests {
         .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
         .collect();
         let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
-        let worker =
-            Session::open_with_calculation_json(&bytes, r#"{"nowSerial":45000.75,"randSeed":42}"#)
-                .unwrap();
+        let worker = Session::open_with_calculation_json(
+            &bytes,
+            r#"{"nowSerial":45000.75,"randSeed":42}"#,
+            None,
+        )
+        .unwrap();
         let hydration = worker.peer_hydration_json().unwrap();
         let peer = Session::open_with_peer_hydration_json(&bytes, &hydration).unwrap();
         assert_eq!(worker.save().unwrap(), bytes);
@@ -1898,6 +1975,7 @@ mod tests {
         let mut session = Session::open_with_calculation_json(
             &sample_xlsx(),
             r#"{"nowSerial":45000.75,"randSeed":42}"#,
+            None,
         )
         .unwrap();
         session
@@ -1942,7 +2020,7 @@ mod tests {
         session.apply_edits_json(&batch.to_string()).unwrap();
         assert_eq!(value(&session, 0), CellValue::Number { value: 45_000.75 });
         assert_eq!(value(&session, 2), random);
-        session.set_calculation_context_json("null").unwrap();
+        session.set_calculation_context_json("null", None).unwrap();
         assert_eq!(session.workbook.rand_seed(), None);
         session
             .edit_cell_json(
@@ -1969,8 +2047,8 @@ mod tests {
     fn clock_only_batch_overrides_preserve_the_session_seed_and_save_bytes() {
         let bytes = sample_xlsx();
         let context = r#"{"nowSerial":45000.75,"randSeed":42}"#;
-        let mut first = Session::open_with_calculation_json(&bytes, context).unwrap();
-        let mut second = Session::open_with_calculation_json(&bytes, context).unwrap();
+        let mut first = Session::open_with_calculation_json(&bytes, context, None).unwrap();
+        let mut second = Session::open_with_calculation_json(&bytes, context, None).unwrap();
         for session in [&mut first, &mut second] {
             let request = serde_json::json!({
                 "expectVersion": session.document_version(),
@@ -2017,7 +2095,7 @@ mod tests {
     fn calculation_context_json_rejects_invalid_shapes_without_replacing_the_context() {
         let bytes = sample_xlsx();
         let context = r#"{"nowSerial":45000.75,"randSeed":42}"#;
-        let mut session = Session::open_with_calculation_json(&bytes, context).unwrap();
+        let mut session = Session::open_with_calculation_json(&bytes, context, None).unwrap();
         for invalid in [
             "null",
             "[]",
@@ -2032,9 +2110,9 @@ mod tests {
             r#"{"nowSerial":45000,"randSeed":"42"}"#,
             r#"{"nowSerial":45000,"randSeed":42,"extra":true}"#,
         ] {
-            assert!(Session::open_with_calculation_json(&bytes, invalid).is_err());
+            assert!(Session::open_with_calculation_json(&bytes, invalid, None).is_err());
             if invalid != "null" {
-                assert!(session.set_calculation_context_json(invalid).is_err());
+                assert!(session.set_calculation_context_json(invalid, None).is_err());
                 assert_eq!(
                     session.calculation_context,
                     Some(CalculationOptions {
@@ -2045,8 +2123,14 @@ mod tests {
             }
         }
         let mut collaborative = Session::open_collaborative(&bytes, 731, None).unwrap();
-        assert!(collaborative.set_calculation_context_json(context).is_err());
-        collaborative.set_calculation_context_json("null").unwrap();
+        assert!(
+            collaborative
+                .set_calculation_context_json(context, None)
+                .is_err()
+        );
+        collaborative
+            .set_calculation_context_json("null", None)
+            .unwrap();
     }
 
     fn currency_xlsx() -> Vec<u8> {

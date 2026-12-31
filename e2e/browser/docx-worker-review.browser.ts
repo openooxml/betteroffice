@@ -42,7 +42,7 @@ async function suggest(page: Page, replace = false) {
   await expect(page.locator('.editor-stage canvas').first()).toBeVisible({ timeout: 60_000 });
   await page.getByTestId('formatting-bar').getByRole('button', { name: 'Editing', exact: true }).click();
   await page.getByRole('menuitemradio', { name: /^Suggesting/ }).click();
-  await page.locator('.paged-editor__page canvas').first().click({ position: { x: 150, y: 150 } });
+  await page.locator('.canvas-page').first().click({ position: { x: 150, y: 150 } });
   const input = page.locator('.paged-editor__input');
   await expect(input).toBeEditable();
   await input.press('ControlOrMeta+Home');
@@ -67,10 +67,10 @@ test('repeated Delete advances past retained tracked deletions', async ({ page }
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     buffer: await zip.generateAsync({ type: 'nodebuffer' }),
   });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   await page.getByTestId('formatting-bar').getByRole('button', { name: 'Editing', exact: true }).click();
   await page.getByRole('menuitemradio', { name: /^Suggesting/ }).click();
-  await page.locator('.paged-editor__page canvas').first().click({ position: { x: 150, y: 150 } });
+  await page.locator('.canvas-page').first().click({ position: { x: 150, y: 150 } });
   const input = page.locator('.paged-editor__input');
   await expect(input).toBeEditable();
   await input.press('ControlOrMeta+Home');
@@ -95,7 +95,7 @@ test('repeated Delete advances past retained tracked deletions', async ({ page }
   expect(state).toEqual({ text: 'Alp beta gamma', deleted: 'ha' });
   await page.goto('/?format=docx');
   await page.locator('input[type=file]').last().setInputFiles(file);
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60_000 });
   await expect.poll(async () => (await deletions.allTextContents()).join('')).toBe('ha');
 });
 
