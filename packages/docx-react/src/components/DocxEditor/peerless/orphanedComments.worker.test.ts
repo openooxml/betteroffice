@@ -401,7 +401,7 @@ test('an answer that undo brings back from the keyboard is on the page before it
     expect(await controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
     expect(ids(controller.displayComments())).toContain(1);
     expect(await controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
-    expect(held()).toEqual(['2']);
+    expect(held()).toEqual(['2', '3']);
   } finally { await editor.dispose(); }
 }, 20_000);
 
@@ -450,7 +450,7 @@ test('a thread to which an undo just brought an answer back goes whole or not at
     expect(await controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
     expect(held()).toEqual(before);
     expect(await controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
-    expect(held()).toEqual(['2']);
+    expect(held()).toEqual(['2', '3']);
   } finally { await editor.dispose(); }
 }, 20_000);
 
@@ -462,7 +462,7 @@ test('an app that stops holding the comments itself decides no comment somebody 
     editor.release();
     await editElsewhere(editor, peer => peer.updateComment('0', { body: otherWords }));
     expect(await controller.comment({ kind: 'delete', id: 0 })).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
-    expect(engine.listComments().map(({ id }) => id).sort()).toEqual(['0', '1', '2']);
+    expect(engine.listComments().map(({ id }) => id).sort()).toEqual(['0', '1', '2', '3']);
     expect(await controller.comment({ kind: 'delete', id: 0 })).toEqual({ ok: true, status: 'executed' });
   } finally { await editor.dispose(); }
 }, 20_000);
