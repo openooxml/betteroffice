@@ -21100,8 +21100,10 @@ mod tests {
             json!(-0.0),
             json!(null),
             json!("5"),
+            json!("chart"),
+            json!("image"),
         ] {
-            for key in ["id", "width", "pmStart", "wrapType", "unknown"] {
+            for key in ["id", "width", "pmStart", "wrapType", "unknown", "kind"] {
                 for values in [json!([2.0, 1.25]), json!([null, 3]), json!([])] {
                     let mut value = json!({
                         "id": "chart:inline", "width": 192, "height": 96,
