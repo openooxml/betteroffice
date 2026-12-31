@@ -375,30 +375,11 @@ export interface TableCellSaveAttrs extends Record<string, unknown> {
   tcPrChange?: TableCellPropertyChange[] | null;
 }
 
-type CellBorders = TableCellFormatting['borders'];
-
-/** Whether the borders `a` and `b` of a cell have the same sides, whatever their diagonals. */
-export function sameSides(a: CellBorders | null, b: CellBorders | null): boolean {
-  const sides = (borders: CellBorders | null) => ({ ...borders, tl2br: undefined, tr2bl: undefined });
-  const [left, right] = [sides(a), sides(b)];
-  return (Object.keys({ ...left, ...right }) as Array<keyof typeof left>).every((side) => sameValue(left[side], right[side]));
-}
-
-/** The sides of `own` with the diagonals of `current`. */
-export function withDiagonalsOf(current: CellBorders | null, own: CellBorders | null): CellBorders {
-  const { tl2br: _tl2br, tr2bl: _tr2bl, ...sides } = own ?? {};
-  const { tl2br, tr2bl } = current ?? {};
-  const borders = { ...sides, ...(tl2br && { tl2br }), ...(tr2bl && { tr2bl }) };
-  return Object.keys(borders).length > 0 ? borders : undefined;
-}
-
 export function tableCellAttrsToFormatting(
   attrs: TableCellSaveAttrs
 ): TableCellFormatting | undefined {
-  const borders = sameValue(attrs.borders, attrs._originalResolvedBorders) ? attrs._originalFormatting?.borders
-    : attrs._originalFormatting && sameSides(attrs.borders, attrs._originalResolvedBorders)
-      ? withDiagonalsOf(attrs.borders, attrs._originalFormatting.borders)
-      : attrs.borders || undefined;
+  const borders = sameValue(attrs.borders, attrs._originalResolvedBorders)
+    ? attrs._originalFormatting?.borders : attrs.borders || undefined;
   const margins = sameValue(attrs.margins, attrs._originalResolvedMargins)
     ? attrs._originalFormatting?.margins
     : attrs.margins ? cellMargins(attrs.margins) : undefined;

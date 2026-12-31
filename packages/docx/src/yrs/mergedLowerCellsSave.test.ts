@@ -3,6 +3,7 @@ import { createEditSession } from '../wasm/edit';
 import { rezipContainer, unzipContainer } from '../wasm/opc';
 import { toBytes } from '../docx/rezip/parts';
 import { DirtyProjectionStories } from './editorSave';
+import { readTableFragment } from './clipboardFragment';
 import type { YrsSession } from './index';
 import { saveResidentDocument, type ResidentSaveRecord } from './residentSave';
 import { SAVE_PATHS, W, W14, documentXml, setupStructuralPackageSaves, structuralFixture } from './structuralSaveTestSupport';
@@ -61,15 +62,19 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
   const covered = (id: number, borders = '') => cell(paragraph(id), `<w:vMerge/>${borders}`);
   const wide = (source: string) => source.replace('<w:vMerge', '<w:gridSpan w:val="2"/><w:vMerge');
   const blue = { style: 'single', size: 8, color: { rgb: '0000FF' } };
-  const draw = (session: YrsSession) => void session.setCellBorders(merged, { tl2br: blue });
+  const draw = (session: YrsSession) => {
+    session.setCellBorders(merged, { tl2br: blue });
+    expect(JSON.stringify(session.tablePayload('body', 0))).toContain('tl2br');
+  };
+  const green = (side: string) => line(side, '00FF00');
   test.each([
-    ['a bottom line of the last one', [upper(lines(line('top', '0000FF'))), LOWER, LAST], grid, PLAIN_ROW, draw, ['tl2br']],
-    ['a left line of the last one', [upper(''), covered(3, lines(line('left', 'FF0000')))], '', PLAIN_ROW, draw, ['tl2br']],
-    ['no lines but those of the table', [upper(''), covered(3)], sides('FF0000', '<w:insideH w:val="nil"/>'), '', draw, ['tl2br']],
-    ['whole rows in a grid', [wide(upper('')), wide(covered(3))], grid, PLAIN_ROW, draw, ['tl2br']],
-    ['another diagonal in the file', [upper(lines(line('tl2br', '00FF00'))), covered(3, lines(line('tl2br', '00FF00')))], grid, PLAIN_ROW,
-      (session: YrsSession) => void session.setCellBorders(merged, { tr2bl: blue }), ['tl2br', 'tr2bl']],
-    ['diagonals of their own that are taken away', [upper(lines(line('tl2br', '00FF00'))), covered(3, lines(line('bottom', 'FF0000'), line('tr2bl', '00FF00')))], grid, PLAIN_ROW,
+    ['a bottom line of the last one', [upper(lines(line('top', '0000FF'))), LOWER, LAST], grid, PLAIN_ROW, draw, ['tl2br single 8 0000FF']],
+    ['a left line of the last one', [upper(''), covered(3, lines(line('left', 'FF0000')))], '', PLAIN_ROW, draw, ['tl2br single 8 0000FF']],
+    ['no lines but those of the table', [upper(''), covered(3)], sides('FF0000', '<w:insideH w:val="nil"/>'), '', draw, ['tl2br single 8 0000FF']],
+    ['whole rows in a grid', [wide(upper('')), wide(covered(3))], grid, PLAIN_ROW, draw, ['tl2br single 8 0000FF']],
+    ['another diagonal in the file', [upper(lines(green('tl2br'))), covered(3, lines(green('tl2br')))], grid, PLAIN_ROW,
+      (session: YrsSession) => void session.setCellBorders(merged, { tr2bl: blue }), ['tl2br single 12 00FF00', 'tr2bl single 8 0000FF']],
+    ['diagonals of their own that are taken away', [upper(lines(green('tl2br'))), covered(3, lines(line('bottom', 'FF0000'), green('tr2bl')))], grid, PLAIN_ROW,
       (session: YrsSession) => void session.setCellBorders(merged, { tl2br: null, tr2bl: null }), []],
     ['a diagonal drawn and taken away', [upper(''), covered(3, lines(line('left', 'FF0000')))], `<w:tblBorders>${line('bottom', 'FF0000')}</w:tblBorders>`, '',
       (session: YrsSession) => { draw(session); session.setCellBorders(merged, { tl2br: null }); }, []],
@@ -80,7 +85,31 @@ describe.each([...SAVE_PATHS])('%s: the lower cells of a merge', (path) => {
     const bare = (source: string) => properties(source).replace(/<w:t[lr]2b[lr] [^>]*>/g, '').replace(/<w:tcBorders(?:\/>|><\/w:tcBorders>)/, '');
     const saved = cells(xml).filter((source) => source.includes('<w:vMerge'));
     expect(saved.map(bare)).toEqual(cells(column.join('')).map(bare));
-    for (const source of saved) expect(source.match(/tl2br|tr2bl/g) ?? []).toEqual([...diagonals]);
+    const drawn = (source: string) => Array.from(source.matchAll(/<w:(tl2br|tr2bl) ([^>]*)>/g), ([, name, attributes]) =>
+      [name, ...['val', 'sz', 'color'].map((key) => new RegExp(`w:${key}="([^"]*)"`).exec(attributes!)?.[1])].join(' '));
+    for (const source of saved) expect(drawn(source)).toEqual([...diagonals]);
+  });
+
+  test('and the merged cell keep the lines they are seen with when a row above moves them, or when they were pasted', async () => {
+    const red = `<w:tblBorders>${line('top', 'FF0000')}</w:tblBorders>`;
+    const rows = [row(upper(''), cell(paragraph(2, 'a'))), row(LOWER, cell(paragraph(4, 'b')))];
+    const moved = documentXml(await save(path, docx('', rows, red), (engine) => {
+      draw(engine as YrsSession);
+      (engine as YrsSession).insertRow(at(0), 'above');
+    }));
+    expect(cells(moved).find((source) => source.includes('w:val="restart"'))).toMatch(/<w:top w:val="single"[^>]*w:color="FF0000"/);
+    const framed = [row(upper(lines(line('left', 'FF0000'))), cell(paragraph(2, 'a'))), row(LOWER, cell(paragraph(4, 'b')))];
+    const pasted = documentXml(await save(path, docx('', framed, '', ''), (engine) => {
+      const session = engine as YrsSession;
+      const fragment = readTableFragment(session, { story: 'body', tableIndex: 0 });
+      session.insertTableFragment({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: session.paragraphs('body').at(-1)!.text.length }, fragment);
+      const second = { ...at(0), tableIndex: 1 };
+      session.setCellBorders({ anchor: second, head: second }, { left: null });
+    }));
+    const [first, second] = pasted.split('</w:tbl>');
+    expect(first).toContain('FF0000');
+    expect(second).toContain('merged');
+    expect(second).not.toContain('FF0000');
   });
 
   test('lose their own lines with those of the merged cell', async () => {

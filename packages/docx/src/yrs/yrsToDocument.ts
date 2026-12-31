@@ -35,7 +35,6 @@ import { markCreatedListParagraph } from './listDefinitionSave';
 import { fieldsInChangesSessions } from './fieldsInChanges';
 import {
   paragraphAttrsToFormatting,
-  sameSides,
   sameValue,
   tableAttrsToFormatting,
   tableCellAttrsToFormatting,
@@ -44,7 +43,6 @@ import {
   type TableCellSaveAttrs,
   type TableRowSaveAttrs,
   type TableSaveAttrs,
-  withDiagonalsOf,
 } from './saveFormatting';
 import type {
   Document,
@@ -3713,6 +3711,16 @@ function changedKeys<T extends object>(before: T | undefined, after: T | undefin
 
 const trackedChanges = ({ propertyChanges, structuralChange }: TableCell) => ({ propertyChanges, structuralChange });
 
+type CellBorders = NonNullable<TableCell['formatting']>['borders'];
+
+/** The sides of `own` with the diagonals of `current`. */
+function withDiagonalsOf(current: CellBorders, own: CellBorders): CellBorders {
+  const { tl2br: _tl2br, tr2bl: _tr2bl, ...sides } = own ?? {};
+  const { tl2br, tr2bl } = current ?? {};
+  const borders = { ...sides, ...(tl2br && { tl2br }), ...(tr2bl && { tr2bl }) };
+  return Object.keys(borders).length > 0 ? borders : undefined;
+}
+
 /** Whether a cell holds nothing but empty paragraphs without a tracked change. */
 const isBlank = ({ content }: TableCell): boolean => content.every((block) => block.type === 'paragraph' &&
   block.content.length === 0 && !block.propertyChanges?.length && !block.pPrIns && !block.pPrDel);
@@ -3751,6 +3759,12 @@ function restoreCoveredCells(
   }
   const isAsOpened = rows.length === source.rows.length && cells.every((row, rowIndex) =>
     row.length === source.rows[rowIndex]!.cells.length && row.every((at, cellIndex) => at?.row === rowIndex && at.cell === cellIndex));
+  if (isAsOpened) cellStories.forEach((row, rowIndex) => row.forEach((entry, cellIndex) => {
+    if (typeof entry !== 'string' || !crossed.has(entry)) return;
+    const cell = rows[rowIndex]!.cells[cellIndex]!;
+    const borders = withDiagonalsOf(cell.formatting?.borders, source.rows[rowIndex]!.cells[cellIndex]!.formatting?.borders);
+    rows[rowIndex]!.cells[cellIndex] = { ...cell, formatting: { ...cell.formatting, borders } };
+  }));
   const isNew = (rowIndex: number, cellIndex: number) =>
     typeof cellStories[rowIndex]![cellIndex] === 'string' && !cells[rowIndex]![cellIndex];
   const hasSourceCell = cellStories.map((row, rowIndex) =>
@@ -5470,8 +5484,10 @@ class SaveContext {
 
   /** Whether a cell still has the borders it was opened with, diagonals aside. */
   keepsSides(payload: TableCellPayload): boolean {
-    const { borders, _originalResolvedBorders } = this.cellAttrs(payload);
-    return sameSides(borders, _originalResolvedBorders);
+    const attrs = this.cellAttrs(payload);
+    const sides = (of: TableCellSaveAttrs['borders'] | null) => ({ ...of, tl2br: undefined, tr2bl: undefined });
+    return '_originalResolvedBorders' in attrs &&
+      Object.keys(changedKeys(sides(attrs._originalResolvedBorders), sides(attrs.borders))).length === 0;
   }
 
   cellAttrs(payload: TableCellPayload): TableCellSaveAttrs {
