@@ -74,15 +74,19 @@ fn book(settings: &str) -> Workbook {
     Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
 }
 
-fn page_stream(bytes: &mut &[u8]) -> String {
+fn decoded_stream(bytes: &mut &[u8]) -> Vec<u8> {
     let start = bytes.windows(8).position(|w| w == b"\nstream\n").unwrap();
     let mut stream = &std::mem::take(bytes)[start + 8..];
-    let mut content = String::new();
+    let mut content = Vec::new();
     ZlibDecoder::new(&mut stream)
-        .read_to_string(&mut content)
+        .read_to_end(&mut content)
         .unwrap();
     *bytes = stream;
     content
+}
+
+fn page_stream(bytes: &mut &[u8]) -> String {
+    String::from_utf8(decoded_stream(bytes)).unwrap()
 }
 
 fn text(pdf: &str, content: &str) -> String {
@@ -420,26 +424,180 @@ fn selection_uses_workbook_order_and_skips_hidden_sheets_by_default() {
 }
 
 #[test]
-fn warns_once_per_setting_on_the_first_sheet_page() {
+fn headings_that_cover_the_grid_are_omitted_once_per_sheet() {
+    for dimensions in [
+        r#"paperWidth="1.8in""#,
+        r#"paperWidth="2in""#,
+        r#"paperHeight="1.8in" orientation="landscape""#,
+        r#"paperWidth="3in" scale="400""#,
+    ] {
+        let workbook = book(&format!(
+            r#"<printOptions headings="1"/><pageSetup {dimensions}/>"#
+        ));
+        let options = PdfOptions::default().sheets([SheetId(0)]);
+        let export = workbook.export_pdf(&options).unwrap();
+        let warnings: Vec<_> = export
+            .warnings
+            .iter()
+            .map(|w| (w.page, pdf_warning_kind_name(&w.kind)))
+            .filter(|(_, name)| !name.starts_with("font_"))
+            .collect();
+        assert_eq!(warnings, [(Some(0), "op_unsupported")]);
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        let mut bytes = export.bytes.as_slice();
+        let pages: Vec<_> = export
+            .page_sources
+            .iter()
+            .map(|_| text(&pdf, &page_stream(&mut bytes)))
+            .collect();
+        assert!(pages.len() >= 2);
+        assert!(pages.iter().any(|page| page.contains("LABEL")));
+    }
+}
+
+fn drawing_book(first_settings: &str) -> Workbook {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[255, 0, 0, 128]).unwrap();
+    writer.finish().unwrap();
+    let mut parts = vec![
+        ("xl/media/logo.png".to_owned(), png),
+        (
+            "xl/workbook.xml".into(),
+            br#"<workbook><sheets>
+              <sheet name="First" sheetId="1" r:id="r1"/>
+              <sheet name="Second" sheetId="2" r:id="r2"/>
+            </sheets></workbook>"#.to_vec(),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels".into(),
+            br#"<Relationships>
+              <Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+              <Relationship Id="r2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+            </Relationships>"#.to_vec(),
+        ),
+    ];
+    let rels = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    for (n, settings) in [(1, first_settings), (2, "")] {
+        let sheet = format!(
+            r#"<worksheet xmlns:r="{rels}"><sheetData>
+                <row r="1"><c r="A1"><v>5</v></c></row>
+              </sheetData>{settings}<drawing r:id="d"/></worksheet>"#
+        );
+        let drawing = format!(
+            r#"<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+                xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="{rels}">
+              <xdr:oneCellAnchor>
+                <xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+                <xdr:ext cx="3600000" cy="2100000"/>
+                <xdr:graphicFrame><a:graphic><a:graphicData><c:chart r:id="bar"/></a:graphicData></a:graphic></xdr:graphicFrame>
+                <xdr:clientData/>
+              </xdr:oneCellAnchor>
+              <xdr:oneCellAnchor>
+                <xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+                <xdr:ext cx="240000" cy="240000"/>
+                <xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Logo"/><xdr:cNvPicPr/></xdr:nvPicPr>
+                <xdr:blipFill><a:blip r:embed="logo"/></xdr:blipFill><xdr:spPr/></xdr:pic>
+                <xdr:clientData/>
+              </xdr:oneCellAnchor></xdr:wsDr>"#
+        );
+        let chart = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:varyColors val="0"/>
+            <c:ser><c:idx val="0"/><c:order val="0"/>
+              <c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr>
+              <c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>4</c:v></c:pt></c:numLit></c:val>
+            </c:ser><c:ser><c:idx val="1"/><c:order val="1"/>
+              <c:spPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></c:spPr>
+              <c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>7</c:v></c:pt></c:numLit></c:val>
+            </c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+        let sheet_rels = format!(
+            r#"<Relationships><Relationship Id="d" Type="{rels}/drawing" Target="../drawings/drawing{n}.xml"/></Relationships>"#
+        );
+        let drawing_rels = format!(
+            r#"<Relationships><Relationship Id="bar" Type="{rels}/chart" Target="../charts/chart{n}.xml"/>
+            <Relationship Id="logo" Type="{rels}/image" Target="../media/logo.png"/></Relationships>"#
+        );
+        for (path, xml) in [
+            (format!("worksheets/sheet{n}.xml"), sheet),
+            (format!("worksheets/_rels/sheet{n}.xml.rels"), sheet_rels),
+            (format!("drawings/drawing{n}.xml"), drawing),
+            (format!("drawings/_rels/drawing{n}.xml.rels"), drawing_rels),
+            (format!("charts/chart{n}.xml"), chart.to_owned()),
+        ] {
+            parts.push((format!("xl/{path}"), xml.into_bytes()));
+        }
+    }
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+#[test]
+fn monochrome_chart_and_shared_picture_keep_brightness_and_alpha_per_sheet() {
+    let workbook = drawing_book(r#"<pageSetup blackAndWhite="1"/>"#);
+    let export = workbook.export_pdf(&PdfOptions::default()).unwrap();
+    assert_eq!(export.page_sources, [(SheetId(0), 0), (SheetId(1), 0)]);
+    let mut bytes = export.bytes.as_slice();
+    assert_eq!(decoded_stream(&mut bytes), [128]);
+    assert_eq!(decoded_stream(&mut bytes), [76, 76, 76]);
+    let mono = page_stream(&mut bytes);
+    for line in mono.lines() {
+        let channels: Vec<_> = line.split_ascii_whitespace().collect();
+        if let [r, g, b, "rg" | "RG"] = channels.as_slice() {
+            assert!(r == g && g == b, "{line}");
+        }
+    }
+    for gray in [76, 150] {
+        let v = gray as f32 / 255.0;
+        assert!(mono.contains(&format!("{v} {v} {v} rg")));
+    }
+    assert_eq!(decoded_stream(&mut bytes), [128]);
+    assert_eq!(decoded_stream(&mut bytes), [255, 0, 0]);
+    let color = page_stream(&mut bytes);
+    assert!(color.contains("1 0 0 rg"));
+    assert!(color.contains("0 1 0 rg"));
+}
+
+#[test]
+fn draft_ignores_drawings_beyond_the_last_cell_before_counting_pages() {
+    let workbook =
+        drawing_book(r#"<pageSetup draft="1"/><rowBreaks><brk id="2" man="1"/></rowBreaks>"#);
+    let options = PdfOptions::default().sheets([SheetId(0)]).max_pages(1);
+    let export = workbook.export_pdf(&options).unwrap();
+    assert_eq!(export.page_sources, [(SheetId(0), 0)]);
+    let content = page_stream(&mut export.bytes.as_slice());
+    assert_eq!(text(&String::from_utf8_lossy(&export.bytes), &content), "5");
+}
+
+#[test]
+fn only_comments_still_warn_on_the_first_sheet_page() {
     let workbook = book(
         r#"<printOptions headings="1"/><pageSetup blackAndWhite="1" draft="1" cellComments="atEnd" errors="blank"/>"#,
     );
     let pdf = workbook.export_pdf(&PdfOptions::default()).unwrap();
-    for name in [
-        "black_and_white_unsupported",
-        "draft_unsupported",
-        "headings_unsupported",
-        "cell_comments_unsupported",
-        "print_errors_unsupported",
-    ] {
-        let pages: Vec<_> = pdf
-            .warnings
-            .iter()
-            .filter(|warning| pdf_warning_kind_name(&warning.kind) == name)
-            .map(|warning| warning.page)
-            .collect();
-        assert_eq!(pages, [Some(0), Some(2)], "{name}");
-    }
+    let warnings: Vec<_> = pdf
+        .warnings
+        .iter()
+        .map(|warning| (warning.page, pdf_warning_kind_name(&warning.kind)))
+        .filter(|(_, name)| !name.starts_with("font_"))
+        .collect();
+    let comments = "cell_comments_unsupported";
+    assert_eq!(warnings, [(Some(0), comments), (Some(2), comments)]);
+}
+
+#[test]
+fn omitted_and_explicit_default_print_options_produce_identical_pdf_bytes() {
+    let options = PdfOptions::default();
+    let plain = book("").export_pdf(&options).unwrap();
+    let explicit = book(
+        r#"<printOptions headings="0"/><pageSetup blackAndWhite="0" draft="0" errors="displayed"/>"#,
+    )
+    .export_pdf(&options)
+    .unwrap();
+    assert_eq!(plain.bytes, explicit.bytes);
 }
 
 #[test]

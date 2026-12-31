@@ -74,9 +74,11 @@ pub use print_header_footer::{PrintPageHeaderFooter, render_print_header_footer}
 #[doc(hidden)]
 pub use print_layout::{printed_range, worksheet_print_ranges_from_a1};
 pub use print_layout::{select_print_worksheet, with_print_layout_input, worksheet_print_ranges};
-pub use print_page::{PrintPageBands, compose_print_page, paper_size_pixels, track_sizes_pt};
 #[doc(hidden)]
-pub use print_page::{compose_print_page_with_links, hyperlink_rect};
+pub use print_page::{
+    PrintHeadings, compose_print_page_with_links, compose_print_page_with_settings, hyperlink_rect,
+};
+pub use print_page::{PrintPageBands, compose_print_page, paper_size_pixels, track_sizes_pt};
 pub use region::{viewport_for_range, viewport_for_used_range, viewport_for_used_range_within};
 pub use text_runs::{TextPiece, has_right_to_left, run_pieces, wrap_run_lines};
 
@@ -944,6 +946,42 @@ where
     F: FnMut(&SheetChart) -> Result<R, RenderError>,
     R: Into<Arc<ChartSpace>>,
 {
+    build_print_range_with_setup(
+        wb,
+        sheet,
+        viewport,
+        geometry,
+        metrics,
+        gridlines,
+        include_hidden_spans,
+        None,
+        pictures,
+        text_runs,
+        resolver,
+        formats,
+    )
+}
+
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn build_print_range_with_setup<F, R>(
+    wb: &Workbook,
+    sheet: SheetId,
+    viewport: &Viewport,
+    geometry: &GridGeometry,
+    metrics: &PrintMetrics,
+    gridlines: bool,
+    include_hidden_spans: bool,
+    setup: Option<&xlsx_parse::SheetPageSetup>,
+    pictures: &[SheetPicture],
+    text_runs: Option<&CellTextRuns<'_>>,
+    resolver: F,
+    formats: impl FnOnce(&[Range<u32>], &[Range<u32>]) -> CellFormats,
+) -> Result<DisplayList, RenderError>
+where
+    F: FnMut(&SheetChart) -> Result<R, RenderError>,
+    R: Into<Arc<ChartSpace>>,
+{
     render_frame(
         wb,
         sheet,
@@ -952,6 +990,7 @@ where
         pictures,
         resolver,
         Some((metrics, gridlines)),
+        setup,
         Some(geometry),
         include_hidden_spans,
         None,
@@ -1036,6 +1075,7 @@ where
         pictures,
         resolver,
         print,
+        None,
         geometry,
         true,
         max_cells,
@@ -1054,6 +1094,7 @@ fn render_frame<F, R>(
     pictures: &[SheetPicture],
     mut resolver: F,
     print: Option<(&PrintMetrics, bool)>,
+    setup: Option<&xlsx_parse::SheetPageSetup>,
     geometry: Option<&GridGeometry>,
     include_hidden_spans: bool,
     max_cells: Option<u64>,
@@ -1333,31 +1374,40 @@ where
         }
     }
 
-    emit_inherited_borders(
-        &mut commands,
-        sheet_ref,
-        &mut fx,
-        &rows,
-        &cols,
-        &merge_index,
-        geom,
-    );
-    for (&(at, _), xf) in anchors.iter().zip(&anchor_xfs) {
-        let Some(border) = &xf.border else {
-            continue;
-        };
-        emit_borders(
+    let draft = setup.is_some_and(|setup| setup.draft);
+    if !draft {
+        emit_inherited_borders(
             &mut commands,
-            geom,
+            sheet_ref,
+            &mut fx,
             &rows,
             &cols,
             &merge_index,
-            &mut fx,
-            at,
-            border,
+            geom,
         );
+        for (&(at, _), xf) in anchors.iter().zip(&anchor_xfs) {
+            let Some(border) = &xf.border else {
+                continue;
+            };
+            emit_borders(
+                &mut commands,
+                geom,
+                &rows,
+                &cols,
+                &merge_index,
+                &mut fx,
+                at,
+                border,
+            );
+        }
     }
 
+    let error_text = match setup.and_then(|setup| setup.errors.as_deref()) {
+        Some("blank") => Some(""),
+        Some("dash") => Some("--"),
+        Some("NA") => Some("#N/A"),
+        _ => None,
+    };
     let picture_cells = picture::picture_cells(pictures);
     for (&(at, cell), xf) in anchors.iter().zip(&anchor_xfs) {
         if changed_ghost_cells.contains(&(at.row, at.col)) || picture_cells.contains(&at) {
@@ -1375,7 +1425,7 @@ where
             &text_color,
         );
         let hyperlink_only = primary.is_none();
-        let Some((text, color, parts)) = primary.or_else(|| {
+        let Some((mut text, color, parts)) = primary.or_else(|| {
             hyperlink
                 .filter(|link| link.range.start == at)
                 .and_then(|link| link.display.clone())
@@ -1384,6 +1434,14 @@ where
         }) else {
             continue;
         };
+        if matches!(cell.value, CellValue::Error { .. })
+            && let Some(replacement) = error_text
+        {
+            if replacement.is_empty() {
+                continue;
+            }
+            text = replacement.into();
+        }
         let use_link_style =
             hyperlink.is_some() && styles.font_for(cell.style.unwrap_or(0)).is_none();
         let color = if use_link_style {
@@ -1698,22 +1756,28 @@ where
         emit_ghost(&mut commands, ghost, bx, font, align);
     }
 
+    if setup.is_some_and(|setup| setup.black_and_white) {
+        print_monochrome(&mut commands);
+    }
     let mut charts = Vec::new();
     let mut pictures =
         picture::PictureLayer::new(pictures, geom, &paint_viewport, frozen_rows, frozen_cols);
+    // A picture in a cell is its value: draft quality leaves out what lies over the cells.
     pictures.paint_cells(&changed_ghost_cells, &mut commands);
-    chart::render_charts(
-        sheet_ref,
-        geom,
-        &paint_viewport,
-        frozen_rows,
-        frozen_cols,
-        &mut commands,
-        &mut charts,
-        &mut resolver,
-        &mut |chart, commands| pictures.paint_below(chart, commands),
-    )?;
-    pictures.paint_rest(&mut commands);
+    if !draft {
+        chart::render_charts(
+            sheet_ref,
+            geom,
+            &paint_viewport,
+            frozen_rows,
+            frozen_cols,
+            &mut commands,
+            &mut charts,
+            &mut resolver,
+            &mut |chart, commands| pictures.paint_below(chart, commands),
+        )?;
+        pictures.paint_rest(&mut commands);
+    }
 
     if let Some(x) = cols.divider {
         commands.push(DrawCmd::Line {
@@ -1751,6 +1815,24 @@ where
         charts,
         truncated: rows.truncated,
     })
+}
+
+fn print_monochrome(commands: &mut Vec<DrawCmd>) {
+    let black: Arc<str> = TEXT_COLOR.into();
+    commands.retain_mut(|command| {
+        match command {
+            DrawCmd::FillRect { .. } | DrawCmd::PatternFill { .. } => return false,
+            DrawCmd::Line { color, .. } => *color = black.clone(),
+            DrawCmd::Text { color, runs, .. } => {
+                *color = black.clone();
+                for run in runs {
+                    run.color = None;
+                }
+            }
+            _ => {}
+        }
+        true
+    });
 }
 
 /// paint one pending edit inside a cell box.

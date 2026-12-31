@@ -88,7 +88,7 @@ use xlsx_render::scaled;
 use xlsx_render::{
     CellFormats, ChartRegion, ChartResize, DisplayList, GhostEdit, GridGeometry, PrintMetrics,
     RenderError, Viewport, build_display_list_with_geometry_and_formats,
-    build_print_range_with_geometry, chart_at_point, display_text, display_viewport_with_geometry,
+    build_print_range_with_setup, chart_at_point, display_text, display_viewport_with_geometry,
     moved_chart_anchor, resized_chart_anchor, resolve_chart_anchor,
     visible_merged_ranges_with_geometry,
 };
@@ -4476,7 +4476,7 @@ impl Workbook {
         range: CellRange,
         metrics: &PrintMetrics,
         gridlines: bool,
-        plan: Option<&PrintSheet>,
+        plan: Option<(&PrintSheet, &xlsx_parse::SheetPageSetup)>,
     ) -> Result<DisplayList> {
         validate_cell_ref(range.start)?;
         validate_cell_ref(range.end)?;
@@ -4487,7 +4487,7 @@ impl Workbook {
         let sheet_ref = self.sheet(sheet)?;
         let standalone;
         let prepared = match plan {
-            Some(prepared) => prepared,
+            Some((prepared, _)) => prepared,
             None => {
                 standalone =
                     self.prepare_print_sheet(sheet, sheet_ref, metrics, self.sheet_pictures(sheet));
@@ -4521,7 +4521,7 @@ impl Workbook {
             (result, _) => (&prepared.geometry, result?),
         };
         let include_hidden_spans = plan.is_none();
-        let mut frame = build_print_range_with_geometry(
+        let mut frame = build_print_range_with_setup(
             &self.model,
             sheet,
             &viewport,
@@ -4529,10 +4529,11 @@ impl Workbook {
             metrics,
             gridlines,
             include_hidden_spans,
+            plan.map(|(_, setup)| setup),
             &prepared.pictures,
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&sheet_ref.name, chart),
-            |rows, cols| self.print_formats(sheet, sheet_ref, rows, cols),
+            |rows, cols| self.print_formats(sheet, sheet_ref, rows, cols, plan.is_some()),
         )
         .map_err(Error::from)?;
         if gridlines {
@@ -4548,13 +4549,15 @@ impl Workbook {
         sheet_ref: &Sheet,
         rows: &[Range<u32>],
         cols: &[Range<u32>],
+        pdf: bool,
     ) -> CellFormats {
         if sheet_ref.conditional_formats.is_empty() {
             return CellFormats::new();
         }
         let mut slot = self.print_cache.lock().unwrap_or_else(|e| e.into_inner());
         let cache = slot.get_or_insert_default();
-        if let Some(package) = &self.source_package
+        if !pdf
+            && let Some(package) = &self.source_package
             && let Some(&Some(origin)) = self.preserved.origins.get(sheet.0 as usize)
             && *cache.suppress_formats.entry(origin).or_insert_with(|| {
                 let setup = match package.materialized() {

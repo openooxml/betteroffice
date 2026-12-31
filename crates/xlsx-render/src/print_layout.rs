@@ -49,7 +49,7 @@ pub fn worksheet_print_ranges(
 
 /// The ranges Excel prints. Without a print area they go from A1 to the last cell, picture or
 /// chart that shows something. `pictures` lie where the sheet shows them now, not where its file
-/// left them.
+/// left them; without these no drawing counts, as in draft quality.
 #[doc(hidden)]
 pub fn worksheet_print_ranges_from_a1(
     source: Option<(&PreservedPackage, usize)>,
@@ -57,9 +57,12 @@ pub fn worksheet_print_ranges_from_a1(
     geometry: &GridGeometry,
     shown: Option<CellRange>,
     ranges: SheetPrintRanges,
-    pictures: &[SheetPicture],
+    pictures: Option<&[SheetPicture]>,
 ) -> Result<SheetPrintRanges, String> {
-    let drawn = drawing_range(source, sheet, geometry, Some(pictures))?;
+    let drawn = match pictures {
+        Some(_) => drawing_range(source, sheet, geometry, pictures)?,
+        None => None,
+    };
     Ok(print_ranges(shown, drawn, ranges, true))
 }
 
