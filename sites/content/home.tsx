@@ -254,13 +254,7 @@ export function Contract({ file }: { file: File }) {
       licence,
       {
         q: "Is this the editor from docx-editor.dev?",
-        a: (
-          <p>
-            No. That is a separate project by EigenPal Inc. Our DOCX engine is written in Rust; the design of the API and
-            portions of the TypeScript packages derive from EigenPal&rsquo;s Apache-2.0 editor, version 1.9.0, and the{" "}
-            <a href={`${REPO}/blob/main/THIRD-PARTY-NOTICES.md`}>notices</a> say so.
-          </p>
-        ),
+        a: <p>No. BetterOffice uses its own DOCX engine written in Rust. The editor at docx-editor.dev is a separate project.</p>,
       },
       fonts,
     ],
