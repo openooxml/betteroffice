@@ -450,7 +450,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
     const saved = await save();
     if (!partBase || !opened || !current) return saved;
-    const { headerFooterList, lackingReferences, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
+    const { headerFooterList, lackingReferences, listedSections, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
     // The file may hold a part that came or went while it was written.
     const after = session.part_metadata_json(), late = after === metadata ? undefined : JSON.parse(after) as ResidentPartMetadata;
     for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
@@ -463,7 +463,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       : [...document.content.map(block => block.type === 'paragraph' ? block.sectionProperties : undefined), document.finalSectionProperties];
     const removed = same ? removedHeadersFooters(partBase.package, current, () => openedSections(partBase!), storyOf, hasStory) : new Set<string>();
     if (same) for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
-    const lacking = same && early ? lackingReferences(sections.slice(0, -1), new Map(shown.map(({ id, properties }) => [id, properties])),
+    const lacking = same && early ? lackingReferences(sections.slice(0, -1), listedSections(shownBody!),
       added, id => hasStory(storyOf(id))) : null;
     if (!lacking && !missingHeadersFooters(saved, opened).size) return removed.size ? withoutMissingHeadersFooters(saved, new Set(), removed) : saved;
     const unopened = new Set([...(same && early ? sections : readSections()).flatMap(({ authored }) => named(authored)),

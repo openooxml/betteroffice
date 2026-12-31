@@ -206,6 +206,18 @@ export function removedHeadersFooters(
 }
 
 /**
+ * What `body` lists for its sections, by the id of the paragraph that closes each. In a text that ended in a section break when it was opened,
+ * the last one listed stands for the end of the text as well: a reference the end names too is not that section's own.
+ */
+export function listedSections({ sections, finalSectionProperties }: ResidentPartMetadata['body']): Map<string | undefined, SectionProperties> {
+  const own = (properties: SectionProperties): SectionProperties => {
+    const keep = (key: keyof SectionReferences) => properties[key]?.filter(({ rId }) => !finalSectionProperties?.[key]?.some(ref => ref.rId === rId));
+    return { ...properties, headerReferences: keep('headerReferences'), footerReferences: keep('footerReferences') };
+  };
+  return new Map((sections ?? []).map(({ id, properties }, index, all) => [id, index === all.length - 1 ? own(properties) : properties]));
+}
+
+/**
  * For each of `sections`, in order: the references to the `added` headers and footers that `shown` gives it by the id of the paragraph that
  * closes it and that its own settings lack. A header a section takes over from the one before stays taken over. Null when no section lacks one.
  */

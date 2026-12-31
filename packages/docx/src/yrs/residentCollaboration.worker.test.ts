@@ -1350,6 +1350,22 @@ test('in a shared document that ends in a section break the last marked section 
   } finally { page.session.dispose(); }
 }, TIMEOUT);
 
+for (const variant of ['default', 'first'] as const) for (const writes of [false, true]) test(`a ${variant} header at the end of a text that ended in a section break stays there${writes ? ' once somebody writes behind it' : ''}`, async () => {
+  const bytes = documentBytes(undefined, ['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  const server = await openServer(bytes), page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const { engine } = page, two = engine.paragraphs('body')[1]!.paraId;
+    if (writes) engine.splitParagraph({ story: 'body', paraId: two, offset: 11 });
+    expect((await page.session.submit('ensurePart' as 'insertText', { kind: 'header', section: 'final', variant, page: 0, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    for (const file of [new Uint8Array((await page.client.save({ comments: [] })).bytes), (await saveYrsDocx(server)).bytes]) {
+      const xml = new TextDecoder().decode(unzipContainer(file)['word/document.xml']);
+      expect(closingParagraphs(xml).map(({ ids }) => ids)).toEqual([[], []]);
+      expect([xml.split('<w:headerReference ').length - 1, xml.includes('<w:titlePg')]).toEqual([1, false]);
+    }
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
 test('in a document that ends in a section break a first page header and a page width a colleague sets at the same time both stay', async () => {
   const bytes = documentBytes(undefined, ['Section one', 'Section two'].map(text => `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
   for (const [first, second] of [[9292, 9293], [9293, 9292]] as const) {

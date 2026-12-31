@@ -20,7 +20,7 @@ import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { fieldsInChangesSessions } from './fieldsInChanges';
-import { correctedHeadersFooters, headerFooterList, lackingReferences, removedHeadersFooters } from './headerFooterSave';
+import { correctedHeadersFooters, headerFooterList, lackingReferences, listedSections, removedHeadersFooters } from './headerFooterSave';
 import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
@@ -959,7 +959,7 @@ function headerFooterChanges(session: YrsSession, source: Document, listed: Resi
     headers: listed.headers && new Map(listed.headers), footers: listed.footers && new Map(listed.footers),
   }, () => authoredSections(source), storyOf, hasStory);
   const lacking = added.size ? lackingReferences((session.listSections?.() ?? []).slice(0, -1),
-    new Map(listed.body.sections?.map(({ id, properties }) => [id, properties])), added, (rId) => hasStory(storyOf(rId))) : null;
+    listedSections(listed.body), added, (rId) => hasStory(storyOf(rId))) : null;
   return removed.size || lacking ? { removed, lacking } : null;
 }
 

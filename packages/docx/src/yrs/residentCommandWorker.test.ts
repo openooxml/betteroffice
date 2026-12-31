@@ -2517,9 +2517,12 @@ test('a document that ends in a section break takes a header by its page only, a
     for (const command of ['openPart', 'ensurePart', 'removePart'] as const) for (const section of [two, 'final']) {
       expect((await client.edit(intent(++seq, 0, command, target(section)))).outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
     }
-    expect((await client.edit(intent(++seq, 0, 'ensurePart', target(two, { page: 1 })))).outcomes[0]?.status).toBe('applied');
+    const added = await client.edit(intent(++seq, 0, 'ensurePart', target(two, { page: 1 })));
+    expect(added.outcomes[0]?.status).toBe('applied');
+    const first = await client.edit(intent(++seq, added.version, 'ensurePart', target(engine.paragraphs('body')[0]!.paraId, { page: 0, variant: 'first' })));
+    expect(first.outcomes[0]?.status).toBe('applied');
     const { marks } = await savedParts(client);
-    expect(marks.map(mark => mark.split('<w:headerReference').length - 1)).toEqual([0, 1, 1]);
+    expect(marks.map(mark => Array.from(mark.matchAll(/<w:headerReference w:type="(\w+)"|<w:(titlePg)/g), match => match[1] ?? match[2]))).toEqual([['first', 'titlePg'], ['default'], ['default']]);
     expect(marks[2]).toContain('r:id="rIdHeader"');
   } finally { client.destroy(); }
 }, TIMEOUT);
