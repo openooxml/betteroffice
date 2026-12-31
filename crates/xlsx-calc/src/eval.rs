@@ -21,6 +21,7 @@ use crate::functions::criteria_index::CriteriaCache;
 use crate::functions::math::fifteen;
 use crate::graph::{DepGraph, formula_source};
 use crate::lexer::{SheetSpan, TokKind, lex_for_evaluation};
+use crate::locale::FormulaLocale;
 use crate::parser::{BinaryOp, Expr, UnaryOp, parse_released_definition, parse_with_sheet_span};
 use crate::reference::table_rect;
 
@@ -235,6 +236,12 @@ pub(crate) trait HeldCells {
 }
 
 impl<'a> EvalContext<'a> {
+    /// the language besides English that criteria are read in, and whether it
+    /// comes before English.
+    pub(crate) fn text_language(&self) -> Option<(&'static FormulaLocale, bool)> {
+        self.currency_coercion.language()
+    }
+
     #[cfg(test)]
     pub(crate) fn criteria_index_enabled(&self) -> bool {
         self.shared_budget
@@ -1676,6 +1683,9 @@ fn parse_mixed_fraction(s: &str) -> Option<f64> {
 /// a text time — `"0:15"`, `"12:30:45"`, either with a meridiem — as the
 /// fraction of a day excel coerces it to.
 pub(crate) fn parse_clock(s: &str) -> Option<f64> {
+    if !s.contains(':') {
+        return None;
+    }
     let (body, pm) = match s.to_ascii_uppercase() {
         upper if upper.ends_with("AM") => (s[..s.len() - 2].trim_end(), Some(false)),
         upper if upper.ends_with("PM") => (s[..s.len() - 2].trim_end(), Some(true)),

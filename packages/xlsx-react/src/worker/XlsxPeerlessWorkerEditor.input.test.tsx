@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock,
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
 import * as xlsx from '@betteroffice/xlsx';
-import { formatConventions } from '../formatLocale';
+import { formatConventions, useInputConventions } from '../formatLocale';
 import { en, type LocaleStrings, type Translations } from '@betteroffice/xlsx-i18n';
 import { systemAutosaveTimers } from '../../../../shared/autosave/autosave';
 import { initWasm } from '../../../xlsx/src/wasm/loader';
@@ -17,11 +17,12 @@ import { MOUNTED } from '../__fixtures__/mounted';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
-const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react');
+const { act, cleanup, fireEvent, render, renderHook, waitFor } = await import('@testing-library/react');
 const restorers: (() => void)[] = [];
 let frames: Map<number, FrameRequestCallback>;
 let nextFrame = 0;
 let sessionToDispose: xlsx.WorkbookSession | undefined;
+let sized = true;
 
 beforeAll(async () => {
   await initWasm(await readFile(new URL('../../../xlsx/src/wasm/generated/xlsx_wasm_bg.wasm', import.meta.url)));
@@ -40,9 +41,10 @@ beforeEach(() => {
     globalThis.cancelAnimationFrame = cancel;
     globalThis.ResizeObserver = resize;
   });
+  sized = true;
   for (const [key, value] of [['clientWidth', 800], ['clientHeight', 600]] as const) {
     const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, key);
-    Object.defineProperty(HTMLElement.prototype, key, { configurable: true, get: () => value });
+    Object.defineProperty(HTMLElement.prototype, key, { configurable: true, get: () => sized ? value : 0 });
     restorers.push(() => {
       if (original) Object.defineProperty(HTMLElement.prototype, key, original);
       else Reflect.deleteProperty(HTMLElement.prototype, key);
@@ -225,6 +227,48 @@ it('uses formatLocale for typing, the grid and F2 while workbook reads stay inva
   await waitFor(() => expect(formula.value).toBe('1234.56'));
   expect(ready).toHaveBeenCalledTimes(1);
   expect(await read()).toBe('1234.56');
+});
+
+it('names English after another formula language in the same file only', () => {
+  const [first, second] = [new Uint8Array(1), new Uint8Array(1)];
+  const { result, rerender } = renderHook(
+    ({ language, file }: { language?: string; file: Uint8Array }) => useInputConventions(undefined, language, file),
+    { initialProps: { language: 'nl', file: first } as { language?: string; file: Uint8Array } });
+  expect(result.current?.formulaLocale).toBe('nl');
+  rerender({ file: first });
+  expect(result.current?.formulaLocale).toBe('en');
+  for (const file of [second, first]) {
+    rerender({ file });
+    expect(result.current).toBeUndefined();
+  }
+});
+
+it('reads conditions in formulaLocale from opening on, without a size, and in English after it', async () => {
+  const book = xlsx.openWorkbook(await workbook(false));
+  book.editCell(0, 0, 3, '=COUNTIF(A1:B1,">1,5")');
+  const bytes = book.save();
+  book.dispose();
+  const open = spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async (file, options) => {
+    sized = true;
+    return sessionToDispose = await createTestWorkbookSession(file as Uint8Array, undefined, options);
+  });
+  restorers.push(() => open.mockRestore());
+  sized = false;
+  const ready = mock((_api: XlsxAsyncEditorApi) => {});
+  const view = render(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} formulaLocale="nl" />);
+  await waitFor(async () => {
+    await flushFrames();
+    expect(ready).toHaveBeenCalledTimes(1);
+  }, MOUNTED);
+  expect(open.mock.calls[0][1]?.initialViewport).toBeUndefined();
+  const count = async () => {
+    const read = await ready.mock.calls[0][0].readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'D1' } }] });
+    return read.ok && read.ranges[0].cells[0][0].displayText;
+  };
+  expect(await count()).toBe('1');
+  view.rerender(<XlsxWorkerEditor backend="peerless" file={bytes} onReady={ready} />);
+  await enter(view, '3');
+  await waitFor(async () => expect(await count()).toBe('0'));
 });
 
 it('types and shows Dutch formulas with formulaLocale while the workbook keeps English', async () => {

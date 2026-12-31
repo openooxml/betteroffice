@@ -24,6 +24,8 @@ import { xlsxSessionPaint, xlsxSessionPaintEnabled, xlsxSessionPaintOf,
 
 interface SessionWorkbookOptions {
   backend: 'legacy' | 'peerless';
+  /** The language formulas are shown in when the workbook opens. */
+  formulaLocale?: () => string | undefined;
   initialViewport?: () => OpenWorkbookSessionOptions['initialViewport'];
 }
 
@@ -426,8 +428,10 @@ export function usePeerlessSessionWorkbook(
           },
         };
         opening = true;
+        const formulaLocale = latest.current.options.formulaLocale?.();
         const session = await editableWorkbookSessionBackend.open(props.file!, {
           signal: controller.signal, png: false, includeEditState: true,
+          ...formulaLocale && { formulaLocale },
           ...(xlsxSessionPaintEnabled() ? { [xlsxSessionPaint]: true } : {}),
           ...(collaboration ? { collaborative: true,
             clientId: collaborationClientId, initialUpdate: collaborationInitialUpdate?.slice() } : {}),

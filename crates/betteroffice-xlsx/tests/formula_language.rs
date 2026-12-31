@@ -200,6 +200,8 @@ fn the_function_names_say_which_language_a_formula_is_in() {
         "=MAX(A1=TRUE,10,2)",
         "=IF(MAX(1,5)>2,3)",
         "=_xlfn.CONCAT(A1*2,0)",
+        "=_xlfn.STDEV.S(1,5)",
+        "=_xlfn._xll.FOO(1,5)",
     ] {
         assert_eq!(delocalize_formula(typed, "nl"), typed);
     }
