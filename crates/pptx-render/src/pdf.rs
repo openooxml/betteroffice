@@ -773,6 +773,18 @@ impl SlidePaint<'_> {
             self.warn(PdfWarningKind::Other);
             return;
         }
+        if let Some(fitted) = crate::fitted::fitted_run(self.fonts, run, line.baseline) {
+            let first_op = self.ops.len();
+            let first_index = self.reading_index;
+            if self.fitted_text(run, font, color, &fitted).is_none() {
+                self.ops.truncate(first_op);
+                self.reading_index = first_index;
+                self.warn(PdfWarningKind::TextUnmapped);
+                return;
+            }
+            self.decorations(run, line, color);
+            return;
+        }
         let size = run.font_size_px * PT;
         let Some(origin_x) = run
             .glyphs
@@ -823,6 +835,75 @@ impl SlidePaint<'_> {
         }));
         self.reading_index += 1;
         self.decorations(run, line, color);
+    }
+
+    fn fitted_text(
+        &mut self,
+        run: &PositionedTextRun,
+        font: PdfFontId,
+        color: Color,
+        fitted: &[crate::fitted::FittedGlyph],
+    ) -> Option<()> {
+        let face = FontId::from_u32(run.font_id);
+        let scale = self.fonts.advance_scale(face).ok()?;
+        for piece in fitted.chunk_by(|a, b| a.source.piece == b.source.piece) {
+            let first = &piece[0];
+            let text = run.text.get(first.source.piece.clone())?;
+            let stretch = scale * first.stretch;
+            let origin = Point {
+                x: first.x * PT,
+                y: first.y * PT,
+            };
+            let shift = origin.x - origin.x * stretch;
+            if !shift.is_finite() || !origin.y.is_finite() || stretch <= 0.0 {
+                return None;
+            }
+            let mut glyphs = Vec::with_capacity(piece.len());
+            for glyph in piece {
+                let x = (glyph.x - first.x) * PT / stretch;
+                let y = (glyph.y - first.y) * PT;
+                let advance = glyph.source.advance * PT / stretch;
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || !advance.is_finite()
+                    || !text.is_char_boundary(glyph.source.cluster)
+                {
+                    return None;
+                }
+                glyphs.push(Glyph {
+                    id: u16::try_from(glyph.glyph_id).ok()?,
+                    x,
+                    y,
+                    advance,
+                });
+            }
+            let clusters = glyph_clusters(piece.iter().map(|g| g.source.cluster), text.len());
+            let level = bidi_paragraphs(text, BaseDirection::Auto)
+                .first()
+                .map_or(0, |paragraph| paragraph.base_level & 1);
+            if stretch != 1.0 {
+                let matrix = PdfAffine([stretch, 0.0, 0.0, 1.0, shift, 0.0]);
+                self.ops.push(Op::PushState);
+                self.ops.push(Op::Transform(matrix));
+            }
+            self.ops.push(Op::GlyphRun(GlyphRun {
+                font,
+                size: run.font_size_px * PT,
+                origin,
+                glyphs,
+                clusters,
+                text: text.to_owned(),
+                level,
+                paint: PdfPaint::Solid(color),
+                mode: TextMode::Fill,
+                reading_index: self.reading_index,
+            }));
+            self.reading_index += 1;
+            if stretch != 1.0 {
+                self.ops.push(Op::PopState);
+            }
+        }
+        Some(())
     }
 
     fn decorations(&mut self, run: &PositionedTextRun, line: &PositionedTextLine, color: Color) {
@@ -1061,21 +1142,8 @@ impl LinkBounds {
     }
 }
 
-fn utf16_to_byte(text: &str) -> Vec<usize> {
-    let mut offsets = vec![0usize; text.encode_utf16().count() + 1];
-    let mut utf16 = 0usize;
-    for (byte, character) in text.char_indices() {
-        for _ in 0..character.len_utf16() {
-            offsets[utf16] = byte;
-            utf16 += 1;
-        }
-    }
-    offsets[utf16] = text.len();
-    offsets
-}
-
 fn clusters_for(run: &PositionedTextRun) -> Vec<Cluster> {
-    let offsets = utf16_to_byte(&run.text);
+    let offsets = crate::fitted::utf16_to_byte(&run.text);
     let text_len = run.text.len();
     let byte_of = |glyph: &crate::display_list::PositionedGlyph| -> usize {
         let offset = glyph.cluster.saturating_sub(run.start) as usize;
@@ -1086,37 +1154,41 @@ fn clusters_for(run: &PositionedTextRun) -> Vec<Cluster> {
         }
         byte
     };
-    let starts: Vec<usize> = run.glyphs.iter().map(byte_of).collect();
-    let mut distinct: Vec<usize> = starts.clone();
-    distinct.sort_unstable();
-    distinct.dedup();
-    let mut ends: HashMap<usize, usize> = HashMap::with_capacity(distinct.len());
-    for (index, &start) in distinct.iter().enumerate() {
-        let next = distinct.get(index + 1).copied().unwrap_or(text_len);
-        ends.insert(start, next);
-    }
-    let mut clusters = Vec::new();
-    let mut used = HashMap::<usize, usize>::new();
-    let mut before = 0u32;
-    let mut index = 0usize;
-    while index < run.glyphs.len() {
-        let start = starts[index];
-        let mut end = index + 1;
-        while end < run.glyphs.len() && starts[end] == start {
-            end += 1;
-        }
-        let mut text_end = *ends.get(&start).unwrap_or(&text_len);
-        if let Some(&seen) = used.get(&start) {
-            text_end = seen;
-        } else {
-            used.insert(start, start);
+    glyph_clusters(run.glyphs.iter().map(byte_of), text_len)
+}
+
+fn glyph_clusters(starts: impl Iterator<Item = usize>, text_len: usize) -> Vec<Cluster> {
+    let mut clusters: Vec<Cluster> = Vec::with_capacity(starts.size_hint().0);
+    for (index, start) in starts.enumerate() {
+        let index = index as u32;
+        let start = start as u32;
+        if let Some(last) = clusters.last_mut().filter(|c| c.text.start == start) {
+            last.glyphs.end = index + 1;
+            continue;
         }
         clusters.push(Cluster {
-            glyphs: before..(index as u32 + (end - index) as u32),
-            text: (start as u32)..(text_end as u32),
+            glyphs: index..index + 1,
+            text: start..start,
         });
-        before = end as u32;
-        index = end;
+    }
+    let mut end = text_len as u32;
+    if clusters
+        .windows(2)
+        .all(|c| c[0].text.start < c[1].text.start)
+    {
+        for cluster in clusters.iter_mut().rev() {
+            cluster.text.end = end;
+            end = cluster.text.start;
+        }
+    } else {
+        let mut first = vec![None; text_len + 1];
+        for (index, cluster) in clusters.iter().enumerate() {
+            first[cluster.text.start as usize].get_or_insert(index);
+        }
+        for index in first.into_iter().rev().flatten() {
+            clusters[index].text.end = end;
+            end = clusters[index].text.start;
+        }
     }
     clusters
 }
@@ -1839,6 +1911,212 @@ mod tests {
                 warning(Some(0), PdfWarningKind::OpUnsupported),
             ]
         );
+    }
+
+    fn text_ops(fonts: &FontStore, run: &PositionedTextRun) -> Vec<Op> {
+        let mut builder = PdfBuilder::new();
+        let mut paint = paint(&mut builder, fonts);
+        paint.text_run(run, &line("", 0, 20.0));
+        assert!(paint.builder.warnings().is_empty());
+        paint.ops
+    }
+
+    #[test]
+    fn fitted_letters_match_raster_positions_and_widths() {
+        let mut fonts = FontStore::new();
+        let mono = include_bytes!("../../../packages/fonts/assets/LiberationMono-Regular.ttf");
+        let font = fonts.register_slice(mono).unwrap();
+        let mut run = run("il1.a", 7);
+        run.font_size_px = 8.0 * f32::from(fonts.metrics(font).unwrap().units_per_em)
+            / fonts.advance_width(font, 'i').unwrap().unwrap();
+        run.x = 40.0;
+        run.baseline_offset_px = 3.0;
+        run.underline = true;
+        run.strike = Some("sngStrike".into());
+        for glyph in &mut run.glyphs {
+            glyph.x += run.x;
+            glyph.advance = 8.0;
+        }
+        let ops = text_ops(&fonts, &run);
+        let mut ops = ops.iter();
+        let expected = [
+            (40.0, 10.0),
+            (50.0, 10.0),
+            (61.0, 8.0),
+            (71.0, 8.0),
+            (80.0, 10.0),
+        ];
+        for (index, (x, width)) in expected.into_iter().enumerate() {
+            let (scale, shift) = if width == 10.0 {
+                assert_eq!(ops.next(), Some(&Op::PushState));
+                let Some(Op::Transform(matrix)) = ops.next() else {
+                    panic!("expected horizontal stretch")
+                };
+                let [scale, b, c, d, shift, f] = matrix.0;
+                assert_eq!([b, c, d, f], [0.0, 0.0, 1.0, 0.0]);
+                (scale, shift)
+            } else {
+                (1.0, 0.0)
+            };
+            let Some(Op::GlyphRun(piece)) = ops.next() else {
+                panic!("expected letter")
+            };
+            assert_eq!(piece.reading_index, index as u32);
+            assert_eq!(piece.text, run.text[index..index + 1]);
+            assert_eq!(piece.glyphs.len(), 1);
+            assert_eq!(piece.clusters[0].text, 0..1);
+            let glyph = &piece.glyphs[0];
+            let left = (piece.origin.x + glyph.x) * scale + shift;
+            assert!((left - x * PT).abs() < 1e-4);
+            assert!((piece.origin.y + glyph.y - 17.0 * PT).abs() < 1e-4);
+            assert!((scale - width / 8.0).abs() < 1e-4);
+            assert!((glyph.advance * scale - width * PT).abs() < 1e-4);
+            if width == 10.0 {
+                assert_eq!(ops.next(), Some(&Op::PopState));
+            }
+        }
+        for offset in [0.08, -0.3] {
+            let Some(Op::FillPath { path, .. }) = ops.next() else {
+                panic!("expected one decoration across the run")
+            };
+            let y = 17.0 + offset * run.font_size_px;
+            assert_eq!(*path, rect_path([40.0, y, 50.0, 1.0]));
+        }
+        assert!(ops.next().is_none());
+    }
+
+    #[test]
+    fn unfitted_text_keeps_the_original_operation() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut run = run("ab", 7);
+        run.glyphs[0].x_offset = 2.0;
+        run.glyphs[1].y_offset = 19.0;
+        let glyph = |id, x, y| Glyph {
+            id,
+            x,
+            y,
+            advance: 7.5,
+        };
+        let cluster = |start| Cluster {
+            glyphs: start..start + 1,
+            text: start..start + 1,
+        };
+        assert_eq!(
+            text_ops(&fonts, &run),
+            [Op::GlyphRun(GlyphRun {
+                font: PdfFontId(0),
+                size: 12.0,
+                origin: Point { x: 1.5, y: 15.0 },
+                glyphs: vec![glyph(1, 0.0, 0.0), glyph(2, 6.0, -0.75)],
+                clusters: vec![cluster(0), cluster(1)],
+                text: "ab".into(),
+                level: 0,
+                paint: PdfPaint::Solid(parse_color("#000000").unwrap()),
+                mode: TextMode::Fill,
+                reading_index: 0,
+            })]
+        );
+    }
+
+    #[test]
+    fn fitted_ligature_uses_piece_local_utf8_and_the_substitute_pitch() {
+        let mut fonts = FontStore::new();
+        let face = include_bytes!("../../../packages/fonts/assets/Carlito-Regular.ttf");
+        let base = fonts.register_slice(face).unwrap();
+        let metrics = ooxml_text::RequestedLineMetrics {
+            units_per_em: 2048,
+            hhea_ascender: 1900,
+            hhea_descender: -600,
+            hhea_line_gap: 0,
+            east_asian: false,
+            advance_scale: 1.25,
+        };
+        let font = fonts.register_substitute(base, metrics).unwrap();
+        let mut run = run("😀éfi", 7);
+        run.font_id = font.to_u32();
+        run.glyphs.retain(|g| g.glyph_id < 100);
+        run.glyphs[0].advance = 8.0;
+        let shaped = ooxml_text::shape(&fonts, font, "éfi", run.font_size_px, &[]).unwrap();
+        run.width = 10.0 + 1.25 * shaped.iter().map(|g| g.x_advance).sum::<f32>();
+        let ops = text_ops(&fonts, &run);
+        let pieces: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::GlyphRun(piece) => Some(piece),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].text, "😀");
+        assert_eq!(pieces[0].clusters[0].text, 0..4);
+        let second = pieces[1];
+        assert_eq!(second.text, "éfi");
+        assert_eq!(second.clusters.len(), 2);
+        assert_eq!(second.clusters[0].text, 0..2);
+        assert_eq!(second.clusters[1].text, 2..4);
+        assert_eq!(second.clusters[1].glyphs, 1..2);
+        let Op::Transform(matrix) = &ops[ops.len() - 3] else {
+            panic!("expected a stretched second piece")
+        };
+        assert!((matrix.0[0] - 1.25 * 1.25).abs() < 1e-4);
+        let advance = shaped[0].x_advance * PT / 1.25;
+        assert!((second.glyphs[0].advance - advance).abs() < 1e-4);
+        assert!((second.glyphs[1].x - advance).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rtl_text_keeps_logical_text_and_visual_glyph_order() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut run = run("אבג", 7);
+        run.glyphs.retain(|g| g.glyph_id < 100);
+        run.glyphs.reverse();
+        for (glyph, x) in run.glyphs.iter_mut().zip([0.0, 9.0, 18.0]) {
+            glyph.x = x;
+        }
+        let ops = text_ops(&fonts, &run);
+        let [Op::GlyphRun(rtl)] = ops.as_slice() else {
+            panic!("expected a single RTL run")
+        };
+        assert_eq!(rtl.level, 1);
+        assert_eq!(rtl.text, run.text);
+        for (index, range) in [4..6, 2..4, 0..2].into_iter().enumerate() {
+            assert_eq!(rtl.clusters[index].text, range);
+            assert_eq!(rtl.glyphs[index].id, 3 - index as u16);
+            assert_eq!(rtl.glyphs[index].x, index as f32 * 9.0 * PT);
+        }
+    }
+
+    #[test]
+    fn long_fitted_run_emits_each_letter_once() {
+        let mut fonts = FontStore::new();
+        fonts.register_slice(FONT).unwrap();
+        let mut run = run(&"a".repeat(50_000), 7);
+        for glyph in &mut run.glyphs {
+            glyph.advance = 8.0;
+        }
+        let ops = text_ops(&fonts, &run);
+        let mut count = 0;
+        for op in ops {
+            if let Op::GlyphRun(piece) = op {
+                assert_eq!(piece.reading_index, count);
+                assert_eq!(piece.text, "a");
+                assert_eq!(piece.clusters[0].text, 0..1);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 50_000);
+    }
+
+    #[test]
+    fn a_repeated_cluster_maps_its_text_only_once() {
+        let clusters = glyph_clusters([2, 2, 0, 2].into_iter(), 4);
+        assert_eq!(clusters.len(), 3);
+        assert_eq!(clusters[0].glyphs, 0..2);
+        assert_eq!(clusters[0].text, 2..4);
+        assert_eq!(clusters[1].text, 0..2);
+        assert_eq!(clusters[2].text, 2..2);
     }
 
     #[test]
