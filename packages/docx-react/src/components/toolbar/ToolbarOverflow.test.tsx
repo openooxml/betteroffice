@@ -160,7 +160,7 @@ describe('toolbar overflow', () => {
         </DocxCommandProvider>
       );
       expect(screen().queryByTestId('toolbar-more')).toBeNull();
-      resize(60);
+      resize(40);
       const entries = menuItems(openWithKeyboard()).map((item) => item.textContent ?? '');
       expect(['Accept change', 'Reject change'].map((name) => entries.some((entry) => entry.includes(name)))).toEqual([true, true]);
     } finally {
