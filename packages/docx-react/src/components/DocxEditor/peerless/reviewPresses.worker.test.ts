@@ -402,6 +402,37 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
     }
   }, 30_000);
 
+  test('a click into the text ends the way that waits for the editor to go on by itself', async () => {
+    const review = await openReview(line(added(1, 'one') + run(' and ') + added(2, 'two', 'Bob') + run(' and ') + added(3, 'three')), () => {});
+    const { commands } = review.controller;
+    const select = async (range: { story: string; start: object; end: object }) =>
+      (await review.controller.submit({ kind: 'select', payload: { selection: { anchor: { story: range.story, ...range.end }, focus: { story: range.story, ...range.start } } } } as Parameters<typeof review.controller.submit>[0])).ok;
+    try {
+      const { focus: before } = review.selected().workerSelection!;
+      walks(review);
+      for (let turn = 0; turn < 2; turn += 1) await commands.store.execute('reviewNext', null);
+      expect(await commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+      let selected = false;
+      let goOn = () => {};
+      const gate = new Promise<void>(resolve => { goOn = resolve; });
+      review.reveal(async (_target, found) => {
+        const reached = await select(found!);
+        selected = true;
+        await gate;
+        return reached;
+      });
+      commands.goOnReview();
+      await settled(() => selected);
+      const previous = commands.store.execute('reviewPrevious', null);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const { story, ...place } = before;
+      expect(await select({ story, start: place, end: place })).toBe(true);
+      goOn();
+      expect(await previous).toEqual({ ok: true, status: 'noop' });
+      expect(review.selected().workerSelection!.focus).toEqual(before);
+    } finally { await review.close(); }
+  }, 30_000);
+
   test('after a decision the way passes over a change that somebody else decided meanwhile, and ends when none is left', async () => {
     const review = await openReview(line(added(1, 'one') + added(2, 'two', 'Bob') + added(3, 'three', 'Cid')), () => {});
     const { commands } = review.controller;
