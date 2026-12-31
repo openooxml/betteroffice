@@ -196,14 +196,17 @@ export function projectDocxEditState(
   const stored = collapsed && state.storedMarks?.story === range.story && state.storedMarks.paraId === range.start.paraId
     ? state.storedMarks : null;
   const toolbar = withStoredMarks(context ?? engine.selectionContext(range), stored);
-  const defaults = toolbar.paragraphProperties.defaultTextFormatting as { fontSize?: number | { size?: number } } | undefined;
+  const defaults = toolbar.paragraphProperties.defaultTextFormatting as
+    { fontSize?: number | { size?: number }; fontFamily?: { ascii?: string | null; hAnsi?: string | null } | null } | undefined;
   const defaultSize = typeof defaults?.fontSize === 'number' ? defaults.fontSize : defaults?.fontSize?.size;
   const fontSize = toolbar.fontSize ?? (typeof defaultSize === 'number' && Number.isFinite(defaultSize) ? defaultSize : null);
+  // Text of several fonts reads as null too, so only a caret takes the font of its paragraph.
+  const fontFamily = toolbar.fontFamily ?? (collapsed ? defaults?.fontFamily?.ascii ?? defaults?.fontFamily?.hAnsi ?? null : null);
   result.toolbar = toolbar;
   result.storedMarks = stored ? structuredClone(stored) : null;
   result.effectiveFormatting = {
     bold: toolbar.bold, italic: toolbar.italic, underline: toolbar.underline, strike: toolbar.strike,
-    superscript: toolbar.superscript, subscript: toolbar.subscript, fontFamily: toolbar.fontFamily,
+    superscript: toolbar.superscript, subscript: toolbar.subscript, fontFamily,
     fontSizePt: fontSize == null ? null : fontSize / 2, color: toolbar.color, highlight: toolbar.highlight,
     styleId: toolbar.styleId, alignment: toolbar.alignment,
   };

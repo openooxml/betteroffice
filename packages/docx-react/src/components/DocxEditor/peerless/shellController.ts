@@ -249,6 +249,9 @@ export function createPeerlessShellController(initial: Options) {
     const view = snapshot.view;
     const toolbar = view?.editState?.toolbar;
     const choices = normalizeFontFamilies(options.fontFamilies) ?? DEFAULT_FONTS;
+    // A paragraph of an inserted table, or of a file without styles, names no font of its own.
+    const inherited = metadata?.binding === binding ? metadata?.value.defaultText : undefined;
+    const paragraphText = toolbar?.paragraphProperties.defaultTextFormatting as { fontFamily?: unknown } | null | undefined;
     return {
       status: snapshot.status === 'failed' ? 'unavailable' : snapshot.status === 'opening' ? 'loading' : snapshot.status,
       readOnly: options.readOnly === true || (mode() !== 'viewing' && view?.editState?.readOnly === true),
@@ -263,8 +266,9 @@ export function createPeerlessShellController(initial: Options) {
         'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
         'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
-      selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? null,
-        fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? null } : null,
+      selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? view?.editState?.effectiveFormatting?.fontFamily
+          ?? (paragraphText?.fontFamily ? null : inherited?.fontFamily) ?? null,
+        fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? inherited?.fontSizePt ?? null } : null,
       table: view?.editState?.tableContext ? { isInTable: true, ...view.editState.tableContext,
         table: { attrs: { justification: view.editState.tableContext.justification } } } : null,
       image: options.image !== undefined ? options.image : options.imagePropertiesAvailable ? { wrap: null } : null, ...revisionEnvironment(view),

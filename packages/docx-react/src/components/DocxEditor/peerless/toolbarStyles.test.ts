@@ -29,3 +29,17 @@ test('empty worker style metadata offers the same fallback presets', async () =>
   const { controller } = toolbarFixture();
   expect(controller.commands.store.getState('paragraphStyle', { styleId: 'Heading1' }).enabled).toBe(true);
 });
+
+test('a paragraph without a resolved font shows the default font of the document', async () => {
+  const { controller, read, context } = toolbarFixture();
+  const value = { styles: [], fontFamilies: [], defaultText: { fontFamily: 'Cambria', fontSizePt: 13 } };
+  controller.update({ readAt: mock(async () => ({ status: 'ok', version: 'native', value })) as never, read: read as never, focus() {}, zoom: 1 });
+  controller.toolbarMetadata(await controller.query({ kind: 'toolbarMetadata' }));
+  const shown = () => [controller.commands.store.getState('fontFamily').value, controller.commands.store.getState('fontSize').value];
+  context({ fontFamily: null, fontSize: null, paragraphProperties: {} });
+  expect(shown()).toEqual(['Cambria', 13]);
+  context({ fontFamily: null, fontSize: null, paragraphProperties: { defaultTextFormatting: {} } });
+  expect(shown()).toEqual(['Cambria', 13]);
+  context({ fontFamily: null, fontSize: null, paragraphProperties: { defaultTextFormatting: { fontFamily: { ascii: 'Arial' } } } });
+  expect(shown()[0]).toBeNull();
+});
