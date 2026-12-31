@@ -217,6 +217,8 @@ export interface NavigationOptions {
 interface DeferredAction {
   run(): void;
   cancel?(): void;
+  /** It leaves the workbook as it is. */
+  reads?: boolean;
 }
 
 interface SelectionTarget {
@@ -413,15 +415,17 @@ export function createSelectionDataNavigation() {
     },
     merges,
     known,
+    /** Keys or typed text wait for a jump to arrive. */
+    get holdsInput(): boolean { return pending?.keys.some((key) => isAction(key) && !key.reads) ?? false; },
     isPending: (context: NavigationContext | null) => Boolean(pending && context && joins(pending, context)),
-    beforeInput(options: NavigationOptions, run: () => void, cancel?: () => void): boolean {
+    beforeInput(options: NavigationOptions, run: () => void, cancel?: () => void, reads?: boolean): boolean {
       if (inAction) return false;
       const context = options.context();
       if (!context) return false;
-      if (pending && joins(pending, context)) { pending.keys.push({ run, cancel }); return true; }
+      if (pending && joins(pending, context)) { pending.keys.push({ run, cancel, reads }); return true; }
       if (originSelection(context.selection) || knownSelection(context, context.selection, options)) return false;
       void this.select(context.selection, options);
-      if (pending && joins(pending, context)) { pending.keys.push({ run, cancel }); return true; }
+      if (pending && joins(pending, context)) { pending.keys.push({ run, cancel, reads }); return true; }
       return false;
     },
     select(selection: Selection, options: NavigationOptions, sheet?: number, replace = false): Promise<boolean> {
