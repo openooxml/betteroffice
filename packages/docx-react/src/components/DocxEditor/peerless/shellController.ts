@@ -802,6 +802,10 @@ export function createPeerlessShellController(initial: Options) {
   const appliedBatches = new Map<{ readonly seq: number | undefined }, { binding: PeerlessEditSessionBinding; applied: (view: PeerlessViewSnapshot) => void }>();
   const commentResults = new Map<number, { id?: number; comments: Comment[] }>();
   let commentTail: Promise<unknown> = Promise.resolve();
+  /** The version of the opened document, whose comments the page shows until the worker gives a list. */
+  let openedVersion: number | undefined;
+  /** The comment this page added last, until it shows another list. */
+  let ownComment: Comment | undefined;
   let hadLiveAnchor = new Set<number>();
   const delisted = new Set<number>();
   const emptyComments: Comment[] = [];
@@ -814,7 +818,7 @@ export function createPeerlessShellController(initial: Options) {
   };
   const resetCommentCleanup = () => {
     cancelCommentCleanup();
-    hadLiveAnchor = new Set(); delisted.clear(); displayed = undefined;
+    hadLiveAnchor = new Set(); openedVersion = undefined; ownComment = undefined; delisted.clear(); displayed = undefined;
   };
   const transientCommentRead = (current: PeerlessEditSessionBinding, error: unknown) => {
     const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -823,6 +827,7 @@ export function createPeerlessShellController(initial: Options) {
   };
   const seedCommentAnchors = (current: PeerlessEditSessionBinding, view: PeerlessViewSnapshot) => {
     if (options.hostComments || !engineComments().length) return;
+    openedVersion ??= view.version;
     const known = hadLiveAnchor;
     const valid = () => current === binding && known === hadLiveAnchor &&
       sameIdentity(view.identity, current.viewStore.getSnapshot().identity);
@@ -917,6 +922,7 @@ export function createPeerlessShellController(initial: Options) {
     if (commentList?.binding === current && sameIdentity(commentList.identity, view.identity) && commentList.version > view.version) return;
     const first = comments.length > 0 && !engineComments().length;
     commentList = { binding: current, identity: { ...view.identity }, version: view.version, comments };
+    ownComment = undefined;
     if (first) scheduleCommentCleanup(view);
   };
   const flushComments = async () => {
@@ -964,7 +970,10 @@ export function createPeerlessShellController(initial: Options) {
   const addComment = async (current: PeerlessEditSessionBinding, payload: Extract<PeerlessInputIntent, { kind: 'addComment' }>['payload']) => {
     const { result, comment } = await commentTicket(current, { kind: 'addComment', payload });
     const added = comment?.comments.find(entry => entry.id === comment.id);
-    if (added) commentsChanged(current, comment, comments => [...comments, added]);
+    if (added) {
+      if (!options.hostComments) ownComment = added;
+      commentsChanged(current, comment, comments => [...comments, added]);
+    }
     return { result, added: added ?? null };
   };
   type AddedComment = { result: DocxCommandResult; added: Comment | null };
@@ -1025,13 +1034,16 @@ export function createPeerlessShellController(initial: Options) {
     return now.every(comment => !thread.has(comment.id) || seen.has(words(comment)));
   };
   /**
-   * Changes comments in turn, the root of their thread last. Tried again, or behind the first of them, one changes only while the thread
-   * holds nothing the page did not show. An app that holds the comments itself may show others: there each gets its one try.
+   * Changes comments in turn, the root of their thread last. Tried again, behind the first of them, or with a list from before the last
+   * edit, one changes only while the thread holds nothing the page did not show; `answered` lets the comment the page just added pass. An
+   * app that holds the comments itself may show others: there each gets its one try.
    */
   const changeComments = (commentIds: number[], intent: (id: string, expectVersion: string) => PeerlessInputIntent,
-    change: (comments: Comment[], changed: number[]) => Comment[]): Promise<DocxCommandResult> => {
+    change: (comments: Comment[], changed: number[]) => Comment[], answered = false): Promise<DocxCommandResult> => {
     const shown = options.hostComments ? null : engineComments();
     const root = commentIds.at(-1)!;
+    const listed = snapshot.view && commentsMatch(snapshot.view) ? commentList!.version : openedVersion;
+    const since = shown?.some(({ id }) => id === root) ? listed : undefined;
     return commentRound(refusedComment, async current => {
       let receipt: { comments: Comment[] } | undefined;
       const changed: number[] = [];
@@ -1045,12 +1057,19 @@ export function createPeerlessShellController(initial: Options) {
             if (!target.value) return { result: unknownComment, comment: undefined };
             ({ value: { id }, version } = target as typeof target & { value: { id: string } });
           }
-          if (shown && (again || index > 0)) {
+          const { identity, version: before } = current.viewStore.getSnapshot();
+          if (shown && (again || index > 0 || (since !== undefined && since !== before))) {
             const now = await options.read({ kind: 'commentLiveness', includeComments: true });
             if (current !== binding) return { result: replacedComment, comment: undefined };
             const comments = now.value.comments ?? [];
             if (!comments.some(comment => comment.id === commentId)) return { result: unknownComment, comment: undefined };
-            if (!threadShown(shown, comments, root)) return { result: changedComment, comment: undefined };
+            if (!threadShown(answered && ownComment ? [...shown, ownComment] : shown, comments, root)) {
+              // The page shows from now on what came in, so the next press is about that.
+              if (!commentList || commentList.version <= before) commentList = { binding: current, identity: { ...identity }, version: before, comments };
+              ownComment = undefined;
+              publish();
+              return { result: changedComment, comment: { comments } };
+            }
             version = now.version;
           }
           return commentTicket(current, intent(id, version));
@@ -1061,7 +1080,7 @@ export function createPeerlessShellController(initial: Options) {
           if (commentId !== root) continue;
         }
         if (!step.result.ok) {
-          if (changed.length) commentsChanged(current, receipt, comments => change(comments, changed));
+          if (changed.length) commentsChanged(current, step.comment ?? receipt, comments => change(comments, changed));
           return step.result;
         }
         receipt = step.comment ?? receipt;
@@ -1074,7 +1093,7 @@ export function createPeerlessShellController(initial: Options) {
   /** Marks a comment done or open again through the worker command queue. */
   const setCommentDone = (commentId: number, done: boolean) => changeComments([commentId],
     (id, expectVersion) => ({ kind: 'updateComment', payload: { id, patch: { done }, expectVersion } }),
-    comments => comments.map(comment => comment.id === commentId ? { ...comment, done: done || undefined } : comment));
+    comments => comments.map(comment => comment.id === commentId ? { ...comment, done: done || undefined } : comment), done);
   /** Removes a comment through the worker command queue. */
   const removeComment = (commentId: number) => changeComments([commentId],
     (id, expectVersion) => ({ kind: 'removeComment', payload: { id, expectVersion } }),
@@ -1628,6 +1647,7 @@ export function createPeerlessShellController(initial: Options) {
         const identityChanged = previous && !sameIdentity(previous.identity, view.identity);
         const newDocument = previous && previous.identity.session !== view.identity.session;
         if (newDocument) resetCommentCleanup();
+        if (identityChanged) openedVersion = undefined;
         if (!commentsMatch(view)) commentList = null;
         if (view.editState?.batch) {
           batchResults.set(view.editState.batch.seq, view.editState.batch.result);
