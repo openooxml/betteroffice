@@ -429,10 +429,11 @@ impl DeckSession {
         regrouped: Regrouped,
         tracked: bool,
     ) -> EditResult<()> {
-        let noted = (tracked && !self.staged).then(|| regrouped.clone());
-        self.undo.borrow().note(noted);
+        if tracked && !self.staged {
+            self.undo.borrow().note(regrouped.shapes.clone());
+        }
         drop(txn);
-        self.undo.borrow().note(None);
+        self.undo.borrow().note(HashSet::new());
         if self.staged {
             let mut staged = self.regrouped.borrow_mut();
             staged.get_or_insert_default().merge_with(regrouped);
