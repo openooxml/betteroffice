@@ -1316,3 +1316,34 @@ fn turned_shapes_and_groups_keep_their_angle_through_grouping_and_ungrouping() {
     while session.undo() {}
     assert_eq!(part(&session.save().unwrap(), SLIDE), part(&source, SLIDE));
 }
+
+#[test]
+fn a_line_split_in_a_grouped_shape_is_saved_as_in_one_that_stands_alone() {
+    let split = |session: &DeckSession, shape: &ShapeSnapshot| {
+        let story = &shape.text_stories[0].id;
+        session.insert_paragraph_break(&ctx(), story, 5).unwrap();
+    };
+    let text = |session: &DeckSession| {
+        let xml = part(&session.save().unwrap(), SLIDE);
+        let shape = xml.split(r#"name="Alpha""#).nth(1).unwrap();
+        let body = shape.split("<p:txBody>").nth(1).unwrap();
+        body.split("</p:txBody>").next().unwrap().to_owned()
+    };
+    let alone = open(&deck());
+    split(&alone, &shapes(&alone)[0]);
+    let lines = text(&alone);
+    assert_eq!(lines.matches("<a:p>").count(), 2, "{lines}");
+    assert!(lines.contains(r#"lang="en-US""#), "{lines}");
+
+    let session = open(&deck());
+    let id = group(&session, &["Alpha", "Beta"]);
+    let shapes = shapes(&session);
+    let group = shapes.iter().find(|shape| shape.id == id).unwrap();
+    let alpha = group.children.iter().find(|shape| shape.name == "Alpha");
+    split(&session, alpha.unwrap());
+    assert_eq!(text(&session), lines);
+    session
+        .ungroup_shapes(&ctx(), &slide_id(&session, 0), &id)
+        .unwrap();
+    assert_eq!(text(&session), lines);
+}
