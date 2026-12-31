@@ -1216,7 +1216,20 @@ impl<'a> ParagraphCascade<'a> {
         let mut properties = self.inherited(index, level);
         let own = own.within(self.primary).map(|own| &own.properties);
         if let Some(own) = own {
+            // A marker taken back takes its font, colour and size along.
+            let kept = (authored.is_none() && own.bullet.is_some()).then(|| {
+                (
+                    properties.bullet_font.clone(),
+                    properties.bullet_color.clone(),
+                    properties.bullet_size.clone(),
+                )
+            });
             merge_source_properties(&mut properties, own);
+            if let Some((font, color, size)) = kept {
+                properties.bullet_font = font;
+                properties.bullet_color = color;
+                properties.bullet_size = size;
+            }
         }
         if let Some(authored) = authored {
             let own = own.and_then(|own| own.bullet.as_ref());
@@ -1865,6 +1878,37 @@ mod tests {
             scheme: scheme.to_owned(),
             start_at,
             restart,
+        }
+    }
+
+    #[test]
+    fn a_marker_taken_back_is_drawn_in_the_inherited_font() {
+        let marked = |value: &str, font: &str, size: f64| ParagraphProperties {
+            bullet: Some(character(value)),
+            bullet_font: Some(BulletFont::Typeface(font.to_owned())),
+            bullet_size: Some(pptx_parse::BulletSize::Points(size)),
+            ..ParagraphProperties::default()
+        };
+        let inherited = marked("§", "Arial", 12.0);
+        let own = marked("ü", "Wingdings", 24.0);
+        let body = TextBody {
+            list_style: vec![inherited.clone()],
+            paragraphs: vec![TextParagraph {
+                properties: own.clone(),
+                ..TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let cascade = ParagraphCascade {
+            primary: Some(&body),
+            ..ParagraphCascade::default()
+        };
+        let place = OwnParagraph::Source(0);
+        for (authored, expected) in [(None, &inherited), (own.bullet.as_ref(), &own)] {
+            let properties = cascade.story_properties(0, 0, authored, &place);
+            assert_eq!(properties.bullet, expected.bullet);
+            assert_eq!(properties.bullet_font, expected.bullet_font);
+            assert_eq!(properties.bullet_size, expected.bullet_size);
         }
     }
 

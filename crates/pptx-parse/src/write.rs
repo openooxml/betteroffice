@@ -5019,12 +5019,17 @@ fn apply_paragraph_properties(
         .bullet
         .as_ref()
         .and_then(|bullet| changed_marker_font(own.as_ref(), bullet));
-    if font.is_some() {
+    let taken_back = write.bullet.is_none() && own.is_some();
+    if font.is_some() || taken_back {
         properties.children.retain(|child| {
-            !matches!(
-                child,
-                XmlNode::Element(element) if matches!(element.local_name(), "buFont" | "buFontTx")
-            )
+            let XmlNode::Element(element) = child else {
+                return true;
+            };
+            match element.local_name() {
+                "buFont" | "buFontTx" => false,
+                "buClr" | "buClrTx" | "buSzPct" | "buSzPts" | "buSzTx" => !taken_back,
+                _ => true,
+            }
         });
     }
     properties.children.retain(|child| {

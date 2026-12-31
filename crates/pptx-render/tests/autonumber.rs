@@ -272,11 +272,7 @@ fn a_changed_marker_is_drawn_as_it_is_saved() {
                     .set_paragraph_bullet(&context, &story.id, 0, end, bullet)
                     .unwrap();
                 let reopened = DeckSession::open(&session.save().unwrap(), 301).unwrap();
-                let mut drawn = [drawn_markers(&session, id), drawn_markers(&reopened, id)];
-                if enter {
-                    // The indent a new paragraph copies is only drawn once it is reopened.
-                    drawn.iter_mut().flatten().for_each(|marker| marker.2 = 0.0);
-                }
+                let drawn = [drawn_markers(&session, id), drawn_markers(&reopened, id)];
                 assert_eq!(drawn[0], drawn[1], "list {id}, enter {enter}, {bullet:?}");
             }
         }

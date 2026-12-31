@@ -1388,6 +1388,91 @@ fn a_new_sign_leaves_the_symbol_font_of_the_old_one() {
 }
 
 #[test]
+fn a_marker_never_costs_a_field() {
+    for (cached, kept) in [("", false), ("12", true)] {
+        let deck = deck_of(&format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>A</a:t></a:r><a:fld id="{{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}}" type="slidenum"><a:t>{cached}</a:t></a:fld><a:r><a:t>B</a:t></a:r></a:p></p:txBody></p:sp>"#
+        ));
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let (_, _, story) = first_story(&session.snapshot().unwrap());
+        let version = session.version();
+        let numbered = session.set_paragraph_bullet(&context(), &story, 0, 1, Some(&numbers(1)));
+        assert_eq!(numbered.is_ok(), kept, "{numbered:?}");
+        assert_eq!(session.version() == version, !kept);
+        let xml = slide_xml(&session);
+        assert_eq!(xml.matches(r#"type="slidenum""#).count(), 1, "{xml}");
+        assert_eq!(xml.contains("buAutoNum"), kept, "{xml}");
+    }
+}
+
+#[test]
+fn a_marker_taken_back_takes_its_font_colour_and_size_along() {
+    let deck = deck_of(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:buFont typeface="Arial"/><a:buChar char="§"/></a:lvl1pPr></a:lstStyle><a:p><a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buSzPct val="150000"/><a:buFont typeface="Wingdings"/><a:buChar char="ü"/></a:pPr><a:r><a:t>One</a:t></a:r></a:p></p:txBody></p:sp>"#,
+    );
+    for (bullet, expected) in [
+        (None, ""),
+        (
+            Some(Bullet::Character {
+                value: "-".to_owned(),
+            }),
+            r#"<a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buSzPct val="150000"/><a:buFont typeface="Arial"/><a:buChar char="-"/>"#,
+        ),
+    ] {
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let (_, _, story) = first_story(&session.snapshot().unwrap());
+        session
+            .set_paragraph_bullet(&context(), &story, 0, 0, bullet.as_ref())
+            .unwrap();
+        let xml = slide_xml(&session);
+        let expected =
+            format!(r#"<a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc>{expected}</a:pPr>"#);
+        assert!(xml.contains(&expected), "{xml}");
+    }
+}
+
+#[test]
+fn new_text_without_a_marker_gives_the_room_back() {
+    let session = open_fixture();
+    let (_, story) = text_box(&session, "One\nTwo");
+    session
+        .set_paragraph_bullet(&context(), &story, 0, 7, Some(&numbers(1)))
+        .unwrap();
+    let draft = |text: &str, bullet: Option<bool>| {
+        serde_json::from_value(serde_json::json!({"runs": [{"text": text}], "bullet": bullet}))
+            .unwrap()
+    };
+    let lines = session
+        .set_story_paragraphs(
+            &context(),
+            &story,
+            &[draft("One", Some(false)), draft("Two", Some(true))],
+        )
+        .unwrap()
+        .paragraphs;
+    assert_eq!((lines[0].margin_left, lines[0].indent), (None, None));
+    let room = lines[1].margin_left.unwrap();
+    assert!(room > 0);
+    assert_eq!(lines[1].indent, Some(-room));
+}
+
+#[test]
+fn a_marker_that_changes_nothing_keeps_the_version_and_the_history() {
+    let session = open_fixture();
+    let (_, _, story) = first_story(&session.snapshot().unwrap());
+    session
+        .insert_text(&context(), &story, 0, "Typed ", &TextStyle::default())
+        .unwrap();
+    let version = session.version();
+    session
+        .set_paragraph_bullet(&context(), &story, 0, 0, None)
+        .unwrap();
+    assert_eq!(session.version(), version);
+    session.set_collaborative().unwrap();
+    assert!(session.undo());
+}
+
+#[test]
 fn an_invalid_bullet_is_rejected() {
     let session = open_fixture();
     let (_, _, story_id) = first_story(&session.snapshot().unwrap());

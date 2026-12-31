@@ -956,6 +956,9 @@ impl DeckSession {
                 {
                     let mut properties = current.paragraphs[index].clone();
                     properties.bullet_json = Some(bullet.clone());
+                    if paragraph.bullet == Some(false) {
+                        (properties.margin_left, properties.indent) = (None, None);
+                    }
                     self.set_replacement_properties(context, story_id, starts[index], &properties)?;
                 }
             }
@@ -1653,34 +1656,57 @@ impl DeckSession {
                 })
                 .collect::<Vec<_>>()
         })?;
-        {
+        let source = self.story_source(story_id)?;
+        let (text, changes) = {
             let txn = self.doc.transact();
-            check_text_bounds(&story_ref(&txn, story_id)?, &txn, start, end)?;
-        }
-        if bullet.is_some() {
-            self.raise_version()?;
-        }
-        let mut txn = self.transact_for(context);
-        let story = self.story_mut(&txn, story_id)?;
-        let text = text_in_range(&story, &txn, start, end);
-        let selected = selected_pilcrows(&story, &txn, story_id, start, end);
-        let first = paragraph_projections(&story, &txn, story_id)
-            .iter()
-            .position(|(_, pilcrow, _)| selected.first() == Some(pilcrow))
-            .unwrap_or_default();
-        for (pilcrow, margins) in selected.iter().zip(margins.into_iter().skip(first)) {
-            match &json {
-                Some(json) => {
-                    pilcrow.insert(&mut txn, "bulletJson", json.as_str());
+            let story = story_ref(&txn, story_id)?;
+            check_text_bounds(&story, &txn, start, end)?;
+            let selected = selected_pilcrows(&story, &txn, story_id, start, end);
+            let first = paragraph_projections(&story, &txn, story_id)
+                .iter()
+                .position(|(_, pilcrow, _)| selected.first() == Some(pilcrow))
+                .unwrap_or_default();
+            let mut changes = Vec::new();
+            let wanted = lines.paragraphs.iter().zip(margins).skip(first);
+            for (pilcrow, (line, margins)) in selected.into_iter().zip(wanted) {
+                if line.bullet_json == json && line.margin_left.zip(line.indent) == margins {
+                    continue;
                 }
-                None => {
-                    pilcrow.remove(&mut txn, "bulletJson");
+                if map_string(&pilcrow, &txn, PARA_ID).is_some_and(|id| source.fields.contains(&id))
+                    && !crate::target::keeps_fields(
+                        &self.package,
+                        &source.slide,
+                        story_id,
+                        &line.id,
+                    )
+                {
+                    return Err(EditError::InvalidText(
+                        "saving the marker would lose a field of its paragraph".to_owned(),
+                    ));
                 }
+                changes.push((pilcrow, margins));
             }
-            set_margins(pilcrow, &mut txn, margins);
+            (text_in_range(&story, &txn, start, end), changes)
+        };
+        if !changes.is_empty() {
+            if bullet.is_some() {
+                self.raise_version()?;
+            }
+            let mut txn = self.transact_for(context);
+            for (pilcrow, margins) in changes {
+                match &json {
+                    Some(json) => {
+                        pilcrow.insert(&mut txn, "bulletJson", json.as_str());
+                    }
+                    None => {
+                        pilcrow.remove(&mut txn, "bulletJson");
+                    }
+                }
+                set_margins(&pilcrow, &mut txn, margins);
+            }
+            drop(txn);
+            self.drop_history_when_shared();
         }
-        drop(txn);
-        self.drop_history_when_shared();
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
             start,
