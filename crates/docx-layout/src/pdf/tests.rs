@@ -178,6 +178,15 @@ fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
     )
     .unwrap();
     assert!(!next.ops.iter().any(|op| matches!(op, Op::Link { .. })));
+    let mut document = ooxml_pdf::Document {
+        pages: vec![output, next],
+        ..Default::default()
+    };
+    resources.navigation.painted(0);
+    resources.navigation.painted(1);
+    resources
+        .navigation
+        .finish(&mut document, &mut resources.warnings);
     assert_eq!(
         resources.warnings,
         [(0, "bookmark"), (0, "other"), (1, "bookmark")].map(|(page, name)| {
@@ -186,6 +195,124 @@ fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
                 kind: PdfWarningKind::DestinationMissing { name: name.into() },
             }
         })
+    );
+}
+
+#[test]
+fn forward_links_share_one_short_destination_and_keep_their_clip() {
+    let name = "n".repeat(1 << 20);
+    let mut navigation = super::Navigation::default();
+    navigation.bookmark(&name, 7, 8.0, 20.0);
+    let mut link = shape(10, 10);
+    link["href"] = json!(format!("#{name}"));
+    link["clipGroup"] = json!({"clip": {"x": 15, "y": 10, "w": 5, "h": 10}});
+    let mut painter = super::PdfPainter::new(None, None, None);
+    painter.set_navigation(navigation);
+    let page = display_page(vec![link.clone(), link]);
+    let fonts = Default::default();
+    let chains = Default::default();
+    painter.paint_page(&page, 3, &fonts, &chains).unwrap();
+    painter
+        .paint_page(&display_page(vec![]), 7, &fonts, &chains)
+        .unwrap();
+    let (doc, warnings) = painter.finish();
+    assert!(warnings.is_empty());
+    let [_, Op::Dest { name, point }] = doc.pages[1].ops.as_slice() else {
+        panic!("one destination after the background")
+    };
+    assert!(name.len() < 32);
+    assert_eq!((point.x, point.y), (6.0, 15.0));
+    let mut count = 0;
+    for op in &doc.pages[0].ops {
+        if let Op::Link { target, rects } = op {
+            assert_eq!(target, &LinkTarget::Dest(name.clone()));
+            assert_eq!(rects[0].width, 5.0 * PT);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn every_part_of_a_field_leads_to_the_bookmark_of_its_own_instruction() {
+    let mut navigation = super::Navigation::default();
+    for (instruction, name) in [
+        (r"REF First \h", "First"),
+        (r"REF Second \h", "Second"),
+        (r"TOC \o", "First"),
+        (r"TOC \o", "Second"),
+    ] {
+        navigation.field("p1", instruction, Some(name));
+        navigation.bookmark(name, 0, 0.0, 10.0);
+    }
+    // A change of font inside a field shifts the start of what follows it.
+    let part = |start: i64, key: &str, instruction: &str| {
+        let mut part = shape(10, 10);
+        part["docStart"] = json!(start);
+        part["blockKey"] = json!(key);
+        part["field"] = json!({"instruction": instruction});
+        part
+    };
+    let page = display_page(vec![
+        part(1, "p1", r"REF First \h"),
+        part(9, "p1", r"REF First \h"),
+        part(9, "p1:part4", r"REF Second \h"),
+        part(20, "p1", r"TOC \o"),
+        part(1, "p2", r"REF First \h"),
+    ]);
+    let mut painter = super::PdfPainter::new(None, None, None);
+    painter.set_navigation(navigation);
+    painter
+        .paint_page(&page, 0, &Default::default(), &Default::default())
+        .unwrap();
+    let (doc, warnings) = painter.finish();
+    assert!(warnings.is_empty());
+    let targets: Vec<_> = doc.pages[0]
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Link { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        ["b0", "b0", "b1"].map(|name| LinkTarget::Dest(name.into()))
+    );
+}
+
+#[test]
+fn many_links_to_one_of_many_bookmarks_emit_one_destination() {
+    let mut navigation = super::Navigation::default();
+    let frame = super::geometry::BoxPx::new(1.0, 2.0, 3.0, 4.0).unwrap();
+    for index in 0..100_000 {
+        navigation.bookmark(&format!("part{index}"), 0, 8.0, 20.0);
+        navigation.link(0, "part99999", frame);
+    }
+    let mut painter = super::PdfPainter::new(None, None, None);
+    painter.set_navigation(navigation);
+    painter
+        .paint_page(
+            &display_page(vec![]),
+            0,
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+    let (doc, warnings) = painter.finish();
+    assert!(warnings.is_empty());
+    let ops = &doc.pages[0].ops;
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, Op::Dest { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, Op::Link { .. }))
+            .count(),
+        100_000
     );
 }
 
@@ -481,6 +608,42 @@ fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
 mod measured {
     use crate as docx_layout;
     include!("../../tests/fixtures/base_latin.rs");
+
+    #[test]
+    fn rtl_fields_copy_in_source_order_with_left_to_right_numbers() {
+        use super::{Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let bytes = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let face = fonts.register_slice(bytes).unwrap();
+        let chains = std::collections::HashMap::from([("face|0|0".to_owned(), vec![face])]);
+        for (text, shadow) in [("12", false), ("אבג 12", false), ("אבג 12", true)] {
+            let block = json!({
+                "kind": "paragraph", "id": 0, "attrs": {"bidi": true},
+                "runs": [{"kind": "field", "fieldType": "OTHER", "fallback": text,
+                          "fontFamily": "Face", "fontSize": 12, "textShadow": shadow,
+                          "pmStart": 1, "pmEnd": 2}]
+            });
+            let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 200);
+            let mut res = Resources::new(None, None, None);
+            let page = paint_page(&scene.pages[0], 0, &fonts, &chains, &mut res).unwrap();
+            let mut ordered: Vec<_> = runs(&page.ops).collect();
+            ordered.sort_by_key(|run| run.reading_index);
+            let source: String = ordered.iter().map(|run| run.text.as_str()).collect();
+            assert_eq!(source, text);
+            let number = ordered.last().unwrap();
+            assert_eq!(number.text, "12");
+            assert_eq!(number.level % 2, 0);
+            assert_eq!(number.clusters[0].text, 0..1);
+            assert_eq!(number.clusters[1].text, 1..2);
+            if text != "12" {
+                assert!(number.origin.x < ordered[0].origin.x);
+            }
+            res.document.pages.push(page);
+            let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+            assert!(output.bytes.starts_with(b"%PDF-"));
+        }
+    }
 
     #[test]
     fn justified_east_asian_text_keeps_its_source_at_the_gap_limit() {
@@ -793,6 +956,53 @@ fn merge_refused_for_non_contiguous_source() {
     assert_eq!(
         runs(&painted(vec![glyph_word("ab", 0, 1.0), glyph_word("cd", 10, 7.0)]).ops).count(),
         2
+    );
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn touching_pieces_with_one_position_merge_and_a_repeated_header_does_not() {
+    let at = |start: i64, end: i64, mut run: serde_json::Value| {
+        run["docStart"] = json!(start);
+        run["docEnd"] = json!(end);
+        run
+    };
+    let texts = |primitives| {
+        let page = painted(primitives);
+        runs(&page.ops)
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = |text: &str, x: f64| at(2, 3, glyph_word(text, 2, x));
+    assert_eq!(
+        texts(vec![
+            glyph_word("ab", 0, 1.0),
+            mark("1", 7.0),
+            mark("0", 10.0),
+            mark("4", 13.0),
+            glyph_word("cd", 3, 16.0),
+        ]),
+        ["ab104cd"]
+    );
+    assert_eq!(
+        texts(vec![
+            rtl_word("d", 3, 1.0),
+            at(2, 3, rtl_word("c", 2, 4.0)),
+            at(2, 3, rtl_word("b", 2, 7.0)),
+            rtl_word("a", 1, 10.0),
+        ]),
+        ["abcd"]
+    );
+    assert_eq!(
+        texts(vec![mark("1", 7.0), shape(10, 10), mark("0", 10.0)]),
+        ["1", "0"]
+    );
+    assert_eq!(
+        texts(vec![
+            glyph_word("Name", 3, 80.0),
+            glyph_word("Name", 3, 300.0)
+        ]),
+        ["Name", "Name"]
     );
 }
 

@@ -92,8 +92,7 @@ defined name under `ROW`, `COLUMN`, `ROWS` or `COLUMNS` counts as a direct
 reference, so a name bound to a computed reference keeps no dependency edge to
 the cells that reference reads, and an `OFFSET` with a computed target
 re-evaluates on every recalculation but may read a same-pass write to that target
-one recalculation late. `SEARCH` and exact-mode `VLOOKUP`, `HLOOKUP` and `MATCH`
-match `*` and `?` literally.
+one recalculation late.
 
 Open and save DOCX and PPTX files through their format APIs:
 
@@ -186,11 +185,13 @@ the same bytes share one base, `encode_state_vector_v1`, `encode_state_as_update
 it integrates completely and the native save can write the result. Otherwise it returns the
 error and changes nothing.
 
-`compare_docx(original, revised, &CompareOptions::new(author, date))` tracks body text
-and supported run formatting changes between two DOCX files. For text-only changes,
+`compare_docx(original, revised, &CompareOptions::new(author, date))` tracks body paragraphs,
+text and supported run formatting changes between two DOCX files. Moves and paragraph
+replacements appear as deletions and insertions. Each group of consecutive paragraphs
+must keep its last paragraph mark and its properties. For text-only changes,
 the native writer refuses comparisons that require writing unsourced tabs or body stories
 with comment ranges. JavaScript `compareDocx` can redline these cases.
-The result is `CompareResult::Compared` with the redlined bytes, text edits and diagnostics,
+The result is `CompareResult::Compared` with the redlined bytes, text and paragraph edits and diagnostics,
 or `CompareResult::Refused` with diagnostics. Python does not offer comparison.
 
 PPTX edits can also run as version-checked batches. `Presentation::read_content`
@@ -243,8 +244,9 @@ When a symbol font changes what a reader sees, Markdown uses the run's
 
 `comment_flavor` reports whether a deck uses legacy or modern comments. Modern
 comments support replies and resolved status in PowerPoint 365. Choose the format
-with `set_comment_flavor` before adding the first comment. On legacy decks,
-`reply_to_comment` and `set_comment_status` return `EditError::InvalidComment`.
+with `set_comment_flavor` before adding the first comment. Legacy decks accept
+`reply_to_comment` too, but cannot store a status: there `set_comment_status`
+returns `Error::Edit(EditError::InvalidComment(_))`.
 
 ```rust
 use betteroffice_pptx::EditCtx;
@@ -348,7 +350,7 @@ XML. The ZIP container is rebuilt, so the complete file may differ byte for byte
 | `betteroffice-drawingml` | The DrawingML colors, themes, shape models, and preset geometry shared by all three formats. |
 | `betteroffice-metafile` | Bounded EMF, EMF+ and WMF replay into vector drawings and SVG. |
 | `betteroffice-ooxml-raster` | The tiny-skia helpers the raster backends share: PNG encoding, colors, paths, and glyph outlines. For native builds. |
-| `betteroffice-ooxml-pdf` | A format-neutral PDF page model and writer: paths, clips, transparency groups and deterministic output. No engine exports through it yet. |
+| `betteroffice-ooxml-pdf` | A format-neutral PDF page model and writer: paths, clips, transparency groups and deterministic output. `Document::export_pdf` in `betteroffice-docx` writes through it with the opt-in `pdf` feature; workbooks and decks have no PDF export. |
 | `betteroffice-docx-parse` | WordprocessingML parsing, typed relationship models, and the typed document model. |
 | `betteroffice-docx-layout` | DOCX pagination, line flow, tables, floats, notes, and display lists. |
 | `betteroffice-docx-edit` | CRDT editing and history for DOCX. |

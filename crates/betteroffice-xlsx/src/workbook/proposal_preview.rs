@@ -9,7 +9,7 @@ use std::sync::Arc;
 #[cfg(feature = "raster")]
 use ooxml_drawingml::chart::ChartSpace;
 #[cfg(feature = "raster")]
-use xlsx_model::SheetChart;
+use xlsx_model::{SheetChart, SheetPicture};
 #[cfg(feature = "raster")]
 use xlsx_parse::ChartRefreshPlan;
 #[cfg(feature = "raster")]
@@ -150,6 +150,14 @@ impl Workbook {
             ),
         };
         let owner = sheet_ref.name.clone();
+        // a cell the proposal writes holds no picture any more, whatever its new value
+        let mut pictures = self.sheet_pictures(sheet);
+        let ended = |picture: &SheetPicture| {
+            xlsx_render::picture_cell(picture).is_some_and(|at| written.contains(&(sheet, at)))
+        };
+        if pictures.iter().any(ended) {
+            Arc::make_mut(&mut pictures).retain(|picture| !ended(picture));
+        }
         let display_list = build_display_list_with_geometry_and_formats(
             &after,
             sheet,
@@ -157,13 +165,14 @@ impl Workbook {
             &[],
             geometry,
             None,
-            &self.sheet_pictures(sheet),
+            &pictures,
             self.text_runs_lookup(&runs),
             |chart| self.outcome_chart_space(&after, &owner, chart),
             |rows, cols| {
                 let (mut formats, _) = crate::conditional::Cache::default().effects(
                     (0, now_serial),
                     &limited,
+                    &self.preserved.axes,
                     &after,
                     sheet,
                     rows,
@@ -213,11 +222,15 @@ impl Workbook {
         if plan.references_moved(&chart.refs)
             && let Ok(bytes) = self.chart_bytes(chart, model, owner)
         {
-            return xlsx_parse::preserved_chart_space(&bytes, model, owner, &model.styles.theme)
+            let moved = ChartRefreshPlan::new(&bytes);
+            let refresh = moved.refresh_with_file(&plan, model, owner, || self.chart_file());
+            return moved
+                .chart_space(&refresh, &bytes, &model.styles.theme)
                 .map(Arc::new)
                 .ok_or_else(failed);
         }
-        plan.chart_space(&plan.refresh(model, owner), bytes, &model.styles.theme)
+        let refresh = plan.refresh_with_file(&plan, model, owner, || self.chart_file());
+        plan.chart_space(&refresh, bytes, &model.styles.theme)
             .map(Arc::new)
             .ok_or_else(failed)
     }
@@ -303,8 +316,8 @@ pub(super) fn written_cells(
     after: &WorkbookModel,
     cells: impl Iterator<Item = (SheetId, CellRef)>,
 ) -> Vec<ProposedCellChange> {
-    let before_names = DefinedFunctionNames::new(&before.defined_names);
-    let after_names = DefinedFunctionNames::new(&after.defined_names);
+    let before_names = DefinedFunctionNames::for_locale(&before.defined_names, None);
+    let after_names = DefinedFunctionNames::for_locale(&after.defined_names, None);
     cells
         .map(|(sheet, cell)| {
             let visible = Some(sheet);

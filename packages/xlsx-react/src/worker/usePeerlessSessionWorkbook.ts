@@ -6,6 +6,7 @@ import {
   type FontEnvironment, type FontOptions, type FontWorkerOptions,
 } from '@betteroffice/fonts/options';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEditorRef } from '../../../../shared/editorRef';
 import type { XlsxEditorCollaborationOptions } from '../XlsxEditor';
 import type { XlsxAsyncEditorProps } from '../XlsxEditor.types';
 import { defaultFontPainterModule, editorExportFaces } from '../useDefaultFonts';
@@ -13,11 +14,10 @@ import { XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
 import type { XlsxCommandStore } from '../commands/types';
 import type { PeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
 import { createAsyncEditorApi, type XlsxAsyncEditorApi } from './createAsyncEditorApi';
-import { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 import type { WorkerDraftController } from './WorkerDraftController';
 import { asError } from './asError';
-import { XlsxWorkerSessionFailedError } from './workerEditorErrors';
+import { XlsxAsyncApiSyncAccessError, XlsxWorkerSessionFailedError } from './workerEditorErrors';
 import { editableWorkbookSessionBackend } from './workbookSessionBackend';
 import type { EditableSessionWorkbookProps, EditableWorkbookSessionOptions } from './useEditableSessionWorkbook';
 import { xlsxSessionPaint, xlsxSessionPaintEnabled, xlsxSessionPaintOf,
@@ -25,6 +25,8 @@ import { xlsxSessionPaint, xlsxSessionPaintEnabled, xlsxSessionPaintOf,
 
 interface SessionWorkbookOptions {
   backend: 'legacy' | 'peerless';
+  /** The language formulas are shown in when the workbook opens. */
+  formulaLocale?: () => string | undefined;
   initialViewport?: () => OpenWorkbookSessionOptions['initialViewport'];
 }
 
@@ -52,7 +54,7 @@ export class PeerlessWorkbookSession {
   private offDraft = () => {};
   private offInput = () => {};
   private recoveryInput: (Pick<PeerlessWorkerInputCoordinator, 'draft' | 'pending'> &
-    Partial<Pick<PeerlessWorkerInputCoordinator, 'recoveryCommands' | 'fail'>>) | null = null;
+    Partial<Pick<PeerlessWorkerInputCoordinator, 'recoveryCommands' | 'unsentInput' | 'fail'>>) | null = null;
   private recoveryDrafts: Pick<WorkerDraftController, 'compositionId' | 'subscribe'> | null = null;
   private checkpointTimer: (() => void) | undefined;
   private readonly checkpointScheduler: CheckpointScheduler;
@@ -138,7 +140,7 @@ export class PeerlessWorkbookSession {
   }
 
   connectRecoveryInput(
-    input: Pick<PeerlessWorkerInputCoordinator, 'draft' | 'pending'> & Partial<Pick<PeerlessWorkerInputCoordinator, 'subscribe' | 'recoveryCommands' | 'fail'>>,
+    input: Pick<PeerlessWorkerInputCoordinator, 'draft' | 'pending'> & Partial<Pick<PeerlessWorkerInputCoordinator, 'subscribe' | 'recoveryCommands' | 'unsentInput' | 'fail'>>,
     drafts: Pick<WorkerDraftController, 'compositionId' | 'subscribe'>
   ): void {
     this.offDraft();
@@ -153,20 +155,49 @@ export class PeerlessWorkbookSession {
     this.scheduleCheckpoint();
   }
 
+  /** Whether the workbook stopped with edits of this page in it: made since it was opened, or not entered yet. */
+  get rescuable(): boolean {
+    return this.failure !== null && workbookSessionRecovery.has(this.workerSession) &&
+      (this.workerSession.confirmedBasis?.version !== this.openedVersion || this.recoveryInput?.unsentInput?.edits === true);
+  }
+  get unsentInputIncomplete(): boolean { return this.recoveryInput?.unsentInput?.incomplete === true; }
+
+  /** The recovered workbook for a person to download. A failure is theirs to see: it leaves `failure` and `onError` alone. */
+  rescue(): Promise<{ bytes: Uint8Array; incomplete: boolean }> {
+    return this.track(() => this.recover(), false, true);
+  }
+
+  private assertRecoverable(): void {
+    if (!this.current || this.retiring) throw new XlsxCommandAdmissionError('document-replaced');
+  }
+
+  private async recover(): Promise<{ bytes: Uint8Array; incomplete: boolean }> {
+    const assertCurrent = () => this.assertRecoverable();
+    assertCurrent();
+    const recovery = workbookSessionRecovery.get(this.workerSession);
+    if (!recovery) throw new Error('Workbook recovery state is unavailable');
+    const commands = this.recoveryInput?.recoveryCommands;
+    const { draft = null, incomplete = false } = this.recoveryInput?.unsentInput ?? {};
+    try {
+      const bytes = await recovery.save(assertCurrent, draft ? [...commands ?? [], draft] : commands);
+      assertCurrent();
+      return { bytes, incomplete };
+    } catch (error) {
+      if (!draft || error instanceof XlsxCommandAdmissionError) throw error;
+      const bytes = await recovery.save(assertCurrent, commands);
+      assertCurrent();
+      return { bytes, incomplete: true };
+    }
+  }
+
   recoverySave(): Promise<{ bytes: Uint8Array; recovery: true }> {
-    const assertCurrent = () => {
-      if (!this.current || this.retiring) throw new XlsxCommandAdmissionError('document-replaced');
-    };
+    const assertCurrent = () => this.assertRecoverable();
     return this.track(async () => {
       assertCurrent();
       if (this.workerSession.replica) throw new Error('Recovery is unavailable for collaborative workbooks');
       if (!this.failure) throw new Error('Recovery requires a failed workbook edit peer');
       try {
-        const recovery = workbookSessionRecovery.get(this.workerSession);
-        if (!recovery) throw new Error('Workbook recovery state is unavailable');
-        const bytes = await recovery.save(assertCurrent, this.recoveryInput?.recoveryCommands);
-        assertCurrent();
-        return { bytes, recovery: true as const };
+        return { bytes: (await this.recover()).bytes, recovery: true as const };
       } catch (error) {
         assertCurrent();
         if (error instanceof XlsxCommandAdmissionError) throw error;
@@ -308,8 +339,9 @@ export class PeerlessWorkbookSession {
 }
 
 export type PeerlessSessionWorkbookProps = Omit<EditableSessionWorkbookProps, 'onReady'>
-  & Pick<XlsxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts' | 'autosave' | 'onSaveState' | 'formatLocale'> & {
+  & Pick<XlsxAsyncEditorProps, 'fontSource' | 'fontLoading' | 'fonts' | 'autosave' | 'onSaveState' | 'formatLocale' | 'formulaLocale'> & {
   collaboration?: XlsxEditorCollaborationOptions;
+  editorRef?: XlsxAsyncEditorProps['ref'];
   onReady?: (api: XlsxAsyncEditorApi) => void | (() => void);
 };
 
@@ -374,6 +406,7 @@ export function usePeerlessSessionWorkbook(
   const collaborationInitialUpdate = collaboration?.initialUpdate;
   const openInputs = [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands];
   const { onError, onReady, fontSource, fontLoading, fonts } = props;
+  const publish = useEditorRef(props.editorRef, props.file);
   const latest = useRef({ onError, onReady, bridge, options, openInputs });
   latest.current = { onError, onReady, bridge, options, openInputs };
   const generation = useRef(0);
@@ -427,8 +460,10 @@ export function usePeerlessSessionWorkbook(
           },
         };
         opening = true;
+        const formulaLocale = latest.current.options.formulaLocale?.();
         const session = await editableWorkbookSessionBackend.open(props.file!, {
           signal: controller.signal, png: false, includeEditState: true,
+          ...formulaLocale && { formulaLocale },
           ...(xlsxSessionPaintEnabled() ? { [xlsxSessionPaint]: true } : {}),
           ...(collaboration ? { collaborative: true,
             clientId: collaborationClientId, initialUpdate: collaborationInitialUpdate?.slice() } : {}),
@@ -448,7 +483,8 @@ export function usePeerlessSessionWorkbook(
               reportError(error);
             } else { try { latest.current.onError?.(error); } catch {} }
           },
-          onReady: () => current() ? latest.current.onReady?.(api) : undefined,
+          onReady: () => current()
+            ? publish(createApi, latest.current.onReady, () => current() && !peerless.failure) : undefined,
         });
         opened = peerless;
         if (!legacy && peerless.failure) { void opened.dispose(); return; }
@@ -456,14 +492,17 @@ export function usePeerlessSessionWorkbook(
         const onMissing = (error: Error) => {
           if (reportedMissingFontPack || !peerless.current || peerless.retiring || controller.signal.aborted) return;
           reportedMissingFontPack = true;
-          try { latest.current.onError?.(error); } catch {}
+          try {
+            if (peerless.failure) latest.current.onError?.(error);
+            else latest.current.onError?.(error, { recoverable: true });
+          } catch {}
         };
         const workerFonts = preparation
           ? await prepareWorkerFonts(environment.source, preparation.options, preparation.aliases,
             session.call.decodeFontFace, controller.signal, onMissing, xlsxSessionPaintOf(session))
           : undefined;
         if (!current() || controller.signal.aborted) return;
-        const api = createAsyncEditorApi(peerless, commands, () => latest.current.bridge, workerFonts &&
+        const createApi = () => createAsyncEditorApi(peerless, commands, () => latest.current.bridge, workerFonts &&
           ((requests) => editorExportFaces(requests, session.call.decodeFontFace, undefined, undefined, workerFonts)));
         published = true;
         setRun({ run: peerless, fonts: workerFonts, fontKey, fontPropsKey: openingFontPropsKey });
@@ -482,7 +521,7 @@ export function usePeerlessSessionWorkbook(
       controller.abort();
       void opened?.dispose();
     };
-  }, [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands, reportError]);
+  }, [props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate, commands, reportError, publish]);
 
   useLayoutEffect(() => () => { run?.dispose(); }, [run, props.file, collaborationKey, collaborationClientId, collaborationInitialUpdate]);
 

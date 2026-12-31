@@ -15,9 +15,13 @@ export function AddCommentCard({ measureRef, onSubmit, onCancel }: AddCommentCar
   const handleSubmit = async () => {
     if (!text.trim() || pending) return;
     setPending(true);
-    const accepted = await onSubmit?.(text.trim());
-    setPending(false);
-    if (accepted !== false) setText('');
+    try {
+      if ((await onSubmit?.(text.trim())) !== false) setText('');
+    } catch (error) {
+      console.error('[DocxEditor] comment failed', error);
+    } finally {
+      setPending(false);
+    }
   };
 
   return (

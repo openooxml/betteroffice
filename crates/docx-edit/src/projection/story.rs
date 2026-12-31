@@ -532,12 +532,11 @@ fn lower_items(
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     if has_mark(item, "ins") && has_mark(item, "del") {
-                        if node_type == "insertion"
-                            && let Some(("deletion", info)) =
-                                revision_mark(context, story, item, "del", "deletion")
+                        if let Some((node_type, info)) =
+                            revision_mark(context, story, item, "del", "deletion")
                         {
                             runs = vec![InlineNode::Tracked(Box::new(TrackedInline {
-                                node_type: "deletion".to_owned(),
+                                node_type: node_type.to_owned(),
                                 info,
                                 content: runs,
                             }))];
@@ -552,8 +551,7 @@ fn lower_items(
                         {
                             if let (Some(InlineNode::Tracked(last)), [InlineNode::Tracked(first)]) =
                                 (previous.content.last_mut(), runs.as_mut_slice())
-                                && last.node_type == "deletion"
-                                && first.node_type == "deletion"
+                                && last.node_type == first.node_type
                                 && same_revision(&last.info, &first.info)
                             {
                                 last.content.append(&mut first.content);
@@ -703,7 +701,8 @@ fn same_revision(a: &TrackedChangeInfo, b: &TrackedChangeInfo) -> bool {
     (a.id == b.id || a.id.to_bits() == b.id.to_bits()) && a.author == b.author && a.date == b.date
 }
 
-/// The outer revision of a text segment.
+/// The wrapper type and info of a text segment's insertion or deletion, the outer one of both,
+/// when nothing else marks it.
 fn tracked_mark(
     context: &mut ProjectionContext<'_, '_>,
     story: &mut StoryPosition<'_>,
@@ -761,6 +760,9 @@ fn native_inline(
     payload: &Attrs,
     attributes: &Attrs,
 ) -> Option<ParagraphContent> {
+    if payload.contains_key(crate::seed::LINK_RUNS) {
+        return None;
+    }
     let metadata = context.source_metadata?;
     let (clock, len) = metadata.seed_identity(story.id)?;
     let text = crate::story_ref(context.txn, story.id).ok()?;

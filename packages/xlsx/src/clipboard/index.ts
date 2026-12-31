@@ -96,7 +96,8 @@ export function fromTsv(text: string): string[][] {
       i += 1;
       continue;
     }
-    if (ch === '"') {
+    // only a quote that starts a field encloses it; in `=IF(A1,"yes")` or `5" nail` it is text
+    if (ch === '"' && field === '') {
       quoted = true;
       i += 1;
       continue;

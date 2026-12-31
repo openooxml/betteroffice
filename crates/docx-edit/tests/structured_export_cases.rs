@@ -1964,13 +1964,15 @@ fn page_and_column_breaks_stay_where_the_source_has_them() {
 
 #[test]
 fn ordinary_breaks_stay_in_place_beside_nested_deleted_breaks() {
+    docx_parse::xml::read_fields_in_changes(true);
+    let gone = "<w:r><w:delText>gone</w:delText></w:r>";
     let column_break = r#"<w:r><w:br w:type="column"/></w:r>"#;
     let nested_page = format!(
-        r#"<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">{}</w:del></w:ins>"#,
+        r#"<w:ins w:id="12" w:author="Alice"><w:del w:id="13" w:author="Bob">{gone}{}</w:del></w:ins>"#,
         page_break()
     );
     let nested_column = format!(
-        r#"<w:ins w:id="14" w:author="Alice"><w:del w:id="15" w:author="Bob">{column_break}</w:del></w:ins>"#
+        r#"<w:ins w:id="14" w:author="Alice"><w:del w:id="15" w:author="Bob">{gone}{column_break}</w:del></w:ins>"#
     );
     let control_nested = format!(
         r#"<w:sdt><w:sdtPr><w:id w:val="16"/></w:sdtPr><w:sdtContent>{}{nested_page}{}</w:sdtContent></w:sdt>"#,
@@ -2003,25 +2005,28 @@ fn ordinary_breaks_stay_in_place_beside_nested_deleted_breaks() {
     ] {
         assert_eq!(
             labels(paragraph(&content, "0A000011")),
-            ["A", "<Page>", "B", "<Page>"]
+            ["A", "<Page>", "B", "gone", "<Page>"]
         );
         let page_inlines = inlines(paragraph(&content, "0A000011"));
         assert!(page_inlines[1].revisions.is_empty());
         assert_eq!(
-            page_inlines[3]
+            page_inlines[4]
                 .revisions
                 .iter()
                 .map(|revision| (revision.kind, revision.author.as_deref()))
                 .collect::<Vec<_>>(),
-            [(RevisionKind::Deletion, Some("Bob"))]
+            [
+                (RevisionKind::Insertion, Some("Alice")),
+                (RevisionKind::Deletion, Some("Bob"))
+            ]
         );
         assert_eq!(
             labels(paragraph(&content, "0A000012")),
-            ["A", "<Column>", "B", "<Column>"]
+            ["A", "<Column>", "B", "gone", "<Column>"]
         );
         assert_eq!(
             control_tree(inlines(paragraph(&content, "0A000013"))),
-            ["X", "<Page>", "Y", "[In <Page> Sdt]"]
+            ["X", "<Page>", "Y", "[In gone <Page> Sdt]"]
         );
         assert!(
             body(&content)

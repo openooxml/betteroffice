@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::PoisonError;
 
 use betteroffice_fonts::{FontPolicy, FontSubstitution, SubstitutionReason};
-use docx_layout::display_list::{DisplayList, UnreadableDisplayInput};
+use docx_layout::display_list::DisplayList;
 use docx_layout::text_placement::FontChains;
 use serde_json::{Value, json};
 
@@ -15,7 +15,11 @@ use crate::{Document, DocumentPages, Error, ParseLimits, Result};
 #[cfg(feature = "raster")]
 use crate::{RenderOptions, RenderedPage};
 
-type RetainedDisplayList = (DisplayList, Vec<UnreadableDisplayInput>);
+#[cfg(feature = "raster")]
+type RetainedDisplayList = (
+    DisplayList,
+    Vec<docx_layout::display_list::UnreadableDisplayInput>,
+);
 
 /// A laid-out document, lent by [`Document::with_render_layout`].
 ///
@@ -48,6 +52,7 @@ impl RenderLayout<'_> {
 }
 
 impl Document {
+    #[cfg(feature = "raster")]
     pub(crate) fn model_display_list(
         &self,
         policy: FontPolicy,
@@ -108,7 +113,7 @@ impl Document {
         })
     }
 
-    fn with_model_layout<T>(
+    pub(crate) fn with_model_layout<T>(
         &self,
         policy: FontPolicy,
         consume: impl FnOnce(&docx_edit::EngineSession, &BTreeMap<String, Vec<u32>>) -> Result<T>,
@@ -175,14 +180,19 @@ impl Document {
     pub(crate) fn with_saved_display_list<T>(
         &self,
         policy: FontPolicy,
-        consume: impl FnOnce(&DisplayList, BackstopFonts, Vec<FontSubstitution>) -> Result<T>,
+        consume: impl FnOnce(
+            &DisplayList,
+            BackstopFonts,
+            Vec<FontSubstitution>,
+            &docx_edit::EngineSession,
+        ) -> Result<T>,
     ) -> Result<T> {
         self.with_saved_engine(&ParseLimits::default(), |engine, package, depth| {
             let (display_list, aliases, report) =
                 self.with_layout_request(engine, package, policy, |request, chains| {
                     saved_display_list(engine, request, chains, depth)
                 })?;
-            consume(&display_list, aliases, report)
+            consume(&display_list, aliases, report, engine)
         })
     }
 

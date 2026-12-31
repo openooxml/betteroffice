@@ -14,7 +14,7 @@ use crate::eval::{
     evaluate, normalize_provider_value, num, text, to_bool, to_text,
 };
 use crate::functions::Func;
-use crate::functions::lookups::{comparable, exact_hit};
+use crate::functions::lookups::{comparable, exact_hit, lookup_key, lookup_pattern, pattern_hit};
 use crate::parser::Expr;
 
 #[cfg(test)]
@@ -65,6 +65,11 @@ impl Array {
             return Err(ErrorValue::Num);
         }
         Ok(Self { rows, cols, values })
+    }
+
+    /// whether it is one row or one column.
+    pub(crate) fn is_line(&self) -> bool {
+        self.rows == 1 || self.cols == 1
     }
 
     pub fn rows(&self) -> usize {
@@ -576,8 +581,8 @@ fn area_argument(area: Area, ctx: &EvalContext<'_>) -> Result<Array, ErrorValue>
     block_of(area_values(&used_extent(area, ctx), ctx))
 }
 
-/// `argument` for an exact lookup, with whether its value was read from a
-/// reference, whose blank cells the lookup passes by. the answer comes from
+/// `argument` with whether its value was read from a reference: an exact
+/// lookup passes its blank cells by, `MMULT` refuses them. the answer comes from
 /// that one evaluation, so a reference an argument computes resolves once.
 fn lookup_argument(
     args: &[Expr],
@@ -606,10 +611,15 @@ fn lookup_argument(
         {
             Ok((argument(args, ctx, index)?, true))
         }
-        // a plain or LET-held reference resolves without evaluating anything
+        // a call resolves a second time here, which a block of numbers spares:
+        // where they were read makes no difference to either caller
         _ => {
             let block = argument(args, ctx, index)?;
-            Ok((block, as_area(arg, ctx).is_some()))
+            let asked = !matches!(arg, Expr::FuncCall { .. })
+                || block.values.iter().any(|value| {
+                    !matches!(value, CellValue::Number { .. } | CellValue::Error { .. })
+                });
+            Ok((block, asked && as_area(arg, ctx).is_some()))
         }
     }
 }
@@ -822,10 +832,17 @@ fn lift(f: Func, args: &[Expr], ctx: &EvalContext<'_>, positions: Option<&[usize
         let mut cells = Cells::reserve(ctx, rows, cols)?;
         for row in 0..rows {
             for col in 0..cols {
-                for (slot, value) in spliced.iter_mut().zip(&values) {
-                    if let Some(value) = value {
-                        *slot = Expr::Literal(value.broadcast(row, col));
-                    }
+                for ((slot, value), arg) in spliced.iter_mut().zip(&values).zip(args) {
+                    let Some(value) = value else { continue };
+                    *slot = match value.broadcast(row, col) {
+                        // a text the formula holds is not one it calculates
+                        CellValue::Text { value }
+                            if matches!(arg, Expr::Text(_) | Expr::ArrayLiteral { .. }) =>
+                        {
+                            Expr::Text(value)
+                        }
+                        value => Expr::Literal(value),
+                    };
                 }
                 step();
                 cells.push(f.call(&spliced, ctx))?;
@@ -865,7 +882,7 @@ fn lifted_positions(name: &str) -> Option<&'static [usize]> {
 
 /// scalar builtins whose every argument is a single value, so an array
 /// argument means "do this once per element".
-fn lifts(name: &str) -> bool {
+pub(crate) fn lifts(name: &str) -> bool {
     matches!(
         name,
         "ABS"
@@ -1925,7 +1942,10 @@ fn index_one(args: &[Expr], ctx: &EvalContext<'_>, reference: bool) -> Value {
             None if data.rows == 1 && data.cols > 1 => (0.0, first),
             None => (first, 0.0),
         };
-        if row < 0.0 || col < 0.0 || row > data.rows as f64 || col > data.cols as f64 {
+        if row < 0.0 || col < 0.0 {
+            return Err(ErrorValue::Value);
+        }
+        if row > data.rows as f64 || col > data.cols as f64 {
             return Err(ErrorValue::Ref);
         }
         Ok(match (row as usize, col as usize) {
@@ -2258,7 +2278,8 @@ fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
         let mut cells = Vec::with_capacity(count);
         for row in 0..rows {
             for col in 0..cols {
-                let (position, visits) = match_position(&data, &keys.broadcast(row, col), kind);
+                let key = lookup_key(keys.broadcast(row, col));
+                let (position, visits) = match_position(&data, &key, kind);
                 charge_search(ctx, &mut first, visits)?;
                 cells.push(match position {
                     Some(position) => num(position as f64),
@@ -2276,17 +2297,20 @@ fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
 fn match_position(data: &Array, target: &CellValue, kind: f64) -> (Option<usize>, usize) {
     let mut best = None;
     let mut visits = 0;
+    let pattern = lookup_pattern(target).filter(|_| kind == 0.0 && data.is_line());
     for (position, value) in data.values.iter().enumerate() {
         visits += 1;
         step();
         if kind != 0.0 && !comparable(value, target) {
             continue;
         }
-        let ordering = cmp_values(value, target);
         let hit = match kind {
-            0.0 => ordering == std::cmp::Ordering::Equal,
-            k if k > 0.0 => ordering != std::cmp::Ordering::Greater,
-            _ => ordering != std::cmp::Ordering::Less,
+            0.0 => match pattern {
+                Some(pattern) => pattern_hit(value, pattern),
+                None => exact_hit(value, target, false),
+            },
+            k if k > 0.0 => cmp_values(value, target) != std::cmp::Ordering::Greater,
+            _ => cmp_values(value, target) != std::cmp::Ordering::Less,
         };
         if !hit {
             // an ordered search reads the data as sorted and ends where it
@@ -2339,8 +2363,8 @@ pub(crate) fn lookup_position<'v>(
     let reverse = search < 0.0;
     // a wildcard describes text: a number or boolean is looked up exactly
     let pattern = match key {
-        CellValue::Text { value } if mode == 2.0 => Some(value.to_lowercase()),
-        CellValue::Empty if mode == 2.0 => Some(String::new()),
+        CellValue::Text { value } if mode == 2.0 => Some(value.as_str()),
+        CellValue::Empty if mode == 2.0 => Some(""),
         CellValue::Error { .. } if mode == 2.0 => return Ok((None, count)),
         _ => None,
     };
@@ -2369,7 +2393,7 @@ pub(crate) fn lookup_position<'v>(
                 step();
                 let hit = match value(position(visited))?.as_ref() {
                     CellValue::Text { value } => {
-                        crate::functions::criteria::wildcard_match(pattern, &value.to_lowercase())
+                        crate::functions::criteria::wildcard_match(pattern, value)
                     }
                     value => pattern.is_empty() && blank(value),
                 };
@@ -2662,8 +2686,6 @@ fn indices(args: &[Expr], ctx: &EvalContext<'_>, name: &str, by_row: bool) -> Va
     reserved(rows, cols, cells)
 }
 
-/// MMULT(a, b): matrix product; the inner dimensions must agree and every cell
-/// must be numeric.
 /// LINEST(known_y, [known_x], [const], [stats]): least squares over one or
 /// more predictors. coefficients come back in reverse column order with the
 /// intercept last, which is excel's layout; `stats` adds four more rows.
@@ -3108,13 +3130,21 @@ fn least_squares(ys: &[f64], xs: &[Vec<f64>], intercept: bool) -> Option<Fit> {
     })
 }
 
+/// MMULT(a, b): matrix product; the inner dimensions must agree. of cells it
+/// takes numbers only, not even a blank one; a computed block reads as numbers.
 fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
+    let number = |value: CellValue, cell: bool| match value {
+        CellValue::Empty | CellValue::Text { .. } | CellValue::Bool { .. } if cell => {
+            Err(ErrorValue::Value)
+        }
+        value => ctx.array_number(&value),
+    };
     result((|| {
         if args.len() != 2 {
             return Err(ErrorValue::Value);
         }
-        let left = argument(args, ctx, 0)?;
-        let right = argument(args, ctx, 1)?;
+        let (left, left_cells) = lookup_argument(args, ctx, 0)?;
+        let (right, right_cells) = lookup_argument(args, ctx, 1)?;
         if left.cols != right.rows {
             return Err(ErrorValue::Value);
         }
@@ -3125,8 +3155,8 @@ fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> Value {
             for col in 0..right.cols {
                 let mut total = 0.0;
                 for inner in 0..left.cols {
-                    total += ctx.array_number(&left.at(row, inner))?
-                        * ctx.array_number(&right.at(inner, col))?;
+                    total += number(left.at(row, inner), left_cells)?
+                        * number(right.at(inner, col), right_cells)?;
                 }
                 cells.push(num(total));
             }

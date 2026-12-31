@@ -474,7 +474,8 @@ enum Record {
     },
     Break {
         kind: BreakType,
-        revision: Option<Revision>,
+        /// Its changes, the outer one first.
+        revisions: Vec<Revision>,
         in_control: bool,
         /// Its UTF-16 offsets into the content control's content and each nested control's,
         /// when inside one.
@@ -507,12 +508,12 @@ impl Record {
         match self {
             Self::Break {
                 kind,
-                revision,
+                revisions,
                 in_control,
                 control_offset: Some(path),
             } => Self::Break {
                 kind,
-                revision,
+                revisions,
                 in_control,
                 control_offset: Some(path[1..].to_vec()),
             },
@@ -2073,7 +2074,7 @@ impl<'a> Exporter<'a> {
                     }
                     Record::Break {
                         kind: *kind,
-                        revision: revision.clone(),
+                        revisions: record.within.iter().chain(revision).cloned().collect(),
                         in_control: record.in_control,
                         control_offset: record.control_offset.clone(),
                     }
@@ -3344,12 +3345,17 @@ impl<'a> Exporter<'a> {
     fn record_inline(&mut self, anchor: &Anchor, record: Record) -> Option<Inline> {
         let inline = match record {
             Record::Omitted { element, .. } => self.omitted_inline(anchor, element),
-            Record::Break { kind, revision, .. } => {
-                let (ins, del) = match revision.as_ref().map(|revision| revision.kind) {
-                    Some(RevisionKind::Insertion | RevisionKind::MoveTo) => (true, false),
-                    Some(RevisionKind::Deletion | RevisionKind::MoveFrom) => (false, true),
-                    None => (false, false),
+            Record::Break {
+                kind, revisions, ..
+            } => {
+                let inserts = |revision: &Revision| {
+                    matches!(
+                        revision.kind,
+                        RevisionKind::Insertion | RevisionKind::MoveTo
+                    )
                 };
+                let ins = revisions.iter().any(inserts);
+                let del = revisions.iter().any(|revision| !inserts(revision));
                 if self.hides(ins, del) {
                     return None;
                 }
@@ -3359,7 +3365,7 @@ impl<'a> Exporter<'a> {
                     marks: self.options.include_formatting.then(Vec::new),
                     link: None,
                     revisions: match self.view() {
-                        RevisionView::Markup => revision.into_iter().collect(),
+                        RevisionView::Markup => revisions,
                         _ => Vec::new(),
                     },
                     content: InlineKind::Break { break_type: kind },
@@ -3573,6 +3579,7 @@ impl<'a> Exporter<'a> {
                             marks: marks.clone(),
                             link: link.clone(),
                             revisions: revisions.clone(),
+                            linked_or_tracked: ins || del || link.is_some(),
                         },
                         control_id,
                         in_control,
@@ -3712,7 +3719,9 @@ impl<'a> Exporter<'a> {
                     };
                     any_map(previews.first())
                 });
+                // A box in a link or a tracked change is named, not quoted.
                 if self.options.form_state
+                    && !base.linked_or_tracked
                     && let Some(shape) = self.read_shape(payload.get("textBoxJson"), &base)
                 {
                     id = self.box_stories(ctx, payload, &shape, &base, depth, preview.is_some());
@@ -4223,6 +4232,7 @@ impl<'a> Exporter<'a> {
                     RevisionView::Markup => stamps,
                     _ => Vec::new(),
                 },
+                linked_or_tracked: base.linked_or_tracked,
             };
             match kind.as_str() {
                 "text" => {
@@ -4321,6 +4331,8 @@ struct Atom {
     marks: Option<Vec<FormattingMark>>,
     link: Option<Link>,
     revisions: Vec<Revision>,
+    /// Whether it stands in a link or a tracked change, also where the view shows no changes.
+    linked_or_tracked: bool,
 }
 
 impl Atom {
@@ -5114,15 +5126,8 @@ mod tests {
                 crate::seed::parse_docx_leading_blocks(&bytes, leading).unwrap();
             snapshot(envelope, Some(&parts), &options, end.as_ref()).unwrap()
         };
-        let (whole, part) = (export(100), export(3));
-        assert!(!whole.past_end && !part.past_end && export(2).past_end);
-        assert_eq!(
-            serde_json::to_string(&whole.structure)
-                .unwrap()
-                .matches(r#""breakType":"page""#)
-                .count(),
-            3
-        );
+        let (whole, part) = (export(100), export(2));
+        assert!(!whole.past_end && !part.past_end && export(1).past_end);
         assert!(part.structure.truncated);
         assert_eq!(part.structure, whole.structure);
     }

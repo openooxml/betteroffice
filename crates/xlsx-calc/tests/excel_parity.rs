@@ -135,6 +135,103 @@ fn subnormal_results_are_stored_as_zero() {
     ]);
 }
 
+/// [MS-OI29500] 2.1.1018 POWER: "Office returns #NUM! for POWER(0,0)", and
+/// `^` is the same operation.
+#[test]
+fn zero_to_the_power_of_zero_is_a_number_error() {
+    check(&[
+        ("0^0", e(ErrorValue::Num)),
+        ("POWER(0,0)", e(ErrorValue::Num)),
+        ("ZZ1^ZZ2", e(ErrorValue::Num)),
+        ("(1-1)^FALSE", e(ErrorValue::Num)),
+        ("(-0)^0", e(ErrorValue::Num)),
+        ("SUM({0,2}^0)", e(ErrorValue::Num)),
+        ("IFERROR(0^0,7)", n(7.0)),
+        ("0^1", n(0.0)),
+        ("POWER(0,2.5)", n(0.0)),
+        ("2^0", n(1.0)),
+        ("POWER(-3,0)", n(1.0)),
+        ("SUM({3,2}^0)", n(2.0)),
+    ]);
+}
+
+/// values as Excel stores them.
+#[test]
+fn a_negative_power_that_is_too_large_is_a_division_by_zero() {
+    check(&[
+        ("0^-1", e(ErrorValue::Div0)),
+        ("POWER(0,-0.5)", e(ErrorValue::Div0)),
+        ("POWER(0.5,-2000)", e(ErrorValue::Div0)),
+        ("0.1^(-400)", e(ErrorValue::Div0)),
+        ("POWER(-1E-200,-3)", e(ErrorValue::Div0)),
+        ("SUM({0.1,10}^(-400))", e(ErrorValue::Div0)),
+        ("POWER(10,400)", e(ErrorValue::Num)),
+        ("POWER(-10,401)", e(ErrorValue::Num)),
+        ("POWER(2,1024)", e(ErrorValue::Num)),
+        ("SUM({0.1,10}^400)", e(ErrorValue::Num)),
+        ("POWER(-4,0.5)", e(ErrorValue::Num)),
+        ("2^1023", n(2f64.powi(1023))),
+        ("POWER(2,-2)", n(0.25)),
+    ]);
+}
+
+/// values as Excel stores them; the last digit of a root may differ.
+#[test]
+fn an_odd_root_of_a_negative_number_is_negative() {
+    let cases = [
+        ("POWER(-8,1/3)", -1.9999999999999998),
+        ("(-8)^(1/3)", -1.9999999999999998),
+        ("POWER(-27,1/3)", -2.9999999999999996),
+        ("POWER(-32,1/5)", -2.0),
+        ("POWER(-32,0.2)", -2.0),
+        ("(-32)^0.2", -2.0),
+        ("POWER(-1,1/7)", -1.0),
+        ("POWER(-8,-1/3)", -0.5),
+        ("POWER(-2,1/49)^49", -2.0000000000000027),
+        ("SUM({-8,-27,8}^(1/3))", -3.0),
+    ];
+    let results = recalculated(&cases.map(|(formula, _)| formula));
+    for ((formula, want), result) in cases.iter().zip(results) {
+        let CellValue::Number { value } = result else {
+            panic!("{formula}: {result:?}");
+        };
+        assert!((value - want).abs() < 1e-14, "{formula}: {value}");
+    }
+    // by the same rule
+    check(&[
+        ("IF((-8)^(1/3)=-2,1,0)", n(1.0)),
+        ("INT(POWER(-8,1/3))", n(-2.0)),
+        ("POWER(-8,2/3)", e(ErrorValue::Num)),
+        ("POWER(-8,0.333)", e(ErrorValue::Num)),
+        ("POWER(-16,1/4)", e(ErrorValue::Num)),
+        ("POWER(-8,1)", n(-8.0)),
+        ("POWER(-8,-1)", n(-0.125)),
+    ]);
+}
+
+/// values as Excel stores them, the last three by the same rule.
+#[test]
+fn a_number_that_rounds_to_nothing_has_no_sign() {
+    check(&[
+        ("TEXT(-0.001,\"0.00\")", t("0.00")),
+        ("TEXT(-1/3,\"0\")", t("0")),
+        ("TEXT(-1/3,\"0.00\")", t("-0.33")),
+        ("TEXT(-1/3,\"#,##0\")", t("0")),
+        ("TEXT(-1/3,\"00-00-00-00\")", t("00-00-00-00")),
+        ("TEXT(-12,\"00-00-00-00\")", t("-00-00-00-12")),
+        ("TEXT(-0.00000001,\"0.00%\")", t("0.00%")),
+        (
+            "TEXT(-0.00000001,\"#,#.00 \"\"Millions!\"\"\")",
+            t(".00 Millions!"),
+        ),
+        ("TEXT(-0.00000001,\"0.00E+0\")", t("-1.00E-8")),
+        ("TEXT(-1/3,\"#,##0_);(#,##0)\")", t("(0)")),
+        ("TEXT(-0.4,\"$0\")", t("$0")),
+        ("TEXT(-0.5,\"0\")", t("-1")),
+        ("TEXT(-0.001,\"0.00;-0.00\")", t("-0.00")),
+    ]);
+}
+
 /// Excel 365 for Mac result: numbers become text with 15 significant
 /// digits, plain unless the plain form (sign excluded) is longer than 20
 /// characters, then scientific with a signed two-digit-or-more exponent.

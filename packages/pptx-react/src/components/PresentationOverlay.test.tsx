@@ -129,3 +129,41 @@ it('clamps navigation after slides are deleted and restores keyboard focus on ex
   expect(document.activeElement).toBe(focusTarget);
   focusTarget.remove();
 });
+
+it('passes over hidden slides both ways, and shows the one it starts on', () => {
+  const props = {
+    handle: { layoutSlide: () => ({ ...frame(''), primitives: [] }) } as unknown as PresentationHandle,
+    resolveImage: () => null,
+    slideCount: 6,
+    hidden: [true, false, true, true, false, true],
+    label: 'Presentation',
+    counterLabel: (current: number, total: number) => `${current} / ${total}`,
+    exitLabel: 'Exit',
+    previousLabel: 'Previous',
+    nextLabel: 'Next',
+    onExit: () => {},
+    onError: () => {},
+  };
+  const view = render(<PresentationOverlay {...props} startIndex={2} />);
+  const dialog = view.getByRole('dialog');
+  const disabled = (name: string) => (view.getByRole('button', { name }) as HTMLButtonElement).disabled;
+  const shown = () => view.container.querySelector('[aria-live]')!.textContent;
+  expect(shown()).toBe('3 / 6');
+  for (const [key, expected] of [
+    ['ArrowRight', '5 / 6'], ['ArrowRight', '5 / 6'], ['ArrowLeft', '2 / 6'], ['PageUp', '2 / 6'],
+    [' ', '5 / 6'], ['Home', '2 / 6'], ['End', '5 / 6'],
+  ] as const) {
+    fireEvent.keyDown(dialog, { key });
+    expect(shown()).toBe(expected);
+  }
+  expect([disabled('Previous'), disabled('Next')]).toEqual([false, true]);
+  fireEvent.click(view.getByRole('button', { name: 'Previous' }));
+  expect(shown()).toBe('2 / 6');
+  expect([disabled('Previous'), disabled('Next')]).toEqual([true, false]);
+  fireEvent.click(dialog);
+  expect(shown()).toBe('5 / 6');
+  view.rerender(<PresentationOverlay {...props} startIndex={2} hidden={[]} />);
+  fireEvent.keyDown(dialog, { key: 'ArrowRight' });
+  expect(shown()).toBe('6 / 6');
+  view.unmount();
+});

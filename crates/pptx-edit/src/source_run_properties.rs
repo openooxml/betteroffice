@@ -10,7 +10,7 @@ use yrs::{
     StateVector, StickyIndex, Text, TextRef, Transact, WriteTxn,
 };
 
-use crate::deck::{SourceImport, map_string};
+use crate::deck::{SourceImport, map_string, reread_package};
 use crate::links::{self, Link};
 use crate::story::style_from_attrs;
 use crate::{
@@ -133,8 +133,7 @@ pub(crate) fn import_source(
             _ => return Ok(()),
         }
     };
-    let source_json =
-        serde_json::to_value(import.source).map_err(|error| EditError::Json(error.to_string()))?;
+    let source_json = import.source_json()?;
     if !json_keys.iter().any(|key| has_property(&source_json, key)) {
         return Ok(());
     }
@@ -292,6 +291,146 @@ impl RecoveryCache {
     }
 }
 
+/// A letter, and the line and the first byte in its text where it stood when the file was opened;
+/// `None` for one that came later.
+pub(crate) type PlacedLetter = (char, Option<(usize, usize)>);
+
+/// The letters of each line of a story. A letter keeps the number it got when the file was opened,
+/// so neither an equal letter beside it nor a deleted one is taken for it.
+pub(crate) fn letter_places(
+    doc: &Doc,
+    history: &crate::DeckUndoManager,
+    story_id: &str,
+    body: &pptx_parse::TextBody,
+    theme: &ooxml_drawingml::Theme,
+) -> Option<Vec<Vec<PlacedLetter>>> {
+    let visible = visible(doc);
+    let story = read_story(doc, story_id, &visible)?;
+    let base = story.seed?;
+    let letters = with_deleted(
+        &story.text,
+        &mut doc.transact_mut_with(MIGRATE_ORIGIN),
+        &visible,
+    );
+    let mut letters: Vec<_> = letters.into_iter().flatten().collect();
+    let held = held_places(&letters, base, body);
+    // An author of one or two letters is missing there. The order only counts among what one step put
+    // back, so these go behind the others.
+    let tiny: HashSet<_> = visible.tiny.iter().map(|(.., id)| *id).collect();
+    letters.extend(story.units.iter().filter_map(|unit| match unit.token {
+        Token::Char(letter) => Some((letter, unit.id.filter(|id| tiny.contains(id))?)),
+        _ => None,
+    }));
+    let put_back = history.file_ids(&letters);
+    let numbered = |unit: &Unit| {
+        let id = unit.id?;
+        let id = put_back.get(&id).copied().unwrap_or(id);
+        let file = id.client == ClientID::new(BOOTSTRAP_CLIENT_ID);
+        file.then(|| id.clock.checked_sub(base))?
+    };
+    let places = held.or_else(|| {
+        // The first text with a link in a deck has a number more, older sessions stored no links.
+        [(true, true), (true, false), (false, false)]
+            .into_iter()
+            .find_map(|(links, filled)| {
+                let replayed = replay(story_id, body, theme, links, filled)?;
+                let same = story.units.iter().all(|unit| {
+                    numbered(unit).is_none_or(|number| {
+                        let at = replayed.positions.get(&number);
+                        at.is_some_and(|&at| match (replayed.tokens[at], unit.token) {
+                            (Token::Paragraph(_), Token::Paragraph(_) | Token::Break) => true,
+                            (written, live) => written == live,
+                        })
+                    })
+                });
+                same.then(|| replayed_places(&replayed))
+            })
+    })?;
+    let mut lines = vec![Vec::new()];
+    for unit in &story.units {
+        let Token::Char(letter) = unit.token else {
+            lines.push(Vec::new());
+            continue;
+        };
+        let place = match numbered(unit) {
+            Some(number) => Some(*places.get(&number)?),
+            None => None,
+        };
+        lines.last_mut()?.push((letter, place));
+    }
+    // Behind the last line end stands nothing.
+    lines.pop().filter(Vec::is_empty).map(|_| lines)
+}
+
+/// The line and the first byte of the letters in the file, by their number in the seed.
+type FilePlaces = HashMap<u32, (usize, usize)>;
+
+/// The letters of the file never change their order. While the document still holds all of them, the
+/// deleted ones too, that order tells their places, and the seed need not be written again.
+fn held_places(
+    letters: &[(char, ID)],
+    base: u32,
+    body: &pptx_parse::TextBody,
+) -> Option<FilePlaces> {
+    let mut file = body
+        .paragraphs
+        .iter()
+        .enumerate()
+        .flat_map(|(line, paragraph)| {
+            let letters = paragraph.runs.iter().flat_map(|run| run.text.chars());
+            letters.scan(0, move |byte, letter| {
+                let place = (line, *byte);
+                *byte += letter.len_utf8();
+                Some((letter, place))
+            })
+        });
+    let mut places = HashMap::new();
+    let seeded = ClientID::new(BOOTSTRAP_CLIENT_ID);
+    for (letter, id) in letters.iter().filter(|(_, id)| id.client == seeded) {
+        let (_, place) = file.next().filter(|(written, _)| written == letter)?;
+        places.insert(id.clock.checked_sub(base)?, place);
+    }
+    file.next().is_none().then_some(places)
+}
+
+/// The seed of one text, written again into a document of its own.
+fn replay(
+    story_id: &str,
+    body: &pptx_parse::TextBody,
+    theme: &ooxml_drawingml::Theme,
+    links: bool,
+    filled: bool,
+) -> Option<Replayed> {
+    let replay = crate::doc_with_client_id(BOOTSTRAP_CLIENT_ID);
+    let mut txn = replay.transact_mut();
+    if filled {
+        txn.get_or_insert_map(META)
+            .insert(&mut txn, links::FILLED, true);
+    }
+    let stories = txn.get_or_insert_map(crate::STORIES);
+    crate::story::seed_story(&stories, &mut txn, story_id, body, Some(theme), links).ok()?;
+    drop(txn);
+    let state = replay.transact().state_vector();
+    read_replayed(&replay, &Snapshot::new(state, IdSet::new()), story_id)
+}
+
+fn replayed_places(replayed: &Replayed) -> FilePlaces {
+    let (mut line, mut byte) = (0, 0);
+    let places = replayed.tokens.iter().map(|token| {
+        let place = (line, byte);
+        match token {
+            Token::Char(letter) => byte += letter.len_utf8(),
+            Token::Paragraph(_) | Token::Break => (line, byte) = (line + 1, 0),
+        }
+        place
+    });
+    let places: Vec<_> = places.collect();
+    let positions = replayed.positions.iter();
+    positions
+        .map(|(&number, &at)| (number, places[at]))
+        .collect()
+}
+
 fn visible(doc: &Doc) -> Visible {
     #[cfg(feature = "test-counters")]
     crate::test_counters::bump(|work| work.visible_builds += 1);
@@ -321,6 +460,34 @@ fn visible(doc: &Doc) -> Visible {
     }
 }
 
+/// The letters of a text with their ids, the deleted ones that Yrs still holds among them, and
+/// `None` for anything else.
+fn with_deleted(
+    text: &TextRef,
+    txn: &mut yrs::TransactionMut,
+    visible: &Visible,
+) -> Vec<Option<(char, ID)>> {
+    let mut letters = Vec::new();
+    for diff in text.diff_range(
+        txn,
+        Some(&visible.snapshot),
+        Some(&Snapshot::default()),
+        YChange::identity,
+    ) {
+        match (&diff.insert, diff.ychange) {
+            (Out::Any(Any::String(chunk)), Some(change)) => {
+                let mut clock = change.id.clock;
+                for unit in chunk.chars() {
+                    letters.push(Some((unit, ID::new(change.id.client, clock))));
+                    clock += unit.len_utf16() as u32;
+                }
+            }
+            _ => letters.push(None),
+        }
+    }
+    letters
+}
+
 fn read_story(doc: &Doc, story_id: &str, visible: &Visible) -> Option<Story> {
     #[cfg(feature = "test-counters")]
     crate::test_counters::bump(|work| work.story_reads += 1);
@@ -334,24 +501,7 @@ fn read_story(doc: &Doc, story_id: &str, visible: &Visible) -> Option<Story> {
         BranchID::Nested(id) if id.client == ClientID::new(BOOTSTRAP_CLIENT_ID) => Some(id.clock),
         _ => None,
     };
-    let mut identified = Vec::new();
-    for diff in text.diff_range(
-        &mut txn,
-        Some(&visible.snapshot),
-        Some(&Snapshot::default()),
-        YChange::identity,
-    ) {
-        match (&diff.insert, diff.ychange) {
-            (Out::Any(Any::String(chunk)), Some(change)) => {
-                let mut clock = change.id.clock;
-                for unit in chunk.chars() {
-                    identified.push(Some((unit, ID::new(change.id.client, clock))));
-                    clock += unit.len_utf16() as u32;
-                }
-            }
-            _ => identified.push(None),
-        }
-    }
+    let identified = with_deleted(&text, &mut txn, visible);
     let branch = BranchPtr::from(<TextRef as AsRef<Branch>>::as_ref(&text));
     let tiny: HashMap<_, _> = visible
         .tiny
@@ -908,7 +1058,7 @@ pub(crate) fn import_links(session: &DeckSession, import: &mut SourceImport<'_>)
     if patches.is_empty() {
         return Ok(());
     }
-    let json = serde_json::to_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    let json = import.source_json()?;
     merge_package(import, &json, &["hyperlinkTextColor", "underlineNoFill"])?;
     let mut txn = session.doc.transact_mut_with(MIGRATE_ORIGIN);
     for (story, ranges) in patches {
@@ -981,8 +1131,7 @@ fn merge_package(import: &mut SourceImport<'_>, source: &Value, keys: &[&str]) -
     for key in keys {
         merge_property(&mut package, source, key);
     }
-    import.package =
-        serde_json::from_value(package).map_err(|error| EditError::Json(error.to_string()))?;
+    import.package = reread_package(package)?;
     Ok(())
 }
 

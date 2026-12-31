@@ -122,6 +122,10 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const pending = new Map<CommandTicket, number>();
   const prefixes = new WeakMap<CommandTicket, Promise<boolean>>();
   const reviewDependencies = new WeakMap<CommandTicket, CommandTicket | undefined>();
+  /** What each admitted decision on a tracked change was asked for. */
+  const decisions = new WeakMap<CommandTicket, PeerlessRevisionIntent['payload']>();
+  /** What waits for the answer to a decision, and what was admitted behind it. */
+  const waiting = new WeakSet<CommandTicket>();
   const deferred = new WeakMap<CommandTicket, Promise<{ ticket?: CommandTicket; blocked?: boolean }>>();
   const cancellations = new Set<() => void>();
   const held: Array<{ run(): PeerlessAdmissionResult; release(result: PeerlessAdmissionResult): void; drop(error: Error): void }> = [];
@@ -201,8 +205,11 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const latestEditState = () => (session.state.throughSeq >= viewStore.getSnapshot().throughSeq ? session.state.editState : undefined) ??
     viewStore.getSnapshot().editState;
   const documentVersion = () => latestEditState()?.documentVersion ?? viewStore.getSnapshot().editState?.documentVersion ?? '';
-  const refusal = (reason: string): CommandTicket => ({ id: --nextTicket, seq: undefined,
-    ack: Promise.resolve({ status: 'refused', reason }), presented: Promise.resolve('dropped') });
+  /** Settles behind `after`: what waits for the last command waits for those before it. */
+  const refusal = (reason: string, after?: CommandTicket): CommandTicket => {
+    const refused = (): TicketOutcome => ({ status: 'refused', reason });
+    return { id: --nextTicket, seq: undefined, ack: after ? after.ack.then(refused, refused) : Promise.resolve(refused()), presented: Promise.resolve('dropped') };
+  };
   const dependencyOf = (ticket: CommandTicket | undefined) => ticket && reviewDependencies.has(ticket) ? reviewDependencies.get(ticket) : ticket;
   const track = (ticket: CommandTicket, review = false, recover = false) => {
     const prefix = tail && !recover ? prefixes.get(tail) ?? Promise.resolve(true) : Promise.resolve(true);
@@ -277,6 +284,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     };
     const ready = new Promise<{ ticket?: CommandTicket; blocked?: boolean }>((resolve) => { resolveReady = resolve; });
     deferred.set(ticket, ready);
+    if (after && waiting.has(after)) waiting.add(ticket);
     const cancel = (reason = 'disposed') => {
       resolveAck({ status: 'cancelled', reason });
       resolvePresented('dropped');
@@ -326,7 +334,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     options: PeerlessAdmissionOptions = {},
     counted = false,
     target?: PeerlessAdmissionTarget,
-    deletionExtension = false
+    deletionExtension = false,
+    outdated = false
   ): PeerlessAdmissionResult => {
     if (disposed) throw disposedError();
     const environment = intent.kind === 'setRenderEnvironment' || intent.kind === 'setFontEnvironment';
@@ -352,12 +361,16 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     try {
       if (!counted) count();
       if (!counted && !environment) notifySelectionActivity(session);
+      const captured = target?.kind === 'worker-selection' ? target.snapshot.workerSelection
+        : 'selection' in intent.payload ? intent.payload.selection : undefined;
+      // A place in numbers holds for the version it was read at, and the decision changes that.
+      if (tail && waiting.has(tail) && captured && !(captured.anchor.sticky && captured.focus.sticky)) outdated = true;
       if (compositionSlot !== null && !target) {
         let release!: (result: PeerlessAdmissionResult) => void;
         let drop!: (error: Error) => void;
         const released = new Promise<PeerlessAdmissionResult>((resolve, reject) => { release = resolve; drop = reject; });
         released.catch(() => {});
-        held.push({ run: () => submit(intent, options, true, undefined, deletionExtension), release, drop });
+        held.push({ run: () => submit(intent, options, true, undefined, deletionExtension, outdated), release, drop });
         return { status: 'held', slot: compositionSlot, echoEnabled: false, released };
       }
       const fence = tabDirection !== undefined || 'suggesting' in intent.payload || metadata.fence || isSelection(intent) || !isText(intent) ||
@@ -380,7 +393,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const vertical = intent.kind === 'navigate' && (intent.payload.direction === 'up' || intent.payload.direction === 'down')
         ? intent.payload.direction : undefined;
       const send = (predecessor: CommandTicket | undefined, goalX?: number,
-        { recoverTab = false, cutSelection }: { recoverTab?: boolean; cutSelection?: DocxCommandSelection } = {}) => {
+        { recoverTab = false, cutSelection, taken = false }: { recoverTab?: boolean; cutSelection?: DocxCommandSelection; taken?: boolean } = {}) => {
         const selection = workerSelection();
         if (tabDirection && latestEditState()?.tableContext) {
           const suggesting = 'suggesting' in intent.payload ? intent.payload.suggesting : undefined;
@@ -421,14 +434,14 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         }
         const payload = intent.kind === 'formatRange'
           ? { ...intent.payload, selection: requireSelection(selection) }
-          : isRevision(intent) ? { revisionId: revisionId ?? '', expectVersion: documentVersion() }
+          : isRevision(intent) ? { revisionId: revisionId ?? '', expectVersion: intent.payload.expectVersion ?? documentVersion() }
           : vertical && intent.kind === 'navigate' && goalX !== undefined
             ? { ...intent.payload, goalX }
             : target?.kind === 'worker-selection' && target.snapshot.workerSelection && isText(intent)
               ? { ...intent.payload, selection: target.snapshot.workerSelection } : intent.payload;
         const commandFence = !!fence || cutSelection !== undefined;
         const ticket = session.submit(intent.kind, payload, {
-          ...metadata, after: dependencyOf(predecessor), fence: commandFence,
+          ...metadata, after: taken ? predecessor : dependencyOf(predecessor), fence: commandFence,
           coalesceKey: commandFence ? undefined : metadata.coalesceKey ?? intent.kind,
           echo,
         });
@@ -459,13 +472,28 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           return outcome.status === 'applied' && outcome.committed !== false;
         } }).then(() => deletion);
       });
+      // Both halves of a replacement leave together, so nobody's edit comes between them.
+      const before = after && decisions.get(after);
+      const otherHalf = isRevision(intent) && before?.revisionId !== undefined && intent.payload.revisionId !== undefined && intent.payload.expectVersion !== undefined &&
+        before.expectVersion === intent.payload.expectVersion && before.revisionId !== intent.payload.revisionId;
       const waitForSelection = shiftDelete !== undefined || tabDirection !== undefined || intent.kind === 'formatRange' ||
-        isRevision(intent) || deletionExtension || vertical !== undefined;
-      const ticket = sendShiftDelete || deletionExtension || vertical || (after && (waitForSelection || deferred.has(after))) ||
+        (isRevision(intent) && !otherHalf) || deletionExtension || vertical !== undefined;
+      // The worker drops what works at the caret of an older version, and a refused decision would take what hangs on it along.
+      const behindDecision = after !== undefined && decisions.has(after) && !waitForSelection && !captured && worksAtCaret(intent);
+      const sendBehindDecision = async (decision: CommandTicket | undefined) => {
+        const taken = await decision?.ack.then(({ status }) => status === 'applied', () => false);
+        if (!taken) waiting.delete(ticket);
+        return disposed ? undefined : send(decision, undefined, { taken });
+      };
+      const refused = outdated ? refusal('stale-anchor', after) : undefined;
+      if (refused) deferred.set(refused, refused.ack.then(() => ({ blocked: true })));
+      const ticket = refused ?? (sendShiftDelete || deletionExtension || vertical || behindDecision || (after && (waitForSelection || deferred.has(after))) ||
         (intent.kind === 'formatRange' && !workerSelection())
-        ? defer(after, waitForSelection, sendShiftDelete ?? send, vertical, false,
+        ? defer(after, waitForSelection, sendShiftDelete ?? (behindDecision ? sendBehindDecision : send), vertical, false,
           tabDirection ? () => send(undefined, undefined, { recoverTab: true }) : undefined)
-        : send(after) ?? defer(after, false, () => undefined);
+        : send(after) ?? defer(after, false, () => undefined));
+      if (behindDecision) waiting.add(ticket);
+      if (isRevision(intent)) decisions.set(ticket, intent.payload);
       if (fenceEcho && barrier) barrier.ticket = ticket;
       if (isText(intent) && !echo && !echoTicket && (!fenceEcho || source === 'composition')) markUnechoed(ticket);
       if (echoTicket) {
@@ -717,6 +745,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       viewStore.setProvisionalCaret(null);
       abortEchoFence(echoFence, true);
       compositionSlot = ++nextSlot;
+      countCaretInput(admission);
       notifySelectionActivity(session);
       const target: PeerlessAdmissionTarget = tail
         ? { kind: 'predecessor', ticket: tail, suggesting: suggesting === null ? undefined : { name: suggesting, date: new Date().toISOString() } }
@@ -900,11 +929,11 @@ const SUGGESTED = {
   insertText: true, replaceSelection: true, deleteBackward: true, deleteForward: true, paragraphBreak: true, lineBreak: true,
   pasteFragment: true,
   replacePasteFragment: true,
-  applyEdits: true, replaceMatches: true, insertImage: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
+  applyEdits: true, replaceMatches: true, insertImage: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
   toggleMark: true, formatRange: true, clearFormatting: true, setParagraphAttrs: true, applyParagraphStyle: true,
   formatSelection: true, toggleStrike: true, toggleList: true, changeIndent: true, navigateCell: true,
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
-  deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true,
+  deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true, setTableHeaderRows: true,
   selectTableCells: false,
   addComment: false, updateComment: false, removeComment: false, resizeObject: false, moveObject: false, moveEmbed: true,
   setHyperlink: true, setObjectProperties: false, setSectionProperties: false, setNoteProperties: false, setWatermark: false,
@@ -947,6 +976,7 @@ export function admitDeferredPaste(
   const deferPaste = deferredPastes.get(admission);
   if (!deferPaste) throw new Error('Input admission is unavailable');
   flushPointerExtension(admission);
+  countCaretInput(admission);
   return deferPaste(options);
 }
 
@@ -957,7 +987,31 @@ function submitAdmission(
   const submit = admissions.get(admission);
   if (!submit) throw new Error('Input admission is unavailable');
   flushPointerExtension(admission);
+  if (movesCaret(intent)) countCaretInput(admission);
+  else if (isRevision(intent)) decidedAt.set(admission, caretInputsOf(admission));
   return submit(intent, options, deletionExtension);
+}
+
+const caretInputs = new WeakMap<PeerlessInputAdmission, number>();
+
+/** @internal How many inputs so far moved the caret or wrote at it. */
+export function caretInputsOf(admission: PeerlessInputAdmission): number {
+  return caretInputs.get(admission) ?? 0;
+}
+
+const decidedAt = new WeakMap<PeerlessInputAdmission, number>();
+
+/** @internal Whether the last thing the person did was to decide a tracked change. It may move the caret with the text around it. */
+export function decidedLast(admission: PeerlessInputAdmission): boolean {
+  return decidedAt.get(admission) === caretInputsOf(admission);
+}
+
+function countCaretInput(admission: PeerlessInputAdmission): void {
+  caretInputs.set(admission, caretInputsOf(admission) + 1);
+}
+
+function movesCaret(intent: AdmissionIntent): boolean {
+  return isSelection(intent) || intent.kind === 'ensurePart' || intent.kind === 'undo' || intent.kind === 'redo' || (SUGGESTED[intent.kind] === true && intent.kind !== 'applyEdits');
 }
 
 function latestSelection(session: DocxWorkerEditSession<PeerlessEchoIntent>, viewStore: PeerlessViewStore) {
@@ -987,6 +1041,13 @@ function isRevision(intent: AdmissionIntent): intent is PeerlessRevisionIntent {
 function isSelection(intent: AdmissionIntent): boolean {
   return intent.kind === 'openPart' || intent.kind === 'select' || intent.kind === 'navigate' || intent.kind === 'navigateCell' ||
     intent.kind === 'selectTableCells' || intent.kind === 'selectPoint' || intent.kind === 'extendSelection';
+}
+
+/** Whether a command does its work where the caret stands by then: it names no version, and pastes nothing. */
+function worksAtCaret(intent: AdmissionIntent): boolean {
+  if (intent.kind === 'applyEdits' || intent.kind === 'pasteFragment' || intent.kind === 'replacePasteFragment') return false;
+  if ('expectVersion' in intent.payload && intent.payload.expectVersion !== undefined) return false;
+  return SUGGESTED[intent.kind] || intent.kind === 'undo' || intent.kind === 'redo' || intent.kind === 'navigate';
 }
 
 function isText(intent: AdmissionIntent): intent is PeerlessTextIntent {

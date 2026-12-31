@@ -3,4 +3,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-Preserve tracked deletions inside another reviewer's insertion when saving a DOCX from a Yrs session, and rewrite only the split paragraph when Enter is pressed inside a bookmarked heading.
+Keep tracked changes inside another tracked change, equations in tracked changes, page breaks in links and tracked paragraph mark formatting when an edited DOCX is saved. Pressing Enter inside a bookmarked heading rewrites only that paragraph.

@@ -46,6 +46,7 @@ import {
   tableCellRunFormatting,
   tableCellStyleProperties,
   tableColumnCount,
+  leftRightBorders,
 } from './tableParagraphFormatting';
 import type { Style } from '../types/styles';
 import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
@@ -53,6 +54,7 @@ import { RAW_INLINE_KIND, linkedPageReference, noteYrsStoriesDirty, unlinkedTocE
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
 import { resolvedRelationshipTarget } from './listDefinitionSave';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import { sessionMaterializedSource } from './sessionInternals';
 import { residentEngine } from '../wasm/residentEngine';
 import {
@@ -1274,6 +1276,13 @@ function trackedMark(
   };
 }
 
+/** Whether the session being seeded holds the fields inside tracked changes; one that others can join reads its source without them. */
+let fieldsInChanges = false;
+
+function isField(child: { type: string }): boolean {
+  return child.type === 'simpleField' || child.type === 'complexField';
+}
+
 function trackedToUnits(
   content: Extract<ParagraphContent, { type: 'insertion' | 'deletion' | 'moveFrom' | 'moveTo' }>,
   styleFormatting: TextFormatting | undefined,
@@ -1292,14 +1301,10 @@ function trackedToUnits(
     if (child.type === 'run') {
       units.push(...runToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]));
     } else if (child.type === 'hyperlink') {
-      opaqueSequences.push(...hyperlinkSequenceNames(child));
+      if (content.type !== 'deletion') opaqueSequences.push(...hyperlinkSequenceNames(child));
       const linked = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]);
       units.push(...linked);
-    } else if (
-      inControl || child.type === 'inlineSdt' ||
-      (content.type === 'insertion' && child.type === 'deletion') ||
-      hasTrackedControlContent(child)
-    ) {
+    } else if (inControl || fieldsInChanges || !isField(child) || hasTrackedControlContent(child)) {
       const nested = inlineContainerUnits(child, styleFormatting, styleResolver, opaqueSequences, inControl);
       const attrs = marksToYrsAttrs([mark]);
       units.push(...nested.map((unit) => ({
@@ -1770,115 +1775,60 @@ function paragraphUnits(
   return { units, commentMarks, rawMarks, ppr: paraAttrsToPpr(attrs), opaqueSequences };
 }
 
-interface FlowToken {
-  kind: 'pageBreak' | 'columnBreak' | 'visible';
-  marks: readonly MarkDescriptor[];
-}
+type ParagraphToken = 'pageBreak' | 'visible';
 
-function pushTrackedMark(
-  marks: readonly MarkDescriptor[],
-  marker: MarkDescriptor
-): MarkDescriptor[] {
-  const index = marks.findIndex((mark) => mark.name === marker.name);
-  if (index < 0) return [...marks, marker];
-  const copy = [...marks];
-  copy[index] = marker;
-  return copy;
-}
-
-function runTokens(run: Run, marks: readonly MarkDescriptor[], tokens: FlowToken[]): void {
+function runTokens(run: Run, tokens: ParagraphToken[]): void {
   for (const content of run.content) {
-    if (content.type === 'break' && (content.breakType === 'page' || content.breakType === 'column')) {
-      tokens.push({
-        kind: content.breakType === 'column' ? 'columnBreak' : 'pageBreak',
-        marks,
-      });
-    } else if (content.type !== 'text' || content.text.length > 0) {
-      tokens.push({ kind: 'visible', marks: [] });
-    }
+    if (content.type === 'break' && content.breakType === 'page') tokens.push('pageBreak');
+    else if (content.type !== 'text' || content.text.length > 0) tokens.push('visible');
   }
 }
 
-function inlineTokens(
-  content: readonly ParagraphContent[],
-  tokens: FlowToken[],
-  inControl = false,
-  marks: readonly MarkDescriptor[] = []
-): void {
+function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphToken[]): void {
   for (const item of content) {
-    if (item.type === 'run') runTokens(item, marks, tokens);
+    if (item.type === 'run') runTokens(item, tokens);
     else if (item.type === 'hyperlink') {
-      for (const child of item.children) if (child.type === 'run') runTokens(child, marks, tokens);
+      for (const child of item.children) if (child.type === 'run') runTokens(child, tokens);
     } else if (item.type === 'simpleField') {
-      for (const child of item.content) if (child.type === 'run') runTokens(child, marks, tokens);
+      for (const child of item.content) if (child.type === 'run') runTokens(child, tokens);
     } else if (item.type === 'complexField') {
-      for (const child of [...item.fieldCode, ...item.fieldResult]) runTokens(child, marks, tokens);
-    } else if (item.type === 'inlineSdt') {
-      inlineTokens(item.content as ParagraphContent[], tokens, true, marks);
-    } else if (
+      for (const child of [...item.fieldCode, ...item.fieldResult]) runTokens(child, tokens);
+    } else if (item.type === 'inlineSdt') inlineTokens(item.content as ParagraphContent[], tokens);
+    else if (
       item.type === 'insertion' ||
       item.type === 'deletion' ||
       item.type === 'moveFrom' ||
       item.type === 'moveTo'
     ) {
-      const kind = item.type === 'insertion' || item.type === 'moveTo' ? 'insertion' : 'deletion';
-      const marker = trackedMark(item.info, kind, item.type === 'moveFrom' || item.type === 'moveTo');
-      const nestedMarks = pushTrackedMark(marks, marker);
       for (const child of item.content) {
-        if (child.type === 'run') runTokens(child, nestedMarks, tokens);
-        else if (
-          inControl ||
-          child.type === 'inlineSdt' ||
-          (item.type === 'insertion' && child.type === 'deletion') ||
-          hasTrackedControlContent(child)
-        ) {
-          inlineTokens([child as ParagraphContent], tokens, inControl, nestedMarks);
+        if (isField(child)) {
+          if (fieldsInChanges) tokens.push('visible');
+        } else if (child.type !== 'hyperlink' && child.type !== 'inlineSdt') {
+          inlineTokens([child as ParagraphContent], tokens);
         }
       }
-    } else if (item.type === 'mathEquation') tokens.push({ kind: 'visible', marks: [] });
+    } else if (item.type === 'mathEquation') tokens.push('visible');
   }
 }
 
 function paragraphStartsWithPageBreak(paragraph: Paragraph): boolean {
-  const tokens: FlowToken[] = [];
+  const tokens: ParagraphToken[] = [];
   inlineTokens(paragraph.content, tokens);
-  const first = tokens[0];
-  return (
-    first?.kind === 'pageBreak' &&
-    first.marks.length === 0 &&
-    tokens.some((token) => token.kind === 'visible')
-  );
+  return tokens[0] === 'pageBreak';
 }
 
-function lastColumnBreakSplit(tokens: readonly FlowToken[]): number {
-  for (let index = tokens.length - 1; index >= 0; index -= 1) {
-    if (tokens[index]!.kind === 'columnBreak') return index + 1;
-  }
-  return 0;
-}
-
-function paragraphFlowBreaks(paragraph: Paragraph): { leading: FlowToken[]; trailing: FlowToken[] } {
-  const tokens: FlowToken[] = [];
+function paragraphHasNonLeadingPageBreak(paragraph: Paragraph): boolean {
+  const tokens: ParagraphToken[] = [];
   inlineTokens(paragraph.content, tokens);
-  if (!tokens.some((token) => token.kind === 'visible')) {
-    const split = lastColumnBreakSplit(tokens);
-    return { leading: tokens.slice(0, split), trailing: tokens.slice(split) };
-  }
-  let leading: FlowToken | null = null;
-  const trailing: FlowToken[] = [];
+  let leading = false;
   let visible = false;
   for (const token of tokens) {
-    if (token.kind === 'pageBreak' || token.kind === 'columnBreak') {
-      if (visible || leading !== null) trailing.push(token);
-      else leading = token;
-    } else {
-      visible = true;
-    }
+    if (token === 'pageBreak') {
+      if (visible || leading) return true;
+      leading = true;
+    } else visible = true;
   }
-  return {
-    leading: leading && (leading.kind === 'columnBreak' || leading.marks.length > 0) ? [leading] : [],
-    trailing,
-  };
+  return false;
 }
 
 
@@ -1888,13 +1838,15 @@ function revisionAttrs(info: TrackedChangeInfo): Attrs {
 
 function cellBorders(
   formatting: TableCellFormatting | undefined,
-  tableBorders: TableBorders | undefined,
+  namedBorders: TableBorders | undefined,
   styleBorders: TableBorders | undefined,
+  bidi: boolean,
   firstRow: boolean,
   lastRow: boolean,
   firstColumn: boolean,
   lastColumn: boolean
 ): TableBorders | undefined {
+  const tableBorders = leftRightBorders(namedBorders, bidi), own = leftRightBorders(formatting?.borders, bidi);
   const inherited = tableBorders
     ? {
         top: firstRow ? tableBorders.top : tableBorders.insideH,
@@ -1903,8 +1855,8 @@ function cellBorders(
         right: lastColumn ? tableBorders.right : tableBorders.insideV,
       }
     : undefined;
-  return inherited || styleBorders || formatting?.borders
-    ? { ...(inherited ?? {}), ...(styleBorders ?? {}), ...(formatting?.borders ?? {}) }
+  return inherited || styleBorders || own
+    ? { ...(inherited ?? {}), ...(styleBorders ?? {}), ...(own ?? {}) }
     : undefined;
 }
 
@@ -1946,6 +1898,7 @@ function projectCell(
         formatting,
         options.tableBorders,
         options.styleCell?.borders,
+        options.tableBidi,
         options.firstRow,
         options.lastRow,
         options.firstColumn,
@@ -2090,7 +2043,7 @@ function projectRow(
       }),
     });
   });
-  if (cells.length === 0) {
+  if (row.cells.length === 0) {
     const outer = cellOuterEdges(table.rows.length, rowIndex, 0, totalColumns, totalColumns);
     cells.push({
       extraRunFormatting: tableCellRunFormatting(table, tableStyle, rowIndex, 0, totalColumns, styleColumns),
@@ -2503,12 +2456,6 @@ function visitStory(
     const blockId = takeBlockId(cursor, storyId, block);
     if (blockId === null) continue;
     if (block.type === 'paragraph') {
-      const flowBreaks = options.includePageBreaks ? paragraphFlowBreaks(block) : null;
-      if (flowBreaks) {
-        for (const token of flowBreaks.leading) {
-          plan.units.push(embedUnit(token.kind, {}, token.marks));
-        }
-      }
       const paragraph = paragraphUnits(
         block,
         context.styleResolver,
@@ -2543,10 +2490,8 @@ function visitStory(
           paraId: blockId,
         })
       );
-      if (flowBreaks) {
-        for (const token of flowBreaks.trailing) {
-          plan.units.push(embedUnit(token.kind, {}, token.marks));
-        }
+      if (options.includePageBreaks && paragraphHasNonLeadingPageBreak(block)) {
+        plan.units.push(embedUnit('pageBreak', {}));
       }
       lastKind = 'paragraph';
       continue;
@@ -2741,6 +2686,8 @@ export function documentToYrs(
   const restoreGroups = recoverGroupedStorySeeds(document, () => sessionMaterializedSource(session));
   const digests = new Map<ComplexField, string | undefined>();
   let restore = () => {};
+  const outer = fieldsInChanges;
+  fieldsInChanges = fieldsInChangesSessions.has(session);
   try {
     const untouched = untouchedFieldRuns(document);
     const fonts = seedFontNames(document);
@@ -2748,6 +2695,7 @@ export function documentToYrs(
     restampFieldRuns(untouched, digests);
     seedDocument(session, document, fonts.textBoxes, options);
   } finally {
+    fieldsInChanges = outer;
     for (const [field, digest] of digests) if (field.sourceRunDigest !== digest) field.sourceRunDigest = digest;
     restore();
     restoreGroups();

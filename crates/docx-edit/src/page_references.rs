@@ -12,11 +12,13 @@ use crate::ops::utf16_len;
 
 mod alone;
 mod fields;
+#[cfg(feature = "pdf")]
+pub(crate) mod pdf;
 mod shown;
 
 pub(crate) use alone::renumbered;
 pub(crate) use fields::field_update;
-pub(crate) use shown::{Shown, holds_unit};
+pub(crate) use shown::{Shown, holds_unit, units_width};
 
 impl EditingDoc {
     pub(crate) fn number_copy(&self) -> Option<Self> {
@@ -116,6 +118,7 @@ struct Field {
     locked: bool,
     first: u32,
     offset: u32,
+    text: usize,
     toc: bool,
     result: bool,
     shown: bool,
@@ -135,7 +138,15 @@ struct Scan {
     locked: HashSet<u32>,
     stack: Vec<Field>,
     pos: Position,
+    /// The text of the paragraphs `links` names, one unit for a field or an object, when asked for.
+    texts: Option<HashMap<u32, String>>,
+    text: String,
+    /// A field of the paragraph crosses the edge of a content control: no place in it is sure.
+    torn: bool,
 }
+
+/// Stands in a paragraph's text where the story may hold something else.
+const UNSURE: char = '\0';
 
 impl Scan {
     fn package(bytes: &[u8]) -> Option<Self> {
@@ -178,6 +189,7 @@ impl Scan {
         self.stack.push(Field {
             first: self.pos.paragraph,
             offset: self.pos.offset,
+            text: self.text.len(),
             locked: node.has_flag(Some("w"), "fldLock"),
             ..Field::default()
         });
@@ -200,6 +212,7 @@ impl Scan {
 
     fn end(&mut self, linked: bool) {
         let Some(field) = self.stack.pop() else {
+            self.torn = true;
             return;
         };
         if field.shown
@@ -215,6 +228,10 @@ impl Scan {
         // The text such a field shows is one unit of the story.
         if (reference || !linked) && !field.toc && field.first == self.pos.paragraph {
             self.pos.offset = field.offset + 1;
+            if self.texts.is_some() {
+                self.text.truncate(field.text);
+                self.text.push('\u{fffc}');
+            }
         }
     }
 
@@ -241,6 +258,9 @@ impl Scan {
                 field.shown |= field.result;
             }
             self.pos.offset += utf16_len(text);
+            if self.texts.is_some() {
+                self.text.push_str(text);
+            }
         }
     }
 
@@ -273,7 +293,16 @@ impl Scan {
             if self.stack.iter().any(|f| f.toc && f.locked) {
                 self.locked.insert(ordinal);
             }
+            self.text.clear();
+            self.torn = false;
             self.children(node, true, false);
+            if let Some(texts) = &mut self.texts
+                && self.links.contains_key(&ordinal)
+            {
+                let text = std::mem::take(&mut self.text);
+                let text = if self.torn { UNSURE.into() } else { text };
+                texts.insert(ordinal, text);
+            }
             return;
         }
         if !in_paragraph {
@@ -321,6 +350,25 @@ impl Scan {
             "drawing" | "pict" | "object" => {
                 self.advance("\u{fffc}");
                 self.count_other_marks(node);
+            }
+            // The story holds a control as one unit, in a hyperlink not always: its bookmarks stand
+            // in front of it.
+            "sdt" if self.texts.is_some() => {
+                let outer = std::mem::take(&mut self.stack);
+                let (offset, text) = (self.pos.offset, self.text.len());
+                self.children(node, true, linked);
+                self.torn |= !std::mem::replace(&mut self.stack, outer).is_empty();
+                self.pos.offset = offset + 1;
+                self.text.truncate(text);
+                self.text.push(if linked { UNSURE } else { '\u{fffc}' });
+                for (_, at) in self
+                    .links
+                    .get_mut(&self.pos.paragraph)
+                    .into_iter()
+                    .flatten()
+                {
+                    *at = (*at).min(offset);
+                }
             }
             _ => self.children(node, true, linked || name == "hyperlink"),
         }
