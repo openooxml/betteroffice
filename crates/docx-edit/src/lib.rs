@@ -112,7 +112,6 @@ mod paragraph_facts;
 mod resident_font;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
 mod resident_geometry;
-mod sort;
 mod style_languages;
 pub use resident_font::{ResidentFontError, decode_resident_font};
 mod op;
@@ -213,6 +212,7 @@ pub use seed::{
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
 pub use checkpoint::SessionCheckpoint;
+use docx_parse::sort;
 #[doc(hidden)]
 pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};

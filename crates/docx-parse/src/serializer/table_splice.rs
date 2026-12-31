@@ -287,7 +287,7 @@ fn metadata_edits(
             .map_or("<w:tblPr/>", |span| &target[span.clone()]);
         let mut patched = original.to_owned();
         let mut properties: Vec<_> = properties.into_iter().collect();
-        properties.sort_by_key(|name| table_rank(name));
+        crate::sort::sort_by_key(&mut properties, &|name| table_rank(name));
         for name in properties {
             let child = named(written, name)?;
             let replacement = child.first().map(|span| &written[span.clone()]);
