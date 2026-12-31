@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Öffnen Sie die Arbeitsmappe erneut, um die Bearbeitung fortzusetzen.",
     "loadError": "Der Editor konnte nicht geladen werden",
     "loadErrorDescription": "Überprüfen Sie Ihre Verbindung und laden Sie die Seite neu.",
+    "failedToSave": "Die Arbeitsmappe konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
     "reloadPage": "Seite neu laden",
     "showDetails": "Details anzeigen",
     "openPrompt": "Eine XLSX-Datei öffnen",

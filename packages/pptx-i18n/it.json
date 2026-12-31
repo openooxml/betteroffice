@@ -125,6 +125,7 @@
     "stoppedErrorDescription": "Modifica non disponibile. Scarica la presentazione recuperata per mantenere le modifiche.",
     "loadError": "Impossibile caricare l'editor",
     "loadErrorDescription": "Controlla la connessione, quindi ricarica la pagina.",
+    "failedToSave": "Impossibile salvare la presentazione. Le modifiche sono ancora qui.",
     "reloadPage": "Ricarica pagina",
     "showDetails": "Mostra dettagli",
     "placeholders": {

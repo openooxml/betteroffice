@@ -2,7 +2,8 @@
 //! slide inherits from, the paragraph-property cascade, and list markers.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use ooxml_drawingml::{
     ColorValue, ResolvedCellStyle, TableCellPosition, TableStyleFlags, Theme,
@@ -15,7 +16,9 @@ use pptx_parse::{
 };
 use yrs::Transact;
 
-use crate::deck::{map_string, required_map, shape_base, shape_parts, slide_ref};
+use crate::deck::{
+    map_string, required_map, shape_base, shape_parts, slide_ref, snapshot_selected_slides,
+};
 use crate::{
     DeckSession, EditError, EditResult, ParagraphSnapshot, SHAPES, ShapeSnapshot, SlideSnapshot,
     StorySnapshot, TextRunSnapshot, TextStyle,
@@ -35,7 +38,9 @@ impl DeckSession {
                 }
             })
         }
-        for slide in &self.snapshot()?.slides {
+        let owner = self.story_owners.owner(&self.doc.transact(), story_id)?;
+        let slide_ids: Vec<_> = owner.into_iter().map(|(slide_id, _)| slide_id).collect();
+        for slide in &snapshot_selected_slides(&self.doc, &self.package, &slide_ids)?.slides {
             if let Some(shape) = find_shape(&slide.shapes, story_id) {
                 let story = shape
                     .text_stories
@@ -101,8 +106,10 @@ impl DeckSession {
         }
         let mut story = self.story(story_id)?;
         let story_id = story.id.clone();
+        let mut owns = OwnParagraphs::default();
         for (index, paragraph) in story.paragraphs.iter_mut().enumerate() {
-            let mut properties = cascade.properties(index, paragraph.level, None);
+            let own = owns.of(&story_id, paragraph);
+            let mut properties = cascade.story_properties(index, paragraph.level, None, &own);
             let strike = paragraph_strike(&cascade, &story_id, paragraph);
             if properties.default_run.is_some() || strike.is_some() {
                 properties
@@ -112,11 +119,7 @@ impl DeckSession {
             }
             paragraph.alignment = paragraph.alignment.clone().or(properties.alignment);
             if paragraph.runs.is_empty() {
-                let end = [cascade.primary, cascade.layout, cascade.master]
-                    .into_iter()
-                    .flatten()
-                    .find_map(|body| body.paragraphs.get(index)?.end_properties.as_ref());
-                if let Some(end) = end {
+                if let Some(end) = cascade.story_end_properties(index, &own) {
                     merge_run_properties(
                         properties
                             .default_run
@@ -834,13 +837,16 @@ pub fn source_paragraph<'b>(
     story_id: &str,
     paragraph_id: &str,
 ) -> Option<&'b TextParagraph> {
-    let index = paragraph_id
+    body.paragraphs.get(source_place(story_id, paragraph_id)?)
+}
+
+fn source_place(story_id: &str, paragraph_id: &str) -> Option<usize> {
+    paragraph_id
         .strip_prefix("para:")?
         .strip_prefix(story_id)?
         .strip_prefix(':')?
-        .parse::<usize>()
-        .ok()?;
-    body.paragraphs.get(index)
+        .parse()
+        .ok()
 }
 
 /// The leading and trailing bytes `source` and `target` share, compared by character, the
@@ -1027,6 +1033,69 @@ pub fn slide_number_insertions<'a>(
     insertions
 }
 
+/// What a story's paragraph has of its own, on whatever line it stands by now, as saving writes it.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub enum OwnParagraph {
+    /// The source body's paragraph at this place.
+    Source(usize),
+    /// What a split, joined or rewritten paragraph took along.
+    Carried(Arc<TextParagraph>),
+    #[default]
+    None,
+}
+
+/// Finds what each of a story's paragraphs has of its own. Lines near each other that took the
+/// same along, as every line typed after another does, share one reading of it.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct OwnParagraphs(VecDeque<(String, Option<Arc<TextParagraph>>)>);
+
+impl OwnParagraphs {
+    const KEPT: usize = 8;
+
+    pub fn of(&mut self, story_id: &str, paragraph: &ParagraphSnapshot) -> OwnParagraph {
+        let carried = if let Some((first, joined)) = paragraph.source_paragraphs.split_first() {
+            let own = first.xml.as_deref().and_then(|xml| self.read(xml));
+            let mut own = own.unwrap_or_default();
+            let end = joined
+                .iter()
+                .rev()
+                .find_map(|source| self.read(source.xml.as_deref()?)?.end_properties.clone());
+            if end.is_some() {
+                Arc::make_mut(&mut own).end_properties = end;
+            }
+            Some(own)
+        } else if let Some(xml) = &paragraph.preserved_xml {
+            self.read(xml)
+        } else {
+            return source_place(story_id, &paragraph.id)
+                .map_or(OwnParagraph::None, OwnParagraph::Source);
+        };
+        carried.map_or(OwnParagraph::None, OwnParagraph::Carried)
+    }
+
+    fn read(&mut self, xml: &str) -> Option<Arc<TextParagraph>> {
+        if let Some((_, read)) = self.0.iter().find(|(kept, _)| kept == xml) {
+            return read.clone();
+        }
+        let read = pptx_parse::paragraph_without_runs(xml).ok().map(Arc::new);
+        self.0.truncate(Self::KEPT - 1);
+        self.0.push_front((xml.to_owned(), read.clone()));
+        read
+    }
+}
+
+impl OwnParagraph {
+    fn within<'b>(&'b self, body: Option<&'b TextBody>) -> Option<&'b TextParagraph> {
+        match self {
+            Self::Source(place) => body?.paragraphs.get(*place),
+            Self::Carried(paragraph) => Some(paragraph),
+            Self::None => None,
+        }
+    }
+}
+
 /// The text bodies a shape's paragraphs inherit from, most specific first.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParagraphCascade<'a> {
@@ -1048,7 +1117,7 @@ pub struct ParagraphCascade<'a> {
     pub style_color: Option<&'a ColorValue>,
 }
 
-impl ParagraphCascade<'_> {
+impl<'a> ParagraphCascade<'a> {
     /// The effective properties of paragraph `index` at `level`. An `authored` numbered bullet
     /// replaces the inherited bullet.
     pub fn properties(
@@ -1057,6 +1126,79 @@ impl ParagraphCascade<'_> {
         level: u32,
         authored: Option<&Bullet>,
     ) -> ParagraphProperties {
+        let own = self
+            .primary
+            .and_then(|body| line_properties(body, index, level));
+        let mut properties = self.inherited(index, level);
+        if let Some(own) = own {
+            merge_paragraph_properties(&mut properties, own);
+        }
+        if let Some(Bullet::AutoNumber { restart, .. }) = &mut properties.bullet {
+            *restart = own.is_some_and(|own| {
+                matches!(
+                    own.bullet,
+                    Some(Bullet::AutoNumber { restart: true, .. })
+                        | Some(Bullet::AutoNumber { start_at: 2.., .. })
+                )
+            });
+        }
+        if let Some(authored @ Bullet::AutoNumber { .. }) = authored {
+            properties.bullet = Some(authored.clone());
+            if let Some(Bullet::AutoNumber {
+                restart, start_at, ..
+            }) = &mut properties.bullet
+            {
+                *restart |= *start_at != 1;
+            }
+        }
+        properties
+    }
+
+    /// The effective properties of a story's paragraph now on line `index`. Its alignment and its
+    /// `authored` bullet are the story's to say, as in the saved file: one turned off inherits.
+    #[doc(hidden)]
+    pub fn story_properties(
+        &self,
+        index: usize,
+        level: u32,
+        authored: Option<&Bullet>,
+        own: &OwnParagraph,
+    ) -> ParagraphProperties {
+        let mut properties = self.inherited(index, level);
+        if let Some(own) = own.within(self.primary) {
+            merge_source_properties(&mut properties, &own.properties);
+        }
+        if authored.is_some() {
+            properties.bullet = authored.cloned();
+        }
+        if let Some(Bullet::AutoNumber {
+            restart, start_at, ..
+        }) = &mut properties.bullet
+        {
+            *restart = authored.is_some() && (*restart || *start_at != 1);
+        }
+        properties
+    }
+
+    /// What sizes a story's paragraph without text, now on line `index`.
+    #[doc(hidden)]
+    pub fn story_end_properties<'b>(
+        &self,
+        index: usize,
+        own: &'b OwnParagraph,
+    ) -> Option<&'b RunProperties>
+    where
+        'a: 'b,
+    {
+        let inherited = [self.layout, self.master].into_iter().flatten();
+        own.within(self.primary)
+            .into_iter()
+            .chain(inherited.filter_map(|body| body.paragraphs.get(index)))
+            .find_map(|paragraph| paragraph.end_properties.as_ref())
+    }
+
+    /// What paragraph `index` has before its own properties.
+    fn inherited(&self, index: usize, level: u32) -> ParagraphProperties {
         let mut properties = self
             .master_slide
             .and_then(|master| master_style(master, self.placeholder, level))
@@ -1077,48 +1219,33 @@ impl ParagraphCascade<'_> {
                 .get_or_insert_with(RunProperties::default)
                 .color = Some(color.clone());
         }
-        for body in [self.master, self.layout, self.primary]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(source) = &body.default_list_style {
-                merge_paragraph_properties(&mut properties, source);
+        let line = |body: &'a TextBody| line_properties(body, index, level);
+        for (body, source) in [
+            (self.master, self.master.and_then(line)),
+            (self.layout, self.layout.and_then(line)),
+            (self.primary, None),
+        ] {
+            if let Some(body) = body {
+                if let Some(source) = &body.default_list_style {
+                    merge_paragraph_properties(&mut properties, source);
+                }
+                if let Some(source) = body.list_style.get(level as usize) {
+                    merge_paragraph_properties(&mut properties, source);
+                }
             }
-            if let Some(source) = body.list_style.get(level as usize) {
+            if let Some(source) = source {
                 merge_paragraph_properties(&mut properties, source);
-            }
-            if let Some(source) = body
-                .paragraphs
-                .get(index)
-                .or_else(|| body.paragraphs.get(level as usize))
-                .map(|paragraph| &paragraph.properties)
-            {
-                merge_paragraph_properties(&mut properties, source);
-            }
-        }
-        if let Some(Bullet::AutoNumber { restart, .. }) = &mut properties.bullet {
-            *restart = self
-                .primary
-                .and_then(|body| body.paragraphs.get(index))
-                .is_some_and(|paragraph| {
-                    matches!(
-                        paragraph.properties.bullet,
-                        Some(Bullet::AutoNumber { restart: true, .. })
-                            | Some(Bullet::AutoNumber { start_at: 2.., .. })
-                    )
-                });
-        }
-        if let Some(authored @ Bullet::AutoNumber { .. }) = authored {
-            properties.bullet = Some(authored.clone());
-            if let Some(Bullet::AutoNumber {
-                restart, start_at, ..
-            }) = &mut properties.bullet
-            {
-                *restart |= *start_at != 1;
             }
         }
         properties
     }
+}
+
+fn line_properties(body: &TextBody, index: usize, level: u32) -> Option<&ParagraphProperties> {
+    body.paragraphs
+        .get(index)
+        .or_else(|| body.paragraphs.get(level as usize))
+        .map(|paragraph| &paragraph.properties)
 }
 
 fn master_style<'a>(
@@ -1144,6 +1271,14 @@ pub fn merge_paragraph_properties(target: &mut ParagraphProperties, source: &Par
     if source.alignment.is_some() {
         target.alignment.clone_from(&source.alignment);
     }
+    if source.bullet.is_some() {
+        target.bullet.clone_from(&source.bullet);
+    }
+    merge_source_properties(target, source);
+}
+
+/// Overlays what only the source says of a story's paragraph: all but its alignment and bullet.
+fn merge_source_properties(target: &mut ParagraphProperties, source: &ParagraphProperties) {
     if source.margin_left.is_some() {
         target.margin_left = source.margin_left;
     }
@@ -1152,9 +1287,6 @@ pub fn merge_paragraph_properties(target: &mut ParagraphProperties, source: &Par
     }
     if source.indent.is_some() {
         target.indent = source.indent;
-    }
-    if source.bullet.is_some() {
-        target.bullet.clone_from(&source.bullet);
     }
     if source.line_spacing.is_some() {
         target.line_spacing = source.line_spacing;

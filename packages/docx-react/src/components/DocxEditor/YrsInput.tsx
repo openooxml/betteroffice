@@ -300,6 +300,14 @@ function unitText(session: YrsSession, story: string, paraId: string): string {
     .join('');
 }
 
+const LEADING_BLOCKS = new Set(['table', 'blockSdt', 'pageBreak', 'columnBreak']);
+
+/** Where a paragraph's text starts: its offsets count the tables and other blocks in front of it. */
+function textStart(session: YrsSession, story: string, paraId: string): number {
+  return Math.max(0, (session.paragraphSegments(story, paraId) ?? [])
+    .findIndex((segment) => segment.kind !== 'embed' || !LEADING_BLOCKS.has(segment.embedKind)));
+}
+
 function toRange(selection: YrsSelection, map: YrsInputPositionMap): YrsStoryRange {
   const index = (loc: YrsLoc): number => {
     const para = map.paragraphs.find((entry) => entry.paraId === loc.paraId);
@@ -730,17 +738,24 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
   }, [canvasHostRef]);
 
   const setSelection = useCallback(
-    (anchor: YrsLoc, head: YrsLoc = anchor, emit = true): void => {
+    (anchor: YrsLoc, head: YrsLoc = anchor, emit = true, whole = false): void => {
       if (!session) return;
       defaultCaretRef.current = null;
-      session.setSelection(anchor, head);
+      // A selection from in front of a paragraph's tables would hold them unseen. Only going to the start of the
+      // document means what stands in front.
+      const map = whole ? null : inputPositionMap(anchor.story);
+      const start = map && toRange({ anchor, head }, map).start.paraId;
+      const inText = (at: YrsLoc): YrsLoc => at.paraId !== start ? at
+        : { ...at, offset: Math.max(at.offset, textStart(session, at.story, at.paraId)) };
+      const from = inText(anchor);
+      session.setSelection(from, head === anchor ? from : inText(head));
       if (emit) {
         if (!readOnly) requestLocalCaretReveal();
         onCaretInterrupt?.();
         emitSelection(false);
       }
     },
-    [emitSelection, onCaretInterrupt, readOnly, requestLocalCaretReveal, session]
+    [emitSelection, inputPositionMap, onCaretInterrupt, readOnly, requestLocalCaretReveal, session]
   );
 
   const finishMutation = useCallback(
@@ -1320,11 +1335,12 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
           const target = wholeDocument ? map.paragraphs[map.paragraphs.length - 1] : entry;
           next = { story: activeStory, paraId: target.paraId, offset: target.length };
         } else if (direction === 'left') {
-          if (head.offset > 0)
+          const first = textStart(session, activeStory, entry.paraId);
+          if (head.offset > first)
             next = {
               ...head,
               offset: byWord
-                ? previousWordOffset(text, head.offset)
+                ? Math.max(first, previousWordOffset(text, head.offset))
                 : previousCodePointOffset(text, head.offset),
             };
           else if (index > 0) {
@@ -1332,18 +1348,16 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
             next = { story: activeStory, paraId: target.paraId, offset: target.length };
           }
         } else if (direction === 'right') {
-          if (head.offset < entry.length)
+          const offset = Math.max(head.offset, textStart(session, activeStory, entry.paraId));
+          if (offset >= entry.length && index + 1 < map.paragraphs.length) {
+            next = { story: activeStory, paraId: map.paragraphs[index + 1].paraId, offset: 0 };
+          } else
             next = {
               ...head,
-              offset: byWord
-                ? nextWordOffset(text, head.offset)
-                : nextCodePointOffset(text, head.offset),
+              offset: byWord ? nextWordOffset(text, offset) : nextCodePointOffset(text, offset),
             };
-          else if (index + 1 < map.paragraphs.length) {
-            next = { story: activeStory, paraId: map.paragraphs[index + 1].paraId, offset: 0 };
-          }
         }
-        setSelection(extend ? current.anchor : next, next);
+        setSelection(extend ? current.anchor : next, next, true, wholeDocument);
       });
     },
     [
@@ -1374,7 +1388,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
       const last = map.paragraphs[map.paragraphs.length - 1];
       setSelection(
         { story: activeStory, paraId: first.paraId, offset: 0 },
-        { story: activeStory, paraId: last.paraId, offset: last.length }
+        { story: activeStory, paraId: last.paraId, offset: last.length }, true, true
       );
     });
   }, [enqueueInputOperation, ensureSelection, holdOperation, inputPositionMap, readOnly, session, setSelection, story]);

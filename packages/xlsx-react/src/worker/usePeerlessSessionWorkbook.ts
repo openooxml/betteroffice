@@ -13,11 +13,10 @@ import { XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
 import type { XlsxCommandStore } from '../commands/types';
 import type { PeerlessWorkerInputCoordinator } from '../commands/peerlessWorkerInputCoordinator';
 import { createAsyncEditorApi, type XlsxAsyncEditorApi } from './createAsyncEditorApi';
-import { XlsxAsyncApiSyncAccessError } from './asyncApiErrors';
 import type { WorkerEditorApiBridge } from './createWorkerEditorApi';
 import type { WorkerDraftController } from './WorkerDraftController';
 import { asError } from './asError';
-import { XlsxWorkerSessionFailedError } from './workerEditorErrors';
+import { XlsxAsyncApiSyncAccessError, XlsxWorkerSessionFailedError } from './workerEditorErrors';
 import { editableWorkbookSessionBackend } from './workbookSessionBackend';
 import type { EditableSessionWorkbookProps, EditableWorkbookSessionOptions } from './useEditableSessionWorkbook';
 import { xlsxSessionPaint, xlsxSessionPaintEnabled, xlsxSessionPaintOf,

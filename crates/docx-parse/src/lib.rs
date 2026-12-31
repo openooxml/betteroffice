@@ -68,6 +68,7 @@ pub mod scalars;
 pub mod section;
 pub mod serializer;
 pub mod settings;
+mod sha256;
 pub mod shape;
 pub mod shape_draft;
 pub mod smart_art;

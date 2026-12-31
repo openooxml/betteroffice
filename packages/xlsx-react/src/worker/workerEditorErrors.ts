@@ -1,4 +1,5 @@
 import { WorkerInputNotReadyError } from '../commands/workerInputErrors';
+import { LEGACY_SYNC_API } from '../runtimeOptions';
 import { asError } from './asError';
 
 /** @experimental */
@@ -23,5 +24,13 @@ export class XlsxWorkerSessionFailedError extends Error {
   constructor(readonly cause: unknown) {
     super(`Workbook worker session failed: ${asError(cause).message}`);
     this.name = 'XlsxWorkerSessionFailedError';
+  }
+}
+
+export class XlsxAsyncApiSyncAccessError extends Error {
+  readonly code = 'sync-api-unavailable';
+  constructor(readonly member: string, readonly alternative: string) {
+    super(`${member} is unavailable with the default async API; use ${alternative} or set ${LEGACY_SYNC_API}={true} for the deprecated sync API`);
+    this.name = 'XlsxAsyncApiSyncAccessError';
   }
 }

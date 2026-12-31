@@ -112,6 +112,140 @@ test('worker selectObject admits a rotated connector detour and rejects its empt
   } finally { await session.dispose(); }
 });
 
+async function smartArtDeck(): Promise<Uint8Array> {
+  const source = await JSZip.loadAsync(await deck(['alpha']));
+  const dgm = 'http://schemas.openxmlformats.org/drawingml/2006/diagram';
+  const slidePart = 'ppt/slides/slide1.xml';
+  const slide = await source.file(slidePart)!.async('string');
+  source.file(slidePart, slide.replace('</p:spTree>', `<p:graphicFrame>
+    <p:nvGraphicFramePr><p:cNvPr id="3" name="Diagram"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+    <p:xfrm><a:off x="952500" y="2857500"/><a:ext cx="2857500" cy="1905000"/></p:xfrm>
+    <a:graphic><a:graphicData uri="${dgm}"><dgm:relIds xmlns:dgm="${dgm}" r:dm="rId1" r:lo="" r:qs="" r:cs=""/></a:graphicData></a:graphic>
+  </p:graphicFrame></p:spTree>`));
+  source.file('ppt/slides/_rels/slide1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+    <Relationship Id="rId1" Type="${rel}/diagramData" Target="../diagrams/data1.xml"/>
+    <Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/></Relationships>`);
+  source.file('ppt/diagrams/data1.xml', `<dgm:dataModel xmlns:dgm="${dgm}"/>`);
+  source.file('ppt/diagrams/drawing1.xml', `<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" ${ns}><dsp:spTree>
+    <dsp:sp modelId="{1}"><dsp:nvSpPr><dsp:cNvPr id="0" name=""/><dsp:cNvSpPr/></dsp:nvSpPr>
+    <dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2857500" cy="1905000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+    <a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></dsp:spPr>
+    <dsp:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="2400"/><a:t>Label</a:t></a:r></a:p></dsp:txBody>
+    <dsp:txXfrm><a:off x="0" y="0"/><a:ext cx="2857500" cy="1905000"/></dsp:txXfrm></dsp:sp></dsp:spTree></dsp:drawing>`);
+  return source.generateAsync({ type: 'uint8array' });
+}
+
+test('a click on a SmartArt part selects and moves its frame', async () => {
+  const session = await open(await smartArtDeck());
+  try {
+    const frame = () => session.handle().snapshot().slides[0]!.shapes.find((shape) => shape.name === 'Diagram')!;
+    const { id, x } = frame();
+    const selected = await session.command(session.state, 1, { kind: 'selectObject', payload: {
+      ...input, frame: session.state.frame, x: 125, y: 320, scale: 1,
+    } });
+    expect(selected.selection).toMatchObject({ kind: 'object', shapeId: id, canMove: true });
+    const moved = await session.command(selected, 2, { kind: 'moveShape', payload: {
+      ...input, at: { source: 'afterSeq', seq: 1 }, frame: selected.frame, shapeId: `${id}:0`, delta: { x: 10, y: 0 },
+    } }, 1);
+    expect(moved.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+    expect(frame().x).toBe(x + 95250);
+    const menu = await session.command(moved, 3, { kind: 'selectObject', payload: {
+      ...input, frame: moved.frame, shapeId: `${id}:0`, x: 135, y: 320, scale: 1,
+    } });
+    expect(menu.selection).toMatchObject({ kind: 'object', shapeId: id });
+  } finally { await session.dispose(); }
+});
+
+test('a shape edit without an id is refused on a slide with SmartArt', async () => {
+  const session = await open(await smartArtDeck());
+  try {
+    const { slideId, shapeId } = session.story;
+    const refused = await session.command(session.state, 1, { kind: 'invoke', payload: {
+      ...input, method: 'removeShape', args: [slideId, undefined] } });
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload', committed: false });
+    const removed = await session.command(refused, 2, { kind: 'invoke', payload: {
+      ...input, method: 'removeShape', args: [slideId, shapeId] } });
+    expect(removed.outcomes[0]).toMatchObject({ status: 'applied', committed: true });
+  } finally { await session.dispose(); }
+});
+
+test('SmartArt in a group and in a copied slide answers for its own object', async () => {
+  const source = await JSZip.loadAsync(await smartArtDeck());
+  const part = 'ppt/slides/slide1.xml';
+  const slide = await source.file(part)!.async('string');
+  source.file(part, slide.replace('<p:graphicFrame>', `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="4" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+    <p:grpSpPr><a:xfrm><a:off x="952500" y="2857500"/><a:ext cx="2857500" cy="1905000"/><a:chOff x="952500" y="2857500"/><a:chExt cx="2857500" cy="1905000"/></a:xfrm></p:grpSpPr><p:graphicFrame>`)
+    .replace('</p:graphicFrame>', `</p:graphicFrame><p:sp><p:nvSpPr><p:cNvPr id="5" name="Caption"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="952500" y="4857750"/><a:ext cx="952500" cy="190500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+      <a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></p:spPr></p:sp></p:grpSp>`));
+  for (const [name, bytes] of [['Diagram', await smartArtDeck()],
+    ['Group', await source.generateAsync({ type: 'uint8array' })]] as const) {
+    const session = await open(bytes);
+    try {
+      const shape = (slide: number) => session.handle().snapshot().slides[slide]!.shapes.find((shape) => shape.name === name)!;
+      const original = shape(0).id;
+      const copied = await session.command(session.state, 1, { kind: 'invoke', payload: {
+        ...input, method: 'duplicateSlide', args: [session.story.slideId, 1] } });
+      expect(copied.frame?.slideId).toBe(session.handle().snapshot().slides[1]!.id);
+      const press = { ...input, x: 125, y: 320, scale: 1 };
+      const copy = await session.command(copied, 2, { kind: 'selectObject', payload: { ...press, frame: copied.frame } });
+      if (copy.selection?.kind !== 'object') throw new Error('Object selection required');
+      expect(copy.selection.shapeId).toBe(shape(1).id);
+      const { x, y, width, height } = copy.selection.bounds;
+      expect([x, y, width, height].map(Math.round)).toEqual([100, 300, 300, name === 'Group' ? 230 : 200]);
+      const back = await session.command(copy, 3, { kind: 'activateSlide', payload: { slideId: session.story.slideId } });
+      const first = await session.command(back, 4, { kind: 'selectObject', payload: { ...press, frame: back.frame } });
+      expect(first.selection).toMatchObject({ kind: 'object', shapeId: original });
+      const turned = await session.command(first, 5, { kind: 'invoke', payload: {
+        ...input, method: 'setShapeRotation', args: [session.story.slideId, original, 90] } });
+      expect(turned.outcomes[0]).toMatchObject(name === 'Group' ? { status: 'applied', committed: true }
+        : { status: 'refused', reason: 'invalid-payload', committed: false });
+      expect(turned.selection).toMatchObject({ kind: 'object', shapeId: original });
+      const again = await session.command(turned, 6, { kind: 'selectObject', payload: {
+        ...press, frame: turned.frame, ...(name === 'Group' ? { x: 330, y: 275 } : {}) } });
+      expect(again.outcomes[0]!.status).not.toBe('refused');
+      expect(again.selection).toMatchObject({ kind: 'object', shapeId: original });
+    } finally { await session.dispose(); }
+  }
+});
+
+test('SmartArt selected by its artwork moves but does not resize, selected by its id it does both', async () => {
+  const session = await open(await smartArtDeck());
+  try {
+    const frame = () => session.handle().snapshot().slides[0]!.shapes.find((shape) => shape.name === 'Diagram')!;
+    const { id, width } = frame();
+    let state: PresentationCommandAck = session.state;
+    let seq = 0;
+    const select = async (target: { x: number; y: number; scale: number } | { shapeId: string }) => {
+      state = await session.command(state, ++seq, { kind: 'selectObject', payload: { ...input, frame: state.frame, ...target } });
+      const object = state.selection;
+      if (object?.kind !== 'object') throw new Error('Object selection required');
+      expect(object).toMatchObject({ shapeId: id, canMove: true });
+      return object;
+    };
+    const halve = async (object: Awaited<ReturnType<typeof select>>) => {
+      state = await session.command(state, ++seq, { kind: 'setShapeRect', payload: { ...input, frame: state.frame,
+        target: { slideId: object.slideId, shapeId: id, token: object.token }, rect: { ...object.rect!, width: width / 2 } } });
+      return state.outcomes[0];
+    };
+    const press = { x: 125, y: 320, scale: 1 };
+    const part = { shapeId: `${id}:0` };
+    state = await session.command(state, ++seq, { kind: 'selectObject', payload: { ...input, frame: state.frame, ...part } });
+    expect(state.outcomes[0]).toMatchObject({ status: 'refused', reason: 'bad-target' });
+    for (const target of [press, { ...press, ...part }]) {
+      const object = await select(target);
+      expect(object.canResize).toBe(false);
+      expect(await halve(object)).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
+      expect(frame().width).toBe(width);
+    }
+    expect((await select({ shapeId: id })).canResize).toBe(true);
+    const object = await select(press);
+    expect(object.canResize).toBe(true);
+    expect(await halve(object)).toMatchObject({ status: 'applied', committed: true });
+    expect(frame().width).toBe(width / 2);
+  } finally { await session.dispose(); }
+});
+
 test('stale_target_removed_or_replaced', async () => {
   for (const replacement of [false, true]) {
     const session = await open();
