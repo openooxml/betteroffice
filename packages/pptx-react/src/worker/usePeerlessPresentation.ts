@@ -94,6 +94,8 @@ export interface PeerlessPresentation {
   setReadOnly(readOnly: boolean): void;
   setChangeObserver(enabled: boolean): void;
   recover(): Promise<PeerlessRecoveryResult>;
+  /** The last whole file the page holds, without the changes since `at`. Throws once another presentation is open. */
+  readonly lastFile: { bytes: Uint8Array; at: number } | undefined;
 }
 
 /** An edit sent just before the worker failed whose outcome never arrived, so recovery left it out. */
@@ -648,6 +650,10 @@ export function usePeerlessPresentation(
             if (!current() || observedChanges === enabled) return;
             observedChanges = enabled;
             void store.dispatch({ kind: 'setChangeObserver', payload: { enabled, inputTime: performance.now(), undoGroup: 'observer' } }).catch(report);
+          },
+          get lastFile() {
+            if (!currentFile()) throw new PptxWorkerEditorDisposedError();
+            return recovery.lastFile;
           },
           async recover() {
             if (!currentFile()) throw new PptxWorkerEditorDisposedError();

@@ -707,6 +707,11 @@ impl<'a> EvalContext<'a> {
         ArrayScope(&self.array_depth)
     }
 
+    /// whether an array formula, or a function that takes arrays, is evaluated.
+    pub(crate) fn in_array(&self) -> bool {
+        self.array_depth.get() > 0
+    }
+
     fn intersects(&self) -> bool {
         self.cell.is_some() && self.array_depth.get() == 0
     }
@@ -1493,9 +1498,14 @@ pub(crate) fn coerced(
 
 /// `base` to the power of `exponent`. excel gives `#NUM!` for zero to the power
 /// of zero, where ieee arithmetic gives 1, and `#DIV/0!` for a negative power
-/// that is too large, as every negative power of zero is.
+/// that is too large, as every negative power of zero is. an odd root of a
+/// negative number is negative, as in `(-8)^(1/3)`.
 pub(crate) fn raised(base: f64, exponent: f64) -> CellValue {
-    let power = fmath::pow(base, exponent);
+    let power = if base < 0.0 && is_odd_root(exponent) {
+        -fmath::pow(-base, exponent)
+    } else {
+        fmath::pow(base, exponent)
+    };
     if power.is_infinite() && exponent < 0.0 {
         err(ErrorValue::Div0)
     } else if power.is_finite() && (base != 0.0 || exponent != 0.0) {
@@ -1503,6 +1513,12 @@ pub(crate) fn raised(base: f64, exponent: f64) -> CellValue {
     } else {
         err(ErrorValue::Num)
     }
+}
+
+/// whether `exponent` is one over an odd whole number.
+fn is_odd_root(exponent: f64) -> bool {
+    let root = (1.0 / exponent).round();
+    (root % 2.0).abs() == 1.0 && 1.0 / root == exponent
 }
 
 fn arithmetic(op: BinaryOp, a: f64, b: f64) -> CellValue {
