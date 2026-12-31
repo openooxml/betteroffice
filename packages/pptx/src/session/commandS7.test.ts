@@ -298,7 +298,7 @@ test('a new slide size repaints every slide and reports the size', async () => {
       return state.dirtySlideIds;
     };
     const alone = await batch();
-    expect(await batch({ op: 'setSlideSize', size: state.size })).toEqual(alone);
+    expect(await batch({ op: 'setSlideSize', size: { width: 9_144_000, height: 9_144_000 } })).toEqual(alone);
     expect((await batch({ op: 'setSlideSize', size: { width: 9_906_000, height: 6_858_000 } })).length).toBe(slideIds.length);
   } finally { await session.dispose(); }
 });
