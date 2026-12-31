@@ -2517,6 +2517,35 @@ impl StoryParts<'_> {
         if context.keeps_picture {
             super::watermark::keep(source, part, &mut written, &mut patched);
         }
+        let formatting_alone = keeps && super::splice::format_only_part(part);
+        // A patch is made without the marks of a reply, which only the model holds.
+        let source_ids = OnceCell::new();
+        let mut unplaced = Vec::new();
+        let patches_used = !model_only || formatting_alone;
+        for (ordinal, patch) in patched.iter_mut().filter(|_| patches_used) {
+            let model = written.written.get(ordinal).map_or("", String::as_str);
+            let ids = || source_ids.get_or_init(|| super::splice::comment_ids(source));
+            let with = match super::splice::with_new_comments(ids, model, patch) {
+                Some(Cow::Borrowed(_)) => continue,
+                Some(Cow::Owned(with)) => Some(with),
+                None => None,
+            };
+            if let Some(with) = with {
+                *patch = with;
+                continue;
+            }
+            let lost = [
+                "w:commentRangeStart",
+                "w:commentRangeEnd",
+                "w:commentReference",
+            ];
+            unplaced.push(super::context::DroppedParagraph {
+                ordinal: *ordinal,
+                para_id: assignments.get(ordinal).cloned().unwrap_or_default(),
+                text: super::splice::paragraph_text(patch, 80).unwrap_or_default(),
+                dropped: lost.map(str::to_owned).to_vec(),
+            });
+        }
         if !written.conflict && !part.replaced.is_empty() {
             written.conflict =
                 super::splice::bind_cells(source, &serialized, part, &mut written).is_none();
@@ -2526,7 +2555,6 @@ impl StoryParts<'_> {
         }
         let empty = BTreeMap::new();
         let original = part;
-        let formatting_alone = keeps && super::splice::format_only_part(original);
         let mut model_part;
         let (part, patches) = if model_only {
             model_part = part.clone();
@@ -2577,6 +2605,9 @@ impl StoryParts<'_> {
         let part = original;
         let kept = KeptSource::new(source);
         if let Some(spliced) = spliced {
+            for paragraph in unplaced.into_iter().filter(|_| !model_only) {
+                context.add_dropped_paragraph(&part.part, paragraph);
+            }
             for reason in reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(&reason) {
                     record_kept(
@@ -2634,6 +2665,9 @@ impl StoryParts<'_> {
                 }
             });
         if let Some(replaced) = replaced {
+            for paragraph in unplaced {
+                context.add_dropped_paragraph(&part.part, paragraph);
+            }
             for reason in &reasons {
                 if let Some((ordinal, dropped)) = super::splice::parse_kept_reason(reason) {
                     record_kept(
