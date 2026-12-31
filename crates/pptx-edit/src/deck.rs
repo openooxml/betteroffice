@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use ooxml_drawingml::{
-    ColorMap, ColorValue, LineEnd, ShapeFill, ShapeOutline, ShapeStyle, Theme,
+    ColorMap, ColorValue, LineEnd, ShapeFill, ShapeOutline, ShapeStyle, TableStyleList, Theme,
     preset_geometry_default_adjustments, preset_geometry_to_path, resolve_color_value_to_hex,
     resolve_color_value_to_hex_with_theme,
 };
@@ -211,6 +211,15 @@ fn omit_shape_patterns(shapes: &mut [ShapeNode]) {
     }
 }
 
+/// The background of a table style is not stored: a deck is opened with its file, which has it.
+fn stored_table_styles(source: &TableStyleList) -> TableStyleList {
+    let mut stored = source.clone();
+    for style in &mut stored.styles {
+        style.table_bg = None;
+    }
+    stored
+}
+
 fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
     let mut parts = package
         .slides
@@ -233,10 +242,16 @@ fn package_for_seed(package: &PptxPackage) -> Cow<'_, PptxPackage> {
             .diagram_drawings
             .iter()
             .any(|drawing| has_shape_pattern(&drawing.shapes))
+        && !package
+            .table_styles
+            .styles
+            .iter()
+            .any(|style| style.table_bg.is_some())
     {
         return Cow::Borrowed(package);
     }
     let mut package = package.clone();
+    package.table_styles = stored_table_styles(&package.table_styles);
     let parts = package
         .slides
         .iter_mut()
@@ -2303,8 +2318,9 @@ pub(crate) fn import_source_render_data(
             changed = true;
         }
     }
-    if package.table_styles != source.table_styles {
-        package.table_styles.clone_from(&source.table_styles);
+    let table_styles = stored_table_styles(&source.table_styles);
+    if package.table_styles != table_styles {
+        package.table_styles = table_styles;
         changed = true;
     }
     if !changed {
