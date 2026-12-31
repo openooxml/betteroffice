@@ -130,6 +130,30 @@ fn an_expression_rule_shifts_its_relative_references_per_cell() {
     assert_eq!(fills(&workbook, &viewport(0.0)), red(&[0, 2]));
 }
 
+/// The formula of a rule on several areas counts from the top left corner of the rectangle around
+/// them, in whatever order they stand, also where that corner is in none of them.
+#[test]
+fn a_rule_on_areas_in_any_order_counts_from_their_corner() {
+    let values = [
+        ("E1", "0"),
+        ("E2", "0"),
+        ("E4", "1"),
+        ("E5", "0"),
+        ("E6", "1"),
+    ];
+    let painted = |areas: &str, formula: &str| {
+        let format = rule(areas, &expression(1, formula));
+        fills(&workbook(&values, &format, &[&fill(RED)]), &viewport(0.0))
+    };
+    for areas in ["A1:A2 A4:A6", "A4:A6 A1:A2"] {
+        assert_eq!(painted(areas, "E1=1"), red(&[3, 5]), "{areas}");
+    }
+    // counted from A2: A4 reads E4, and C2 reads G2, which is empty
+    for areas in ["A4 C2", "C2 A4"] {
+        assert_eq!(painted(areas, "E2=1"), red(&[3]), "{areas}");
+    }
+}
+
 #[test]
 fn priority_and_stop_if_true_pick_each_property() {
     let workbook = workbook(
