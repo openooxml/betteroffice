@@ -3,6 +3,7 @@
 
 pub mod addr;
 pub mod chart;
+pub mod data_validation;
 pub mod date;
 mod fmath;
 pub mod numfmt;
@@ -15,6 +16,8 @@ pub mod sheet_qualifier;
 #[doc(hidden)]
 pub mod sort;
 pub mod styles;
+pub mod table_style;
+mod table_style_presets;
 pub mod value;
 pub mod workbook;
 
@@ -34,9 +37,13 @@ macro_rules! open_timing {
 
 pub use addr::{CellRange, CellRef, ColId, MAX_COLS, MAX_ROWS, RowId, SheetId};
 pub use chart::{
-    AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, ChartAnchor, ChartEdit, ChartMetadata,
-    ChartRef, ChartRefKind, ChartSeriesInfo, ChartSeriesName, PictureCrop, SheetChart,
-    SheetPicture,
+    AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, BoxPlot, BoxPlotSeries, ChartAnchor,
+    ChartEdit, ChartMetadata, ChartRef, ChartRefKind, ChartSeriesInfo, ChartSeriesName,
+    PictureContent, PictureCrop, SheetChart, SheetControl, SheetPicture,
+};
+pub use data_validation::{
+    DataValidationEdit, DataValidationErrorStyle, DataValidationOperator, DataValidationRule,
+    DataValidationType,
 };
 pub use date::DateSystem;
 pub use rich_text::{RichRun, RunBaseline, RunStyle, RunUnderline};
@@ -48,6 +55,6 @@ pub use styles::{
 pub use value::{CellValue, ErrorValue};
 pub use workbook::{
     AutoFilter, Cell, CellProvider, ColStyle, ConditionalFormatRule, ConditionalFormatting,
-    DefinedName, FreezePane, Hyperlink, MAX_SPILL_CELLS, Sheet, SheetFormat, SparseCells, Table,
-    TableStyleElement, TableStyleElementType, Workbook,
+    CreatedTable, DefinedName, FreezePane, Hyperlink, MAX_SPILL_CELLS, Sheet, SheetFormat,
+    SparseCells, Table, TableStyleElement, TableStyleElementType, Workbook,
 };

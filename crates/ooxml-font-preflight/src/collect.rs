@@ -70,6 +70,9 @@ struct FaceState {
 #[derive(Default)]
 pub(crate) struct Collector {
     faces: BTreeMap<(String, bool, bool), FaceState>,
+    /// Folded key of the previous `face()` call, reused when the same face is
+    /// asked for again instead of allocating a fresh `String` per run.
+    last_face: Option<(String, bool, bool)>,
     temporary: TemporaryBudget,
     pub(crate) limited: bool,
 }
@@ -105,11 +108,30 @@ impl Collector {
             self.limited = true;
             return None;
         }
-        let key = (family.chars().map(fold).collect(), bold, italic);
-        if self.faces.len() == MAX_FACES && !self.faces.contains_key(&key) {
+        // Family names repeat for every run of every paragraph: reuse the
+        // folded key from the previous call instead of allocating a fresh
+        // String each time.
+        let key = match self.last_face.take() {
+            Some(key)
+                if key.1 == bold
+                    && key.2 == italic
+                    && family.chars().map(fold).eq(key.0.chars()) =>
+            {
+                key
+            }
+            _ => (family.chars().map(fold).collect(), bold, italic),
+        };
+        if self.faces.contains_key(&key) {
+            self.last_face = Some(key);
+            let key = self.last_face.as_ref()?;
+            return self.faces.get_mut(key);
+        }
+        if self.faces.len() == MAX_FACES {
             self.limited = true;
+            self.last_face = Some(key);
             return None;
         }
+        self.last_face = Some(key.clone());
         Some(self.faces.entry(key).or_default())
     }
 

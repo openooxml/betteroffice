@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { normalizeRange } from '@betteroffice/xlsx';
 import type { WorkbookHandle, WorkbookSession, XlsxFontFace, XlsxPngFont, XlsxRangeTarget } from '@betteroffice/xlsx';
+import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import type {
   WorkbookAck, WorkbookCommandSelection, WorkbookCommandFrameRequest, WorkbookEditState,
 } from '@betteroffice/xlsx/worker';
@@ -53,6 +54,10 @@ export interface PeerlessWorkerXlsxEditorBridge extends Omit<WorkerXlsxEditorBri
     WorkbookSession, 'editState' | 'selection'
   > & Partial<Pick<WorkbookSession, 'call' | 'pngExport'>>) | null;
   deliverPng?(bytes: Uint8Array): void;
+  /** Tells the host about a save or a print that failed in a session that goes on. */
+  outputFailed?(error: unknown): void;
+  /** A print worked: an earlier notice that the sheet could not be drawn goes. */
+  printed?(): void;
   /** The faces the editor paints these fonts with, forwarded to a PNG export. */
   exportFonts?(fonts: XlsxPngFont[]): Promise<XlsxFontFace[] | undefined>;
   coordinator: PeerlessWorkerInputCoordinator;
@@ -84,7 +89,7 @@ function nextSheetName(prefix: string, sheets: readonly string[]): string {
   }
 }
 
-function deniedClipboard(error: unknown): boolean {
+export function deniedClipboard(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'NotAllowedError';
 }
 
@@ -301,15 +306,21 @@ export function createPeerlessWorkerXlsxCommandBinding(
     };
     try {
       if (id === 'save') {
-        const bytes = await worker(() => current.coordinator.save());
+        const bytes = await current.coordinator.save();
         if (bridge().generation() !== generation || bridge().session() !== session) return fail('document-replaced');
         current.deliver(bytes);
         return done();
       }
       if (id === 'print') {
-        await worker(() => current.coordinator.whenPresented());
+        const drawn = await current.coordinator.whenPresented().then(() => true, (error) => {
+          if (error instanceof XlsxCommandAdmissionError || current.coordinator.error) throw error;
+          if (bridge().generation() === generation && bridge().session() === session) current.outputFailed?.(error);
+          return false;
+        });
         if (bridge().generation() !== generation || bridge().session() !== session) return fail('document-replaced');
+        if (!drawn) return fail('render-failed');
         window.print();
+        current.printed?.();
         return done();
       }
       if (id === 'exportPng') {
@@ -479,6 +490,11 @@ export function createPeerlessWorkerXlsxCommandBinding(
       }
       if (error instanceof XlsxCommandAdmissionError) {
         return error.code === 'host-refused' ? { ok: false, failure: { code: error.code, message: error.message } } : fail(error.code);
+      }
+      if (id === 'save') {
+        if (current.coordinator.error) return fail('command-failed');
+        current.outputFailed?.(error);
+        return { ok: false, failure: { code: 'command-failed', message: env.translate('editor.failedToSave' as string as TranslationKey) } };
       }
       if (error instanceof Error && error.name === 'WorkbookPngUnavailableError') return fail('png-unavailable');
       if (deniedClipboard(error)) return fail('clipboard-denied');

@@ -105,10 +105,27 @@ class PptxSlideBackgroundStep(_Step):
     background: Union[Dict[str, Any], None]
 
 
+class PptxSlideSizeStep(TypedDict):
+    op: Literal["setSlideSize"]
+    size: Dict[str, int]
+
+
+class PptxSlideHiddenStep(TypedDict):
+    op: Literal["setSlideHidden"]
+    target: PptxSlideTarget
+    hidden: bool
+
+
 class PptxShapeAdjustStep(TypedDict):
     op: Literal["setShapeAdjust"]
     target: PptxShapeTarget
     adjustments: Dict[str, float]
+
+
+class PptxShapeRotationStep(TypedDict):
+    op: Literal["setShapeRotation"]
+    target: PptxShapeTarget
+    degrees: float
 
 
 class PptxShapeRectStep(_Step):
@@ -129,6 +146,23 @@ class PptxShapeStrokeStep(_Step):
     stroke: Dict[str, Any]
 
 
+class PptxAddTableStep(TypedDict):
+    op: Literal["addTable"]
+    target: PptxSlideTarget
+    draft: Dict[str, Any]
+
+
+class PptxGroupShapesStep(TypedDict):
+    op: Literal["groupShapes"]
+    target: PptxSlideTarget
+    shapeIds: List[str]
+
+
+class PptxUngroupShapesStep(TypedDict):
+    op: Literal["ungroupShapes"]
+    target: PptxShapeTarget
+
+
 PptxEditStep = Union[
     PptxInsertTextStep,
     PptxReplaceTextStep,
@@ -137,10 +171,16 @@ PptxEditStep = Union[
     PptxParagraphAlignmentStep,
     PptxSlideNotesStep,
     PptxSlideBackgroundStep,
+    PptxSlideSizeStep,
+    PptxSlideHiddenStep,
     PptxShapeAdjustStep,
+    PptxShapeRotationStep,
     PptxShapeRectStep,
     PptxShapeFillStep,
     PptxShapeStrokeStep,
+    PptxAddTableStep,
+    PptxGroupShapesStep,
+    PptxUngroupShapesStep,
 ]
 
 

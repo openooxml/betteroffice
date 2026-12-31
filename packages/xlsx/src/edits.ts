@@ -15,7 +15,7 @@ import type {
   ValidationSuccess,
 } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DataValidationRule, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 
 export type {
   EditSuccess,
@@ -86,7 +86,7 @@ export interface XlsxCellGuard {
   value?: XlsxCellValue;
   /** Formula source without the leading `=`; `null` asserts there is no formula. */
   formula?: string | null;
-  /** The exact text the engine formats the cell as. */
+  /** The formatted text or the structured export's display text. */
   displayText?: string;
 }
 
@@ -138,11 +138,30 @@ export type XlsxEditOperation =
   | { op: 'unmergeCells'; target: XlsxRangeTarget }
   | { op: 'setAutoFilter'; target: XlsxRangeTarget; enabled: boolean }
   | {
+      /**
+       * Makes a table of `target`, header and totals rows included. Header cells name the
+       * columns and become unique text. `style` is a built-in style, `null` for none;
+       * default `TableStyleMedium2`.
+       */
+      op: 'addTable';
+      target: XlsxRangeTarget;
+      name: string;
+      /** Default true. */
+      headerRow?: boolean;
+      /** Default false. */
+      totalsRow?: boolean;
+      style?: string | null;
+    }
+  | {
       op: 'addConditionalFormat';
       target: XlsxRangeTarget;
       rule: ConditionalFormatRuleInput & { format: DifferentialFormatInput };
     }
   | { op: 'removeConditionalFormat'; sheetId: string; ruleId: string }
+  /** Puts `rule` on `target`; a rule already on some of its cells keeps the others. */
+  | { op: 'addDataValidation'; target: XlsxRangeTarget; rule: DataValidationRule }
+  /** Leaves the cells of `target` without a rule. */
+  | { op: 'removeDataValidation'; target: XlsxRangeTarget }
   | { op: 'setDefinedName'; name: string; refersTo: string; scope?: string | null; hidden?: boolean }
   | { op: 'deleteDefinedName'; name: string; scope?: string | null }
   | {
@@ -368,7 +387,7 @@ export type XlsxReadResult =
     }
   | XlsxEditRefusal;
 
-/** A literal substring search over display text, case-insensitive unless `matchCase`. */
+/** A literal substring search over formatted text, case-insensitive unless `matchCase`. */
 export interface XlsxFindRequest {
   text: string;
   /** Defaults to every sheet. */
@@ -376,7 +395,7 @@ export interface XlsxFindRequest {
   /** Restricts the search to one rectangle. Takes precedence over `sheetIds`. */
   range?: XlsxRangeTarget;
   /**
-   * Omit or pass `values` to search the display text of every stored cell; `formulas`
+   * Omit or pass `values` to search the formatted text of every stored cell; `formulas`
    * searches the entered text the formula bar shows, which is what `replaceText` edits.
    */
   lookIn?: 'values' | 'formulas';
@@ -390,7 +409,7 @@ export interface XlsxFindRequest {
 
 export interface XlsxFindMatch {
   cell: XlsxCellAddress;
-  /** The cell's whole display text. */
+  /** The cell's whole formatted text. */
   text: string;
 }
 

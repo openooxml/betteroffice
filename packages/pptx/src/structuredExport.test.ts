@@ -110,6 +110,27 @@ describe('structured export', () => {
     }
   });
 
+  test('blockMarkers applies to session, bytes and rendered Markdown', async () => {
+    const deck = openPresentation(fixture, { clientId: 9403 });
+    try {
+      const options = { includeNotes: true };
+      const markdownOptions = { blockMarkers: false };
+      const read = deck.exportMarkdown(options, markdownOptions);
+      if (!read.ok) throw new Error(read.failure.message);
+      expect(read.content.anchors).toEqual([]);
+      expect(read.content.markdown.startsWith('## Slide 1')).toBe(true);
+      expect(read.content.markdown).not.toContain('<!-- pptx-export:');
+      const snapshot = await exportPptxMarkdown(fixture, options, markdownOptions);
+      expect(snapshot.markdown).toBe(read.content.markdown);
+      const structured = await exportPptxStructured(fixture, options);
+      expect(snapshot).toEqual(await renderPptxMarkdown(structured, markdownOptions));
+      expect(() => deck.exportMarkdown({}, { blockMarker: false } as never)).toThrow();
+      expect(() => deck.exportMarkdown(markdownOptions as never)).toThrow();
+    } finally {
+      deck.dispose();
+    }
+  });
+
   test('a range anchor is a batch target', () => {
     const deck = openPresentation(fixture, { clientId: 9402 });
     try {

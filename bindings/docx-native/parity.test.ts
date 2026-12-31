@@ -160,6 +160,9 @@ test('structured exports and content controls match through the package API', as
       const options = { revisionView, includeFormatting: false, maxBlocks: 10_000, maxBytes: 8_388_608 };
       expect(await nativeCore.exportDocxStructured(bytes, options)).toEqual(await wasmCore.exportDocxStructured(bytes, options));
       expect(await nativeCore.exportDocxMarkdown(bytes, options)).toEqual(await wasmCore.exportDocxMarkdown(bytes, options));
+      const unmarked = await nativeCore.exportDocxMarkdown(bytes, options, { blockMarkers: false });
+      expect(unmarked.anchors).toEqual([]);
+      expect(unmarked).toEqual(await wasmCore.exportDocxMarkdown(bytes, options, { blockMarkers: false }));
     }
     expect(await nativeCore.listDocxContentControls(bytes)).toEqual(await wasmCore.listDocxContentControls(bytes));
     const query = { kind: 'tag', tag: 'account.reference' } as const;

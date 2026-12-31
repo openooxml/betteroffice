@@ -1,5 +1,6 @@
 import type {
   DocxClipboardFragment,
+  DocxClipboardRun,
   DocxFragmentSegment,
   DocxTableFragment,
   YrsInlineFormatDelta,
@@ -9,6 +10,17 @@ import type {
 export type PasteFormattingOption = 'keep-source' | 'merge' | 'text-only';
 
 const KEPT_FORMAT_KEYS = ['bold', 'italic', 'underline', 'strike'] as const;
+type EmphasisKeys = readonly (typeof KEPT_FORMAT_KEYS)[number][];
+
+/** As in Word, emphasis stays only where it sets a part of the pasted text apart. A paste with a table keeps all of it. */
+function partialEmphasis({ paragraphs }: DocxClipboardFragment): EmphasisKeys {
+  if (paragraphs.some(({ tables }) => tables?.length)) return KEPT_FORMAT_KEYS;
+  const texts = paragraphs.flatMap(({ text, runs }) => runs ?? [{ text }] as DocxClipboardRun[]).filter(({ text }) => text.trim());
+  return KEPT_FORMAT_KEYS.filter(key => {
+    const marked = texts.filter(({ format }) => format?.other?.[key]).length;
+    return marked > 0 && marked < texts.length;
+  });
+}
 
 function mergeFormat(format: YrsInlineFormatDelta | undefined): YrsInlineFormatDelta | undefined {
   if (!format) return undefined;
@@ -20,9 +32,9 @@ function mergeFormat(format: YrsInlineFormatDelta | undefined): YrsInlineFormatD
   return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
-function mergeRunFormat(format: YrsInlineFormatDelta | undefined): YrsInlineFormatDelta {
+function mergeRunFormat(format: YrsInlineFormatDelta | undefined, keys: EmphasisKeys): YrsInlineFormatDelta {
   const kept: Record<string, unknown> = {};
-  for (const key of KEPT_FORMAT_KEYS) {
+  for (const key of keys) {
     const value = format?.other?.[key];
     if (value !== undefined) kept[key] = value;
   }
@@ -95,13 +107,14 @@ function cloneFragment(fragment: DocxClipboardFragment): DocxClipboardFragment {
 }
 
 /**
- * @internal Merge-formatting variant of a pasted fragment: bold, italic,
- * underline, strikethrough and hyperlinks survive; font
+ * @internal Merge-formatting variant of a pasted fragment: hyperlinks survive, and
+ * bold, italic, underline and strikethrough that mark a part of the text; font
  * family, size, colour, highlight and paragraph style are dropped so the
  * destination paragraph's formatting applies.
  */
 export function mergeFormattingFragment(fragment: DocxClipboardFragment): DocxClipboardFragment {
   const source = cloneFragment(fragment);
+  const keys = partialEmphasis(source);
   return {
     paragraphs: source.paragraphs.map(paragraph => ({
       ...(paragraph.tables ? { tables: paragraph.tables.map(mergeTable) } : {}),
@@ -111,7 +124,7 @@ export function mergeFormattingFragment(fragment: DocxClipboardFragment): DocxCl
         ? {
             runs: paragraph.runs.map(run => ({
               text: run.text,
-              format: mergeRunFormat(run.format),
+              format: mergeRunFormat(run.format, keys),
               ...(run.href ? { href: run.href } : {}),
               ...(run.href && run.tooltip ? { tooltip: run.tooltip } : {}),
             })),

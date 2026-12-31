@@ -12,11 +12,31 @@ pub struct AttachWork {
 
 thread_local! {
     static WORK: Cell<AttachWork> = Cell::new(AttachWork::default());
+    static SLIDES_READ: Cell<usize> = const { Cell::new(0) };
+    static SOURCE_SLIDES_READ: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The work counted on this thread since the last call, which resets it.
 pub fn take() -> AttachWork {
     WORK.with(|work| work.take())
+}
+
+/// The slides read on this thread since the last call, which resets the count.
+pub fn take_slides_read() -> usize {
+    SLIDES_READ.take()
+}
+
+/// The slides of the source read on this thread since the last call, which resets the count.
+pub fn take_source_slides_read() -> usize {
+    SOURCE_SLIDES_READ.take()
+}
+
+pub(crate) fn note_slide_read() {
+    SLIDES_READ.set(SLIDES_READ.get() + 1);
+}
+
+pub(crate) fn note_source_slide_read() {
+    SOURCE_SLIDES_READ.set(SOURCE_SLIDES_READ.get() + 1);
 }
 
 pub(crate) fn bump(count: impl FnOnce(&mut AttachWork)) {

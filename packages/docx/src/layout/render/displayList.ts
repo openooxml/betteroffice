@@ -494,6 +494,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
   kind: 'glyphRun';
   fontId: number;
   size: number; // px
+  /** The percentage of `size` that the glyphs are drawn at; small capitals are smaller than the text. */
+  smallCapsScale?: number;
   color: string; // "#rrggbb"
   text: string; // source text — the a11y mirror renders this as a real text node
   /** Canvas-only glyph stand-in text for the fillText fallback. */
@@ -501,6 +503,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
   glyphs: PositionedGlyph[];
   /** Regular face painted heavier when a requested bold face is unavailable. */
   syntheticBold?: boolean;
+  /** Upright fallback face sheared when a requested italic face is unavailable. */
+  syntheticItalic?: boolean;
   echo?: { x: number; right: number; kern?: boolean; primaryFont?: boolean;
     kerning?: number; letterSpacing?: number; position?: number; scale?: number; canEmpty?: boolean;
     /** East Asian auto-spacing the paragraph turns off: bit 1 against Latin letters, bit 2 against digits. */

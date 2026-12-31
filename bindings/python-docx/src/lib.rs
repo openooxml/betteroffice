@@ -1,5 +1,7 @@
 //! PyO3 bindings over the `betteroffice-docx` facade.
 
+mod pages;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -7,7 +9,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyValueError};
+use pyo3::exceptions::{
+    PyException, PyIndexError, PyKeyError, PyRuntimeWarning, PyTypeError, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyString};
 use python_common::{host_font, map_io_error};
@@ -245,12 +249,14 @@ fn to_dict<'py>(py: Python<'py>, json: serde_json::Result<String>) -> PyResult<B
 }
 
 /// Render structured content (an `export_structured` dict) as Markdown.
+/// `block_markers=False` omits numbered comments and leaves `anchors` empty.
 #[pyfunction]
-#[pyo3(signature = (content, *, max_bytes = 8_388_608))]
+#[pyo3(signature = (content, *, max_bytes = 8_388_608, block_markers = true))]
 fn render_docx_markdown<'py>(
     py: Python<'py>,
     content: &Bound<'py, PyAny>,
     max_bytes: u32,
+    block_markers: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let text = py
         .import("json")?
@@ -260,6 +266,7 @@ fn render_docx_markdown<'py>(
         .map_err(|error| PyValueError::new_err(format!("invalid structured content: {error}")))?;
     let options = MarkdownOptions {
         max_bytes: Some(max_bytes),
+        block_markers: Some(block_markers),
     };
     let rendered = py
         .detach(|| betteroffice_docx::render_docx_markdown(&content, &options))
@@ -1067,12 +1074,15 @@ pub struct PySaveReport {
     #[pyo3(get)]
     kept_unchanged: Option<PyKeptUnchanged>,
     /// Structure the save dropped from the body, header, footer and note parts it wrote whole,
-    /// part by part; comment parts are not checked. `None` means none was found only when
-    /// `whole_model_write` is false; when it is true, `None` means this was not computed.
+    /// part by part, or `None` when none was found. Comment parts, and parts that do not use the
+    /// usual `w:` names, are not checked. When `whole_model_write` is true, text effects such as
+    /// `w14:textFill`, tracked changes of paragraph and section properties, permission ranges,
+    /// alignment tabs, and what the edits themselves removed count too.
     #[pyo3(get)]
     structure_dropped: Option<Vec<PyDroppedStructure>>,
-    /// The save had no session plan and wrote the document's stories from the model:
-    /// structure the model does not carry may be gone and is not itemised in `structure_dropped`.
+    /// The save had no session plan and wrote the document's stories from the model: what the
+    /// model does not carry is gone. `structure_dropped` does not name other properties inside
+    /// paragraphs.
     #[pyo3(get)]
     whole_model_write: bool,
 }
@@ -1596,14 +1606,17 @@ impl PyDocument {
 
     /// `export_structured` rendered as Markdown: `{"markdown", "anchors",
     /// "diagnostics", "truncated"}`. Markdown keeps no Word layout.
+    /// `block_markers=False` omits numbered comments and leaves `anchors` empty.
     #[pyo3(signature = (
         *,
         revision_view,
         stories = None,
         include_formatting = true,
         max_blocks = 10_000,
-        max_bytes = 8_388_608
+        max_bytes = 8_388_608,
+        block_markers = true
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn export_markdown<'py>(
         &self,
         py: Python<'py>,
@@ -1612,6 +1625,7 @@ impl PyDocument {
         include_formatting: bool,
         max_blocks: u32,
         max_bytes: u32,
+        block_markers: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let options = export_options(
             revision_view,
@@ -1620,8 +1634,12 @@ impl PyDocument {
             max_blocks,
             max_bytes,
         )?;
+        let markdown = MarkdownOptions {
+            max_bytes: None,
+            block_markers: Some(block_markers),
+        };
         let content = py
-            .detach(|| self.inner.export_markdown(&options))
+            .detach(|| self.inner.export_markdown_with_options(&options, &markdown))
             .map_err(|error| map_export_error(py, error))?;
         to_dict(py, serde_json::to_string(&content))
     }
@@ -1721,6 +1739,37 @@ impl PyDocument {
         self.inner
             .register_image(scope, rel_id, data)
             .map_err(map_error)
+    }
+
+    #[pyo3(signature = (start, limit))]
+    fn read_pages(
+        &self,
+        py: Python<'_>,
+        start: &Bound<'_, PyAny>,
+        limit: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<pages::PyPages> {
+        let start = page_index(start, || {
+            PyValueError::new_err("start must be a nonnegative integer")
+        })?;
+        let limit = limit
+            .map(|limit| {
+                page_index(limit, || {
+                    PyValueError::new_err("limit must be None or a nonnegative integer")
+                })
+            })
+            .transpose()?;
+        let (read, missing) = py
+            .detach(|| self.inner.read_pages_and_missing_fonts(start, limit))
+            .map_err(map_error)?;
+        if !missing.is_empty() {
+            let message = std::ffi::CString::new(format!(
+                "missing fonts: {}; page breaks can differ from Word until register_font adds them",
+                missing.join(", ")
+            ))?;
+            let category = py.get_type::<PyRuntimeWarning>();
+            PyErr::warn(py, category.as_any(), &message, 2)?;
+        }
+        pages::PyPages::from_core(py, read)
     }
 
     #[pyo3(signature = (target, *, scale = 1.0))]
@@ -1920,6 +1969,7 @@ fn _betteroffice_docx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyKeptParagraph>()?;
     module.add_class::<PyDroppedStructure>()?;
     module.add_class::<PyDroppedParagraph>()?;
+    pages::register(module)?;
     module.add("DocxError", py.get_type::<DocxError>())?;
     module.add("ParseError", py.get_type::<ParseError>())?;
     module.add("EditError", py.get_type::<EditError>())?;

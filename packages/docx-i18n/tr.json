@@ -353,7 +353,14 @@
         "left": "Sol",
         "center": "Orta",
         "right": "Sağ"
-      }
+      },
+      "rowHeight": "Satır yüksekliği",
+      "heightRules": {
+        "atLeast": "En az",
+        "exact": "Tam"
+      },
+      "allowRowBreak": "Satırın sayfalar arasında bölünmesine izin ver",
+      "columnWidth": "Sütun genişliği"
     },
     "footnoteProperties": {
       "title": "Dipnot ve son not özellikleri",
@@ -543,6 +550,10 @@
     "tableDeleted": "Silinen tablo"
   },
   "pasteOptions": {
+    "menu": "Yapıştırma seçenekleri",
+    "pasteTextOnly": "Yalnızca metni yapıştır",
+    "clipboardUnsupported": "Bu tarayıcı panoyu okuyamıyor.",
+    "clipboardDenied": "Panoyu okuma izni reddedildi.",
     "button": "Yapıştırma Seçenekleri (Ctrl)",
     "keepSource": "Kaynak Biçimlendirmesini Koru",
     "merge": "Biçimlendirmeyi Birleştir",
@@ -567,7 +578,8 @@
     "addComment": "Yorum ekle",
     "resizeImage": "Resmi yeniden boyutlandır",
     "moveImage": "Resmi taşı",
-    "columnWidth": "Sütun genişliği"
+    "columnWidth": "Sütun genişliği",
+    "updatePageNumbers": "Sayfa numaralarını güncelle"
   },
   "documentOutline": {
     "ariaLabel": "Belge ana hattı",
@@ -629,6 +641,8 @@
     "deleteRow": "Satırı sil",
     "deleteColumn": "Sütunu sil",
     "deleteTable": "Tabloyu sil",
+    "selectRow": "Satırı seç",
+    "selectColumn": "Sütunu seç",
     "selectTable": "Tablonun tamamını seç",
     "mergeCells": "Hücreleri birleştir",
     "splitCell": "Hücreleri Böl",
@@ -649,6 +663,8 @@
       "bottom": "Alt kenarlık",
       "left": "Sol kenarlık",
       "right": "Sağ kenarlık",
+      "diagonalDown": "Aşağı çapraz kenarlık",
+      "diagonalUp": "Yukarı çapraz kenarlık",
       "styleAriaLabel": "Kenarlık stili",
       "tooltip": "Kenarlıklar"
     },
@@ -680,6 +696,7 @@
     "toggleNoWrap": "Sarmamayı aç/kapa",
     "height": "Yükseklik",
     "toggleHeaderRow": "Başlık satırını aç/kapa",
+    "distributeRows": "Satırları eşit dağıt",
     "distributeColumns": "Sütunları eşit dağıt",
     "autoFit": "İçeriğe otomatik sığdır",
     "tableProperties": "Tablo özellikleri...",
@@ -724,6 +741,12 @@
     "resolvedComment": "Çözülen yorum",
     "comment": "Yorum"
   },
+  "connection": {
+    "ended": "Bağlantınız kesildi.",
+    "notShared": "Bundan sonra yazdıklarınızı diğer kullanıcılar göremez.",
+    "saveCopy": "Önce bir kopyasını kaydedin.",
+    "connectAgain": "Yeniden bağlan"
+  },
   "editor": {
     "toggleCommentsSidebar": "Yorum kenar çubuğunu aç/kapa",
     "showDocumentOutline": "Belge ana hattını göster",
@@ -737,9 +760,11 @@
     "linkRemoved": "Bağlantı kaldırıldı",
     "linkCopied": "Bağlantı panoya kopyalandı",
     "pasteFailed": "Yapıştırma tamamlanamadı. Hiçbir şey değiştirilmedi.",
+    "tableChangeFailed": "Tablo değişikliği tamamlanamadı. Hiçbir şey değiştirilmedi.",
     "cutRefused": "Seçim, kesilemeyen nesneler içeriyor. Hiçbir şey değiştirilmedi.",
-    "failedToSave": "Belge kaydedilemedi",
+    "failedToSave": "Belge kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "documentInput": "Belge girişi",
+    "leaveDocument": "Odağı belgenin dışına taşımak için Esc tuşuna basıp bırak, ardından Tab tuşuna, geri gitmek için Shift ve Tab tuşlarına aynı anda bas.",
     "documentPreview": "Belge önizlemesi",
     "closeNote": "Notu kapat",
     "recoverableText": "Kurtarılabilir belge metni",
@@ -825,6 +850,8 @@
     "removeRepeatingItem": "Öğeyi kaldır"
   },
   "commands": {
+    "insertFootnote": "Dipnot ekle",
+    "deleteFootnote": "Dipnotu kaldır",
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
     "imageWrap": "Metin Kaydırma",

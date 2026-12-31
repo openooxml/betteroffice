@@ -4,6 +4,7 @@ import type { YrsSession } from '@betteroffice/docx/yrs';
 import {
   deriveDisplayListSelectedCellRects,
   type DisplayListQueries,
+  type DisplayListSelectedCellRect,
   type DisplayListSelectedCellSpec,
   type DisplayListTableRegion,
 } from '@betteroffice/docx/layout/render';
@@ -56,12 +57,7 @@ export function CanvasCellSelectionOverlay({
     }
     const recompute = () => {
       const next: ProjectedCell[] = [];
-      const rects = deriveDisplayListSelectedCellRects(
-        displayListQueries.displayList,
-        specs,
-        createTableKeyResolver(positionProjection),
-        region
-      );
+      const rects = selectedCellRects(displayListQueries.displayList, specs, positionProjection, region);
       for (const rect of rects) {
         const value = projectPageLocalRect(
           host,
@@ -154,6 +150,45 @@ function selectedCellSpecs(
     }
   }
   return specs;
+}
+
+/** No line is painted for a skipped grid column, so in such a table a cell's painted area says where it starts. */
+export function selectedCellRects(
+  list: DisplayListQueries['displayList'],
+  specs: DisplayListSelectedCellSpec[],
+  projection: YrsPositionProjection,
+  region: DisplayListTableRegion
+): DisplayListSelectedCellRect[] {
+  const keyOf = createTableKeyResolver(projection);
+  const rects = deriveDisplayListSelectedCellRects(list, specs, keyOf, region);
+  const { tableKey } = specs[0];
+  const cells = projection.tableAtStart(Number(tableKey))?.cells ?? [];
+  if (!cells.some((cell) => cell.gridColumn !== cell.column)) return rects;
+  const areas = new Map<string, { x: number; w: number }>();
+  for (const page of list.pages) {
+    const part = region.kind === 'header' ? page.header : region.kind === 'footer' ? page.footer : page;
+    for (const { cell, clipGroup, docStart } of part?.primitives ?? []) {
+      if (!cell || !clipGroup?.clip || keyOf(docStart) !== tableKey) continue;
+      const { x = 0, w = 0 } = clipGroup.clip;
+      const key = `${page.pageIndex}:${cell.row}:${cell.col}`;
+      if (w > (areas.get(key)?.w ?? 0)) areas.set(key, { x, w });
+    }
+  }
+  const shown = new Set<string>();
+  return rects.flatMap((rect) => {
+    const { pageIndex, row, col } = rect;
+    const cell = areas.has(`${pageIndex}:${row}:${col}`)
+      ? { row, gridColumn: col }
+      : cells.find(
+          (c) => c.row <= row && row < c.row + c.rowspan && c.gridColumn <= col && col < c.gridColumn + c.colspan
+        );
+    const area = cell && areas.get(`${pageIndex}:${cell.row}:${cell.gridColumn}`);
+    const key = `${pageIndex}:${row}:${cell?.gridColumn}`;
+    if (!cell || (area && shown.has(key))) return [];
+    shown.add(key);
+    const fits = area && rect.x < area.x + 1 && area.x + area.w < rect.x + rect.w + 1;
+    return fits ? rect : { ...rect, ...area };
+  });
 }
 
 function createTableKeyResolver(

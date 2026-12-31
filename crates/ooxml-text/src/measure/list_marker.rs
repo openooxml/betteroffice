@@ -162,7 +162,7 @@ pub(super) fn list_marker_tab_overrun(
 }
 
 /// Returns nonempty marker text only when the marker is visible.
-fn visible_marker(attrs: &AttrsIn) -> Option<&str> {
+pub(super) fn visible_marker(attrs: &AttrsIn) -> Option<&str> {
     attrs
         .list_marker
         .as_deref()

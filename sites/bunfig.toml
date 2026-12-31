@@ -1,0 +1,4 @@
+[install]
+minimumReleaseAge = 604800
+# Our own packages: the sites move to a release on the day it comes out.
+minimumReleaseAgeExcludes = ["@betteroffice/docx", "@betteroffice/docx-i18n", "@betteroffice/docx-react", "@betteroffice/fonts", "@betteroffice/fonts-cjk", "@betteroffice/fonts-intl", "@betteroffice/fonts-latin", "@betteroffice/pptx", "@betteroffice/pptx-i18n", "@betteroffice/pptx-react", "@betteroffice/xlsx", "@betteroffice/xlsx-i18n", "@betteroffice/xlsx-react"]

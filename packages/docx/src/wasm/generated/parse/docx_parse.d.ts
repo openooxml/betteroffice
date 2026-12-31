@@ -53,11 +53,6 @@ export function hit_test_regions_json(display_list: string, page_index: number, 
 export function install_panic_hook(): void;
 
 /**
- * wasm wrapper over [`layout_to_json`].
- */
-export function layout_document_json(input: string): string;
-
-/**
  * Measures a paragraph: measurement input JSON in, `ParagraphExtent` JSON
  * out. An `Err` whose message starts with `"UNSUPPORTED"` means the caller
  * must fall back to browser measurement for that block.
@@ -86,46 +81,6 @@ export function open_display_list(display_list: string): number;
 export function outline_glyph_json(font_id: number, glyph_id: number, synthetic_bold?: boolean | null): string;
 
 export function paragraphPatchWriterVersion(): number;
-
-/**
- * Wasm control-plane entry: safe ZIP -> bounded XML -> typed relationships.
- */
-export function parse_docx_relationships(data: Uint8Array): string;
-
-/**
- * Parses an S2 package projection.
- */
-export function parse_docx_s2(data: Uint8Array): string;
-
-/**
- * Parses an S3 package projection.
- */
-export function parse_docx_s3(data: Uint8Array): string;
-
-/**
- * Parses an S4 package projection.
- */
-export function parse_docx_s4(data: Uint8Array): string;
-
-/**
- * Parses an S5 package projection.
- */
-export function parse_docx_s5(data: Uint8Array): string;
-
-/**
- * Parses an S6 package projection.
- */
-export function parse_docx_s6(data: Uint8Array): string;
-
-/**
- * Parses an S7 package projection.
- */
-export function parse_docx_s7(data: Uint8Array): string;
-
-/**
- * Parses an S8 package projection.
- */
-export function parse_docx_s8(data: Uint8Array): string;
 
 /**
  * Parses the full document wire in one package pass.
@@ -254,20 +209,11 @@ export interface InitOutput {
     readonly hit_test_regions_by_handle: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly hit_test_regions_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly install_panic_hook: () => void;
-    readonly layout_document_json: (a: number, b: number) => [number, number, number, number];
     readonly measure_paragraph_json: (a: number, b: number) => [number, number, number, number];
     readonly memory: WebAssembly.Memory;
     readonly open_display_list: (a: number, b: number) => [number, number, number];
     readonly outline_glyph_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly paragraphPatchWriterVersion: () => number;
-    readonly parse_docx_relationships: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s2: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s3: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s4: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s5: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s6: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s7: (a: number, b: number) => [number, number, number, number];
-    readonly parse_docx_s8: (a: number, b: number) => [number, number, number, number];
     readonly parse_docx_s9: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly parse_relationships_xml: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly range_rects_by_handle: (a: number, b: number, c: number) => [number, number, number, number];

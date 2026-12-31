@@ -77,7 +77,7 @@ function migratedCacheProblems({ name, job, env }: (typeof jobs)[number]): strin
   const problems: string[] = [];
   const options = job.steps.find(isMbx)?.with;
   if ((job.env?.MBX_TARGET_VIEWS ?? env?.MBX_TARGET_VIEWS) !== '0') problems.push('MBX_TARGET_VIEWS');
-  if (options?.['isolate-objects-cache'] !== isolateObjectsCache) problems.push('isolate-objects-cache');
+  if (options?.backend !== 'local' && options?.['isolate-objects-cache'] !== isolateObjectsCache) problems.push('isolate-objects-cache');
   const shim = job.steps.findIndex(isMbxShim);
   const firstRust = job.steps.findIndex((step: any) => needsRust(name, step));
   if (shim < 0 || (firstRust >= 0 && shim >= firstRust)) problems.push('Cargo shim before first Rust step');
@@ -119,10 +119,8 @@ describe('workflow caches', () => {
     }
   });
 
-  test('every mbx step outside the benchmark isolates the objects cache for fork pull requests', () => {
-    const steps = workflowSteps.filter(({ name, step }) =>
-      !name.startsWith('rust-cache-benchmark.yml ') && isMbx(step)
-    );
+  test('every mbx step using the GitHub backend isolates the objects cache for fork pull requests', () => {
+    const steps = workflowSteps.filter(({ step }) => isMbx(step) && step.with?.backend !== 'local');
     expect(steps.length).toBeGreaterThan(0);
     for (const { name, step } of steps) {
       expect(step.with?.['isolate-objects-cache'], name).toBe(isolateObjectsCache);
@@ -150,12 +148,16 @@ describe('workflow caches', () => {
         expect(step.with, name).toEqual({ version: step.with.version, backend: 'local' });
       } else {
         expect(name).toMatch(migrated);
-        expect(step.with?.backend, name).toBeUndefined();
-        expect(step.with?.['github-cache-mode'], name).toBe('objects');
-        expect(step.with?.['cache-links'], name).toBe(false);
-        expect(step.with?.['cache-generation'], name).toMatch(/-v1$/);
-        expect(step.with?.['save-on-pull-request'], name).toBeUndefined();
-        expect(step.with?.['save-on-protected-branch'], name).toBeUndefined();
+        if (name === 'ci.yml rust-features') {
+          expect(step.with, name).toEqual({ version: step.with.version, backend: 'local', 'cache-links': false });
+        } else {
+          expect(step.with?.backend, name).toBeUndefined();
+          expect(step.with?.['github-cache-mode'], name).toBe('objects');
+          expect(step.with?.['cache-links'], name).toBe(false);
+          expect(step.with?.['cache-generation'], name).toMatch(/-v1$/);
+          expect(step.with?.['save-on-pull-request'], name).toBeUndefined();
+          expect(step.with?.['save-on-protected-branch'], name).toBeUndefined();
+        }
         expect(migratedCacheProblems(entry), name).toEqual([]);
       }
       const route = job.steps[index + 1];
@@ -302,6 +304,17 @@ describe('workflow caches', () => {
       expect(step.with?.['cache-to'], name).toBe("${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}");
     }
   });
+});
+
+test('every job installs all components of the Rust pin in the step that retries', () => {
+  const pin = Bun.TOML.parse(readFileSync(toolchainFile, 'utf8')) as { toolchain: { components: string[] } };
+  const byDefault = compositeActions.find(({ name }) => name === 'rust-toolchain')?.inputs?.components?.default;
+  const shared = (step: any) => step.uses?.endsWith('/.github/actions/rust-toolchain');
+  const steps = workflowSteps.filter(({ step }) => shared(step) || upstream.test(step.uses ?? ''));
+  expect(steps.map(({ name }) => name)).toContain(nativeJob);
+  for (const { name, step } of steps) {
+    expect(String(step.with?.components ?? (shared(step) ? byDefault : '')).split(/[\s,]+/), name).toEqual(expect.arrayContaining(pin.toolchain.components));
+  }
 });
 
 test('the Rust pin readers validate channels and only the composite can export an override', () => {

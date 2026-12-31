@@ -66,9 +66,11 @@ function snapshot(request: WorkerPaintRequest): WorkerPaintRequest {
   return { ...request, viewport: { ...request.viewport } };
 }
 
-function sameViewport(left: Viewport, right: Viewport): boolean {
+export function sameViewport(left: Viewport, right: Viewport): boolean {
   return left.x === right.x && left.y === right.y &&
-    left.width === right.width && left.height === right.height;
+    left.width === right.width && left.height === right.height &&
+    (left.formatConventions === right.formatConventions ||
+      JSON.stringify(left.formatConventions) === JSON.stringify(right.formatConventions));
 }
 
 function sameRequest(left: WorkerPaintRequest | null, right: WorkerPaintRequest, navigation = true): boolean {

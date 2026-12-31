@@ -60,6 +60,9 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
   { type: 'cellTextDirection', direction: 'btLr' },
   { type: 'toggleNoWrap' },
   { type: 'rowHeight', height: 400, rule: 'exact' },
+  { type: 'rowCantSplit', cantSplit: true },
+  { type: 'distributeRows' },
+  { type: 'columnWidth', width: 1500 },
   { type: 'toggleHeaderRow' },
   { type: 'distributeColumns' },
   { type: 'autoFitContents' },
@@ -68,10 +71,11 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
 const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'cellVerticalAlign',
   'cellMargins',
-  'cellTextDirection',
   'toggleNoWrap',
   'rowHeight',
-  'toggleHeaderRow',
+  'rowCantSplit',
+  'distributeRows',
+  'columnWidth',
   'distributeColumns',
   'autoFitContents',
 ]);
@@ -80,6 +84,7 @@ const SUGGESTING_TABLE_ACTIONS = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',
@@ -152,6 +157,17 @@ describe('command gate', () => {
       'watermark',
     ] as const) {
       expect([id, codeOf(id, env)]).toEqual([id, 'suggesting-unsupported']);
+    }
+  });
+
+  test('footnotes are added in the body and removed anywhere the editor can', () => {
+    for (const id of ['insertFootnote', 'deleteFootnote'] as const) {
+      const gate = (overrides: Partial<DocxCommandEnvironment> = {}) => codeOf(id, testEnvironment(overrides));
+      expect(gate()).toBeNull();
+      expect(gate({ bodyStory: false })).toBe(id === 'insertFootnote' ? 'unsupported-story' : null);
+      expect(gate({ footnotes: undefined })).toBe('unsupported-command');
+      expect(gate({ mode: 'suggesting' })).toBe('suggesting-unsupported');
+      expect(gate({ readOnly: true })).toBe('read-only');
     }
   });
 

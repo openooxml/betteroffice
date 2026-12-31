@@ -14,6 +14,8 @@
  * 4. Selection changes → compute rects → update overlay
  */
 
+import { type ParagraphScroll } from './internals/paragraphScroll';
+import { docxInputText } from '../../../../../shared/docxText';
 import { withYrsSelectionCause, type DocxClipboardFragment } from '@betteroffice/docx/yrs';
 import React, { useContext, useEffect, useRef, useState, useCallback, useMemo, useId, useSyncExternalStore, forwardRef, memo } from 'react';
 import type { CSSProperties } from 'react';
@@ -142,13 +144,17 @@ import {
   type YrsToolbarSelection,
 } from './yrsToolbar';
 import {
+  currentYrsTableContext,
   currentYrsTableTarget,
   currentYrsSelectionRange,
+  setYrsCellTextDirection,
   setYrsTableProperty,
   setYrsSelectionInCell,
+  toggledHeaderRows,
   yrsEmbedIdForProjectedNode,
   yrsImageGeometryForProjectedNode,
   yrsImageTransformForProjectedNode,
+  keepsLinkedPageNumber,
   yrsHyperlinkAtSelection,
   yrsSelectionNearTable,
   yrsTableSelectionRange,
@@ -334,8 +340,7 @@ export interface PagedEditorProps {
   onAnchorPositionsChange?: (positions: Map<string, number>) => void;
   /** Comment ids whose sticky yrs coverage should be projected into sidebar anchors. */
   sidebarCommentIds?: readonly (string | number)[];
-  /** yrs-authoritative tracked-change list, emitted while standard yrs input is active. */
-  onYrsTrackedChangesChange?: (result: TrackedChangesResult) => void;
+  beginTrackedChangesRead?: () => { deliver(result: TrackedChangesResult): void };
   /** Sticky yrs selection inside the open part, in that part's display positions. */
   onYrsPartSelectionChange?: (part: PartEdit, selection: { from: number; to: number }) => void;
   /**
@@ -461,6 +466,8 @@ export interface PagedEditorRef {
   isWorkerViewer(): boolean;
   /** Reads the display selection from the worker. */
   readViewerSelectionInfo(): Promise<DocxSelectionInfo | null>;
+  /** Collapses a viewer selection at its display head. */
+  collapseViewerSelection(): void;
   readViewerFindMatches(
     searchText: string,
     options: FindOptions
@@ -481,12 +488,13 @@ export interface PagedEditorRef {
   /**
    * Publish a yrs selection/mutation through the direct-input refresh path. `dirtyStories`
    * names every story a mutation changed; the live selection's story by default. `inWorker`
-   * lets the resident worker lay out a host batch, which no caret waits on.
+   * lets the resident worker lay out a host batch, which no caret waits on. `keepInPlace`
+   * shows the session's selection without scrolling to its caret.
    */
   syncYrsInputState(
     docChanged: boolean,
     dirtyStories?: readonly string[],
-    options?: { inWorker?: boolean }
+    options?: { inWorker?: boolean; keepInPlace?: boolean }
   ): boolean;
   /** Schedules layout of the resident worker document. */
   refreshWorkerLayout(): void;
@@ -511,7 +519,7 @@ export interface PagedEditorRef {
    * Scrolls a display position into view without moving focus or selection, saying why not.
    * Aborting `signal` stops following the position while its page is still being built.
    */
-  revealDisplayPosition(position: number, signal?: AbortSignal): RevealPositionOutcome;
+  revealDisplayPosition(position: number, signal?: AbortSignal, alignment?: ParagraphScroll): RevealPositionOutcome;
   /**
    * Scroll to the paragraph identified by Word `w14:paraId`.
    * Pass `options.highlight` to briefly flash rendered paragraph fragments.
@@ -550,6 +558,14 @@ export interface PagedEditorRef {
 // =============================================================================
 // COMPONENT (module-scope helpers live in per-domain files — see imports)
 // =============================================================================
+
+/** Table commands with no revision to review, refused while suggesting. */
+const UNTRACKED_TABLE_COMMANDS: ReadonlySet<YrsEditorCommand['type']> = new Set<YrsEditorCommand['type']>([
+  'tableInsertColumn',
+  'tableDeleteColumn',
+  'tableMergeCells',
+  'tableSplitCell',
+]);
 
 /**
  * PagedEditor - Main paginated editing component.
@@ -602,7 +618,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       onContextMenu,
       onAnchorPositionsChange,
       sidebarCommentIds = [],
-      onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       onTotalPagesChange,
       onLayoutComputed,
       layoutInWorker,
@@ -1327,7 +1343,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const collapsed =
               range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
             const displayText = command.displayText || (collapsed ? command.href : undefined);
-            if ((collapsed || existing) && displayText) {
+            const keepsText = existing && displayText && keepsLinkedPageNumber(session, existing, displayText);
+            if ((collapsed || existing) && displayText && !keepsText && docxInputText(displayText)) {
               const at = { story: range.story, ...range.start };
               const insertedRange = {
                 story: at.story,
@@ -1416,6 +1433,14 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const target = currentYrsTableTarget(session);
             if (!target) return false;
             session.setCellBorders(target.range, command.borders);
+          } else if (command.type === 'tableToggleHeaderRow') {
+            const target = currentYrsTableTarget(session);
+            const context = currentYrsTableContext(session);
+            if (!target || !context) return false;
+            session.setTableHeaderRows(
+              { story: target.focused.story, tableIndex: target.focused.tableIndex },
+              toggledHeaderRows(context)
+            );
           } else if (command.type === 'tableProperties') {
             const target = currentYrsTableTarget(session);
             if (!target) return false;
@@ -1468,6 +1493,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               { tableLayout: 'fixed' }
             );
           } else {
+            if (structuralAuthor && UNTRACKED_TABLE_COMMANDS.has(command.type)) return false;
             const target = currentYrsTableTarget(session);
             if (!target) return false;
             const table = { story: target.focused.story, tableIndex: target.focused.tableIndex };
@@ -1498,8 +1524,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
                 setYrsSelectionInCell(session, surviving);
               }
             } else if (command.type === 'tableDelete') {
-              session.deleteTable(table);
-              if (nearTable) session.setSelection(nearTable);
+              const receipt = session.deleteTable(table, structuralAuthor);
+              if (receipt.deletedTable && nearTable) session.setSelection(nearTable);
             } else if (command.type === 'tableMergeCells') {
               if (
                 target.range.anchor.row === target.range.head.row &&
@@ -1514,6 +1540,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
               session.splitCell(target.focused, command.rows, command.columns);
             } else if (command.type === 'tableCellShading') {
               session.setCellShading(target.range, command.color);
+            } else if (command.type === 'tableCellTextDirection') {
+              if (!setYrsCellTextDirection(session, command.direction)) return false;
             } else {
               const range = yrsTableSelectionRange(session, target.focused, command.target);
               if (!range) return false;
@@ -1905,7 +1933,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       overlayTarget: canvasOverlayTarget,
       document,
       onPositions: onAnchorPositionsChange,
-      onTracked: onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       onRanges: onViewerCommentRangesChange,
     });
     const sidebarReadsRef = useRef<SidebarRevisionReads | null>(null);
@@ -1929,10 +1957,11 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
         const target = canvasOverlayTarget ?? host?.parentElement ?? null;
         if (!target) return;
         const projectY = sidebarAnchorProjectY(host, target, displayListQueries, zoom);
+        const deliver = beginTrackedChangesRead?.().deliver;
         const { version, revisions } = sidebarReads.revisions(session);
         if (sidebarCommentIds.length === 0 && revisions.length === 0) {
           sidebarReads.deliver(
-            onYrsTrackedChangesChange,
+            deliver,
             EMPTY_TRACKED_CHANGES_RESULT,
             session,
             version
@@ -1947,7 +1976,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           session,
           storySegmentSource(session, currentStorySegments(session))
         );
-        sidebarReads.deliver(onYrsTrackedChangesChange, tracked, session, version);
+        sidebarReads.deliver(deliver, tracked, session, version);
         const hfRegions = new Map<string, 'header' | 'footer'>();
         for (const rId of document?.package?.headers?.keys() ?? []) {
           hfRegions.set(rId, 'header');
@@ -2005,7 +2034,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       displayListQueries,
       document,
       onAnchorPositionsChange,
-      onYrsTrackedChangesChange,
+      beginTrackedChangesRead,
       pagesContainerRef,
       sidebarCommentIds,
       yrsCore.session,
@@ -2300,6 +2329,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             id={inputId}
             ref={yrsInputRef}
             enabled
+            shared={!!collaboration}
             readOnly={(readOnly && !holdInput) || (!!partEdit && activeYrsRootStory === 'body')}
             holdInput={holdInput}
             inputScope={inputScope}

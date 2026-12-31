@@ -1,3 +1,4 @@
+import { FrameSizeError, ProtocolError } from '../../../../shared/collaboration-errors';
 import { MAX_COLLABORATION_FRAME_BYTES } from '../../../../shared/collaboration-limits';
 export { MAX_COLLABORATION_FRAME_BYTES } from '../../../../shared/collaboration-limits';
 import {
@@ -39,12 +40,7 @@ export type DecodedProtocolMessage =
   | { type: 'auth'; reason: string }
   | { type: 'query-awareness' };
 
-export class ProtocolError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ProtocolError';
-  }
-}
+export { ProtocolError };
 
 class AwarenessLimitError extends ProtocolError {}
 
@@ -148,7 +144,7 @@ function encodeFrame(parts: readonly Uint8Array[], maxFrameBytes: number): Uint8
   for (const part of parts) {
     length += part.byteLength;
     if (length > maxFrameBytes) {
-      throw new ProtocolError(`Frame exceeds ${maxFrameBytes} bytes`);
+      throw new FrameSizeError(maxFrameBytes);
     }
   }
 

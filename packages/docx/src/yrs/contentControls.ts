@@ -17,11 +17,12 @@ import type { DocxExportDiagnosticCode, DocxExportFailure } from './structuredEx
 
 /**
  * A control's canonical displayed text: tabs stay tabs, line breaks and paragraph boundaries read
- * as LF. `unavailable` when the content has no faithful text projection or the session cannot
- * read it.
+ * as LF. A `w14:checkbox` control reports whether it is checked. `unavailable` when the content
+ * has no faithful text projection or the session cannot read it.
  */
 export type DocxContentControlValue =
   | { kind: 'text'; text: string }
+  | { kind: 'checkbox'; checked: boolean }
   | {
       kind: 'unavailable';
       reason:

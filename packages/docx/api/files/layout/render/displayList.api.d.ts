@@ -443,6 +443,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
     kind: 'glyphRun';
     fontId: number;
     size: number;
+    /** The percentage of `size` that the glyphs are drawn at; small capitals are smaller than the text. */
+    smallCapsScale?: number;
     color: string;
     text: string;
     /** Canvas-only glyph stand-in text for the fillText fallback. */
@@ -450,6 +452,8 @@ export interface GlyphRunPrimitive extends DocAttrs {
     glyphs: PositionedGlyph[];
     /** Regular face painted heavier when a requested bold face is unavailable. */
     syntheticBold?: boolean;
+    /** Upright fallback face sheared when a requested italic face is unavailable. */
+    syntheticItalic?: boolean;
     echo?: {
         x: number;
         right: number;

@@ -7,9 +7,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use crate::column_balancing::section_has_own_page_break;
 use crate::footnotes::{
-    NoteContent, NoteKind, NoteRefLocation, NoteSeparatorHeights, OrderedMap, collect_note_refs,
-    content_map, map_note_anchors_to_pages, note_item, page_for_map_id,
+    AnchorPages, NoteContent, NoteKind, NoteRefLocation, NoteSeparatorHeights, OrderedMap,
+    collect_note_refs, content_map, map_note_anchors_to_pages, note_item,
 };
 use crate::keep_together::{paragraph_is_unbreakable, paragraph_widow_control};
 use crate::measure_blocks::extent_height;
@@ -200,7 +201,7 @@ pub fn flow_endnotes(
     separator_heights: &NoteSeparatorHeights,
     regions: &DocumentRegions,
 ) -> EndnoteFlow {
-    let anchors = map_note_anchors_to_pages(pages, refs);
+    let mut anchors = None;
     let contents = content_map(contents);
     let mut sections = HashMap::new();
     let mut section = 0;
@@ -218,8 +219,11 @@ pub fn flow_endnotes(
         if reference.note_kind != NoteKind::Endnote {
             continue;
         }
+        let anchors = anchors.get_or_insert_with(|| {
+            AnchorPages::new(pages, &map_note_anchors_to_pages(pages, refs))
+        });
         let map_id = reference.map_id();
-        let Some(anchor) = page_for_map_id(pages, &anchors, map_id) else {
+        let Some(anchor) = anchors.page(map_id) else {
             continue;
         };
         let section = sections
@@ -249,7 +253,7 @@ pub fn flow_endnotes(
         .map(|(index, _)| index)
         .collect();
     let document_end = match section_ends.last() {
-        Some(&last) if last + 1 == measured.len() => last,
+        Some(&i) if i + 1 == measured.len() && !section_has_own_page_break(measured, i) => i,
         _ => measured.len(),
     };
 
@@ -328,11 +332,9 @@ pub fn flow_endnotes(
             continue;
         }
         let at = match section {
-            Some(section) => section_ends
-                .get(section)
-                .copied()
-                .unwrap_or(document_end)
-                .min(document_end),
+            Some(section) => section_ends.get(section).map_or(document_end, |&index| {
+                index - usize::from(section_has_own_page_break(measured, index))
+            }),
             None => document_end,
         };
         insertions.push((at, blocks));

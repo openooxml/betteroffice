@@ -102,6 +102,19 @@ paragraphs styles each of them as a single undoable edit. `delete_text` is the
 strict one: a range crossing a paragraph boundary raises `RangeError` rather
 than silently swallowing the break.
 
+## Tables
+
+```python
+edit = deck.add_table(
+    0, 2, 3, x=INCH, y=INCH, width=6 * INCH, height=INCH,
+    cells=[["Region", "Q1", "Q2"], ["North", "12"]],
+)
+deck.insert_table_row(0, edit.shape_id, 1, "after", ["South", "9"])
+```
+
+Columns and rows get even sizes. The first row is a header, and the table uses the
+deck's default table style.
+
 ## Agent proposals
 
 Proposals stage a group of edits without modifying the deck, its saved file, or
@@ -139,8 +152,8 @@ explicit null indices.
 
 Edit objects support `replaceText`, `formatText`, `setParagraphAlignment`,
 `setStoryParagraphs`, `setShapeRect`, `setShapeFill`, `setShapeStroke`,
-`setShapeAdjust`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
-`addTextBox`, `addShape`, `addPicture`, `removeShape`, `insertSlide`,
+`setShapeAdjust`, `setShapeRotation`, `setSlideNotes`, `setSlideLayout`, `setSlideBackground`,
+`setSlideHidden`, `addTextBox`, `addShape`, `addPicture`, `addTable`, `removeShape`, `groupShapes`, `ungroupShapes`, `insertSlide`,
 `duplicateSlide`, `moveSlide`, `deleteSlide`, `reorderShape`, `insertTableRow`, `deleteTableRow`,
 `insertTableColumn`, and `deleteTableColumn`. Table edits use `slideId`, `shapeId`,
 and a zero-based `index`. Inserts require `position` (`before` or `after`) and accept
@@ -198,9 +211,11 @@ session.
 
 ## Export structured content
 
-`export_structured` returns the committed deck as structured content with the
-version it was read at, and `export_markdown` renders that same read as
-Markdown; neither changes anything:
+`export_structured` and `export_markdown` read the committed deck with its
+version. `max_bytes` counts UTF-8 bytes of compact JSON for structured exports
+and of Markdown text for Markdown exports. In Markdown, a table that does
+not fit ends after its last complete row. If fewer than two rows fit, the
+table is left out.
 
 ```python
 read = deck.export_structured(include_notes=True)
@@ -216,11 +231,13 @@ markdown = deck.export_markdown()["content"]["markdown"]
 The dictionaries are the
 [TypeScript export contract](../../packages/pptx/src/structuredExport.ts):
 slides in deck order, shapes in shape-tree order, paragraphs with levels,
-resolved list markers, runs, fields and links, tables with merges, and
+resolved list markers, runs, fields and links, equations as LaTeX, tables with merges, and
 placeholders with alternative text for pictures, media, charts, SmartArt and
 embedded objects. Every record carries an anchor and, when it was read from the
 file, its source part, SHA-256 and element path. A `range` anchor is a batch
 text target: pass it as a step's `"target"` at the version it was read at.
+When a symbol font changes what a reader sees in a text or field run, Markdown
+uses `displayText` while offsets and edit guards use the stored `text`.
 Hidden slides and shapes, notes and comments are keyword options, and every
 omission is listed in `diagnostics`; a slide whose visibility an older collaboration update does not
 record is exported with `hidden: None` and a `visibility-unknown` diagnostic. Unusable limits come back with `"ok": False`.
@@ -229,6 +246,10 @@ bytes with the camelCase wire options and return the content alone,
 `render_pptx_markdown(content)` renders content read earlier, and these raise
 `ExportError` (its `failure` is the refusal) for unusable limits and
 `ParseError` for bytes that are not a PPTX.
+
+Markdown includes numbered block comments by default. Pass `block_markers=False`
+to `export_markdown`, `export_pptx_markdown` or `render_pptx_markdown` to omit
+them and return an empty `anchors` list.
 
 ## Lay a slide out
 
@@ -269,6 +290,12 @@ The `PngTarget` dictionary takes a zero-based slide index or a slide ID. Scale d
 `background` picks what fills the pixels the slide leaves uncovered: `"slide"`
 (the default, opaque white under the slide's own background), `"transparent"`,
 or a `#rrggbb` color.
+
+`deck.export_pdf(title="Quarterly review").write("review.pdf")` exports visible slides
+in deck order. Select zero-based positions with `slides` and set `include_hidden=True`
+to include hidden slides. Hidden slides count toward positions. `PdfExport` exposes
+`bytes` and `warnings`. Each `PdfWarning.page` refers to the edited deck when present.
+Use `author` for metadata and `max_bytes` to cap the result.
 
 ## Collaboration
 
@@ -364,13 +391,14 @@ Use `betteroffice-pptx` for slide layout and collaborative editing.
 | `deck.snapshot()` | the whole deck as plain data |
 | `deck[key]` / `deck.slide(key)` | a `Slide` by index or ID |
 | `deck.slide_ids` / `slide_count` / `layouts` | deck metadata |
-| `deck.width_emu` / `height_emu` | slide size in EMU |
+| `deck.width_emu` / `height_emu` / `set_slide_size` | slide size in EMU |
 | `deck.author` / `deck.origin` | who an edit is attributed to, and how |
 | `deck.story(id)` | one text flow |
 | `deck.media()` | embedded images and other binary parts |
 | `insert_slide` / `delete_slide` / `move_slide` | slide order |
-| `add_text_box` / `add_shape` / `remove_shape` | shape lifecycle |
-| `move_shape` / `resize_shape` / `set_shape_rect` | shape geometry |
+| `add_text_box` / `add_shape` / `add_table` / `remove_shape` | shape lifecycle |
+| `group_shapes` / `ungroup_shapes` | groups |
+| `move_shape` / `resize_shape` / `set_shape_rect` / `set_shape_rotation` | shape geometry |
 | `set_shape_fill` / `set_shape_stroke` / `set_shape_adjust` | shape styling |
 | `insert_text` / `delete_text` / `format_text` | text editing |
 | `insert_paragraph_break` | split a paragraph |
@@ -380,7 +408,7 @@ Use `betteroffice-pptx` for slide layout and collaborative editing.
 | `export_pptx_structured` / `export_pptx_markdown` / `render_pptx_markdown` | export bytes, render content |
 | `propose` / `proposals` / `preview_proposal` / `render_proposal` | stage and preview agent edits |
 | `accept_proposal` / `reject_proposal` | apply or drop a proposal |
-| `register_font` / `render_slide` / `render_png` | layout and PNG export |
+| `register_font` / `render_slide` / `render_png` / `export_pdf` | layout, PNG and PDF export |
 | `diff` / `apply_update` / `state_vector` / `state_as_update` | Yrs replicas |
 | `deck.is_collaborative` / `deck.client_id` | whether this deck may exchange updates, and as whom |
 | `deck.is_edited` | whether the engine has accepted an edit since open |
@@ -436,9 +464,9 @@ drop each deck inside one thread, and break any cycle holding it before that
 thread finishes.
 
 The heavy operations release the GIL while they run (`open`, `open_path`,
-`open_collaborative`, `render_slide`, `render_png`, `save`, `save_path`,
+`open_collaborative`, `render_slide`, `render_png`, `export_pdf`, `save`, `save_path`,
 `register_font`, and `apply_update`), as do the file writes in `Media.write`,
-`DisplayList.write`, and `Png.write`. `render_proposal` holds the GIL.
+`DisplayList.write`, `PdfExport.write`, and `Png.write`. `render_proposal` holds the GIL.
 
 ## Compatibility
 

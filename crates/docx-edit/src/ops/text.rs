@@ -1,30 +1,51 @@
 //! Text editing operations.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use yrs::types::Attrs;
-use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::{Any, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
 
 use crate::content_controls::lock_state;
-use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS};
+use crate::format::{CaretMarks, FormatPolicy, HYPERLINK, PROTECTED_ATTRS, STRUCTURAL_ATTRS};
 use crate::op::{LocRange, OpError, OpResult, Receipt, loc_in_bounds, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
 use crate::ops::{
-    After, Chunk, ChunkKind, IndexedStory, adjacent_paragraph_change_revision_id,
+    After, Chunk, ChunkKind, IndexedStory, SuggestionEnds, adjacent_paragraph_change_revision_id,
     adjacent_revision_id, adopt_pilcrow, block_embed_at, capture_pilcrow, last_pilcrow,
-    paragraph_content_before, past_leading_blocks, past_leading_blocks_indexed, position_chunks,
-    position_chunks_indexed, range_chunks, range_chunks_observed_indexed, remove_units,
-    snapshot_range, snapshot_range_through_embeds, utf16_len,
+    needs_mark_before, paragraph_content_before, past_leading_blocks, past_leading_blocks_indexed,
+    position_chunks, position_chunks_indexed, range_chunks, range_chunks_observed_indexed,
+    remove_units, snapshot_range, snapshot_range_through_embeds, utf16_len,
 };
 use crate::provenance::PendingSplice;
 use crate::segments::{ParagraphIndex, SegmentIndex, utf16_byte_offset};
+use crate::structured::symbols::Symbols;
 use crate::{
     BREAK_KIND, DEL, EditCtx, EditingDoc, INS, KIND_KEY, Position, StoryRange, StoryTextChange,
     check_position, check_range, revision_value, story_ref,
 };
 
 const FORBIDDEN_TEXT_CHARS: [char; 5] = ['\n', '\r', '\u{000B}', '\u{2028}', '\u{2029}'];
+
+pub(crate) fn xml_character(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\r' | ' '..='\u{fffd}' | '\u{10000}'..)
+}
+
+pub(crate) fn xml_text(text: &str) -> Cow<'_, str> {
+    if text.chars().all(xml_character) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.chars().filter(|&ch| xml_character(ch)).collect())
+    }
+}
+
+pub(crate) fn edit_text(text: &str) -> Cow<'_, str> {
+    if text.contains('\u{b}') {
+        return Cow::Borrowed(text);
+    }
+    xml_text(text)
+}
 
 pub(crate) struct IndexedReplacement {
     pub(crate) start: u32,
@@ -229,7 +250,12 @@ impl EditingDoc {
 }
 
 /// Resolves inherited, explicit, or plain insertion attributes.
-fn policy_attrs(chunks: &[Chunk], at: u32, policy: &FormatPolicy) -> Vec<(String, Any)> {
+fn policy_attrs<T: ReadTxn>(
+    chunks: &[Chunk],
+    at: u32,
+    policy: &FormatPolicy,
+    txn: &T,
+) -> Vec<(String, Any)> {
     match policy {
         FormatPolicy::Plain => Vec::new(),
         FormatPolicy::Explicit(map) => map
@@ -265,6 +291,25 @@ fn policy_attrs(chunks: &[Chunk], at: u32, policy: &FormatPolicy) -> Vec<(String
                 (None, None) => return Vec::new(),
             };
             let mut attrs = formatting_of(source);
+            // Behind a table, a control or a break the look is that of the paragraph, unless that
+            // starts hidden or in a symbol font, which shows letters as pictures. Whether the text
+            // belongs to a link, a field or a direction is still up to the unit in front.
+            if source.is_block_embed(txn)
+                && let Some(right) = right
+                && right.attrs.get("hidden") != Some(&Any::Bool(true))
+                && Symbols::from_attrs(|key| right.attrs.get(key)).is_none()
+            {
+                let belongs = |(key, _): &(String, Any)| {
+                    PROTECTED_ATTRS.contains(&key.as_str())
+                        || STRUCTURAL_ATTRS.contains(&key.as_str())
+                };
+                attrs.retain(belongs);
+                attrs.extend(
+                    formatting_of(right)
+                        .into_iter()
+                        .filter(|attr| !belongs(attr)),
+                );
+            }
             if let Some(index) = attrs.iter().position(|(key, _)| key == HYPERLINK) {
                 let same_on_other =
                     other.is_some_and(|other| other.attrs.get(HYPERLINK) == Some(&attrs[index].1));
@@ -307,7 +352,7 @@ fn insertion_attrs<T: ReadTxn>(
             return crate::seed::mark_run_attrs(&defaults);
         }
     }
-    policy_attrs(chunks, at, policy)
+    policy_attrs(chunks, at, policy, txn)
 }
 
 fn stamped_attrs(formatting: Vec<(String, Any)>, ins: Option<Any>) -> Attrs {
@@ -392,6 +437,7 @@ fn undeletable_control<T: ReadTxn>(chunk: &Chunk, txn: &T) -> bool {
 }
 
 /// Removes owned insertions and reports whether it stamped retained content.
+#[allow(clippy::too_many_arguments)]
 fn suggest_delete(
     txn: &mut TransactionMut<'_>,
     story: &TextRef,
@@ -399,9 +445,11 @@ fn suggest_delete(
     revision: &Any,
     range: &StoryRange,
     chunks: &[Chunk],
+    indexed: Option<&IndexedStory>,
     mut projection: Option<&mut IndexedReplacement>,
 ) -> (DeleteOutcome, bool) {
     let (start, end) = (range.start, range.end);
+    let ends = SuggestionEnds::behind(story, txn, DEL, end, chunks, indexed);
     let final_pilcrow = chunks
         .iter()
         .any(|chunk| {
@@ -472,6 +520,9 @@ fn suggest_delete(
                 }
             }
         }
+    }
+    if stamped {
+        ends.write(txn, story, end - removed);
     }
     (DeleteOutcome { removed, changes }, stamped)
 }
@@ -594,10 +645,7 @@ fn plain_delete_span(
                 .filter(|_| {
                     block_embed_at(story, txn, end)
                         && (replacement_has_content || paragraph_content_before(story, txn, start))
-                        && snapshot_range(story, txn, end, end.saturating_add(1))
-                            .first()
-                            .and_then(|chunk| chunk.block_revisions(txn))
-                            .is_none_or(|revisions| revisions.iter().all(Option::is_none))
+                        && needs_mark_before(story, txn, end)
                 })
                 .cloned()
         });
@@ -635,7 +683,7 @@ fn plain_delete_span(
     if let (Some((donor_id, donor_props)), Some(survivor)) = (donor, survivor) {
         let survivor_id = crate::map_string(&survivor, txn, crate::PARA_ID);
         if survivor_id.as_deref() != Some(donor_id.as_str()) {
-            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props);
+            adopt_pilcrow(txn, &survivor, &donor_id, &donor_props, &[]);
         }
     }
     DeleteOutcome { removed, changes }
@@ -650,7 +698,7 @@ impl EditingDoc {
         text: &str,
         policy: FormatPolicy,
     ) -> OpResult<Receipt> {
-        self.insert_text_observed(ctx, at, text, policy, |_| {})
+        self.insert_text_observed(ctx, at, &edit_text(text), policy, |_| {})
     }
 
     pub(crate) fn insert_text_observed(
@@ -805,6 +853,14 @@ impl EditingDoc {
         );
         let mut observe = Some(observe);
         let carry = Carry::capture(&story, txn, at.index, at.index, indexed.as_ref());
+        let ends = SuggestionEnds::around(
+            &story,
+            txn,
+            at.index..at.index,
+            &chunks,
+            ins.as_ref(),
+            indexed.as_ref(),
+        );
         let mut end = at.index;
         for run in runs.iter().filter(|run| !run.text.is_empty()) {
             let attrs = stamped_attrs(overlaid(&formatting, *run), ins.clone());
@@ -825,6 +881,7 @@ impl EditingDoc {
         {
             story.format(txn, at.index, end - at.index, written);
         }
+        ends.write(txn, &story, end);
         if let Some(pending) = pending {
             pending.finish(self, txn, &story, at.index, end);
         }
@@ -916,8 +973,16 @@ impl EditingDoc {
         let carry = Carry::capture(&story, txn, range.start, range.end, indexed.as_ref());
         let (result_end, outcome) = if let Some(id) = revision_id.as_ref() {
             let revision = revision_value(id, &ctx.revision_author());
-            let (outcome, stamped) =
-                suggest_delete(txn, &story, ctx, &revision, &range, &chunks, None);
+            let (outcome, stamped) = suggest_delete(
+                txn,
+                &story,
+                ctx,
+                &revision,
+                &range,
+                &chunks,
+                indexed.as_ref(),
+                None,
+            );
             if fresh && !stamped {
                 revision_id = None;
             }
@@ -952,7 +1017,12 @@ impl EditingDoc {
     /// unit (type-over keeps formatting); for a collapsed range it
     /// inherits like typing.
     pub fn replace_range(&self, ctx: &EditCtx, range: StoryRange, text: &str) -> OpResult<Receipt> {
-        self.replace_range_placed(ctx, range, text)
+        let text = self.replacement_text(&range, text);
+        if range.start == range.end && matches!(text, Cow::Owned(_)) && text.is_empty() {
+            let at = Position::new(range.story, range.start);
+            return self.insert_text(ctx, at, "", FormatPolicy::Plain);
+        }
+        self.replace_range_placed(ctx, range, &text)
             .map(|(receipt, _)| receipt)
     }
 
@@ -987,6 +1057,36 @@ impl EditingDoc {
         observe: impl FnOnce(&Attrs),
     ) -> OpResult<(Receipt, u32)> {
         self.replace_range_projected(ctx, range, text, Some((Some(marks), observe)))
+    }
+
+    fn replaces_forbidden_text(&self, range: &StoryRange) -> bool {
+        if range.start >= range.end {
+            return false;
+        }
+        let txn = self.yrs_doc().transact();
+        let Ok(story) = story_ref(&txn, &range.story) else {
+            return false;
+        };
+        snapshot_range(&story, &txn, range.start, range.end)
+            .iter()
+            .any(|chunk| {
+                let ChunkKind::Text(text) = &chunk.kind else {
+                    return false;
+                };
+                let mut at = chunk.start;
+                text.chars().any(|ch| {
+                    let selected = (range.start..range.end).contains(&at);
+                    at += ch.len_utf16() as u32;
+                    selected && !xml_character(ch)
+                })
+            })
+    }
+
+    pub(crate) fn replacement_text<'a>(&self, range: &StoryRange, text: &'a str) -> Cow<'a, str> {
+        match edit_text(text) {
+            Cow::Owned(_) if self.replaces_forbidden_text(range) => Cow::Borrowed(text),
+            filtered => filtered,
+        }
     }
 
     fn replace_range_projected(
@@ -1114,9 +1214,7 @@ impl EditingDoc {
         let formatting = chunks
             .iter()
             .find(|chunk| {
-                matches!(chunk.kind, ChunkKind::Text(_))
-                    && chunk.end() > range.start
-                    && chunk.start < range.end
+                chunk.is_run_text(txn) && chunk.end() > range.start && chunk.start < range.end
             })
             .map(|chunk| {
                 chunk
@@ -1179,6 +1277,14 @@ impl EditingDoc {
                 inserted: total,
                 splices: Vec::new(),
             });
+        let ends = SuggestionEnds::around(
+            &story,
+            txn,
+            at..range.end.max(at),
+            &chunks,
+            revision.as_ref(),
+            indexed.as_ref(),
+        );
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
@@ -1189,6 +1295,7 @@ impl EditingDoc {
                     revision,
                     &range,
                     &chunks,
+                    indexed.as_ref(),
                     projection.as_mut(),
                 );
                 if fresh && !stamped && total == 0 {
@@ -1243,6 +1350,9 @@ impl EditingDoc {
         {
             story.format(txn, at, end - at, written);
         }
+        if total > 0 {
+            ends.write(txn, &story, end);
+        }
         if let Some(pending) = pending {
             pending.finish(self, txn, &story, at, end);
         }
@@ -1273,7 +1383,23 @@ impl EditingDoc {
         range: StoryRange,
         runs: &[RichRun],
     ) -> OpResult<Receipt> {
-        self.replace_range_rich_placed(ctx, range, runs)
+        let mut filtered = Cow::Borrowed(runs);
+        for (index, run) in runs.iter().enumerate() {
+            if let Cow::Owned(text) = edit_text(&run.text) {
+                if matches!(filtered, Cow::Borrowed(_)) && self.replaces_forbidden_text(&range) {
+                    break;
+                }
+                filtered.to_mut()[index].text = text;
+            }
+        }
+        if range.start == range.end
+            && matches!(filtered, Cow::Owned(_))
+            && filtered.iter().all(|run| run.text.is_empty())
+        {
+            let at = Position::new(range.story, range.start);
+            return self.insert_text(ctx, at, "", FormatPolicy::Plain);
+        }
+        self.replace_range_rich_placed(ctx, range, &filtered)
             .map(|(receipt, _)| receipt)
     }
 
@@ -1343,11 +1469,19 @@ impl EditingDoc {
             !ctx.is_suggesting(),
         );
         let carry = Carry::capture(&story, txn, range.start, range.end, None);
+        let ends = SuggestionEnds::around(
+            &story,
+            txn,
+            at..range.end.max(at),
+            &chunks,
+            revision.as_ref(),
+            None,
+        );
         let mut changes = Vec::new();
         if len > 0 {
             if let Some(revision) = revision.as_ref() {
                 let (outcome, stamped) =
-                    suggest_delete(txn, &story, ctx, revision, &range, &chunks, None);
+                    suggest_delete(txn, &story, ctx, revision, &range, &chunks, None, None);
                 if fresh && !stamped && total == 0 {
                     revision_id = None;
                 }
@@ -1389,6 +1523,9 @@ impl EditingDoc {
             );
             cursor += utf16_len(&run.text);
         }
+        if total > 0 {
+            ends.write(txn, &story, cursor);
+        }
         if let Some(carry) = carry {
             changes.push(Change::Insert {
                 at,
@@ -1423,12 +1560,20 @@ impl EditingDoc {
             adjacent_revision_id(&chunks, at.index, INS, &ctx.author)
                 .unwrap_or_else(|| self.next_id(&txn))
         });
-        let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit);
+        let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit, &txn);
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
         self.mark_provenance_range(&txn, &story, at.index, at.index);
         let carry = Carry::capture(&story, &txn, at.index, at.index, None);
+        let ends = SuggestionEnds::around(
+            &story,
+            &txn,
+            at.index..at.index,
+            &chunks,
+            ins.as_ref(),
+            None,
+        );
         let embed = story.insert_embed_with_attributes(
             &mut txn,
             at.index,
@@ -1436,6 +1581,7 @@ impl EditingDoc {
             stamped_attrs(formatting, ins),
         );
         embed.insert(&mut txn, KIND_KEY, BREAK_KIND);
+        ends.write(&mut txn, &story, at.index + 1);
         if let Some(carry) = carry {
             carry.inserted(&mut txn, at.index, 1);
         }
@@ -1460,13 +1606,22 @@ impl EditingDoc {
             adjacent_revision_id(&chunks, at.index, INS, &ctx.author)
                 .unwrap_or_else(|| self.next_id(&txn))
         });
-        let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit);
+        let formatting = policy_attrs(&chunks, at.index, &FormatPolicy::Inherit, &txn);
         let ins = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
         self.mark_provenance_range(&txn, &story, at.index, at.index);
         let carry = Carry::capture(&story, &txn, at.index, at.index, None);
+        let ends = SuggestionEnds::around(
+            &story,
+            &txn,
+            at.index..at.index,
+            &chunks,
+            ins.as_ref(),
+            None,
+        );
         story.insert_with_attributes(&mut txn, at.index, "\t", stamped_attrs(formatting, ins));
+        ends.write(&mut txn, &story, at.index + 1);
         if let Some(carry) = carry {
             carry.inserted(&mut txn, at.index, 1);
         }

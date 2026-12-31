@@ -1,12 +1,12 @@
 use xlsx_model::CellRange;
-use xlsx_parse::DefinedFunctionNames;
+use xlsx_parse::{DefinedFunctionNames, FormulaNames};
 
 use xlsx_calc::rebuild_and_recalc_all_with_seed;
 
 use super::{
     CellRef, Op, Proposal, ProposedEdit, SheetId, Workbook, WorkbookModel, cell_write_is_unchanged,
     current_cell_state, display_text_at, edit_cell_state, entered_formula, proposal_ghosts,
-    rename_sheet_view, validate_cell_input_state,
+    rename_sheet_view, typed_formula, validate_cell_input_state,
 };
 use crate::{CalculationOptions, CellAddress, Error, ProtectedSheets, Result};
 
@@ -15,6 +15,8 @@ pub(super) struct StagedProposal {
     pub(super) touched: Vec<(SheetId, CellRef, Option<String>)>,
     pub(super) ops: Vec<Op>,
     pub(super) inverses: Vec<Vec<Op>>,
+    /// The cells set to what they held.
+    pub(super) rewritten: Vec<(SheetId, CellRange)>,
 }
 
 pub(super) fn proposal_targets(proposal: &Proposal) -> Vec<CellAddress> {
@@ -195,8 +197,9 @@ impl Workbook {
             touched: Vec::with_capacity(proposal.edits.len()),
             ops: Vec::with_capacity(proposal.edits.len()),
             inverses: Vec::with_capacity(proposal.edits.len()),
+            rewritten: Vec::new(),
         };
-        let names = DefinedFunctionNames::new(&model.defined_names);
+        let names = DefinedFunctionNames::for_locale(&model.defined_names, None);
         for edit in &proposal.edits {
             let sheet = SheetId(edit.sheet);
             let cell = CellRef::new(edit.row, edit.col);
@@ -219,6 +222,8 @@ impl Workbook {
                 };
                 self.ensure_table_header_write(model, &self.preserved.origins, &op)?;
                 staged.apply(model, op)?;
+            } else if format.is_none() && edit.number_format.is_none() {
+                staged.rewritten.push((sheet, CellRange::new(cell, cell)));
             }
             if let Some(format) = format {
                 staged.apply(model, format)?;
@@ -297,10 +302,9 @@ impl Workbook {
                             )
                             .0,
                             xlsx_ops::ParsedInput::Formula(source)
-                                if xlsx_ops::is_formula_source(&source)
-                                    || xlsx_calc::parser::parse_formula_for_cell(
-                                        &source, &self.model, owner,
-                                    ).is_ok()
+                                if typed_formula(
+                                    &self.model, owner, &source, FormulaNames::default(),
+                                ).is_some()
                         )
                     })
                     .collect()

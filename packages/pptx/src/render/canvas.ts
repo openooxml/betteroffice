@@ -18,6 +18,7 @@ import type {
 import type { ProposalShapeChange, ProposalTextChange } from '../proposals';
 import { rasterSurfaceSize } from '../../../../shared/office-session/render/pptxSlideRaster';
 import { imageDecodeScale, setImageDecodeScale } from './browserImage';
+import { fontMark } from './fontMark';
 
 type TextChunks = typeof import('./textChunks');
 
@@ -1035,7 +1036,7 @@ function paintTextRun(
   const alias = (run as PositionedTextRun & { paintFontFamily?: string }).paintFontFamily;
   const stack = alias && selected === undefined && family === run.fontFamily
     ? `${quoteFamily(alias)}, ${quoteFamily(family)}` : quoteFamily(family);
-  ctx.font = `${style}${weight}${run.fontSizePx}px ${stack}`;
+  ctx.font = `${style}${weight}${run.fontSizePx}px ${stack}${fontMark()}`;
   ctx.fillStyle = run.color;
   const spacing = run.letterSpacingPx ?? 0;
   ctx.letterSpacing = spacing === 0 ? '0px' : `${spacing}px`;
