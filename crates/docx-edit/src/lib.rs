@@ -1068,8 +1068,10 @@ pub struct EditingDoc {
     /// The retained source while what it noted at opening holds here: one person has the document
     /// open, and nothing was merged into it since.
     own_layout: RefCell<Option<Arc<seed::SourceMetadata>>>,
-    /// What the document held when it was opened, or when a whole state was loaded.
-    settled: RefCell<StateVector>,
+    /// Whether an update of somebody else changed the document since it was opened, or since a
+    /// whole state was loaded: a state says nothing of whose it is, and one person's own worker
+    /// hands one over too.
+    others_edited: Cell<bool>,
     segment_indexes: Mutex<EpochCache<SegmentIndex>>,
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
     work_counts: WorkCounts,
@@ -1216,7 +1218,7 @@ impl EditingDoc {
             seeded_epoch: AtomicU64::new(u64::MAX),
             metadata: Mutex::new(None),
             own_layout: RefCell::default(),
-            settled: RefCell::default(),
+            others_edited: Cell::new(false),
             shape_styles: Mutex::default(),
             segment_indexes: Mutex::default(),
             paragraph_indexes: Mutex::default(),
@@ -1855,7 +1857,6 @@ impl EditingDoc {
         *self.prime_progress.lock().unwrap() = None;
         self.seeded_epoch
             .store(self.epoch.load(Ordering::Relaxed), Ordering::Relaxed);
-        self.settle();
     }
 
     #[cfg(test)]
@@ -2804,24 +2805,12 @@ impl EditingDoc {
         self.save_story_states.lock().unwrap().clear();
         self.clear_edit_provenance();
         self.integrate_updates_inner(vec![update], UpdateOrigin::Remote)?;
-        self.settle();
+        self.others_edited.set(false);
         Ok(())
     }
 
-    /// Whether an edit of another client came in since the document was opened or a whole state was
-    /// loaded. A state says nothing of whose it is: one person's own worker hands one over too.
-    pub(crate) fn holds_edits_of_others(&self) -> bool {
-        let settled = self.settled.borrow();
-        let state = self.doc.transact().state_vector();
-        state.iter().any(|(client, clock)| {
-            let id = client.get();
-            id != self.client_id && id < SEED_CLIENT_START && *clock > settled.get(client)
-        })
-    }
-
-    /// Records everything the document holds as its start; see [`Self::holds_edits_of_others`].
-    fn settle(&self) {
-        *self.settled.borrow_mut() = self.doc.transact().state_vector();
+    pub(crate) fn others_edited(&self) -> bool {
+        self.others_edited.get()
     }
 
     /// Applies an update, then repairs any paragraph identities it duplicated.
@@ -2845,6 +2834,8 @@ impl EditingDoc {
             .then(|| batch::HostEditGuard::new(&self.host_edit_depth));
         // Nobody can tell from an update whose edits it holds.
         self.set_own_layout(None);
+        let before = (matches!(origin, UpdateOrigin::Remote) && !self.others_edited.get())
+            .then(|| self.doc.transact().snapshot());
         let watch = identity::IdentityWatch::new(self.yrs_doc());
         let reanchored = comment_references::CommentWatch::new(self);
         let own_clock = self.own_clock();
@@ -2868,6 +2859,9 @@ impl EditingDoc {
             }
         };
         result.map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        if before.is_some_and(|before| before != self.doc.transact().snapshot()) {
+            self.others_edited.set(true);
+        }
         if self.own_clock() > own_clock {
             self.ids.refloor();
         }
@@ -2933,7 +2927,7 @@ impl EditingDoc {
             fork.retain_source(identity::SourcePackage::Ready(index));
         }
         fork.set_own_layout(self.own_layout());
-        *fork.settled.borrow_mut() = self.settled.borrow().clone();
+        fork.others_edited.set(self.others_edited.get());
         {
             let (txn, forked) = (self.doc.transact(), fork.doc.transact());
             self.with_seen(&txn, |seen| {

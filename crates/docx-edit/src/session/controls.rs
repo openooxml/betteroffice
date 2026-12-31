@@ -268,7 +268,7 @@ impl EditSessionCore {
         let mut source = None;
         // A shape that was read from a file has an ID and a name; a new one has neither yet.
         let from_file = shape["id"].is_string() || shape["name"].is_string();
-        if from_file && doc.holds_edits_of_others() {
+        if from_file && doc.others_edited() {
             return Err(refuse(
                 "one that came with the file can be changed in a document you edit alone",
             ));

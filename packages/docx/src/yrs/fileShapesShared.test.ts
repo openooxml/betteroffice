@@ -56,7 +56,10 @@ test('one person alone changes it in an editor that gets the document from its o
     worker.openDocx(source, true);
     session.bootstrapPeer(worker.encodeState(), worker.encodePeerMetadata(), source, session.openDocx(source, false));
     session.setShape({ id: '41' }, { width: 1371600 });
-    expect(session.shapeProperties({ id: '41' }).width).toBe(1371600);
+    worker.insertText({ story: 'body', paraId: worker.paragraphs('body')[0]!.paraId, offset: 0 }, 'Typed ');
+    session.applyLocalUpdate(worker.encodeState());
+    session.setShape({ id: '41' }, { width: 1828800 });
+    expect(session.shapeProperties({ id: '41' }).width).toBe(1828800);
   } finally { worker.destroy(); session.destroy(); }
 });
 
@@ -87,6 +90,19 @@ test('a shape from the file changes for each of two people until the edit of the
       expect(() => session.setShape({ id: '41' }, { width: 1828800 })).toThrow(REFUSED);
       expect(session.shapeProperties({ id: '41' }).width).toBe(1371600);
     }
+  } finally { first.destroy(); second.destroy(); }
+});
+
+test('another person counts whose only edit deletes a letter, an echo of the own edits does not', async () => {
+  const { first, second } = await two();
+  try {
+    const { paraId } = first.paragraphs('body')[0]!;
+    first.applyUpdate(second.encodeState());
+    first.setShape({ id: '41' }, { width: 1371600 });
+    second.deleteRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 1 } });
+    first.applyUpdate(second.encodeState());
+    expect(first.paragraphs('body')[0]!.text).toContain('ext');
+    expect(() => first.setShape({ id: '41' }, { width: 1828800 })).toThrow(REFUSED);
   } finally { first.destroy(); second.destroy(); }
 });
 
