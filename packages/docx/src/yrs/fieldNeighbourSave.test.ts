@@ -232,10 +232,11 @@ test('a citation keeps its data when letters of two formats are replaced in fron
 test('a citation keeps its data when a letter is replaced behind a comment', async () => {
   const noted = '<w:commentRangeStart w:id="1"/>' + text('c') + '<w:commentRangeEnd w:id="1"/>' + run('<w:commentReference w:id="1"/>');
   const body = await saved(noted + text('ab') + FIELDS['a field with data'], (session, story) => {
-    const at = session.paragraphs(story)[0]!.text.indexOf('b');
-    expect(at).toBeGreaterThan(0);
+    // The comment's reference takes a place of its own.
+    const at = session.paragraphs(story)[0]!.text.indexOf('b') + 1;
     replace(at, at + 1, 'X')(session, story);
   });
+  expect(body).toContain(text('aX'));
   expect(body).toContain('QUFB');
 });
 
