@@ -19,6 +19,8 @@ use crate::{COMMENTS, EditError, EditResult, META, SHAPES, SLIDE_ORDER, SLIDES, 
 use crate::DeckSession;
 
 const CAPTURE_TIMEOUT_MS: u64 = 500;
+/// Tracks changes of the slide size the way the changes of a table are tracked by its shape id.
+pub(crate) const SLIDE_SIZE: &str = "slideSize";
 
 #[cfg(test)]
 type HistorySets = Vec<(yrs::IdSet, yrs::IdSet)>;

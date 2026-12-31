@@ -1687,10 +1687,14 @@ impl DeckSession {
             let deck = Deck::new(&before, &self.package);
             for (index, step) in request.steps.iter().enumerate() {
                 let index = index as u32;
-                if let EditStep::AddTable { target, .. } = step
+                let alone = match step {
+                    EditStep::AddTable { target, .. } => Some(EditTarget::Slide(target.clone())),
+                    EditStep::SetSlideSize { .. } => Some(EditTarget::Deck),
+                    _ => None,
+                };
+                if let Some(target) = alone
                     && self.is_collaborative()
                 {
-                    let target = EditTarget::Slide(target.clone());
                     return refuse(shared_failure(&target).at(index));
                 }
                 let mut planned = match plan_step(&deck, index, step) {

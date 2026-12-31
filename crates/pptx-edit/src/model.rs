@@ -708,7 +708,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "adding tables and changing their rows or columns are unavailable in collaborative mode; edit cell text instead, or make the change outside the shared session"
+        "changing the slide size, adding tables and changing their rows or columns are unavailable in collaborative mode; edit cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

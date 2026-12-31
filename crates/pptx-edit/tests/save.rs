@@ -1276,6 +1276,61 @@ fn a_slide_size_undoes_syncs_and_saves_with_new_slides() {
 }
 
 #[test]
+fn a_shared_deck_refuses_a_slide_size_and_brings_no_earlier_one_back() {
+    for taken_back in [false, true] {
+        let session = open_fixture();
+        let file = session.slide_size().unwrap();
+        session.set_slide_size(&context(), STANDARD).unwrap();
+        assert!(!taken_back || session.undo());
+        let size = session.slide_size().unwrap();
+        assert_eq!(size == file, taken_back);
+        session.set_collaborative().unwrap();
+        let refused = EditError::CollaborativeStructureOperation.to_string();
+        for other in [file, STANDARD] {
+            let error = session.set_slide_size(&context(), other).unwrap_err();
+            assert_eq!(error.to_string(), refused);
+        }
+        let steps = serde_json::json!([{"op": "setSlideSize", "size": STANDARD}]);
+        let request = serde_json::json!({"expectVersion": session.version(), "steps": steps});
+        let request: EditRequest = serde_json::from_value(request).unwrap();
+        for refusal in [
+            session.validate_edits(&request).unwrap().unwrap_err(),
+            session.apply_edits(&request).unwrap().unwrap_err(),
+        ] {
+            assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+            assert_eq!(refusal.failure.message, refused);
+        }
+        assert!(!session.undo());
+        assert!(!session.redo());
+        assert_eq!(session.slide_size().unwrap(), size);
+    }
+}
+
+#[test]
+fn a_shared_deck_shows_and_saves_the_slide_size_it_receives() {
+    let shared = open_fixture();
+    shared.set_collaborative().unwrap();
+    let later = DeckSession::open(FIXTURE, 9).unwrap();
+    later.set_slide_size(&context(), STANDARD).unwrap();
+    let update = later.encode_state_as_update_v1();
+    let shown = shared.apply_update_v1(&update).unwrap();
+    assert_eq!((shown.width_emu, shown.height_emu), (9_144_000, 6_858_000));
+    let (_, _, story) = first_story(&shown);
+    shared
+        .insert_text(&context(), &story, 0, "Shared ", &TextStyle::default())
+        .unwrap();
+    assert_eq!(reopen(&shared).slide_size().unwrap(), STANDARD);
+    later
+        .apply_update_v1(&shared.encode_state_as_update_v1())
+        .unwrap();
+    assert_eq!(later.snapshot().unwrap(), shared.snapshot().unwrap());
+    assert_eq!(
+        parts(&later.save().unwrap()),
+        parts(&shared.save().unwrap())
+    );
+}
+
+#[test]
 fn slide_sizes_outside_the_schema_range_are_refused() {
     let session = open_fixture();
     for (width, height) in [(914_399, 6_858_000), (9_144_000, 51_206_401), (-1, 0)] {

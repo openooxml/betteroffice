@@ -72,7 +72,8 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
   }
   if (method === 'setSlideSize') {
     const [width, height] = args;
-    return args.length === 2 && [width, height].every((side) => Number.isSafeInteger(side) && side >= 914_400 && side <= 51_206_400)
+    return args.length === 2 && !handle.isCollaborative() &&
+      [width, height].every((side) => Number.isSafeInteger(side) && side >= 914_400 && side <= 51_206_400)
       ? () => handle.setSlideSize(width, height) : null;
   }
   if (method === 'setCommentFlavor') return ['legacy', 'modern'].includes(args[0]) && !snapshot.comments?.length ? () => handle.setCommentFlavor(args[0]) : null;
