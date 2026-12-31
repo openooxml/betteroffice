@@ -2470,6 +2470,46 @@ fn paragraphs_with_other_ids_keep_the_ids_of_the_original() {
 }
 
 #[test]
+fn an_appended_paragraph_leaves_the_id_with_the_text_in_front() {
+    let identified = |ids: &str, text: &str| format!("<w:p {ids}>{}</w:p>", plain(text));
+    let one = identified(r#"w14:paraId="00000001""#, "One");
+    let end = identified(r#"w14:paraId="00000002""#, "End");
+    let tail = identified(
+        r#"w14:paraId="00000003" w:paraId="00000004" w:textId="00000005""#,
+        "Tail",
+    );
+    let a = docx(&[one.clone(), end.clone()].concat());
+    let b = docx(&[one, end, tail].concat());
+    let (saved, changes, _) = checked_redline(&a, &b, &CompareOptions::new(AUTHOR, DATE));
+    assert_eq!(changes.len(), 1);
+    let xml = String::from_utf8(unzip(&saved)["word/document.xml"].clone()).unwrap();
+    assert_eq!(xml.matches("paraId=").count(), 2, "{xml}");
+    assert!(!xml.contains("textId="), "{xml}");
+    let span = docx_parse::element_span(&xml, &[0, 1]).unwrap();
+    assert!(xml[span.clone()].contains(r#"paraId="00000002""#) && xml[span].contains("End"));
+}
+
+#[test]
+fn both_routes_name_the_same_reason_for_a_changed_last_paragraph() {
+    let original = docx(&p("End"));
+    for (content, code) in [
+        (plain("New"), CompareDiagnosticCode::FormattingChange),
+        (
+            r#"<w:r><w:br w:type="page"/><w:t>New</w:t></w:r>"#.to_owned(),
+            CompareDiagnosticCode::UnsupportedContent,
+        ),
+    ] {
+        let revised = docx(&format!("<w:p><w:pPr><w:bidi/></w:pPr>{content}</w:p>"));
+        let (_, live) = compare(&original, &revised, &options(""));
+        assert_eq!(refused(&live), [code]);
+        let result = compare_docx(&original, &revised, &CompareOptions::new(AUTHOR, DATE)).unwrap();
+        assert!(matches!(
+            result, CompareResult::Refused { diagnostics } if diagnostics[0].code == code
+        ));
+    }
+}
+
+#[test]
 fn copied_paragraphs_strip_foreign_attributes_and_refuse_foreign_properties() {
     let tail = p("End");
     let original = docx(&tail);

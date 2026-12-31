@@ -256,7 +256,8 @@ impl CopyNamespaces {
                 return true;
             }
             let (uri, local) = ns.resolve(key, true);
-            if is_bookkeeping_attribute(uri, local, None) {
+            let id = strip && matches!(local, "paraId" | "textId");
+            if id || is_bookkeeping_attribute(uri, local, None) {
                 return false;
             }
             if self.allows(uri) {

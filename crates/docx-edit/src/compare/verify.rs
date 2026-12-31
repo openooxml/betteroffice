@@ -641,9 +641,9 @@ pub(crate) fn verify_saved_comparison(
         old_blocks.extend(blocks.iter().cloned());
         new_blocks.extend(blocks);
         let before = if whole == Some(Whole::Insertion) {
-            // Rejecting a trailing addition keeps its final mark, which has no source id.
-            if tracked.is_none() && source_id(&saved, now).is_some() {
-                return Err(fail("an appended paragraph acquired a source id"));
+            // As in a split, the paragraph in front of a trailing addition keeps its id.
+            if source_id(&saved, now).is_some() {
+                return Err(fail("an inserted paragraph acquired a source id"));
             }
             if !then.text.is_empty() || !then.atoms.is_empty() {
                 return Err(fail("rejecting an inserted paragraph leaves content"));

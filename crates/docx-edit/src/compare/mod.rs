@@ -821,14 +821,6 @@ fn inspect_pair(
         }
         return Ok(Some(pair));
     }
-    if inputs.compose && last && o.source.ppr != r.source.ppr {
-        return unpaired(
-            diagnostics,
-            CompareDiagnosticCode::FormattingChange,
-            "paragraph properties changed on a paragraph whose text changed".into(),
-            both(),
-        );
-    }
     for (package, paragraph) in [(original, o), (revised, r)] {
         if let Some(blocker) = paragraph.source.edit_blocker() {
             return unpaired(
