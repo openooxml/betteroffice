@@ -12,6 +12,7 @@ use crate::fmath;
 use crate::parser::Expr;
 
 use super::criteria::{self, Criterion};
+use super::statistics_extra;
 use super::{
     collect_numbers, collect_numbers_anytype, collect_numbers_deep, finite, nth_int, nth_number,
 };
@@ -674,38 +675,28 @@ fn mode_of_numbers(nums: &[f64]) -> CellValue {
     }
 }
 
-/// codes 14-17 over a collected list; `k` is the rank/quantile argument as
-/// the standalone LARGE/SMALL/PERCENTILE/QUARTILE would read it.
-fn ranked_value(code: i64, nums: &[f64], args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    let mut sorted = nums.to_vec();
-    sorted.sort_by(f64::total_cmp);
+/// codes 16-19 over a sorted list: `PERCENTILE.INC`, `QUARTILE.INC` and their
+/// `.EXC` forms.
+fn quantile_value(code: i64, sorted: &[f64], k: f64) -> CellValue {
+    let value = match code {
+        16 => percentile_inc(sorted, k),
+        17 => percentile_inc(sorted, k.trunc() / 4.0),
+        18 => statistics_extra::percentile_exc(sorted, k),
+        _ => statistics_extra::quartile_exc_of(sorted, k),
+    };
+    match value {
+        Ok(v) => finite(v),
+        Err(e) => err(e),
+    }
+}
+
+/// codes 14-19 over a collected list; `k` is the rank or the quantile.
+fn ranked_value(code: i64, mut nums: Vec<f64>, k: f64) -> CellValue {
+    nums.sort_by(f64::total_cmp);
     match code {
-        14 | 15 => {
-            let k = match nth_int(args, ctx, args.len() - 1) {
-                Ok(k) => k,
-                Err(e) => return err(e),
-            };
-            if k < 1 || k as usize > sorted.len() {
-                return err(ErrorValue::Num);
-            }
-            num(if code == 14 {
-                sorted[sorted.len() - k as usize]
-            } else {
-                sorted[k as usize - 1]
-            })
-        }
-        16 | 17 => {
-            let k = match nth_number(args, ctx, args.len() - 1) {
-                Ok(k) => k,
-                Err(e) => return err(e),
-            };
-            let k = if code == 17 { k.trunc() / 4.0 } else { k };
-            match percentile_inc(&sorted, k) {
-                Ok(v) => finite(v),
-                Err(e) => err(e),
-            }
-        }
-        _ => err(ErrorValue::Value),
+        14 => nth_from_end(&nums, k, true),
+        15 => nth_from_end(&nums, k, false),
+        _ => quantile_value(code, &nums, k),
     }
 }
 
@@ -747,8 +738,9 @@ pub(crate) fn subtotal(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
-/// AGGREGATE(code, options, ...): the SUBTOTAL aggregates plus LARGE, SMALL,
-/// PERCENTILE and QUARTILE, with an options flag that says what to ignore.
+/// AGGREGATE(code, options, ...): the SUBTOTAL aggregates plus LARGE, SMALL
+/// and both kinds of PERCENTILE and QUARTILE, with an options flag that says
+/// what to ignore.
 /// Options 2,3,6,7 ignore errors, which is the whole point of the function in
 /// most sheets. options 0-3 (and an omitted options argument, which reads as
 /// 0) also ignore cells in a reference whose own formula contains a SUBTOTAL
@@ -780,43 +772,66 @@ pub(crate) fn aggregate(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     };
     let mut left_out = LeftOut::new(matches!(options, 0..=3), hidden);
     let value = match code {
-        1..=13 if code == 2 || code == 3 => {
-            match count_skipping(rest, ctx, code == 3, &mut left_out) {
-                Ok(count) => num(count as f64),
-                Err(e) => err(e),
-            }
-        }
-        1..=13 => match collect_numbers_skipping(rest, ctx, &mut left_out) {
+        14..=19 => return ranked_aggregate(code, rest, skip_errors, ctx, &mut left_out),
+        2 | 3 => match count_skipping(rest, ctx, code == 3, &mut left_out) {
+            Ok(count) => num(count as f64),
+            Err(e) => err(e),
+        },
+        _ => match collect_numbers_skipping(rest, ctx, &mut left_out) {
             Ok(nums) => numbers_value(code, &nums),
             Err(e) => err(e),
         },
-        14..=17 => {
-            if rest.len() != 2 {
-                err(ErrorValue::Value)
-            } else {
-                match collect_numbers_skipping(&rest[..rest.len() - 1], ctx, &mut left_out) {
-                    Ok(nums) => ranked_value(code, &nums, rest, ctx),
-                    Err(e) => err(e),
-                }
-            }
-        }
-        _ => return err(ErrorValue::Value),
     };
-    match (&value, skip_errors) {
-        (CellValue::Error { .. }, true) => {
+    match value {
+        CellValue::Error { .. } if skip_errors => {
             aggregate_ignoring_errors(code, rest, ctx, &mut left_out)
         }
-        _ => value,
+        value => value,
+    }
+}
+
+/// codes 14-19 of `AGGREGATE`: one array, read once, and a number behind it,
+/// which is not read when an error among the values is the answer or no value
+/// is left.
+fn ranked_aggregate(
+    code: i64,
+    args: &[Expr],
+    skip_errors: bool,
+    ctx: &EvalContext<'_>,
+    left_out: &mut LeftOut,
+) -> CellValue {
+    if args.len() != 2 {
+        return err(ErrorValue::Value);
+    }
+    let nums = if skip_errors {
+        match numeric_literals(&args[..1], ctx, left_out, true) {
+            (nums, true) if nums.is_empty() => return err(ErrorValue::Num),
+            (nums, false) if nums.is_empty() => return err(ErrorValue::Div0),
+            (nums, _) => nums,
+        }
+    } else {
+        match collect_numbers_skipping(&args[..1], ctx, left_out) {
+            Ok(nums) => nums,
+            Err(error) => return err(error),
+        }
+    };
+    match nth_number(args, ctx, 1) {
+        Ok(k) => ranked_value(code, nums, k),
+        // excel answers #VALUE! whatever error the quantile of 16-19 is
+        Err(_) if code > 15 => err(ErrorValue::Value),
+        Err(error) => err(error),
     }
 }
 
 /// the numeric cells of an argument list, skipping errors (and, when
 /// `skip` is set, nested SUBTOTAL/AGGREGATE cells), as a literal list the
 /// scalar aggregates can be re-run over, and whether every argument was read.
+/// `coerce` counts a lone computed logical or text of a number as that number.
 fn numeric_literals(
     args: &[Expr],
     ctx: &EvalContext<'_>,
     left_out: &mut LeftOut,
+    coerce: bool,
 ) -> (Vec<f64>, bool) {
     let mut nums = Vec::new();
     let mut read = true;
@@ -865,6 +880,8 @@ fn numeric_literals(
                 }
                 value => match value.into_scalar() {
                     CellValue::Number { value } => nums.push(value),
+                    CellValue::Bool { value } if coerce => nums.push(f64::from(value)),
+                    CellValue::Text { value } if coerce => nums.extend(ctx.parse_number(&value)),
                     CellValue::Error {
                         value: ErrorValue::Ref | ErrorValue::Name,
                     } => read = false,
@@ -876,24 +893,18 @@ fn numeric_literals(
     (nums, read)
 }
 
-/// re-run an aggregate over only the cells that are not errors. every code
-/// `AGGREGATE` accepts is handled here, so an error in the input cannot turn a
-/// supported code into `#VALUE!`.
+/// re-run one of the codes 1-13 over only the cells that are not errors, so an
+/// error in the input cannot turn a supported code into `#VALUE!`.
 fn aggregate_ignoring_errors(
     code: i64,
     args: &[Expr],
     ctx: &EvalContext<'_>,
     left_out: &mut LeftOut,
 ) -> CellValue {
-    let take = match code {
-        14..=17 => args.len().saturating_sub(1),
-        _ => args.len(),
-    };
-    let (mut nums, read) = numeric_literals(&args[..take], ctx, left_out);
+    let (mut nums, read) = numeric_literals(args, ctx, left_out, false);
     if nums.is_empty() {
         let cells = || args.iter().all(|arg| reference_areas(arg, ctx).is_some());
         return match code {
-            14..=17 if read && take > 0 => err(ErrorValue::Num),
             4..=6 | 9 | 12 | 13 if read && cells() => numbers_value(code, &nums),
             _ => err(ErrorValue::Div0),
         };
@@ -913,14 +924,6 @@ fn aggregate_ignoring_errors(
         }
         finite((squares / (n - lost)).sqrt())
     };
-    // 14-17 take a rank or quantile as their final argument
-    let k = match code {
-        14..=17 => match nth_number(args, ctx, args.len() - 1) {
-            Ok(k) => k,
-            Err(e) => return err(e),
-        },
-        _ => 0.0,
-    };
     nums.sort_by(f64::total_cmp);
     match code {
         1 => num(mean),
@@ -939,12 +942,6 @@ fn aggregate_ignoring_errors(
             (nums[nums.len() / 2 - 1] + nums[nums.len() / 2]) / 2.0
         }),
         13 => mode_of(&nums),
-        14 => nth_from_end(&nums, k, true),
-        15 => nth_from_end(&nums, k, false),
-        16 | 17 => match percentile_inc(&nums, if code == 16 { k } else { k.trunc() / 4.0 }) {
-            Ok(v) => finite(v),
-            Err(e) => err(e),
-        },
         _ => err(ErrorValue::Value),
     }
 }
@@ -1085,6 +1082,10 @@ fn rank_by(args: &[Expr], ctx: &EvalContext<'_>, average: bool) -> CellValue {
 pub(crate) fn count(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let mut count = 0i64;
     for arg in args {
+        if super::omitted(arg) {
+            count += 1;
+            continue;
+        }
         match count_referenced(arg, ctx, |v| matches!(v, CellValue::Number { .. })) {
             Some(Ok(n)) => count += n,
             Some(Err(error)) => return err(error),
@@ -1115,6 +1116,10 @@ pub(crate) fn count(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 pub(crate) fn counta(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let mut count = 0i64;
     for arg in args {
+        if super::omitted(arg) {
+            count += 1;
+            continue;
+        }
         match count_referenced(arg, ctx, |v| !matches!(v, CellValue::Empty)) {
             Some(Ok(n)) => count += n,
             Some(Err(error)) => return err(error),

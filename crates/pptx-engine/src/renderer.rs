@@ -368,11 +368,7 @@ impl Renderer {
         let version = Rc::new(session.version());
         self.sync_package(session);
         let mut keys = BTreeMap::new();
-        let slide_part_paths: Vec<_> = snapshot
-            .slides
-            .iter()
-            .map(|slide| slide.source_part_path.clone())
-            .collect();
+        let slide_part_paths = snapshot.link_part_paths(session.package());
         for (index, slide) in snapshot.slides.iter().enumerate() {
             let marks = session.slide_links(slide).map_err(engine_error)?;
             let key = self.slide_key(
@@ -945,8 +941,7 @@ mod tests {
         assert!(!plain.contains(r#""jump":"next""#));
     }
 
-    #[test]
-    fn only_internal_slide_links_depend_on_deck_order() {
+    fn deck_with_internal_link() -> pptx_edit::DeckSession {
         let shape = |paragraphs: &str| {
             link_fixture::placeholder(2, "body", paragraphs, false).replace(
                 "<p:spPr/>",
@@ -973,8 +968,27 @@ mod tests {
             "</Relationships>",
             r#"<Relationship Id="jump" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slide3.xml"/></Relationships>"#,
         ).into_bytes();
-        let session =
-            pptx_edit::DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 924).unwrap();
+        pptx_edit::DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 924).unwrap()
+    }
+
+    fn linked_slide_target(
+        renderer: &mut Renderer,
+        session: &pptx_edit::DeckSession,
+    ) -> serde_json::Value {
+        let list: serde_json::Value =
+            serde_json::from_str(&renderer.layout_slide_json(session, 1).unwrap()).unwrap();
+        let paragraph = list["primitives"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|primitive| primitive.get("paragraphs")?.as_array()?.first())
+            .unwrap();
+        paragraph["links"][0]["target"].clone()
+    }
+
+    #[test]
+    fn only_internal_slide_links_depend_on_deck_order() {
+        let session = deck_with_internal_link();
         let context = EditCtx::local("test");
         let ids = session.slide_ids().unwrap();
         let mut renderer = Renderer::new();
@@ -1000,18 +1014,8 @@ mod tests {
         session.move_slide(&context, &ids[2], 3).unwrap();
         assert_eq!(renderer.slide_layout_key(&session, 0).unwrap(), plain_key);
         assert_ne!(renderer.slide_layout_key(&session, 1).unwrap(), linked_key);
-        let list: serde_json::Value =
-            serde_json::from_str(&renderer.layout_slide_json(&session, 1).unwrap()).unwrap();
-        let target = list["primitives"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|primitive| primitive.get("paragraphs"))
-            .flat_map(|paragraphs| paragraphs.as_array().unwrap())
-            .find_map(|paragraph| paragraph.get("links"))
-            .unwrap();
         assert_eq!(
-            target[0]["target"],
+            linked_slide_target(&mut renderer, &session),
             serde_json::json!({ "kind": "slide", "index": 3 })
         );
         let snapshot: serde_json::Value =
@@ -1019,6 +1023,43 @@ mod tests {
                 .unwrap();
         assert_eq!(snapshot["keys"][&ids[0]], plain_key);
         assert_ne!(snapshot["keys"][&ids[1]], linked_key);
+    }
+
+    #[test]
+    fn linked_slide_redraws_after_copy_swap_delete_and_undo() {
+        let session = deck_with_internal_link();
+        let ids = session.slide_ids().unwrap();
+        let context = EditCtx::local("test");
+        let mut renderer = Renderer::new();
+        renderer.register_font("Arial", false, false, FONT).unwrap();
+        let mut check = |index: u64, saves_alike: bool| {
+            let layouts = renderer.layout_count;
+            let snapshot: serde_json::Value =
+                serde_json::from_str(&renderer.snapshot_with_layout_keys_json(&session).unwrap())
+                    .unwrap();
+            let key = renderer.slide_layout_key(&session, 1).unwrap();
+            assert_eq!(snapshot["keys"][&ids[1]], key);
+            let target = linked_slide_target(&mut renderer, &session);
+            assert_eq!(renderer.layout_count, layouts + 1);
+            assert_eq!(target["index"], index);
+            if !saves_alike {
+                return;
+            }
+            let saved = pptx_edit::DeckSession::open(&session.save().unwrap(), 925).unwrap();
+            let mut fresh = Renderer::new();
+            fresh.register_font("Arial", false, false, FONT).unwrap();
+            assert_eq!(target, linked_slide_target(&mut fresh, &saved));
+        };
+        check(2, true);
+        let copy = session.duplicate_slide(&context, &ids[2], 3).unwrap();
+        check(2, true);
+        session.move_slide(&context, &copy.slide_id, 2).unwrap();
+        check(3, true);
+        session.add_undo_barrier();
+        session.delete_slide(&context, &ids[2]).unwrap();
+        check(2, false);
+        assert!(session.undo());
+        check(3, true);
     }
 
     fn key(

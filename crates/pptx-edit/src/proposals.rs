@@ -173,6 +173,10 @@ pub enum ProposalEdit {
         slide_id: String,
         text: String,
     },
+    SetSlideHidden {
+        slide_id: String,
+        hidden: bool,
+    },
 }
 
 fn required_background<'de, D: serde::Deserializer<'de>>(
@@ -452,6 +456,9 @@ impl DeckSession {
     }
 
     pub fn proposals(&self) -> ProposalResult<Vec<Proposal>> {
+        if self.proposals.borrow().pending.is_empty() {
+            return Ok(Vec::new());
+        }
         let snapshot = self.snapshot()?;
         Ok(self
             .proposals
@@ -624,6 +631,7 @@ impl DeckSession {
                             | ProposalEdit::SetStoryParagraphs { .. }
                             | ProposalEdit::SetSlideLayout { .. }
                             | ProposalEdit::SetSlideBackground { .. }
+                            | ProposalEdit::SetSlideHidden { .. }
                             | ProposalEdit::InsertTableRow { .. }
                             | ProposalEdit::DeleteTableRow { .. }
                             | ProposalEdit::InsertTableColumn { .. }
@@ -873,6 +881,7 @@ fn resolve_edit(
         | ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. }
+        | ProposalEdit::SetSlideHidden { slide_id, .. }
         | ProposalEdit::AddTextBox { slide_id, .. }
         | ProposalEdit::AddShape { slide_id, .. }
         | ProposalEdit::AddLine { slide_id, .. }
@@ -1229,6 +1238,9 @@ pub(crate) fn apply_edit(session: &DeckSession, edit: &ProposalEdit) -> Result<(
         ProposalEdit::SetSlideNotes { slide_id, text } => {
             session.set_slide_notes(&context, slide_id, text)?
         }
+        ProposalEdit::SetSlideHidden { slide_id, hidden } => {
+            session.set_slide_hidden(&context, slide_id, *hidden)?;
+        }
     }
     Ok(())
 }
@@ -1340,6 +1352,7 @@ fn target(
         | ProposalEdit::AddPicture { slide_id, .. }
         | ProposalEdit::SetSlideNotes { slide_id, .. }
         | ProposalEdit::SetSlideLayout { slide_id, .. }
+        | ProposalEdit::SetSlideHidden { slide_id, .. }
         | ProposalEdit::SetSlideBackground { slide_id, .. } => Ok((slide_id.clone(), None)),
     }
 }
@@ -1418,11 +1431,14 @@ fn changes_for(
         if shape_id.is_some() && old.is_none() && new.is_none() {
             continue;
         }
-        let slide_content = changes
-            .get(&(slide_id.clone(), shape_id.clone()))
-            .is_some_and(|change: &ProposalChange| {
-                change.kind == Some(ProposalChangeKind::Content)
-            });
+        let earlier: Option<&ProposalChange> = changes.get(&(slide_id.clone(), shape_id.clone()));
+        let slide_content =
+            earlier.is_some_and(|change| change.kind == Some(ProposalChangeKind::Content));
+        // the notes are the text of a slide, and hiding it leaves them alone
+        let (old_text, new_text) = match edit {
+            ProposalEdit::SetSlideHidden { .. } if earlier.is_none() => Default::default(),
+            _ => (old_text, new_text),
+        };
         changes.insert(
             (slide_id.clone(), shape_id.clone()),
             ProposalChange {
@@ -1434,6 +1450,7 @@ fn changes_for(
                             edit,
                             ProposalEdit::SetSlideLayout { .. }
                                 | ProposalEdit::SetSlideBackground { .. }
+                                | ProposalEdit::SetSlideHidden { .. }
                                 | ProposalEdit::InsertTableRow { .. }
                                 | ProposalEdit::DeleteTableRow { .. }
                                 | ProposalEdit::InsertTableColumn { .. }
@@ -1511,12 +1528,14 @@ fn changes_for(
                 shape_id: None,
                 before: None,
                 after: None,
-                old_text: capture(before, &slide_id, None).unwrap_or_default().1,
-                new_text: capture(after, &slide_id, None).unwrap_or_default().1,
+                old_text: String::new(),
+                new_text: String::new(),
                 kind: None,
                 before_index: None,
                 after_index: None,
             });
+            change.old_text = capture(before, &slide_id, None).unwrap_or_default().1;
+            change.new_text = capture(after, &slide_id, None).unwrap_or_default().1;
             change.kind = Some(kind);
             change.before_index = Some(before_index);
             change.after_index = Some(after_index);
@@ -1682,6 +1701,7 @@ fn stale_targets(
                 | ProposalEdit::AddPicture { .. }
                 | ProposalEdit::SetSlideLayout { .. }
                 | ProposalEdit::SetSlideBackground { .. }
+                | ProposalEdit::SetSlideHidden { .. }
         ) {
             continue;
         }
@@ -1713,6 +1733,14 @@ fn stale_targets(
                 if let Some(before) = original(slide_id)
                     && live(slide_id).map(|slide| effective_background(package, slide))
                         != Some(effective_background(package, before))
+                {
+                    stale.insert(slide_id.clone());
+                }
+                continue;
+            }
+            ProposalEdit::SetSlideHidden { slide_id, .. } => {
+                if let Some(before) = original(slide_id)
+                    && live(slide_id).map(|slide| slide.hidden_edit) != Some(before.hidden_edit)
                 {
                     stale.insert(slide_id.clone());
                 }

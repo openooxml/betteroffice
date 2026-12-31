@@ -1,6 +1,7 @@
 import type { BundledFontFace } from '@betteroffice/fonts';
 import type { PptxFontFace } from '@betteroffice/pptx';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { LegacyRouteProps, PptxAsyncEditorProps } from './PptxEditor';
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useFontWarning } from './fontFaces';
 import type { FontPolicyOption } from '../../../shared/pptxDefaultFonts';
 import { versionedBundledRoot } from '../../../shared/pptxMissingFontPack';
@@ -15,7 +16,8 @@ export interface PptxBundledFont {
 }
 
 type Font = PptxFontFace | PptxBundledFont;
-export type ResolvedFontProps<T> = Omit<T, 'fonts'> & { fonts: readonly PptxFontFace[] };
+export type ResolvedFontProps<T> = Omit<T, 'fonts' | 'file'> & { file?: Uint8Array; fonts: readonly PptxFontFace[] };
+type OnError = NonNullable<PptxAsyncEditorProps['onError']>;
 
 function sameFont(left: Font, right: Font): boolean {
   if ('face' in left || 'face' in right) {
@@ -46,8 +48,16 @@ export interface BundledFontsResolverProps {
   fallback: ReactNode;
   session: FontPolicyOption & { defaultFonts?: boolean; initialSlide?: number; experimentalSlicedFonts?: boolean };
   onReady?: (api: never) => unknown;
-  onError?: (error: Error) => void;
-  children: (fonts: readonly PptxFontFace[], onReady: (api: never) => unknown, onError: (error: Error) => void) => ReactNode;
+  onError?: OnError;
+  children: (fonts: readonly PptxFontFace[], onReady: (api: never) => unknown, onError: OnError) => ReactNode;
+}
+
+export function renderBundledFonts(session: LegacyRouteProps, fallback: ReactNode, render: (props: LegacyRouteProps) => ReactNode) {
+  const { file, fonts, onReady, onError } = session;
+  return createElement<BundledFontsResolverProps>(BundledFontsResolver, {
+    file, fonts, fallback, session, onReady, onError,
+    children: (fonts, onReady, onError) => render({ ...session, fonts, onReady, onError } as LegacyRouteProps),
+  });
 }
 
 /** Loads bundled face descriptors with the prepared session worker's decoder, then renders the editor with byte faces. */
@@ -94,7 +104,7 @@ export function BundledFontsResolver({ file, fonts, fallback, session, onReady, 
   }, [file, pending, stable, identity, bytes, warnFonts, prefetchDefaults, experimentalSlicedFonts]);
 
   const ready = useCallback((api: never) => { release(); return onReady?.(api); }, [onReady, release]);
-  const failed = useCallback((error: Error) => { release(); onError?.(error); }, [onError, release]);
+  const failed = useCallback<OnError>((...args) => { release(); onError?.(...args); }, [onError, release]);
   const loaded = pending ? resolved?.identity === identity ? resolved.fonts : undefined : bytes;
   return loaded === undefined ? fallback : children(loaded, ready, failed);
 }

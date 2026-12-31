@@ -160,7 +160,7 @@ impl Document {
         options: &RenderOptions,
     ) -> Result<RenderedPage> {
         validate_scale(options)?;
-        self.with_saved_display_list(options.fonts, |display_list, aliases, report| {
+        self.with_saved_display_list(options.fonts, |display_list, aliases, report, _| {
             self.render_display_list_scaled(
                 display_list,
                 target.page,

@@ -180,7 +180,7 @@ pub enum Watermark {
 }
 
 /// The shape box a text watermark's glyphs are stretched to, as its VML style writes it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatermarkBox {
     pub width_pt: f64,
@@ -194,6 +194,18 @@ pub struct WatermarkBox {
     pub vertical: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vertical_relative: Option<String>,
+    /// Overrides the first shape for layout only. An empty override suppresses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paint: Option<Box<WatermarkPaint>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatermarkPaint {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watermark: Option<Watermark>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watermark_box: Option<WatermarkBox>,
 }
 
 /// Parses bounded style declarations with stable first-insertion order.
@@ -1046,10 +1058,42 @@ pub fn extract_watermark(
     relationships: Option<&RelationshipMap>,
     media: Option<&MediaMap>,
 ) -> Option<Watermark> {
-    let root = header_root?;
+    watermark_candidates(header_root?, relationships, media)
+        .next()
+        .map(|(watermark, _, _)| watermark)
+}
+
+pub(crate) fn header_watermark(
+    root: &XmlElement,
+    relationships: Option<&RelationshipMap>,
+    media: Option<&MediaMap>,
+) -> (Option<Watermark>, Option<WatermarkBox>) {
+    let mut candidates = watermark_candidates(root, relationships, media);
+    let Some((first, mut shape_box, visible)) = candidates.next() else {
+        return (None, None);
+    };
+    if !visible {
+        let paint = candidates
+            .next()
+            .map(|(watermark, watermark_box, _)| WatermarkPaint {
+                watermark: Some(watermark),
+                watermark_box,
+            })
+            .unwrap_or_default();
+        shape_box.get_or_insert_default().paint = Some(Box::new(paint));
+    }
+    (Some(first), shape_box)
+}
+
+fn watermark_candidates(
+    root: &XmlElement,
+    relationships: Option<&RelationshipMap>,
+    media: Option<&MediaMap>,
+) -> impl Iterator<Item = (Watermark, Option<WatermarkBox>, bool)> {
     let mut shapes = Vec::new();
-    collect_named(root, "v:shape", 0, &mut shapes, MAX_VML_SHAPES);
-    for shape in shapes {
+    collect_watermark_shapes(root, false, 0, &mut shapes);
+    let mut first = true;
+    shapes.into_iter().filter_map(move |(shape, group_hidden)| {
         let id_lower = shape
             .attribute(None, "id")
             .unwrap_or_default()
@@ -1058,10 +1102,16 @@ pub fn extract_watermark(
             .child_elements()
             .find(|child| child.local_name() == "textpath");
         let image_data = direct_image_data(shape);
-        if !is_watermark_shape(shape, &id_lower) && text_path.is_none() {
-            continue;
+        let recognized = is_watermark_shape(shape, &id_lower);
+        if text_path.is_none() && (!recognized || image_data.is_none()) {
+            return None;
         }
         let style = parse_style_attr(shape.attribute(None, "style"));
+        let visible = recognized && !group_hidden && !hidden_watermark(&style);
+        if !first && !visible {
+            return None;
+        }
+        first = false;
         let rotation = style
             .get("rotation")
             .and_then(|value| parse_javascript_float_prefix(value))
@@ -1086,14 +1136,15 @@ pub fn extract_watermark(
                 .and_then(|element| element.attribute(None, "opacity"))
                 .and_then(parse_javascript_float_prefix)
                 .is_some_and(|value| value < 1.0);
-            return Some(Watermark::Text {
+            let watermark = Watermark::Text {
                 text,
                 font,
                 color: normalize_color(shape.attribute(None, "fillcolor")),
                 semitransparent,
                 layout: if diagonal { "diagonal" } else { "horizontal" }.to_owned(),
                 font_size: None,
-            });
+            };
+            return Some((watermark, watermark_box(&style), visible));
         }
         if let Some(image_data) = image_data {
             let relationship_id = image_data
@@ -1108,7 +1159,7 @@ pub fn extract_watermark(
                 vml_length_to_px(style.get("width").map(String::as_str)).and_then(pixels_to_emu);
             let height =
                 vml_length_to_px(style.get("height").map(String::as_str)).and_then(pixels_to_emu);
-            return Some(Watermark::Picture {
+            let watermark = Watermark::Picture {
                 relationship_id: (!relationship_id.is_empty()).then(|| relationship_id.to_owned()),
                 media_path: resolved.media_path,
                 content_type: resolved.content_type,
@@ -1117,30 +1168,19 @@ pub fn extract_watermark(
                 washout,
                 width_emu: width,
                 height_emu: height,
-            });
+            };
+            return Some((watermark, None, visible));
         }
-    }
-    None
+        None
+    })
 }
 
 /// The shape box of the text watermark [`extract_watermark`] reads, when its style sizes it.
 pub fn extract_watermark_box(header_root: &XmlElement) -> Option<WatermarkBox> {
-    let mut shapes = Vec::new();
-    collect_named(header_root, "v:shape", 0, &mut shapes, MAX_VML_SHAPES);
-    let shape = shapes.into_iter().find(|shape| {
-        let id_lower = shape
-            .attribute(None, "id")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let text_path = shape
-            .child_elements()
-            .any(|child| child.local_name() == "textpath");
-        text_path || (is_watermark_shape(shape, &id_lower) && direct_image_data(shape).is_some())
-    })?;
-    shape
-        .child_elements()
-        .find(|child| child.local_name() == "textpath")?;
-    let style = parse_style_attr(shape.attribute(None, "style"));
+    watermark_candidates(header_root, None, None).next()?.1
+}
+
+fn watermark_box(style: &VmlStyle) -> Option<WatermarkBox> {
     let length = |key: &str| {
         vml_length_to_px(style.get(key).map(String::as_str))
             .map(|px| px * 0.75)
@@ -1158,6 +1198,7 @@ pub fn extract_watermark_box(header_root: &XmlElement) -> Option<WatermarkBox> {
         horizontal_relative: value("mso-position-horizontal-relative"),
         vertical: value("mso-position-vertical"),
         vertical_relative: value("mso-position-vertical-relative"),
+        paint: None,
     })
 }
 
@@ -1356,21 +1397,31 @@ fn collect_vml_shapes<'a>(
     }
 }
 
-fn collect_named<'a>(
+fn hidden_watermark(style: &VmlStyle) -> bool {
+    style.get("visibility").is_some_and(|value| {
+        value.eq_ignore_ascii_case("hidden") || value.eq_ignore_ascii_case("collapse")
+    }) || style
+        .get("mso-hide")
+        .is_some_and(|value| value.eq_ignore_ascii_case("all"))
+}
+
+fn collect_watermark_shapes<'a>(
     element: &'a XmlElement,
-    name: &str,
+    hidden: bool,
     depth: usize,
-    output: &mut Vec<&'a XmlElement>,
-    max: usize,
+    output: &mut Vec<(&'a XmlElement, bool)>,
 ) {
-    if depth > MAX_VML_DEPTH || output.len() >= max {
+    if depth > MAX_VML_DEPTH || output.len() >= MAX_VML_SHAPES {
         return;
     }
-    if element.name == name {
-        output.push(element);
+    if element.name == "v:shape" {
+        output.push((element, hidden));
     }
+    let hidden = hidden
+        || (element.name == "v:group"
+            && hidden_watermark(&parse_style_attr(element.attribute(None, "style"))));
     for child in element.child_elements() {
-        collect_named(child, name, depth + 1, output, max);
+        collect_watermark_shapes(child, hidden, depth + 1, output);
     }
 }
 

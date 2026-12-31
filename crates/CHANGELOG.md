@@ -1,5 +1,41 @@
 # @betteroffice/rust-crates
 
+## 0.8.1
+
+### Patch Changes
+
+- d2a0bfd: Text formatted as capitals in DOCX documents is drawn in the same font as the rest of the page. On computers without the document's font, such as Calibri, its letters no longer run into each other. Text set to no outline no longer gets one.
+- 67bc0a0: A field whose code runs over several paragraphs, such as an IF field, keeps that code when another edit makes the save write the whole document text again.
+- 098ceb6: The first bold or italic text in a DOCX file no longer throws the line out of place while its font loads. Text typed with bold or italic already on now loads that font too.
+- 451a8d0: Typing in a paragraph, above all one with tracked changes, no longer drops settings the editor does not know, such as hanging punctuation, East Asian line breaking and the height of letters in a line. The second half after Enter still goes without them.
+- 2e3a28b: Deleting the end of a line ahead of a suggested or struck page or column break leaves the line as it is, as ahead of any other break. It no longer stops the editor.
+- c7d8208: Text typed at the start of a paragraph behind a table, a page or column break or a content control takes the formatting of that paragraph.
+- 0bb29d8: In shared documents, accepting or rejecting a suggestion while somebody still writes in it no longer turns the rest of the document into part of that suggestion. What was written meanwhile, and the piece behind it, can stay suggested until somebody decides it.
+- 67bc0a0: Text typed behind a table or content control that ends the document is saved there, no longer inside its last cell or inside the control.
+- cb6652d: Typing before a shape, text box or chart in a DOCX document no longer draws all pages again when a program asks for all of them. After typing in a hidden paragraph, a click on an earlier page lands in the right place.
+- 7116b2a: In a shared DOCX document, undo and redo work while a comment has arrived before its text.
+- c4e48f7: A suggested deletion of table rows keeps the mark of a person who suggested deleting one of them earlier. Before, the later suggestion replaced it.
+- a5105d9: Text with mixed formatting in one cell looks the same again when deleting it is undone. Before, the bold or colored parts came back plain on the page.
+- 5b95838: A placeholder with its own shape style is drawn with that style's fill, outline and effects, even where the slide master sets none. White titles on a colored box no longer disappear.
+- 7ace6c3: Editing a title that is too long for its box shrinks it to 90 % at most, as PowerPoint does. Before, it could shrink to 25 % with tighter lines.
+- 7b430cd: Undoing a move or resize that somebody else made to the same shape at the same moment no longer stops the editor or cuts everybody in the shared presentation off from each other.
+- 26599e8: Formulas that Google Sheets exports as `IFERROR(__xludf.DUMMYFUNCTION("..."), value)` give that value, as in Excel, when it is a number, a text or a logical. Formulas that read such a cell recalculate after an edit instead of keeping their old value.
+- 26599e8: `MATCH`, `VLOOKUP` and `HLOOKUP` with a blank lookup value look for the number 0, as Excel does. Before, they also stopped at `FALSE` and at an empty text.
+- 26599e8: `MMULT`, `SERIESSUM` and `INDEX` read a whole array constant like `{1,2;3,4}` when the call is the whole formula of an ordinary cell and its other arguments are numbers or cells. `INDEX` needs a row and a column if the constant has several of both.
+- 32602b1: CONVERT reads `pica` as 1/6 inch, as Excel does. `Pica` stays 1/72 inch, and its other name, `Picapt`, works too.
+- 26599e8: `FLOOR` with a step of 0 is `#DIV/0!`, as in Excel. Before, it was 0. `FLOOR(0,0)` stays 0.
+- 9890ed8: `SUBTOTAL` 101 to 111 and `AGGREGATE` with options 1, 3, 5 and 7 leave out hidden rows, as Excel does. `SUBTOTAL` 1 to 11 leaves out rows the sheet's own filter hides. Rows hidden by a table's filter still count there.
+- 26599e8: `INDEX` over a single row or column takes 0 or nothing for the other index, so `INDEX(B3:D3,,2)` gives the second value. Before, it was `#REF!`. A negative index gives `#VALUE!`, as in Excel.
+- 092d63e: Inserting or deleting rows and columns, and moving a range, keep an argument left out of a formula: OFFSET(A1,,2) no longer turns into OFFSET(A2,"",2), which shows #VALUE!.
+- 26599e8: `*` and `?` work as wildcards, with `~` to look for the character itself, in `MATCH`, `VLOOKUP` and `HLOOKUP` with exact matching, in `XMATCH` with match mode 2, and in `SEARCH`. `VLOOKUP` gives `#VALUE!` for a text of more than 255 characters, as Excel does.
+- 26599e8: `SUMIF`, `SUMIFS`, `AVERAGEIF`, `AVERAGEIFS`, `MAXIFS` and `MINIFS` pass on an error in a cell that matches, as Excel does. A criterion such as `"#N/A"` or `"<>#N/A"` picks or skips that error; `COUNTIF` counts it.
+- 26599e8: `MMULT` gives `#VALUE!` for a cell that is blank or holds a text or a logical value, as in Excel. Before, an array formula read it as a number. `SERIESSUM` refuses a logical value, and 0 to the power of 0 in it is `#NUM!`.
+- 7f2cc82: Formulas that name a defined name of their own workbook as `[0]!Name` are now calculated and follow an edit, instead of keeping the saved result.
+- 26599e8: `ROW`, `COLUMN`, `ROWS` and `COLUMNS` over a defined name that calculates its place, such as `INDEX(Data!$A$1:$A$5,Data!$B$1)`, now follow a change to the cells that place depends on.
+- 983d7f0: `ROUNDUP`, `ROUNDDOWN`, `TRUNC`, `FLOOR`, `CEILING` and, in rare cases, `CEILING.MATH`, `FLOOR.MATH`, `CEILING.PRECISE`, `FLOOR.PRECISE` and `ISO.CEILING` no longer change amounts that need no rounding. Before, `ROUNDDOWN(19.99,2)` was 19.98 and `ROUNDUP(1.1,2)` was 1.11.
+- 93148ed: Saving keeps a dynamic array formula dynamic when its result changes or its references move. An error value the editor does not calculate, such as `#FIELD!`, stays an error when its cell is formatted or rows and columns are inserted or deleted.
+- 26599e8: `0^0` and `POWER(0,0)` are now `#NUM!`, as in Excel. Before, they were 1. A negative power that is too large, such as `0^-1` or `0.1^-400`, is `#DIV/0!` instead of `#NUM!`.
+
 ## 0.8.0
 
 ### Minor Changes

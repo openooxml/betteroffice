@@ -100,7 +100,7 @@ export async function sourcesFingerprint(): Promise<string> {
   const hash = createHash('sha256');
   // `stable` moves, so the toolchain has to be part of the identity.
   const rustc = spawnSync('rustc', ['-vV'], { encoding: 'utf8' });
-  if (rustc.status !== 0) throw new Error('rustc -vV failed');
+  if (rustc.status !== 0) throw new Error(`rustc -vV failed: ${rustc.error?.message ?? rustc.stderr}`);
   hash.update(rustc.stdout);
   hash.update(`${WASM_PACK_VERSION}\0`);
   hash.update(`${requireWasmOpt()}\0`);

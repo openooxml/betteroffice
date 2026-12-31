@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseDocx } from '@betteroffice/docx/docx';
 import type { Document } from '@betteroffice/docx/types/document';
+import { toast } from 'sonner';
 import { isMacPlatform } from '../../../commands/descriptors';
 import { InputOperationQueue } from '../inputOperationQueue';
 import type { PagedEditorRef } from '../PagedEditor';
@@ -190,6 +191,40 @@ test('a host owns Save before serialization and can save explicitly without reen
   expect(state.saved).toHaveLength(1);
   expect(state.saved[0].byteLength).toBeGreaterThan(0);
   expect(state.errors).toEqual([]);
+});
+
+test('a failed Save command shows a notice and the save of the host does not', async () => {
+  const state = setup({ flush: async () => { throw new Error('raw text'); } });
+  const before = toast.getHistory().length;
+  await act(async () => { await state.hook.result.current.io.handleSave(); });
+  expect(toast.getHistory()).toHaveLength(before);
+  await act(async () => { await state.hook.result.current.io.handleDownloadDocument(); });
+  expect(toast.getHistory().slice(before)).toEqual([
+    expect.objectContaining({ title: 'The document could not be saved. Your changes are still here.' }),
+  ]);
+  expect(state.errors.map(({ message }) => message)).toEqual(['raw text', 'raw text']);
+});
+
+test('the notice of a failed Save command goes when the next one works, and a refused request shows it too', async () => {
+  let fails = true;
+  let refuses = false;
+  const state = setup({
+    flush: async () => { if (fails) throw new Error('raw text'); },
+    onSaveRequest: async () => { if (refuses) throw new Error('raw text'); return true; },
+  });
+  const save = () => act(async () => { await state.hook.result.current.io.handleDownloadDocument(); });
+  const shown = () => toast.getToasts().filter((entry) => 'title' in entry &&
+    entry.title === 'The document could not be saved. Your changes are still here.').length;
+  await save();
+  expect(shown()).toBe(1);
+  fails = false;
+  await save();
+  expect(shown()).toBe(0);
+  refuses = true;
+  await save();
+  expect(shown()).toBe(1);
+  act(() => { state.hook.result.current.io.clearFailedSave(); });
+  expect(shown()).toBe(0);
 });
 
 test('an awaited request can continue the built-in export exactly once', async () => {

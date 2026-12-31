@@ -670,6 +670,31 @@ test('replacement_preserves_old_recovery', async () => {
   expect((await act(() => retired.recoverySave())).bytes).toEqual(new TextEncoder().encode('xold'));
 });
 
+test('a save of a presentation replaced meanwhile says nothing on the new one', async () => {
+  const [first, second] = [session(), session()];
+  const spy = spyOn(workerEditorSessionOpener, 'open').mockReturnValueOnce(first.owner).mockReturnValue(second.owner);
+  restorers.push(() => spy.mockRestore());
+  spyOn(first.owner, 'saveAsync').mockRejectedValue(new Error('Presentation is no longer open'));
+  const apis: PptxWorkerEditorApi[] = [];
+  const ready = (api: PptxWorkerEditorApi) => { apis.push(api); };
+  const errors = mock((_error: Error) => {});
+  let allow!: (value: boolean) => void;
+  const request = () => new Promise<boolean>((resolve) => { allow = resolve; });
+  const ui = (bytes: Uint8Array) => <PptxEditor legacySyncApi fonts={[]} file={bytes} experimentalWorkerOpen
+    onReady={ready} onError={errors} onSaveRequest={request} />;
+  const view = render(ui(file));
+  await waitFor(() => expect(apis).toHaveLength(1));
+  let saving!: Promise<unknown>;
+  await act(async () => { saving = apis[0]!.commands.execute('save', null); });
+  view.rerender(ui(file.slice()));
+  await waitFor(() => expect(apis).toHaveLength(2));
+  await act(async () => { allow(true); await saving; });
+  expect(await saving).toMatchObject({ ok: false, failure: { code: 'document-replaced' } });
+  expect(view.container.textContent).not.toContain('could not be saved');
+  expect(view.container.textContent).not.toContain('no longer open');
+  expect(errors.mock.calls.map(([error]) => error.message)).toEqual(['Presentation is no longer open']);
+});
+
 test('strictmode_disposes_partial_hydration', async () => {
   const owners: ReturnType<typeof session>[] = [];
   const spy = spyOn(workerEditorSessionOpener, 'open').mockImplementation(() => {

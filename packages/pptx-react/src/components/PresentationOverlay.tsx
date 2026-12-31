@@ -2,10 +2,12 @@ import { paintSlide, sizeCanvasForSlide } from '@betteroffice/pptx';
 import type { CanvasImageResolver, PresentationHandle } from '@betteroffice/pptx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { nextShownSlide } from './slideShow';
 
 export function PresentationOverlay({
   handle,
   slideCount,
+  hidden,
   startIndex,
   resolveImage,
   label,
@@ -18,6 +20,8 @@ export function PresentationOverlay({
 }: {
   handle: PresentationHandle;
   slideCount: number;
+  /** The slides the show passes over; one it starts on is shown. */
+  hidden?: readonly boolean[];
   startIndex: number;
   resolveImage: CanvasImageResolver;
   label: string;
@@ -37,8 +41,8 @@ export function PresentationOverlay({
   const [requestedIndex, setIndex] = useState(startIndex);
   const index = Math.max(0, Math.min(requestedIndex, slideCount - 1));
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const step = (delta: number) =>
-    setIndex(Math.max(0, Math.min(index + delta, slideCount - 1)));
+  const next = nextShownSlide(index, 1, slideCount, hidden);
+  const previous = nextShownSlide(index, -1, slideCount, hidden);
 
   const exit = useCallback(() => {
     const focusStage = !previousFocus.current?.isConnected;
@@ -136,7 +140,7 @@ export function PresentationOverlay({
           exit();
         }}
         onClick={(event) => {
-          if (event.target === dialogRef.current) step(1);
+          if (event.target === dialogRef.current) setIndex(next);
         }}
         onKeyDown={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -144,23 +148,23 @@ export function PresentationOverlay({
             case ' ':
               if (event.target instanceof HTMLElement && event.target.closest('button'))
                 return;
-              step(1);
+              setIndex(next);
               break;
             case 'ArrowRight':
             case 'ArrowDown':
             case 'PageDown':
-              step(1);
+              setIndex(next);
               break;
             case 'ArrowLeft':
             case 'ArrowUp':
             case 'PageUp':
-              step(-1);
+              setIndex(previous);
               break;
             case 'Home':
-              setIndex(0);
+              setIndex(Math.max(0, nextShownSlide(-1, 1, slideCount, hidden)));
               break;
             case 'End':
-              setIndex(Math.max(0, slideCount - 1));
+              setIndex(Math.min(slideCount - 1, nextShownSlide(slideCount, -1, slideCount, hidden)));
               break;
             case 'Escape':
               exit();
@@ -195,8 +199,8 @@ export function PresentationOverlay({
         <div style={styles.presentationControls}>
           <button
             type="button"
-            onClick={() => step(-1)}
-            disabled={index === 0}
+            onClick={() => setIndex(previous)}
+            disabled={previous === index}
             aria-label={previousLabel}
             style={styles.presentationNavButton}
           >
@@ -217,8 +221,8 @@ export function PresentationOverlay({
           </span>
           <button
             type="button"
-            onClick={() => step(1)}
-            disabled={index >= slideCount - 1}
+            onClick={() => setIndex(next)}
+            disabled={next === index}
             aria-label={nextLabel}
             style={styles.presentationNavButton}
           >

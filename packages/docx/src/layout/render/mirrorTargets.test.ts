@@ -281,6 +281,32 @@ test("a page's header cells stay in its links-only mirror, with their whole text
   expect(mirrorPageHasHeaderCells(pages[2]!)).toBe(false);
 });
 
+test('a locked content control is read-only only on a role that allows it', () => {
+  const sdt = { groupId: 'control', sdtType: 'text', lock: 'contentLocked' };
+  const mirror = buildMirrorPage({
+    pageIndex: 0, width: 200, height: 200,
+    primitives: [
+      text({ blockKey: 'first', docStart: 1, docEnd: 2, sdt }),
+      text({ blockKey: 'second', docStart: 4, docEnd: 5, sdt, inlineSdtWidget: { kind: 'checkbox', groupId: 'box', pos: 4 } }),
+    ],
+  });
+  expect(mirror.querySelectorAll('[data-sdt-lock="contentLocked"]').length).toBeGreaterThan(1);
+  expect(Array.from(mirror.querySelectorAll('[aria-readonly]'), (element) => element.getAttribute('role'))).toEqual(['checkbox']);
+});
+
+test('a control that only may not be deleted is not read-only', () => {
+  const readOnly = (lock: string, kind: 'checkbox' | 'dropDownList') => buildMirrorPage({
+    pageIndex: 0, width: 200, height: 200,
+    primitives: [text({
+      blockKey: 'block', docStart: 1, docEnd: 2, sdt: { groupId: 'control', sdtType: kind, lock },
+      inlineSdtWidget: { kind: 'checkbox', controlKind: kind, groupId: 'box', pos: 1 },
+    })],
+  }).querySelectorAll('[aria-readonly="true"]').length;
+  for (const kind of ['checkbox', 'dropDownList'] as const) {
+    expect(['unlocked', 'sdtLocked', 'contentLocked', 'sdtContentLocked'].map((lock) => readOnly(lock, kind))).toEqual([0, 0, 1, 1]);
+  }
+});
+
 test('a text-only mirror reads every paragraph in order without run elements or painter data', () => {
   const page: DisplayPage = {
     pageIndex: 0,

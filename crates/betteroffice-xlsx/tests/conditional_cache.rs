@@ -213,6 +213,16 @@ fn a_second_frame_of_the_same_view_evaluates_no_rule() {
 }
 
 #[test]
+fn rules_are_decided_anew_once_criteria_are_read_in_another_language() {
+    let rule = expression("A1:A4", 1, "COUNTIF(A1,\"&gt;2,5\")&gt;0");
+    let mut workbook = workbook(&sheet(rows(4, numbers(1, |row, _| row)), rule));
+    let view = view(0.0, 200.0);
+    assert!(painted(&settle(&workbook, &view, 10).0).is_empty());
+    workbook.show_formulas_in("nl", CalculationOptions::default());
+    assert_eq!(painted(&settle(&workbook, &view, 10).0).len(), 2);
+}
+
+#[test]
 fn scrolling_back_reuses_the_cells_already_decided() {
     let workbook = workbook(&sheet(
         rows(2000, numbers(1, |row, _| row)),

@@ -18,7 +18,7 @@ import { createPeerlessPluginDocument } from '../plugins/createPeerlessPluginDoc
 import { PeerlessWorkbookSession } from '../worker/usePeerlessSessionWorkbook';
 import { createWorkerInputCoordinator, WorkerInputNotReadyError, WorkerInputRefusal, type WorkerInputCoordinator } from './workerInputCoordinator';
 import {
-  createPeerlessWorkerInputCoordinator, type PeerlessWorkerCommand, type PeerlessWorkerCommandInput,
+  createPeerlessWorkerInputCoordinator, type PeerlessWorkerCommandRefusal, type PeerlessWorkerCommand, type PeerlessWorkerCommandInput,
   type PeerlessWorkerInputCoordinator, type PeerlessWorkerInputEvent, type PeerlessWorkerPendingInput,
 } from './peerlessWorkerInputCoordinator';
 
@@ -85,6 +85,31 @@ function peerlessHarness(maxOutstanding = 8, maxQueued = 8, controller?: WorkerD
   const failSession = (error: SessionFailure) => { for (const listener of failures) listener(error); };
   return { coordinator, session, state, sent, events, errors, saved, draft, ack, replies, listeners, failures, failSession, replaceSession };
 }
+
+describe('the drawing a print waits for', () => {
+  test('is that of the last command the engine did not refuse', async () => {
+    const { coordinator, session, draft, ack, sent } = peerlessHarness();
+    const waited: number[] = [];
+    session.whenPresented = async (seq) => { waited.push(seq); };
+    const answer = async (ticket: { seq: number | null; result: Promise<CommandStatus> }, status: 'applied' | 'refused') => {
+      for (let turn = 0; ticket.seq === null && turn < 50; turn++) await Promise.resolve();
+      expect(ticket.seq).toBe(sent.length);
+      ack(ticket.seq!, status);
+      const settled = await ticket.result.then((result) => result.status, (error) => (error as PeerlessWorkerCommandRefusal).status.status);
+      expect(settled).toBe(status);
+    };
+    const undo = () => coordinator.command({ kind: 'undo', payload: { args: [] } });
+    await answer(undo(), 'refused');
+    await coordinator.whenPresented();
+    await answer(coordinator.submit(draft('kept')), 'applied');
+    await answer(undo(), 'refused');
+    await answer(undo(), 'refused');
+    await coordinator.whenPresented();
+    await answer(coordinator.submit(draft('later')), 'applied');
+    await coordinator.whenPresented();
+    expect(waited).toEqual([0, 2, 5]);
+  });
+});
 
 describe('cell input read hold', () => {
   test('waits for prior input and holds following commands until the seed is applied', async () => {
@@ -174,6 +199,26 @@ describe('prefill reservation recovery', () => {
       completed = Object.freeze({ ...target, value, modified: true });
       ready.resolve(true);
     } };
+  }
+
+  for (const [waiting, start, unknown] of [
+    ['a paste that is still read', (input) => input.clipboard(() => new Promise<never>(() => {}), () => null).result, true],
+    ['a paste behind a read', (input) => {
+      void input.runAfterPendingInput(() => new Promise<void>(() => {}), 'read').catch(() => {});
+      return input.clipboard(async () => null, () => null).result;
+    }, true],
+    ['a save', (input) => input.runAfterPendingInput(() => new Promise<void>(() => {}), true), false],
+    ['a read', (input) => input.runAfterPendingInput(() => new Promise<void>(() => {}), 'read'), false],
+  ] as [string, (input: ReturnType<typeof peerlessHarness>['coordinator']) => Promise<unknown>, boolean][]) {
+    test(`${unknown ? 'counts' : 'does not count'} ${waiting} as input that may be missing after a stop`, async () => {
+      const { coordinator, failSession } = peerlessHarness();
+      const result = start(coordinator);
+      void result.catch(() => {});
+      await Promise.resolve();
+      failSession(new SessionFailure('crash', 'Worker stopped'));
+      await Promise.allSettled([result]);
+      expect(coordinator.unsentInput).toEqual({ draft: null, incomplete: unknown, edits: unknown });
+    });
   }
 
   test('reuses a reservation after a newer draft replaces the input barrier', async () => {
@@ -431,6 +476,32 @@ describe('prefill refusals and seals', () => {
       expect((sent[1] as { afterSeq?: number }).afterSeq).toBe(sent[0].seq);
     });
 
+    test('a paste started inside an operation that waited for a composition goes before what the operation sends next', async () => {
+      const { coordinator, state, sent, draft, ack } = peerlessHarness();
+      const undone = deferred<void>();
+      coordinator.subscribe((event) => {
+        if (event.type !== 'dispatched' || event.seq === null) return;
+        const { seq, command } = event;
+        queueMicrotask(() => ack(seq));
+        if (command?.kind === 'undo') undone.resolve();
+      });
+      const ended = deferred<boolean>();
+      coordinator.setDraft(draft('漢'));
+      state.seal = { composition: ended.promise };
+      const pasted = coordinator.runAfterPendingInput(() => {
+        const inner = coordinator.runAfterPendingInput(() =>
+          coordinator.clipboard(() => Promise.resolve('text'), () => ({ kind: 'redo', payload: { args: [] } })).result);
+        coordinator.command({ kind: 'undo', payload: { args: [] } });
+        return inner;
+      });
+      state.seal = {};
+      ended.resolve(true);
+      await undone.promise;
+      expect(sent.map((command) => command.kind)).toEqual(['editCell', 'redo', 'undo']);
+      await pasted;
+      await coordinator.save();
+    });
+
     test('typed before the save is in its file', async () => {
       const bench = setup();
       const written = files(bench);
@@ -450,7 +521,8 @@ describe('prefill refusals and seals', () => {
     controller.holdCellEdit({ kind: 'insert', text: 'X' });
     controller.commit('cell', 'down');
     controller.open('Y');
-    const input = { value: 'Y', selectionStart: 1, selectionEnd: 1, setSelectionRange() {} } as unknown as HTMLInputElement;
+    const input: HTMLInputElement = { value: 'Y', selectionStart: 1, selectionEnd: 1, setSelectionRange() {},
+      getRootNode: () => ({ activeElement: input }) } as unknown as HTMLInputElement;
     controller.cellInput = input;
     controller.start('cell');
     input.value = 'Y変';

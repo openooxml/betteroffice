@@ -310,6 +310,38 @@ fn resolve_variant<'a>(
 mod tests {
     use super::*;
 
+    /// A program reads the retained headers and footers as it reads any JSON.
+    #[test]
+    fn any_reader_takes_a_watermark_and_measured_blocks() {
+        let json = serde_json::json!({
+            "watermark": {"text": "DRAFT", "fontSize": 48.0, "kind": "text"},
+            "variants": [{
+                "rId": "rId1", "kind": "header", "watermark": {"kind": "picture", "relId": "rId2"},
+                "measured": [{
+                    "block": {"kind": "paragraph", "id": 1, "runs": [
+                        {"kind": "text", "text": "Page ", "bold": true}, {"kind": "tab", "width": 4.5},
+                        {"kind": "field", "fieldType": "PAGE", "italic": true}, {"kind": "later"}
+                    ]},
+                    "measure": {"kind": "paragraph", "totalHeight": 16, "lines": []}
+                }]
+            }]
+        });
+        let text = json.to_string();
+        let read = [
+            serde_json::from_value::<HeadersFootersIn>(json).unwrap(),
+            serde_json::from_str(&text).unwrap(),
+            serde_json::from_reader(text.as_bytes()).unwrap(),
+        ];
+        for headers in read {
+            assert!(matches!(headers.watermark, Some(WatermarkIn::Text(_))));
+            let [variant] = headers.variants.as_slice() else {
+                panic!("one variant");
+            };
+            assert!(matches!(variant.watermark, Some(WatermarkIn::Picture(_))));
+            assert_eq!(variant.measured.len(), 1);
+        }
+    }
+
     fn variant(kind: HfKind, hf_type: HfType, r_id: &str) -> HfVariantIn {
         HfVariantIn {
             r_id: r_id.to_owned(),

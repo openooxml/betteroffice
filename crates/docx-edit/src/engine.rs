@@ -3326,6 +3326,10 @@ struct DisplayState {
     binary_frame_epoch: u64,
     encoded_doc_epoch: u64,
     encoded_layout_epoch: u64,
+    /// The document and the layout of the time `list` was built from JSON, and a fingerprint of
+    /// the layout in that JSON.
+    #[cfg(feature = "pdf")]
+    json_layout: Option<(u64, u64, u64)>,
     pages: Vec<FramePageSnapshot>,
     next_page_id: u64,
     font_cache_identity: Option<(u64, u64)>,
@@ -14564,11 +14568,24 @@ impl EngineSession {
 
     /// Builds and retains the typed display list.
     pub fn build_display_list_json(&self, input_json: &str) -> Result<String, String> {
+        #[cfg(feature = "pdf")]
+        let (list, print) = {
+            let input: serde_json::Value =
+                serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
+            let print = crate::page_references::pdf::layout_print(&input["layout"]);
+            (docx_layout::build_display_list_from_layout(input)?, print)
+        };
+        #[cfg(not(feature = "pdf"))]
         let list = docx_layout::build_display_list_value(input_json)?;
         let display_json =
             serde_json::to_string(&list).map_err(|error| format!("serialize: {error}"))?;
         let mut display = self.display.borrow_mut();
         display.list = Some(list);
+        #[cfg(feature = "pdf")]
+        {
+            let layout_epoch = self.pagination.borrow().layout_epoch;
+            display.json_layout = Some((self.doc_epoch(), layout_epoch, print));
+        }
         *display.range_rect_pages.get_mut() = Default::default();
         display.resident_input = None;
         display.frame_epoch = display.frame_epoch.wrapping_add(1);
@@ -15233,6 +15250,49 @@ impl EngineSession {
             start,
             limit,
         )
+    }
+
+    /// Whether `pages` of `list` are those of the list built last, and that from the layout of now.
+    #[cfg(feature = "pdf")]
+    pub(crate) fn shows_current_layout(&self, list: &DisplayList, pages: &[u32]) -> bool {
+        let display = self.display.borrow();
+        let (Some((doc_epoch, layout_epoch, print)), Some(built)) =
+            (display.json_layout, &display.list)
+        else {
+            return false;
+        };
+        let current = || {
+            let json = serde_json::to_string(self.pagination.borrow().layout.as_ref()?).ok()?;
+            let layout = serde_json::from_str(&json).ok()?;
+            Some(crate::page_references::pdf::layout_print(&layout))
+        };
+        doc_epoch == self.doc_epoch()
+            && layout_epoch == self.pagination.borrow().layout_epoch
+            && crate::page_references::pdf::same_runs(list, built, pages)
+            && current() == Some(print)
+    }
+
+    #[cfg(feature = "pdf")]
+    #[doc(hidden)]
+    pub fn pdf_navigation(&self, list: &DisplayList) -> docx_layout::pdf::Navigation {
+        let pagination = self.pagination.borrow();
+        if let (Some((epoch, map)), Some(input), Some(layout)) = (
+            &pagination.input_lowering,
+            &pagination.input,
+            &pagination.layout,
+        ) && *epoch == self.doc_epoch()
+            && map.stories.first().is_some_and(|story| story == "body")
+            && layout.pages.len() == list.pages.len()
+        {
+            return crate::page_references::pdf::build(
+                self.doc(),
+                map,
+                layout,
+                &input.measured,
+                list,
+            );
+        }
+        Default::default()
     }
 
     #[doc(hidden)]
@@ -28229,6 +28289,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     fn resident_stateful_preview_matches_cold_full(kind: &str) {
+        docx_parse::xml::read_fields_in_changes(true);
         use super::lowering_fixture::{Package, para, run};
 
         for instruction in ["REF mark", "PAGEREF mark"] {
@@ -28283,7 +28344,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                         &request,
                         &format!("{kind} {instruction} preview enabled={enabled}"),
                     );
-                    local_patch_paragraph_edits(&engine, &request, 1, content == &field);
+                    local_patch_paragraph_edits(&engine, &request, 1, false);
                     local_patch_paragraph_edits(&engine, &request, 0, false);
                     local_patch_paragraph_edits(&engine, &request, 2, true);
                 }
@@ -32072,11 +32133,16 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let markup =
             crate::bridge::yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default())
                 .unwrap();
-        assert!(
-            !markup
-                .iter()
-                .any(|block| matches!(block, LayoutBlock::Paragraph(_)))
-        );
+        let markers: Vec<_> = markup
+            .iter()
+            .filter_map(|block| match block {
+                LayoutBlock::Paragraph(paragraph) => {
+                    paragraph.attrs.as_ref()?.list_marker.as_deref()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(markers, ["1."]);
         let exact = assert_preview_font_preflight_covers(
             &engine,
             "8",

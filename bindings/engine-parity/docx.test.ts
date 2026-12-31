@@ -1478,6 +1478,7 @@ const rows: Row<Docx>[] = [
   },
   { method: 'EditSession.set_column_width', mutates: true, call: ({ session: s }) => s.set_column_width(cellLoc(0, 1), 3000) },
   { method: 'EditSession.set_row_height', mutates: true, call: ({ session: s }) => s.set_row_height(cellLoc(1, 0), 400, 'atLeast') },
+  { method: 'EditSession.set_table_header_rows', mutates: true, call: ({ session: s }) => s.set_table_header_rows(TABLE_LOC, 1) },
   { method: 'EditSession.set_table_width', mutates: true, call: ({ session: s }) => s.set_table_width(TABLE_LOC, 5000) },
   {
     method: 'EditSession.set_table_properties',
@@ -2323,16 +2324,9 @@ const rows: Row<Docx>[] = [
     throws: { name: 'string', reason: 'input that is not JSON is refused' },
     call: ({ session: s }) => s.layout_document_json('{'),
   },
-  { method: 'layout_document_json', call: ({ engine }) => engine.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS })) },
-  {
-    method: 'layout_document_json',
-    name: 'layout_document_json (unparseable)',
-    throws: { name: 'string', reason: 'input that is not JSON is refused' },
-    call: ({ engine }) => engine.layout_document_json('{'),
-  },
   defineRow({
     method: 'build_display_list_json',
-    setup: ({ engine }: Docx) => JSON.parse(engine.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS }))) as unknown,
+    setup: ({ session: s }: Docx) => JSON.parse(s.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS }))) as unknown,
     call: ({ engine }, layout) => engine.build_display_list_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS, layout })),
   }),
   {
@@ -3761,11 +3755,9 @@ const notYetCovered: string[] = [
 ];
 
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/docx/src/wasm/enginePng.ts';
-const PROJECTION_DIAGNOSTIC = 'WASM projection diagnostic for the parity harness without a native binding yet';
 const NATIVE_SAVE_DIAGNOSTIC = 'WASM diagnostic for the native session save parity test without a native binding yet';
 const oneEngineOnly: OneEngineOnly[] = [
-  { name: 'EditSession.project_document_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
-  { name: 'EditSession.project_story_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
+  { name: 'layout_document_json', side: 'native', reason: 'BY_DESIGN', note: 'the editor lays out in its session; the native package also lays out a measured document without one' },
   { name: 'EditSession.save_docx_native', side: 'wasm', reason: 'PARKED', note: NATIVE_SAVE_DIAGNOSTIC },
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'EditSession.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'the wasm build carries no PDF painter; PDF export paints through the native PdfPainter' },

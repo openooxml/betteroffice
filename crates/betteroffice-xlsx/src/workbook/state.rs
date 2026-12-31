@@ -73,8 +73,8 @@ impl Workbook {
     pub fn cells_changed_since(&self, state: &WorkbookState) -> Result<SheetsSince> {
         let (earlier, ..) = Self::restore_recovery(&state.recovery, Some(&state.last_calculation))?;
         let places = self.places_in(&earlier);
-        let old_names = DefinedFunctionNames::new(&earlier.model.defined_names);
-        let new_names = DefinedFunctionNames::new(&self.model.defined_names);
+        let old_names = DefinedFunctionNames::for_locale(&earlier.model.defined_names, None);
+        let new_names = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         let blank = Sheet::default();
         let (mut written, mut recalculated) = (Vec::new(), Vec::new());
         for (index, (&place, new)) in places.iter().zip(&self.model.sheets).enumerate() {

@@ -15,7 +15,7 @@ use crate::relationships::{
 use crate::smart_art::SmartArtContext;
 use crate::styles::{DocDefaults, StyleMap};
 use crate::theme::Theme;
-use crate::vml::{Watermark, WatermarkBox, extract_watermark, extract_watermark_box};
+use crate::vml::{Watermark, WatermarkBox, header_watermark};
 use crate::xml::{ParseBudget, ParseError, XmlElement, parse_xml};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,13 +61,11 @@ pub fn parse_header_footer(
     // VML watermarks are extracted only from headers. Footer VML remains
     // ordinary story content (where supported) and never becomes the
     // dedicated package watermark field.
-    let watermark = is_header
-        .then(|| extract_watermark(Some(root), parser.relationships, Some(parser.media)))
-        .flatten();
-    let watermark_box = watermark
-        .is_some()
-        .then(|| extract_watermark_box(root))
-        .flatten();
+    let (watermark, watermark_box) = if is_header {
+        header_watermark(root, parser.relationships, Some(parser.media))
+    } else {
+        (None, None)
+    };
     Ok(HeaderFooter {
         story_type: if is_header { "header" } else { "footer" }.to_owned(),
         hdr_ftr_type: normalize_header_footer_type(Some(hdr_ftr_type)).to_owned(),
@@ -329,6 +327,64 @@ mod tests {
             part: "word/header1.xml",
         };
         parse_header_footer(document.root().unwrap(), is_header, "future", &mut parser).unwrap()
+    }
+
+    #[test]
+    fn an_unpainted_first_shape_stays_the_mark_a_save_writes() {
+        use crate::serializer::{
+            SerializerContext, SerializerDeterminism, serialize_header_footer_part,
+        };
+
+        let save = |header: &HeaderFooter| {
+            let mut context = SerializerContext::new(&SerializerDeterminism {
+                seed: "0".repeat(64),
+                now: "2000-01-01T00:00:00.000Z".to_owned(),
+            })
+            .unwrap();
+            serialize_header_footer_part(header, &mut context).unwrap()
+        };
+        let draft = |style: &str| {
+            format!(
+                r#"<v:shape id="Watermark" style="{style}"><v:textpath string="DRAFT"/></v:shape>"#
+            )
+        };
+        let hidden = draft("width:120pt;height:30pt;visibility:hidden");
+        let group = format!(
+            r#"<v:group style="visibility:hidden"><v:group>{}</v:group></v:group>"#,
+            draft("")
+        );
+        let art = concat!(
+            r##"<v:shape id="WordArt1" type="#_x0000_t144">"##,
+            r#"<v:textpath string="DRAFT"/></v:shape>"#,
+        );
+        let visible = draft("width:240pt;height:72pt;rotation:315").replace("DRAFT", "FINAL");
+        for (shapes, later) in [
+            (hidden.clone(), false),
+            (draft("Visibility: Collapse"), false),
+            (draft("mso-hide:all"), false),
+            (group.clone(), false),
+            (art.to_owned(), false),
+            (format!("{hidden}{visible}"), true),
+            (format!("{group}{art}{visible}"), true),
+        ] {
+            let paragraph = format!("<w:p><w:r><w:pict>{shapes}</w:pict></w:r></w:p>");
+            let xml = format!(r#"<w:hdr xmlns:w="w" xmlns:v="v">{paragraph}</w:hdr>"#);
+            let mut header = parse(&xml, true);
+            let wire = serde_json::to_value(&header).unwrap();
+            assert_eq!(wire["watermark"]["text"], "DRAFT");
+            let paint = &wire["watermarkBox"]["paint"];
+            if later {
+                assert_eq!(paint["watermark"]["text"], "FINAL");
+                assert_eq!(paint["watermarkBox"]["widthPt"].as_f64(), Some(240.0));
+                assert_eq!(paint["watermarkBox"]["rotation"].as_f64(), Some(315.0));
+            } else {
+                assert_eq!(paint, &serde_json::json!({}), "{shapes}");
+            }
+            let saved = save(&header);
+            assert!(saved.contains(r#"string="DRAFT""#));
+            header.watermark_box = None;
+            assert_eq!(saved, save(&header));
+        }
     }
 
     fn relationships(entries: &[(&str, &str, &str, Option<TargetMode>)]) -> RelationshipMap {

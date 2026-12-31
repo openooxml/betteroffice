@@ -7,7 +7,7 @@ import { workerDocumentVersion } from './workerPluginGeometry';
 import type { PeerlessFrameGeometry } from './viewStore';
 import { workerPageAtViewport } from './pageNavigation';
 import { sameShellValue } from './shellSnapshot';
-import type { DocxCommandSelection, DocxEchoRect, DocxOutlineHeading, DocxReviewTarget, DocxTextRange } from '@betteroffice/docx/yrs';
+import type { DocxCommandSelection, DocxEchoRect, DocxOutlineHeading, DocxReviewTarget, DocxTextRange, YrsStoryRange } from '@betteroffice/docx/yrs';
 import { createDisplayListQueries, loadRustDisplayListQueryEngine, type DisplayListRect } from '@betteroffice/docx/layout/render';
 import { createCanvasHostProjector } from '@betteroffice/docx/plugin-api/RenderedDomContext';
 import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS, type ScrollToParaIdOptions } from '@betteroffice/docx/utils';
@@ -17,6 +17,10 @@ const REFINE_WINDOW_MS = 15_000;
 
 const samePoint = (a: DocxCommandSelection['anchor'], b: DocxCommandSelection['anchor']) =>
   a.story === b.story && a.paraId === b.paraId && a.offset === b.offset;
+/** Whether a selection holds what `ours` was made for, its end first: what others type in front of it moves it, what they type at its end joins it. */
+const holdsAsMuch = (shown: DocxCommandSelection | null | undefined, ours: DocxCommandSelection) =>
+  !!shown && (['anchor', 'focus'] as const).every(end => shown[end].story === ours[end].story && shown[end].paraId === ours[end].paraId) &&
+  shown.anchor.offset - ours.anchor.offset === (ours.anchor.paraId === ours.focus.paraId ? shown.focus.offset - ours.focus.offset : 0);
 const samePosition = (shown: DocxCommandSelection | null | undefined, ours: DocxCommandSelection) =>
   !!shown && samePoint(shown.anchor, ours.anchor) && samePoint(shown.focus, ours.focus);
 const samePagePlacement = (a: PeerlessFrameGeometry, b: PeerlessFrameGeometry) => a.layoutRevision === b.layoutRevision &&
@@ -182,7 +186,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     }
   }, [atVersion, binding, controller, nextNavigation]);
   const revealSelection = useCallback(async (current: PeerlessEditSessionBinding, selection: DocxCommandSelection, check: () => void = () => {}, requireGeometry = true,
-    onReveal?: (frame: PeerlessFrameGeometry, rect: DocxEchoRect) => void, preserveDirection = false, alignment?: ParagraphScroll) => {
+    onReveal?: (frame: PeerlessFrameGeometry, rect: DocxEchoRect) => void, preserveDirection = false, alignment?: ParagraphScroll, othersMayEdit = false) => {
     const before = scroller.current?.scrollTop;
     const identity = current.viewStore.getSnapshot().identity;
     const isCurrent = () => current === binding() && identity.session === current.viewStore.getSnapshot().identity.session &&
@@ -197,15 +201,16 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
       if (!isCurrent() || (outcome.status !== 'applied' && outcome.status !== 'noop')) return false;
       const seq = outcome.seq ?? result.ticket.seq ?? throughSeq;
       const view = current.viewStore.getSnapshot();
-      return presented === 'presented' && (view.throughSeq <= seq ||
-        view.versionSinceSeq !== undefined && view.versionSinceSeq <= seq && samePosition(view.workerSelection, value) &&
+      return presented === 'presented' && (!othersMayEdit || holdsAsMuch(view.workerSelection, value)) && (view.throughSeq <= seq ||
+        (othersMayEdit || view.versionSinceSeq !== undefined && view.versionSinceSeq <= seq && samePosition(view.workerSelection, value)) &&
         view.editState?.tableContext?.hasMultiCellSelection !== true);
     };
-    if (!await select({ anchor: selection.anchor, focus: selection.anchor })) return false;
+    // Each step waits behind the edits of others, so the way to a change takes one.
+    if (!await select(othersMayEdit ? { anchor: selection.focus, focus: selection.anchor } : { anchor: selection.anchor, focus: selection.anchor })) return false;
     const first = current.viewStore.getSnapshot().geometry;
-    let shown = first?.caret;
+    let shown = first?.caret ?? (othersMayEdit ? first?.selectionFocus : undefined);
     if (!first || !shown || !scroller.current || !host.current) return !requireGeometry;
-    if (selection.anchor.story !== selection.focus.story || selection.anchor.paraId !== selection.focus.paraId || selection.anchor.offset !== selection.focus.offset) {
+    if (!othersMayEdit && (selection.anchor.story !== selection.focus.story || selection.anchor.paraId !== selection.focus.paraId || selection.anchor.offset !== selection.focus.offset)) {
       if (!await select(preserveDirection ? selection : { anchor: selection.focus, focus: selection.anchor })) return false;
       const final = current.viewStore.getSnapshot().geometry;
       const start = final && samePagePlacement(first, final) ? shown : null;
@@ -258,10 +263,12 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     return revealSelection(current, { anchor: target.loc, focus: target.loc });
   }), [binding, controller, navigate, revealSelection]);
   /** Selects the first range a comment or revision anchors and scrolls its start into view; false when it does not exist. */
-  const scrollToReviewTarget = useCallback((target: DocxReviewTarget) => navigate(async current => {
-    const range = (await controller.read({ kind: 'reviewTarget', target }))?.ranges[0];
+  const scrollToReviewTarget = useCallback((target: DocxReviewTarget, found?: YrsStoryRange) => navigate(async current => {
+    const range = found ?? (await controller.read({ kind: 'reviewTarget', target }))?.ranges[0];
     if (!range || current !== binding()) return false;
-    return revealSelection(current, { anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end } });
+    return revealSelection(current, { anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end } },
+      // An empty paragraph at a page's end shows no caret to scroll to, but the change is selected.
+      undefined, found === undefined, undefined, false, undefined, found !== undefined);
   }), [binding, controller, navigate, revealSelection]);
   const scrollToRange = useCallback((range: DocxTextRange) => navigate(async (current, _check, overtaken) => {
     const target = await controller.read({ kind: 'textRangeTarget', range }).catch(() => null);
