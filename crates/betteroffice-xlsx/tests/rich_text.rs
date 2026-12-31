@@ -108,6 +108,68 @@ fn content_writes_do_not_restore_runs_after_undo_or_editing_back() {
 }
 
 #[test]
+fn an_emptied_cell_gets_its_runs_back_by_undo() {
+    let options = CalculationOptions::default();
+    for (col, text) in [(0, "Rich"), (3, "Inline")] {
+        let at = CellRef::new(0, col);
+        let runs = |workbook: &Workbook| {
+            let runs = workbook.cell_text_runs(SheetId(0), at);
+            runs.map(|runs| format!("{runs:?}"))
+        };
+        let mut workbook = Workbook::open(&source()).unwrap();
+        let opened = runs(&workbook);
+        assert!(opened.is_some());
+        for _ in 0..2 {
+            workbook.edit_cell(SheetId(0), at, "", options).unwrap();
+            assert_eq!(runs(&workbook), None);
+            workbook.undo(options).unwrap();
+            assert_eq!(runs(&workbook), opened);
+            let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+            assert_eq!(runs(&saved), opened);
+        }
+        workbook.redo(options).unwrap();
+        workbook.edit_cell(SheetId(0), at, text, options).unwrap();
+        assert_eq!(runs(&workbook), None, "typed again it is plain");
+    }
+}
+
+/// One person deletes, the other has nothing to undo, the first one undoes. A shared session
+/// shows no runs, but both save them.
+#[test]
+fn an_emptied_cell_is_saved_with_its_runs_after_an_undo_in_a_shared_session() {
+    let options = CalculationOptions::default();
+    let send = |from: &Workbook, to: &mut Workbook| {
+        let update = from.encode_diff_v1(&to.encode_state_vector_v1()).unwrap();
+        to.apply_update_v1(&update, options).unwrap();
+    };
+    let opened = Workbook::open(&source()).unwrap();
+    for (col, text) in [(0, "Rich"), (3, "Inline")] {
+        let at = CellRef::new(0, col);
+        let value = |workbook: &Workbook| {
+            let cell = workbook.model().sheets[0].cell(at);
+            cell.map_or(CellValue::Empty, |cell| cell.value.clone())
+        };
+        let mut one = Workbook::open_collaborative(&source(), 7).unwrap();
+        let mut other = Workbook::open_collaborative(&source(), 9).unwrap();
+        one.edit_cell(SheetId(0), at, "", options).unwrap();
+        send(&one, &mut other);
+        assert!(!other.undo(options).unwrap().applied);
+        assert_eq!(value(&other), CellValue::Empty);
+
+        one.undo(options).unwrap();
+        send(&one, &mut other);
+        for workbook in [&one, &other] {
+            assert_eq!(value(workbook), CellValue::Text { value: text.into() });
+            let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+            assert_eq!(
+                saved.cell_text_runs(SheetId(0), at),
+                opened.cell_text_runs(SheetId(0), at)
+            );
+        }
+    }
+}
+
+#[test]
 fn equal_input_noop_keeps_source_runs() {
     let mut workbook = Workbook::open(&source()).unwrap();
     let result = workbook
@@ -432,12 +494,34 @@ fn unknown_run_properties_keep_the_run_and_its_known_properties() {
 }
 
 #[test]
+fn formulas_read_a_cell_without_its_phonetic_text() {
+    let source = source_with(
+        concat!(
+            r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1"><f>LEN(A1)</f></c>"#,
+            r#"<c r="C1"><f>A1="企画"</f></c><c r="D1"><f>MATCH("企画",A1:A1,0)</f></c></row>"#,
+        ),
+        r#"<si><t>企画</t><rPh sb="0" eb="2"><t>キカク</t></rPh><phoneticPr fontId="1"/></si>"#,
+    );
+    let mut workbook = Workbook::open(&source).unwrap();
+    workbook.recalculate_all(CalculationOptions::default());
+    let value = |col| {
+        workbook.model().sheets[0]
+            .cell(CellRef::new(0, col))
+            .map(|cell| cell.value.clone())
+    };
+    assert_eq!(text_at(&workbook, 0), "企画");
+    assert_eq!(value(1), Some(CellValue::Number { value: 2.0 }));
+    assert_eq!(value(2), Some(CellValue::Bool { value: true }));
+    assert_eq!(value(3), Some(CellValue::Number { value: 1.0 }));
+}
+
+#[test]
 fn phonetic_runs_keep_the_base_runs() {
     let workbook = Workbook::open(&excel_source()).unwrap();
-    assert_eq!(text_at(&workbook, 3), "漢字かんじ");
+    assert_eq!(text_at(&workbook, 3), "漢字");
     assert_eq!(run_texts(&workbook, 3), ["漢", "字"]);
     assert_eq!(cell_runs(&workbook, 3)[0].style.bold, Some(true));
-    assert_eq!(text_at(&workbook, 6), "字じ");
+    assert_eq!(text_at(&workbook, 6), "字");
     assert_eq!(run_texts(&workbook, 6), ["字"]);
     let gothic = cell_runs(&workbook, 6);
     assert_eq!(gothic[0].style.name.as_deref(), Some("MS PGothic"));
@@ -678,10 +762,10 @@ fn rich_cells_carry_their_runs_on_the_screen_print_and_png_paths() {
 }
 
 #[test]
-fn the_phonetic_tail_is_covered_by_no_run() {
+fn the_phonetic_text_is_not_painted() {
     let workbook = Workbook::open(&display_source()).unwrap();
     let screen = workbook.display_list_for(SheetId(0), &SCREEN).unwrap();
-    let runs = text_runs(&screen, "漢字かんじ");
+    let runs = text_runs(&screen, "漢字");
     let spans: Vec<Vec<(u32, u32, Option<bool>)>> = runs
         .iter()
         .map(|runs| {

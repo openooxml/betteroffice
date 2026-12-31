@@ -224,7 +224,7 @@ export function usePeerlessShapeGestures(store: PeerlessViewStore | null, {
     return hit?.kind === 'shape' && !store.getSnapshot().editState.readOnly ? 'move' : 'default';
   }, [store, presentation, canvas, position]);
 
-  const cursorAt = (event: PointerEvent<HTMLElement>, geometry: ReturnType<typeof geometryCursor>): string => {
+  const cursorAt = (event: PointerEvent<HTMLElement>, geometry: string): string => {
     const handle = (event.target as HTMLElement).dataset?.pptxResize as ResizeHandle | undefined;
     return handle && RESIZE_HANDLES.includes(handle) ? resizeCursor(handle) : geometry;
   };

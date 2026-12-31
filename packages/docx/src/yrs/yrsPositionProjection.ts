@@ -1,4 +1,5 @@
 import { headerFooterStory } from './sessionInternals';
+import { tableAnchors, type TablePayload } from './storyPlainText';
 import type { YrsCellLoc, YrsLoc, YrsSession, YrsStorySegment } from './index';
 import type { PointPosition } from '../plugin-api';
 import {
@@ -101,6 +102,8 @@ export interface YrsProjectedTable extends YrsProjectedNode {
 export interface YrsProjectedCell {
   row: number;
   column: number;
+  /** The engine's column; `column` leaves out the grid columns a row skips, as the published cell boxes do. */
+  gridColumn: number;
   rowspan: number;
   colspan: number;
   story: string;
@@ -243,8 +246,8 @@ export class YrsPositionProjection {
       (candidate) =>
         candidate.row <= row &&
         row < candidate.row + candidate.rowspan &&
-        candidate.column <= column &&
-        column < candidate.column + candidate.colspan
+        candidate.gridColumn <= column &&
+        column < candidate.gridColumn + candidate.colspan
     );
     return cell?.start ?? null;
   }
@@ -535,6 +538,7 @@ export class YrsPositionProjection {
       ? (segment.payload.rows as Array<Record<string, unknown>>)
       : [];
     const occupied: boolean[][] = Array.from({ length: rows.length }, () => []);
+    const anchors = rows.length ? tableAnchors(segment.payload as unknown as TablePayload).anchors : [];
     const cells: YrsProjectedCell[] = [];
     let tableContentSize = 0;
     rows.forEach((rowPayload, rowIndex) => {
@@ -553,12 +557,14 @@ export class YrsPositionProjection {
           cellPayload.story ?? `${storyId}:t${tableIndex}:r${rowIndex}c${cellIndex}`
         );
         const cellStart = rowStart + 1 + rowContentSize;
-        const cellLoc: YrsCellLoc = { story: storyId, tableIndex, row: rowIndex, column };
+        const gridColumn = anchors[cells.length]?.column ?? column;
+        const cellLoc: YrsCellLoc = { story: storyId, tableIndex, row: rowIndex, column: gridColumn };
         const child = this.buildStory(childStory, cellStart + 1, depth + 1, cellLoc);
         const nodeSize = child.size + 2;
         cells.push({
           row: rowIndex,
           column,
+          gridColumn,
           rowspan,
           colspan,
           story: childStory,

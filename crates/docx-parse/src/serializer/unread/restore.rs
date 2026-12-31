@@ -1,0 +1,1610 @@
+//! What the model leaves out of a paragraph somebody edited, put back between the characters it
+//! stood between: the shared document says which of them are left, and in which paragraph.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+
+use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
+use crate::serializer::paragraph_ids::{S13StayedUnits, S13WrittenParagraph};
+
+use super::{CHANGES, holds_lone_mark};
+
+struct Element<'t, 'a> {
+    tag: &'t Tag<'a>,
+    span: Range<usize>,
+    parent: usize,
+}
+
+struct Paragraph<'t, 'a> {
+    xml: &'a str,
+    elements: Vec<Element<'t, 'a>>,
+}
+
+/// One character or object of a line.
+struct Piece {
+    span: Range<usize>,
+    /// The element that holds it: a `w:t`, or the object itself.
+    element: usize,
+    /// The run it stands in, for all but an object beside the runs.
+    run: Option<usize>,
+    /// How many units of the shared document it is; none for a page break, which stands elsewhere.
+    width: u32,
+}
+
+/// A paragraph with the characters and objects the model reads of it.
+struct Line<'t, 'a> {
+    paragraph: Paragraph<'t, 'a>,
+    pieces: Vec<Piece>,
+    /// The first unit of each piece.
+    starts: Vec<u32>,
+    width: u32,
+}
+
+/// A part of a paragraph the model leaves out.
+struct Gone {
+    span: Range<usize>,
+    /// How many fields that began ahead of it end in it, and how many go on behind it. One it holds
+    /// only a separator or code of does both.
+    closes: usize,
+    opens: usize,
+}
+
+#[derive(Default)]
+struct Edits {
+    put: BTreeMap<usize, String>,
+    /// Where a text that is cut in two begins to keep its spaces.
+    spaced: BTreeSet<usize>,
+}
+
+/// The written paragraphs that take what the model leaves out of `edited`, each a source paragraph
+/// with what the shared document says of its units. A field that stands in several parts comes back
+/// as it stood or not at all.
+pub(super) fn restored<'x>(
+    edited: &[(&str, &S13StayedUnits)],
+    written: impl Fn(S13WrittenParagraph) -> Option<&'x str>,
+    bound: impl Fn(&str) -> bool,
+) -> HashMap<S13WrittenParagraph, String> {
+    let mut texts: HashMap<S13WrittenParagraph, String> = HashMap::new();
+    for (_, stayed) in edited {
+        let own = S13WrittenParagraph::Source(stayed.ordinal);
+        for at in stayed.runs.iter().map(|run| run.paragraph).chain([own]) {
+            if let Some(xml) = written(at) {
+                texts.entry(at).or_insert_with(|| opened(xml));
+            }
+        }
+    }
+    let parsed: HashMap<_, _> = texts
+        .iter()
+        .filter_map(|(at, xml)| Some((*at, (xml.as_str(), tags(xml)?))))
+        .collect();
+    let lines: HashMap<_, _> = parsed
+        .iter()
+        .filter_map(|(at, (xml, tags))| Some((*at, Line::new(xml, tags, &[])?)))
+        .collect();
+    let mut edits: HashMap<S13WrittenParagraph, Edits> = HashMap::new();
+    // In the order of the source: two lines that were joined meet at one place.
+    let mut edited: Vec<_> = edited.to_vec();
+    edited.sort_by_key(|(_, stayed)| stayed.ordinal);
+    for (source, stayed) in edited {
+        put_back(source, stayed, &lines, &bound, &mut edits);
+    }
+    edits
+        .into_iter()
+        .map(|(at, edits)| (at, edits.apply(&texts[&at])))
+        .filter(|(_, line)| nests(line))
+        .collect()
+}
+
+/// Whether each element of `xml` ends under its own name, inside the one around it.
+fn nests(xml: &str) -> bool {
+    let mut open = Vec::new();
+    let ends = |tag: &Tag<'_>| match (tag.end, tag.empty) {
+        (true, _) => open.pop().as_deref() == Some(tag.name),
+        (false, empty) => {
+            if !empty {
+                open.push(tag.name.to_owned());
+            }
+            true
+        }
+    };
+    tags(xml).is_some_and(|tags| tags.iter().all(ends)) && open.is_empty()
+}
+
+/// `xml` with an end tag, when it is one tag.
+fn opened(xml: &str) -> String {
+    match xml.strip_suffix("/>") {
+        Some(open) if !open.contains('>') => format!("{}></w:p>", open.trim_end()),
+        _ => xml.to_owned(),
+    }
+}
+
+impl Edits {
+    fn apply(mut self, xml: &str) -> String {
+        for at in self.spaced {
+            self.put.insert(at, r#" xml:space="preserve""#.to_owned());
+        }
+        let mut output = String::with_capacity(xml.len() + 1024);
+        let mut cursor = 0;
+        for (at, put) in self.put {
+            output.push_str(&xml[cursor..at]);
+            output.push_str(&put);
+            cursor = at;
+        }
+        output.push_str(&xml[cursor..]);
+        output
+    }
+}
+
+/// Adds what `source` holds and the model leaves out to the edits of `lines`. Nothing is added where
+/// the characters of a line are not the ones the shared document counts, nor what is not `bound`.
+fn put_back(
+    source: &str,
+    stayed: &S13StayedUnits,
+    lines: &HashMap<S13WrittenParagraph, Line<'_, '_>>,
+    bound: &impl Fn(&str) -> bool,
+    edits: &mut HashMap<S13WrittenParagraph, Edits>,
+) -> Option<()> {
+    let source_tags = tags(source)?;
+    let left_out = Paragraph::new(source, &source_tags)?.left_out()?;
+    let spans: Vec<_> = left_out.iter().map(|gone| gone.span.clone()).collect();
+    let line = Line::new(source, &source_tags, &spans)?;
+    let counted = |run: &crate::serializer::paragraph_ids::S13StayedRun| {
+        let line = lines.get(&run.paragraph);
+        line.is_some_and(|line| line.width == run.width)
+    };
+    if line.width != stayed.width || !stayed.runs.iter().all(counted) {
+        return None;
+    }
+    let lines = Lines {
+        source: &line,
+        stayed,
+        written: lines,
+    };
+    let mut placed = Vec::new();
+    for parts in together(&left_out) {
+        let xml: String = (parts.iter())
+            .map(|gone| &source[gone.span.clone()])
+            .collect();
+        if !holds_lone_mark(&xml) && bound(&xml) {
+            placed.extend(lines.together(parts).unwrap_or_default());
+        }
+    }
+    // Characters keep their order, and so does what stood between them.
+    let mut last: HashMap<S13WrittenParagraph, usize> = HashMap::new();
+    let ordered = placed.iter().all(|(at, put): &(_, Put)| {
+        let last = last.entry(*at).or_insert_with(|| {
+            let put = edits.get(at).and_then(|edits| edits.put.last_key_value());
+            put.map_or(0, |(&at, _)| at)
+        });
+        std::mem::replace(last, put.at) <= put.at
+    });
+    if !ordered {
+        return None;
+    }
+    for (at, put) in placed {
+        let edits = edits.entry(at).or_default();
+        edits.put.entry(put.at).or_default().push_str(&put.xml);
+        edits.spaced.extend(put.space);
+    }
+    Some(())
+}
+
+/// The parts that go back together, those of one field or one by itself, without those of a field
+/// that another line begins or ends.
+fn together(left_out: &[Gone]) -> Vec<&[Gone]> {
+    let mut found = Vec::new();
+    let (mut from, mut open, mut whole) = (0, 0, true);
+    for (at, gone) in left_out.iter().enumerate() {
+        whole &= gone.closes <= open;
+        open = open.saturating_sub(gone.closes) + gone.opens;
+        if open == 0 {
+            if whole {
+                found.push(&left_out[from..=at]);
+            }
+            (from, whole) = (at + 1, true);
+        }
+    }
+    found
+}
+
+/// A piece of a written line.
+#[derive(Clone, Copy)]
+struct Live {
+    at: S13WrittenParagraph,
+    piece: usize,
+}
+
+struct Lines<'l, 't, 'a> {
+    source: &'l Line<'t, 'a>,
+    stayed: &'l S13StayedUnits,
+    written: &'l HashMap<S13WrittenParagraph, Line<'t, 'a>>,
+}
+
+impl Lines<'_, '_, '_> {
+    /// Where the source's piece at `index` stands now.
+    fn live(&self, index: usize) -> Option<Live> {
+        let unit = self.source.starts[index];
+        let runs = &self.stayed.runs;
+        let run = runs.iter().find(|run| (run.from..run.to).contains(&unit))?;
+        let piece = self.written[&run.paragraph].piece_at(run.at + unit - run.from)?;
+        Some(Live {
+            at: run.paragraph,
+            piece,
+        })
+    }
+
+    /// The first or the last character of the paragraph that holds the first or the last unit
+    /// left.
+    fn at_edge(&self, first: bool) -> Option<Live> {
+        let runs = &self.stayed.runs;
+        let run = if first { runs.first() } else { runs.last() };
+        let at = run?.paragraph;
+        let mut pieces = self.written[&at].pieces.iter();
+        let shown = |piece: &Piece| piece.width > 0;
+        let piece = if first {
+            pieces.position(shown)
+        } else {
+            pieces.rposition(shown)
+        };
+        Some(Live { at, piece: piece? })
+    }
+
+    /// The characters `gone` stood between.
+    fn neighbours(&self, gone: &Range<usize>) -> (usize, Option<usize>, Option<usize>) {
+        let pieces = &self.source.pieces;
+        let next = pieces.partition_point(|piece| piece.span.start < gone.start);
+        let left = (0..next).rev().find(|&at| pieces[at].width > 0);
+        let right = (next..pieces.len()).find(|&at| pieces[at].width > 0);
+        (next, left, right)
+    }
+
+    /// The changes and links around `gone`.
+    fn around(&self, gone: &Range<usize>) -> Option<Vec<usize>> {
+        let source = &self.source.paragraph;
+        let mut elements = source.elements.iter();
+        source.hosts(elements.position(|element| element.span.start == gone.start)?)
+    }
+
+    /// Whether the character `gone` stood ahead of shares more of the changes and links around it
+    /// than the one it stood behind.
+    fn leans_ahead(&self, gone: &Range<usize>) -> bool {
+        let (_, left, right) = self.neighbours(gone);
+        let around = self.around(gone).unwrap_or_default();
+        let shared = |at: Option<usize>| {
+            let within = |host: &&usize| at.is_some_and(|at| self.shows(**host, at));
+            around.iter().filter(within).count()
+        };
+        shared(right) > shared(left)
+    }
+
+    /// Whether the source's piece at `index` still stands in the changes and links it stood in, and
+    /// in no others.
+    fn undecided(&self, index: usize) -> bool {
+        let source = &self.source.paragraph;
+        let was = source.around(self.source.pieces[index].anchor());
+        self.live(index).is_some_and(|live| {
+            let line = &self.written[&live.at];
+            let now = line.paragraph.around(line.pieces[live.piece].anchor());
+            let same = |(&was, &now)| source.same_host(was, &line.paragraph, now);
+            was.len() == now.len() && was.iter().zip(&now).all(same)
+        })
+    }
+
+    /// The places of `parts`, one by itself or all of a field: around what the field shows, or all
+    /// beside one character when it shows nothing. `None` unless what it shows still stands side by
+    /// side, with nothing typed, deleted or decided there.
+    fn together(&self, parts: &[Gone]) -> Option<Vec<(S13WrittenParagraph, Put)>> {
+        let source = self.source;
+        let (first, last) = (parts.first()?, parts.last()?);
+        let between = first.span.end..last.span.start;
+        let mut shown = (source.pieces.iter().enumerate())
+            .filter(|(_, piece)| piece.width > 0 && between.contains(&piece.span.start))
+            .map(|(at, _)| at);
+        let from = shown.next();
+        if let Some(from) = from {
+            let to = shown.next_back().unwrap_or(from);
+            let units = source.starts[from]..source.starts[to] + source.pieces[to].width;
+            let mut runs = self.stayed.runs.iter();
+            runs.find(|run| run.from <= units.start && units.end <= run.to)?;
+            let mut shown = (from..=to).filter(|&at| source.pieces[at].width > 0);
+            shown.all(|at| self.undecided(at)).then_some(())?;
+        }
+        let leans_ahead = self.leans_ahead(&last.span);
+        let ahead = |gone: &Gone| match from {
+            Some(from) => gone.span.start < source.pieces[from].span.start,
+            None => leans_ahead,
+        };
+        let placed = |gone: &Gone| self.placed(&gone.span, ahead(gone), parts.len() > 1);
+        parts.iter().map(placed).collect()
+    }
+
+    /// The paragraph `gone` goes into, where in it, and what goes in there. It goes behind the
+    /// character it stood behind, or `ahead` of the one it stood ahead of, or beside the only one
+    /// of the two that is left. `None` when neither is left, not even an edge that no other line
+    /// was joined to, when nothing is left of what a change or link around it showed, and when one
+    /// of those was decided or taken away and it is a part of a `field`.
+    fn placed(
+        &self,
+        gone: &Range<usize>,
+        ahead: bool,
+        field: bool,
+    ) -> Option<(S13WrittenParagraph, Put)> {
+        let source = &self.source.paragraph;
+        let (next, left, right) = self.neighbours(gone);
+        let own = S13WrittenParagraph::Source(self.stayed.ordinal);
+        let around = self.around(gone)?;
+        if left.is_none() && right.is_none() {
+            // A change or link around it that holds something else too stands elsewhere now.
+            if self.stayed.joined_behind || !around.is_empty() {
+                return None;
+            }
+            let paragraph = &self.written.get(&own)?.paragraph;
+            let put = Put {
+                at: paragraph.elements[0].span.end - "</w:p>".len(),
+                xml: source.xml[gone.clone()].to_owned(),
+                space: None,
+            };
+            return Some((own, put));
+        }
+        let left_live = left.and_then(|at| Some((at, self.live(at)?)));
+        let right_live = right.and_then(|at| Some((at, self.live(at)?)));
+        let (neighbour, live, behind) = match (left_live, right_live) {
+            (Some(_), Some((right, live))) if ahead => (Some(right), live, false),
+            (Some((left, live)), _) => (Some(left), live, true),
+            (None, Some((right, live))) => (Some(right), live, false),
+            _ if left.is_none() && !self.stayed.joined_ahead => (None, self.at_edge(true)?, false),
+            _ if right.is_none() && !self.stayed.joined_behind => {
+                (None, self.at_edge(false)?, true)
+            }
+            _ => return None,
+        };
+        let hosts = self.hosts(&around, next, neighbour)?;
+        if field && hosts.iter().any(|host| host.standing.is_none()) {
+            return None;
+        }
+        let line = &self.written[&live.at];
+        let cut = line.cut(live.piece, behind);
+        let anchor = line.pieces[live.piece].anchor();
+        let put = line.put(cut, anchor, &hosts, live.at, &source.xml[gone.clone()])?;
+        Some((live.at, put))
+    }
+
+    /// Whether the source's piece at `at` is shown inside the change or link `host`.
+    fn shows(&self, host: usize, at: usize) -> bool {
+        let piece = &self.source.pieces[at];
+        let span = &self.source.paragraph.elements[host].span;
+        piece.width > 0 && span.contains(&piece.span.start)
+    }
+
+    /// Where the change or link `host` of the source stands around the character `live`.
+    fn stands(&self, host: usize, live: Live) -> Option<usize> {
+        let line = &self.written[&live.at];
+        let around = line.paragraph.around(line.pieces[live.piece].anchor());
+        let source = &self.source.paragraph;
+        let mut around = around.into_iter();
+        around.find(|&other| source.same_host(host, &line.paragraph, other))
+    }
+
+    /// The changes and links `around` something that stood ahead of the piece `next` as they stand
+    /// now: at its `neighbour`, or at the nearest character left of those they showed. Those that
+    /// were decided or taken away there say so. `None` when one of them shows nothing any more.
+    fn hosts(&self, around: &[usize], next: usize, neighbour: Option<usize>) -> Option<Vec<Host>> {
+        let source = &self.source.paragraph;
+        let count = self.source.pieces.len();
+        let mut hosts = Vec::new();
+        for &host in around {
+            let mut nearest = neighbour
+                .into_iter()
+                .chain(next..count)
+                .chain((0..next).rev())
+                .filter(|&at| self.shows(host, at));
+            let live = nearest.find_map(|at| self.live(at))?;
+            let line = &self.written[&live.at].paragraph;
+            let standing = self.stands(host, live);
+            let name = source.name(host);
+            // Another change of its kind there may be this one, written with other values.
+            if standing.is_none() && CHANGES.contains(&name) {
+                let anchor = self.written[&live.at].pieces[live.piece].anchor();
+                if line.around(anchor).iter().any(|&at| line.name(at) == name) {
+                    return None;
+                }
+            }
+            hosts.push(Host {
+                name: name.to_owned(),
+                standing: standing.map(|element| Standing {
+                    at: live.at,
+                    element,
+                    tag: line.open(element).to_owned(),
+                }),
+            });
+        }
+        Some(hosts)
+    }
+}
+
+/// A change or link around something the model leaves out.
+struct Host {
+    name: String,
+    standing: Option<Standing>,
+}
+
+/// The change or link in the written paragraph `at` that a [`Host`] is.
+struct Standing {
+    at: S13WrittenParagraph,
+    element: usize,
+    tag: String,
+}
+
+impl Piece {
+    /// The element whose surroundings are the piece's: its run, or itself.
+    fn anchor(&self) -> usize {
+        self.run.unwrap_or(self.element)
+    }
+}
+
+impl<'t, 'a> Line<'t, 'a> {
+    fn new(xml: &'a str, tags: &'t [Tag<'a>], left_out: &[Range<usize>]) -> Option<Self> {
+        let paragraph = Paragraph::new(xml, tags)?;
+        let pieces = paragraph.pieces(left_out)?;
+        let mut width = 0u32;
+        let mut starts = Vec::with_capacity(pieces.len());
+        for piece in &pieces {
+            starts.push(width);
+            width = width.checked_add(piece.width)?;
+        }
+        Some(Self {
+            paragraph,
+            pieces,
+            starts,
+            width,
+        })
+    }
+
+    fn piece_at(&self, unit: u32) -> Option<usize> {
+        let from = self.starts.partition_point(|start| *start < unit);
+        (from..self.pieces.len())
+            .take_while(|&at| self.starts[at] == unit)
+            .find(|&at| self.pieces[at].width > 0)
+    }
+
+    /// The place right behind the piece at `index`, or right ahead of it.
+    fn cut(&self, index: usize, behind: bool) -> Cut {
+        let piece = &self.pieces[index];
+        let beside = if behind {
+            self.pieces.get(index + 1)
+        } else {
+            index.checked_sub(1).map(|at| &self.pieces[at])
+        };
+        match (piece.run, beside) {
+            (Some(run), Some(beside)) if beside.run == Some(run) => {
+                let (left, right) = if behind {
+                    (piece, beside)
+                } else {
+                    (beside, piece)
+                };
+                self.between(run, left, right)
+            }
+            (Some(run), _) => {
+                let span = &self.paragraph.elements[run].span;
+                Cut::whole(if behind { span.end } else { span.start })
+            }
+            _ => Cut::whole(if behind {
+                piece.span.end
+            } else {
+                piece.span.start
+            }),
+        }
+    }
+
+    /// The place between two neighbouring pieces of `run`, which it cuts in two.
+    fn between(&self, run: usize, left: &Piece, right: &Piece) -> Cut {
+        let paragraph = &self.paragraph;
+        let element = &paragraph.elements[run];
+        let properties = paragraph.elements[run + 1..]
+            .iter()
+            .take_while(|inner| inner.span.start < element.span.end)
+            .find(|inner| inner.parent == run && inner.tag.name == "w:rPr")
+            .map_or("", |inner| &paragraph.xml[inner.span.clone()]);
+        let mut cut = Cut {
+            at: paragraph.elements[left.element].span.end,
+            close: "</w:r>".to_owned(),
+            open: format!("{}{properties}", paragraph.open(run)),
+            space: None,
+            splits: true,
+        };
+        if left.element == right.element {
+            let text = paragraph.elements[left.element].tag;
+            if !paragraph.open(left.element).contains("xml:space") {
+                cut.space = Some(text.range.end - ">".len());
+            }
+            cut.at = right.span.start;
+            cut.close = format!("</{}></w:r>", text.name);
+            let again = format!(r#"<{} xml:space="preserve">"#, text.name);
+            cut.open.push_str(&again);
+        }
+        cut
+    }
+
+    /// `inner` at `cut` beside the element `anchor`, inside those of `hosts` that still stand.
+    fn put(
+        &self,
+        cut: Cut,
+        anchor: usize,
+        hosts: &[Host],
+        own: S13WrittenParagraph,
+        inner: &str,
+    ) -> Option<Put> {
+        let paragraph = &self.paragraph;
+        let mut open = paragraph.hosts(anchor)?;
+        let wanted: Vec<_> = hosts
+            .iter()
+            .filter_map(|host| Some((host.name.as_str(), host.standing.as_ref()?)))
+            .collect();
+        let mut shared = open
+            .iter()
+            .zip(&wanted)
+            .take_while(|(open, (_, host))| host.at == own && host.element == **open)
+            .count();
+        let mut at = cut.at;
+        while open.len() > shared && !cut.splits {
+            let host = &paragraph.elements[open[open.len() - 1]];
+            if at == host.span.end - "</>".len() - host.tag.name.len() {
+                at = host.span.end;
+            } else if at == host.tag.range.end {
+                at = host.span.start;
+            } else {
+                break;
+            }
+            open.pop();
+        }
+        // Into the change or link itself where it begins or ends right there.
+        while !cut.splits && open.len() == shared {
+            let Some((_, host)) = wanted.get(shared).filter(|(_, host)| host.at == own) else {
+                break;
+            };
+            let element = &paragraph.elements[host.element];
+            if element.span.start == at && !element.tag.empty {
+                at = element.tag.range.end;
+            } else if element.span.end == at && !element.tag.empty {
+                at -= "</>".len() + element.tag.name.len();
+            } else {
+                break;
+            }
+            open.push(host.element);
+            shared += 1;
+        }
+        let mut xml = cut.close;
+        for host in open[shared..].iter().rev() {
+            xml.push_str(&format!("</{}>", paragraph.name(*host)));
+        }
+        for (_, host) in &wanted[shared..] {
+            xml.push_str(&host.tag);
+        }
+        let restored = hosts.iter().any(|host| {
+            host.standing.is_none() && matches!(host.name.as_str(), "w:del" | "w:moveFrom")
+        });
+        if restored {
+            xml.push_str(&no_longer_deleted(inner)?);
+        } else {
+            xml.push_str(inner);
+        }
+        for (name, _) in wanted[shared..].iter().rev() {
+            xml.push_str(&format!("</{name}>"));
+        }
+        for host in &open[shared..] {
+            xml.push_str(paragraph.open(*host));
+        }
+        xml.push_str(&cut.open);
+        let space = cut.space;
+        Some(Put { at, xml, space })
+    }
+}
+
+impl<'t, 'a> Paragraph<'t, 'a> {
+    fn new(xml: &'a str, tags: &'t [Tag<'a>]) -> Option<Self> {
+        let mut elements: Vec<Element<'t, 'a>> = Vec::new();
+        let mut open = Vec::new();
+        for tag in tags {
+            if tag.end {
+                let at: usize = open.pop()?;
+                elements[at].span.end = tag.range.end;
+                continue;
+            }
+            let parent = open.last().copied().unwrap_or(0);
+            if !tag.empty {
+                open.push(elements.len());
+            }
+            elements.push(Element {
+                tag,
+                span: tag.range.clone(),
+                parent,
+            });
+        }
+        (open.is_empty() && !elements.is_empty()).then_some(Self { xml, elements })
+    }
+
+    fn name(&self, at: usize) -> &'a str {
+        self.elements[at].tag.name
+    }
+
+    /// The start tag of the element `at`.
+    fn open(&self, at: usize) -> &'a str {
+        &self.xml[self.elements[at].tag.range.clone()]
+    }
+
+    /// The elements around `at`, from the paragraph's own children inwards.
+    fn around(&self, mut at: usize) -> Vec<usize> {
+        let mut around = Vec::new();
+        while at != 0 {
+            at = self.elements[at].parent;
+            if at != 0 {
+                around.push(at);
+            }
+        }
+        around.reverse();
+        around
+    }
+
+    /// The changes and links around `at`; `None` inside anything else, such as a control.
+    fn hosts(&self, at: usize) -> Option<Vec<usize>> {
+        let hosts = self.around(at);
+        let known =
+            |&at: &usize| CHANGES.contains(&self.name(at)) || self.name(at) == "w:hyperlink";
+        hosts.iter().all(known).then_some(hosts)
+    }
+
+    fn pieces(&self, left_out: &[Range<usize>]) -> Option<Vec<Piece>> {
+        let mut pieces = Vec::new();
+        let mut passed = 0;
+        for (at, element) in self.elements.iter().enumerate().skip(1) {
+            let start = element.span.start;
+            if start < passed || left_out.iter().any(|gone| gone.contains(&start)) {
+                continue;
+            }
+            let object = |end: usize, run: Option<usize>, width: u32| Piece {
+                span: start..end,
+                element: at,
+                run,
+                width,
+            };
+            let name = element.tag.name;
+            let end = element.span.end;
+            if self.name(element.parent) == "w:r" {
+                let run = Some(element.parent);
+                passed = end;
+                match name {
+                    "w:t" | "w:delText" => self.characters(at, &mut pieces)?,
+                    "w:br" => {
+                        let kind = attribute(element.tag, "w:type").map(|at| &self.xml[at]);
+                        let flows = matches!(kind, Some("page" | "column"));
+                        pieces.push(object(end, run, u32::from(!flows)));
+                    }
+                    "w:rPr" | "w:lastRenderedPageBreak" | "w:instrText" | "w:delInstrText" => {}
+                    // The mark of a note is not in its story.
+                    "w:footnoteRef" | "w:endnoteRef" => {}
+                    "w:fldChar" => return None,
+                    _ => pieces.push(object(end, run, 1)),
+                }
+                continue;
+            }
+            match name {
+                "w:r" if self.holds_field_mark(at) => {
+                    passed = self.field_end(at)??;
+                    pieces.push(object(passed, None, 1));
+                }
+                "w:r" | "w:hyperlink" | "w:smartTag" | "w:dir" | "w:bdo" => {}
+                name if CHANGES.contains(&name) => {}
+                "w:sdt" | "w:fldSimple" | "mc:AlternateContent" => {
+                    passed = end;
+                    pieces.push(object(end, None, 1));
+                }
+                name if name.starts_with("m:oMath") => {
+                    passed = end;
+                    pieces.push(object(end, None, 1));
+                }
+                _ => passed = end,
+            }
+        }
+        Some(pieces)
+    }
+
+    /// Adds each character of the text element `at` to `pieces`.
+    fn characters(&self, at: usize, pieces: &mut Vec<Piece>) -> Option<()> {
+        let element = &self.elements[at];
+        if element.tag.empty {
+            return Some(());
+        }
+        let mut start = element.tag.range.end;
+        let end = element.span.end - "</>".len() - element.tag.name.len();
+        if self.xml[start..end].contains('<') {
+            return None;
+        }
+        while start < end {
+            let rest = &self.xml[start..end];
+            let length = if rest.starts_with('&') {
+                rest.find(';')? + 1
+            } else {
+                rest.chars().next()?.len_utf8()
+            };
+            let text = unescaped(self.xml, start..start + length)?;
+            pieces.push(Piece {
+                span: start..start + length,
+                element: at,
+                run: Some(element.parent),
+                width: u32::try_from(text.encode_utf16().count()).ok()?,
+            });
+            start += length;
+        }
+        Some(())
+    }
+
+    /// The parts of this paragraph a document that others can have open leaves out: a field, a
+    /// formula or a change inside a change, and a change inside a link, each with the changes and
+    /// links that hold nothing else. Of a field whose beginning stands in a change, each run of
+    /// marks or code. `None` where a mark that stands in no change has no field in this paragraph.
+    fn left_out(&self) -> Option<Vec<Gone>> {
+        let mut found: Vec<Gone> = Vec::new();
+        // How many fields are open that the model does not read, and where the last part or a field
+        // it reads ends.
+        let (mut open, mut passed) = (0usize, 0);
+        for (at, element) in self.elements.iter().enumerate().skip(1) {
+            if element.span.start < passed {
+                continue;
+            }
+            let hosts = self.hosts(at);
+            let host = hosts.as_ref().and_then(|hosts| hosts.last());
+            let in_change = host.is_some_and(|&host| CHANGES.contains(&self.name(host)));
+            let gone = match element.tag.name {
+                "w:r" => match self.marks(at).next() {
+                    Some("begin") if !in_change => {
+                        passed = self.field_end(at)??;
+                        // One that ends in a change is not read as the file has it.
+                        self.xml[..passed].ends_with("</w:r>").then_some(())?;
+                        continue;
+                    }
+                    // The model drops code outside a field.
+                    Some(_) if open == 0 && !self.holds_field_mark(at) => continue,
+                    Some(_) if in_change || open > 0 && hosts.is_some() => self.field_part(at)?,
+                    Some(_) => return None,
+                    None => continue,
+                },
+                "w:fldSimple" if in_change => self.gone(element.span.clone())?,
+                name if in_change && name.starts_with("m:oMath") => {
+                    self.gone(element.span.clone())?
+                }
+                name if host.is_some() && CHANGES.contains(&name) => {
+                    if in_change && self.xml[element.span.clone()].contains("<w:sdt") {
+                        continue;
+                    }
+                    self.gone(element.span.clone())?
+                }
+                _ => continue,
+            };
+            passed = gone.span.end;
+            open = open.saturating_sub(gone.closes) + gone.opens;
+            found.push(gone);
+        }
+        let spans: Vec<_> = found.iter().map(|gone| gone.span.clone()).collect();
+        let pieces = self.pieces(&spans)?;
+        for (at, element) in self.elements.iter().enumerate().skip(1) {
+            let host = self.hosts(at).is_some()
+                && (CHANGES.contains(&element.tag.name) || element.tag.name == "w:hyperlink");
+            let inside = |gone: &Gone| element.span.contains(&gone.span.start);
+            let holds = found.iter().any(inside);
+            let mut starts = pieces.iter().map(|piece| piece.span.start);
+            if host && holds && !starts.any(|start| element.span.contains(&start)) {
+                let whole = self.gone(element.span.clone())?;
+                found.retain(|gone| !inside(gone));
+                found.push(whole);
+            }
+        }
+        found.sort_by_key(|gone| gone.span.start);
+        Some(found)
+    }
+
+    /// What the model leaves out in `span`, with the fields it holds only a part of.
+    fn gone(&self, span: Range<usize>) -> Option<Gone> {
+        let (mut closes, mut opens) = (0, 0);
+        for at in &self.elements {
+            if !span.contains(&at.span.start) {
+                continue;
+            }
+            match self.mark(at) {
+                Some("begin") => opens += 1,
+                Some("end") if opens > 0 => opens -= 1,
+                Some("end") => closes += 1,
+                Some("separate" | "code") if opens > 0 => {}
+                Some("separate" | "code") => (closes, opens) = (closes + 1, 1),
+                Some(_) => return None,
+                None => {}
+            }
+        }
+        Some(Gone {
+            span,
+            closes,
+            opens,
+        })
+    }
+
+    /// The kind of field character `element` is, or that it is the code of a field.
+    fn mark(&self, element: &Element<'_, '_>) -> Option<&'a str> {
+        match element.tag.name {
+            "w:fldChar" => {
+                let kind = attribute(element.tag, "w:fldCharType");
+                Some(kind.map_or("", |at| &self.xml[at]))
+            }
+            "w:instrText" | "w:delInstrText" => Some("code"),
+            _ => None,
+        }
+    }
+
+    /// The field characters and the code in the run `at`.
+    fn marks(&self, at: usize) -> impl Iterator<Item = &'a str> {
+        let end = self.elements[at].span.end;
+        let inner = self.elements[at + 1..].iter();
+        let inner = inner.take_while(move |inner| inner.span.start < end);
+        inner.filter_map(|inner| self.mark(inner))
+    }
+
+    /// The field the run `at` begins inside a change; where it does not end there, the rest of the
+    /// change, of which the model reads no more. For a run that goes on with a field, itself.
+    fn field_part(&self, at: usize) -> Option<Gone> {
+        let run = &self.elements[at];
+        if self.marks(at).next()? == "begin" {
+            if let Some(end) = self.field_end(at) {
+                return self.gone(run.span.start..end?);
+            }
+            let parent = &self.elements[run.parent];
+            let end = parent.span.end - "</>".len() - parent.tag.name.len();
+            let part = self.gone(run.span.start..end)?;
+            return (part.opens > 0 && part.closes == 0).then_some(part);
+        }
+        let bare = (self.elements[at + 1..].iter())
+            .take_while(|inner| inner.span.start < run.span.end)
+            .filter(|inner| inner.parent == at)
+            .all(|inner| inner.tag.name == "w:rPr" || self.mark(inner).is_some());
+        let begins = self.marks(at).any(|kind| kind == "begin");
+        (bare && !begins).then(|| self.gone(run.span.clone()))?
+    }
+
+    /// The end of the field the run `at` begins; `Some(None)` where it begins none, `None` where
+    /// the field does not end among the same runs.
+    fn field_end(&self, at: usize) -> Option<Option<usize>> {
+        let parent = self.elements[at].parent;
+        let end = self.elements[parent].span.end;
+        let mut depth = 0usize;
+        let mut begun = false;
+        let mut run = at;
+        for (index, mark) in self.elements.iter().enumerate().skip(at) {
+            if mark.span.start >= end {
+                break;
+            }
+            if mark.parent == parent {
+                if begun && depth == 0 {
+                    break;
+                }
+                run = index;
+            }
+            if mark.tag.name != "w:fldChar" {
+                continue;
+            }
+            match attribute(mark.tag, "w:fldCharType").map(|at| &self.xml[at]) {
+                Some("begin") => (depth, begun) = (depth + 1, true),
+                Some("end") => depth = depth.checked_sub(1)?,
+                Some("separate") if depth > 0 => {}
+                _ => return None,
+            }
+        }
+        if depth > 0 {
+            return None;
+        }
+        Some(begun.then_some(self.elements[run].span.end))
+    }
+
+    fn holds_field_mark(&self, run: usize) -> bool {
+        self.marks(run).any(|kind| kind != "code")
+    }
+
+    /// Whether `other` of `into` is the change or the link `host` of this paragraph.
+    fn same_host(&self, host: usize, into: &Paragraph<'_, '_>, other: usize) -> bool {
+        let value = |paragraph: &Paragraph<'_, '_>, at: usize, name: &str| {
+            let tag = paragraph.elements[at].tag;
+            attribute(tag, name).map(|at| unescaped(paragraph.xml, at))
+        };
+        self.name(host) == into.name(other)
+            && ["w:author", "w:date", "r:id", "w:anchor"]
+                .iter()
+                .all(|name| value(self, host, name) == value(into, other, name))
+    }
+}
+
+/// `inner`, which stood in a deletion that was rejected, with its text as text again. What stands
+/// in a deletion of its own stays deleted.
+fn no_longer_deleted(inner: &str) -> Option<String> {
+    let mut output = String::with_capacity(inner.len());
+    let mut cursor = 0;
+    let mut deleted = 0usize;
+    for tag in tags(inner)? {
+        let name = match tag.name {
+            "w:del" | "w:moveFrom" if tag.end => {
+                deleted = deleted.checked_sub(1)?;
+                continue;
+            }
+            "w:del" | "w:moveFrom" => {
+                deleted += usize::from(!tag.empty);
+                continue;
+            }
+            "w:delText" if deleted == 0 => "w:t",
+            "w:delInstrText" if deleted == 0 => "w:instrText",
+            _ => continue,
+        };
+        let at = tag.range.start + if tag.end { "</".len() } else { "<".len() };
+        output.push_str(&inner[cursor..at]);
+        output.push_str(name);
+        cursor = at + tag.name.len();
+    }
+    output.push_str(&inner[cursor..]);
+    Some(output)
+}
+
+/// A place in a paragraph, and the tags that end and begin again the run it lies in.
+struct Cut {
+    at: usize,
+    close: String,
+    open: String,
+    /// The end of the start tag of a text that has to keep its spaces now.
+    space: Option<usize>,
+    splits: bool,
+}
+
+/// What goes into the written paragraph, and where; see [`Cut::space`].
+struct Put {
+    at: usize,
+    xml: String,
+    space: Option<usize>,
+}
+
+impl Cut {
+    fn whole(at: usize) -> Self {
+        Self {
+            at,
+            close: String::new(),
+            open: String::new(),
+            space: None,
+            splits: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serializer::paragraph_ids::S13StayedRun;
+    use S13WrittenParagraph::{Inserted, Source};
+
+    const FIELD: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF a </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+
+    fn text(value: &str) -> String {
+        format!(r#"<w:r><w:t xml:space="preserve">{value}</w:t></w:r>"#)
+    }
+
+    fn change(name: &str, inner: &str) -> String {
+        format!(r#"<w:{name} w:id="4" w:author="Ada">{inner}</w:{name}>"#)
+    }
+
+    fn link(inner: &str) -> String {
+        format!(r#"<w:hyperlink w:anchor="a">{inner}</w:hyperlink>"#)
+    }
+
+    /// What goes into the first source line and the first new one, after each unit range of
+    /// `source` in `runs` came to stand at a place of one of them.
+    fn put_back(
+        (source, width): (&str, u32),
+        runs: &[(Range<u32>, S13WrittenParagraph, u32)],
+        written: &[(S13WrittenParagraph, &str, u32)],
+    ) -> [Option<String>; 2] {
+        put_back_joined((source, width), runs, written, [false, false])
+    }
+
+    /// [`put_back`] into a line that another was joined to, `[ahead, behind]` of it.
+    fn put_back_joined(
+        (source, width): (&str, u32),
+        runs: &[(Range<u32>, S13WrittenParagraph, u32)],
+        written: &[(S13WrittenParagraph, &str, u32)],
+        [joined_ahead, joined_behind]: [bool; 2],
+    ) -> [Option<String>; 2] {
+        let paragraph = |inner: &str| format!("<w:p>{inner}</w:p>");
+        let lines: Vec<_> = (written.iter())
+            .map(|(at, xml, width)| (*at, paragraph(xml), *width))
+            .collect();
+        let runs = runs.iter().map(|(units, paragraph, at)| S13StayedRun {
+            from: units.start,
+            to: units.end,
+            at: *at,
+            width: lines.iter().find(|line| line.0 == *paragraph).unwrap().2,
+            paragraph: *paragraph,
+        });
+        let stayed = S13StayedUnits {
+            ordinal: 0,
+            width,
+            runs: runs.collect(),
+            joined_ahead,
+            joined_behind,
+        };
+        let find = |at| lines.iter().find(|line| line.0 == at);
+        let source = paragraph(source);
+        let written = |at| find(at).map(|line| line.1.as_str());
+        let edited = [(source.as_str(), &stayed)];
+        let mut whole = restored(&edited, written, |_| true);
+        [Source(0), Inserted(0)].map(|at| {
+            let xml = whole.remove(&at)?;
+            Some(
+                xml.strip_prefix("<w:p>")?
+                    .strip_suffix("</w:p>")?
+                    .to_owned(),
+            )
+        })
+    }
+
+    #[test]
+    fn comes_back_at_its_place_after_typing_ahead_of_it() {
+        let known = |inner: &str| format!("{}{inner}{}", text("see "), text(" there"));
+        for (held, shown, width) in [
+            (change("ins", FIELD), String::new(), 0),
+            (change("ins", &known(FIELD)), change("ins", &known("")), 10),
+            (
+                change("ins", &known(&change("del", &text("x")))),
+                change("ins", &known("")),
+                10,
+            ),
+            (link(&change("ins", &text("x"))), String::new(), 0),
+            (
+                link(&known(&change("ins", &text("x")))),
+                link(&known("")),
+                10,
+            ),
+        ] {
+            let line = |head: &str, held: &str| format!("{}{held}{}", text(head), text(" tail"));
+            let now = line("New Head ", &shown);
+            assert_eq!(
+                put_back(
+                    (&line("Head ", &held), 10 + width),
+                    &[(0..10 + width, Source(0), 4)],
+                    &[(Source(0), &now, 14 + width)],
+                ),
+                [Some(line("New Head ", &held)), None]
+            );
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_field_in_two_changes_go_back_around_what_it_shows_or_not_at_all() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let code = r"<w:r><w:instrText> DATE </w:instrText></w:r>";
+        let begun = format!("{}{code}{}", mark("begin"), mark("separate"));
+        let opens = change("ins", &begun);
+        let closes = change("ins", &mark("end"));
+        let line = |parts: &[&str]| parts.concat();
+        let (may, next, head) = (text("May"), text("Next"), text("Head"));
+        let shows_may = line(&[&opens, &may, &closes]);
+        for (source, width, left, now, whole) in [
+            (
+                &shows_may,
+                3,
+                Some((0..3, 1)),
+                "XMay",
+                Some(line(&[&text("X"), &shows_may])),
+            ),
+            (&shows_may, 3, None, "June", None),
+            (&line(&[&closes, &next]), 4, Some((0..4, 1)), "XNext", None),
+            (&line(&[&head, &opens]), 4, Some((0..4, 0)), "HeadX", None),
+            (&closes, 0, None, "X", None),
+            (&opens, 0, None, "X", None),
+        ] {
+            let runs: Vec<_> = left
+                .map(|(units, at)| (units, Source(0), at))
+                .into_iter()
+                .collect();
+            let written = text(now);
+            let written = [(Source(0), written.as_str(), now.len() as u32)];
+            assert_eq!(
+                put_back((source, width), &runs, &written)[0],
+                whole,
+                "{source} {now}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deletion_inside_a_rejected_one_stays_deleted() {
+        let struck = |text: &str| format!("<w:r><w:delText>{text}</w:delText></w:r>");
+        let inner = change("del", &struck("w:delText b"));
+        let line = |parts: &[&str]| parts.concat();
+        let source = change("del", &line(&[&struck("a"), &inner, FIELD, &struck("c")]));
+        let now = format!("{}{}", text("a"), text("c"));
+        let written = [(Source(0), now.as_str(), 2)];
+        let put = put_back((&source, 2), &[(0..2, Source(0), 0)], &written);
+        let whole = line(&[&text("a"), &inner, FIELD, &text("c")]);
+        assert_eq!(put[0].as_deref(), Some(whole.as_str()));
+    }
+
+    #[test]
+    fn no_second_end_for_a_field_that_begins_outside_the_change() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let begun = format!("{}{}{}", mark("begin"), mark("separate"), text("1"));
+        let source = format!("{}{begun}{}", text("Page"), change("ins", &mark("end")));
+        let now = format!("{}{begun}{}", text("XPage"), mark("end"));
+        let written = [(Source(0), now.as_str(), 6)];
+        let put = put_back((&source, 5), &[(0..5, Source(0), 1)], &written);
+        assert_eq!(put, [None, None]);
+    }
+
+    #[test]
+    fn a_whole_bookmark_comes_back_and_no_field_without_its_code() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let bookmark = r#"<w:bookmarkStart w:id="8" w:name="whole"/><w:bookmarkEnd w:id="8"/>"#;
+        let held = change("ins", &format!("{FIELD}{bookmark}"));
+        let line = |head: &str, held: &str| format!("{}{held}", text(head));
+        let put = |source: &str, now: &str, width| {
+            let written = [(Source(0), now, width + 1)];
+            let [line, _] = put_back((source, width), &[(0..width, Source(0), 1)], &written);
+            // Parts at one place of a text leave empty runs between them.
+            line.map(|line| line.replace(&text(""), ""))
+        };
+        let whole = line("XHead", &held);
+        assert_eq!(put(&line("Head", &held), &text("XHead"), 4), Some(whole));
+        let code = "<w:r><w:instrText> DATE </w:instrText></w:r>";
+        let field = |code: &str, inner: &str| {
+            let [begin, separate, end] =
+                ["begin", "separate", "end"].map(|kind| change("ins", &mark(kind)));
+            format!("{begin}{code}{separate}{}{end}{inner}", text("May"))
+        };
+        // With its code plain, in a part of its own and beside a whole bookmark, but none of it with
+        // half of one, which takes nothing else of the line along.
+        let typed = |field: &str| Some(format!("{}{field}", text("X")));
+        let start = r#"<w:bookmarkStart w:id="8" w:name="half"/>"#;
+        let nested = |inner: &str| change("ins", &change("ins", inner));
+        for code in [code, &nested(code), &nested(&format!("{code}{bookmark}"))] {
+            let source = field(code, &held);
+            assert_eq!(put(&source, &text("XMay"), 3), typed(&source), "{code}");
+        }
+        let half = field(&nested(&format!("{start}{code}")), &held);
+        assert_eq!(put(&half, &text("XMay"), 3), Some(line("XMay", &held)));
+        let inner = format!("{}{}", nested(code), nested(&format!("{start}{FIELD}")));
+        assert_eq!(put(&field(&inner, ""), &text("XMay"), 3), None);
+    }
+
+    /// `{` begins a field, `|` separates it and `}` ends it, `=` is code, `_` a control that holds
+    /// some, and `*` half a bookmark;
+    /// `[ ]` stands for an insertion, `( )` for a deletion, and `< >` for one inside another.
+    fn drawn(line: &str) -> String {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let ins = r#"<w:ins w:id="4" w:author="Ada">"#;
+        let line = line.chars().map(|at| match at {
+            '{' => mark("begin"),
+            '|' => mark("separate"),
+            '}' => mark("end"),
+            '=' => "<w:r><w:instrText> = </w:instrText></w:r>".to_owned(),
+            '*' => r#"<w:bookmarkStart w:id="8" w:name="half"/>"#.to_owned(),
+            '_' => "<w:sdt><w:r><w:instrText> = </w:instrText></w:r></w:sdt>".to_owned(),
+            '[' => ins.to_owned(),
+            ']' => "</w:ins>".to_owned(),
+            '(' => r#"<w:del w:id="6" w:author="Bob">"#.to_owned(),
+            ')' => "</w:del>".to_owned(),
+            '<' => ins.repeat(2),
+            '>' => "</w:ins>".repeat(2),
+            at => text(&at.to_string()),
+        });
+        line.collect()
+    }
+
+    #[test]
+    fn a_field_in_several_parts_comes_back_as_it_stood_or_not_at_all() {
+        let units = |line: &str| line.chars().filter(char::is_ascii_alphanumeric).count() as u32;
+        let show = |line: &str| {
+            let line: String = line.chars().filter(|at| !"{|}=*<>".contains(*at)).collect();
+            line.replace("[]", "").replace("()", "")
+        };
+        // Its first and its last part in one line, as Word writes them, and an `X` typed in front of
+        // it, behind it, and between its letters.
+        for field in [
+            "[{=][|][x][}]",
+            "[{=]|[x][}]",
+            "[{=|][x][}]",
+            "[{][=][|][x][}]",
+            "[{=]|[12][}]",
+            "[{=][|][x](y)[}]",
+            "[{=][|]x[}]",
+            "[{=|]x[<=>}]",
+            "[{={=|]1[}]<=>[|]2[}]",
+            "[{=][{=][|1}][|][}]",
+            "[{=]<=>[|x}]",
+            "[{=][|]x}",
+            "[{=][|][}]",
+            "[{=]|[}]",
+        ] {
+            let inside = units(field);
+            let source = format!("A{field}B");
+            let shown = show(field);
+            for (at, now, whole) in [
+                (0, format!("XA{shown}B"), format!("XA{field}B")),
+                (1, format!("AX{shown}B"), format!("AX{field}B")),
+                (1 + inside, format!("A{shown}XB"), format!("A{field}XB")),
+                (2 + inside, format!("A{shown}BX"), format!("A{field}BX")),
+            ] {
+                let runs = [(0..at, Source(0), 0), (at..2 + inside, Source(0), at + 1)];
+                let runs: Vec<_> = runs.into_iter().filter(|run| !run.0.is_empty()).collect();
+                let written = [(Source(0), &*drawn(&now), 3 + inside)];
+                let [saved, _] = put_back((&drawn(&source), 2 + inside), &runs, &written);
+                // Behind the letter in front where it shows nothing.
+                let whole = match inside {
+                    0 if at == 1 => format!("A{field}XB"),
+                    _ => whole,
+                };
+                assert_eq!(saved, Some(drawn(&whole)), "{source} {at}");
+            }
+        }
+        // Something typed or deleted in what it shows, one of its changes decided, half a bookmark,
+        // and a part of it in another line.
+        for (source, runs, now) in [
+            ("A[{=]|[12][}]B", vec![(0..2, 0), (2..4, 3)], "A[1]X[2]B"),
+            ("A[{=]|[12][}]B", vec![(0..1, 0), (2..4, 1)], "A[2]B"),
+            ("A[{=]|[1][}]B", vec![(0..1, 0), (2..3, 1)], "AB"),
+            ("[A{=][|x}B]", vec![(0..3, 0)], "A[xB]"),
+            ("A[{=][|][x][}]B", vec![(0..3, 0)], "AxB"),
+            ("A({=|)(xy)(})B", vec![(0..4, 0)], "A(x)yB"),
+            ("A[{=][|][x][}]B", vec![(0..3, 0)], "A[(x)]B"),
+            ("A[{=*]|[x][}]B", vec![(0..3, 0)], "A[x]B"),
+            ("A[{]_[|x}]B", vec![(0..4, 0)], "A_[x]B"),
+            ("A[{=]", vec![(0..1, 1)], "XA"),
+            ("A[{=]<=>", vec![(0..1, 1)], "XA"),
+            ("<=>[|]x[}]B", vec![(0..2, 1)], "XxB"),
+            ("[|][x][}]B", vec![(0..2, 1)], "X[x]B"),
+            ("[}]B", vec![(0..1, 1)], "XB"),
+            ("<=>", vec![], "X"),
+        ] {
+            let runs: Vec<_> = (runs.into_iter())
+                .map(|(units, at)| (units, Source(0), at))
+                .collect();
+            let width = |line: &str| units(line) + u32::from(line.contains('_'));
+            let written = [(Source(0), &*drawn(now), width(now))];
+            let put = put_back((&drawn(source), width(source)), &runs, &written);
+            assert_eq!(put, [None, None], "{source} {now}");
+        }
+        // What stands whole beside a part of another field.
+        let written = [(Source(0), &*drawn("XAB"), 3)];
+        let source = drawn("A[{=|}]B[{=]");
+        let put = put_back((&source, 2), &[(0..2, Source(0), 1)], &written);
+        assert_eq!(put, [Some(drawn("XA[{=|}]B")), None]);
+        // Enter in front of it takes it along.
+        let cut = [
+            (Source(0), &*drawn("A"), 1),
+            (Inserted(0), &*drawn("[x]B"), 2),
+        ];
+        let runs = [(0..1, Source(0), 0), (1..3, Inserted(0), 0)];
+        let put = put_back((&drawn("A[{=]|[x][}]B"), 3), &runs, &cut);
+        assert_eq!(put, [None, Some(drawn("[{=]|[x][}]B"))]);
+    }
+
+    #[test]
+    fn a_part_inside_a_field_around_the_change_stays_out() {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let code = "<w:r><w:instrText> IF </w:instrText></w:r>";
+        let field = |inner: &str| format!("{}{code}{inner}{}", mark("begin"), mark("end"));
+        let held = change("ins", FIELD);
+        let shown = field(&format!("{}{}", mark("separate"), text("1")));
+        for inner in [
+            format!("{}{}", change("ins", &mark("separate")), text("1")),
+            format!("{held}{}{}", mark("separate"), text("1")),
+            format!("{}{held}{}", mark("separate"), text("1")),
+        ] {
+            let end = format!("{}{held}", text("."));
+            let source = format!("{}{}{end}", text("Page"), field(&inner));
+            let now = |held: &str| format!("{}{shown}{}{held}", text("XPage"), text("."));
+            let written = [(Source(0), &*now(""), 7)];
+            let put = put_back((&source, 6), &[(0..6, Source(0), 1)], &written);
+            assert_eq!(put, [Some(now(&held)), None], "{inner}");
+        }
+    }
+
+    #[test]
+    fn goes_with_its_neighbour_where_only_some_of_a_change_was_decided() {
+        let ins = |inner: &str| change("ins", inner);
+        let line = |parts: &[&str]| parts.concat();
+        let [a, b, c, x] = ["A", "B", "C", "x"].map(text);
+        type Units<'a> = &'a [(Range<u32>, u32)];
+        let all: Units<'_> = &[(0..2, 0)];
+        let deleted: Units<'_> = &[(0..1, 0), (2..3, 1)];
+        let typed: Units<'_> = &[(0..1, 0), (2..3, 2)];
+        for (source, width, left, now, whole) in [
+            // The first letter of an insertion accepted alone.
+            (
+                ins(&line(&[FIELD, &a, &b])),
+                2,
+                all,
+                line(&[&a, &ins(&b)]),
+                line(&[FIELD, &a, &ins(&b)]),
+            ),
+            // Beside another insertion of the same person and time.
+            (
+                line(&[&ins(&a), &ins(&line(&[FIELD, &b]))]),
+                2,
+                all,
+                line(&[&ins(&a), &b]),
+                line(&[&ins(&a), FIELD, &b]),
+            ),
+            // The letter behind it deleted: into what is left of its insertion, or ahead of what was
+            // typed between.
+            (
+                line(&[&a, &ins(&line(&[FIELD, &b, &c]))]),
+                3,
+                deleted,
+                line(&[&a, &ins(&c)]),
+                line(&[&a, &ins(&line(&[FIELD, &c]))]),
+            ),
+            (
+                line(&[&a, &ins(&line(&[FIELD, &b, &c]))]),
+                3,
+                typed,
+                line(&[&text("Ax"), &ins(&c)]),
+                line(&[&a, &ins(FIELD), &x, &ins(&c)]),
+            ),
+        ] {
+            let runs: Vec<_> = (left.iter())
+                .map(|(units, at)| (units.clone(), Source(0), *at))
+                .collect();
+            let units = left.iter().map(|(units, at)| at + units.len() as u32).max();
+            let written = [(Source(0), now.as_str(), units.unwrap())];
+            let put = put_back((&source, width), &runs, &written);
+            assert_eq!(put[0].as_deref(), Some(whole.as_str()), "{source} -> {now}");
+        }
+    }
+
+    #[test]
+    fn goes_beside_the_letters_it_stood_between_never_beside_the_same_words() {
+        let held = change("ins", FIELD);
+        let source = format!("{}{held}{}", text("no "), text("no "));
+        for (runs, now, whole) in [
+            (
+                vec![(3..6, Source(0), 0)],
+                text("no no "),
+                Some(format!("{held}{}", text("no no "))),
+            ),
+            (
+                vec![(0..3, Source(0), 3)],
+                text("no no "),
+                Some(format!("{}{held}", text("no no "))),
+            ),
+            (
+                vec![(0..3, Source(0), 0), (3..6, Source(0), 3)],
+                text("no no "),
+                Some(source.clone()),
+            ),
+            (
+                vec![(0..2, Source(0), 0), (4..6, Source(0), 2)],
+                text("noo no"),
+                None,
+            ),
+            (vec![], text("no no "), None),
+        ] {
+            assert_eq!(
+                put_back((&source, 6), &runs, &[(Source(0), &now, 6)]),
+                [whole, None]
+            );
+        }
+    }
+
+    #[test]
+    fn goes_with_the_letter_in_front_when_its_line_is_cut() {
+        let held = change("ins", FIELD);
+        let source = format!("{}{held}{}", text("Head "), text(" tail"));
+        for (cut, first, second) in [
+            (
+                2,
+                text("He"),
+                format!("{}{held}{}", text("ad "), text(" tail")),
+            ),
+            (5, format!("{}{held}", text("Head ")), text(" tail")),
+            (
+                7,
+                format!("{}{held}{}", text("Head "), text(" t")),
+                text("ail"),
+            ),
+        ] {
+            let bare = |line: &str| line.replace(&held, "");
+            let lines = [
+                (Source(0), bare(&first), cut),
+                (Inserted(0), bare(&second), 10 - cut),
+            ];
+            let written: Vec<_> = (lines.iter())
+                .map(|(at, xml, width)| (*at, xml.as_str(), *width))
+                .collect();
+            let runs = [(0..cut, Source(0), 0), (cut..10, Inserted(0), 0)];
+            let expected = [&first, &second].map(|line| line.contains(&held).then(|| line.clone()));
+            assert_eq!(put_back((&source, 10), &runs, &written), expected, "{cut}");
+        }
+    }
+
+    #[test]
+    fn stays_at_the_edge_of_its_line_while_a_letter_of_it_is_left() {
+        let held = link(&change("ins", &text("new")));
+        let (front, back) = (
+            format!("{held}{}", text("tail")),
+            format!("{}{held}", text("Head")),
+        );
+        for (source, runs, now, whole) in [
+            (
+                &front,
+                vec![(1..4, Source(0), 1)],
+                text("Xail"),
+                Some(format!("{held}{}", text("Xail"))),
+            ),
+            (
+                &back,
+                vec![(0..3, Source(0), 0)],
+                text("HeaX"),
+                Some(format!("{}{held}", text("HeaX"))),
+            ),
+            (&front, vec![], text("Next"), None),
+            (&back, vec![], text("Next"), None),
+        ] {
+            assert_eq!(
+                put_back((source, 4), &runs, &[(Source(0), &now, 4)]),
+                [whole, None]
+            );
+        }
+    }
+
+    #[test]
+    fn stays_out_of_a_joined_line_where_what_it_stood_beside_is_gone() {
+        let held = link(&change("ins", &text("new")));
+        let (front, back) = (
+            format!("{held}{}", text("CD")),
+            format!("{}{held}", text("AB")),
+        );
+        let left = [(1..2, Source(0), 1)];
+        let first = [(0..1, Source(0), 0)];
+        let line = [(Source(0), &*text("AD"), 2)];
+        for (source, runs, joined, whole) in [
+            (&back, &first, [false, true], None),
+            (&back, &first, [true, false], Some(text("AD") + &held)),
+            (&front, &left, [true, false], None),
+            (
+                &front,
+                &left,
+                [false, true],
+                Some(format!("{held}{}", text("AD"))),
+            ),
+        ] {
+            let put = put_back_joined((source, 2), runs, &line, joined);
+            assert_eq!(put, [whole, None], "{joined:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_nests_when_each_element_ends_inside_the_one_around_it() {
+        for (line, whole) in [
+            ("<w:p><w:ins><w:r/></w:ins><w:del></w:del></w:p>", true),
+            (
+                "<w:p><w:ins><w:hyperlink></w:ins></w:hyperlink></w:p>",
+                false,
+            ),
+            ("<w:p><w:ins></w:p>", false),
+            ("<w:p></w:ins></w:p>", false),
+            ("<w:p></w:p></w:p>", false),
+        ] {
+            assert_eq!(nests(line), whole, "{line}");
+        }
+    }
+
+    #[test]
+    fn stays_out_where_its_parts_would_change_places() {
+        let held = change("ins", FIELD);
+        let source = format!("{}{held}{}{held}", text("A"), text("B"));
+        let line = [(Source(0), &*text("AB"), 2)];
+        let whole = format!("{}{held}{}{held}", text("A"), text("B"));
+        let runs = [(0..2, Source(0), 0)];
+        assert_eq!(put_back((&source, 2), &runs, &line), [Some(whole), None]);
+        let turned = [(0..1, Source(0), 1), (1..2, Source(0), 0)];
+        assert_eq!(put_back((&source, 2), &turned, &line), [None, None]);
+    }
+
+    #[test]
+    fn a_line_that_shows_nothing_keeps_it_as_long_as_the_line_is_there() {
+        let held = link(&change("ins", &text("new")));
+        for (now, width) in [(String::new(), 0), (text("X"), 1)] {
+            assert_eq!(
+                put_back((&held, 0), &[], &[(Source(0), &now, width)]),
+                [Some(format!("{now}{held}")), None]
+            );
+        }
+        assert_eq!(
+            put_back((&held, 0), &[], &[(Inserted(0), "", 0)]),
+            [None, None]
+        );
+        // In a change that holds a page break beside it.
+        let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+        for held in [FIELD, &change("ins", &text("new"))] {
+            let source = change("del", &format!("{page}{held}"));
+            let put = put_back((&source, 0), &[], &[(Source(0), &text("X"), 1)]);
+            assert_eq!(put, [None, None], "{source}");
+        }
+    }
+
+    #[test]
+    fn a_part_with_a_mark_that_may_stand_elsewhere_stays_out() {
+        for mark in [
+            r#"<w:r><w:br w:type="page"/></w:r>"#,
+            r#"<w:r><w:commentReference w:id="3"/></w:r>"#,
+            r#"<w:permEnd w:id="7"/>"#,
+            r#"<w:moveToRangeEnd w:id="9"/>"#,
+            "<w:r><w:footnoteRef/></w:r>",
+            "<w:r><w:endnoteRef/></w:r>",
+            r#"<w:bookmarkStart w:id="8" w:name="half"/>"#,
+            r#"<w:bookmarkEnd w:id="8"/>"#,
+        ] {
+            let held = change("ins", &change("del", &format!("{}{mark}", text("x"))));
+            let source = format!("{}{held}", text("Head"));
+            let now = text("XHead");
+            assert_eq!(
+                put_back(
+                    (&source, 4),
+                    &[(0..4, Source(0), 1)],
+                    &[(Source(0), &now, 5)]
+                ),
+                [None, None],
+                "{mark}"
+            );
+        }
+    }
+
+    #[test]
+    fn follows_the_decision_about_its_change() {
+        let known = |inner: &str| format!("{}{inner}{}", text("see "), text(" there"));
+        let all = [(0..10, Source(0), 0)];
+        let shown = known("");
+        for source in [
+            change("ins", &known(FIELD)),
+            change("del", &known(FIELD).replace("w:t", "w:delText")),
+        ] {
+            assert_eq!(
+                put_back((&source, 10), &all, &[(Source(0), &shown, 10)]),
+                [Some(known(FIELD)), None]
+            );
+        }
+        let source = format!("{}{}", text("Head"), change("ins", &known(FIELD)));
+        let head = text("Head");
+        assert_eq!(
+            put_back(
+                (&source, 14),
+                &[(0..4, Source(0), 0)],
+                &[(Source(0), &head, 4)]
+            ),
+            [None, None]
+        );
+    }
+
+    #[test]
+    fn cuts_a_run_the_writer_joined_and_counts_as_the_shared_document_does() {
+        let held = change("ins", FIELD);
+        let source = format!("{}{held}{}", text("A&amp;\u{1F600}"), text(" tail"));
+        let now = format!(
+            r#"<w:r><w:rPr><w:b/></w:rPr><w:t>{}</w:t></w:r>"#,
+            "A&amp;\u{1F600} tail"
+        );
+        let part = |value: &str| {
+            format!(r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">{value}</w:t></w:r>"#)
+        };
+        let whole = format!("{}{held}{}", part("A&amp;\u{1F600}"), part(" tail"));
+        for (width, expected) in [(9, Some(whole)), (8, None)] {
+            assert_eq!(
+                put_back(
+                    (&source, width),
+                    &[(0..9, Source(0), 0)],
+                    &[(Source(0), &now, 9)]
+                ),
+                [expected, None]
+            );
+        }
+    }
+}

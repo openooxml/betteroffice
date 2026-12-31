@@ -1,3 +1,4 @@
+import { docxInputText } from '../../../../../../shared/docxText';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { resolveImageLayoutAttrs, type ImageLayoutCurrentAttrs, type ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { EndnoteProperties, FootnoteProperties } from '@betteroffice/docx/types/document';
@@ -12,13 +13,14 @@ import { ParagraphSpacingDialog, type ParagraphSpacingData } from '../../dialogs
 import type { DocxDeferredCommand } from '../../../commands/createDocxCommandStore';
 import { PageSetupDialog } from '../../dialogs/PageSetupDialog';
 import { SplitCellDialog } from '../../dialogs/SplitCellDialog';
-import { TablePropertiesDialog, type TableProperties } from '../../dialogs/TablePropertiesDialog';
+import { TablePropertiesDialog, type TableProperties, type TableSizeChange, type TableSizes } from '../../dialogs/TablePropertiesDialog';
 import type { DocxCommandResult, DocxImageTransform } from '../../../commands/types';
 import { WatermarkDialog } from '../../dialogs/WatermarkDialog';
 import { imageWrapTarget } from '../hooks/useDocxCommands';
 import { yrsImageTransformForProjectedNode } from '../yrsCommands';
 import { useWorkerQuery } from './useWorkerQuery';
 import { useWorkerPageSetupControls, useWorkerWatermarkControls } from './workerPropertyControls';
+import { selectedUnits } from './selection';
 import { applyWorkerProperty, readWorkerSection, type WorkerPropertyQuery, type WorkerShellController } from './workerProperties';
 
 export function imageWrapTargetFromAttrs(attrs: Readonly<Record<string, unknown>> | null | undefined): ImageLayoutTarget | null {
@@ -45,7 +47,7 @@ export function buildImageTransformPatch(currentAttrs: Readonly<Record<string, u
   return { transform: yrsImageTransformForProjectedNode({ kind: 'image', attrs: currentAttrs }, action) };
 }
 
-type WorkerLink = { query: WorkerPropertyQuery; initialData: HyperlinkData; targetSelection: DocxCommandSelection; replaceText: boolean };
+type WorkerLink = { query: WorkerPropertyQuery; initialData: HyperlinkData; targetSelection: DocxCommandSelection; replaceText: boolean; holdsPageNumber: boolean };
 
 /** One unit within a paragraph: the only shape that can be an object, though one ordinary character also matches and the worker answers it with null. */
 function selectsOneUnit(selection: DocxCommandSelection) {
@@ -72,10 +74,10 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     apply(rows: number, columns: number): Promise<DocxCommandResult> } | null>(null);
   const openSplitCell = useCallback((defaults: { initialRows: number; initialCols: number; minRows: number; minCols: number },
     apply: (rows: number, columns: number) => Promise<DocxCommandResult>) => { setSplit({ defaults, apply }); }, []);
-  const [tableProps, setTableProps] = useState<{ initial: TableProperties;
-    apply(props: TableProperties): Promise<DocxCommandResult> } | null>(null);
+  const [tableProps, setTableProps] = useState<{ initial: TableProperties; sizes: TableSizes;
+    apply(props: TableProperties, change?: TableSizeChange): Promise<DocxCommandResult> } | null>(null);
   const openTableProperties = useCallback((initial: TableProperties,
-    apply: (props: TableProperties) => Promise<DocxCommandResult>) => { setTableProps({ initial, apply }); }, []);
+    apply: (props: TableProperties, change?: TableSizeChange) => Promise<DocxCommandResult>, sizes: TableSizes) => { setTableProps({ initial, apply, sizes }); }, []);
   const report = (error: unknown) => props.onError?.(error instanceof Error ? error : new Error(String(error)));
   useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setParagraphSpacing(null);
     return () => { linkRequest.current++; }; },
@@ -117,7 +119,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const text = await controller.readAt({ kind: 'rawSelectionInfo', selection: targetSelection }, query.version);
     const collapsed = selection.anchor.paraId === selection.focus.paraId && selection.anchor.offset === selection.focus.offset;
     return { query, initialData: { url: hyperlink?.href, tooltip: hyperlink?.tooltip ?? undefined, displayText: text.selectedText },
-      targetSelection, replaceText: range.start.paraId === range.end.paraId && (collapsed || hyperlink !== null) };
+      targetSelection, replaceText: range.start.paraId === range.end.paraId && (collapsed || hyperlink !== null),
+      holdsPageNumber: range.start.paraId === range.end.paraId && selectedUnits(text) !== text.selectedText };
   };
   const openLink = async () => {
     if (link) return { ok: true, status: 'opened' } as const;
@@ -130,7 +133,7 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
   };
   const openNotes = async () => {
     try {
-      const query = await readWorkerSection(controller);
+      const query = await readWorkerSection(controller, { atCaret: false });
       if (query.value?.kind !== 'section') throw new Error('Note properties are unavailable');
       setNotes(query);
     } catch (error) { report(error); }
@@ -140,12 +143,17 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const hyperlink = data ? { href: data.bookmark ? `#${data.bookmark}` : data.url ?? '', ...(data.tooltip ? { tooltip: data.tooltip } : {}) } : null;
     const { anchor, focus } = opened.targetSelection;
     const collapsed = anchor.paraId === focus.paraId && anchor.offset === focus.offset;
-    const displayText = data && opened.replaceText ? data.displayText || (collapsed ? hyperlink?.href : undefined) || undefined : undefined;
+    const keepsText = opened.holdsPageNumber && data?.displayText?.trim() === opened.initialData.displayText?.trim();
+    const label = data && opened.replaceText && !keepsText ? data.displayText || (collapsed ? hyperlink?.href : undefined) : undefined;
+    const clean = docxInputText(label ?? '');
+    const displayText = clean ? label : undefined;
     if (!await applyWorkerProperty(controller, opened.query, { kind: 'setHyperlink', payload: { selection: opened.targetSelection,
       hyperlink, displayText, expectVersion: opened.query.version } }, props.onError)) return false;
     if (data) {
       const range = opened.query.value.range;
-      const end = { story: range.story, ...(displayText ? { ...range.start, offset: range.start.offset + displayText.length } : range.end) };
+      const source = opened.initialData.displayText ?? '';
+      const retained = docxInputText(source) === source ? clean : displayText;
+      const end = { story: range.story, ...(retained ? { ...range.start, offset: range.start.offset + retained.length } : range.end) };
       await controller.submit({ kind: 'select', payload: { selection: { anchor: end, focus: end } } });
     }
     return true;
@@ -231,8 +239,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
       {notes?.value?.kind === 'section' && <FootnotePropertiesDialog isOpen onClose={() => setNotes(null)} onApply={applyNotes}
         footnotePr={notes.value.properties.footnotePr} endnotePr={notes.value.properties.endnotePr} />}
       {tableProps && <TablePropertiesDialog isOpen onClose={() => setTableProps(null)}
-        currentProps={tableProps.initial as Record<string, unknown>}
-        onApply={(props) => { void tableProps.apply(props); setTableProps(null); }} />}
+        currentProps={tableProps.initial as Record<string, unknown>} currentSizes={tableProps.sizes}
+        onApply={(props, change) => { void tableProps.apply(props, change); setTableProps(null); }} />}
       {split && <SplitCellDialog isOpen onClose={() => setSplit(null)} initialRows={split.defaults.initialRows}
         initialCols={split.defaults.initialCols} minRows={split.defaults.minRows} minCols={split.defaults.minCols}
         onApply={(rows, columns) => { void split.apply(rows, columns); setSplit(null); }} />}

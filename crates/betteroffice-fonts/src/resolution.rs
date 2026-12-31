@@ -320,12 +320,23 @@ pub fn resolve_last_resort_face(
     resolve_last_resort_choice(family, bold, italic, office).face
 }
 
+/// Whether Calibri's face draws `family` by its widths. Word's Arial then stands behind it for arrows and box lines.
+pub(crate) fn calibri_stands_in(family: &str) -> bool {
+    catalog()
+        .width_matched_substitutes
+        .get(&key(family))
+        .is_some_and(|matched| matched.family == "Calibri")
+}
+
 pub fn resolve_glyph_fallback_face(
     family: &str,
     bold: bool,
     italic: bool,
     office: LastResortOffice,
 ) -> Option<&'static BundledFontFace> {
+    if office == LastResortOffice::Word && calibri_stands_in(family) {
+        return resolve_metric_compat_face("Arial", bold, italic);
+    }
     let primary = resolve_metric_compat_face(family, bold, italic);
     let face = primary.unwrap_or_else(|| resolve_base_face(family, bold, italic, office, false));
     if !catalog().glyph_fallback_families.contains(&face.family) {

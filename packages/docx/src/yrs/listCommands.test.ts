@@ -243,7 +243,7 @@ test('worker: a paragraph moved to another list by a paragraph-attribute write l
   expect(level.listLevelIndents).toBe(true);
 }, TIMEOUT);
 
-test('worker: one toggle over plain paragraphs asks the engine for a list once and for each style once', async () => {
+test('worker: a toggle asks the engine once for plain paragraphs, for each list level and for each style', async () => {
   const arm = await openCommandEngine(undefined, {
     bytes: listDocument('C', { isolated: true, after: ['Third plain QA', 'Fourth plain QA', 'Fifth plain QA', 'Sixth plain QA'] }),
     clientId: ++clientId,
@@ -260,15 +260,18 @@ test('worker: one toggle over plain paragraphs asks the engine for a list once a
   };
   const ensured = counted('ensureListDefinition');
   const styled = counted('paragraphStyleNumbers');
-  const toggle = () => expect(execute(arm, command(arm, 'toggleList', { selection: {
+  const toggle = (kind: 'bullet' | 'numbered') => expect(execute(arm, command(arm, 'toggleList', { selection: {
     anchor: { story: 'body', paraId: first.paraId, offset: 0 },
     focus: { story: 'body', paraId: last.paraId, offset: last.text.length },
-  }, kind: 'bullet' }))).toMatchObject({ status: 'applied' });
-  toggle();
+  }, kind }))).toMatchObject({ status: 'applied' });
+  toggle('bullet');
   const on = paragraphs();
-  toggle();
-  const styles = new Set(on.map(entry => entry.properties.pStyle)).size;
   expect(ensured()).toBe(1);
+  toggle('numbered');
+  expect(ensured()).toBe(3);
+  toggle('numbered');
+  const styles = new Set(on.map(entry => entry.properties.pStyle)).size;
+  expect(ensured()).toBe(3);
   expect(styled()).toBe(styles);
   expect(new Set(on.map(entry => createdListKey(entry.properties))).size).toBe(1);
   expect(on.every(entry => createdListKey(entry.properties) !== undefined)).toBe(true);

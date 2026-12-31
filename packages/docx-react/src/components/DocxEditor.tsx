@@ -47,7 +47,6 @@ import {
   extractTrackedChangesFromYrs,
   loadRustDisplayListQueryEngine,
   yrsIdToNumericId,
-  type TrackedChangesResult,
 } from '@betteroffice/docx/layout/render';
 
 import { cn } from '../lib/utils';
@@ -120,7 +119,9 @@ import { useHeaderFooterEditing } from './DocxEditor/hooks/useHeaderFooterEditin
 import type { PartEditTarget } from './DocxEditor/partEdit';
 import { useDocumentLoader } from './DocxEditor/hooks/useDocumentLoader';
 import { useCompatibilityWarm, useYrsCoreSession } from './DocxEditor/hooks/useYrsCoreSession';
-import { useHostProposalRevisions } from './DocxEditor/hooks/useHostProposalRevisions';
+import { useHostProposalRevisions, useSidebarProjection } from './DocxEditor/hooks/useHostProposalRevisions';
+import { countsForSidebarAutoOpen } from './DocxEditor/internals/sidebarAutoOpen';
+import { trackedChangeRevisionId } from './DocxEditor/internals/trackedChangeCardId';
 import {
   useDocxEnginePrewarm,
   useDocxEnginePrewarmOnBytes,
@@ -240,16 +241,16 @@ export interface DocxErrorInfo {
  * DocxEditor props
  */
 export interface DocxEditorBaseProps extends DocxEditorPluginProps {
-  /** Document data — ArrayBuffer, Uint8Array, Blob, or File */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Use {@link file}. */
   documentBuffer?: DocxInput | null;
-  /** Alias of {@link documentBuffer}, which wins when both are set. */
+  /** Document data as an ArrayBuffer, Uint8Array, Blob or File. {@link documentBuffer} takes precedence. */
   file?: DocxInput | null;
   /**
    * Preload the editing engine on mount. Off by default.
    * @experimental
    */
   experimentalPrewarm?: boolean;
-  /** Pre-parsed document (alternative to documentBuffer) */
+  /** Pre-parsed document (alternative to {@link file}) */
   document?: Document | null;
   /**
    * Callback when document is saved. `info.keptUnchanged` counts paragraphs the save wrote as
@@ -530,9 +531,9 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   /**
    * onReady is called once per document after its first page has painted, on a later turn, with
    * the api the ref exposes, and never after the editor has unmounted or the file has changed.
-   * A `previewFirstPage` preview does not count as that paint.
+   * A `previewFirstPage` preview does not count as that paint. A returned function runs once, when another file opens or the editor unmounts.
    */
-  onReady?: (api: DocxEditorRef) => void;
+  onReady?: ((api: DocxEditorRef) => void | (() => void)) | ((api: DocxEditorRef) => void);
   /**
    * Unmanaged overlay content, drawn under managed plugin overlays.
    * @deprecated Contribute an `overlay` through `plugins` instead.
@@ -551,9 +552,9 @@ export interface DocxEditorBaseProps extends DocxEditorPluginProps {
   pluginRenderedDomContext?: RenderedDomContext | null;
   /** Custom logo/icon for the title bar */
   renderLogo?: () => ReactNode;
-  /** Document name shown in the title bar */
+  /** @deprecated Available through 0.x, planned for removal in 1.0.0. Use {@link fileName}. */
   documentName?: string;
-  /** Alias of {@link documentName}, which wins when both are set. */
+  /** Document name shown in the title bar. {@link documentName} takes precedence. */
   fileName?: string;
   /** Callback when document name changes */
   onDocumentNameChange?: (name: string) => void;
@@ -630,6 +631,8 @@ export interface DocxEditorRef {
   getEditorRef: () => PagedEditorRef | null;
   /** Commits accepted input and selection; waits for active IME composition. */
   flushPendingInput: () => Promise<void>;
+  /** Flushes pending input and returns the current edit version. */
+  version(): Promise<string>;
   /**
    * Flushes pending input, then reads paragraph texts with the version they were read at. Build
    * edit targets and `expectVersion` from this result.
@@ -683,6 +686,8 @@ export interface DocxEditorRef {
   withdrawProposals: (request: DocxProposalWithdrawRequest) => Promise<DocxProposalResult>;
   /** Flushes pending input, then reads the proposals of the loaded document. */
   getProposals: () => Promise<DocxProposalSnapshot>;
+  /** Reads proposals and their document and preview versions together. */
+  readProposals(): Promise<DocxProposalSnapshot & { ok: true }>;
   /**
    * Flushes pending input, then lists the document's content controls with the version they were
    * read at. Fill text controls with `setContentControlText` steps through {@link applyEdits}.
@@ -778,6 +783,11 @@ export interface DocxEditorRef {
   openPrintPreview: () => void;
   /** Print the document directly */
   print: () => void;
+  /**
+   * Update the page numbers in the table of contents as one undoable edit. `skipped` holds the
+   * text of the lines with a number that was not updated.
+   */
+  refreshPageNumbers: () => Promise<{ ok: true; changed: number; skipped?: string[] } | { ok: false; reason: 'read-only' | 'suggesting' | 'no-source' | 'no-layout' | 'unsettled' | 'unsupported' }>;
   /** Load a pre-parsed document programmatically */
   loadDocument: (doc: Document) => void;
   /** Load a DOCX buffer programmatically (ArrayBuffer, Uint8Array, Blob, or File) */
@@ -861,6 +871,8 @@ export interface DocxEditorRef {
   onSearchChange: (listener: (state: DocxSearchState | null) => void) => () => void;
   /** Reads the current caret or selection, returning null when there is no selection. */
   readSelectionInfo: () => Promise<DocxSelectionInfo | null>;
+  /** Collapses the selection at its focus without moving keyboard focus. */
+  clearSelection(): Promise<void>;
   /** Finds paragraphs containing one unique occurrence of the query. */
   findParagraphs: (query: string, options?: { caseSensitive?: boolean; limit?: number }) => Promise<DocxParagraphMatch[]>;
   /** Selects and reveals a paragraph, optionally flashing its text. */
@@ -952,18 +964,6 @@ function displayRangeToYrsRange(
   };
 }
 
-/** Sidebar anchor keys of host proposals' revisions, which never open the sidebar themselves. */
-function proposalAnchorKeys(session: YrsSession | null): Set<string> {
-  const keys = new Set<string>();
-  const worker = session && hasEditorWorkerProposalRounds(session) ? registeredWorkerProposalAuthority(session)?.snapshot() : null;
-  for (const proposal of [...(session?.getProposals().proposals ?? []), ...(worker?.proposals ?? [])]) {
-    for (const revisionId of proposal.revisionIds) {
-      keys.add(`revision-${yrsIdToNumericId(revisionId)}`);
-    }
-  }
-  return keys;
-}
-
 function yrsStoryOffset(session: YrsSession, loc: YrsLoc): number {
   return session.locateParagraph(loc.story, loc.paraId).start + loc.offset;
 }
@@ -976,6 +976,7 @@ function yrsStoryOffset(session: YrsSession, loc: YrsLoc): number {
 // `@betteroffice/docx/docx` so React + Vue share the same
 // pre-serialization range-marker injection.
 
+import { documentPageCount } from './DocxEditor/hooks/documentPageCount';
 import { getInitialSectionProperties } from './DocxEditor/internals/documentSetup';
 import {
   EMPTY_ANCHOR_POSITIONS,
@@ -1016,8 +1017,9 @@ function DocxSyncApiRefusal(props: Pick<DocxEditorProps, 'onError' | 'className'
   return <div dir="ltr" role="alert" className={props.className} style={props.style}>{error.message}</div>;
 }
 
-const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function LegacyDocxEditor(
+const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(function LegacyDocxEditor(
   {
+    [LEGACY_SYNC_API_PROP]: legacySyncApi,
     documentBuffer,
     experimentalPrewarm = false,
     document: initialDocument,
@@ -1149,6 +1151,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // appears so users see the card without manually toggling. Latches so
   // a subsequent close stays closed; reset on doc reload.
   const sidebarAutoOpenedRef = useRef(false);
+  const pendingWithdrawnCards = useRef(false);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
   // PagedEditor ref declared early so comment management can read the live
   // Yrs session before the tracked-changes effect drives `setComments`.
@@ -1244,14 +1247,8 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     canvasRenderer.error,
   ]);
 
-  const [yrsTrackedChangesResult, setYrsTrackedChangesResult] = useState<TrackedChangesResult>(
-    () => ({
-      entries: [],
-      commentToRevision: new Map(),
-    })
-  );
-
-  const { entries: trackedChanges, commentToRevision } = yrsTrackedChangesResult;
+  const projection = useSidebarProjection();
+  const { entries: trackedChanges, commentToRevision } = projection.result;
 
   const [anchorPositions, setAnchorPositions] =
     useState<Map<string, number>>(EMPTY_ANCHOR_POSITIONS);
@@ -1364,7 +1361,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     trackedChangesLoadedRef,
     sidebarAutoOpenedRef,
     setComments,
-    setYrsTrackedChangesResult,
+    resetSidebarProjection: projection.reset,
     setHeadingInfos,
     setShowCommentsSidebar,
     setIsAddingComment,
@@ -1389,6 +1386,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   const firstPageGenerationRef = useRef(0);
   const onFirstPagePaintedRef = useRef(onFirstPagePainted);
   const onReadyRef = useRef(onReady);
+  const readyDocumentRef = useRef<{ cleanup?: () => void } | null>(null);
   const publicRef = useRef<DocxEditorRef>(null);
   const setPublicRef = useCallback((api: DocxEditorRef | null) => {
     publicRef.current = api;
@@ -1400,16 +1398,23 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     onFirstPagePaintedRef.current = onFirstPagePainted;
     onReadyRef.current = onReady;
   });
+  const closeReadyDocument = useCallback(() => {
+    firstPageGenerationRef.current += 1;
+    const cleanup = readyDocumentRef.current?.cleanup;
+    readyDocumentRef.current = null;
+    try { cleanup?.(); } catch (error) { console.error('[DocxEditor] onReady cleanup threw', error); }
+  }, []);
   const resetForNewDocument = useCallback(() => {
     beginPluginLoadRef.current();
     if (shownListRef.current) replacedListsRef.current.add(shownListRef.current);
     firstPagePendingRef.current = true;
     readyPendingRef.current = true;
-    firstPageGenerationRef.current += 1;
+    closeReadyDocument();
+    pendingWithdrawnCards.current = false;
     resetEditorState();
     setViewerCommentRanges(new Map());
     resetSettled();
-  }, [resetEditorState, resetSettled]);
+  }, [closeReadyDocument, resetEditorState, resetSettled]);
 
   const {
     loadParsedDocument,
@@ -1518,9 +1523,11 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   const opening = yrsCore.opening;
   failOpeningRef.current = yrsCore.failOpening;
   coreSessionRef.current = yrsCore.session;
-  const hostProposalRevisions = useHostProposalRevisions(yrsCore.session);
-  const hostProposalRevisionsRef = useRef(hostProposalRevisions);
-  hostProposalRevisionsRef.current = hostProposalRevisions;
+  const hostProposalRevisions = useHostProposalRevisions(yrsCore.session, projection.withdraw);
+  const countsForAutoOpen = useCallback(
+    (anchor?: string) => countsForSidebarAutoOpen(anchor, hostProposalRevisions, projection.withdrawn),
+    [hostProposalRevisions, projection.withdrawn]
+  );
   const reportPagedError = useCallback(
     (error: Error, session?: unknown) => {
       if (error instanceof SupersededPreviewError || untakenWorkerSession(session)) return;
@@ -1551,6 +1558,8 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     },
     []
   );
+  // A layout cleanup also runs when Suspense hides the editor, whose document stays open.
+  useEffect(() => closeReadyDocument, [closeReadyDocument]);
   useEffect(() => {
     if (opening || !readyRequest) return;
     const { generation, session } = readyRequest;
@@ -1559,7 +1568,13 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       if (generation !== firstPageGenerationRef.current || session !== coreSessionRef.current ||
         !publicRef.current) return;
       try {
-        onReadyRef.current?.(publicRef.current);
+        const announced: { cleanup?: () => void } = {};
+        readyDocumentRef.current = announced;
+        const cleanup = onReadyRef.current?.(publicRef.current);
+        if (typeof cleanup === 'function') {
+          if (readyDocumentRef.current === announced) announced.cleanup = cleanup;
+          else cleanup();
+        }
       } catch (error) {
         console.error('[DocxEditor] onReady threw', error);
       }
@@ -1631,8 +1646,10 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     handleDocxFileChange,
     handleInsertImageClick,
     handleImageFileChange,
+    clearFailedSave,
   } = useFileIO({
     pagedEditorRef,
+    shared: !!collaboration,
     experimentalWorkerOpen: workerOpen,
     viewerSession,
     resolveImage: canvasRenderer.resolveImage,
@@ -1650,6 +1667,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     loadBuffer,
     focusActiveEditor,
   });
+  useEffect(clearFailedSave, [clearFailedSave, yrsSeedGeneration]);
 
   const handleZoomChange = useCallback((zoom: number) => {
     setState((prev) => ({ ...prev, zoom }));
@@ -1712,14 +1730,13 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     refreshTrackedChanges: (session) => refreshTrackedChanges(session),
   }, showTableGridlines);
   const commandController = commands.controller;
+  useLayoutEffect(() => {
+    commandController.pasteEditor = () => pagedEditorRef.current;
+    return () => { delete commandController.pasteEditor; };
+  }, [commandController]);
   const runBridgeCommand = useCallback(
     (command: Parameters<PagedEditorCommandBridge['command']>[0]) =>
       commandOutcome(commandBridgeRef.current?.command(command) ?? false),
-    []
-  );
-
-  const getProposalAnchorKeys = useCallback(
-    () => proposalAnchorKeys(pagedEditorRef.current?.getYrsSession() ?? null),
     []
   );
 
@@ -1729,7 +1746,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     setComments,
     isLoading: state.isLoading || opening,
     trackedChanges,
-    getProposalAnchorKeys,
+    countsForAutoOpen,
     setShowCommentsSidebar,
     trackedChangesLoadedRef,
   });
@@ -2252,7 +2269,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       }
     }
     if (expandedSidebarItem.startsWith('tc-')) {
-      const revId = expandedSidebarItem.split('-')[1];
+      const revId = trackedChangeRevisionId(expandedSidebarItem);
       const tc = trackedChanges.find((c) => String(c.revisionId) === revId);
       if (!tc || (tc as { hfRid?: string }).hfRid) return null;
       const isDeletion = /deletion|deleted/i.test(tc.type);
@@ -2277,6 +2294,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     historyStateRef,
     pagedEditorRef,
     handleSave,
+    stopAtRevision: commands.stopAtRevision,
     zoom: state.zoom,
     setZoom: (zoom: number) => setState((prev) => ({ ...prev, zoom })),
     scrollPageInfo,
@@ -2304,6 +2322,12 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     hostSearch: hostSearch.api,
   });
 
+  const lastSection = Math.max(0, (history.state?.package.document.sections?.length ?? 1) - 1);
+  const pageSection = (pageIndex: number) => {
+    const layout = pagedEditorRef.current?.getLayout();
+    // The layout names the section a page starts with; the last section may start further down and always ends on the last page.
+    return pageIndex + 1 === documentPageCount(layout) ? lastSection : layout?.pages[pageIndex]?.sectionIndex;
+  };
   const initialSectionProperties = useMemo(
     () => getInitialSectionProperties(history.state),
     [history.state]
@@ -2345,7 +2369,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
 
   // --- Unified sidebar items ---
   const refreshTrackedChanges = (session: YrsSession): void => {
-    setYrsTrackedChangesResult(
+    projection.beginRead().deliver(
       extractTrackedChangesFromYrs(session.listRevisions(), createYrsSidebarProjection(session))
     );
   };
@@ -2657,12 +2681,14 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
       }
     }
     if (!cursorSidebarItem) {
-      for (const revision of session.listRevisions()) {
-        if (revision.range.story !== head.story) continue;
+      // The card that opens is the one Accept and Reject in the toolbar mean.
+      const marked = commands.markedRevision();
+      for (const revision of session.listRevisions().sort((first, second) => Number(second.revisionId === marked) - Number(first.revisionId === marked))) {
+        if (revision.range.story !== head.story || (revision.story !== head.story && revision.revisionId !== marked)) continue;
         const revId = String(yrsIdToNumericId(revision.revisionId));
         if (
           allowHostProposalsRef.current &&
-          hostProposalRevisionsRef.current.has(`revision-${revId}`)
+          !countsForAutoOpen(`revision-${revId}`)
         ) {
           continue;
         }
@@ -2692,8 +2718,10 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
     resolvedCommentIds,
     commentSidebarItems,
     revisionIdAliases,
+    countsForAutoOpen,
     setShowCommentsSidebar,
     pluginHost.publishSelection,
+    commands.markedRevision,
   ]);
 
   const handleYrsToolbarSelectionChange = useCallback(
@@ -2708,13 +2736,24 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
   // table: no cursor anchor exists yet (no inline marks at cursor), so the
   // cursor-driven open above doesn't fire. Latches via a ref so a later
   // manual close stays closed.
+  const autoOpen = { countsForAutoOpen, hostProposalRevisions, showCommentsSidebar };
+  const autoOpenRef = useRef(autoOpen);
+  autoOpenRef.current = autoOpen;
   useEffect(() => {
-    if (sidebarAutoOpenedRef.current || commentSidebarItems.length === 0) return;
-    const proposed = getProposalAnchorKeys();
-    if (commentSidebarItems.every((item) => proposed.has(item.anchorKey ?? ''))) return;
-    sidebarAutoOpenedRef.current = true;
-    setShowCommentsSidebar(true);
-  }, [commentSidebarItems, getProposalAnchorKeys, setShowCommentsSidebar]);
+    pendingWithdrawnCards.current = false;
+    if (sidebarAutoOpenedRef.current || !commentSidebarItems.length) return;
+    const { countsForAutoOpen, hostProposalRevisions, showCommentsSidebar } = autoOpenRef.current;
+    if (commentSidebarItems.some(item => countsForAutoOpen(item.anchorKey))) {
+      sidebarAutoOpenedRef.current = true;
+      setShowCommentsSidebar(true);
+    } else if (commentSidebarItems.some(item => !hostProposalRevisions.has(item.anchorKey ?? ''))) {
+      if (showCommentsSidebar) sidebarAutoOpenedRef.current = true;
+      else pendingWithdrawnCards.current = true;
+    }
+  }, [commentSidebarItems, setShowCommentsSidebar]);
+  useEffect(() => {
+    if (showCommentsSidebar && pendingWithdrawnCards.current) sidebarAutoOpenedRef.current = true;
+  }, [showCommentsSidebar]);
   // A document whose worker found tracked changes asks for the sidebar, as a loaded one does; a
   // host that keeps the sidebar closed keeps the replica unloaded.
   workerRevisionsRef.current = () => setShowCommentsSidebar(true);
@@ -2842,6 +2881,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
         editorContainerStyle={editorContainerStyle}
         showRuler={showRuler}
         readOnlyProp={readOnlyProp}
+        connection={!legacySyncApi && collaboration?.presence ? { provider: collaboration.presence, readOnly: modeReadOnly } : undefined}
         showOutline={showOutline}
         showOutlineButton={showOutlineButton}
         sidebarOpen={sidebarOpen}
@@ -2871,10 +2911,15 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
           onTabStopRemove: handleTabStopRemove,
         }}
         verticalRulerProps={{
-          sectionProps: initialSectionProperties,
+          sectionProps: (pageIndex) => {
+            const section = pageSection(pageIndex);
+            return (section === undefined ? undefined : history.state?.package.document.sections?.[section]?.properties) ?? initialSectionProperties;
+          },
           zoom: state.zoom,
           unit: rulerUnit,
-          editable: !readOnly && yrsCore.replicaReady,
+          // Margin changes reach only the last section in this editor.
+          editable: (pageIndex) => !readOnly && yrsCore.replicaReady &&
+            (pageSection(pageIndex) ?? 0) === lastSection,
           onTopMarginChange: handleTopMarginChange,
           onBottomMarginChange: handleBottomMarginChange,
         }}
@@ -2977,7 +3022,7 @@ const LegacyDocxEditor = forwardRef<DocxEditorRef, DocxEditorBaseProps>(function
               sidebarItems={allSidebarItems}
               anchorPositions={anchorPositions}
               onAnchorPositionsChange={setAnchorPositions}
-              onYrsTrackedChangesChange={setYrsTrackedChangesResult}
+              beginTrackedChangesRead={projection.beginRead}
               onViewerCommentRangesChange={setViewerCommentRanges}
               viewerSidebarActive={showCommentsSidebar || sidebarOpen}
               pluginRenderedDomContext={sidebarDomContext}

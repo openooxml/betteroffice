@@ -1,6 +1,6 @@
 // @betteroffice/agents declaration document.d.ts
 // Regenerate: bun scripts/api-surface.ts --write agents
-import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, YrsSession } from '@betteroffice/docx/yrs';
+import type { DocxDroppedStructure, DocxExportOptions, DocxKeptParagraph, DocxMarkdownOptions, YrsSession } from '@betteroffice/docx/yrs';
 import { type DocxAgentBatchInput } from './docx-schema';
 import { type DocumentOptions, type EngineChoice, type DocxRunPage, type GrepOptions, type ReadResult, type GrepResult, type EditReceipt, type ProposalList, type AcceptResult, type RejectResult, type VerifyReport, type MarkdownExport, type ParagraphRef, type Proposal, type TableCellPosition, type TextEdit } from './types';
 interface OutlinePage<T> {
@@ -168,7 +168,7 @@ export declare class DocxAgentDocument {
     discard(id: string): void;
     render(page?: number, proposalId?: string): Promise<import("./types").RenderedPage>;
     export(proposalId?: string): Promise<Uint8Array>;
-    exportMarkdown(options?: Partial<DocxExportOptions>): Promise<MarkdownExport<'docx'>>;
+    exportMarkdown(options?: Partial<DocxExportOptions>, markdownOptions?: DocxMarkdownOptions): Promise<MarkdownExport<'docx'>>;
     /** Paragraphs the last export wrote as their source bytes, see `DocxSavedDocument.keptUnchanged`. */
     exportKeptUnchanged(): {
         structure: number;

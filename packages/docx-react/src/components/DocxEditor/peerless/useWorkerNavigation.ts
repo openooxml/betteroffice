@@ -1,3 +1,4 @@
+import { paragraphDelta, type ParagraphScroll } from '../internals/paragraphScroll';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { DocxEditorProps } from '../../DocxEditor';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
@@ -6,13 +7,20 @@ import { workerDocumentVersion } from './workerPluginGeometry';
 import type { PeerlessFrameGeometry } from './viewStore';
 import { workerPageAtViewport } from './pageNavigation';
 import { sameShellValue } from './shellSnapshot';
-import type { DocxCommandSelection, DocxEchoRect, DocxOutlineHeading, DocxReviewTarget, DocxTextRange } from '@betteroffice/docx/yrs';
-import { createDisplayListQueries, loadRustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
+import type { DocxCommandSelection, DocxEchoRect, DocxOutlineHeading, DocxReviewTarget, DocxTextRange, YrsStoryRange } from '@betteroffice/docx/yrs';
+import { createDisplayListQueries, loadRustDisplayListQueryEngine, type DisplayListRect } from '@betteroffice/docx/layout/render';
 import { createCanvasHostProjector } from '@betteroffice/docx/plugin-api/RenderedDomContext';
 import { DEFAULT_PARAGRAPH_FLASH_COLOR, DEFAULT_PARAGRAPH_FLASH_DURATION_MS, type ScrollToParaIdOptions } from '@betteroffice/docx/utils';
+import { USER_SCROLL_EVENTS } from '../internals/scrollUtils';
+
+const REFINE_WINDOW_MS = 15_000;
 
 const samePoint = (a: DocxCommandSelection['anchor'], b: DocxCommandSelection['anchor']) =>
   a.story === b.story && a.paraId === b.paraId && a.offset === b.offset;
+/** Whether a selection holds what `ours` was made for, its end first: what others type in front of it moves it, what they type at its end joins it. */
+const holdsAsMuch = (shown: DocxCommandSelection | null | undefined, ours: DocxCommandSelection) =>
+  !!shown && (['anchor', 'focus'] as const).every(end => shown[end].story === ours[end].story && shown[end].paraId === ours[end].paraId) &&
+  shown.anchor.offset - ours.anchor.offset === (ours.anchor.paraId === ours.focus.paraId ? shown.focus.offset - ours.focus.offset : 0);
 const samePosition = (shown: DocxCommandSelection | null | undefined, ours: DocxCommandSelection) =>
   !!shown && samePoint(shown.anchor, ours.anchor) && samePoint(shown.focus, ours.focus);
 const samePagePlacement = (a: PeerlessFrameGeometry, b: PeerlessFrameGeometry) => a.layoutRevision === b.layoutRevision &&
@@ -37,6 +45,17 @@ function paragraphFlashRects(frame: PeerlessFrameGeometry, position: number, par
   } finally { queries.dispose(); }
 }
 
+/** Gives the scrollTop that shows a box of the page column, judged from the scroll position `before`. */
+function columnScroll(scroller: HTMLElement, host: HTMLElement, zoom: number, alignment?: ParagraphScroll, before = scroller.scrollTop) {
+  const origin = host.querySelector('[data-docx-caret-host]') ?? host, hostHeight = host.getBoundingClientRect().height;
+  const clientScale = hostHeight > 0 && host.offsetHeight > 0 ? hostHeight / host.offsetHeight : 1;
+  const column = scroller.scrollTop - before + (origin.getBoundingClientRect().top - scroller.getBoundingClientRect().top) / clientScale;
+  return (y: number, height: number) => {
+    const top = column + y * zoom;
+    return before + (alignment ? paragraphDelta(top, height * zoom, scroller.clientHeight, alignment) : top - 24);
+  };
+}
+
 export function useWorkerNavigation(controller: ReturnType<typeof createPeerlessShellController>,
   binding: () => PeerlessEditSessionBinding | null, scroller: RefObject<HTMLDivElement | null>,
   host: RefObject<HTMLDivElement | null>, zoom: number, props: DocxEditorProps) {
@@ -47,6 +66,9 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
   const [paragraphFlash, setParagraphFlash] = useState<{ rects: DocxEchoRect[]; color: string; durationMs: number; nonce: number } | null>(null);
   const flashNonce = useRef(0);
   const navigation = useRef(0);
+  const revealWait = useRef<AbortController | null>(null);
+  const nextNavigation = useCallback(() => { revealWait.current?.abort(); return ++navigation.current; }, []);
+  useEffect(() => () => { revealWait.current?.abort(); }, []);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useLayoutEffect(() => {
     const readyIdentity = () => {
@@ -127,9 +149,9 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     const page = controller.getSnapshot().view?.geometry?.pages.find(({ page }) => page.pageIndex + 1 === number);
     const element = scroller.current;
     if (!page || !element) return;
-    navigation.current++;
+    nextNavigation();
     element.scrollTop += (host.current?.getBoundingClientRect().top ?? 0) - element.getBoundingClientRect().top + page.bounds.y * latest.current.zoom;
-  }, [controller, host, scroller]);
+  }, [controller, host, scroller, nextNavigation]);
   const atVersion = useCallback((expectVersion?: string) => {
     const current = binding();
     const identity = current?.viewStore.getSnapshot().identity;
@@ -149,7 +171,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
   const navigate = useCallback(async (operation: (current: PeerlessEditSessionBinding, check: () => void, overtaken: () => boolean) => Promise<boolean>, expectVersion?: string) => {
     const { current, check } = atVersion(expectVersion);
     if (!current || controller.getSnapshot().status !== 'ready') return false;
-    const attempt = ++navigation.current;
+    const attempt = nextNavigation();
     const identity = current.viewStore.getSnapshot().identity;
     const isCurrent = () => current === binding() && controller.getSnapshot().status === 'ready' &&
       identity.session === current.viewStore.getSnapshot().identity.session && identity.incarnation === current.viewStore.getSnapshot().identity.incarnation &&
@@ -162,9 +184,10 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
         !isCurrent()) return false;
       throw error;
     }
-  }, [atVersion, binding, controller]);
+  }, [atVersion, binding, controller, nextNavigation]);
   const revealSelection = useCallback(async (current: PeerlessEditSessionBinding, selection: DocxCommandSelection, check: () => void = () => {}, requireGeometry = true,
-    onReveal?: (frame: PeerlessFrameGeometry, rect: DocxEchoRect) => void, preserveDirection = false) => {
+    onReveal?: (frame: PeerlessFrameGeometry, rect: DocxEchoRect) => void, preserveDirection = false, alignment?: ParagraphScroll, othersMayEdit = false) => {
+    const before = scroller.current?.scrollTop;
     const identity = current.viewStore.getSnapshot().identity;
     const isCurrent = () => current === binding() && identity.session === current.viewStore.getSnapshot().identity.session &&
       identity.incarnation === current.viewStore.getSnapshot().identity.incarnation && identity.epoch === current.viewStore.getSnapshot().identity.epoch;
@@ -178,15 +201,16 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
       if (!isCurrent() || (outcome.status !== 'applied' && outcome.status !== 'noop')) return false;
       const seq = outcome.seq ?? result.ticket.seq ?? throughSeq;
       const view = current.viewStore.getSnapshot();
-      return presented === 'presented' && (view.throughSeq <= seq ||
-        view.versionSinceSeq !== undefined && view.versionSinceSeq <= seq && samePosition(view.workerSelection, value) &&
+      return presented === 'presented' && (!othersMayEdit || holdsAsMuch(view.workerSelection, value)) && (view.throughSeq <= seq ||
+        (othersMayEdit || view.versionSinceSeq !== undefined && view.versionSinceSeq <= seq && samePosition(view.workerSelection, value)) &&
         view.editState?.tableContext?.hasMultiCellSelection !== true);
     };
-    if (!await select({ anchor: selection.anchor, focus: selection.anchor })) return false;
+    // Each step waits behind the edits of others, so the way to a change takes one.
+    if (!await select(othersMayEdit ? { anchor: selection.focus, focus: selection.anchor } : { anchor: selection.anchor, focus: selection.anchor })) return false;
     const first = current.viewStore.getSnapshot().geometry;
-    let shown = first?.caret;
+    let shown = first?.caret ?? (othersMayEdit ? first?.selectionFocus : undefined);
     if (!first || !shown || !scroller.current || !host.current) return !requireGeometry;
-    if (selection.anchor.story !== selection.focus.story || selection.anchor.paraId !== selection.focus.paraId || selection.anchor.offset !== selection.focus.offset) {
+    if (!othersMayEdit && (selection.anchor.story !== selection.focus.story || selection.anchor.paraId !== selection.focus.paraId || selection.anchor.offset !== selection.focus.offset)) {
       if (!await select(preserveDirection ? selection : { anchor: selection.focus, focus: selection.anchor })) return false;
       const final = current.viewStore.getSnapshot().geometry;
       const start = final && samePagePlacement(first, final) ? shown : null;
@@ -195,11 +219,12 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     }
     if (!scroller.current || !host.current) return false;
     check();
-    scroller.current.scrollTop += host.current.getBoundingClientRect().top - scroller.current.getBoundingClientRect().top + shown.y * latest.current.zoom - 24;
+    if (alignment) scroller.current.scrollTop = columnScroll(scroller.current, host.current, latest.current.zoom, alignment, before)(shown.y, shown.height);
+    else scroller.current.scrollTop += host.current.getBoundingClientRect().top - scroller.current.getBoundingClientRect().top + shown.y * latest.current.zoom - 24;
     onReveal?.(first, shown);
     return true;
   }, [binding, host, scroller]);
-  const scrollToParagraph = useCallback((paraId: string, options?: ScrollToParaIdOptions, requestedStory?: string, expectVersion?: string) => {
+  const scrollToParagraph = useCallback((paraId: string, options?: ScrollToParaIdOptions, requestedStory?: string, expectVersion?: string, alignment?: ParagraphScroll) => {
     const story = requestedStory ?? 'body';
     const highlight = story === 'body' || story.startsWith('body:') ? options?.highlight : undefined;
     const nonce = highlight ? ++flashNonce.current : flashNonce.current;
@@ -229,7 +254,7 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
         setParagraphFlash({ rects: paragraphFlashRects(frame, position, paraId, caret, engine), color, durationMs, nonce });
         flashTimer.current = setTimeout(() => { flashTimer.current = undefined; setParagraphFlash(null); }, durationMs);
       });
-      return revealSelection(current, { anchor: loc, focus: loc }, check, expectVersion === undefined, flash);
+      return revealSelection(current, { anchor: loc, focus: loc }, check, expectVersion === undefined, flash, false, alignment);
     }, expectVersion);
   }, [binding, controller, navigate, revealSelection]);
   const scrollToBookmark = useCallback((name: string, story = 'body') => navigate(async current => {
@@ -238,10 +263,12 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     return revealSelection(current, { anchor: target.loc, focus: target.loc });
   }), [binding, controller, navigate, revealSelection]);
   /** Selects the first range a comment or revision anchors and scrolls its start into view; false when it does not exist. */
-  const scrollToReviewTarget = useCallback((target: DocxReviewTarget) => navigate(async current => {
-    const range = (await controller.read({ kind: 'reviewTarget', target }))?.ranges[0];
+  const scrollToReviewTarget = useCallback((target: DocxReviewTarget, found?: YrsStoryRange) => navigate(async current => {
+    const range = found ?? (await controller.read({ kind: 'reviewTarget', target }))?.ranges[0];
     if (!range || current !== binding()) return false;
-    return revealSelection(current, { anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end } });
+    return revealSelection(current, { anchor: { story: range.story, ...range.start }, focus: { story: range.story, ...range.end } },
+      // An empty paragraph at a page's end shows no caret to scroll to, but the change is selected.
+      undefined, found === undefined, undefined, false, undefined, found !== undefined);
   }), [binding, controller, navigate, revealSelection]);
   const scrollToRange = useCallback((range: DocxTextRange) => navigate(async (current, _check, overtaken) => {
     const target = await controller.read({ kind: 'textRangeTarget', range }).catch(() => null);
@@ -251,11 +278,46 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
     };
     return revealSelection(current, { anchor: target.start, focus: target.end }, check, true, undefined, true);
   }), [binding, controller, navigate, revealSelection]);
-  const revealParagraph = useCallback(async (paraId: string, story: string, focus = false, expectVersion?: string) => {
-    if (focus) return scrollToParagraph(paraId, undefined, story, expectVersion);
+  /** Scrolls to an unbuilt page's guess and refines once built unless the viewport, zoom, navigation, or document moves. */
+  const refineReveal = useCallback((current: PeerlessEditSessionBinding, frame: PeerlessFrameGeometry,
+    guessY: number, position: number, native: Awaited<ReturnType<typeof loadRustDisplayListQueryEngine>>, attempt: number, alignment?: ParagraphScroll) => {
+    const scrollerEl = scroller.current!, hostEl = host.current!, startZoom = latest.current.zoom;
+    const startView = current.viewStore.getSnapshot(), startVersion = workerDocumentVersion(startView);
+    const place = columnScroll(scrollerEl, hostEl, startZoom, alignment);
+    scrollerEl.scrollTop = place(guessY, 0);
+    if (attempt !== navigation.current) return;
+    const expectedTop = scrollerEl.scrollTop;
+    let lastFrame = frame;
+    const wait = revealWait.current = new AbortController();
+    const stop = () => wait.abort();
+    const timer = setTimeout(stop, REFINE_WINDOW_MS);
+    const remove = controller.subscribe(() => {
+      try {
+        const view = current.viewStore.getSnapshot();
+        if (current !== binding() || scroller.current !== scrollerEl || scrollerEl.scrollTop !== expectedTop || latest.current.zoom !== startZoom ||
+          workerDocumentVersion(view) !== startVersion || !sameShellValue(view.identity, startView.identity)) return stop();
+        const next = view.geometry;
+        if (!next || next === lastFrame) return;
+        lastFrame = next;
+        if (next.documentVersion !== undefined && next.documentVersion !== startVersion) return;
+        const queries = createDisplayListQueries({ pages: next.pages.map(page => page.displayPage!).filter(Boolean) }, native);
+        let rect: DisplayListRect | null;
+        try { rect = queries.anchorRect(position); } finally { queries.dispose(); }
+        if (!rect) return stop();
+        const { pageIndex, y, height } = rect;
+        const page = next.pages.find(entry => entry.page.pageIndex === pageIndex);
+        if (!page) return stop();
+        if (!page.displayPage?.unbuilt) { scrollerEl.scrollTop = place(page.bounds.y + y, height); return stop(); }
+      } catch { stop(); }
+    });
+    wait.signal.addEventListener('abort', () => { clearTimeout(timer); remove(); if (revealWait.current === wait) revealWait.current = null; }, { once: true });
+    for (const type of USER_SCROLL_EVENTS) scrollerEl.addEventListener(type, stop, { passive: true, signal: wait.signal });
+  }, [binding, controller, host, scroller]);
+  const revealParagraph = useCallback(async (paraId: string, story: string, focus = false, expectVersion?: string, alignment?: ParagraphScroll) => {
+    if (focus) return scrollToParagraph(paraId, undefined, story, expectVersion, alignment);
     const { current, check: checkVersion } = atVersion(expectVersion);
     if (!current || !host.current || !scroller.current) return false;
-    navigation.current++;
+    const attempt = nextNavigation();
     const request = { kind: 'navigationTarget', story, paraId } as const;
     const target = await (expectVersion === undefined ? controller.read(request) : controller.readAt(request, expectVersion));
     checkVersion();
@@ -267,16 +329,21 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
       checkVersion();
       const frame = current.viewStore.getSnapshot().geometry;
       if (!frame || !host.current || !scroller.current) return false;
+      let unbuilt: number | undefined;
       const queries = createDisplayListQueries({ pages: frame.pages.map(page => page.displayPage!).filter(Boolean) }, native);
       try {
         const rect = queries.anchorRect(target.position);
         const point = rect && createCanvasHostProjector(host.current, queries, latest.current.zoom).projectRect(rect);
-        if (point) {
+        const rectPage = rect && point ? frame.pages.find(entry => entry.page.pageIndex === rect.pageIndex) : undefined;
+        if (rect && rectPage?.displayPage?.unbuilt) unbuilt = rectPage.bounds.y + rect.y;
+        else if (point) {
           checkVersion();
-          scroller.current.scrollTop += host.current.getBoundingClientRect().top - scroller.current.getBoundingClientRect().top + point.y * latest.current.zoom - 24;
+          if (alignment && rect && rectPage) scroller.current.scrollTop = columnScroll(scroller.current, host.current, latest.current.zoom, alignment)(rectPage.bounds.y + rect.y, rect.height);
+          else scroller.current.scrollTop += host.current.getBoundingClientRect().top - scroller.current.getBoundingClientRect().top + point.y * latest.current.zoom - 24;
           return true;
         }
       } finally { queries.dispose(); }
+      if (unbuilt !== undefined) { checkVersion(); refineReveal(current, frame, unbuilt, target.position, native, attempt, alignment); return true; }
       const page = frame.pages.find(({ displayPage }) => displayPage?.positionSpan &&
         displayPage.positionSpan[0] <= target.position && target.position <= displayPage.positionSpan[1]);
       if (!page || !current.setDisplayWindow) return false;
@@ -297,6 +364,6 @@ export function useWorkerNavigation(controller: ReturnType<typeof createPeerless
       checkVersion();
     }
     return false;
-  }, [atVersion, binding, controller, host, scroller, scrollToParagraph]);
+  }, [atVersion, binding, controller, host, scroller, scrollToParagraph, nextNavigation, refineReveal]);
   return { showOutline, setShowOutline, headings, pageInfo, readCurrentPage, scrollToPage, scrollToParagraph, scrollToBookmark, scrollToReviewTarget, scrollToRange, revealParagraph, paragraphFlash };
 }

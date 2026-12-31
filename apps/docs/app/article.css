@@ -1,0 +1,310 @@
+#nd-docs-layout #nd-page {
+  padding: clamp(2.5rem, 5vw, 3.5rem) var(--gutter);
+  scroll-margin-top: calc(var(--fd-docs-row-3) - var(--fd-banner-height));
+  gap: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+#nd-docs-layout #nd-page > h1 {
+  font-size: clamp(2.25rem, 4vw, 3.25rem);
+  line-height: 1;
+  font-weight: 560;
+  letter-spacing: -0.04em;
+}
+
+.docs-lead {
+  margin: 0;
+  max-width: 40rem;
+  color: var(--bo-ink);
+  font-size: clamp(1rem, 1.3vw, 1.125rem);
+  line-height: 1.6;
+}
+
+.docs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-bottom: 2rem;
+  border-bottom: 1px solid var(--bo-line-soft);
+  margin-bottom: 0.75rem;
+}
+
+.docs-actions button {
+  padding: 0.5rem 0.75rem;
+  background: transparent;
+  border: 1px solid var(--bo-line);
+  color: var(--bo-fg);
+  font: 400 0.75rem/1rem var(--font-mono);
+}
+
+.docs-actions button:is(:hover, [aria-expanded="true"]) {
+  border-color: var(--bo-fg);
+}
+
+:is([role="dialog"], [data-open]):has(> a[target="_blank"]) {
+  background: var(--bo-bg);
+  border: 1px solid var(--bo-line);
+  backdrop-filter: none;
+  font: 400 0.75rem/1rem var(--font-mono);
+}
+
+.post {
+  min-width: 0;
+  font-size: 1rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.post > :first-child {
+  margin-top: 0;
+}
+
+.post :is(h1, h2, h3, h4, h5, h6)[id] {
+  scroll-margin-top: calc(var(--fd-docs-row-3) - var(--fd-banner-height));
+}
+
+.post :is(h1, h2, h3, h4, h5, h6) > a[data-card] {
+  min-width: 0;
+  text-decoration: none;
+}
+
+.post a[data-card] + button {
+  opacity: 0;
+  color: var(--bo-dim);
+  font: 400 0.875rem/1 var(--font-mono);
+}
+
+.post :is(:hover, :focus-within) > a[data-card] + button {
+  opacity: 1;
+}
+
+.post a[data-card] + button::before {
+  content: "#";
+}
+
+.post a[data-card] + button svg {
+  display: none;
+}
+
+.post a[data-card] + button:has(.lucide-copy-check)::before {
+  content: "✓";
+  color: var(--bo-acc);
+}
+
+.post :not(pre) > code {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.post table {
+  overflow-wrap: normal;
+}
+
+.post :is(th, td) {
+  vertical-align: top;
+}
+
+.post :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.post :is(th, td):first-child code {
+  white-space: nowrap;
+}
+
+.post th code {
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.post figure.shiki {
+  margin-bottom: 0;
+  border: 1px solid var(--bo-line-soft);
+  background: var(--bo-surface);
+  color: var(--bo-ink);
+  font: 400 0.8125rem/1.65 var(--font-mono);
+}
+
+.shiki > div:has(> figcaption) {
+  height: 2.75rem;
+  padding-inline: 1.25rem;
+  border-bottom: 1px solid var(--bo-line-soft);
+  color: var(--bo-ink);
+}
+
+.shiki > div:has(> figcaption) > :first-child:not(figcaption) {
+  display: none;
+}
+
+.shiki > div:has(> button) {
+  backdrop-filter: none;
+}
+
+.shiki [role="region"] {
+  padding-block: 1rem;
+}
+
+.post .shiki pre {
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  color: inherit;
+}
+
+.shiki .line {
+  min-height: 1lh;
+  padding-inline: 1.25rem;
+}
+
+@media (width < 768px) {
+  .post table:has(th:nth-child(3)) {
+    min-width: 36rem;
+  }
+
+  .post table:not(:has(th:nth-child(3))) :is(th, td):first-child code {
+    white-space: normal;
+  }
+
+  .shiki > div:has(> button) {
+    position: static;
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    height: 2.25rem;
+    padding-inline: 0.75rem;
+    border-bottom: 1px solid var(--bo-line-soft);
+  }
+
+  .shiki > div > button {
+    min-height: 24px;
+    padding-block: 0.25rem;
+    border: 0;
+    background: transparent;
+  }
+}
+
+@media (width >= 768px) {
+  .shiki:not(:has(figcaption)) .line:first-child {
+    padding-right: 5.75rem;
+  }
+}
+
+.shiki code span,
+code.shiki span {
+  color: var(--shiki-light, inherit);
+}
+
+@media (prefers-color-scheme: dark) {
+  .shiki code span,
+  code.shiki span {
+    color: var(--shiki-dark, inherit);
+  }
+}
+
+.shiki .highlighted {
+  border-left: 2px solid var(--bo-fg);
+  background: var(--bo-bg);
+}
+
+.shiki button {
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--bo-line);
+  background: var(--bo-bg);
+  color: var(--bo-ink);
+  font: 400 0.625rem/1.6 var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+
+.shiki button svg {
+  display: none;
+}
+
+.shiki button::after {
+  content: "Copy";
+}
+
+.shiki button:hover {
+  color: var(--bo-fg);
+  border-color: var(--bo-dim);
+}
+
+.shiki button[data-checked] {
+  color: var(--bo-acc);
+  border-color: color-mix(in srgb, var(--bo-acc) 35%, transparent);
+}
+
+.shiki button[data-checked]::after {
+  content: "Copied";
+}
+
+@media (width >= 768px) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .shiki:not(:hover, :focus-within) button:not([data-checked]) {
+    opacity: 0;
+  }
+}
+
+.post [data-card="true"] {
+  padding: 1.5rem;
+  border: 1px solid var(--bo-line);
+  background: var(--bo-surface);
+  text-decoration: none;
+}
+
+.post a[data-card="true"]:hover {
+  border-color: var(--bo-fg);
+}
+
+.post [data-card="true"] > h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1.0625rem;
+  line-height: 1.375;
+}
+
+.post div:has(> [role="none"]) {
+  border: 1px solid var(--bo-line);
+  border-left: 2px solid var(--callout-color);
+  background: var(--bo-surface);
+  padding: 1rem;
+  gap: 0.75rem;
+}
+
+.post div:has(> [role="none"]) > [role="none"] {
+  display: none;
+}
+
+.post div:has(> [role="none"]) > svg {
+  flex-shrink: 0;
+  fill: none;
+  color: var(--callout-color);
+}
+
+.docs-pagination {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 1px;
+  margin-top: 3rem;
+  border: 1px solid var(--bo-line-soft);
+  background: var(--bo-line-soft);
+}
+
+.docs-pagination a {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: clamp(1rem, 2vw, 1.5rem);
+  background: var(--bo-bg);
+  font-size: 1.0625rem;
+  line-height: 1.375;
+  font-weight: 560;
+  letter-spacing: -0.015em;
+}
+
+.docs-pagination a[rel="next"] {
+  text-align: right;
+}
+
+.docs-pagination a:hover {
+  background: var(--bo-surface);
+}

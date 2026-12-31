@@ -1,0 +1,113 @@
+{
+ "tracked-changes.docx": {
+  "elements": 297,
+  "editor": {
+   "missing": [],
+   "parts": {
+    "total": 11,
+    "identical": 9
+   }
+  },
+  "model": {
+   "missing": [
+    [
+     "w:rPr",
+     7,
+     5
+    ],
+    [
+     "w:moveFrom",
+     2,
+     1
+    ],
+    [
+     "w:moveFromRangeEnd",
+     1,
+     0
+    ],
+    [
+     "w:moveTo",
+     2,
+     1
+    ],
+    [
+     "w:moveToRangeEnd",
+     1,
+     0
+    ]
+   ],
+   "parts": {
+    "total": 11,
+    "identical": 7
+   }
+  }
+ },
+ "comments.docx": {
+  "elements": 72,
+  "editor": {
+   "missing": [],
+   "parts": {
+    "total": 11,
+    "identical": 9
+   }
+  },
+  "model": {
+   "missing": [],
+   "parts": {
+    "total": 11,
+    "identical": 6
+   }
+  }
+ },
+ "headers-and-numbering.docx": {
+  "elements": 158,
+  "editor": {
+   "missing": [],
+   "parts": {
+    "total": 11,
+    "identical": 9
+   }
+  },
+  "model": {
+   "missing": [],
+   "parts": {
+    "total": 11,
+    "identical": 7
+   }
+  }
+ },
+ "table.docx": {
+  "elements": 298,
+  "editor": {
+   "missing": [],
+   "parts": {
+    "total": 9,
+    "identical": 7
+   }
+  },
+  "model": {
+   "missing": [],
+   "parts": {
+    "total": 9,
+    "identical": 7
+   }
+  }
+ },
+ "contract-clean.docx": {
+  "elements": 254,
+  "editor": {
+   "missing": [],
+   "parts": {
+    "total": 11,
+    "identical": 9
+   }
+  },
+  "model": {
+   "missing": [],
+   "parts": {
+    "total": 11,
+    "identical": 7
+   }
+  }
+ }
+}

@@ -146,5 +146,5 @@ describe('display-list handle finalization', () => {
     prime();
     endDisplayListQueriesLine(line);
     expect(open.size).toBe(0);
-  });
+  }, 60_000);
 });

@@ -7,7 +7,7 @@ use betteroffice_fonts::{
     BundledFonts, FontLoading, FontManager, FontPack, FontSource, set_default_font_source,
 };
 use napi::bindgen_prelude::{
-    ArrayBuffer, Either, JsObjectValue, Uint8Array, Uint8ArraySlice, Undefined,
+    ArrayBuffer, Either, JsObjectValue, Uint8Array, Uint8ArraySlice, Uint32Array, Undefined,
 };
 use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
@@ -577,6 +577,15 @@ impl PptxDocument {
             .map_err(|error| map_error(env, error))
     }
 
+    #[doc(hidden)]
+    #[napi(catch_unwind)]
+    pub fn change_snapshot_json(&self, env: Env, slide_id: Option<String>) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .change_snapshot_json(slide_id.as_deref())
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind)]
     pub fn session_metadata_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -640,10 +649,16 @@ impl PptxDocument {
     }
 
     #[napi(catch_unwind)]
-    pub fn export_markdown_json(&self, env: Env, options: String) -> Result<String> {
+    pub fn export_markdown_json(
+        &self,
+        env: Env,
+        options: String,
+        markdown_options: Option<String>,
+    ) -> Result<String> {
         let _call = EngineCall::new(env);
+        let markdown_options = markdown_options.as_deref().unwrap_or("{}");
         self.document(env)?
-            .export_markdown_json(&options)
+            .export_markdown_json_with_options(&options, markdown_options)
             .map_err(|error| map_error(env, error))
     }
 
@@ -754,6 +769,15 @@ impl PptxDocument {
         let update = update.to_vec();
         self.document(env)?
             .apply_update_json(&update)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn apply_updates(&self, env: Env, updates: Uint8Array, lengths: Uint32Array) -> Result<()> {
+        let _call = EngineCall::new(env);
+        let (updates, lengths) = (updates.to_vec(), lengths.to_vec());
+        self.document(env)?
+            .apply_updates(&updates, &lengths)
             .map_err(|error| map_error(env, error))
     }
 
@@ -987,6 +1011,14 @@ impl PptxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn set_slide_hidden_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_slide_hidden_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn move_slide_json(&self, env: Env, args: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document(env)?
@@ -1031,6 +1063,22 @@ impl PptxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .add_picture_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn group_shapes_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .group_shapes_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn ungroup_shapes_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .ungroup_shapes_json(&args)
             .map_err(|error| map_error(env, error))
     }
 
@@ -1127,6 +1175,14 @@ impl PptxDocument {
         let _call = EngineCall::new(env);
         self.document(env)?
             .set_shape_adjust_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn set_shape_rotation_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_shape_rotation_json(&args)
             .map_err(|error| map_error(env, error))
     }
 
@@ -1586,9 +1642,16 @@ pub fn export_pptx_structured_json(env: Env, data: Uint8Array, options: String) 
 }
 
 #[napi(catch_unwind, js_name = "exportPptxMarkdownJson")]
-pub fn export_pptx_markdown_json(env: Env, data: Uint8Array, options: String) -> Result<String> {
+pub fn export_pptx_markdown_json(
+    env: Env,
+    data: Uint8Array,
+    options: String,
+    markdown_options: Option<String>,
+) -> Result<String> {
     let data = data.to_vec();
-    pptx_engine::export_pptx_markdown_json(&data, &options).map_err(|error| map_error(env, error))
+    let markdown_options = markdown_options.as_deref().unwrap_or("{}");
+    pptx_engine::export_pptx_markdown_json(&data, &options, markdown_options)
+        .map_err(|error| map_error(env, error))
 }
 
 #[napi(catch_unwind, js_name = "renderPptxMarkdownJson")]

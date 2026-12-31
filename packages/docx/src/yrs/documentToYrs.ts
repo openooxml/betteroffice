@@ -4,6 +4,8 @@
 
 import { isRawXml } from '../types/content/rawXml';
 import { hasTrackedControlContent } from '../utils/trackedControlContent';
+import { readModelSaveDirectory, readModelSaveMember } from '../docx/modelSave';
+import { parseRelationshipsXmlWithRust } from '../docx/rustParseFacade';
 import { isWrapNone } from '../docx/wrapTypes';
 import { sdtPropsToAttrs } from '../types/sdtAttributes';
 import { createStyleResolver, type StyleResolver } from '../styles';
@@ -44,12 +46,15 @@ import {
   tableCellRunFormatting,
   tableCellStyleProperties,
   tableColumnCount,
+  leftRightBorders,
 } from './tableParagraphFormatting';
 import type { Style } from '../types/styles';
 import type { YrsOpeningOptions, YrsRawOp, YrsSession } from './index';
-import { RAW_INLINE_KIND, noteYrsStoriesDirty, unlinkedTocEntryRuns } from './yrsToDocument';
+import { RAW_INLINE_KIND, linkedPageReference, noteYrsStoriesDirty, unlinkedTocEntryRuns } from './yrsToDocument';
 import { calculateRowSpans, type RowSpanInfo } from './tableRowSpans';
 import { recoverGroupedStorySeeds } from './groupedStorySeed';
+import { resolvedRelationshipTarget } from './listDefinitionSave';
+import { fieldsInChangesSessions } from './fieldsInChanges';
 import { sessionMaterializedSource } from './sessionInternals';
 import { residentEngine } from '../wasm/residentEngine';
 import {
@@ -236,6 +241,82 @@ interface LoweringContext {
 function compatibilityModeFromDocument(document: Document): number {
   const mode = document.package.settings?.compatibilityFlags?.compatibilityMode;
   return typeof mode === 'number' && Number.isFinite(mode) ? Math.trunc(mode) : 12;
+}
+
+const MAIN_PART = 'word/document.xml';
+
+function hasStandardMainPart(buffer: ArrayBuffer | undefined): boolean {
+  if (!buffer?.byteLength) return false;
+  try {
+    const parts = readModelSaveDirectory(buffer, 5_000);
+    if (!parts) return false;
+    const members = new Set<string>();
+    const rootPath = '_rels/.rels';
+    let root;
+    for (const [name, member] of parts) {
+      const path = name.replace(/\\/g, '/');
+      if (path.endsWith('/')) continue;
+      if (member.duplicate || path.startsWith('/') || (path.charCodeAt(0) < 128 && path[1] === ':')) return false;
+      const segments = path.split('/').filter(segment => segment && segment !== '.');
+      const normalized = segments.join('/');
+      const key = normalized.toLowerCase();
+      if (!normalized || segments.includes('..') || members.has(key)) return false;
+      members.add(key);
+      if (normalized === rootPath) root = member;
+    }
+    if (!members.has(MAIN_PART)) return false;
+    if (!root) return true;
+    const limit = 1024 * 1024;
+    if (root.compressedSize > limit || root.uncompressedSize > limit) return false;
+    const bytes = readModelSaveMember(new DataView(buffer), root);
+    if (!bytes) return false;
+    const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    for (const rel of parseRelationshipsXmlWithRust(xml, rootPath).values()) {
+      if (
+        rel.type !== 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument' &&
+        rel.type !== 'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument'
+      ) continue;
+      if (rel.targetMode === 'External') return false;
+      const main = resolvedRelationshipTarget(rootPath, rel.target);
+      return main.toLowerCase() === MAIN_PART;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cellEdgeContextualSpacing(document: Document, resolver: StyleResolver | null) {
+  const { settings, styles, relationships } = document.package;
+  const flags = settings?.compatibilityFlags;
+  if (!resolver || !styles?.styles || !relationships) return null;
+  if (flags?.allowSpaceOfSameStyleInTable !== false) return null;
+  if (!Number.isFinite(flags.compatibilityMode) || flags.compatibilityMode === 12) return null;
+  const defaults = styles.styles.filter(
+    style => style.type === 'paragraph' && style.default === true && resolver.getStyle(style.styleId) === style
+  );
+  if (defaults.length !== 1 || defaults[0].name !== 'Normal') return null;
+  let hasSettings = false;
+  let hasStyles = false;
+  for (const rel of relationships.values()) {
+    if (rel.targetMode === 'External') continue;
+    try {
+      const target = resolvedRelationshipTarget(MAIN_PART, rel.target).toLowerCase();
+      hasSettings ||= target === 'word/settings.xml';
+      hasStyles ||= target === 'word/styles.xml';
+    } catch {
+      continue;
+    }
+    if (hasSettings && hasStyles) break;
+  }
+  if (!hasSettings || !hasStyles || !hasStandardMainPart(document.originalBuffer)) return null;
+  const { styleId } = defaults[0];
+  const inherited = resolver.resolveParagraphStyle(styleId).paragraphFormatting?.contextualSpacing === true
+    || styles.styles.some(style =>
+      style.type === 'table' && resolver.getStyle(style.styleId) === style &&
+      (style.pPr?.contextualSpacing || style.tblStylePr?.some(part => part.pPr?.contextualSpacing))
+    );
+  return { styleId, inherited };
 }
 
 const BOOLEAN_MARKS = new Set([
@@ -1122,6 +1203,15 @@ function replayedRunContentToUnits(
   return units;
 }
 
+/** JSON with sorted keys, as the engine writes a value that is not in the file as such. */
+function sortedJson(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : entry
+  );
+}
+
 function hyperlinkToUnits(
   hyperlink: Hyperlink,
   styleFormatting: TextFormatting | undefined,
@@ -1131,7 +1221,24 @@ function hyperlinkToUnits(
 ): InlineUnit[] {
   const units: InlineUnit[] = [];
   const link = hyperlinkMark(hyperlink);
-  for (const child of hyperlink.structuredChildren ?? hyperlink.children) {
+  const children = hyperlink.structuredChildren ?? hyperlink.children;
+  let covered = 0;
+  for (const [index, child] of children.entries()) {
+    if (index < covered) continue;
+    const reference = linkedPageReference(children, index);
+    if (reference) {
+      covered = index + reference.runs;
+      const payload = {
+        ...fieldPayload(reference.field, styleFormatting, styleResolver).payload,
+        displayText: cachedRunTexts(reference.field.fieldResult[0]).join(''),
+        hasCachedResult: true,
+        fieldData: sortedJson(reference.field),
+        linkRuns: sortedJson(children.slice(index, covered)),
+      };
+      const marks = [...runMarks(reference.shown, styleFormatting, styleResolver), ...extraMarks, link];
+      units.push(embedUnit('field', payload, marks));
+      continue;
+    }
     if (child.type === 'run') {
       const marks = [...runMarks(child, styleFormatting, styleResolver), ...extraMarks, link];
       for (const content of child.content) units.push(...replayedRunContentToUnits(child, content, marks, opaqueSequences));
@@ -1169,6 +1276,13 @@ function trackedMark(
   };
 }
 
+/** Whether the session being seeded holds the fields inside tracked changes; one that others can join reads its source without them. */
+let fieldsInChanges = false;
+
+function seedsFieldInChange(child: { type: string }): boolean {
+  return fieldsInChanges && (child.type === 'simpleField' || child.type === 'complexField');
+}
+
 function trackedToUnits(
   content: Extract<ParagraphContent, { type: 'insertion' | 'deletion' | 'moveFrom' | 'moveTo' }>,
   styleFormatting: TextFormatting | undefined,
@@ -1187,10 +1301,10 @@ function trackedToUnits(
     if (child.type === 'run') {
       units.push(...runToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]));
     } else if (child.type === 'hyperlink') {
-      opaqueSequences.push(...hyperlinkSequenceNames(child));
+      if (content.type !== 'deletion') opaqueSequences.push(...hyperlinkSequenceNames(child));
       const linked = hyperlinkToUnits(child, styleFormatting, styleResolver, opaqueSequences, [mark]);
       units.push(...linked);
-    } else if (inControl || child.type === 'inlineSdt' || hasTrackedControlContent(child)) {
+    } else if (inControl || child.type === 'inlineSdt' || seedsFieldInChange(child) || hasTrackedControlContent(child)) {
       const nested = inlineContainerUnits(child, styleFormatting, styleResolver, opaqueSequences, inControl);
       const attrs = marksToYrsAttrs([mark]);
       units.push(...nested.map((unit) => ({
@@ -1686,7 +1800,10 @@ function inlineTokens(content: readonly ParagraphContent[], tokens: ParagraphTok
       item.type === 'moveFrom' ||
       item.type === 'moveTo'
     ) {
-      for (const child of item.content) if (child.type === 'run') runTokens(child, tokens);
+      for (const child of item.content) {
+        if (child.type === 'run') runTokens(child, tokens);
+        else if (seedsFieldInChange(child)) tokens.push('visible');
+      }
     } else if (item.type === 'mathEquation') tokens.push('visible');
   }
 }
@@ -1718,13 +1835,15 @@ function revisionAttrs(info: TrackedChangeInfo): Attrs {
 
 function cellBorders(
   formatting: TableCellFormatting | undefined,
-  tableBorders: TableBorders | undefined,
+  namedBorders: TableBorders | undefined,
   styleBorders: TableBorders | undefined,
+  bidi: boolean,
   firstRow: boolean,
   lastRow: boolean,
   firstColumn: boolean,
   lastColumn: boolean
 ): TableBorders | undefined {
+  const tableBorders = leftRightBorders(namedBorders, bidi), own = leftRightBorders(formatting?.borders, bidi);
   const inherited = tableBorders
     ? {
         top: firstRow ? tableBorders.top : tableBorders.insideH,
@@ -1733,8 +1852,8 @@ function cellBorders(
         right: lastColumn ? tableBorders.right : tableBorders.insideV,
       }
     : undefined;
-  return inherited || styleBorders || formatting?.borders
-    ? { ...(inherited ?? {}), ...(styleBorders ?? {}), ...(formatting?.borders ?? {}) }
+  return inherited || styleBorders || own
+    ? { ...(inherited ?? {}), ...(styleBorders ?? {}), ...(own ?? {}) }
     : undefined;
 }
 
@@ -1751,6 +1870,7 @@ function projectCell(
     tableBorders?: TableBorders;
     styleCell?: Pick<TableCellFormatting, 'shading' | 'borders'>;
     defaultMargins?: { top?: number; bottom?: number; left?: number; right?: number };
+    hasRowMargins?: boolean;
     theme: Theme | null;
     tableBidi: boolean;
   }
@@ -1775,6 +1895,7 @@ function projectCell(
         formatting,
         options.tableBorders,
         options.styleCell?.borders,
+        options.tableBidi,
         options.firstRow,
         options.lastRow,
         options.firstColumn,
@@ -1791,7 +1912,9 @@ function projectCell(
             formatting.margins.right?.value ??
             (options.tableBidi ? formatting.margins.start?.value : formatting.margins.end?.value),
         }
-      : (options.defaultMargins ?? null),
+      : options.hasRowMargins
+        ? null
+        : (options.defaultMargins ?? null),
     textDirection: formatting?.textDirection ?? null,
     noWrap: formatting?.noWrap ?? false,
     _originalFormatting: formatting ?? null,
@@ -1828,6 +1951,7 @@ function projectRow(
   rowSpans: Map<string, RowSpanInfo>,
   tableBorders: TableBorders | undefined,
   defaultMargins: { top?: number; bottom?: number; left?: number; right?: number } | undefined,
+  hasRowMargins: boolean,
   theme: Theme | null,
   tableStyle: Style | undefined,
   styleColumns: number
@@ -1845,6 +1969,7 @@ function projectRow(
       attrs.trDel = revisionAttrs(row.structuralChange.info);
     }
   }
+  if (row.structuralDeletion && !attrs.trDel) attrs.trDel = revisionAttrs(row.structuralDeletion);
   if (row.propertyChanges?.length) attrs.trPrChange = row.propertyChanges;
   if (row.extraAttributes) attrs._extraAttributes = row.extraAttributes;
 
@@ -1909,12 +2034,13 @@ function projectRow(
           outer
         ),
         defaultMargins,
+        hasRowMargins,
         theme,
         tableBidi: Boolean(table.formatting?.bidi),
       }),
     });
   });
-  if (cells.length === 0) {
+  if (row.cells.length === 0) {
     const outer = cellOuterEdges(table.rows.length, rowIndex, 0, totalColumns, totalColumns);
     cells.push({
       extraRunFormatting: tableCellRunFormatting(table, tableStyle, rowIndex, 0, totalColumns, styleColumns),
@@ -1943,6 +2069,7 @@ function projectRow(
           tableBorders,
           styleCell: tableCellStyleProperties(table, tableStyle, rowIndex, 0, totalColumns, styleColumns, 1, outer),
           defaultMargins,
+          hasRowMargins,
           theme,
           tableBidi: Boolean(table.formatting?.bidi),
         }
@@ -1989,6 +2116,7 @@ function projectTable(
           right: marginSide('right', logicalRight),
         }
       : undefined;
+  const hasRowMargins = table.rows.some((row) => row.formatting?.cellMargins != null);
   const basedOnStyleIds: string[] = [];
   const visited = new Set<string>();
   let inherited = tableStyle;
@@ -2035,6 +2163,7 @@ function projectTable(
         rowSpans,
         borders,
         defaultMargins,
+        hasRowMargins,
         theme,
         tableStyle ?? defaultStyle,
         styleColumns
@@ -2500,8 +2629,14 @@ function seedPlan(session: YrsSession, plan: StoryPlan): void {
   session.applySeedRawOps(plan.storyId, ops as readonly YrsRawOp[]);
 }
 
-function seedFontNames(document: Document): () => void {
+/** Names the theme fonts for seeding. `textBoxes` says whether a text box holds content, found on the same walk. */
+function seedFontNames(document: Document): { restore: () => void; textBoxes: boolean } {
   const restore: Array<() => void> = [];
+  let textBoxes = false;
+  const hasContent = (box: unknown): boolean => {
+    const content = (box as { content?: unknown } | null | undefined)?.content;
+    return Array.isArray(content) && content.length > 0;
+  };
   const visit = (value: unknown): void => {
     if (!value || typeof value !== 'object' || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return;
     if (value instanceof Map) {
@@ -2509,6 +2644,8 @@ function seedFontNames(document: Document): () => void {
       return;
     }
     const record = value as Record<string, unknown>;
+    textBoxes ||= hasContent(record.textBox) ||
+      (record.type === 'shape' ? hasContent(record.textBody) : record.type === 'textBox' && hasContent(record));
     if (record.fontFamily && typeof record.fontFamily === 'object') {
       const original = record.fontFamily;
       const fonts = { ...original } as Record<string, unknown>;
@@ -2526,7 +2663,7 @@ function seedFontNames(document: Document): () => void {
     for (const child of Object.values(record)) visit(child);
   };
   visit(document.package);
-  return () => { restore.reverse().forEach(reset => reset()); };
+  return { restore: () => { restore.reverse().forEach(reset => reset()); }, textBoxes };
 }
 
 /**
@@ -2546,12 +2683,16 @@ export function documentToYrs(
   const restoreGroups = recoverGroupedStorySeeds(document, () => sessionMaterializedSource(session));
   const digests = new Map<ComplexField, string | undefined>();
   let restore = () => {};
+  const outer = fieldsInChanges;
+  fieldsInChanges = fieldsInChangesSessions.has(session);
   try {
     const untouched = untouchedFieldRuns(document);
-    restore = seedFontNames(document);
+    const fonts = seedFontNames(document);
+    restore = fonts.restore;
     restampFieldRuns(untouched, digests);
-    seedDocument(session, document, options);
+    seedDocument(session, document, fonts.textBoxes, options);
   } finally {
+    fieldsInChanges = outer;
     for (const [field, digest] of digests) if (field.sourceRunDigest !== digest) field.sourceRunDigest = digest;
     restore();
     restoreGroups();
@@ -2597,6 +2738,7 @@ function restampFieldRuns(fields: ComplexField[], originals: Map<ComplexField, s
 function seedDocument(
   session: YrsSession,
   document: Document,
+  textBoxes: boolean,
   options: YrsOpeningOptions = {}
 ): void {
   noteYrsStoriesDirty(session, 'all');
@@ -2645,6 +2787,12 @@ function seedDocument(
 
   for (const plan of context.plans) session.createStory(plan.storyId, '', 'Normal', 'left');
   for (const plan of context.plans) seedPlan(session, plan);
-  session.seedOpaqueSequences(context.opaqueSequences);
+  const spacing = cellEdgeContextualSpacing(document, context.styleResolver);
+  const metadata = {
+    opaqueSequences: context.opaqueSequences,
+    ...(spacing ? { cellEdgeContextualSpacing: spacing } : {}),
+    ...(textBoxes ? { shapeStyles: document.package.styles ?? null } : {}),
+  };
+  (session.seedOpaqueSequences as (input: readonly string[] | typeof metadata) => void)(metadata);
   session.beginOpening(options.generation);
 }

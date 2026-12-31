@@ -19,6 +19,11 @@ import { parseWasmState } from './parse';
 import { queryWasmState } from './query';
 import { residentEngine } from './residentEngine';
 
+/**
+ * Picked on first use and kept: the edit module when it is ready or that use preloads
+ * an input, else the parse module. An editor's first frame waits for the edit module
+ * either way: `createYrsSession` and `createResidentEngineSession` await it.
+ */
 let source: { state: WasmModuleState; glue: object } | undefined;
 let querySource: { state: WasmModuleState; glue: object } | undefined;
 
@@ -341,16 +346,6 @@ export function rangeRectsRegionByHandle(
 /** `{ measured, options, layout }` JSON in, `DisplayList` JSON out. Throws on inputs the Rust builder rejects. */
 export function buildDisplayListJson(input: string): string {
   return layoutGlue().build_display_list_json(input);
-}
-
-/**
- * Pagination: `{ measured, options }` JSON in (the golden-fixture envelope),
- * `Layout` JSON out. Throws for inputs the Rust layout kernel rejects — the
- * layout pipeline surfaces the error and keeps the previous committed
- * layout; there is no fallback engine.
- */
-export function layoutDocumentJson(input: string): string {
-  return layoutGlue().layout_document_json(input);
 }
 
 /**

@@ -1,14 +1,14 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { SessionFailure, type SessionFailureCode } from '../types';
 import { createWorkerEditSession } from './session';
 import type {
   Checkpoint, CommandAck, CommandConnection, CommandEnvelope, RecoveryEvent,
-  RecoveryHooks, WorkerEditSessionOptions,
+  WorkerEditSessionOptions,
 } from './types';
 
 type Ack = CommandAck<string, string, string>;
-type Options = WorkerEditSessionOptions<string, string, string, string, string, string>;
-type ReopenInput = Parameters<RecoveryHooks<string, string, string, string, string>['reopen']>[0];
+type Options = WorkerEditSessionOptions<unknown, string, string, string, string, string>;
+type ReopenInput = Parameters<Options['recovery']['reopen']>[0];
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -100,7 +100,143 @@ async function turns() {
   for (let index = 0; index < 16; index += 1) await Promise.resolve();
 }
 
+function captureSource<T>(source: T) {
+  const spy = spyOn(globalThis, 'structuredClone');
+  try {
+    const h = harness({ source });
+    const index = spy.mock.calls.findIndex(([value]) => value === source);
+    expect(index).toBeGreaterThanOrEqual(0);
+    return { ...h, retained: spy.mock.results[index]!.value as T };
+  } finally { spy.mockRestore(); }
+}
+
 describe('worker edit recovery', () => {
+  it('immediately releases only the private buffer of a sliced source on disposal', async () => {
+    const host = Uint8Array.of(0, 1, 2, 3);
+    const source = host.subarray(1, 3);
+    const h = captureSource(source);
+    const other = harness({ source });
+    expect(h.retained.buffer).not.toBe(host.buffer);
+    expect(h.retained.buffer.byteLength).toBe(4);
+    const closing = h.session.dispose();
+    expect(h.retained.buffer.byteLength).toBe('transfer' in ArrayBuffer.prototype ? 0 : 4);
+    expect(h.session.dispose()).toBe(closing);
+    await closing;
+    expect([...host]).toEqual([0, 1, 2, 3]);
+    other.first.fail();
+    expect(other.reopens[0]!.input.source).toEqual(Uint8Array.of(1, 2));
+    other.reopen(0);
+    await turns();
+    expect(other.session.stage).toBe('ready');
+    await other.session.dispose();
+  });
+
+  it('releases the private document, media and watermark buffers even when aliased', async () => {
+    const originalBuffer = Uint8Array.of(1).buffer;
+    const media = Uint8Array.of(2).buffer;
+    const data = Uint8Array.of(3);
+    const source = { originalBuffer, package: {
+      media: new Map([['a', { data: media }], ['b', { data: media }]]),
+      document: { sections: [{ properties: { watermark: { kind: 'picture', data } } }] },
+    } };
+    const { session, retained } = captureSource(source);
+    await session.dispose();
+    const length = 'transfer' in ArrayBuffer.prototype ? 0 : 1;
+    expect(retained.originalBuffer.byteLength).toBe(length);
+    expect(retained.package.media.get('a')!.data.byteLength).toBe(length);
+    expect(retained.package.document.sections[0]!.properties.watermark.data.buffer.byteLength).toBe(length);
+    expect([...new Uint8Array(originalBuffer), ...new Uint8Array(media), ...data]).toEqual([1, 2, 3]);
+  });
+
+  it('disposes without detaching bytes when transfer is unavailable', async () => {
+    const { session, retained } = captureSource(Uint8Array.of(9));
+    const descriptor = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'transfer');
+    try {
+      if (descriptor) Object.defineProperty(ArrayBuffer.prototype, 'transfer', { value: undefined });
+      await session.dispose();
+    } finally {
+      if (descriptor) Object.defineProperty(ArrayBuffer.prototype, 'transfer', descriptor);
+    }
+    expect([...retained]).toEqual([9]);
+    expect(session.stage).toBe('disposed');
+  });
+
+  it('leaves blobs and shared bytes untouched when cloning by reference', async () => {
+    const shared = new SharedArrayBuffer(2);
+    const bytes = new Uint8Array(shared);
+    bytes.set([4, 5]);
+    const blob = Object.assign(new Blob(['file']), { data: Uint8Array.of(6) });
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'structuredClone')!;
+    Object.defineProperty(globalThis, 'structuredClone', { value: undefined, configurable: true });
+    try {
+      for (const source of [blob, shared, bytes]) await harness({ source }).session.dispose();
+    } finally { Object.defineProperty(globalThis, 'structuredClone', descriptor); }
+    expect([...bytes]).toEqual([4, 5]);
+    expect(await blob.text()).toBe('file');
+    expect([...blob.data]).toEqual([6]);
+  });
+
+  it('reopens with all bytes on every attempt after many edits', async () => {
+    const source = Uint8Array.of(1, 2, 3);
+    const h = harness({ source, maxInFlight: 128, maxRecoveryAttempts: 3, checkpointPolicy: () => false });
+    const edits = Array.from({ length: 128 }, () => h.session.submit('insert', 'a'));
+    h.pump();
+    edits.forEach((_, index) => h.first.ack(index));
+    await Promise.all(edits.map(ticket => ticket.ack));
+    h.first.fail();
+    for (let index = 0; index < 3; index++) {
+      const { input, reply } = h.reopens[index]!;
+      expect(input.source).toEqual(Uint8Array.of(1, 2, 3));
+      (input.source as Uint8Array).fill(0);
+      reply.reject(new SessionFailure('crash', 'retry'));
+      await turns();
+    }
+    expect(h.reopens).toHaveLength(3);
+    expect(h.session.stage).toBe('failed');
+    await h.session.dispose();
+    expect([...source]).toEqual([1, 2, 3]);
+  });
+
+  it('does not reopen after disposal while recovery waits for descendant cancellations', async () => {
+    const h = harness({ source: Uint8Array.of(1), maxInFlight: 66 });
+    const root = h.session.submit('insert', 'root');
+    for (let index = 0; index < 65; index++) h.session.submit('insert', 'child', { after: root });
+    h.pump();
+    h.first.edits[0]!.reply.reject(new Error('unknown outcome'));
+    await turns();
+    expect(h.session.stage).toBe('recovering');
+    expect(h.reopens).toHaveLength(0);
+    await h.session.dispose();
+    h.pump();
+    await turns();
+    expect(h.reopens).toHaveLength(0);
+    expect(h.session.stage).toBe('disposed');
+  });
+
+  it('leaves in-flight reopen bytes intact and ignores a late rejection after disposal', async () => {
+    const h = captureSource(Uint8Array.of(7, 8));
+    h.first.fail();
+    const { input, reply } = h.reopens[0]!;
+    await h.session.dispose();
+    expect(h.retained.buffer.byteLength).toBe('transfer' in ArrayBuffer.prototype ? 0 : 2);
+    expect(input.source).toEqual(Uint8Array.of(7, 8));
+    reply.reject(new SessionFailure('crash', 'late'));
+    await turns();
+    expect(h.reopens).toHaveLength(1);
+    expect(h.session.stage).toBe('disposed');
+  });
+
+  it('recovers and disposes a document without buffers', async () => {
+    const source = { package: { document: { content: [] } } };
+    const h = harness({ source });
+    h.first.fail();
+    expect(h.reopens[0]!.input.source).toEqual(source);
+    h.reopen(0);
+    await turns();
+    expect(h.session.stage).toBe('ready');
+    await h.session.dispose();
+  });
+
   for (const registration of ['onFailure', 'onFrame'] as const) {
     it(`discards the initial recovery frame once when ${registration} registration throws`, async () => {
       const discarded: string[] = [];
@@ -288,7 +424,7 @@ describe('worker edit recovery', () => {
 
   it('constructs with an unread source holding a function when recovery is disabled', async () => {
     const first = worker();
-    const source = { callback() {} };
+    const source = { originalBuffer: Uint8Array.of(1).buffer, callback() {} };
     let sourceReads = 0;
     let reopens = 0;
     let checkpoints = 0;
@@ -308,6 +444,7 @@ describe('worker edit recovery', () => {
     expect(session.state.presentedThroughSeq).toBe(0);
     await session.dispose();
     expect(sourceReads).toBe(0);
+    expect(source.originalBuffer.byteLength).toBe(1);
     expect(reopens).toBe(0);
     expect(checkpoints).toBe(0);
   });

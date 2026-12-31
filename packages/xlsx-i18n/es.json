@@ -176,7 +176,7 @@
       "invalidArguments": "Este valor no es válido.",
       "inputFailed": "La entrada de celda anterior no se pudo guardar.",
       "editUnsupported": "Esta edición no se puede aplicar aquí. El libro no ha cambiado.",
-      "editUnsupportedChart": "Esta edición no se puede aplicar: un gráfico usa celdas que movería. El libro no ha cambiado.",
+      "editUnsupportedChart": "Esta edición no se puede aplicar: un gráfico, una imagen o una forma usa celdas que movería. El libro no ha cambiado.",
       "editUnsupportedTable": "Esta edición no se puede aplicar: una tabla usa celdas que movería. El libro no ha cambiado.",
       "editUnsupportedPivot": "Esta edición no se puede aplicar: una tabla dinámica usa celdas que movería. El libro no ha cambiado.",
       "editUnsupportedFill": "Este relleno no se puede aplicar: cambiaría celdas con vínculos, notas o reglas. El libro no ha cambiado.",
@@ -220,6 +220,12 @@
     "moveSheetLeft": "Mover a la izquierda",
     "moveSheetRight": "Mover a la derecha"
   },
+  "connection": {
+    "ended": "Se ha perdido la conexión.",
+    "notShared": "Los demás no verán lo que escriba ahora.",
+    "saveCopy": "Guarde primero una copia.",
+    "connectAgain": "Volver a conectar"
+  },
   "editor": {
     "appLabel": "Editor de hojas de cálculo",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,13 @@
     "openErrorDescription": "Es posible que el archivo esté dañado o que use algo que este editor aún no puede leer.",
     "stoppedError": "El editor encontró un problema",
     "stoppedErrorDescription": "Vuelva a abrir el libro para seguir editando.",
+    "recoveryDescription": "La edición no está disponible. Descargue el libro recuperado para conservar los cambios.",
+    "downloadRecovery": "Descargar el libro recuperado",
+    "recoveryIncomplete": "Es posible que falte el último texto que escribió.",
     "loadError": "No se pudo cargar el editor",
     "loadErrorDescription": "Compruebe la conexión y vuelva a cargar la página.",
+    "failedToSave": "No se pudo guardar el libro. Sus cambios siguen aquí.",
+    "slowSave": "El guardado está tardando más de lo habitual.",
     "reloadPage": "Volver a cargar la página",
     "showDetails": "Mostrar detalles",
     "openPrompt": "Abrir un archivo XLSX",

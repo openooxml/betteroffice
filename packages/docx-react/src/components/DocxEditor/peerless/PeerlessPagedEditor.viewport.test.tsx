@@ -250,7 +250,7 @@ test('raster scale starts at device pixels and settles zoom and rearmed DPR chan
   };
   const scales = () => editor.requests.filter(({ rasterScale }) => rasterScale !== undefined).map(({ rasterScale }) => rasterScale);
   const before = scales().length;
-  const canvas = editor.container.querySelector<HTMLCanvasElement>('[data-page-id="1"] canvas')!;
+  const canvas = editor.container.querySelector<HTMLCanvasElement>('canvas[data-page-id=\"1\"]')!;
   const pixels = editor.pixels.get(canvas);
   const caret = editor.binding.viewStore.getSnapshot().geometry!.caret;
   act(() => editor.setZoom(1.25));
@@ -364,23 +364,23 @@ test('prepared geometry links a shifted page to its base and keeps its mirror un
 
 test('scrolling_to_page_n_builds_n_and_releases_far_pages', async () => {
   const editor = await mount(1.5);
-  const farCanvas = editor.container.querySelector<HTMLCanvasElement>('[data-page-id="3"] canvas');
+  const farCanvas = editor.container.querySelector<HTMLCanvasElement>('canvas[data-page-id=\"3\"]');
   expect(farCanvas?.width).toBe(200);
   await editor.scrollTo(10);
   expect(editor.requests.at(-1)?.released).toContain(2);
   expect(farCanvas?.width).toBe(0);
-  expect(editor.container.querySelector('[data-page-id="11"] canvas')?.getAttribute('width')).toBe('200');
-  expect(editor.container.querySelector('[data-page-id="3"] canvas')?.getAttribute('width') ?? '0').toBe('0');
+  expect(editor.container.querySelector('canvas[data-page-id=\"11\"]')?.getAttribute('width')).toBe('200');
+  expect(editor.container.querySelector('canvas[data-page-id=\"3\"]')?.getAttribute('width') ?? '0').toBe('0');
   expect(editor.container.querySelector('div[style*="transform: scale"]')?.parentElement?.style.height).toBe(`${(19 * stride + 100) * 1.5}px`);
   await editor.scrollTo(2);
   expect(editor.requests.at(-1)?.released).toContain(10);
-  expect(editor.container.querySelector('[data-page-id="3"] canvas')?.getAttribute('width')).toBe('200');
-  expect(editor.container.querySelector('[data-page-id="3"] canvas')).not.toBe(farCanvas);
+  expect(editor.container.querySelector('canvas[data-page-id=\"3\"]')?.getAttribute('width')).toBe('200');
+  expect(editor.container.querySelector('canvas[data-page-id=\"3\"]')).not.toBe(farCanvas);
 });
 
 test('scroll_during_pending_typing_keeps_caret_page_staged', async () => {
   const editor = await mount(1, 4);
-  const caretCanvas = editor.container.querySelector<HTMLCanvasElement>('[data-page-id="5"] canvas')!;
+  const caretCanvas = editor.container.querySelector<HTMLCanvasElement>('canvas[data-page-id=\"5\"]')!;
   const input = editor.getByRole('textbox', { name: 'Document input' });
   act(() => input.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'x' })));
   await waitFor(() => expect(editor.edits).toHaveLength(1));
@@ -389,10 +389,10 @@ test('scroll_during_pending_typing_keeps_caret_page_staged', async () => {
   await editor.scrollTo(15);
   expect(editor.requests.at(-1)?.released).not.toContain(4);
   expect(editor.frames.at(-1)?.payload.stagedPresentation?.pages.map(({ page }) => page.pageIndex)).toContain(4);
-  expect(editor.container.querySelector('[data-page-id="5"] canvas')).toBe(caretCanvas);
+  expect(editor.container.querySelector('canvas[data-page-id=\"5\"]')).toBe(caretCanvas);
   expect(caretCanvas.width).toBe(200);
   expect(editor.pixels.get(caretCanvas)).toBe('abx');
-  expect(editor.container.querySelector('[data-page-id="16"] canvas')?.getAttribute('width')).toBe('200');
+  expect(editor.container.querySelector('canvas[data-page-id=\"16\"]')?.getAttribute('width')).toBe('200');
   expect(editor.binding.admission.getSnapshot().originalUnackedIntents).toBe(1);
   expect(editor.edits.map(({ kind }) => kind)).toEqual(['insertText']);
 });
@@ -400,7 +400,7 @@ test('scroll_during_pending_typing_keeps_caret_page_staged', async () => {
 test('evicted_pages_are_not_recreated_by_pruning_and_bitmaps_are_closed', async () => {
   const editor = await mount();
   const staged = editor.frames.at(-1)!.payload.stagedPresentation!.pages.find(({ page }) => page.pageIndex === 2)!;
-  const evicted = editor.container.querySelector<HTMLCanvasElement>('[data-page-id="3"] canvas')!;
+  const evicted = editor.container.querySelector<HTMLCanvasElement>('canvas[data-page-id=\"3\"]')!;
   await editor.scrollTo(15);
   expect(evicted.width).toBe(0);
   expect((staged.bitmap as TestBitmap).closes).toBe(1);
@@ -411,7 +411,7 @@ test('evicted_pages_are_not_recreated_by_pruning_and_bitmaps_are_closed', async 
     expect(allocations.mock.calls.filter(([tag]) => tag === 'canvas')).toHaveLength(0);
   } finally { allocations.mockRestore(); }
   await editor.scrollTo(2);
-  expect(editor.container.querySelector('[data-page-id="3"] canvas')).not.toBe(evicted);
+  expect(editor.container.querySelector('canvas[data-page-id=\"3\"]')).not.toBe(evicted);
   expect((staged.bitmap as TestBitmap).closes).toBe(1);
   expect(editor.drawnAfterClose).toEqual([]);
   expect(editor.readbacks.count).toBe(0);
@@ -439,7 +439,7 @@ test('a certified prefix grows its scroll column without moving the visible page
   expect(column.style.width).toBe('300px');
   expect(column.parentElement!.style.height).toBe(`${19 * stride + 100}px`);
   await editor.scrollTo(10);
-  expect(editor.container.querySelector('[data-page-id="11"] canvas')?.getAttribute('width')).toBe('200');
+  expect(editor.container.querySelector('canvas[data-page-id=\"11\"]')?.getAttribute('width')).toBe('200');
 });
 
 test('pages entering the window while scrolling build their mirror in a frame once the scroll settles', async () => {

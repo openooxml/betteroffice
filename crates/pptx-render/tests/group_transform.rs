@@ -1,4 +1,4 @@
-use pptx_edit::DeckSession;
+use pptx_edit::{DeckSession, EditCtx};
 use pptx_render::{HitTestResult, Primitive, RenderedSlide, SlideRenderer, Transform};
 
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -318,5 +318,97 @@ fn an_untransformed_group_keeps_the_exact_offset_and_scale_mapping() {
         };
         assert_eq!([*x, *y, *w, *h], [140.0, 120.0, 80.0, 40.0]);
         assert_eq!(*transform, Transform::default());
+    }
+}
+
+fn draw(session: &DeckSession) -> Vec<(u32, [f32; 4], Transform)> {
+    let mut renderer = SlideRenderer::new();
+    renderer.register_font("Arial", false, false, FONT).unwrap();
+    renderer
+        .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+        .unwrap()
+        .display_list
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            Primitive::Shape {
+                object_id,
+                x,
+                y,
+                w,
+                h,
+                transform,
+                ..
+            } => Some((*object_id, [*x, *y, *w, *h], *transform)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_drawn_alike(
+    actual: &[(u32, [f32; 4], Transform)],
+    expected: &[(u32, [f32; 4], Transform)],
+) {
+    assert_eq!(actual.len(), expected.len());
+    for ((id, frame, transform), (expected_id, expected_frame, expected_transform)) in
+        actual.iter().zip(expected)
+    {
+        assert_eq!(id, expected_id);
+        for (value, expected) in frame.iter().zip(expected_frame) {
+            assert_close(*value, *expected);
+        }
+        assert_close(
+            transform.rotation_deg.rem_euclid(360.0),
+            expected_transform.rotation_deg.rem_euclid(360.0),
+        );
+        assert_eq!(transform.flip_h, expected_transform.flip_h);
+        assert_eq!(transform.flip_v, expected_transform.flip_v);
+    }
+}
+
+#[test]
+fn ungrouping_and_grouping_leave_every_shape_where_it_was_drawn() {
+    let scaled = [1_905_000, 952_500, 1_905_000, 952_500];
+    for attributes in [
+        "",
+        r#"rot="2700000""#,
+        r#"rot="19800000" flipH="1""#,
+        r#"rot="5400000" flipV="1""#,
+        r#"rot="1234567" flipH="1" flipV="1""#,
+    ] {
+        let children = child(r#"rot="1800000" flipV="1""#, CHILD_FRAME, "")
+            + &child("", [2_000_000, 1_000_000, 500_000, 200_000], "")
+                .replace(r#"id="4""#, r#"id="5""#);
+        let inner = group(3, r#"rot="600000""#, CHILD_FRAME, CHILD_FRAME, &children);
+        let slide = format!(
+            "<p:sld {NAMESPACES}><p:cSld><p:spTree>{TREE_HEADER}{}{}</p:spTree></p:cSld></p:sld>",
+            group(2, attributes, GROUP_FRAME, scaled, &inner),
+            child("", CHILD_FRAME, "").replace(r#"id="4""#, r#"id="6""#),
+        );
+        let layout = format!(
+            r#"<p:sldLayout {NAMESPACES} type="blank"><p:cSld><p:spTree>{TREE_HEADER}</p:spTree></p:cSld></p:sldLayout>"#
+        );
+        let session = DeckSession::open(&fixture_with_parts(&slide, &layout), 9_202).unwrap();
+        let context = EditCtx::local("test");
+        let slide = session.slide_ids().unwrap()[0].clone();
+        let before = draw(&session);
+        assert_eq!(before.len(), 3);
+        for _ in 0..2 {
+            let first = session.snapshot().unwrap().slides[0].shapes[0].id.clone();
+            session.ungroup_shapes(&context, &slide, &first).unwrap();
+            assert_drawn_alike(&draw(&session), &before);
+        }
+        let reopened = DeckSession::open(&session.save().unwrap(), 9_203).unwrap();
+        assert_drawn_alike(&draw(&reopened), &before);
+
+        let shapes: Vec<String> = session.snapshot().unwrap().slides[0]
+            .shapes
+            .iter()
+            .map(|shape| shape.id.clone())
+            .collect();
+        session.group_shapes(&context, &slide, &shapes).unwrap();
+        assert_drawn_alike(&draw(&session), &before);
+        let reopened = DeckSession::open(&session.save().unwrap(), 9_204).unwrap();
+        assert_drawn_alike(&draw(&reopened), &before);
     }
 }

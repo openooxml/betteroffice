@@ -24,6 +24,8 @@ import {
   type XlsxPluginError,
 } from '../index';
 import { MOUNTED } from '../__fixtures__/mounted';
+import { pasteCells } from '../__fixtures__/paste';
+import { isMacPlatform } from '../commands/descriptors';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -294,7 +296,7 @@ function mountClock() {
 
 async function mountGated(
   editor: Editor, gates: Record<string, Gate>,
-  { protectedSheet = false, sparse = false, starting = 0, nameStall = false } = {}
+  { protectedSheet = false, sparse = false, starting = 0, nameStall = false, formulaLocale = undefined as string | undefined } = {}
 ): Promise<Book> {
   const clock = nameStall ? mountClock() : null;
   const errors: XlsxPluginError[] = [];
@@ -313,7 +315,7 @@ async function mountGated(
     let api: XlsxEditorApi | undefined;
     const onReady = (ready: XlsxEditorApi) => { api = ready; };
     const element = (next: XlsxPlugin[]) => <XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={file}
-      plugins={next} onPluginError={onPluginError} onReady={onReady} />;
+      {...{ formulaLocale }} plugins={next} onPluginError={onPluginError} onReady={onReady} />;
     const view = render(element(plugins));
     if (clock) {
       clock.lap('setup');
@@ -371,7 +373,7 @@ async function mountGated(
     (await session.call.cellInputs(0, `${String.fromCharCode(65 + col)}${row + 1}`)).cells[0][0].input;
   const ready = mock((_api: XlsxAsyncEditorApi) => {});
   const element = (next: XlsxPlugin[]) => <XlsxWorkerEditor backend="peerless" file={file} plugins={next}
-    onPluginError={onPluginError} onReady={ready} />;
+    formulaLocale={formulaLocale} onPluginError={onPluginError} onReady={ready} />;
   const view = render(element(plugins));
   if (clock) {
     clock.lap('setup');
@@ -490,6 +492,34 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       await book.type('42');
       await waitFor(async () => expect(await book.input(0)).toBe('42'));
       if (editor === 'in-thread') await waitFor(() => expect(book.refusal()).toBeNull());
+    });
+
+    it('a plugin sees a formula as typed and writes its own in English', async () => {
+      const seen: string[] = [];
+      const book = await mountGated(editor, { rule: { beforeCellCommit: (commit) => {
+        seen.push(commit.input);
+        return commit.input === '=1,5' ? { action: 'replace', input: '=SUM(1,5)' } : { action: 'accept' };
+      } } }, { formulaLocale: 'nl' });
+      await book.select(0);
+      await book.type('=1,5');
+      await waitFor(async () => expect(await book.input(0)).toBe('=SUM(1,5)'));
+      await book.select(0);
+      await book.type('=SOM(1,5;2)');
+      await waitFor(async () => expect(await book.input(0)).toBe('=SUM(1.5,2)'));
+      expect(seen).toEqual(['=1,5', '=SOM(1,5;2)']);
+      expect(book.errors).toEqual([]);
+    });
+
+    it('writes a plugin formula that reads like the one shown in another language', async () => {
+      const book = await mountGated(editor, { rule: { beforeCellCommit: (commit) =>
+        commit.input === '=2' ? { action: 'replace', input: '=MAX(1,5)' } : { action: 'accept' } } }, { formulaLocale: 'nl' });
+      await book.select(0);
+      await book.type('=MAX(1,5)');
+      await waitFor(async () => expect(await book.input(0)).toBe('=MAX(1.5)'));
+      await book.select(0);
+      await book.type('=2');
+      await waitFor(async () => expect(await book.input(0)).toBe('=MAX(1,5)'));
+      expect(book.errors).toEqual([]);
     });
 
     it('a definition replaced with the same id and revision gates with its own hooks', async () => {
@@ -793,7 +823,12 @@ for (const editor of ['in-thread', 'peerless'] as const) {
 
     const nameBox = (book: Book) => (book.view.getByTestId('xlsx-name-box') as HTMLInputElement).value;
     const paste = async (book: Book) => {
-      fireEvent.keyDown(book.surface, { key: 'v', ctrlKey: true });
+      if (editor === 'peerless') {
+        const [item] = await navigator.clipboard.read();
+        const text = await (await item.getType('text/plain')).text();
+        const html = item.types.includes('text/html') ? await (await item.getType('text/html')).text() : undefined;
+        pasteCells(fireEvent, book.surface, text, html);
+      } else fireEvent.keyDown(book.surface, { key: 'v', ctrlKey: true });
       await book.settle();
     };
 
@@ -936,7 +971,9 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       const book = await mountGated(editor, { noCut: { beforeCellCommit: (commit) =>
         commit.source === 'cut' ? { action: 'refuse', message: 'No cut' } : { action: 'accept' } } });
       await book.select(2);
-      fireEvent.keyDown(book.surface, { key: 'v', ctrlKey: true });
+      fireEvent.keyDown(book.surface, {
+        key: 'v', shiftKey: editor === 'peerless', ...(isMacPlatform() ? { metaKey: true } : { ctrlKey: true }),
+      });
       fireEvent.keyDown(book.surface, { key: 'x', ctrlKey: true });
       await act(async () => { release(); });
       await book.settle();
@@ -1108,11 +1145,10 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       await book.select(0);
       await book.type('changed');
       await waitFor(() => expect(book.refusal()).toBe(PROTECTED));
-      await waitFor(() => expect(book.editor()?.value).toBe('changed'));
+      expect(book.editor()).toBeNull();
       expect(await book.input(0)).toBe('1');
-      expect(await book.saved()).toMatchObject({ ok: false, failure: { code: 'sheet-protected' } });
+      expect(await book.saved()).toMatchObject({ ok: true });
       expect(asked.filter((entry) => entry.endsWith(':0'))).toEqual([]);
-      fireEvent.keyDown(book.editor()!, { key: 'Escape' });
       await book.select(1);
       await book.type('unlocked');
       await waitFor(async () => expect(await book.input(1)).toBe('unlocked'));

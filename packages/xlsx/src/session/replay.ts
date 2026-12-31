@@ -1,6 +1,6 @@
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { FormatConventions, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 
@@ -34,7 +34,7 @@ type WorkbookReplayArgs<K extends WorkbookReplayMethod> = K extends DirectWriteM
 
 export type WorkbookReplayOp = {
   [K in WorkbookReplayMethod]: { method: K; args: WorkbookReplayArgs<K> }
-}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext };
+}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext; formatConventions?: FormatConventions };
 
 export interface WorkbookReplayEnvelope {
   sequence: number;
@@ -209,7 +209,7 @@ export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | unde
 export function hasLayoutEdit(request: XlsxEditRequest): boolean {
   return Array.isArray(request?.steps) && Array.prototype.some.call(request.steps, (step: XlsxEditStep) =>
     ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
-      'mergeCells', 'unmergeCells', 'setAutoFilter'].includes(step?.op));
+      'mergeCells', 'unmergeCells', 'setAutoFilter', 'addTable'].includes(step?.op));
 }
 
 function editGuard(field: unknown): boolean {
@@ -271,6 +271,10 @@ function editRequest(value: unknown): boolean {
       case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
       case 'unmergeCells': return true;
       case 'setAutoFilter': return typeof step.enabled === 'boolean';
+      case 'addTable': return typeof step.name === 'string' &&
+        (step.headerRow === undefined || typeof step.headerRow === 'boolean') &&
+        (step.totalsRow === undefined || typeof step.totalsRow === 'boolean') &&
+        (step.style === undefined || step.style === null || typeof step.style === 'string');
       case 'addConditionalFormat': {
         const { rule } = step;
         return record(rule) && typeof rule.type === 'string' && strings(rule.formulas) &&
@@ -282,6 +286,8 @@ function editRequest(value: unknown): boolean {
             italic: (field) => field === null || typeof field === 'boolean',
           });
       }
+      case 'addDataValidation': return record(step.rule) && typeof step.rule.type === 'string';
+      case 'removeDataValidation': return true;
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {
@@ -341,8 +347,36 @@ function capturedBorder(value: unknown): boolean {
   return record(value) && ['left', 'right', 'top', 'bottom'].every((side) => capturedEdge(value[side]));
 }
 
+const dateFields = new Set(['language', 'shortDate', 'longDate', 'time', 'months', 'monthsGenitive', 'monthsShort', 'weekdays', 'weekdaysShort']);
+
+function dateField(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 80;
+}
+
+function dateNames(value: unknown, size: number): boolean {
+  return value === undefined || Array.isArray(value) && value.length === size &&
+    Object.keys(value).length === size && Array.from(value).every(dateField);
+}
+
+function validDates(value: unknown): boolean {
+  return record(value) && Object.keys(value).every(key => dateFields.has(key)) &&
+    dateField(value.language) && dateField(value.shortDate) && dateField(value.longDate) && dateField(value.time) &&
+    dateNames(value.months, 12) && dateNames(value.monthsGenitive, 12) && dateNames(value.monthsShort, 12) &&
+    dateNames(value.weekdays, 7) && dateNames(value.weekdaysShort, 7);
+}
+
+export function validFormatConventions(value: unknown): value is FormatConventions {
+  return record(value) && typeof value.decimal === 'string' && /^[.,٫]$/u.test(value.decimal) &&
+    typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group &&
+    Object.keys(value).every(key => key === 'decimal' || key === 'group' || key === 'dates' || key === 'formulaLocale') &&
+    (value.dates === undefined || validDates(value.dates)) &&
+    (value.formulaLocale === undefined ||
+      typeof value.formulaLocale === 'string' && /^[A-Za-z0-9-]{2,35}$/.test(value.formulaLocale));
+}
+
 function validOp(value: unknown): boolean {
   if (!record(value) || !Array.isArray(value.args)) return false;
+  if (value.formatConventions !== undefined && (value.method !== 'editCell' || !validFormatConventions(value.formatConventions))) return false;
   const args = Array.from(value.args);
   switch (value.method) {
     case 'editCell':
@@ -421,7 +455,8 @@ export function applyWorkbookReplayOp(
   handle: WorkbookHandle, op: WorkbookReplayOp
 ): WorkbookReplayReply['result'] {
   switch (op.method) {
-    case 'editCell': return handle.editCell(...op.args);
+    case 'editCell': return op.formatConventions
+      ? handle.editCell(...op.args, { formatConventions: op.formatConventions }) : handle.editCell(...op.args);
     case 'editCells': return handle.editCells(...op.args);
     case 'applyEdits': return handle.applyEdits(...op.args);
     case 'applyOps': return handle.applyOps(...op.args);

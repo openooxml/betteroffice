@@ -17,6 +17,10 @@ type YrsFindResult = FindResult & {
   matches: YrsFindMatch[];
 };
 
+function canReplace({ yrsRange, startOffset, endOffset }: YrsFindMatch): boolean {
+  return yrsRange.end.offset - yrsRange.start.offset === endOffset - startOffset;
+}
+
 function selects(selection: YrsSelection | null, range: YrsStoryRange): boolean {
   if (!selection || selection.anchor.story !== range.story || selection.head.story !== range.story) {
     return false;
@@ -179,6 +183,7 @@ export function useFindReplaceBridge({
           search.options
         ).find((candidate) => selects(selection, candidate.yrsRange));
         if (!match) throw new DocxCommandAdmissionError('target-changed');
+        if (!canReplace(match)) return commandOutcome(false);
         const landed = session.replaceRange(match.yrsRange, replaceText).range;
         session.setSelection(
           landed
@@ -209,7 +214,7 @@ export function useFindReplaceBridge({
           (loc) => editor.yrsLocToDisplayPosition(loc),
           searchText,
           options
-        );
+        ).filter(canReplace);
         if (matches.length === 0) return commandOutcome(false);
         let landed: YrsStoryRange | undefined;
         for (const match of [...matches].sort((a, b) => b.displayFrom - a.displayFrom)) {

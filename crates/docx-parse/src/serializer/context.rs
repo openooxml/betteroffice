@@ -1,10 +1,12 @@
 //! Deterministic recursive serializer state.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::inline::DirectionScope;
-use crate::paragraph::HexIdAllocator;
+use crate::paragraph::{HexIdAllocator, Paragraph};
 use crate::paragraph_identity::{allocate_paragraph_id, format_paragraph_id};
+use crate::section::SectionProperties;
 use crate::xml::ParseError;
 
 use super::paragraph::is_safe_attribute_name;
@@ -52,7 +54,8 @@ pub struct DroppedStructure {
 /// A save's diagnostics: the text warnings and the typed values the save reports.
 #[derive(Clone, Debug, Default)]
 pub struct S13SaveReport {
-    /// Every diagnostic as text, as [`super::write_docx_s13_with_warnings`] returns them.
+    /// Every diagnostic as text. [`super::write_docx_s13_with_warnings`] returns them without what
+    /// a save without paragraph identities drops.
     pub warnings: Vec<String>,
     /// Paragraphs kept as their source bytes, counted per part.
     pub kept_unchanged: BTreeMap<String, u32>,
@@ -173,6 +176,7 @@ pub struct SerializerContext {
     rendered_page_breaks: Vec<bool>,
     chart_drawings: HashMap<String, String>,
     group_drawings: HashMap<String, String>,
+    pub(crate) svg_blips: HashMap<String, String>,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
     kept_unchanged: BTreeMap<String, u32>,
@@ -183,6 +187,8 @@ pub struct SerializerContext {
     pub(crate) in_control: bool,
     pub(super) field_spans: super::field_spans::FieldSpans,
     pub(super) in_spanning_result: bool,
+    /// Whether the header that is written still has the picture watermark its source shows.
+    pub(super) keeps_picture: bool,
     pub(crate) in_revision: bool,
     pub(crate) vmerge_continuation: u32,
     pub(crate) package_depth: usize,
@@ -207,6 +213,7 @@ pub(crate) struct DeferredFormData {
 #[derive(Clone, Debug, Default)]
 struct SpliceRecorder {
     expected: HashSet<u32>,
+    section_candidates: HashSet<u32>,
     recorded: RecordedParagraphs,
     conflict: bool,
 }
@@ -216,6 +223,7 @@ struct SpliceRecorder {
 pub(crate) struct RecordedParagraphs {
     /// The XML of each paragraph written from a source paragraph, by `sourceOrdinal`.
     pub(crate) written: HashMap<u32, String>,
+    pub(super) sections: HashMap<u32, Arc<SectionProperties>>,
     /// The XML of each paragraph without a `sourceOrdinal`, in writing order.
     pub(crate) inserted: Vec<String>,
     /// Every recorded paragraph in writing order: its `sourceOrdinal`, or `None` for the next
@@ -228,8 +236,8 @@ pub(crate) struct RecordedParagraphs {
     pub(super) paired_fields: BTreeSet<u32>,
     pub(super) moved_field_ends: BTreeSet<u32>,
     pub(super) carried_field_ends: BTreeSet<u32>,
-    /// The empty paragraph written for each table cell without content, as the number of
-    /// `order` entries written before it.
+    /// The empty paragraph written for each table cell without content and every paragraph of a
+    /// merge continuation, as the number of `order` entries written before it.
     pub(crate) placeholders: Vec<usize>,
 }
 
@@ -242,6 +250,7 @@ impl SerializerContext {
             rendered_page_breaks: Vec::new(),
             chart_drawings: HashMap::new(),
             group_drawings: HashMap::new(),
+            svg_blips: HashMap::new(),
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),
             kept_unchanged: BTreeMap::new(),
@@ -252,6 +261,7 @@ impl SerializerContext {
             in_control: false,
             field_spans: super::field_spans::FieldSpans::default(),
             in_spanning_result: false,
+            keeps_picture: false,
             in_revision: false,
             vmerge_continuation: 0,
             package_depth: 0,
@@ -372,6 +382,35 @@ impl SerializerContext {
         self.structure_dropped.push(dropped);
     }
 
+    /// Adds a paragraph that lost elements to what the save reports of `part`.
+    pub(crate) fn add_dropped_paragraph(&mut self, part: &str, paragraph: DroppedParagraph) {
+        let known = |entry: &DroppedStructure| entry.part == part;
+        let at = self.structure_dropped.iter().position(known);
+        let at = at.unwrap_or_else(|| {
+            self.structure_dropped.push(DroppedStructure {
+                part: part.to_owned(),
+                dropped: Vec::new(),
+                paragraphs: Vec::new(),
+            });
+            self.structure_dropped.len() - 1
+        });
+        let entry = &mut self.structure_dropped[at];
+        let add = |names: &mut Vec<String>| {
+            for name in &paragraph.dropped {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        };
+        add(&mut entry.dropped);
+        let mut paragraphs = entry.paragraphs.iter_mut();
+        if let Some(same) = paragraphs.find(|other| other.ordinal == paragraph.ordinal) {
+            add(&mut same.dropped);
+        } else if entry.paragraphs.len() < 200 {
+            entry.paragraphs.push(paragraph);
+        }
+    }
+
     /// Adds a kept paragraph's details to the save's report.
     pub(crate) fn add_kept_paragraph(&mut self, paragraph: KeptParagraph) {
         self.kept_paragraphs.push(paragraph);
@@ -461,6 +500,12 @@ impl SerializerContext {
         });
     }
 
+    pub(super) fn record_sections(&mut self, ordinals: impl Iterator<Item = u32>) {
+        if let Some(recorder) = &mut self.splice {
+            recorder.section_candidates.extend(ordinals);
+        }
+    }
+
     /// The recorded paragraphs.
     pub(crate) fn end_splice(&mut self) -> Option<RecordedParagraphs> {
         self.splice.take().map(|recorder| RecordedParagraphs {
@@ -472,22 +517,32 @@ impl SerializerContext {
     /// Records a paragraph written outside any other paragraph: by its `sourceOrdinal`, which
     /// must be one the part addresses, or as a paragraph the source lacks. The token to write
     /// before it, if any.
-    pub(crate) fn record_paragraph(&mut self, ordinal: Option<u32>, xml: &str) -> Option<String> {
+    pub(crate) fn record_paragraph(&mut self, paragraph: &Paragraph, xml: &str) -> Option<String> {
         if !self.rendered_page_breaks.is_empty() {
             return None;
         }
         let recorder = self.splice.as_mut()?;
         let recorded = &mut recorder.recorded;
+        let ordinal = paragraph.source_ordinal;
         match ordinal {
             None => recorded.inserted.push(xml.to_owned()),
             Some(ordinal) if recorder.expected.contains(&ordinal) => {
                 if let Some(previous) = recorded.written.get(&ordinal) {
                     recorder.conflict |= previous != xml;
+                    recorded.sections.remove(&ordinal);
                     return None;
+                }
+                if let Some(section) = &paragraph.section_properties
+                    && recorder.section_candidates.contains(&ordinal)
+                {
+                    recorded.sections.insert(ordinal, Arc::new(section.clone()));
                 }
                 recorded.written.insert(ordinal, xml.to_owned());
             }
-            Some(_) if self.vmerge_continuation > 0 => return None,
+            Some(_) if self.vmerge_continuation > 0 => {
+                recorded.placeholders.push(recorded.order.len());
+                return None;
+            }
             Some(_) => {
                 recorder.conflict = true;
                 return None;

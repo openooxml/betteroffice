@@ -1,0 +1,54 @@
+[package]
+name = "betteroffice-agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+publish = false
+description = "Agent-facing document tools for DOCX, PPTX, and XLSX files."
+
+[features]
+default = ["raster", "fonts"]
+fonts = [
+  "betteroffice-docx/fonts-latin",
+  "betteroffice-docx/fonts-intl",
+  "betteroffice-docx/fonts-cjk",
+  "betteroffice-pptx/fonts-latin",
+  "betteroffice-pptx/fonts-intl",
+  "betteroffice-pptx/fonts-cjk",
+  "betteroffice-xlsx/fonts-latin",
+  "betteroffice-xlsx/fonts-intl",
+  "betteroffice-xlsx/fonts-cjk",
+]
+raster = [
+  "betteroffice-docx/raster",
+  "betteroffice-pptx/raster",
+  "betteroffice-xlsx/raster",
+  "dep:docx-layout",
+  "dep:png",
+]
+
+[dependencies]
+betteroffice-docx = { path = "../betteroffice-docx", default-features = false }
+betteroffice-pptx = { path = "../betteroffice-pptx", default-features = false }
+betteroffice-xlsx.workspace = true
+docx-edit.workspace = true
+docx-layout = { workspace = true, optional = true }
+docx-parse.workspace = true
+ooxml-fidelity = { package = "betteroffice-ooxml-fidelity", path = "../ooxml-fidelity" }
+ooxml-opc.workspace = true
+pptx-edit.workspace = true
+pptx-parse.workspace = true
+xlsx-model.workspace = true
+xlsx-parse.workspace = true
+xlsx-render.workspace = true
+png = { version = "0.18", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1.12"
+
+[dev-dependencies]
+ooxml-raster.workspace = true
+tiny-skia = "0.12"
+xlsx-render = { workspace = true, features = ["test-counters"] }

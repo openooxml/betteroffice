@@ -1,0 +1,299 @@
+use std::hash::{BuildHasher, RandomState};
+use std::sync::PoisonError;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use betteroffice_xlsx::{
+    CalculationOptions, CellRead, CellRef, CellValue, EditOperation, EditRequest, EditSource,
+    EditStep, Error as EngineError, Proposal as EngineProposal, ProposalEditInput, ProposalPreview,
+    ProposalRequest, ProposedEdit, RangeAddress, RangeTarget, ReadRequest, SheetId, Workbook,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{SheetCatalog, XlsxAgentWorkbook, corners};
+use crate::proposals::{closed, validate};
+use crate::{DocumentToolError as Error, Result};
+
+pub use crate::proposals::{AcceptResult, ProposalStatus, ProposalSummary, RejectResult};
+
+pub type Proposal = crate::proposals::Proposal<CellChange>;
+pub(super) type Store = crate::proposals::Store<CellChange, Pending>;
+
+/// The engine's proposal and the clock it was calculated with: under another one it would look
+/// stale in a workbook that shows the time.
+#[derive(Clone, Default)]
+pub(super) struct Pending {
+    pub engine: String,
+    pub options: CalculationOptions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProposeCellsRequest {
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub edits: Vec<CellEdit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CellEdit {
+    pub sheet: String,
+    pub cell: String,
+    pub input: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellChange {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub sheet: String,
+    pub a1: String,
+    pub before: CellRead,
+    pub input: String,
+    pub value_after: CellValue,
+}
+
+fn inputs(catalog: &SheetCatalog, edits: Vec<CellEdit>) -> Result<Vec<ProposalEditInput>> {
+    let mut inputs = Vec::new();
+    for edit in edits {
+        let (sheet, _) = catalog.resolve(&edit.sheet)?;
+        if edit.cell.contains(':') {
+            return Err(Error::new("INVALID_RANGE", "Use a single A1 cell."));
+        }
+        let start = corners(&edit.cell)?.start;
+        let cell = CellRef::new(start.row, start.col);
+        if edit
+            .input
+            .chars()
+            .any(|c| c < ' ' && !matches!(c, '\t' | '\r' | '\n'))
+        {
+            return Err(Error::new("INVALID_ARGUMENT", "Invalid XML character."));
+        }
+        inputs.push(ProposalEditInput {
+            sheet,
+            cell,
+            input: edit.input,
+            number_format: None,
+        });
+    }
+    Ok(inputs)
+}
+
+fn target(keys: &[String], sheet: SheetId, cell: CellRef) -> RangeTarget {
+    RangeTarget {
+        sheet_id: keys[sheet.0 as usize].clone(),
+        range: RangeAddress::A1 { a1: cell.to_a1() },
+    }
+}
+
+/// Refuses what the engine refuses in an edit batch, such as a covered cell of a merged range.
+fn check(book: &Workbook, edits: &[ProposalEditInput]) -> Result<()> {
+    let keys = book.sheet_ids();
+    let steps = edits.iter().map(|edit| {
+        EditStep::new(EditOperation::SetCellInputs {
+            target: target(&keys, edit.sheet, edit.cell),
+            inputs: vec![vec![edit.input.clone()]],
+        })
+    });
+    book.validate_edits(&EditRequest {
+        expect_version: book.version(),
+        source: EditSource::Agent,
+        history: Default::default(),
+        calculation: Default::default(),
+        steps: steps.collect(),
+    })??;
+    Ok(())
+}
+
+fn changes(
+    book: &Workbook,
+    catalog: &SheetCatalog,
+    preview: ProposalPreview,
+) -> Result<Vec<CellChange>> {
+    let keys = book.sheet_ids();
+    let cells = preview.cells.iter().map(|cell| cell.address);
+    let read = book.read_cells(&ReadRequest {
+        ranges: cells.map(|at| target(&keys, at.sheet, at.cell)).collect(),
+        include: Vec::new(),
+    })??;
+    let before = read
+        .ranges
+        .into_iter()
+        .flat_map(|range| range.cells)
+        .flatten();
+    let edits = preview.cells.into_iter().zip(preview.proposal.edits);
+    edits
+        .zip(before)
+        .map(|((cell, edit), before)| {
+            let sheet = catalog.id(cell.address.sheet)?;
+            Ok(CellChange {
+                reference: format!("{sheet}!{}", cell.a1),
+                sheet,
+                a1: cell.a1,
+                before,
+                input: edit.input,
+                value_after: cell.value_after,
+            })
+        })
+        .collect()
+}
+
+/// `TODAY` and `NOW` read the time in UTC. Without a clock the engine stores `#VALUE!` for them.
+fn clock() -> CalculationOptions {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    CalculationOptions {
+        now_serial: now.ok().map(|now| now.as_secs_f64() / 86_400.0 + 25_569.0),
+    }
+}
+
+/// Moves the changes to where their cells are now and names the stale ones.
+fn mark_stale(
+    value: &mut Proposal,
+    catalog: &SheetCatalog,
+    live: &EngineProposal,
+    is_stale: impl Fn(&ProposedEdit) -> bool,
+) {
+    for (edit, change) in live.edits.iter().zip(&mut value.changes) {
+        // A dropped edit of a removed sheet keeps an index that now belongs to another sheet.
+        if let Ok(sheet) = catalog.id(SheetId(edit.sheet))
+            && (edit.stale != Some(true) || sheet == change.sheet)
+        {
+            change.reference = format!("{sheet}!{}", edit.a1);
+            change.sheet = sheet;
+            change.a1.clone_from(&edit.a1);
+        }
+        change.input.clone_from(&edit.input);
+        if is_stale(edit) && !value.stale_refs.contains(&change.reference) {
+            value.stale_refs.push(change.reference.clone());
+        }
+    }
+}
+
+impl XlsxAgentWorkbook {
+    /// Proposes new inputs for cells. A workbook without a random seed gets one that stays, so
+    /// `RAND` draws the same numbers from then on; once no proposal is pending,
+    /// `workbook_mut().set_rand_seed(None)` takes it away.
+    pub fn propose_cells(&mut self, request: ProposeCellsRequest) -> Result<Proposal> {
+        let ProposeCellsRequest {
+            author,
+            note,
+            edits,
+        } = request;
+        validate(&author, note.as_deref(), edits.len())?;
+        let book = &mut self.workbook;
+        let slot = self
+            .proposals
+            .slot(|held| book.proposals().iter().any(|p| p.id == held.engine))?;
+        let catalog = self
+            .catalog
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        catalog.refresh(book);
+        let request = ProposalRequest {
+            agent_id: author.clone(),
+            note: note.clone(),
+            edits: inputs(catalog, edits)?,
+        };
+        check(book, &request.edits)?;
+        if book.rand_seed().is_none() {
+            // Later checks recalculate, and `RAND` has to draw the same numbers then.
+            book.set_rand_seed(Some(RandomState::new().hash_one(0_u8) as u32));
+        }
+        let options = clock();
+        let engine = book.propose(request, options)?.id;
+        let changes = book
+            .preview_proposal(&engine, options)
+            .map_err(Error::from)
+            .and_then(|preview| changes(book, catalog, preview))
+            .inspect_err(|_| {
+                book.reject_proposal(&engine);
+            })?;
+        self.proposals.forget(|older| older.engine == engine);
+        let pending = Pending { engine, options };
+        Ok(self.proposals.insert(slot, author, note, changes, pending))
+    }
+
+    /// Names the cells that changed. [`Self::review`] and [`Self::accept`] recalculate, and also
+    /// find a proposal stale whose results moved.
+    pub fn list_proposals(&self) -> Result<Vec<ProposalSummary>> {
+        let catalog = self.catalog();
+        Ok(self
+            .proposals
+            .held
+            .iter()
+            .filter_map(|held| {
+                let mut value = held.value.clone();
+                if value.status == ProposalStatus::Pending {
+                    let live = self.live(&held.data.engine)?;
+                    mark_stale(&mut value, &catalog, live, |edit| {
+                        self.workbook.proposal_edit_is_stale(edit)
+                    });
+                }
+                Some(value.summary())
+            })
+            .collect())
+    }
+
+    pub fn review(&self, id: &str) -> Result<Proposal> {
+        let held = self.proposals.get(id)?;
+        let mut value = held.value.clone();
+        if value.status != ProposalStatus::Pending {
+            return Ok(value);
+        }
+        let live = self.live(&held.data.engine).ok_or_else(closed)?;
+        let catalog = self.catalog();
+        match self
+            .workbook
+            .preview_proposal(&held.data.engine, held.data.options)
+        {
+            Ok(preview) => value.changes = changes(&self.workbook, &catalog, preview)?,
+            Err(EngineError::StaleProposal(_)) => {
+                let changed = |edit: &ProposedEdit| self.workbook.proposal_edit_is_stale(edit);
+                // With no cell changed, results moved, and the engine calls every edit stale.
+                let moved = !live.edits.iter().any(changed);
+                mark_stale(&mut value, &catalog, live, |edit| moved || changed(edit));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(value)
+    }
+
+    fn live(&self, id: &str) -> Option<&EngineProposal> {
+        self.workbook.proposals().iter().find(|p| p.id == id)
+    }
+
+    pub fn accept(&mut self, id: &str) -> Result<AcceptResult> {
+        let value = self.review(id)?.fresh()?;
+        let outcome = |change: &CellChange| (change.input.clone(), change.value_after.clone());
+        self.proposals.accept(value, outcome, |held| {
+            self.workbook
+                .accept_proposal(&held.engine, false, held.options)?;
+            Ok(())
+        })
+    }
+
+    pub fn reject(&mut self, id: &str) -> Result<RejectResult> {
+        self.proposals
+            .reject(id, |held| self.workbook.reject_proposal(&held.engine))
+    }
+
+    pub fn discard(&mut self, id: &str) -> Result<()> {
+        self.proposals.discard(id, |held| {
+            self.workbook.reject_proposal(&held.engine);
+        })
+    }
+
+    pub fn export(&self, proposal: Option<&str>) -> Result<Vec<u8>> {
+        let Some(id) = proposal else {
+            return Ok(self.workbook.save()?);
+        };
+        self.review(id)?.fresh()?;
+        let held = &self.proposals.get(id)?.data;
+        let bytes = self.workbook.recovery_checkpoint(0, None)?;
+        let (mut copy, ..) = Workbook::restore_recovery_checkpoint(&bytes)?;
+        copy.accept_proposal(&held.engine, false, held.options)?;
+        Ok(copy.save()?)
+    }
+}

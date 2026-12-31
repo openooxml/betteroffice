@@ -405,3 +405,32 @@ fn a_sheet_that_took_a_deleted_sheets_name_renames_without_capturing_its_referen
         assert_eq!(saved, ["1", "#REF!", "1", "#REF!"], "{take:?}");
     }
 }
+
+/// Only a link in a cell stays as it is written. One in a validation refuses the edit as before.
+#[test]
+fn a_validation_with_a_link_to_another_workbook_still_refuses_rows() {
+    for (formula, applies) in [
+        ("SUM([1]Data!$A$2)>0", false),
+        ("[1]!Rate>Data!$A$5", false),
+        ("[0]!Rate>0", true),
+    ] {
+        let other = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="{MAIN}"><sheetData/><dataValidations count="1"><dataValidation type="custom" sqref="B2:B4"><formula1>{}</formula1></dataValidation></dataValidations></worksheet>"#,
+            formula.replace('>', "&gt;")
+        );
+        let source = package("Data", "Budget", other);
+        for sheet in 0..3 {
+            let mut workbook = Workbook::open(&source).unwrap();
+            let model = workbook.model().clone();
+            let op = Op::InsertRows {
+                sheet: SheetId(sheet),
+                at: 0,
+                count: 1,
+            };
+            assert_eq!(apply(&mut workbook, op).is_ok(), applies, "{formula}");
+            if !applies {
+                assert_eq!(workbook.model(), &model);
+            }
+        }
+    }
+}

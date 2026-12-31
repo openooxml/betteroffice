@@ -48,11 +48,11 @@ const STYLES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
   <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
 </w:styles>`;
 
-function blankDocx(): Uint8Array {
+function blankDocx(document = DOCUMENT): Uint8Array {
   const parts: PartsMap = new Map();
   parts.set('[Content_Types].xml', toBytes(CONTENT_TYPES));
   parts.set('_rels/.rels', toBytes(PACKAGE_RELS));
-  parts.set('word/document.xml', toBytes(DOCUMENT));
+  parts.set('word/document.xml', toBytes(document));
   parts.set('word/styles.xml', toBytes(STYLES));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -195,6 +195,55 @@ describe('the table border toolbar', () => {
     expect(borders?.insideV).toMatchObject(BLACK);
     for (const side of SIDES) {
       expect(borders?.[side], `tblBorders.${side} must not be fabricated`).toBeUndefined();
+    }
+  });
+
+  it('round-trips a diagonal of one cell through a save and reopen', async () => {
+    const { session, parsed } = await griddedTable(52005);
+    let saved: Document;
+    try {
+      session.setCellBorders(range(0, 0), { tl2br: RED });
+      session.setCellBorders(range(0, 0, 1, 1), ALL_BORDERS);
+      saved = yrsToDocument(session, parsed);
+    } finally {
+      session.destroy();
+    }
+
+    const reopened = await parseDocx(await repackDocx(saved), { preloadFonts: false });
+    const [first, second] = tableOf(reopened).rows[0].cells;
+    expect(first.formatting?.borders?.tl2br).toMatchObject(RED);
+    expect(first.formatting?.borders?.tr2bl).toBeUndefined();
+    expect(second.formatting?.borders?.tl2br).toBeUndefined();
+  });
+
+  it('gives a cell added beside a diagonal none, and writes no other side into it', async () => {
+    const cell = (borders = '') => `<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/>${borders}</w:tcPr><w:p/></w:tc>`;
+    const diagonal = '<w:tcBorders><w:tl2br w:val="single" w:sz="4" w:space="0" w:color="FF0000"/></w:tcBorders>';
+    const sides = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => `<w:${side} w:val="single" w:sz="8"/>`);
+    const bytes = blankDocx(DOCUMENT.replace('<w:sectPr>',
+      `<w:tbl><w:tblPr><w:tblW w:w="4800" w:type="dxa"/><w:tblBorders>${sides.join('')}</w:tblBorders></w:tblPr>` +
+      '<w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>' +
+      `<w:tr>${cell(diagonal)}${cell()}</w:tr><w:tr>${cell()}${cell()}</w:tr></w:tbl><w:p/><w:sectPr>`));
+    const at = range(0, 0).anchor;
+    const edits: Array<[(session: YrsSession) => unknown, number, number]> = [
+      [(session) => session.insertRow(at, 'below'), 1, 0],
+      [(session) => session.insertColumn(at, 'right'), 0, 1],
+      [(session) => session.splitCell(at, 1, 2), 0, 1],
+    ];
+    for (const [edit, row, column] of edits) {
+      const parsed = await parseDocx(bytes.slice().buffer as ArrayBuffer, { preloadFonts: false });
+      const session = await createYrsSession({ clientId: 52006 });
+      let saved: Document;
+      try {
+        session.seedFromDocx(bytes);
+        edit(session);
+        saved = yrsToDocument(session, parsed);
+      } finally {
+        session.destroy();
+      }
+      const { rows } = tableOf(await parseDocx(await repackDocx(saved), { preloadFonts: false }));
+      expect(Object.keys(rows[0].cells[0].formatting?.borders ?? {})).toEqual(['tl2br']);
+      expect(rows[row].cells[column].formatting?.borders).toBeUndefined();
     }
   });
 
