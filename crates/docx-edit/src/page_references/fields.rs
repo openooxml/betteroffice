@@ -211,7 +211,7 @@ fn shown(id: &str, runs: &[Diff<YChange>], txn: &impl ReadTxn) -> Shown {
     line
 }
 
-fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)) {
+pub(super) fn bookmarks(map: &MapRef, txn: &impl ReadTxn, mut record: impl FnMut(&str, u32)) {
     let Some(Out::Any(Any::Array(entries))) = map.get(txn, "bookmarks") else {
         return;
     };
