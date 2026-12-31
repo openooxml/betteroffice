@@ -674,6 +674,14 @@ export type XlsxEditOperation = {
     source: XlsxRangeTarget;
     target: XlsxRangeTarget;
 } | {
+    /**
+     * Copies stored values, shifted formulas, formats and contained merges, once for each time the source
+     * fits into the target. Refuses `history: 'none'`.
+     */
+    op: 'copyRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
+} | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
     width: number | null;
@@ -805,7 +813,9 @@ export type XlsxEditOperation = {
 };
 export type XlsxEditStep = XlsxEditOperation & {
     expect?: {
-        cells: XlsxCellGuard[][];
+        cells?: XlsxCellGuard[][];
+        /** For `copyRange` alone: the inputs its source must still show, exactly the source's shape. */
+        sourceInputs?: string[][];
     };
 };
 /** Requests above 16 MiB and results above 64 MiB are refused with `limit-exceeded`. */
@@ -857,7 +867,7 @@ export interface XlsxEditReceipt {
     stepIndex: number;
     changed: boolean;
     target: XlsxRangeTarget;
-    /** Row-major. */
+    /** Row-major. Empty for layout steps and `copyRange`. */
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
     sheetId?: string;
@@ -1576,6 +1586,11 @@ type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, {
     target?: XlsxRangeTarget;
 } & (K extends 'setActiveSheet' ? {
     expectVersion?: string;
+} : K extends 'applyEdits' ? {
+    /** @internal What the copied cells showed: the one `copyRange` is guarded by it, and it is typed where that is refused. */
+    fallbackInputs?: string[][];
+    /** @internal The cells of the target that typing leaves as they are, a picture pasted onto itself. */
+    fallbackKept?: CellPoint[];
 } : {}) : never : never;
 export type WorkbookCommandKind = WorkbookReplayMethod | 'recalculate' | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
 export type WorkbookToolbarPayload = {

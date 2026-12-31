@@ -568,6 +568,7 @@ impl Workbook {
                 )
                 .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetCellInputs { .. }
+            | EditOperation::CopyRange { .. }
             | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
             | EditOperation::SetFormulas { .. }
