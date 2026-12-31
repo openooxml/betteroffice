@@ -3455,7 +3455,7 @@ impl Workbook {
 
     fn stage_ops(
         &self,
-        ops: &mut [Op],
+        ops: &mut Vec<Op>,
         entry: FormulaEntry,
         mut preview: WorkbookModel,
         allow_protected: bool,
@@ -3470,8 +3470,9 @@ impl Workbook {
         let mut names = self.sheet_names();
         let mut file_rules = FileRules::default();
         let defined = DefinedFunctionNames::for_locale(&preview.defined_names, None);
+        let mut filled = Vec::new();
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
-        for op in ops.iter_mut() {
+        for (index, op) in ops.iter_mut().enumerate() {
             keep_stored_formula(&mut batch, &defined, op);
             if entry == FormulaEntry::Introduced
                 && let Op::SetCell { sheet, at, cell } = op
@@ -3583,8 +3584,20 @@ impl Workbook {
                 _ => {}
             }
             rename_sheet_view(&mut names, op);
+            if entry == FormulaEntry::Introduced {
+                let cells = crate::table_rows::column_formulas(batch.workbook(), op);
+                for cell in &cells {
+                    batch.apply(cell)?;
+                }
+                if !cells.is_empty() {
+                    filled.push((index + 1, cells));
+                }
+            }
         }
         let inverse = batch.finish();
+        for (index, cells) in filled.into_iter().rev() {
+            ops.splice(index..index, cells);
+        }
         validate_model_sheets(&preview)?;
         validate_shared_drawings(&preview)?;
         self.ensure_charts_follow(&preview, &inverse)?;
