@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { ComponentType, ReactNode } from 'react';
+import type { ComponentType, KeyboardEvent, ReactNode } from 'react';
 import { toast } from 'sonner';
 import type { DocxClipboardSlice } from '@betteroffice/docx/yrs';
 import type { TFunction, TranslationKey } from '@betteroffice/docx-i18n';
@@ -185,11 +185,22 @@ function run<K extends DocxCommandId>(
   });
 }
 
-/** Tells the person whose press on a review command decided nothing. */
-function tellReview(t: TFunction, id: string, pressed: Promise<unknown>): void {
-  if (id === 'reviewAccept' || id === 'reviewReject' || id === 'reviewNext' || id === 'reviewPrevious') {
-    void pressed.then((result) => tellRefusedReview(result as DocxCommandResult, t));
-  }
+/** A second press this soon after the first is the rest of a double click. */
+const SAME_PRESS_MS = 300;
+
+const decidesReview = (id: string) => id === 'reviewAccept' || id === 'reviewReject';
+
+/**
+ * Tells the person whose press on a review command decided nothing. After Accept or Reject the
+ * editor goes on to the next change, unless `args` name the change to decide.
+ */
+function afterReviewPress(store: DocxCommandStore, t: TFunction, id: string, args: unknown, pressed: Promise<unknown>): void {
+  if (!decidesReview(id) && id !== 'reviewNext' && id !== 'reviewPrevious') return;
+  void pressed.then((answer) => {
+    const result = answer as DocxCommandResult;
+    tellRefusedReview(result, t);
+    if (decidesReview(id) && args == null && result.ok && result.status === 'executed') docxCommandController(store)?.goOnReview();
+  });
 }
 
 /** Binds a command whose arguments a prompt chooses to the document and selection it opened for. */
@@ -220,7 +231,7 @@ function commandItem<K extends DocxCommandId>(
     checked: state.active,
     disabled: !state.enabled,
     description: reasonOf(state),
-    onSelect: () => tellReview(t, id, store.execute(id, (args ?? null) as DocxCommandArgs[K])),
+    onSelect: () => afterReviewPress(store, t, id, args, store.execute(id, (args ?? null) as DocxCommandArgs[K])),
   };
 }
 
@@ -746,7 +757,14 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
   const args = (props as { args?: unknown }).args;
   const command = useDocxCommand(id as DocxCommandId, args as never);
   const prepareSave = useEditorChrome()?.prepareSave;
+  const pressedAt = useRef(-SAME_PRESS_MS);
   if (isPluginCommandId(id) && command.descriptor === null) return null;
+  const press = () => {
+    const last = pressedAt.current;
+    pressedAt.current = performance.now();
+    if (decidesReview(id) && args == null && pressedAt.current - last < SAME_PRESS_MS) return;
+    afterReviewPress(store, t, id, args, command.execute());
+  };
   const icon = isPluginCommandId(id) ? undefined : iconFor(id, args);
   const name = label ?? command.label;
   const button = (
@@ -759,13 +777,18 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
       shortcut={command.shortcut ?? undefined}
       ariaShortcut={command.ariaShortcut ?? undefined}
       className={cn(!icon && !children && 'w-auto px-2 text-sm', className)}
-      onClick={() => tellReview(t, id, command.execute())}
+      onClick={press}
       onPointerEnter={id === 'save' ? prepareSave : undefined}
       onFocus={id === 'save' ? prepareSave : undefined}
     >
       {children ?? (icon ? <MaterialSymbol name={icon} size={ICON_SIZE} /> : name)}
     </ToolbarButton>
   );
+  if (decidesReview(id)) {
+    // A key held down is one press.
+    const once = (event: KeyboardEvent) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
+    return <span onKeyDown={once} style={{ display: 'contents' }}>{button}</span>;
+  }
   return isPluginCommandId(id) ? (
     <span data-plugin-activation={docxCommandController(store)?.pluginActivation(id)} style={{ display: 'contents' }}>
       {button}

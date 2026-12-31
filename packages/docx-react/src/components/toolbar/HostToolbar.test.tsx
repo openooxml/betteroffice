@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -241,6 +241,55 @@ describe('host-composed toolbar', () => {
     fireEvent.click(accept);
     await act(async () => {});
     expect(harness.calls.map((call) => call.id)).toEqual(['undo', 'reviewAccept']);
+  });
+
+  test('a press on Accept or Reject decides one change and goes on to the next', async () => {
+    const later = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 320)));
+    for (const [name, id] of [['Accept change', 'reviewAccept'], ['Reject change', 'reviewReject']] as const) {
+      const { harness, controller } = editor();
+      const goOnReview = mock(() => {});
+      harness.binding.goOnReview = goOnReview;
+      render(
+        <DocxCommandProvider commands={controller.store}>
+          <CompactToolbar onHostAction={() => {}} />
+        </DocxCommandProvider>
+      );
+      const button = screen().getByRole('button', { name });
+      const pressed = () => [harness.calls.map((call) => call.id), goOnReview.mock.calls.length];
+      fireEvent.doubleClick(button);
+      for (let click = 0; click < 2; click += 1) fireEvent.click(button);
+      await later();
+      expect(pressed()).toEqual([[id], 1]);
+      fireEvent.click(button);
+      await later();
+      expect(pressed()).toEqual([[id, id], 2]);
+      harness.state.result = () => ({ ok: false, failure: { code: 'command-failed', message: 'Refused' } });
+      fireEvent.click(button);
+      await later();
+      expect(pressed()).toEqual([[id, id, id], 2]);
+      // The browser clicks the button again for every repeat it may handle.
+      expect([false, true].map((repeat) => fireEvent.keyDown(button, { key: 'Enter', repeat }))).toEqual([true, false]);
+      cleanup();
+    }
+  });
+
+  test('a button that names its change decides at every press and stays', async () => {
+    const { harness, controller } = editor();
+    const goOnReview = mock(() => {});
+    harness.binding.goOnReview = goOnReview;
+    const named = (revisionId: string) => (
+      <DocxCommandProvider commands={controller.store}>
+        <ToolbarCommandButton id="reviewAccept" args={{ revisionId }} />
+      </DocxCommandProvider>
+    );
+    const view = render(named('r1'));
+    for (const revisionId of ['r1', 'r2']) {
+      view.rerender(named(revisionId));
+      fireEvent.click(screen().getByRole('button', { name: 'Accept change' }));
+    }
+    await act(async () => {});
+    expect(harness.calls.map((call) => call.args)).toEqual([{ revisionId: 'r1' }, { revisionId: 'r2' }]);
+    expect(goOnReview).not.toHaveBeenCalled();
   });
 
   test('keyboard shortcuts and toolbar clicks run the same command', async () => {

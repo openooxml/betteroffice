@@ -3,4 +3,4 @@
 '@betteroffice/docx-react': patch
 ---
 
-Accept and reject in the toolbar decide the tracked change that next or previous selected; before, they could take the one beside it. Next and previous stop at every change. After a decision the buttons wait for the next one.
+Accept and reject in the toolbar decide the selected tracked change, and only that one. In the worker-based editor they then go on to the next, as Word does. Next and previous stop at every change.

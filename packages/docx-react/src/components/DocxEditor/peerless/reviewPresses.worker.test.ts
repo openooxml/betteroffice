@@ -352,6 +352,56 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
     }
   }, 30_000);
 
+  test('after a decision the caret goes to the next change, which stays whole when the person types, and stays where they went meanwhile', async () => {
+    for (const types of [false, true]) {
+      const review = await openReview(line(added(1, 'one') + run(' and ') + added(2, 'two', 'Bob') + run(' end')), () => {});
+      const { commands } = review.controller;
+      try {
+        walks(review);
+        await commands.store.execute('reviewNext', null);
+        expect(await commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+        if (types) {
+          expect(await review.type('x')).toBe('applied');
+          const { focus } = review.selected().workerSelection!;
+          commands.goOnReview();
+          await new Promise(resolve => setTimeout(resolve, 200));
+          expect(review.controller.markedRevision()).toBeUndefined();
+          expect(review.selected().workerSelection!.focus).toEqual(focus);
+          continue;
+        }
+        commands.goOnReview();
+        await settled(() => review.controller.markedRevision() === '2');
+        const { anchor, focus } = review.selected().workerSelection!;
+        expect(anchor).toEqual(focus);
+        expect(review.controller.environment().currentRevisionId).toBe('2');
+        expect(await review.type('x')).toBe('applied');
+        expect(await names(review)).toEqual(['2']);
+        expect((await review.left()).map(({ preview }) => preview).join('')).toContain('two');
+      } finally { await review.close(); }
+    }
+  }, 30_000);
+
+  test('after a decision the way passes over a change that somebody else decided meanwhile, and ends when none is left', async () => {
+    const review = await openReview(line(added(1, 'one') + added(2, 'two', 'Bob') + added(3, 'three', 'Cid')), () => {});
+    const { commands } = review.controller;
+    try {
+      walks(review);
+      await commands.store.execute('reviewNext', null);
+      expect(await commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+      review.other.acceptChange({ revisionId: '2' });
+      await review.merge();
+      await review.list();
+      commands.goOnReview();
+      await settled(() => review.controller.markedRevision() === '3');
+      expect(await commands.store.execute('reviewReject', null)).toEqual({ ok: true, status: 'executed' });
+      expect(await names(review)).toEqual([]);
+      await review.list();
+      commands.goOnReview();
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(review.controller.markedRevision()).toBeNull();
+    } finally { await review.close(); }
+  }, 30_000);
+
   test('a change that somebody altered is not decided in the toolbar because a program has read it since', async () => {
     const review = await openReview(two, () => false);
     try {

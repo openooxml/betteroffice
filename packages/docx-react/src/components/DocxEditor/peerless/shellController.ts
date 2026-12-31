@@ -750,6 +750,10 @@ export function createPeerlessShellController(initial: Options) {
     },
     chrome: () => ({ i18n: options.i18n, isDark: options.isDark ?? false, theme: options.theme ?? null }),
     focusEditor: () => options.focus(),
+    goOnReview: () => {
+      // Not once the person has written or moved the caret since the decision.
+      if (stoppedAt()?.decided) onTheWay(walkToRevision('next', true), (end) => end.ok && end.status === 'executed').catch(() => {});
+    },
   };
   commands.attach(commandBinding);
   commands.pasteMerged = async () => options.pasteMerged?.() ??
@@ -1181,9 +1185,9 @@ export function createPeerlessShellController(initial: Options) {
   };
   /**
    * Selects the tracked change behind or before the one the toolbar stopped at, or before or behind the selection. An edit of somebody else can overtake that; then the way to the same
-   * change is taken again, or to the one that takes its place. The person's next input ends it.
+   * change is taken again, or to the one that takes its place. The person's next input ends it. With `caret` the change is not selected, so that a letter typed there takes nothing away.
    */
-  const walkToRevision = async (direction: 'next' | 'previous'): Promise<DocxCommandResult> => {
+  const walkToRevision = async (direction: 'next' | 'previous', caret = false): Promise<DocxCommandResult> => {
     const { admission } = ready();
     let inputs = caretInputsOf(admission);
     const current = await flush();
@@ -1205,7 +1209,7 @@ export function createPeerlessShellController(initial: Options) {
       if (caretInputsOf(admission) !== inputs) return { ok: true, status: 'noop' };
       if (target && found) {
         // A letter somebody types right behind the change would join the selection, so the last try only places the caret.
-        const place = last ? { ...found, end: found.start } : found;
+        const place = last || caret ? { ...found, end: found.start } : found;
         const { reached, elsewhere } = await stopAt(target.revisionId, () => revealReviewTarget(target, place));
         inputs = caretInputsOf(admission);
         if (reached) return { ok: true, status: 'executed' };
