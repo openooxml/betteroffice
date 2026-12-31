@@ -1489,7 +1489,12 @@ function applyPreparedDocxCommand(
       state.activePart = null;
       changed = engine.setPartDocument(document, [target.story]);
     } else {
-      if (!target) throw new Error('Part creation did not resolve');
+      if (!target) {
+        // Nothing of the new part stays, not even for redo.
+        engine.addUndoBoundary();
+        if (changed && engine.undo()) cancelledPreeditRedo.set(state, 0);
+        return { ...result('noop'), status: 'refused', reason: 'unsupported-part' };
+      }
       choose(target.story);
       state.activePart = target;
       selectResidentPartPage(engine, target.story, target.page);
