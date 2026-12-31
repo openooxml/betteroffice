@@ -95,6 +95,17 @@ fn moving_a_hidden_slide_to_the_front() {
 }
 
 #[test]
+fn hiding_one_slide_and_showing_another() {
+    let deck = deck_with_hidden_second_slide();
+    let ids = deck.slide_ids().unwrap();
+    let ctx = EditCtx::local("pdf");
+    deck.set_slide_hidden(&ctx, &ids[0], true).unwrap();
+    assert_pages(&deck, &["c"], &["a", "b", "c"]);
+    deck.set_slide_hidden(&ctx, &ids[1], false).unwrap();
+    assert_pages(&deck, &["b", "c"], &["a", "b", "c"]);
+}
+
+#[test]
 fn a_copy_stays_hidden_after_deleting_the_original() {
     let deck = deck_with_hidden_second_slide();
     let ids = deck.slide_ids().unwrap();
