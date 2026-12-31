@@ -41,8 +41,20 @@ use crate::{
 };
 
 const SCHEMA_VERSION: f64 = 2.5;
+/// Of a deck in which shapes were grouped or ungrouped, so that releases which would save such
+/// shapes incompletely do not open it.
+const REGROUPED_SCHEMA_VERSION: f64 = 2.6;
 /// Versions [`migrate_doc`] can carry forward. Anything else is unreadable.
-const MIGRATABLE_SCHEMA_VERSIONS: [f64; 7] = [1.0, 2.0, 2.1, 2.2, 2.3, 2.4, SCHEMA_VERSION];
+const MIGRATABLE_SCHEMA_VERSIONS: [f64; 8] = [
+    1.0,
+    2.0,
+    2.1,
+    2.2,
+    2.3,
+    2.4,
+    SCHEMA_VERSION,
+    REGROUPED_SCHEMA_VERSION,
+];
 const MAX_GEOMETRY: i64 = 1_000_000_000_000_000;
 const MAX_SHAPE_DEPTH: usize = 128;
 const EMU_PER_POINT: f64 = 12_700.0;
@@ -2984,6 +2996,13 @@ fn collect_hidden_shape_ids(slide_id: &str, path: &str, shape: &ShapeNode, ids: 
             collect_hidden_shape_ids(slide_id, &seeded_child_path(path, child_index), child, ids);
         }
     }
+}
+
+/// Written by each step anew, so that undoing one keeps the version while another one stands.
+pub(crate) fn mark_regrouped(txn: &mut TransactionMut<'_>) -> EditResult<()> {
+    let meta = required_map(txn, META)?;
+    meta.insert(txn, "schemaVersion", REGROUPED_SCHEMA_VERSION);
+    Ok(())
 }
 
 fn schema_version<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<f64> {

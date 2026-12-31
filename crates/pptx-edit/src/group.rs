@@ -7,8 +7,8 @@ use yrs::types::map::MapPrelim;
 use yrs::{Array, Map, Transact};
 
 use crate::deck::{
-    CHILD_FRAME, GROUP_ID, clean_shape_order, insert_json, required_map, shape_ref, slide_ref,
-    slide_shape_order, slide_snapshot, string_array, validate_shape_rect,
+    CHILD_FRAME, GROUP_ID, clean_shape_order, insert_json, mark_regrouped, required_map, shape_ref,
+    slide_ref, slide_shape_order, slide_snapshot, string_array, validate_shape_rect,
 };
 use crate::inherit::node_transform;
 use crate::{
@@ -437,6 +437,7 @@ impl DeckSession {
         for shape_id in &plan.shape_ids {
             shape_ref(&txn, shape_id)?.insert(&mut txn, GROUP_ID, group_id.as_str());
         }
+        mark_regrouped(&mut txn)?;
         drop(txn);
         self.automatic_undo_barrier();
         Ok(ShapeReceipt {
@@ -491,6 +492,7 @@ impl DeckSession {
                 }
             }
         }
+        mark_regrouped(&mut txn)?;
         drop(txn);
         self.automatic_undo_barrier();
         Ok(UngroupReceipt {

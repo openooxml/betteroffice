@@ -265,7 +265,7 @@ impl DeckSession {
                     if let Some(changes) = &mut state.unpublished {
                         match (&owner, root) {
                             (_, COMMENTS) => {}
-                            (_, META) => changes.every_slide = true,
+                            (_, META) => changes.every_slide |= key != "schemaVersion",
                             (Some(id), _) => {
                                 changes.slides.insert(id.clone());
                             }
@@ -278,7 +278,7 @@ impl DeckSession {
                         if root == META {
                             if key == "widthEmu" || key == "heightEmu" {
                                 receipt.deck_size_changed = true;
-                            } else {
+                            } else if key != "schemaVersion" {
                                 receipt
                                     .changed_slide_ids
                                     .extend(crate::deck::live_slide_ids(txn).unwrap_or_default());

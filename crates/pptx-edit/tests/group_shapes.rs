@@ -5,6 +5,8 @@ use pptx_edit::{
     PresetShapeDraft, ProposalRequest, ShapeKind, ShapeRect, ShapeSnapshot,
 };
 use serde_json::{Value, json};
+use yrs::updates::decoder::Decode;
+use yrs::{Map, Transact};
 
 const SLIDE: &str = "ppt/slides/slide1.xml";
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
@@ -875,6 +877,66 @@ fn a_group_of_a_file_that_is_not_open_here_stays_together() {
     let group = ids(&shapes(&session), &["Old group"]).remove(0);
     let message = refusal(session.ungroup_shapes(&ctx(), &slide, &group));
     assert!(message.contains("not open here"), "{message}");
+}
+
+fn stored_version(session: &DeckSession) -> f64 {
+    let doc = yrs::Doc::new();
+    let update = yrs::Update::decode_v1(&session.encode_state_as_update_v1()).unwrap();
+    doc.transact_mut().apply_update(update).unwrap();
+    let meta = doc.get_or_insert_map("pptx:meta");
+    match meta.get(&doc.transact(), "schemaVersion") {
+        Some(yrs::Out::Any(yrs::Any::Number(version))) => version,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn only_a_deck_with_regrouped_shapes_asks_for_this_release() {
+    let bytes = deck_with(&(existing_group(PLAIN, "", ALPHA) + BETA + GAMMA), "");
+    let session = open(&bytes);
+    let slide = slide_id(&session, 0);
+    let all = shapes(&session);
+    assert_eq!(stored_version(&session), 2.5);
+    session
+        .group_shapes(&ctx(), &slide, &ids(&all, &["Beta", "Gamma"]))
+        .unwrap();
+    assert_eq!(stored_version(&session), 2.6);
+    session
+        .ungroup_shapes(&ctx(), &slide, &ids(&all, &["Old group"]).remove(0))
+        .unwrap();
+    let state = session.encode_state_as_update_v1();
+    let again = DeckSession::open_from_update_with_source(&state, &bytes, 73).unwrap();
+    assert_eq!(again.snapshot().unwrap(), session.snapshot().unwrap());
+    assert_eq!(again.save().unwrap(), session.save().unwrap());
+
+    assert!(session.undo());
+    assert_eq!(stored_version(&session), 2.6);
+    assert!(session.undo());
+    assert_eq!(stored_version(&session), 2.5);
+    assert!(session.redo());
+    assert_eq!(stored_version(&session), 2.6);
+    let saved = open(&session.save().unwrap());
+    assert_eq!(stored_version(&saved), 2.5);
+}
+
+#[test]
+fn undo_keeps_the_version_while_another_group_stands() {
+    let session = open(&deck());
+    let slide = slide_id(&session, 0);
+    let all = shapes(&session);
+    session
+        .group_shapes(&ctx(), &slide, &ids(&all, &["Alpha", "Beta"]))
+        .unwrap();
+    let request: EditRequest = serde_json::from_value(json!({
+        "expectVersion": session.version(),
+        "history": "none",
+        "steps": [{ "op": "groupShapes", "target": { "slideId": slide }, "shapeIds": ids(&all, &["Picture", "Gamma"]) }],
+    }))
+    .unwrap();
+    assert!(session.apply_edits(&request).unwrap().is_ok());
+    assert!(session.undo());
+    assert_eq!(names(&shapes(&session)).len(), 3);
+    assert_eq!(stored_version(&session), 2.6);
 }
 
 fn propose(session: &DeckSession, edits: Value) -> String {
