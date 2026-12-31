@@ -6493,7 +6493,8 @@ test('in a shared document a shape inserted there changes and one that came with
     expect(inserted.outcomes[0]?.status, JSON.stringify(inserted.outcomes[0])).toBe('applied');
     const changed = await client.edit(intent(3, inserted.version, 'setShape', { selection: at(0, 1), change: { width: 1828800 } } as never));
     expect(changed.outcomes[0]?.status, JSON.stringify(changed.outcomes[0])).toBe('applied');
-    const { shapeJson } = engine.storySegments('body').find(part => part.kind === 'embed' && part.embedKind === 'shape')!.payload as { shapeJson: string };
+    const [stored] = engine.storySegments('body').flatMap(part => part.kind === 'embed' && part.embedKind === 'shape' ? [part.payload as { shapeJson: string }] : []);
+    const { shapeJson } = stored!;
     expect(JSON.parse(shapeJson).size.width).toBe(1828800);
     expect(shapeJson).not.toMatch(/drawingXml|shapeSource/);
   } finally { client.destroy(); }
