@@ -16,8 +16,8 @@ pub const CHART_AXIS_COLOR: &str = "#666666";
 pub const CHART_GRID_COLOR: &str = "#D9D9D9";
 pub const CHART_TEXT_COLOR: &str = "#222222";
 pub const CHART_BACKGROUND_COLOR: &str = "#FFFFFF";
-/// The inside of a slice or bubble without a fill.
-pub(super) const HOLLOW_COLOR: &str = "#FFFFFF00";
+/// The colour a slice or bubble without a fill names.
+pub(super) const NO_FILL: &str = "none";
 /// The size Office gives a marker whose `c:marker` names none, in points.
 const DEFAULT_MARKER_PT: f64 = 7.0;
 pub(super) const EMU_PER_PIXEL: f64 = 9525.0;
@@ -1995,6 +1995,15 @@ impl<'a> SeriesView<'a> {
             .unwrap_or_else(|| series_color(Some(self.series), series_index))
     }
 
+    /// The colour of a key beside the point's name or label.
+    fn point_key(&self, point_index: usize, series_index: usize) -> String {
+        let point = self.point(point_index).and_then(|point| point.color);
+        key_color(point.or(self.series.color), || {
+            self.point_stroke(point_index)
+        })
+        .unwrap_or_else(|| self.point_color(point_index, series_index))
+    }
+
     fn point_stroke(&self, index: usize) -> Option<PlotStroke> {
         shape_stroke(
             self.series.line,
@@ -2635,7 +2644,9 @@ fn wrap_legend_label<S: PlotSink + ?Sized>(
 }
 
 fn hex(color: &str) -> String {
-    if color.starts_with('#') {
+    if color == NO_FILL {
+        "#FFFFFF00".to_owned()
+    } else if color.starts_with('#') {
         color.to_owned()
     } else {
         format!("#{color}")
@@ -2655,12 +2666,16 @@ fn shape_stroke(series: Option<PlotLine<'_>>, point: Option<PlotLine<'_>>) -> Op
     })
 }
 
-/// A hollow shape's key in the legend has the colour of its outline.
-fn key_color(fill: String, outline: impl FnOnce() -> Option<PlotStroke>) -> String {
-    match fill == HOLLOW_COLOR {
-        true => outline().map_or(fill, |outline| outline.color),
-        false => fill,
-    }
+/// The colour of the key of a series.
+fn series_key(series: &PlotSeries<'_>, index: usize) -> String {
+    key_color(series.color, || shape_stroke(series.line, None))
+        .unwrap_or_else(|| series_color(Some(series), index))
+}
+
+/// Of a hollow shape, whose key has the colour of its outline.
+fn key_color(fill: Option<&str>, outline: impl FnOnce() -> Option<PlotStroke>) -> Option<String> {
+    let hollow = fill == Some(NO_FILL);
+    hollow.then(outline).flatten().map(|outline| outline.color)
 }
 
 fn series_color(series: Option<&PlotSeries<'_>>, index: usize) -> String {
@@ -3728,7 +3743,7 @@ fn push_legend_key<S: PlotSink + ?Sized>(
             baseline_y - 7.0,
             7.0,
             7.0,
-            &series.point_color(index, series_index),
+            &series.point_key(index, series_index),
         );
     }
 }
@@ -5732,7 +5747,7 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                                 .get(i)
                                 .cloned()
                                 .unwrap_or_else(|| (i + 1).to_string()),
-                            key_color(series.point_color(i, i), || series.point_stroke(i)),
+                            series.point_key(i, i),
                         )
                     })
                     .collect()
@@ -5748,9 +5763,7 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                         .name
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("Series {}", i + 1)),
-                    key_color(series_color(Some(series), i), || {
-                        shape_stroke(series.line, None)
-                    }),
+                    series_key(series, i),
                 )
             })
             .collect()
@@ -6638,7 +6651,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hollow_shape_has_the_color_of_its_outline_in_the_legend() {
+    fn a_hollow_shape_has_the_color_of_its_outline_in_every_key() {
         let data = source(&[1.0, 2.0]);
         let red = PlotLine {
             color: Some("#FF0000"),
@@ -6652,24 +6665,37 @@ mod tests {
             let mut values = series("Share", &data);
             values.x_values = &[1.0, 2.0];
             values.bubble_sizes = &[3.0, 1.0];
-            values.color = Some(HOLLOW_COLOR);
+            values.color = Some(NO_FILL);
             values.line = line;
+            values.labels = Some(PlotDataLabels {
+                show_value: true,
+                show_legend_key: true,
+                ..PlotDataLabels::default()
+            });
             let mut chart = grouped(kind, group(kind, vec![values]));
             chart.legend = Some(PlotLegend::default());
             chart.fill = Some(PlotFill::None);
-            let mut keys = Vec::new();
+            let (mut shapes, mut keys) = (Vec::new(), Vec::new());
             for op in plot_chart(&chart, rect()) {
                 match op {
-                    PlotOp::Path { fill, .. } => assert_eq!(fill, HOLLOW_COLOR),
+                    PlotOp::Path { fill, .. } => shapes.push(fill),
                     PlotOp::Rect { fill, w, h, .. } if w == h => keys.push(fill),
                     _ => {}
                 }
             }
-            assert!(
-                !keys.is_empty() && keys.iter().all(|fill| fill == key),
-                "{kind} {keys:?}"
-            );
+            assert_eq!(shapes, ["#FFFFFF00"; 2], "{kind}");
+            let names = if kind == "pie" { 2 } else { 1 };
+            assert_eq!(keys, vec![key; 2 + names], "{kind}");
         }
+    }
+
+    #[test]
+    fn a_clear_fill_is_no_hollow_shape() {
+        let clear = PlotSeries {
+            color: Some("#FFFFFF00"),
+            ..PlotSeries::default()
+        };
+        assert_eq!(series_key(&clear, 0), "#FFFFFF00");
     }
 
     #[test]

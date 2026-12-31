@@ -6,7 +6,7 @@ mod user_shapes;
 
 pub use user_shapes::{parse_anchored_shapes, parse_chart_user_shapes, parse_shape_label};
 
-use super::geometry::{CHART_BACKGROUND_COLOR, EMU_PER_PIXEL, HOLLOW_COLOR};
+use super::geometry::{CHART_BACKGROUND_COLOR, EMU_PER_PIXEL, NO_FILL};
 use super::model::{
     ChartAxes, ChartAxis, ChartDataLabels, ChartFill, ChartLabelRun, ChartLegend, ChartLine,
     ChartManualLayout, ChartMarker, ChartPlotGroup, ChartPoint, ChartPointLabel, ChartSeries,
@@ -632,7 +632,7 @@ fn explicit_fill<E: ChartXml>(chart: &E, element: &E) -> Option<String> {
         return first_deep(properties, "solidFill", 0)?.solid_fill_hex();
     }
     if child(properties, "noFill").is_some() {
-        return Some(HOLLOW_COLOR.to_owned());
+        return Some(NO_FILL.to_owned());
     }
     child(properties, "solidFill")?.solid_fill_hex()
 }
@@ -791,25 +791,25 @@ fn parse_series<E: ChartXml>(
             // Varied colours only replace automatic ones: a series that paints
             // itself lends that fill to every point without its own.
             let series_fill = explicit_fill(chart, series);
-            let hollow = series_fill.as_deref() == Some(HOLLOW_COLOR);
+            let hollow = series_fill.as_deref() == Some(NO_FILL);
             let varied = varies && (hollow || series_fill.is_none());
             let points = take_points(children(series, "dPt"), budget, |point| {
                 let point_index = match child(point, "idx") {
                     Some(idx) => Some(parse_index(val_attr(Some(idx)))?),
                     None => None,
                 };
+                let automatic = || match point_index {
+                    Some(point_index) if varied => accent_color(point, point_index as usize),
+                    _ => accent_color(point, index),
+                };
+                let color = explicit_fill(chart, point)
+                    .or_else(|| series_fill.clone().filter(|_| !hollow || !is_filled(point)))
+                    .unwrap_or_else(automatic);
                 Some(ChartPoint {
                     index: point_index,
                     explosion: parse_number(val_attr(child(point, "explosion"))),
-                    line: parse_shape_line(chart, point),
-                    color: explicit_fill(chart, point)
-                        .or_else(|| series_fill.clone().filter(|_| !hollow || !is_filled(point)))
-                        .unwrap_or_else(|| match point_index {
-                            Some(point_index) if varied => {
-                                accent_color(point, point_index as usize)
-                            }
-                            _ => accent_color(point, index),
-                        }),
+                    line: parse_shape_line(chart, point, (color == NO_FILL).then_some(automatic)),
+                    color,
                 })
             });
             budget.cut = false;
@@ -873,7 +873,11 @@ fn parse_series<E: ChartXml>(
                 x_values: (!x_values.is_empty()).then_some(x_values),
                 bubble_sizes,
                 data_labels: parse_data_labels(child(series, "dLbls"), budget),
-                line: parse_shape_line(chart, series),
+                line: parse_shape_line(
+                    chart,
+                    series,
+                    hollow.then_some(|| accent_color(series, index)),
+                ),
             }
         })
         .collect::<Vec<_>>();
@@ -1152,9 +1156,14 @@ fn parse_line<E: ChartXml>(properties: Option<&E>) -> Option<ChartLine> {
     })
 }
 
-/// A series' or point's line. A host may resolve a colour without its `a:alpha`, which would paint
-/// a clear outline around a shape solid.
-fn parse_shape_line<E: ChartXml>(chart: &E, element: &E) -> Option<ChartLine> {
+/// A series' or point's line, with the colour `hollow` where nothing but a line would show the
+/// shape. A host may resolve a colour without its `a:alpha`, which would paint a clear outline
+/// around a shape solid.
+fn parse_shape_line<E: ChartXml>(
+    chart: &E,
+    element: &E,
+    hollow: Option<impl FnOnce() -> String>,
+) -> Option<ChartLine> {
     let properties = child(element, "spPr")?;
     let mut line = parse_line(Some(properties))?;
     if !draws_shapes(chart) {
@@ -1162,11 +1171,14 @@ fn parse_shape_line<E: ChartXml>(chart: &E, element: &E) -> Option<ChartLine> {
     }
     let outline = child(properties, "ln")?;
     if !names_a_color(outline) {
-        return Some(ChartLine {
-            none: false,
-            color: Some(CHART_BACKGROUND_COLOR.to_owned()),
-            width_emu: Some(EMU_PER_PIXEL),
-        });
+        let Some(automatic) = hollow else {
+            return Some(ChartLine {
+                none: false,
+                color: Some(CHART_BACKGROUND_COLOR.to_owned()),
+                width_emu: Some(EMU_PER_PIXEL),
+            });
+        };
+        line.color = line.color.or_else(|| Some(automatic()));
     }
     if let Some(color) = line.color.as_mut().filter(|color| color.len() == 7) {
         let alpha = child(outline, "solidFill").map_or(1.0, fill_alpha);
@@ -1713,7 +1725,7 @@ mod tests {
             width_emu: None,
         };
         let empty = Node::el("a:noFill", Vec::new());
-        assert_eq!(color(empty), (HOLLOW_COLOR.to_owned(), white.clone()));
+        assert_eq!(color(empty), (NO_FILL.to_owned(), white.clone()));
         let gradient = Node::el("a:gradFill", Vec::new());
         assert_eq!(
             color(gradient),
@@ -1744,6 +1756,27 @@ mod tests {
     }
 
     #[test]
+    fn a_hollow_slice_keeps_an_outline_without_one_color_in_sight() {
+        for paint in ["a:gradFill", "a:solidFill"] {
+            let paint = Node::el(paint, Vec::new());
+            let outline = Node::el("a:ln", vec![paint]).attr("w", "38100");
+            let properties = vec![Node::el("a:noFill", Vec::new()), outline];
+            let slice = vec![Node::val("c:idx", "0"), Node::el("c:spPr", properties)];
+            let space = parse_chart_space(&pie_with(vec![Node::el("c:dPt", slice)])).unwrap();
+            let point = &space.plot_groups[0].series[0].points.as_ref().unwrap()[0];
+            let line = ChartLine {
+                none: false,
+                color: Some(DEFAULT_SERIES_COLORS[0].to_owned()),
+                width_emu: Some(38100.0),
+            };
+            assert_eq!(
+                (point.color.as_str(), point.line.as_ref()),
+                (NO_FILL, Some(&line))
+            );
+        }
+    }
+
+    #[test]
     fn an_outline_never_fills_a_slice() {
         let slice = |index: &str, fill: Option<Node>| {
             let mut children = vec![Node::val("c:idx", index)];
@@ -1757,7 +1790,7 @@ mod tests {
         let space = parse_chart_space(&space).unwrap();
         let points = space.plot_groups[0].series[0].points.clone().unwrap();
         let colors: Vec<_> = points.iter().map(|point| point.color.as_str()).collect();
-        assert_eq!(colors, [DEFAULT_SERIES_COLORS[0], HOLLOW_COLOR]);
+        assert_eq!(colors, [DEFAULT_SERIES_COLORS[0], NO_FILL]);
     }
 
     #[test]
@@ -1780,8 +1813,8 @@ mod tests {
         let space = parse_chart_space(&space).unwrap();
         let points = space.plot_groups[0].series[0].points.clone().unwrap();
         let colors: Vec<_> = points.iter().map(|point| point.color.as_str()).collect();
-        assert_eq!(colors, [HOLLOW_COLOR, DEFAULT_SERIES_COLORS[0]]);
-        assert_eq!(space.plot_groups[0].series[0].color, HOLLOW_COLOR);
+        assert_eq!(colors, [NO_FILL, DEFAULT_SERIES_COLORS[0]]);
+        assert_eq!(space.plot_groups[0].series[0].color, NO_FILL);
     }
 
     #[test]
