@@ -1346,8 +1346,26 @@ test('in a shared document that ends in a section break the last marked section 
     const submit = (command: string, payload: object) => page.session.submit(command as 'insertText', { ...payload, section: second, expectVersion: page.engine.proposalEngine.version() } as never).ack;
     expect((await submit('setSectionProperties', { patch: { pageWidth: 10000 } })).status).toBe('applied');
     expect((await submit('setSectionMargins', { margins: { marginLeft: 2880 } })).status).toBe('applied');
-    expect(await submit('ensurePart', { kind: 'header', page: 0 })).toMatchObject({ status: 'refused', reason: 'unknown-part' });
+    for (const target of [{ page: 0 }, {}]) expect(await submit('ensurePart', { kind: 'header', ...target })).toMatchObject({ status: 'refused', reason: 'unknown-part' });
   } finally { page.session.dispose(); }
+}, TIMEOUT);
+
+for (const target of ['final', 'Section one'] as const) for (const variant of ['default', 'first'] as const) test(`who joins after a section was put in front adds a ${variant} header without a page to the section named: ${target}`, async () => {
+  const bytes = documentBytes(undefined, ['Intro text', 'Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  const server = await openServer(bytes);
+  server.insertSectionBreak({ story: 'body', paraId: server.paragraphs('body')[0]!.paraId, offset: 5 }, 'nextPage');
+  const page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const { engine } = page, section = target === 'final' ? 'final' : engine.paragraphs('body').find(({ text }) => text === target)!.paraId;
+    expect((await page.session.submit('ensurePart' as 'insertText', { kind: 'header', section, variant, expectVersion: engine.proposalEngine.version() } as never).ack).status).toBe('applied');
+    server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    for (const file of [new Uint8Array((await page.client.save({ comments: [] })).bytes), (await saveYrsDocx(server)).bytes]) {
+      const xml = new TextDecoder().decode(unzipContainer(file)['word/document.xml']);
+      expect(closingParagraphs(xml).map(({ text, ids }) => [text, ids.length])).toEqual([['Intro', 0], ['Section one', target === 'final' ? 0 : 1]]);
+      const titled = [...xml.matchAll(/<w:titlePg/g)].map(({ index }) => index > xml.lastIndexOf('</w:p>'));
+      expect([xml.split('<w:headerReference ').length - 1, titled]).toEqual([1, target === 'final' && variant === 'first' ? [true] : []]);
+    }
+  } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
 for (const variant of ['default', 'first'] as const) for (const writes of [false, true]) test(`a ${variant} header at the end of a text that ended in a section break stays there${writes ? ' once somebody writes behind it' : ''}`, async () => {
@@ -1361,7 +1379,8 @@ for (const variant of ['default', 'first'] as const) for (const writes of [false
     for (const file of [new Uint8Array((await page.client.save({ comments: [] })).bytes), (await saveYrsDocx(server)).bytes]) {
       const xml = new TextDecoder().decode(unzipContainer(file)['word/document.xml']);
       expect(closingParagraphs(xml).map(({ ids }) => ids)).toEqual([[], []]);
-      expect([xml.split('<w:headerReference ').length - 1, xml.includes('<w:titlePg')]).toEqual([1, false]);
+      const titled = [...xml.matchAll(/<w:titlePg/g)].map(({ index }) => index > xml.lastIndexOf('</w:p>'));
+      expect([xml.split('<w:headerReference ').length - 1, titled]).toEqual([1, variant === 'first' ? [true] : []]);
     }
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);

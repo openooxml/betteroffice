@@ -82,7 +82,7 @@ test('without a page the header of the named section goes when two sections shar
 });
 
 test('even pages are refused only where the settings are known to keep them together', () => {
-  const engineOf = (settings?: string, on = false) => ({ paragraphs: () => [], partDocument: () => ({ package: { settings: { evenAndOddHeaders: on }, document: { content: [], finalSectionProperties: {} },
+  const engineOf = (settings?: string, on = false) => ({ partDocument: () => ({ package: { settings: { evenAndOddHeaders: on }, document: { content: [], finalSectionProperties: {} },
     relationships: new Map(settings ? [['rId1', { id: 'rId1', type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings', target: settings }]] : []) } }) }) as unknown as ResidentEngineSession;
   const refusal = (engine: ResidentEngineSession) => partRefusal(engine, { kind: 'header', section: 'final', variant: 'even', expectVersion: '' });
   expect([undefined, 'settings.xml', '/word/settings.xml', 'settings1.xml', 'config/settings.xml'].map(name => refusal(engineOf(name)))).toEqual(['inactive-variant', 'inactive-variant', 'inactive-variant', null, null]);
@@ -107,7 +107,7 @@ test('without a page a part stays with the section it names, on the first page t
   expect(at(pages, 'one')).toEqual(['one', 0, 'default']);
   expect(at(pages, 'one', 'even')).toEqual(['one', 1, 'even']);
   expect(at(pages, 'two', 'first')).toEqual(['two', 0, 'first']);
-  expect(at(pages, 'three')).toEqual(['final', 2, 'default']);
+  expect(at(pages, 'three')).toEqual(['three', 2, 'default']);
   expect(at(pages, 'final')).toEqual(['final', 2, 'default']);
   expect(at(pages, 'none')).toBeNull();
   expect(at(engineOf(layout({ sectionIndex: 0 })), 'final')).toEqual(['final', 0, 'default']);

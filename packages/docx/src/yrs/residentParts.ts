@@ -101,7 +101,7 @@ function placedTarget(engine: ResidentEngineSession, target: DocxPartTarget): Do
   const variant = target.variant ?? 'default';
   let index = target.section === 'final' ? last : sections.indexOf(findSection(document, target.section)!);
   if (index < 0) return { ...target, variant, page: 0 };
-  const section = index === last ? 'final' : sections[index]!.id ?? target.section;
+  const section = target.section === 'final' ? 'final' : sections[index]!.id ?? (index === last ? 'final' : target.section);
   while (index > 0 && !pages.some(page => (page.sectionIndex ?? 0) === index)) index -= 1;
   const own = (index === last ? properties(document, 'final') : sections[index]!.properties) ?? {};
   const shown = variant === 'first' ? { ...own, titlePg: true } : own;
@@ -110,20 +110,15 @@ function placedTarget(engine: ResidentEngineSession, target: DocxPartTarget): Do
     page: fitting.find(at => pageVariant(engine, pages, at, shown) === variant) ?? fitting[0] ?? 0 };
 }
 
-/**
- * Whether `document` lists fewer sections than the text has, so that its last entry stands for the end of the text and for one before it as well:
- * the text ended in a section break when it was opened, also once somebody writes behind it, or a content control holds one.
- */
-function endSharesItsSection(engine: ResidentEngineSession, document: Document): boolean {
-  const closing = engine.paragraphs('body').filter(({ properties }) => properties.sectPr ?? properties._sectionProperties);
-  return closing.length >= Math.max(1, document.package.document.sections?.length ?? 0);
-}
-
 /** Why a header or footer named without a page cannot be taken, or null. */
 export function partRefusal(engine: ResidentEngineSession, target: DocxPartTarget): 'inactive-variant' | 'unsupported-part' | null {
   if (target.page !== undefined) return null;
   const document = engine.partDocument();
-  if (endSharesItsSection(engine, document)) return 'unsupported-part';
+  const { sections, finalSectionProperties: end } = document.package.document;
+  const listed = sections?.at(-1)?.properties;
+  // Behind a last section break the end of the text can name a header that no page shows, and the list of sections does not hold it.
+  if (listed && placedTarget(engine, target).section === 'final' && (['headerReferences', 'footerReferences'] as const)
+    .some(key => end?.[key]?.some(({ rId }) => !listed[key]?.some(ref => ref.rId === rId)))) return 'unsupported-part';
   if (target.variant !== 'even') return null;
   // Opening reads the settings under their usual name only, so of others nothing is known.
   if ([...document.package.relationships?.values() ?? []].some(({ type, target: path }) => type.endsWith('/settings') && !/^(?:\/word\/|\.\/)?settings\.xml$/i.test(path))) return null;
@@ -168,8 +163,7 @@ export function resolvePart(engine: ResidentEngineSession, input: DocxPartTarget
  * Whether adding a new first page header or footer to `section` also sets that page apart. Beside other people it does so at the end of the text only:
  * the settings of an earlier section are a single value, and there a change a colleague makes at the same time goes first.
  */
-const setsFirstPageApart = (engine: ResidentEngineSession, document: Document, section: string, shared: boolean) =>
-  section === 'final' ? !endSharesItsSection(engine, document) : !shared;
+const setsFirstPageApart = (section: string, shared: boolean) => !shared || section === 'final';
 
 function withSection(document: Document, section: string, change: (properties: SectionProperties) => SectionProperties): Document {
   const body = document.package.document;
@@ -204,7 +198,7 @@ export function ensurePartDocument(engine: ResidentEngineSession, input: DocxPar
   const parts = new Map(document.package[name]);
   parts.set(id, { type: target.kind, hdrFtrType: variant, content: [] });
   const refs = [...(props[refKey] ?? []).filter(({ type }) => type !== variant), { type: variant, rId: id }];
-  const next = withSection(document, target.section, properties => ({ ...properties, [refKey]: refs, ...(target.variant === 'first' && setsFirstPageApart(engine, document, target.section, shared) ? { titlePg: true } : {}) }));
+  const next = withSection(document, target.section, properties => ({ ...properties, [refKey]: refs, ...(target.variant === 'first' && setsFirstPageApart(target.section, shared) ? { titlePg: true } : {}) }));
   const relationships = new Map(document.package.relationships);
   relationships.set(id, { id, type: `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${target.kind}`, target: `${target.kind}-${id}.xml` });
   return { ...next, package: { ...next.package, [name]: parts, relationships } };

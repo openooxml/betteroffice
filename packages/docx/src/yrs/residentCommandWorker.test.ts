@@ -2506,24 +2506,36 @@ test('a first page header that is there already leaves its section as it is', as
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-test('a document that ends in a section break takes a header by its page only, and its own last one stays', async () => {
-  const own = '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr>';
-  const { client, engine } = await openWorker({ headersFooters: true, sectPr: own,
+test('without a page a header goes to the section named, and the end of the text behind a last section break keeps its own', async () => {
+  const { client, engine } = await openWorker({ headersFooters: true, sectPr: '<w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr>',
     bodyXml: ['One', 'Two'].map(text => `<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
   try {
-    const two = engine.paragraphs('body')[1]!.paraId;
-    const target = (section: string, at = {}) => ({ kind: 'header', section, ...at, expectVersion: engine.proposalEngine.version() }) as const;
-    let seq = 0;
-    for (const command of ['openPart', 'ensurePart', 'removePart'] as const) for (const section of [two, 'final']) {
-      expect((await client.edit(intent(++seq, 0, command, target(section)))).outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
-    }
-    const added = await client.edit(intent(++seq, 0, 'ensurePart', target(two, { page: 1 })));
-    expect(added.outcomes[0]?.status).toBe('applied');
-    const first = await client.edit(intent(++seq, added.version, 'ensurePart', target(engine.paragraphs('body')[0]!.paraId, { page: 0, variant: 'first' })));
-    expect(first.outcomes[0]?.status).toBe('applied');
+    const [one, two] = engine.paragraphs('body').map(({ paraId }) => paraId);
+    let version = 0, seq = 0;
+    const run = async (command: string, section: string, payload = {}) => {
+      const receipt = await client.edit(intent(++seq, version, command, { kind: 'header', section, ...payload, expectVersion: engine.proposalEngine.version() } as never));
+      version = receipt.version;
+      return receipt.outcomes[0];
+    };
+    for (const command of ['openPart', 'ensurePart', 'removePart']) expect(await run(command, 'final')).toMatchObject({ status: 'refused', reason: 'unsupported-part' });
+    expect((await run('ensurePart', two!))?.status).toBe('applied');
+    expect((await run('ensurePart', one!, { variant: 'first' }))?.status).toBe('applied');
     const { marks } = await savedParts(client);
     expect(marks.map(mark => Array.from(mark.matchAll(/<w:headerReference w:type="(\w+)"|<w:(titlePg)/g), match => match[1] ?? match[2]))).toEqual([['first', 'titlePg'], ['default'], ['default']]);
     expect(marks[2]).toContain('r:id="rIdHeader"');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+for (const [name, back] of [['', false], [' and is taken back', true]] as const) test(`a first page header at the end of the text stays there once a section was put in front${name}`, async () => {
+  const { client, engine } = await openWorker({ bodyXml: '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Section one</w:t></w:r></w:p><w:p><w:r><w:t>Tail</w:t></w:r></w:p>', sectPr: '<w:sectPr/>' });
+  try {
+    engine.insertSectionBreak({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 4 }, 'nextPage');
+    if (back) expect(engine.undo()).toBe(true);
+    const target = { kind: 'header', section: 'final', variant: 'first', expectVersion: engine.proposalEngine.version() } as const;
+    expect((await client.edit(intent(1, 0, 'ensurePart', target))).outcomes[0]?.status).toBe('applied');
+    const { marks } = await savedParts(client), at = (tag: string) => marks.map(mark => mark.includes(tag));
+    expect([marks.length, at('<w:headerReference w:type="first"').lastIndexOf(true), at('<w:titlePg').lastIndexOf(true)]).toEqual([back ? 2 : 3, back ? 1 : 2, back ? 1 : 2]);
+    expect([at('<w:headerReference').filter(Boolean).length, at('<w:titlePg').filter(Boolean).length]).toEqual([1, 1]);
   } finally { client.destroy(); }
 }, TIMEOUT);
 

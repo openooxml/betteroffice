@@ -882,9 +882,12 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       sectionLayout = sectionSnapshot = null;
       ensureUndo();
       const document = withSectionNames(input, sectionNames.resident);
-      const known = new Map(partDocument().package.document.sections?.map(({ id, properties }) => [id, properties]));
-      const firstPages = new Set(document.package.document.sections?.filter(({ id, properties }) =>
-        properties.titlePg === true && known.has(id) && known.get(id)!.titlePg !== true).map(({ id }) => id));
+      const before = partDocument().package.document;
+      const known = new Map(before.sections?.map(({ id, properties }) => [id, properties]));
+      // The last section listed can have the id of a paragraph, and what the end of the text gets is not for that one.
+      const atEnd = document.package.document.finalSectionProperties?.titlePg === true && before.finalSectionProperties?.titlePg !== true;
+      const firstPages = new Set(document.package.document.sections?.filter(({ id, properties }, index, all) =>
+        properties.titlePg === true && known.has(id) && known.get(id)!.titlePg !== true && !(atEnd && index === all.length - 1)).map(({ id }) => id));
       let changed = false;
       const withoutRemoved = (mark: SectionProperties): SectionProperties => {
         const keep = <T extends { rId: string }>(refs?: T[]) => refs?.filter(({ rId }) =>
