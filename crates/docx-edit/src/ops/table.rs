@@ -1453,7 +1453,12 @@ fn own_no_wrap(tc_pr: &HashMap<String, Any>) -> Option<bool> {
 
 /// Turns no-wrap of a cell off. `inherited` is whether the table style turns it on.
 fn turn_off_no_wrap(tc_pr: &mut HashMap<String, Any>, inherited: bool) {
-    if inherited && own_no_wrap(tc_pr) != Some(false) {
+    match own_no_wrap(tc_pr) {
+        Some(false) => return,
+        None if !inherited => return,
+        _ => {}
+    }
+    if inherited {
         let mut original = match tc_pr.get("_originalFormatting") {
             Some(Any::Map(original)) => original.as_ref().clone(),
             _ => HashMap::new(),
@@ -5962,6 +5967,32 @@ mod tests {
         set(&row, r#"{"top":null}"#);
         assert_eq!(margins(0, 0), json(r#"{"left":300}"#));
         assert_eq!(margins(0, 1), None);
+    }
+
+    #[test]
+    fn the_same_cell_margins_and_no_wrap_again_write_nothing() {
+        let doc = seed_table();
+        let range = TableRange {
+            anchor: cell(0, 0),
+            head: cell(1, 1),
+        };
+        let writes = |key: &str, value: &str| {
+            let before = doc.encode_state_vector_v1();
+            let patch = HashMap::from([(key.to_owned(), Any::from_json(value).unwrap())]);
+            doc.set_cell_text_format(&direct(), &range, &patch).unwrap();
+            before != doc.encode_state_vector_v1()
+        };
+        assert!(!writes("noWrap", "false"));
+        assert!(writes("noWrap", "true"));
+        assert!(!writes("noWrap", "true"));
+        assert!(writes("noWrap", "false"));
+        assert!(!writes("noWrap", "false"));
+
+        assert!(!writes("margins", r#"{"top":null}"#));
+        assert!(writes("margins", r#"{"top":100,"left":50}"#));
+        assert!(!writes("margins", r#"{"top":100}"#));
+        assert!(writes("margins", r#"{"top":null}"#));
+        assert!(!writes("margins", r#"{"top":null,"left":50}"#));
     }
 
     #[test]
