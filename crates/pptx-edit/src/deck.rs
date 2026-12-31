@@ -464,7 +464,7 @@ impl DeckSession {
         let slide_ids = live_slide_ids(&txn)?;
         let mut last_picture = published.last_picture;
         let mut changed = Vec::new();
-        let mut lines = change_json(&snapshot_with_slides(&txn, Vec::new())?)?;
+        let mut lines = change_json(&snapshot_with_slides(&txn, &self.package, Vec::new())?)?;
         for id in &slide_ids {
             let held = published.slides.get(id);
             if held.is_some() && unpublished.as_ref().is_some_and(|ids| !ids.contains(id)) {
@@ -531,7 +531,6 @@ impl DeckSession {
     #[cfg(any(feature = "engine", test))]
     pub(crate) fn session_metadata(&self) -> EditResult<DeckMetadata> {
         let txn = self.doc.transact();
-        let meta = required_map(&txn, META)?;
         let slides = required_map(&txn, SLIDES)?;
         let mut summaries = Vec::new();
         for slide_id in live_slide_ids(&txn)? {
@@ -560,7 +559,7 @@ impl DeckSession {
         Ok(DeckMetadata {
             slides: summaries,
             layouts,
-            size: slide_size(&meta, &txn)?,
+            size: slide_size(&txn, &self.package)?,
         })
     }
 
@@ -908,8 +907,7 @@ impl DeckSession {
     }
 
     pub fn slide_size(&self) -> EditResult<SlideSize> {
-        let txn = self.doc.transact();
-        slide_size(&required_map(&txn, META)?, &txn)
+        slide_size(&self.doc.transact(), &self.package)
     }
 
     /// Changes the size of every slide; shapes keep their position and size.
@@ -1856,7 +1854,19 @@ struct PlaceholderSpec {
     transform: pptx_parse::ShapeTransform,
 }
 
-fn slide_size<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<SlideSize> {
+/// The size of the deck's slides. A deck that lost it, to an undo in an editor that puts nothing
+/// back, has that of its file.
+fn slide_size<T: ReadTxn>(txn: &T, package: &PptxPackage) -> EditResult<SlideSize> {
+    let meta = &required_map(txn, META)?;
+    if !["widthEmu", "heightEmu"]
+        .iter()
+        .all(|key| meta.contains_key(txn, key))
+    {
+        return Ok(SlideSize {
+            width: package.presentation.width_emu,
+            height: package.presentation.height_emu,
+        });
+    }
     Ok(SlideSize {
         width: required_i64(meta, txn, "widthEmu")?,
         height: required_i64(meta, txn, "heightEmu")?,
@@ -3157,7 +3167,6 @@ pub(crate) fn slide_scope(
     slide_index: usize,
 ) -> EditResult<SlideScope> {
     let txn = doc.transact();
-    let meta = required_map(&txn, META)?;
     let slides = required_map(&txn, SLIDES)?;
     let shapes = required_map(&txn, SHAPES)?;
     let stories = required_map(&txn, STORIES)?;
@@ -3196,12 +3205,13 @@ pub(crate) fn slide_scope(
     } else {
         Vec::new()
     };
+    let size = slide_size(&txn, package)?;
     Ok(SlideScope {
         index: slide_index,
         slide_part_paths,
         slide,
-        width_emu: required_i64(&meta, &txn, "widthEmu")?,
-        height_emu: required_i64(&meta, &txn, "heightEmu")?,
+        width_emu: size.width,
+        height_emu: size.height,
     })
 }
 
@@ -3226,17 +3236,18 @@ fn snapshot_with_media(
             &slides, &shapes, &stories, package, &txn, &slide_id, walk,
         )?);
     }
-    snapshot_with_slides(&txn, slide_snapshots)
+    snapshot_with_slides(&txn, package, slide_snapshots)
 }
 
 fn snapshot_with_slides<T: ReadTxn>(
     txn: &T,
+    package: &PptxPackage,
     slides: Vec<SlideSnapshot>,
 ) -> EditResult<DeckSnapshot> {
-    let meta = required_map(txn, META)?;
+    let size = slide_size(txn, package)?;
     Ok(DeckSnapshot {
-        width_emu: required_i64(&meta, txn, "widthEmu")?,
-        height_emu: required_i64(&meta, txn, "heightEmu")?,
+        width_emu: size.width,
+        height_emu: size.height,
         slides,
         comment_flavor: snapshot_flavor(txn)?,
         comments: snapshot_comments(txn)?,
@@ -3249,7 +3260,6 @@ pub(crate) fn snapshot_selected_slides(
     ids: &[String],
 ) -> EditResult<DeckSnapshot> {
     let txn = doc.transact();
-    let meta = required_map(&txn, META)?;
     let slides = required_map(&txn, SLIDES)?;
     let shapes = required_map(&txn, SHAPES)?;
     let stories = required_map(&txn, STORIES)?;
@@ -3268,9 +3278,10 @@ pub(crate) fn snapshot_selected_slides(
             )?);
         }
     }
+    let size = slide_size(&txn, package)?;
     Ok(DeckSnapshot {
-        width_emu: required_i64(&meta, &txn, "widthEmu")?,
-        height_emu: required_i64(&meta, &txn, "heightEmu")?,
+        width_emu: size.width,
+        height_emu: size.height,
         slides: selected,
         comment_flavor: snapshot_flavor(&txn)?,
         comments: Vec::new(),

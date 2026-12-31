@@ -636,7 +636,7 @@ test('every change gives the deck as it is through random edits', async () => {
           accept: () => proposal && invoke('acceptProposal', proposal.id, { force: true }),
           reject: () => proposal && invoke('rejectProposal', proposal.id),
           peer: () => {
-            peer ??= host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), 9001);
+            peer ??= host.Document.openCollaborativeFromUpdate(host.handle().encodeStateAsUpdate(), pick([9001, 101])!);
             const theirs = JSON.parse(peer.snapshotJson()) as DeckSnapshot;
             const vector = peer.encodeStateVector();
             for (let edit = random(3); edit >= 0; edit -= 1) {
