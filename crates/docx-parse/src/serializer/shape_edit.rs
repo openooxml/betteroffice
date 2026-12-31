@@ -125,21 +125,28 @@ fn unreadable<T>(_: T) -> ShapeDraftError {
 
 /// Reads a change from JSON: any of `width`, `height`, `position`, `wrap`, `fill` and `outline`.
 pub fn parse_shape_change(source: &str) -> Edit<ShapeChange> {
-    let change: ShapeChange =
+    let mut change: ShapeChange =
         serde_json::from_str(source).map_err(|error| ShapeDraftError::new(error.to_string()))?;
-    for (name, value) in [("width", change.width), ("height", change.height)] {
-        value.map(|value| length(name, value)).transpose()?;
-    }
-    if let Some(Some(position)) = &change.position {
-        for value in [position.x, position.y].into_iter().flatten() {
-            offset(value)?;
+    for (name, value) in [
+        ("width", &mut change.width),
+        ("height", &mut change.height),
+    ] {
+        if let Some(value) = value {
+            *value = length(name, *value)?;
         }
     }
-    if let Some(Some(outline)) = &change.outline
-        && let Some(width) = outline.width
-        && length("outline width", width)? == 0.0
+    if let Some(Some(position)) = &mut change.position {
+        for value in [&mut position.x, &mut position.y].into_iter().flatten() {
+            *value = offset(*value)?;
+        }
+    }
+    if let Some(Some(outline)) = &mut change.outline
+        && let Some(width) = &mut outline.width
     {
-        return refuse("outline width must be more than 0");
+        *width = length("outline width", *width)?;
+        if *width == 0.0 {
+            return refuse("outline width must be more than 0");
+        }
     }
     Ok(change)
 }
@@ -402,6 +409,9 @@ pub fn change_shape(
         }
     };
     let mut drawing = Drawing::parse(xml.to_owned())?;
+    if drawing.placed_in_percent() {
+        return refuse("a shape placed in percent of the page cannot be changed");
+    }
     let before = drawing.read()?;
     let own_width = drawing.own_line_width()?;
     drawing.apply(change, &before)?;
@@ -672,6 +682,15 @@ impl Drawing {
         }
     }
 
+    fn placed_in_percent(&self) -> bool {
+        self.tree.nodes.iter().any(|node| {
+            matches!(
+                node.name.as_str(),
+                "wp14:pctPosHOffset" | "wp14:pctPosVOffset"
+            )
+        })
+    }
+
     fn container(&self) -> Edit<usize> {
         let (drawing, _) = self.branches()?;
         self.first(drawing, &["wp:inline", "wp:anchor"])
@@ -882,30 +901,16 @@ impl Drawing {
         {
             return refuse("its position is stored in a form that cannot be changed");
         }
-        // Word wraps an axis measured in percent in alternate content.
-        let element = self.children(container).into_iter().find(|&at| {
-            self.name(at) == name
-                || (self.name(at) == "mc:AlternateContent"
-                    && self
-                        .first(at, &["mc:Choice"])
-                        .is_some_and(|choice| self.first(choice, &[name]).is_some()))
-        });
-        let element = element.ok_or_else(|| unreadable(()))?;
-        let Some(value) = value.map(offset).transpose()? else {
+        let element = self
+            .first(container, &[name])
+            .ok_or_else(|| unreadable(()))?;
+        let Some(value) = value else {
             if relative == now {
                 return Ok(());
             }
-            if self.name(element) != name
-                || self
-                    .first(element, &["wp14:pctPosHOffset", "wp14:pctPosVOffset"])
-                    .is_some()
-            {
-                return refuse("measuring from elsewhere needs a new x or y");
-            }
             return self.set_attr(element, "relativeFrom", Some(relative));
         };
-        let offset = current.and_then(|axis| axis.pos_offset);
-        if relative == now && offset == Some(value) && self.name(element) == name {
+        if relative == now && current.and_then(|axis| axis.pos_offset) == Some(value) {
             return Ok(());
         }
         let xml = format!(
@@ -1155,12 +1160,22 @@ impl Drawing {
             self.set_attr(shape, "from", Some(&pair(start)))?;
             self.set_attr(shape, "to", Some(&pair(end)))?;
         } else if touched.resized {
-            let old = [points(before.size.width), points(before.size.height)];
-            for (name, percent, value, old) in [
-                ("width", "mso-width-percent", size[0], old[0]),
-                ("height", "mso-height-percent", size[1], old[1]),
+            let (old, new) = (&before.size, &after.size);
+            for (name, percent, value, changed) in [
+                (
+                    "width",
+                    "mso-width-percent",
+                    size[0],
+                    old.width != new.width,
+                ),
+                (
+                    "height",
+                    "mso-height-percent",
+                    size[1],
+                    old.height != new.height,
+                ),
             ] {
-                if value == old {
+                if !changed {
                     continue;
                 }
                 style.set(name, Some(format!("{}pt", js_number(value))));
@@ -1454,7 +1469,14 @@ impl Style {
     }
 
     fn make_inline(&mut self) {
-        for name in ["position", "margin-left", "margin-top", "z-index"] {
+        for name in [
+            "position",
+            "margin-left",
+            "margin-top",
+            "z-index",
+            "mso-width-percent",
+            "mso-height-percent",
+        ] {
             self.set(name, None);
         }
         for (name, value) in [
@@ -1545,6 +1567,51 @@ mod tests {
     }
 
     #[test]
+    fn a_size_is_whole_and_ends_the_one_in_percent_in_both_copies() {
+        let (_, whole) = changed(SHAPE, r#"{"width":1828850}"#).unwrap().unwrap();
+        let (_, near) = changed(SHAPE, r#"{"width":1828850.4,"position":{"x":914400.4}}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!(near, whole);
+        for part in [
+            r#"cx="1828850""#,
+            "<wp14:pctWidth>0<",
+            "width:2in",
+            "mso-width-percent:0",
+        ] {
+            assert!(whole.contains(part), "{part}: {whole}");
+        }
+        let (_, filled) = changed(SHAPE, r#"{"width":1828800.4,"fill":"FF0000"}"#)
+            .unwrap()
+            .unwrap();
+        for part in ["<wp14:pctWidth>40000<", "mso-width-percent:400"] {
+            assert!(filled.contains(part), "{part}: {filled}");
+        }
+        assert!(changed(SHAPE, r#"{"width":0.4}"#).is_err());
+    }
+
+    #[test]
+    fn a_shape_placed_in_percent_is_refused() {
+        let place = r#"<wp:positionH relativeFrom="column"><wp:posOffset>914400</wp:posOffset></wp:positionH>"#;
+        let percent = r#"<wp:positionH relativeFrom="margin"><wp14:pctPosHOffset>20000</wp14:pctPosHOffset></wp:positionH>"#;
+        let choice = format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="wp14">{percent}</mc:Choice><mc:Fallback>{place}</mc:Fallback></mc:AlternateContent>"#
+        );
+        for axis in [percent, &choice] {
+            let xml = replaced(SHAPE, &[(place, axis)]);
+            for change in [
+                r#"{"wrap":"square"}"#,
+                r#"{"position":{"y":127000}}"#,
+                r#"{"position":{"x":127000}}"#,
+                r#"{"fill":"FF0000"}"#,
+            ] {
+                let error = changed(&xml, change).err().unwrap().to_string();
+                assert!(error.contains("placed in percent"), "{error}");
+            }
+        }
+    }
+
+    #[test]
     fn a_place_and_wrap_change_both_copies() {
         let change = r#"{"position":{"x":1270000,"horizontalFrom":"margin"},"wrap":"square"}"#;
         let (shape, xml) = changed(SHAPE, change).unwrap().unwrap();
@@ -1609,6 +1676,7 @@ mod tests {
             "{xml}"
         );
         assert!(xml.contains("mso-position-horizontal-relative:char"));
+        assert!(!xml.contains("mso-width-percent"), "{xml}");
         assert!(xml.contains("<w10:anchorlock/></v:rect>"), "{xml}");
         let (shape, back) = changed(&xml, r#"{"position":{"x":12700}}"#)
             .unwrap()

@@ -666,7 +666,57 @@ fn a_suggested_shape_saves_as_an_insertion_after_the_deleted_text() {
     let insertion = xml.find("<w:ins ").unwrap();
     assert!(deleted < insertion, "{xml}");
     let insertion = &xml[insertion..];
-    assert!(insertion[..insertion.find("</w:ins>").unwrap()].contains("<wps:wsp>"));
+    assert!(insertion[..insertion.find("</w:ins>").unwrap()].contains("<wps:wsp "));
+}
+
+#[test]
+fn a_suggested_text_box_stays_when_the_file_is_opened_and_saved_again() {
+    let session = open(&package(&body()));
+    let text_box = r#"{"preset":"textBox","width":914400,"height":914400,"text":"Note"}"#;
+    insert_shape(&session, "Epsilon", 7, 7, text_box, Some(REVIEWER)).unwrap();
+    let saved = save(&session).bytes;
+    let reopened = open(&saved);
+    assert_eq!(save(&reopened).bytes, saved);
+    let delta = key(&reopened, "body", "Delta");
+    reopened
+        .insert_text("body", &delta, 0, "Typed ", None, None)
+        .unwrap();
+    let xml = document_xml(&save(&reopened).bytes);
+    let insertion = &xml[xml.find("<w:ins ").unwrap()..];
+    let insertion = &insertion[..insertion.find("</w:ins>").unwrap()];
+    for part in ["<wps:txbx>", "Note"] {
+        assert!(insertion.contains(part), "{part}: {xml}");
+    }
+}
+
+#[test]
+fn a_shape_goes_into_a_part_that_declares_no_drawing_namespace() {
+    let untouched = "<w:p><w:r><w:t>Second line</w:t></w:r></w:p>";
+    let source = package(&format!("<w:p><w:r><w:t>First line</w:t></w:r></w:p>{untouched}"));
+    let parts: Vec<_> = ooxml_opc::unzip_parts(&source)
+        .unwrap()
+        .into_iter()
+        .map(|(path, xml)| {
+            let xml = String::from_utf8(xml).unwrap();
+            let plain = &NS[..NS.find("xmlns:w14=").unwrap()];
+            (path, xml.replace(NS, plain).into_bytes())
+        })
+        .collect();
+    let session = open(&ooxml_opc::rezip_parts(&parts).unwrap());
+    for shape in [
+        RECTANGLE,
+        r#"{"preset":"ellipse","width":914400,"height":914400}"#,
+    ] {
+        insert_shape(&session, "", 0, 0, shape, None).unwrap();
+    }
+    let saved = save(&session).bytes;
+    let xml = document_xml(&saved);
+    let root = &xml[..xml.find("<w:body>").unwrap()];
+    assert!(!root.contains("xmlns:wp"), "{root}");
+    assert!(xml.contains(untouched), "{xml}");
+    let reopened = open(&saved);
+    assert_eq!(shapes(&reopened), 2);
+    assert_eq!(save(&reopened).bytes, saved);
 }
 
 #[test]

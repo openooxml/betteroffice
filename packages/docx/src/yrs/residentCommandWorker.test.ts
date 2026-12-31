@@ -17,7 +17,7 @@ import * as facadeModule from './yrsSessionFacade';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
-import { createYrsSession } from './index';
+import { createYrsSession, saveYrsDocx } from './index';
 import { createdListKey } from './listDefinitionSave';
 import { proposalRevisionPreview } from './proposals';
 import { resolveReservations, type DocxReservation } from './reservations';
@@ -6553,8 +6553,18 @@ test('a suggested shape saves as an insertion beside the struck-out text', async
       suggesting: { name: 'Reviewer', date: '2026-01-01T00:00:00Z' },
     }));
     expect(receipt.outcomes[0]?.status).toBe('applied');
-    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
-    expect(xml).toMatch(/<w:del [\s\S]*<\/w:del><w:ins [^>]*><w:r><w:drawing>[\s\S]*?<\/w:drawing><\/w:r><\/w:ins>/);
+    const saved = new Uint8Array((await client.save({ comments: [] })).bytes);
+    const xml = (bytes: Uint8Array) => new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']!);
+    const inserted = /<w:del [\s\S]*<\/w:del><w:ins [^>]*><w:r><w:drawing>[\s\S]*Label[\s\S]*?<\/w:drawing><\/w:r><\/w:ins>/;
+    expect(xml(saved)).toMatch(inserted);
+    const reopened = await createYrsSession();
+    try {
+      reopened.openDocx(saved, true);
+      reopened.insertText({ story: 'body', paraId: reopened.paragraphs('body')[0]!.paraId, offset: 0 }, 'Typed ');
+      const typed = xml((await saveYrsDocx(reopened)).bytes);
+      expect(typed).toContain('Typed ');
+      expect(typed).toMatch(inserted);
+    } finally { reopened.destroy(); }
   } finally { client.destroy(); }
 }, TIMEOUT);
 
