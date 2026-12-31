@@ -112,6 +112,12 @@
     "objectSelected": "{name} נבחר",
     "editingText": "עריכת {name}"
   },
+  "connection": {
+    "ended": "החיבור נותק.",
+    "notShared": "האחרים לא יראו את מה שתקליד עכשיו.",
+    "saveCopy": "שמור תחילה עותק.",
+    "connectAgain": "התחבר מחדש"
+  },
   "editor": {
     "appLabel": "עורך שקופיות למצגת",
     "opening": "פותח מצגת…",

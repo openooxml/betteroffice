@@ -82,6 +82,7 @@ function session() {
     collaborationStateAsUpdate: mock<WorkbookSession['call']['collaborationStateAsUpdate']>(async () => new Uint8Array()),
     listDefinedNames: mock<WorkbookSession['call']['listDefinedNames']>(async () => { throw new Error('Unexpected defined names read'); }),
     readConditionalFormats: mock<WorkbookSession['call']['readConditionalFormats']>(async () => { throw new Error('Unexpected conditional formats read'); }),
+    readDataValidations: mock<WorkbookSession['call']['readDataValidations']>(async () => { throw new Error('Unexpected data validations read'); }),
     readSheetLayout: mock<WorkbookSession['call']['readSheetLayout']>(async () => { throw new Error('Unexpected sheet layout read'); }),
     readCells: mock(async (_request: xlsx.XlsxReadRequest): Promise<xlsx.XlsxReadResult> => ({
       ok: true, version: 'v1', sheets: [], ranges: [],
@@ -1110,6 +1111,8 @@ describe('workbook session viewer', () => {
     opener.mockRejectedValue(markEngineLoadError(new Error('Load failed')));
     view.rerender(<XlsxEditor legacySyncApi file={new Uint8Array([5])} readOnly experimentalWorkerOpen onError={errors} />);
     await waitFor(() => expect(view.getByRole('alert').textContent).toContain("The editor couldn't load"));
+    expect(errors.mock.lastCall).toMatchObject([{ message: 'Load failed', reason: 'engine-load-failed' }]);
+    expect(failure).not.toHaveProperty('reason');
     expect(view.getByRole('button', { name: 'Reload page' })).toBeTruthy();
     expect(xlsx.openWorkbook).not.toHaveBeenCalled();
     expect(xlsx.initWasm).not.toHaveBeenCalled();

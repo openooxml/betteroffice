@@ -9,6 +9,7 @@ mod drawing_anchors;
 mod drawing_objects;
 mod facts_codec;
 mod formula;
+mod formula_locale;
 mod future_functions;
 mod header_footer;
 #[cfg(test)]
@@ -52,6 +53,7 @@ pub use drawing_anchors::{
 };
 pub use facts_codec::{PackageFactsBuilder, PackageFactsEncoder, SNAPSHOT_RECORD_MAX_BYTES};
 pub use formula::translate_formula;
+pub use formula_locale::{formula_from_locale, formula_to_locale};
 pub use future_functions::{
     DefinedFunctionNames, FormulaNames, display_formula, excel_formula, saves_as,
 };
@@ -91,8 +93,9 @@ pub use styles::source_style_xml_markers;
 #[doc(hidden)]
 pub use write::{
     AlternateContentSources, FragmentFailure, FragmentFailureReason, FragmentKind,
-    PreservedFragmentFailure, serialize_workbook_with_package_and_axes, table_names_cells,
-    validate_alternate_content, validate_defined_name_edits_from_workbook_xml,
+    PreservedFragmentFailure, SheetDataValidation, new_workbook_data_validations,
+    serialize_workbook_with_package_and_axes, table_names_cells, validate_alternate_content,
+    validate_defined_name_edits_from_workbook_xml,
 };
 pub use write::{
     SaveEdits, SerializedParts, serialize_workbook, serialize_workbook_with_active_sheet,

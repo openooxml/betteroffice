@@ -1430,6 +1430,33 @@ for (const joins of [false, true]) test(`a section that an app gave a name takes
   } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);
 
+test('a new header of an earlier section and a new footnote are saved together and go together, in the page as on a server', async () => {
+  const bytes = documentBytes(undefined, ['Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+  const server = await openServer(bytes), page = await open(9292, server.encodeState().slice(), undefined, bytes);
+  try {
+    const { engine } = page, one = engine.paragraphs('body')[0]!.paraId;
+    const act = async (kind: string, payload: object) => {
+      expect([kind, (await page.session.submit(kind as 'insertText', payload as never).ack).status]).toEqual([kind, 'applied']);
+      server.applyUpdate(engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    };
+    const at = (story: string, paraId: string, offset: number) => ({ selection: { anchor: { story, paraId, offset }, focus: { story, paraId, offset } } });
+    const part = () => ({ kind: 'header', section: one, page: 0, expectVersion: engine.proposalEngine.version() });
+    const saved = async () => Promise.all([new Uint8Array((await page.client.save({ comments: [] })).bytes), (await saveYrsDocx(server)).bytes].map(async file => {
+      const files = unzipContainer(await file), read = (name: string) => new TextDecoder().decode(files[name]), xml = read('word/document.xml');
+      return [closingParagraphs(xml).map(({ text, ids }) => [text, ids.length]), xml.split('<w:footnoteReference ').length - 1, Object.keys(files).filter(name => /^word\/header[^/]*\.xml$/.test(name)).length,
+        Array.from(read('word/footnotes.xml').matchAll(/<w:footnote\s[^>]*w:id="([1-9]\d*)"/g)).length];
+    }));
+    await act('ensurePart', part());
+    await act('insertFootnote', at('body', one, 7));
+    expect(await saved()).toEqual(Array(2).fill([[['Section one', 1]], 1, 1, 1]));
+    await act('removePart', part());
+    expect(await saved()).toEqual(Array(2).fill([[['Section one', 0]], 1, 0, 1]));
+    await act('ensurePart', part());
+    await act('deleteFootnote', at('fn:1', engine.paragraphs('fn:1')[0]!.paraId, 0));
+    expect(await saved()).toEqual(Array(2).fill([[['Section one', 1]], 0, 1, 0]));
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
 test('a new header that goes while the server saves takes its part along', async () => {
   const bytes = documentBytes(undefined, ['Section one', 'Tail'].map(text => `<w:p>${text === 'Section one' ? '<w:pPr><w:sectPr/></w:pPr>' : ''}<w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
   const server = await openServer(bytes), page = await open(9292, server.encodeState().slice(), undefined, bytes);
@@ -1697,4 +1724,97 @@ for (const [name, source] of [
     await expect(saveYrsDocx(server)).rejects.toThrow('image mutation mismatch');
     await expect(saveYrsDocx(server)).rejects.toThrow('image mutation mismatch');
   } finally { server.destroy(); }
+}, TIMEOUT);
+
+const noteBytes = () => editedBytes(documentBytes(undefined, '<w:p><w:r><w:t>Seed</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>'), (parts, read) => {
+  parts['word/footnotes.xml'] = toBytes('<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:id="1"><w:p><w:r><w:t>Old note</w:t></w:r></w:p></w:footnote></w:footnotes>');
+  parts['word/_rels/document.xml.rels'] = toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdN" Type="${REL}/footnotes" Target="footnotes.xml"/></Relationships>`);
+  parts['[Content_Types].xml'] = toBytes(read('[Content_Types].xml').replace('</Types>', '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/></Types>'));
+});
+const plain = (xml = '') => xml.replace(/<[^>]*>/g, '').trim();
+/** The text of the note each reference of the file leads to, in the order of the text. */
+const notesOf = (bytes: Uint8Array) => {
+  const files = unzipContainer(bytes), read = (path: string) => files[path] ? new TextDecoder().decode(files[path]) : '';
+  const notes = new Map(Array.from(read('word/footnotes.xml').matchAll(/<w:footnote [^>]*w:id="(-?\d+)"[^>]*>(.*?)<\/w:footnote>/gs), ([, id, xml]) => [id, plain(xml)]));
+  const references = Array.from(read('word/document.xml').matchAll(/<w:footnoteReference[^>]*w:id="(\d+)"/g), ([, id]) => id);
+  const styled = Array.from(read('word/document.xml').matchAll(/<w:rStyle w:val="FootnoteReference"\/><\/w:rPr>(?:<w:lastRenderedPageBreak\/>)?<w:footnoteReference[^>]*w:id="(\d+)"/g), ([, id]) => notes.get(id));
+  return { texts: references.map((id) => notes.get(id)), notes: [...notes.values()].filter(Boolean).sort(), ids: references, styled };
+};
+
+for (const [file, source, old] of [['without_a_note', documentBytes, []], ['with_a_note', noteBytes, ['Old note']]] as const)
+  test(`two_footnotes_added_at_the_same_moment_in_a_file_${file}_are_both_kept_in_every_file`, async () => {
+    const bytes = source(), server = await openServer(bytes);
+    const a = await open(9297, server.encodeState().slice(), undefined, bytes), b = await open(9298, server.encodeState().slice(), undefined, bytes);
+    const files = async () => [new Uint8Array((await a.client.save({ comments: [] })).bytes), new Uint8Array((await b.client.save({ comments: [] })).bytes), (await saveYrsDocx(server)).bytes].map(notesOf);
+    const ab = relay(a, b), ba = relay(b, a);
+    const exchange = async () => {
+      await ab.flush(); await ba.flush();
+      server.applyUpdate(a.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+      server.applyUpdate(b.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    };
+    try {
+      for (const [page, name, paragraph] of [[a, 'Anna', 0], [b, 'Ben', 1]] as const) {
+        const at = { story: 'body', paraId: page.engine.paragraphs('body')[paragraph]!.paraId, offset: 2 };
+        expect((await page.session.submit('insertFootnote' as 'insertText', { selection: { anchor: at, focus: at } } as never).ack).status).toBe('applied');
+        expect((await page.session.submit('insertText', { text: name }).ack).status).toBe('applied');
+      }
+      await exchange();
+      for (const { texts, notes, ids, styled } of await files()) {
+        expect(texts).toEqual(['Anna', ...old, 'Ben']);
+        expect(styled).toEqual(['Anna', 'Ben']);
+        expect(notes).toEqual(['Anna', 'Ben', ...old]);
+        expect(new Set(ids).size).toBe(ids.length);
+      }
+      for (let step = 0; step < 2; step++) await a.session.submit('undo', {} as never).ack;
+      await exchange();
+      for (const { texts, notes } of await files()) {
+        expect(texts).toEqual([...old, 'Ben']);
+        expect(notes).toEqual(['Ben', ...old]);
+      }
+      const c = await open(9299, server.encodeState().slice(), undefined, bytes);
+      try {
+        expect(notesOf(new Uint8Array((await c.client.save({ comments: [] })).bytes)).texts).toEqual([...old, 'Ben']);
+      } finally { c.session.dispose(); }
+      for (let step = 0; step < 2; step++) await a.session.submit('redo', {} as never).ack;
+      await exchange();
+      for (const { texts } of await files()) expect(texts).toEqual(['Anna', ...old, 'Ben']);
+    } finally { ab.off(); ba.off(); a.session.dispose(); b.session.dispose(); server.destroy(); }
+  }, TIMEOUT);
+
+test('the_first_footnote_of_a_file_undone_after_a_server_save_leaves_a_whole_package_without_it', async () => {
+  const bytes = documentBytes(undefined, '<w:p><w:r><w:t>Hello</w:t></w:r></w:p>'), server = await openServer(bytes), page = await open(9301, server.encodeState().slice(), undefined, bytes);
+  const sync = () => server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+  try {
+    const at = { story: 'body', paraId: page.engine.paragraphs('body')[0]!.paraId, offset: 2 };
+    expect((await page.session.submit('insertFootnote' as 'insertText', { selection: { anchor: at, focus: at } } as never).ack).status).toBe('applied');
+    expect((await page.session.submit('insertText', { text: 'Secret' }).ack).status).toBe('applied');
+    sync();
+    const comments = server.listComments(), first = (await saveYrsDocx(server)).bytes;
+    const later = async () => {
+      const saved = (await saveYrsDocx(server, { commentBaseline: { bytes: first, comments } })).bytes, files = unzipContainer(saved), read = (path: string) => new TextDecoder().decode(files[path]);
+      const parts = Array.from(read('[Content_Types].xml').matchAll(/PartName="\/([^"]*)"/g), ([, path]) => path!)
+        .concat(Array.from(read('word/_rels/document.xml.rels').matchAll(/Target="([^":]*)"/g), ([, target]) => `word/${target}`));
+      expect(parts.filter(path => !(path in files))).toEqual([]);
+      return { ...notesOf(saved), named: [read('[Content_Types].xml').match(/PartName="\/word\/footnotes\.xml"/g)?.length ?? 0, read('word/_rels/document.xml.rels').match(/Target="footnotes\.xml"/g)?.length ?? 0, 'word/footnotes.xml' in files ? 1 : 0] };
+    };
+    expect(notesOf(first).texts).toEqual(['Secret']);
+    expect(await later()).toMatchObject({ texts: ['Secret'], notes: ['Secret'], named: [1, 1, 1] });
+    for (let step = 0; step < 2; step++) await page.session.submit('undo', {} as never).ack;
+    sync();
+    expect(await later()).toMatchObject({ texts: [], notes: [], named: [0, 0, 0] });
+  } finally { page.session.dispose(); server.destroy(); }
+}, TIMEOUT);
+
+test('a_footnote_whose_reference_was_deleted_again_is_not_in_the_server_file', async () => {
+  const bytes = noteBytes(), server = await openServer(bytes), page = await open(9300, server.encodeState().slice(), undefined, bytes);
+  try {
+    const at = { story: 'body', paraId: page.engine.paragraphs('body')[1]!.paraId, offset: 2 };
+    expect((await page.session.submit('insertFootnote' as 'insertText', { selection: { anchor: at, focus: at } } as never).ack).status).toBe('applied');
+    expect((await page.session.submit('insertText', { text: 'Secret' }).ack).status).toBe('applied');
+    expect((await page.session.submit('deleteFootnote' as 'insertText', {} as never).ack).status).toBe('applied');
+    server.applyUpdate(page.engine.encodeStateAsUpdate(server.encodeStateVector()).slice());
+    const saved = await saveYrsDocx(server);
+    expect(notesOf(saved.bytes)).toMatchObject({ texts: ['Old note'], notes: ['Old note'] });
+    expect(Object.values(unzipContainer(saved.bytes)).some((part) => new TextDecoder().decode(part).includes('Secret'))).toBe(false);
+  } finally { page.session.dispose(); server.destroy(); }
 }, TIMEOUT);

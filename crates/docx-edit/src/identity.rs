@@ -19,7 +19,7 @@
 
 mod unit_matches;
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::size_of;
@@ -32,7 +32,8 @@ use docx_parse::paragraph_identity::{
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode};
 use docx_parse::serializer::{
-    ParagraphPatchSource, S13PageNumber, S13PageNumbers, S13TablePatch, numbers_in_place,
+    ParagraphPatchSource, S13PageNumber, S13PageNumbers, S13TablePatch, holds_break,
+    numbers_in_place,
 };
 use ooxml_opc::PackageBytes;
 use yrs::branch::Branch;
@@ -45,7 +46,7 @@ use yrs::{
 
 use crate::bridge::run_size_provenance::ParagraphSizes;
 use crate::format::KeptReason;
-use crate::page_references::{Shown, holds_unit, renumbered};
+use crate::page_references::{Shown, holds_unit, renumbered, units_width};
 use crate::{
     EditCtx, EditError, EditResult, EditingDoc, KIND_KEY, PARA_ID, ParagraphId, STORIES, StoryId,
     map_string, pilcrows, story_ref,
@@ -1375,10 +1376,18 @@ impl StoryStateCache {
 }
 
 /// One paragraph's segments in a story, or the segments after its last pilcrow.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct UnitState {
     projection: Arc<UnitProjection>,
     segments: Option<Vec<crate::StorySegment>>,
+    /// Where its pilcrow stands in the story, which is not a part of what the unit holds.
+    end: u32,
+}
+
+impl PartialEq for UnitState {
+    fn eq(&self, other: &Self) -> bool {
+        self.projection == other.projection && self.segments == other.segments
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1436,6 +1445,7 @@ impl UnitState {
         projection: UnitProjection,
         segments: Vec<crate::StorySegment>,
         seeded: Option<&UnitIndex<'_>>,
+        end: u32,
     ) -> Self {
         let seed = seeded
             .and_then(|seeded| projection.key.as_deref().and_then(|key| seeded.get(key)))
@@ -1460,6 +1470,7 @@ impl UnitState {
         Self {
             projection,
             segments,
+            end,
         }
     }
 
@@ -2345,6 +2356,7 @@ impl<'a> StoryFingerprint<'a> {
                         },
                         std::mem::take(&mut self.unit_segments),
                         seeded_units,
+                        self.position - 1,
                     ));
                 }
                 crate::SegmentContent::OtherEmbed { kind, .. }
@@ -2463,6 +2475,7 @@ impl<'a> StoryFingerprint<'a> {
                 },
                 self.unit_segments,
                 seeded_units,
+                self.position,
             ));
         }
         let mut hasher = Sha256::new();
@@ -2841,6 +2854,35 @@ fn claims<T: ReadTxn>(txn: &T) -> HashMap<u32, Vec<Claim>> {
         });
     }
     claims
+}
+
+/// The paragraphs added to a document since its source filled it, told by their claims.
+struct MadeParagraphs<'a> {
+    /// Those still in the document, by story.
+    live: HashMap<&'a str, usize>,
+    /// Those deleted since, which any story may have held.
+    gone: usize,
+}
+
+impl<'a> MadeParagraphs<'a> {
+    fn read<T: ReadTxn>(txn: &T, by_key: &HashMap<&str, &'a Pilcrow>) -> Self {
+        let mut made = Self {
+            live: HashMap::new(),
+            gone: 0,
+        };
+        for claim in claims(txn).into_values().flatten() {
+            match (claim.origin, by_key.get(claim.owner.as_str())) {
+                (ParagraphIdOrigin::Source | ParagraphIdOrigin::Persisted, _) => {}
+                (_, Some(pilcrow)) => *made.live.entry(&pilcrow.story).or_default() += 1,
+                (_, None) => made.gone += 1,
+            }
+        }
+        made
+    }
+
+    fn at_most(&self, story: &str) -> usize {
+        self.gone + self.live.get(story).copied().unwrap_or_default()
+    }
 }
 
 fn claim<'a>(claims: &'a HashMap<u32, Vec<Claim>>, id: &str, owner: &str) -> Option<&'a Claim> {
@@ -5025,6 +5067,48 @@ impl EditingDoc {
                 .map(|(story, state)| (story.clone(), (state.fingerprint, state.comments.clone())))
                 .collect::<BTreeMap<_, _>>()
         };
+        let positions = OnceCell::new();
+        // The shared document and the source decide this, never what this session knows, so that
+        // whoever saves writes the same.
+        let (fills, written) = (OnceCell::new(), RefCell::new(HashMap::new()));
+        let fill = |story: &str| {
+            let fills: &Option<HashMap<_, _>> = fills.get_or_init(|| {
+                if by_key.len() != scan.pilcrows.len() {
+                    return None;
+                }
+                let made = MadeParagraphs::read(&txn, &by_key);
+                let lasts: HashMap<_, _> = scan
+                    .pilcrows
+                    .iter()
+                    .map(|pilcrow| (pilcrow.story.as_str(), &pilcrow.map))
+                    .collect();
+                opened
+                    .iter()
+                    .map(|(story, state)| {
+                        let marks = state.units.iter().filter(|unit| unit.key.is_some());
+                        let end = marks.map(|unit| unit.end).max().unwrap_or_default();
+                        let kept = state.units.iter().filter_map(|unit| {
+                            let pilcrow = by_key.get(unit.key.as_deref()?)?;
+                            Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
+                        });
+                        let first = crate::provenance::story_fill(
+                            &txn,
+                            story,
+                            (end, lasts.get(story.as_str()).copied()),
+                            made.at_most(story),
+                            kept,
+                        )?;
+                        Some((story.as_str(), first))
+                    })
+                    .collect()
+            });
+            let (first, last) = fills.as_ref()?.get(story).copied().flatten()?;
+            let mut written = written.borrow_mut();
+            let written = written
+                .entry(last)
+                .or_insert_with(|| crate::provenance::ends_its_story(&txn, last));
+            written.then_some(first)
+        };
         let unread = self.unread_headers(&source, &live);
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
@@ -5096,6 +5180,44 @@ impl EditingDoc {
                                     .is_ok()
                             });
                     let mut equal_patches = Vec::new();
+                    let steady = spliced.inserted.is_empty() && spliced.removed.is_empty();
+                    let gives_id = |occurrence: &ParagraphOccurrence| {
+                        part.backed
+                            .get(&occurrence.ordinal)
+                            .and_then(|keys| by_key.get(keys.first()?.as_str()))
+                            .and_then(|pilcrow| pilcrow.saved_id(Some(&source)))
+                            .is_some_and(|(id, _)| occurrence.para_id.as_deref() != Some(&id))
+                    };
+                    let loose = OnceCell::new();
+                    let loose_marks = || {
+                        *loose.get_or_init(|| {
+                            load_xml().is_none_or(|xml| {
+                                holds_loose_marks(xml, &part_stories(&live, part))
+                            })
+                        })
+                    };
+                    // Where the model writes one of them, the save places no break that it moved.
+                    let breaks = OnceCell::new();
+                    let several_breaks_change = || {
+                        *breaks.get_or_init(|| {
+                            let shown = |ordinal| {
+                                let key = part.backed.get(&ordinal)?.first()?;
+                                let (_, now) = live_units.get(key.as_str())?;
+                                now.segments.as_deref().map(shows_break)
+                            };
+                            let mut held = spliced.changed.iter().filter(|&&ordinal| {
+                                source_paragraph(ordinal).is_none_or(holds_break)
+                                    || shown(ordinal) == Some(true)
+                            });
+                            held.nth(1).is_some()
+                        })
+                    };
+                    let known = OnceCell::new();
+                    let only_text_changes = || {
+                        *known.get_or_init(|| {
+                            !part.occurrences.iter().any(gives_id) && !loose_marks()
+                        })
+                    };
                     for (ordinal, equal) in spliced
                         .changed
                         .iter()
@@ -5149,6 +5271,7 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
+                        let widths = (units_width(seeded), units_width(live));
                         let shown = (holds_unit(seeded) || holds_unit(live))
                             .then(|| (Shown::new(seeded), Shown::new(live)));
                         let (seeded, live) = shown.as_ref().map_or((seeded, live), |(was, now)| {
@@ -5158,6 +5281,29 @@ impl EditingDoc {
                             (seeded.markers(&was.markers), live.markers(&now.markers))
                         });
                         let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
+                        // The story's next paragraph may stand behind a table. One with marks the save
+                        // counts is also written where a break in front moves.
+                        let next_changes = || {
+                            let last = spliced.paragraphs.last().map_or(0, |(last, _)| *last);
+                            !steady
+                                || several_breaks_change()
+                                || (ordinal + 1..=last)
+                                    .find_map(|at| {
+                                        if spliced.changed.binary_search(&at).is_ok() {
+                                            return Some(true);
+                                        }
+                                        let key = part.backed.get(&at)?.first()?;
+                                        let (next, _) = seeded_units.get(key.as_str())?;
+                                        (*next == story).then(|| {
+                                            source_paragraph(at).is_none_or(
+                                                docx_parse::serializer::holds_counted_marks,
+                                            ) || live_units
+                                                .get(key.as_str())
+                                                .is_none_or(|(_, now)| !now.markers.is_empty())
+                                        })
+                                    })
+                                    .unwrap_or_default()
+                        };
                         let context = crate::paragraph_patch_plan::PatchContext {
                             ordinal,
                             package_depth: self.package_depth.get(),
@@ -5175,6 +5321,9 @@ impl EditingDoc {
                             live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
                             checkboxes,
+                            loose_marks: Some(&loose_marks),
+                            next_changes: Some(&next_changes),
+                            tables_change: !spliced.table_patches.is_empty(),
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
@@ -5213,9 +5362,62 @@ impl EditingDoc {
                                 Ok(patch)
                             }
                             None if equal.is_some() => continue,
-                            None => crate::paragraph_patch_plan::diff_paragraph_v1(
-                                seeded, live, context,
-                            ),
+                            None => {
+                                let by_text = crate::paragraph_patch_plan::diff_paragraph_v1(
+                                    seeded, live, context,
+                                );
+                                // Its text alone may take a letter typed anew for the one replaced.
+                                let unsure = match &by_text {
+                                    Ok(patch) => {
+                                        !patch.text_edits.is_empty()
+                                            && crate::paragraph_patch_plan::holds_simple_field(
+                                                seeded,
+                                            )
+                                    }
+                                    Err(legacy) => {
+                                        legacy.code == PatchErrorCode::AmbiguousAlignment
+                                    }
+                                };
+                                let proof = || {
+                                    let first = fill(story)?;
+                                    let mark = first.clock.checked_add(was.end)?;
+                                    crate::provenance::positioned_edits(
+                                        positions.get_or_init(|| {
+                                            crate::provenance::UnitPositions::new(&txn)
+                                        }),
+                                        story,
+                                        &by_key.get(key.as_str())?.map,
+                                        yrs::ID::new(first.client, mark),
+                                        widths,
+                                    )
+                                };
+                                let stays = unsure && context.stays_with_the_part();
+                                let proof =
+                                    (unsure && story == live_story && (by_text.is_ok() || !stays))
+                                        .then(proof)
+                                        .flatten()
+                                        .map(|proof| match shown.as_ref() {
+                                            Some((was, now)) => was.proof(now, &proof),
+                                            None => proof,
+                                        });
+                                use crate::paragraph_patch_plan as plan;
+                                match (by_text, proof) {
+                                    (Ok(patch), _) if !unsure => Ok(patch),
+                                    // Its text decides where each unit it keeps stood there.
+                                    (Ok(patch), Some(proof)) if plan::agrees(&patch, &proof) => {
+                                        Ok(patch)
+                                    }
+                                    (by_text, Some(proof)) if !stays => {
+                                        plan::diff_positioned_paragraph(
+                                            seeded, live, context, &proof,
+                                        )
+                                        .map_err(|placed| by_text.err().unwrap_or(placed))
+                                    }
+                                    (by_text, _) => Err(by_text
+                                        .err()
+                                        .unwrap_or_else(|| plan::unproven_paragraph(ordinal))),
+                                }
+                            }
                         };
                         let patch = patch.and_then(|patch| {
                             let written = cfg!(target_family = "wasm")
@@ -5238,6 +5440,13 @@ impl EditingDoc {
                                 } else {
                                     spliced.paragraph_patches.push(patch);
                                 }
+                            }
+                            Err(legacy) if steady && only_text_changes() => {
+                                spliced.legacy_paragraphs.push(
+                                    crate::paragraph_patch_plan::beside_fields(
+                                        seeded, live, legacy,
+                                    ),
+                                );
                             }
                             Err(legacy) => spliced.legacy_paragraphs.push(legacy),
                         }
@@ -5516,6 +5725,7 @@ fn with_numbers(
     UnitState {
         projection: Arc::new(projection),
         segments: Some(renumbered),
+        end: was.end,
     }
 }
 
@@ -5565,6 +5775,47 @@ fn part_stories<'a>(
         })
         .map(|(story, state)| (story, state.as_ref()))
         .collect()
+}
+
+/// Whether the paragraph `xml` holds the end of a comment's range without its reference, or the
+/// reference without that end.
+pub(crate) fn splits_comment(xml: &str) -> bool {
+    let ids = |name| -> BTreeSet<&str> {
+        xml.split(name)
+            .skip(1)
+            .filter_map(|rest| {
+                let (_, id) = rest.split('>').next()?.split_once(":id")?;
+                let id = id.trim_start().strip_prefix('=')?.trim_start();
+                id.get(1..)?.split(['"', '\'']).next()
+            })
+            .collect()
+    };
+    ids("commentRangeEnd") != ids("commentReference")
+}
+
+/// Whether a comment, a permission or a page or column break stands in the part. A line written on
+/// its own may leave such a mark twice or nowhere.
+fn holds_loose_marks(xml: &str, live: &BTreeMap<&String, &StoryState>) -> bool {
+    ["commentRange", "commentReference", "permStart", "permEnd"]
+        .iter()
+        .any(|mark| xml.contains(mark))
+        || holds_break(xml)
+        || live.values().any(|state| {
+            !state.comments.is_empty()
+                || state
+                    .units
+                    .iter()
+                    .filter_map(|unit| unit.segments.as_deref())
+                    .any(shows_break)
+        })
+}
+
+/// Whether a page or column break stands in `segments`.
+fn shows_break(segments: &[crate::StorySegment]) -> bool {
+    segments.iter().any(|segment| {
+        matches!(&segment.content, crate::SegmentContent::OtherEmbed { kind, .. }
+            if kind == "pageBreak" || kind == "columnBreak")
+    })
 }
 
 fn separator_paragraphs<'a>(

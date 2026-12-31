@@ -654,6 +654,8 @@
       "bottom": "Нижня межа",
       "left": "Ліва межа",
       "right": "Права межа",
+      "diagonalDown": "Діагональна межа згори вниз",
+      "diagonalUp": "Діагональна межа знизу вгору",
       "styleAriaLabel": "Стиль межі",
       "tooltip": "Межі"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Вирішений коментар",
     "comment": "Коментар"
+  },
+  "connection": {
+    "ended": "Підключення перервано.",
+    "notShared": "Інші учасники не бачитимуть того, що ви зараз вводите.",
+    "saveCopy": "Спочатку збережіть копію.",
+    "connectAgain": "Підключитися знову"
   },
   "editor": {
     "toggleCommentsSidebar": "Показати або приховати бічну панель коментарів",
@@ -831,6 +839,8 @@
     "removeRepeatingItem": "Видалити елемент"
   },
   "commands": {
+    "insertFootnote": "Вставити виноску",
+    "deleteFootnote": "Видалити виноску",
     "paragraphStyle": "Стиль абзацу",
     "fontFamily": "Шрифт",
     "imageWrap": "Обтікання текстом",

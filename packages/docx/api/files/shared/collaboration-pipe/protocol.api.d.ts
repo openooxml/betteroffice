@@ -6,9 +6,17 @@
  * answers with frames to send, state and the transport calls its own failures need.
  */
 export type PipeErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport';
+/** Why the editor gives a replica up when it closes the document; every other loss ends the connection. */
+export declare const REPLICA_RETIRED = "Collaboration replica is retired";
 export interface PipeError {
     code: PipeErrorCode;
     message: string;
+    cause?: string;
+}
+export interface PipeStatusChange {
+    status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+    synced: boolean;
+    ended?: 'retry' | 'reload';
 }
 export interface PipeUser {
     name: string;
@@ -105,12 +113,10 @@ export type PipeOutput<P = PipePeer> = {
     do: 'leave';
     data: ArrayBuffer | null;
     through: number;
-} | {
+} | ({
     do: 'status';
-    status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
-    synced: boolean;
     through: number;
-} | {
+} & PipeStatusChange) | {
     do: 'peers';
     peers: P[];
     timeOrigin: number;

@@ -654,6 +654,8 @@
       "bottom": "Bordo inferiore",
       "left": "Bordo sinistro",
       "right": "Bordo destro",
+      "diagonalDown": "Bordo diagonale discendente",
+      "diagonalUp": "Bordo diagonale ascendente",
       "styleAriaLabel": "Stile bordo",
       "tooltip": "Bordi"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Commento risolto",
     "comment": "Commento"
+  },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
   },
   "editor": {
     "toggleCommentsSidebar": "Attiva/disattiva barra laterale dei commenti",
@@ -831,6 +839,8 @@
     "removeRepeatingItem": "Rimuovi elemento"
   },
   "commands": {
+    "insertFootnote": "Inserisci nota a piè di pagina",
+    "deleteFootnote": "Rimuovi nota a piè di pagina",
     "paragraphStyle": "Stile paragrafo",
     "fontFamily": "Carattere",
     "imageWrap": "Testo a capo",

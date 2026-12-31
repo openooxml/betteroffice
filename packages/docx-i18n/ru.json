@@ -654,6 +654,8 @@
       "bottom": "Нижняя граница",
       "left": "Левая граница",
       "right": "Правая граница",
+      "diagonalDown": "Диагональная граница сверху вниз",
+      "diagonalUp": "Диагональная граница снизу вверх",
       "styleAriaLabel": "Стиль границы",
       "tooltip": "Границы"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Разрешённое примечание",
     "comment": "Примечание"
+  },
+  "connection": {
+    "ended": "Подключение прервано.",
+    "notShared": "Другие участники не увидят то, что вы сейчас вводите.",
+    "saveCopy": "Сначала сохраните копию.",
+    "connectAgain": "Подключиться снова"
   },
   "editor": {
     "toggleCommentsSidebar": "Показать или скрыть боковую панель примечаний",
@@ -831,6 +839,8 @@
     "removeRepeatingItem": "Удалить элемент"
   },
   "commands": {
+    "insertFootnote": "Вставить сноску",
+    "deleteFootnote": "Удалить сноску",
     "paragraphStyle": "Стиль абзаца",
     "fontFamily": "Шрифт",
     "imageWrap": "Обтекание текстом",

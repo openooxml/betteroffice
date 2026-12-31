@@ -11,6 +11,7 @@ import { headerFooterFilename } from '../docx/rezip/parts';
 import { readDocxContainer } from '../docx/zipContainer';
 import { headerFooterAliasOf, markHeaderFooterAlias } from '../docx/headerFooterAliasProjection';
 import { markCopiedRevisionInfos, markRevisionInfo } from '../docx/sessionRevisionIds';
+import { addedFootnoteIds } from './addedFootnotes';
 import { headerFooterStory, sessionMaterializedSource, sessionSourcePackage } from './sessionInternals';
 import {
   crossingFallback,
@@ -1347,8 +1348,8 @@ function inlineSdtContent(content: ParagraphContent[]): InlineSdt['content'] {
 }
 
 /**
- * What a field's code or its `result` may hold of `content`. A result holds tracked changes too,
- * which the public type does not name; a comment's reference stands beside them.
+ * What a field's code or its `result` may hold of `content`. Only a result holds tracked changes;
+ * a comment's reference stands beside them.
  */
 function fieldInlineContent(content: ParagraphContent[], result: boolean): FieldInlineContent[] {
   const parts = result ? content.flatMap(withReferencesBeside) : content;
@@ -1465,6 +1466,8 @@ function inlineContentForItem(
       const endnote = item.payload.endnoteRefId;
       return {
         type: 'run',
+        // A reference from the file is written bare; one to an added note keeps its style.
+        ...(footnote !== undefined && recovery.addedNotes.has(Number(footnote)) ? { formatting: format(item.attributes) } : {}),
         content: [
           footnote !== undefined
             ? { type: 'footnoteRef', id: revisionId(footnote) }
@@ -3405,6 +3408,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
   }> = [];
   let totalColumns = 0;
   const untouched = new Set<string>();
+  const crossed = new Set<string>();
 
   rowPayloads.forEach((row, rowIndex) => {
     let column = tableRowGrid(row.trPr).before;
@@ -3422,6 +3426,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
         story: asString(cellPayload.story),
       });
       if (rowspan > 1 && cellPayload.story && context.keepsBorders(cellPayload)) untouched.add(cellPayload.story);
+      else if (rowspan > 1 && cellPayload.story && context.keepsSides(cellPayload)) crossed.add(cellPayload.story);
       for (let r = rowIndex; r < rowIndex + rowspan; r += 1) {
         occupied[r] ??= [];
         for (let c = column; c < column + colspan; c += 1) occupied[r][c] = true;
@@ -3505,7 +3510,7 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
     const opened = projectedBlocks.get(origin.source)?.openedTable ?? origin.source;
     context.openedTables.set(payload, opened);
     const covered = opened === origin.source ? origin : matchSourceCells(context, cellStories, prefixHint, opened);
-    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched);
+    if (covered) restoreCoveredCells(rows, cellStories, covered, untouched, crossed);
   }
   normalizeVMergeRuns(rows);
   const grid = Array.isArray(payload.grid)
@@ -3534,6 +3539,18 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
   if (origin) restoreTableBookmarks(table, origin);
   projectedTableCells.set(table, cellStories);
   return table;
+}
+
+/** The source cell's borders without the diagonals that a cell added beside it does not have. */
+function withoutLostDiagonals(
+  source: TableCellSaveAttrs['borders'],
+  current: TableCellSaveAttrs['borders']
+): TableCellSaveAttrs['borders'] {
+  if (!source) return source;
+  const kept = { ...source };
+  if (!current?.tl2br) delete kept.tl2br;
+  if (!current?.tr2bl) delete kept.tr2bl;
+  return Object.keys(kept).length > 0 ? kept : undefined;
 }
 
 /** A projected cell's source: its own story, or the anchor story and row offset of the vertical merge it continues. */
@@ -3697,6 +3714,16 @@ function changedKeys<T extends object>(before: T | undefined, after: T | undefin
 
 const trackedChanges = ({ propertyChanges, structuralChange }: TableCell) => ({ propertyChanges, structuralChange });
 
+type CellBorders = NonNullable<TableCell['formatting']>['borders'];
+
+/** The sides of `own` with the diagonals of `current`. */
+function withDiagonalsOf(current: CellBorders, own: CellBorders): CellBorders {
+  const { tl2br: _tl2br, tr2bl: _tr2bl, ...sides } = own ?? {};
+  const { tl2br, tr2bl } = current ?? {};
+  const borders = { ...sides, ...(tl2br && { tl2br }), ...(tr2bl && { tr2bl }) };
+  return Object.keys(borders).length > 0 ? borders : undefined;
+}
+
 /** Whether a cell holds nothing but empty paragraphs without a tracked change. */
 const isBlank = ({ content }: TableCell): boolean => content.every((block) => block.type === 'paragraph' &&
   block.content.length === 0 && !block.propertyChanges?.length && !block.pPrIns && !block.pPrDel);
@@ -3718,12 +3745,14 @@ function isSourceRow(rows: readonly TableRow[], rowIndex: number, source: Table,
  * Gives each continuation of a vertical merge the settings and empty paragraphs it had in the source, with what changed
  * on the merged cell since. A row added since, and a cell the same one did not cover there, keep the copy of the merged cell.
  * The borders of the source count only while the table has the cells and the merged cell the borders it was opened with.
+ * Where only its diagonals changed (`crossed`), each cell keeps its own sides and takes those diagonals.
  */
 function restoreCoveredCells(
   rows: readonly TableRow[],
   cellStories: ReadonlyArray<ReadonlyArray<TableCellSource>>,
   origin: SourceCells,
-  untouched: ReadonlySet<string>
+  untouched: ReadonlySet<string>,
+  crossed: ReadonlySet<string>
 ): void {
   const { source, located, cells } = origin;
   const columns = rows.map(gridStarts);
@@ -3733,6 +3762,12 @@ function restoreCoveredCells(
   }
   const isAsOpened = rows.length === source.rows.length && cells.every((row, rowIndex) =>
     row.length === source.rows[rowIndex]!.cells.length && row.every((at, cellIndex) => at?.row === rowIndex && at.cell === cellIndex));
+  if (isAsOpened) cellStories.forEach((row, rowIndex) => row.forEach((entry, cellIndex) => {
+    if (typeof entry !== 'string' || !crossed.has(entry)) return;
+    const cell = rows[rowIndex]!.cells[cellIndex]!;
+    const borders = withDiagonalsOf(cell.formatting?.borders, source.rows[rowIndex]!.cells[cellIndex]!.formatting?.borders);
+    rows[rowIndex]!.cells[cellIndex] = { ...cell, formatting: { ...cell.formatting, borders } };
+  }));
   const isNew = (rowIndex: number, cellIndex: number) =>
     typeof cellStories[rowIndex]![cellIndex] === 'string' && !cells[rowIndex]![cellIndex];
   const hasSourceCell = cellStories.map((row, rowIndex) =>
@@ -3758,7 +3793,9 @@ function restoreCoveredCells(
         rows[rowIndex]!.cells[cellIndex] = { ...merged, propertyChanges: undefined, structuralChange: undefined, ...changed };
         return;
       }
-      const borders = isAsOpened && untouched.has(entry.covering) ? own.formatting?.borders : merged.formatting?.borders;
+      const borders = isAsOpened && untouched.has(entry.covering) ? own.formatting?.borders
+        : isAsOpened && crossed.has(entry.covering) ? withDiagonalsOf(merged.formatting?.borders, own.formatting?.borders)
+        : merged.formatting?.borders;
       rows[rowIndex]!.cells[cellIndex] = {
         ...own,
         leadingBookmarks: merged.leadingBookmarks,
@@ -3923,6 +3960,14 @@ function restoreNoteMarks(
   return restored;
 }
 
+/** The number mark of a note added in this session. */
+function addedNoteMark(document: Document, type: 'footnote' | 'endnote'): Paragraph {
+  const footnote = type === 'footnote';
+  const named = document.package.styles?.styles.find(style => style.name?.toLowerCase() === `${type} reference`)?.styleId;
+  return { type: 'paragraph', content: [{ type: 'run', formatting: { styleId: named ?? (footnote ? 'FootnoteReference' : 'EndnoteReference') },
+    content: [{ type: footnote ? 'footnoteRefMark' : 'endnoteRefMark' }] }] };
+}
+
 /**
  * The session key of a base paragraph, the `index`th of its story: the key a projection recorded,
  * else the key seeding gives a source paragraph (its `paraId` unless an earlier paragraph holds
@@ -4045,8 +4090,9 @@ function openedCrossingComments(session: YrsSession, base: Document): ReadonlyMa
 /** Whether `story` is `root` or one of the stories nested in it. */
 const withinStory = (story: string, root: string): boolean => story === root || story.startsWith(`${root}:`);
 
-/** Chart placements recoverable from the base document, keyed per story. */
+/** Chart placements recoverable from the base document, keyed per story, and the footnotes its file does not have. */
 interface ChartRecovery {
+  addedNotes: ReadonlySet<number>;
   drawingFor(rId: string | undefined, path: string | undefined): string | undefined;
   unrecoverable(rId: string | undefined, path: string | undefined): void;
   warn(message: string): void;
@@ -5089,6 +5135,7 @@ class SaveContext {
   private readonly baseChartDrawings = new Map<string, Map<string, string>>();
   private readonly comments: Map<string, Array<{ id: number; start: number; end: number }>>;
   private readonly base: Document;
+  private readonly addedNotes: ReadonlySet<number>;
   private crossing: ReadonlyMap<number, CrossingComment> | undefined;
   /** Per comment, whether this save writes its source range across stories whole. */
   private readonly whole = new Map<number, boolean>();
@@ -5158,6 +5205,7 @@ class SaveContext {
       .some(style => style.styleId === 'CommentReference' && style.type === 'character');
     this.comments = commentRanges(session, base.package.document.comments, commentIds);
     this.base = base;
+    this.addedNotes = addedFootnoteIds(base);
     this.savedComments = new Set((base.package.document.comments ?? []).map((comment) => comment.id));
     const ranged = new Set([...this.comments.values()].flatMap((ranges) => ranges.map((range) => range.id)));
     this.repliedWithoutRange = new Set(
@@ -5448,6 +5496,14 @@ class SaveContext {
     return sameValue(borders ?? null, _originalResolvedBorders ?? null);
   }
 
+  /** Whether a cell still has the borders it was opened with, diagonals aside. */
+  keepsSides(payload: TableCellPayload): boolean {
+    const attrs = this.cellAttrs(payload);
+    const sides = (of: TableCellSaveAttrs['borders'] | null) => ({ ...of, tl2br: undefined, tr2bl: undefined });
+    return '_originalResolvedBorders' in attrs &&
+      Object.keys(changedKeys(sides(attrs._originalResolvedBorders), sides(attrs.borders))).length === 0;
+  }
+
   cellAttrs(payload: TableCellPayload): TableCellSaveAttrs {
     const attrs = {
       ...TABLE_CELL_ATTR_DEFAULTS,
@@ -5465,6 +5521,13 @@ class SaveContext {
         delete formatting.gridSpan;
         delete formatting.vMerge;
         attrs._originalFormatting = formatting as TableCellSaveAttrs['_originalFormatting'];
+      }
+      if (origin) {
+        attrs._originalResolvedBorders = withoutLostDiagonals(attrs._originalResolvedBorders, attrs.borders);
+        const authored = attrs._originalFormatting;
+        if (authored?.borders) {
+          attrs._originalFormatting = { ...authored, borders: withoutLostDiagonals(authored.borders, attrs.borders) };
+        }
       }
     }
     return attrs;
@@ -5750,6 +5813,7 @@ class SaveContext {
   recovery(storyId: string): ChartRecovery {
     const scoped = this.baseChartDrawings.get(storyId);
     return {
+      addedNotes: this.addedNotes,
       drawingFor: (rId, path) =>
         (rId !== undefined ? scoped?.get(`rId:${rId}`) : undefined) ??
         (path !== undefined ? scoped?.get(`path:${path}`) : undefined),
@@ -6307,7 +6371,8 @@ function projectStories(
       return context.storyIds.has(storyId) && shouldProject(storyId)
         ? {
             ...note,
-            content: restoreNoteMarks(context.storyToBlocks(storyId), note.content, storyId),
+            content: restoreNoteMarks(context.storyToBlocks(storyId),
+              note.content.length ? note.content : [addedNoteMark(base, note.type)], storyId),
             verbatimXml: undefined,
           }
         : note;

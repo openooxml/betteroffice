@@ -13,13 +13,15 @@ import type { RustParagraphIds } from '../docx/rustSaveFacade';
 import { newPictureIds, writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
-import type { Comment, Paragraph } from '../types/content';
+import type { Comment, Paragraph, Watermark } from '../types/content';
 import type { BlockContent, Document, SectionProperties } from '../types/document';
 import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
 import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { fieldsInChangesSessions } from './fieldsInChanges';
+import { withAddedFootnotes, withoutUnusedFootnotes } from './addedFootnotes';
+import { modelReferences } from './noteSave';
 import { correctedHeadersFooters, endsInSectionBreak, lackingReferences, listedSections, removedHeadersFooters } from './headerFooterSave';
 import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
@@ -147,6 +149,7 @@ function storyBlocks(document: Document): BlockContent[][] {
 }
 
 const COMMENTS_PART = 'word/comments.xml';
+const FOOTNOTES_PART = 'word/footnotes.xml';
 const COMMENT_SOURCE_PARTS = [COMMENTS_PART, 'word/commentsExtended.xml', 'word/commentsIds.xml', 'word/commentsExtensible.xml', 'word/_rels/comments.xml.rels', '[Content_Types].xml', 'word/_rels/document.xml.rels', 'docProps/core.xml'];
 
 function commentSourceBuffer(original: ArrayBuffer, baseline: Uint8Array): ArrayBuffer {
@@ -156,8 +159,8 @@ function commentSourceBuffer(original: ArrayBuffer, baseline: Uint8Array): Array
     if (saved[path]) parts[path] = saved[path];
     else delete parts[path];
   }
-  // The save writes an added header or footer itself while the document still has it.
-  const added = Object.keys(saved).filter((path) => /^word\/(?:header|footer)[^/]*\.xml$/.test(path) && !parts[path]);
+  // The save writes an added part itself while the document still needs it.
+  const added = Object.keys(saved).filter((path) => /^word\/[^/]*\.xml$/.test(path) && !parts[path]);
   for (const path of added.length ? ['[Content_Types].xml', 'word/_rels/document.xml.rels'] : []) {
     const xml = new TextDecoder().decode(parts[path]).replace(/<(?:Override|Relationship)\b[^>]*>/g, (tag) =>
       added.some((part) => tag.includes(`PartName="/${part}"`) || tag.includes(`Target="${part.slice('word/'.length)}"`)) ? '' : tag);
@@ -417,6 +420,9 @@ function withSourceOrdinals(
 }
 
 type TouchedParts = NonNullable<RustParagraphIds['touchedParts']>;
+
+/** The plan of a write, with the text watermark each opened header had, for a save over an earlier one's file. */
+type SavePlan = RustParagraphIds & { openedWatermarks?: Array<[string, Watermark | null]> };
 
 /**
  * `touched`, which names paragraphs by their place in the source, for `written`, a file of the
@@ -757,7 +763,7 @@ async function writeSessionSaveInternal(
       await preloadOpcWasm();
       touched = touchedInWritten(inSource, originalBuffer, capture.identities);
     }
-    const plan: RustParagraphIds = {
+    const plan: SavePlan = {
       ...(options.commentBaseline ? {
         removedCommentIds: [...new Set([
           ...(sessionMaterializedSource(session)?.package.document.comments ?? []).map(comment => String(comment.id)),
@@ -795,6 +801,10 @@ async function writeSessionSaveInternal(
     const source = options.commentDeletion && options.commentBaseline ? Uint8Array.from(options.commentBaseline.bytes).buffer
       : options.commentBaseline ? commentSourceBuffer(sectionEdits ? sourceBuffer : originalBuffer, options.commentBaseline.bytes)
         : sectionEdits ? sourceBuffer : originalBuffer;
+    if (source !== openedBuffer && output.package.headers?.size) {
+      plan.openedWatermarks = [...(sessionMaterializedSource(session)?.package.headers ?? [])]
+        .map(([id, { watermark }]) => [id, watermark?.kind === 'text' ? watermark : null]);
+    }
     const listPlan = created.length
       ? plannedListDefinitions(
         session, created, unzipContainer(new Uint8Array(source)), sessionMaterializedSource(session)?.package.numbering,
@@ -989,6 +999,8 @@ export async function saveYrsDocx(
   const opened = base;
   const added = listed && addedHeaderFooterReferences(session, base);
   if (listed) base = withAddedHeadersFooters(base, listed);
+  const beforeNotes = base;
+  base = withAddedFootnotes(base, opened, session.storyIds());
   if (options.commentDeletion && !options.commentBaseline) throw new Error('Comment deletion requires a saved comment baseline');
   let capture = captureSessionSaveInternal(session, options.useLocalProvenance);
   if (options.commentBaseline) {
@@ -1026,9 +1038,12 @@ export async function saveYrsDocx(
         },
       }
     : base;
-  const document = checkedProjection(session, () =>
+  const projected = checkedProjection(session, () =>
     yrsToDocument(session, projectionBase, { commentIds: comments.sessionIds })
   );
+  const document = base === beforeNotes ? projected
+    : withoutUnusedFootnotes(projected, opened, modelReferences(projected.package.document.content));
+  const footnotesAdded = (document.package.footnotes?.length ?? 0) > (opened.package.footnotes?.length ?? 0);
   // Read with the text, because the document can change while the file is written. Deleting a comment writes the last saved file, which has them.
   const now = options.commentBaseline ? sessionPartMetadata(session) : listed;
   const changes = listed && !options.commentDeletion ? headerFooterChanges(session, opened, listed) : null;
@@ -1040,7 +1055,7 @@ export async function saveYrsDocx(
     capture,
     base.originalBuffer!,
     options,
-    (part) => !comments.changed || part !== COMMENTS_PART,
+    (part) => (!comments.changed || part !== COMMENTS_PART) && (!footnotesAdded || part !== FOOTNOTES_PART),
     // The next save starts from the opened file again, which has none of the ids this one gives.
     'check'
   );

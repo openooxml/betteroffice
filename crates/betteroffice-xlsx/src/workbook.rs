@@ -52,6 +52,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use ooxml_drawingml::chart::ChartSpace;
 use serde::{Deserialize, Serialize};
+use xlsx_calc::FormulaLocale;
 use xlsx_calc::graph::DepGraph;
 use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
@@ -73,7 +74,8 @@ use xlsx_ops::{
     insertion_keeps_chart_anchor_on_grid, refused_row_edits,
 };
 use xlsx_parse::{
-    ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula, saves_as,
+    ChartRefresh, ChartRefreshPlan, DefinedFunctionNames, FormulaNames, display_formula,
+    formula_from_locale, formula_to_locale, saves_as,
 };
 use xlsx_render::chart::chart_regions_with_geometry;
 use xlsx_render::region::{
@@ -96,6 +98,7 @@ use crate::authority::{
     validate_hyperlink_edit_baseline,
 };
 use crate::conditional::Budget;
+use crate::data_validation::FileRules;
 use crate::move_range::{
     MoveBudget, MoveError, MovedAnswer, move_range_ops, preserved_move_unsupported_part,
 };
@@ -735,6 +738,24 @@ thread_local! {
     pub(crate) static CORRUPT_KEPT_EDGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Data validation edits are read one release before they are written in shared workbooks, so none
+/// may come in with the state of one.
+fn ensure_rules_can_be_shared(model: &WorkbookModel) -> Result<()> {
+    let edited = |sheet: &Sheet| !sheet.data_validation_edits.is_empty();
+    match model.sheets.iter().any(edited) {
+        true => Err(rules_cannot_be_shared()),
+        false => Ok(()),
+    }
+}
+
+fn rules_cannot_be_shared() -> Error {
+    Error::InvalidOperation(
+        "this workbook cannot be shared: data validation rules were added or removed in it; save \
+         the file and share the saved file instead"
+            .to_string(),
+    )
+}
+
 fn missing_authority() -> Error {
     Error::CollaborativeState("the workbook's authority was not built".into())
 }
@@ -1064,6 +1085,7 @@ impl Workbook {
 
     /// Creates a replica from a model with a peer-unique client ID.
     pub fn from_model_collaborative(model: WorkbookModel, client_id: u64) -> Result<Self> {
+        ensure_rules_can_be_shared(&model)?;
         Self::from_parts(model, None, SheetId(0), true, Some(client_id))
     }
 
@@ -1399,8 +1421,31 @@ impl Workbook {
     /// Refuses once inserted or deleted rows or columns have moved a table that a cell calculates
     /// with.
     pub fn try_encode_state_as_update_v1(&self) -> Result<Vec<u8>> {
-        self.ensure_tables_can_be_shared()?;
+        self.ensure_can_be_shared()?;
         Ok(self.authority()?.encode_state_as_update_v1())
+    }
+
+    /// The data validations of `sheet` in `model` that no edit has touched, by their number in the
+    /// file.
+    fn file_data_validations(
+        &self,
+        model: &WorkbookModel,
+        sheet: SheetId,
+        origins: &[Option<usize>],
+        axes: &[Option<xlsx_parse::SheetAxes>],
+    ) -> Result<Vec<(u32, xlsx_parse::SheetDataValidation)>> {
+        let Some(package) = &self.source_package else {
+            return Ok(Vec::new());
+        };
+        let package = package.materialize()?;
+        Ok(package.file_data_validations(model, sheet.0 as usize, origins, axes)?)
+    }
+
+    fn ensure_can_be_shared(&self) -> Result<()> {
+        if !self.is_collaborative() && self.authority()?.has_data_validation_edits() {
+            return Err(rules_cannot_be_shared());
+        }
+        self.ensure_tables_can_be_shared()
     }
 
     /// Whoever takes over this state has the tables where the opened file has them, so a cell that
@@ -1442,7 +1487,7 @@ impl Workbook {
 
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
         validate_collaboration_size(remote_state_vector)?;
-        self.ensure_tables_can_be_shared()?;
+        self.ensure_can_be_shared()?;
         let update = self
             .authority()?
             .encode_diff_v1(remote_state_vector)
@@ -2264,7 +2309,7 @@ impl Workbook {
     }
 
     pub fn cell(&self, sheet: SheetId, cell: CellRef) -> Result<CellEdit> {
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         self.cell_shown(sheet, cell, names.visible_from(Some(sheet)), None)
     }
 
@@ -2337,7 +2382,10 @@ impl Workbook {
     ) -> Result<Vec<Vec<CellEdit>>> {
         self.sheet(sheet)?;
         let (rows, cols) = self.validate_read_range(range)?;
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(
+            &self.model.defined_names,
+            conventions.and_then(formula_locale),
+        );
         let names = names.visible_from(Some(sheet));
         let mut cells = Vec::with_capacity(rows as usize);
         for row in range.start.row..=range.end.row {
@@ -2732,7 +2780,10 @@ impl Workbook {
     ) -> Result<MutationResult> {
         self.validate_target(sheet, cell)?;
         self.ensure_cells_writable(sheet, [cell], protection)?;
-        let names = DefinedFunctionNames::new(&self.model.defined_names);
+        let names = DefinedFunctionNames::for_locale(
+            &self.model.defined_names,
+            formula_locale(conventions),
+        );
         let (mut state, format) = edit_cell_state_with_separators(
             &self.model,
             &names,
@@ -2899,7 +2950,7 @@ impl Workbook {
         let mut rewritten = Vec::new();
         let mut ops = Vec::with_capacity(edits.len());
         let mut preview = self.with_staged_model(WorkbookModel::clone);
-        let names = DefinedFunctionNames::new(&preview.defined_names);
+        let names = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         let mut per_op = Vec::with_capacity(edits.len());
         for (index, edit) in edits.iter().enumerate() {
             let (mut state, format) = edit_cell_state(
@@ -3117,7 +3168,10 @@ impl Workbook {
         }
         xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)
             .map_err(|error| {
-                if matches!(error, OpError::InvalidConditionalFormat(_)) {
+                if matches!(
+                    error,
+                    OpError::InvalidConditionalFormat(_) | OpError::InvalidDataValidation(_)
+                ) {
                     MoveError::Unsupported(error.into())
                 } else {
                     MoveError::Workbook(error.into())
@@ -3327,7 +3381,8 @@ impl Workbook {
         let mut refused_before = false;
         let mut rewrote_table_names = false;
         let mut names = self.sheet_names();
-        let defined = DefinedFunctionNames::new(&preview.defined_names);
+        let mut file_rules = FileRules::default();
+        let defined = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
         for op in ops.iter_mut() {
             keep_stored_formula(&mut batch, &defined, op);
@@ -3368,6 +3423,10 @@ impl Workbook {
                 return Err(OpError::FormulaNotRewritable { sheet, cell }.into());
             }
             refused_before |= refused.is_some();
+            let read = |sheet| self.file_data_validations(staged, sheet, &origins, &axes);
+            if let Some(taken) = file_rules.taken_over(staged, op, read)? {
+                *op = taken;
+            }
             batch.apply_with_inverse(op, |inverse| {
                 rewrote_table_names |= matches!(op, Op::SetCell { .. })
                     && inverse.iter().any(|op| {
@@ -4048,7 +4107,7 @@ impl Workbook {
         options: CalculationOptions,
     ) -> Result<Proposal> {
         let mut preview = self.model.clone();
-        let names = DefinedFunctionNames::new(&preview.defined_names);
+        let names = DefinedFunctionNames::for_locale(&preview.defined_names, None);
         for edit in &request.edits {
             self.validate_target(edit.sheet, edit.cell)?;
             self.ensure_cells_writable(edit.sheet, [edit.cell], ProtectedSheets::Refuse)?;
@@ -6182,6 +6241,9 @@ impl Workbook {
                 | Op::AddConditionalFormat { .. }
                 | Op::RemoveConditionalFormat { .. }
                 | Op::SetConditionalFormats { .. }
+                | Op::AddDataValidation { .. }
+                | Op::RemoveDataValidation { .. }
+                | Op::SetDataValidations { .. }
                 | Op::SetAutoFilter { .. }
                 | Op::RestoreAutoFilter { .. }
                 | Op::SetDefinedName { .. }
@@ -7049,6 +7111,8 @@ fn refuse_collaborative_structure(ops: &[Op], mut sheets: usize) -> Result<()> {
             Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
             | Op::SetAutoFilter { .. } => {}
+            // data validation edits are read one release before they are written, so
+            // tabs of both releases agree
             op if is_structural_op(op) && !is_collaborative_local_layout_op(op) => {
                 return Err(Error::CollaborativeStructureOperation);
             }
@@ -7389,6 +7453,9 @@ fn worksheet_edit_target(op: &Op) -> Option<SheetId> {
         | Op::AddConditionalFormat { sheet, .. }
         | Op::RemoveConditionalFormat { sheet, .. }
         | Op::SetConditionalFormats { sheet, .. }
+        | Op::AddDataValidation { sheet, .. }
+        | Op::RemoveDataValidation { sheet, .. }
+        | Op::SetDataValidations { sheet, .. }
         | Op::SetAutoFilter { sheet, .. }
         | Op::RestoreAutoFilter { sheet, .. }
         | Op::AddTable { sheet, .. }
@@ -7662,7 +7729,9 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
                 .map_err(Error::InvalidOperation)?;
             validate_range(*range)?;
         }
-        Op::AddConditionalFormat { sheet, range, .. } => {
+        Op::AddConditionalFormat { sheet, range, .. }
+        | Op::AddDataValidation { sheet, range, .. }
+        | Op::RemoveDataValidation { sheet, range } => {
             require_sheet(model, *sheet)?;
             validate_range(*range)?;
         }
@@ -7748,6 +7817,7 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
         | Op::RestoreTableColumn { .. }
         | Op::SetCharts { .. }
         | Op::SetConditionalFormats { .. }
+        | Op::SetDataValidations { .. }
         | Op::RestoreAutoFilter { .. }
         | Op::RestoreColStyles { .. }
         | Op::RestoreRowStyles { .. } => {
@@ -8491,6 +8561,19 @@ fn edit_cell_state_with_separators(
         now_serial,
         conventions,
     );
+    let visible = names.visible_from(Some(sheet));
+    let parsed = match (parsed, formula_locale(conventions)) {
+        (xlsx_ops::ParsedInput::Formula(text), Some(locale)) => {
+            let text = match stored_formula(workbook, sheet, cell) {
+                Some(stored) if localized_input(stored, locale, visible) == input => {
+                    stored.to_owned()
+                }
+                _ => formula_from_locale(&text, locale, visible).into_owned(),
+            };
+            xlsx_ops::ParsedInput::Formula(text)
+        }
+        (parsed, _) => parsed,
+    };
     let kept = match &parsed {
         xlsx_ops::ParsedInput::Formula(text) => kept_formula(workbook, sheet, cell, text),
         _ => None,
@@ -8527,13 +8610,9 @@ fn edit_cell_state_with_separators(
             },
         },
     };
-    state.formula = state.formula.map(|typed| {
-        committed_formula(
-            typed,
-            stored_formula(workbook, sheet, cell),
-            names.visible_from(Some(sheet)),
-        )
-    });
+    state.formula = state
+        .formula
+        .map(|typed| committed_formula(typed, stored_formula(workbook, sheet, cell), visible));
     state.style = written_cell_style(workbook, sheet, cell, input.is_empty());
     let format = inferred.map(|id| {
         let mut format = workbook.styles.cell_format(Some(style.unwrap_or(0)));
@@ -8867,6 +8946,16 @@ fn proposal_alignment_value(
 
 const LEAP_YEAR_SERIAL: f64 = 45_292.0;
 
+fn formula_locale(conventions: &FormatConventions) -> Option<&'static FormulaLocale> {
+    FormulaLocale::find(conventions.formula_locale.as_deref()?)
+}
+
+/// The input a cell with the formula `stored` shows for editing in `locale`.
+fn localized_input(stored: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> String {
+    let shown = display_formula(stored, names);
+    format!("={}", formula_to_locale(&shown, locale, names))
+}
+
 /// The input a cell shows for editing, and whether it is a formula.
 fn shown_input(
     model: &WorkbookModel,
@@ -8886,7 +8975,13 @@ fn shown_input_with_separators(
 ) -> (String, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
-            Some(formula) => (format!("={}", display_formula(formula, names)), true),
+            Some(formula) => {
+                let shown = match conventions.and_then(formula_locale) {
+                    Some(locale) => localized_input(formula, locale, names),
+                    None => format!("={}", display_formula(formula, names)),
+                };
+                (shown, true)
+            }
             None => (
                 value_to_input(model, sheet, cell, &stored.value, conventions),
                 false,
@@ -9634,6 +9729,9 @@ impl CalculationScope {
             | Op::AddConditionalFormat { .. }
             | Op::RemoveConditionalFormat { .. }
             | Op::SetConditionalFormats { .. }
+            | Op::AddDataValidation { .. }
+            | Op::RemoveDataValidation { .. }
+            | Op::SetDataValidations { .. }
             | Op::SetAutoFilter { .. }
             | Op::RestoreAutoFilter { .. }
             | Op::RestoreColStyles { .. }

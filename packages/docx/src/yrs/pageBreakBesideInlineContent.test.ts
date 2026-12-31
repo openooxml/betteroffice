@@ -534,9 +534,10 @@ describe('a page break is put back only where its place is certain', () => {
       name: "a hyperlink of repeated letters 'aaa'",
       content: `<w:r><w:t>A</w:t></w:r>${REPEATED_LINK}${BREAK_WITH_Z}`,
       edit: typeInLink(forced),
-      outcome: MAINS,
+      outcome: forced ? MAINS : RIGHT,
       check: (xml) => {
-        expectAtMainsPlace(xml, /^A\{aaaa\}Z$/);
+        if (forced) expectAtMainsPlace(xml, /^A\{aaaa\}Z$/);
+        else expectInPlace(xml, 'A{aaaa}[PB]Z');
         expect(hyperlinks(xml)).toBe(1);
       },
     })),

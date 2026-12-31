@@ -654,6 +654,8 @@
       "bottom": "Nederste kant",
       "left": "Venstre kant",
       "right": "Højre kant",
+      "diagonalDown": "Diagonal kant nedad",
+      "diagonalUp": "Diagonal kant opad",
       "styleAriaLabel": "Kantstil",
       "tooltip": "Kantlinjer"
     },
@@ -728,6 +730,12 @@
   "commentMarkers": {
     "resolvedComment": "Kommentar markeret som løst",
     "comment": "Kommentar"
+  },
+  "connection": {
+    "ended": "Du har mistet forbindelsen.",
+    "notShared": "De andre kan ikke se det, du skriver nu.",
+    "saveCopy": "Gem først en kopi.",
+    "connectAgain": "Opret forbindelse igen"
   },
   "editor": {
     "toggleCommentsSidebar": "Slå kommentarpanel til eller fra",
@@ -831,6 +839,8 @@
     "removeRepeatingItem": "Fjern element"
   },
   "commands": {
+    "insertFootnote": "Indsæt fodnote",
+    "deleteFootnote": "Fjern fodnote",
     "paragraphStyle": "Afsnitstypografi",
     "fontFamily": "Skrifttype",
     "imageWrap": "Tekstombrydning",
