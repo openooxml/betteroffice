@@ -133,6 +133,7 @@ impl FloatBitsWalk for pptx_edit::ShapeSnapshot {
             rotation_deg,
             flip_h,
             flip_v,
+            child_frame,
             inherited,
             hidden,
             text_box,
@@ -169,6 +170,7 @@ impl FloatBitsWalk for pptx_edit::ShapeSnapshot {
         rotation_deg.float_bits(out);
         flip_h.float_bits(out);
         flip_v.float_bits(out);
+        child_frame.float_bits(out);
         inherited.float_bits(out);
         hidden.float_bits(out);
         text_box.float_bits(out);
@@ -214,6 +216,10 @@ impl FloatBitsWalk for pptx_edit::TextInsets {
         right.float_bits(out);
         bottom.float_bits(out);
     }
+}
+
+impl FloatBitsWalk for pptx_edit::ShapeRect {
+    fn float_bits(&self, _out: &mut Vec<u64>) {}
 }
 
 impl FloatBitsWalk for pptx_edit::InheritedGeometry {
