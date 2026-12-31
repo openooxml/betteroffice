@@ -6,7 +6,12 @@ compile_error!("betteroffice-pptx-raster is server-side only");
 
 mod blur;
 mod font;
+#[cfg(feature = "pdf")]
+mod pdf_pictures;
 use ooxml_raster::svg;
+#[cfg(feature = "pdf")]
+#[doc(hidden)]
+pub use pdf_pictures::PdfPictures;
 
 /// Entry points for the fuzz targets in `fuzz/`; not a stable API.
 #[cfg(feature = "fuzzing")]
@@ -22,6 +27,7 @@ pub mod fuzzing {
             pixels: crate::MAX_SLIDE_IMAGE_PIXELS - pixels,
             bytes: crate::MAX_SLIDE_IMAGE_BYTES - pixels * 8,
             work: 0,
+            output_limit: None,
         };
         let image = budget.decode(bytes, &[])?;
         Some((image.pixmap.width(), image.pixmap.height()))
@@ -48,6 +54,7 @@ use std::sync::Arc;
 use ooxml_drawingml::GeometryPathCommand;
 use ooxml_raster::{clip_dashed_polyline, clipped_dash_outline, encode_png, stroke_path_length};
 use ooxml_text::{FontId, FontStore};
+use pptx_render::line_ends::{LineEnd, is_connector, line_ends};
 use pptx_render::{
     GradientType, ImageCrop, ImageDestination, ImageTile, Paint as SlidePaint, Primitive,
     Shadow as SlideShadow, Stroke as SlideStroke, StrokeEnd, SurfaceDisplayList,
@@ -263,8 +270,13 @@ pub fn render_slide_shared(
         mask_pool: Vec::new(),
         skipped_images: 0,
         unavailable_images: 0,
-        shadow_pixels: 0,
-        max_shadow_pixels: options.max_shadow_pixels,
+        shadows: ShadowPainter {
+            scale: options.scale,
+            surface: [width as f32, height as f32],
+            shadow_pixels: 0,
+            max_shadow_pixels: options.max_shadow_pixels,
+            max_dimension: u32::MAX,
+        },
     };
     for primitive in &dl.primitives {
         painter.paint(primitive, base, None)?;
@@ -380,8 +392,7 @@ const MAX_POOLED_MASKS: usize = 4;
 struct Painter<'a, 'b> {
     pixmap: &'a mut Pixmap,
     scale: f32,
-    shadow_pixels: u64,
-    max_shadow_pixels: u64,
+    shadows: ShadowPainter,
     resources: &'a RenderResources<'b>,
     glyphs: &'a mut GlyphCache,
     images: &'a mut ImageCache,
@@ -665,21 +676,9 @@ impl Painter<'_, '_> {
         } else {
             FillRule::Winding
         };
-        let is_connector = matches!(
-            geometry,
-            "line"
-                | "straightConnector1"
-                | "bentConnector2"
-                | "bentConnector3"
-                | "bentConnector4"
-                | "bentConnector5"
-                | "curvedConnector2"
-                | "curvedConnector3"
-                | "curvedConnector4"
-                | "curvedConnector5"
-        );
+        let is_connector = is_connector(geometry);
         if let Some(shadow) = shadow {
-            self.paint_shadow(
+            let layer = self.shadows.paint_shadow(
                 x,
                 y,
                 w,
@@ -691,8 +690,8 @@ impl Painter<'_, '_> {
                 shadow,
                 is_connector,
                 transform,
-                clip,
             )?;
+            self.composite_shadow(layer, clip);
         }
         if let Some(fill) = fill {
             let paint = shader_paint(fill, x, y, w, h)?;
@@ -767,37 +766,16 @@ impl Painter<'_, '_> {
                     intrinsic,
                 }) => {
                     let tiled = tile.and_then(|tile| {
-                        tiled_fill(
-                            &source,
-                            intrinsic,
-                            crop,
-                            tile,
-                            destination.width(),
-                            destination.height(),
-                            self.scale,
-                        )
+                        let size =
+                            tile_size(destination.width(), destination.height(), self.scale)?;
+                        tiled_fill(&source, intrinsic, crop, tile, size)
                     });
-                    if let Some(surface) = tiled {
-                        let fit = Transform::from_row(
-                            destination.width() / surface.width() as f32,
-                            0.0,
-                            0.0,
-                            destination.height() / surface.height() as f32,
-                            destination.x(),
-                            destination.y(),
-                        );
-                        decoded = Some((Arc::new(surface), fit));
-                    } else {
-                        let fit = Transform::from_row(
-                            destination.width() / (source.width() as f32 * kept_x),
-                            0.0,
-                            0.0,
-                            destination.height() / (source.height() as f32 * kept_y),
-                            destination.x() - crop.left * destination.width() / kept_x,
-                            destination.y() - crop.top * destination.height() / kept_y,
-                        );
-                        decoded = Some((source, fit));
-                    }
+                    let (surface, crop) = match tiled {
+                        Some(surface) => (Arc::new(surface), ImageCrop::default()),
+                        None => (source, crop),
+                    };
+                    let fit = image_fit(&surface, crop, destination);
+                    decoded = Some((surface, fit));
                 }
                 None => {
                     self.skipped_images += 1;
@@ -806,7 +784,7 @@ impl Painter<'_, '_> {
             }
         }
         if let Some(shadow) = shadow {
-            self.paint_image_shadow(
+            let layer = self.shadows.paint_image_shadow(
                 [x, y, w, h],
                 &outline,
                 decoded.clone(),
@@ -814,8 +792,8 @@ impl Painter<'_, '_> {
                 stroke,
                 shadow,
                 transform,
-                clip,
             )?;
+            self.composite_shadow(layer, clip);
         }
         if let Some((source, fit)) = &decoded {
             self.pixmap.draw_pixmap(
@@ -839,6 +817,130 @@ impl Painter<'_, '_> {
         Ok(())
     }
 
+    fn composite_shadow(&mut self, layer: Option<ShadowLayer>, clip: Option<&Mask>) {
+        if let Some(ShadowLayer { left, top, scratch }) = layer {
+            self.pixmap.draw_pixmap(
+                left as i32,
+                top as i32,
+                scratch.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                clip,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_placeholder(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        label: Option<&str>,
+        transform: Transform,
+        clip: Option<&Mask>,
+    ) -> Result<(), String> {
+        let Ok(rect) = frame_rect(x, y, w, h) else {
+            return Ok(());
+        };
+        let mut paint = Paint::default();
+        paint.set_color(parse_color(PLACEHOLDER_STROKE)?);
+        paint.anti_alias = true;
+        let stroke = Stroke {
+            width: 1.0,
+            dash: StrokeDash::new(vec![5.0, 4.0], 0.0),
+            ..Stroke::default()
+        };
+        self.pixmap.stroke_path(
+            &PathBuilder::from_rect(rect),
+            &paint,
+            &stroke,
+            transform,
+            clip,
+        );
+
+        let (Some(label), Some(font)) = (label, self.resources.label_font) else {
+            return Ok(());
+        };
+        font::paint_centered_label(
+            self.pixmap,
+            self.resources.fonts,
+            self.glyphs,
+            font,
+            label,
+            PLACEHOLDER_LABEL_PX,
+            parse_color(PLACEHOLDER_LABEL)?,
+            rect,
+            transform,
+            clip,
+        )
+    }
+
+    fn stroke_path(
+        &mut self,
+        path: &Path,
+        stroke: &SlideStroke,
+        bounds: [f32; 4],
+        transform: Transform,
+        clip: Option<&Mask>,
+    ) -> Result<(), String> {
+        let pattern = stroke_dash_pattern(stroke).unwrap_or_default();
+        let Some(paint) = stroke_paint(stroke, bounds)? else {
+            return Ok(());
+        };
+        let (paint, stroke) = paint;
+        stroke_visible_path(
+            self.pixmap,
+            path,
+            &paint,
+            &stroke,
+            &pattern,
+            transform,
+            clip,
+        )
+    }
+
+    fn decode(
+        &mut self,
+        asset_id: &str,
+        effects: &[pptx_render::ImageEffect],
+    ) -> Option<DecodedImage> {
+        let bytes = self.resources.images.get(asset_id)?;
+        let source = match self.asset_hashes.get(asset_id) {
+            Some(source) => *source,
+            None => {
+                let source = source_hash(asset_id, bytes);
+                self.asset_hashes.insert(asset_id.to_owned(), source);
+                source
+            }
+        };
+        self.images.decode_with_fonts(
+            (source, effects_fingerprint(effects)),
+            bytes,
+            effects,
+            &mut self.image_budget,
+            Some(self.resources.fonts),
+        )
+    }
+}
+
+struct ShadowLayer {
+    left: f32,
+    top: f32,
+    scratch: Pixmap,
+}
+
+#[derive(Default)]
+struct ShadowPainter {
+    scale: f32,
+    surface: [f32; 2],
+    shadow_pixels: u64,
+    max_shadow_pixels: u64,
+    max_dimension: u32,
+}
+
+impl ShadowPainter {
     /// A picture's shadow is the silhouette of its alpha, not of its frame.
     #[allow(clippy::too_many_arguments)]
     fn paint_image_shadow(
@@ -850,8 +952,7 @@ impl Painter<'_, '_> {
         stroke: Option<&SlideStroke>,
         shadow: &SlideShadow,
         transform: Transform,
-        clip: Option<&Mask>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<ShadowLayer>, String> {
         let color = parse_color(&shadow.color)?;
         let paths = shadow_geometry(shadow, outline, &[], stroke, bounds);
         if color.alpha() == 0.0
@@ -859,11 +960,11 @@ impl Painter<'_, '_> {
                 .iter()
                 .any(|part| (part.fill && decoded.is_some()) || part.stroke.is_some())
         {
-            return Ok(());
+            return Ok(None);
         }
         let placed = placed_shadow(shadow, transform, self.scale);
         let Some(placed_bounds) = shadow_bounds(&paths, placed) else {
-            return Ok(());
+            return Ok(None);
         };
         let reach = shadow_reach(&paths, shadow, self.scale);
         self.paint_shadow_layer(
@@ -872,7 +973,6 @@ impl Painter<'_, '_> {
             shadow,
             color,
             placed,
-            clip,
             |scratch, local| {
                 for part in &paths {
                     if part.fill
@@ -932,53 +1032,6 @@ impl Painter<'_, '_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_placeholder(
-        &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        label: Option<&str>,
-        transform: Transform,
-        clip: Option<&Mask>,
-    ) -> Result<(), String> {
-        let Ok(rect) = frame_rect(x, y, w, h) else {
-            return Ok(());
-        };
-        let mut paint = Paint::default();
-        paint.set_color(parse_color(PLACEHOLDER_STROKE)?);
-        paint.anti_alias = true;
-        let stroke = Stroke {
-            width: 1.0,
-            dash: StrokeDash::new(vec![5.0, 4.0], 0.0),
-            ..Stroke::default()
-        };
-        self.pixmap.stroke_path(
-            &PathBuilder::from_rect(rect),
-            &paint,
-            &stroke,
-            transform,
-            clip,
-        );
-
-        let (Some(label), Some(font)) = (label, self.resources.label_font) else {
-            return Ok(());
-        };
-        font::paint_centered_label(
-            self.pixmap,
-            self.resources.fonts,
-            self.glyphs,
-            font,
-            label,
-            PLACEHOLDER_LABEL_PX,
-            parse_color(PLACEHOLDER_LABEL)?,
-            rect,
-            transform,
-            clip,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn paint_shadow(
         &mut self,
         x: f32,
@@ -992,8 +1045,7 @@ impl Painter<'_, '_> {
         shadow: &SlideShadow,
         is_connector: bool,
         transform: Transform,
-        clip: Option<&Mask>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<ShadowLayer>, String> {
         let color = parse_color(&shadow.color)?;
         let paths = shadow_geometry(shadow, path, commands, stroke, [x, y, w, h]);
         if color.alpha() == 0.0
@@ -1001,67 +1053,56 @@ impl Painter<'_, '_> {
                 .iter()
                 .any(|part| (part.fill && fill.is_some()) || part.stroke.is_some())
         {
-            return Ok(());
+            return Ok(None);
         }
         let placed = placed_shadow(shadow, transform, self.scale);
         let Some(bounds) = shadow_bounds(&paths, placed) else {
-            return Ok(());
+            return Ok(None);
         };
         let reach = shadow_reach(&paths, shadow, self.scale);
-        self.paint_shadow_layer(
-            bounds,
-            reach,
-            shadow,
-            color,
-            placed,
-            clip,
-            |scratch, local| {
-                for part in &paths {
-                    if part.fill
-                        && let Some(fill) = fill
-                    {
-                        let paint = shader_paint(fill, x, y, w, h)?;
-                        ooxml_raster::fill_path(
-                            &mut scratch.as_mut(),
-                            &part.path,
-                            &paint,
-                            FillRule::Winding,
-                            local,
-                            None,
-                        );
-                    }
-                    if let Some(stroke) = part.stroke
-                        && let Some((paint, skia_stroke)) = stroke_paint(stroke, [x, y, w, h])?
-                    {
-                        let pattern = stroke_dash_pattern(stroke).unwrap_or_default();
-                        stroke_visible_path(
-                            scratch,
-                            &part.path,
-                            &paint,
-                            &skia_stroke,
-                            &pattern,
-                            local,
-                            None,
-                        )?;
-                        paint_line_ends(
-                            scratch,
-                            part.commands,
-                            stroke,
-                            [x, y, w, h],
-                            is_connector,
-                            local,
-                            None,
-                        )?;
-                    }
+        self.paint_shadow_layer(bounds, reach, shadow, color, placed, |scratch, local| {
+            for part in &paths {
+                if part.fill
+                    && let Some(fill) = fill
+                {
+                    let paint = shader_paint(fill, x, y, w, h)?;
+                    ooxml_raster::fill_path(
+                        &mut scratch.as_mut(),
+                        &part.path,
+                        &paint,
+                        FillRule::Winding,
+                        local,
+                        None,
+                    );
                 }
-                Ok(())
-            },
-        )
+                if let Some(stroke) = part.stroke
+                    && let Some((paint, skia_stroke)) = stroke_paint(stroke, [x, y, w, h])?
+                {
+                    let pattern = stroke_dash_pattern(stroke).unwrap_or_default();
+                    stroke_visible_path(
+                        scratch,
+                        &part.path,
+                        &paint,
+                        &skia_stroke,
+                        &pattern,
+                        local,
+                        None,
+                    )?;
+                    paint_line_ends(
+                        scratch,
+                        part.commands,
+                        stroke,
+                        [x, y, w, h],
+                        is_connector,
+                        local,
+                        None,
+                    )?;
+                }
+            }
+            Ok(())
+        })
     }
 
-    /// Blurs and tints whatever `draw` lays into a scratch surface, then composites it.
-    /// `draw` receives the transform that places the source in that surface.
-    #[allow(clippy::too_many_arguments)]
     fn paint_shadow_layer(
         &mut self,
         bounds: Rect,
@@ -1069,13 +1110,11 @@ impl Painter<'_, '_> {
         shadow: &SlideShadow,
         color: Color,
         placed: Transform,
-        clip: Option<&Mask>,
         draw: impl FnOnce(&mut Pixmap, Transform) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<ShadowLayer>, String> {
         let radius = blur::box_radius(shadow.blur * self.scale / 2.0);
         let margin = blur::spread(radius) as f32 + 1.0;
-        let surface_width = self.pixmap.width() as f32;
-        let surface_height = self.pixmap.height() as f32;
+        let [surface_width, surface_height] = self.surface;
         let left = (bounds.left() - margin - reach).floor().max(-margin);
         let top = (bounds.top() - margin - reach).floor().max(-margin);
         let right = (bounds.right() + margin + reach)
@@ -1085,16 +1124,18 @@ impl Painter<'_, '_> {
             .ceil()
             .min(surface_height + margin);
         if right <= left || bottom <= top {
-            return Ok(());
+            return Ok(None);
         }
         let (scratch_w, scratch_h) = ((right - left) as u32, (bottom - top) as u32);
         let pixels = u64::from(scratch_w) * u64::from(scratch_h);
-        if pixels > self.max_shadow_pixels - self.shadow_pixels {
-            return Ok(());
+        if scratch_w.max(scratch_h) > self.max_dimension
+            || pixels > self.max_shadow_pixels - self.shadow_pixels
+        {
+            return Ok(None);
         }
         self.shadow_pixels += pixels;
         let Some(mut scratch) = Pixmap::new(scratch_w, scratch_h) else {
-            return Ok(());
+            return Ok(None);
         };
         draw(
             &mut scratch,
@@ -1111,68 +1152,43 @@ impl Painter<'_, '_> {
             .premultiply();
         }
         blur::blur(&mut scratch, radius);
-        self.pixmap.draw_pixmap(
-            left as i32,
-            top as i32,
-            scratch.as_ref(),
-            &PixmapPaint::default(),
-            Transform::identity(),
-            clip,
-        );
-        Ok(())
+        Ok(Some(ShadowLayer { left, top, scratch }))
     }
+}
 
-    fn stroke_path(
-        &mut self,
-        path: &Path,
-        stroke: &SlideStroke,
-        bounds: [f32; 4],
-        transform: Transform,
-        clip: Option<&Mask>,
-    ) -> Result<(), String> {
-        let pattern = stroke_dash_pattern(stroke).unwrap_or_default();
-        let Some(paint) = stroke_paint(stroke, bounds)? else {
-            return Ok(());
-        };
-        let (paint, stroke) = paint;
-        stroke_visible_path(
-            self.pixmap,
-            path,
-            &paint,
-            &stroke,
-            &pattern,
-            transform,
-            clip,
-        )
-    }
-
-    fn decode(
-        &mut self,
-        asset_id: &str,
-        effects: &[pptx_render::ImageEffect],
-    ) -> Option<DecodedImage> {
-        let bytes = self.resources.images.get(asset_id)?;
-        let source = match self.asset_hashes.get(asset_id) {
-            Some(source) => *source,
-            None => {
-                let source = source_hash(asset_id, bytes);
-                self.asset_hashes.insert(asset_id.to_owned(), source);
-                source
-            }
-        };
-        self.images.decode_with_fonts(
-            (source, effects_fingerprint(effects)),
-            bytes,
-            effects,
-            &mut self.image_budget,
-            Some(self.resources.fonts),
-        )
-    }
+fn image_fit(source: &Pixmap, crop: ImageCrop, destination: Rect) -> Transform {
+    let (kept_x, kept_y) = crop.kept();
+    Transform::from_row(
+        destination.width() / (source.width() as f32 * kept_x),
+        0.0,
+        0.0,
+        destination.height() / (source.height() as f32 * kept_y),
+        destination.x() - crop.left * destination.width() / kept_x,
+        destination.y() - crop.top * destination.height() / kept_y,
+    )
 }
 
 /// Pixels a tiled fill may materialise; a larger frame is filled at a coarser
 /// resolution rather than refused.
 const MAX_TILED_PIXELS: f32 = 8_388_608.0;
+
+struct TileSize {
+    width: f32,
+    height: f32,
+    resolution: f32,
+}
+
+fn tile_size(w: f32, h: f32, scale: f32) -> Option<TileSize> {
+    if ![w, h, scale].iter().all(|v| v.is_finite() && *v > 0.0) {
+        return None;
+    }
+    let resolution = scale.min((MAX_TILED_PIXELS / (w * h)).sqrt());
+    Some(TileSize {
+        width: (w * resolution).ceil().max(1.0),
+        height: (h * resolution).ceil().max(1.0),
+        resolution,
+    })
+}
 
 /// `a:tile` over a `w`-by-`h` frame, cropped by `a:srcRect` first, as one
 /// surface the stretched-picture path can draw, clip and shadow unchanged. The
@@ -1182,18 +1198,15 @@ fn tiled_fill(
     intrinsic: (f32, f32),
     crop: ImageCrop,
     tile: ImageTile,
-    w: f32,
-    h: f32,
-    scale: f32,
+    size: TileSize,
 ) -> Option<Pixmap> {
+    let TileSize {
+        width,
+        height,
+        resolution,
+    } = size;
     let usable = |value: f32| value.is_finite() && value > 0.0;
-    if !(usable(tile.scale_x)
-        && usable(tile.scale_y)
-        && usable(intrinsic.0)
-        && usable(intrinsic.1)
-        && usable(w)
-        && usable(h)
-        && usable(scale))
+    if !(usable(tile.scale_x) && usable(tile.scale_y) && usable(intrinsic.0) && usable(intrinsic.1))
     {
         return None;
     }
@@ -1216,9 +1229,6 @@ fn tiled_fill(
         Some(source.clone_rect(rect)?)
     };
     let tile_source = cropped.as_ref().unwrap_or(source);
-    let resolution = scale.min((MAX_TILED_PIXELS / (w * h)).sqrt());
-    let width = (w * resolution).ceil().max(1.0);
-    let height = (h * resolution).ceil().max(1.0);
     let mut surface = Pixmap::new(width as u32, height as u32)?;
     let shader = Pattern::new(
         tile_source.as_ref(),
@@ -1530,47 +1540,6 @@ fn stroke_paint(
     )))
 }
 
-fn path_points(commands: &[GeometryPathCommand], [x, y, w, h]: [f32; 4]) -> Vec<(f32, f32)> {
-    let mut points: Vec<(f32, f32)> = Vec::new();
-    let mut push = |px: f32, py: f32| {
-        if points.last().is_none_or(|&(lx, ly)| lx != px || ly != py) {
-            points.push((px, py));
-        }
-    };
-    for command in commands {
-        match *command {
-            GeometryPathCommand::Close => continue,
-            GeometryPathCommand::Move { x: cx, y: cy }
-            | GeometryPathCommand::Line { x: cx, y: cy } => {
-                push(x + cx as f32 * w, y + cy as f32 * h);
-            }
-            GeometryPathCommand::Quad {
-                cpx,
-                cpy,
-                x: cx,
-                y: cy,
-            } => {
-                push(x + cpx as f32 * w, y + cpy as f32 * h);
-                push(x + cx as f32 * w, y + cy as f32 * h);
-            }
-            GeometryPathCommand::Cubic {
-                cp1x,
-                cp1y,
-                cp2x,
-                cp2y,
-                x: cx,
-                y: cy,
-            } => {
-                push(x + cp1x as f32 * w, y + cp1y as f32 * h);
-                push(x + cp2x as f32 * w, y + cp2y as f32 * h);
-                push(x + cx as f32 * w, y + cy as f32 * h);
-            }
-        }
-    }
-    points
-}
-
-/// Mirrors `paintLineEnds` in the canvas backend.
 fn paint_line_ends(
     pixmap: &mut Pixmap,
     commands: &[GeometryPathCommand],
@@ -1580,159 +1549,84 @@ fn paint_line_ends(
     transform: Transform,
     clip: Option<&Mask>,
 ) -> Result<(), String> {
-    if (stroke.head_end.is_none() && stroke.tail_end.is_none())
-        || !stroke.width.is_finite()
-        || stroke.width <= 0.0
-    {
-        return Ok(());
-    }
-    let points = path_points(commands, bounds);
-    if points.len() < 2 {
+    let ends = line_ends(commands, stroke, bounds);
+    if ends.is_empty() {
         return Ok(());
     }
     let paint = stroke_paint_shader(stroke, bounds)?;
     let shape_space_oval = is_connector && !matches!(paint.shader, Shader::SolidColor(_));
-    let ends = [
-        (stroke.head_end.as_ref(), points[1], points[0]),
-        (
-            stroke.tail_end.as_ref(),
-            points[points.len() - 2],
-            points[points.len() - 1],
-        ),
-    ];
-    for (end, from, tip) in ends {
-        let Some(end) = end else { continue };
-        if !end.width.is_finite()
-            || !end.length.is_finite()
-            || end.width <= 0.0
-            || end.length <= 0.0
-        {
-            continue;
-        }
-        let dx = tip.0 - from.0;
-        let dy = tip.1 - from.1;
-        let distance = dx.hypot(dy);
-        if !distance.is_finite() || distance < 1e-6 {
-            continue;
-        }
-        paint_line_end(
-            pixmap,
-            end,
-            tip,
-            dx / distance,
-            dy / distance,
-            stroke.width,
-            &paint,
-            shape_space_oval,
-            transform,
-            clip,
-        );
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_line_end(
-    pixmap: &mut Pixmap,
-    end: &StrokeEnd,
-    (tx, ty): (f32, f32),
-    ux: f32,
-    uy: f32,
-    stroke_width: f32,
-    paint: &Paint<'static>,
-    shape_space_oval: bool,
-    transform: Transform,
-    clip: Option<&Mask>,
-) {
     let (mut target, rule) = (pixmap.as_mut(), FillRule::Winding);
-    let half = end.width / 2.0;
-    let (nx, ny) = (-uy * half, ux * half);
-    let (bx, by) = (tx - ux * end.length, ty - uy * end.length);
-    match end.kind.as_str() {
-        "triangle" => {
-            let mut builder = PathBuilder::new();
-            builder.move_to(tx, ty);
-            builder.line_to(bx + nx, by + ny);
-            builder.line_to(bx - nx, by - ny);
-            builder.close();
-            if let Some(path) = builder.finish() {
-                ooxml_raster::fill_path(&mut target, &path, paint, rule, transform, clip);
+    for end in ends {
+        match end {
+            LineEnd::Polygon(points) => {
+                let mut builder = PathBuilder::new();
+                for (i, (x, y)) in points.into_iter().enumerate() {
+                    if i == 0 {
+                        builder.move_to(x, y);
+                    } else {
+                        builder.line_to(x, y);
+                    }
+                }
+                builder.close();
+                if let Some(path) = builder.finish() {
+                    ooxml_raster::fill_path(&mut target, &path, &paint, rule, transform, clip);
+                }
             }
-        }
-        "stealth" => {
-            let mut builder = PathBuilder::new();
-            builder.move_to(tx, ty);
-            builder.line_to(bx + nx, by + ny);
-            builder.line_to(tx - ux * end.length * 0.6, ty - uy * end.length * 0.6);
-            builder.line_to(bx - nx, by - ny);
-            builder.close();
-            if let Some(path) = builder.finish() {
-                ooxml_raster::fill_path(&mut target, &path, paint, rule, transform, clip);
+            LineEnd::Arrow([a, b, c]) => {
+                let mut builder = PathBuilder::new();
+                builder.move_to(a.0, a.1);
+                builder.line_to(b.0, b.1);
+                builder.line_to(c.0, c.1);
+                if let Some(path) = builder.finish() {
+                    let open = Stroke {
+                        width: stroke.width,
+                        line_join: tiny_skia::LineJoin::Miter,
+                        ..Stroke::default()
+                    };
+                    ooxml_raster::stroke_path(&mut target, &path, &paint, &open, transform, clip);
+                }
             }
-        }
-        "arrow" => {
-            let mut builder = PathBuilder::new();
-            builder.move_to(bx + nx, by + ny);
-            builder.line_to(tx, ty);
-            builder.line_to(bx - nx, by - ny);
-            if let Some(path) = builder.finish() {
-                let open = Stroke {
-                    width: stroke_width,
-                    line_join: tiny_skia::LineJoin::Miter,
-                    ..Stroke::default()
-                };
-                ooxml_raster::stroke_path(&mut target, &path, paint, &open, transform, clip);
-            }
-        }
-        "diamond" => {
-            let (ax, ay) = (ux * end.length / 2.0, uy * end.length / 2.0);
-            let mut builder = PathBuilder::new();
-            builder.move_to(tx + ax, ty + ay);
-            builder.line_to(tx + nx, ty + ny);
-            builder.line_to(tx - ax, ty - ay);
-            builder.line_to(tx - nx, ty - ny);
-            builder.close();
-            if let Some(path) = builder.finish() {
-                ooxml_raster::fill_path(&mut target, &path, paint, rule, transform, clip);
-            }
-        }
-        "oval" => {
-            let rx = end.length / 2.0;
-            if let Some(circle) = PathBuilder::from_circle(0.0, 0.0, 1.0) {
-                let ellipse_base = if shape_space_oval {
-                    Transform::identity()
-                } else {
-                    transform
-                };
-                let ellipse_transform = ellipse_base
-                    .pre_concat(Transform::from_translate(tx, ty))
-                    .pre_concat(Transform::from_rotate(uy.atan2(ux).to_degrees()))
-                    .pre_concat(Transform::from_scale(rx, half));
-                if shape_space_oval {
-                    if let Some(ellipse) = circle.transform(ellipse_transform) {
+            LineEnd::Oval {
+                center: (tx, ty),
+                radii: (rx, half),
+                angle,
+            } => {
+                if let Some(circle) = PathBuilder::from_circle(0.0, 0.0, 1.0) {
+                    let ellipse_base = if shape_space_oval {
+                        Transform::identity()
+                    } else {
+                        transform
+                    };
+                    let ellipse_transform = ellipse_base
+                        .pre_concat(Transform::from_translate(tx, ty))
+                        .pre_concat(Transform::from_rotate(angle))
+                        .pre_concat(Transform::from_scale(rx, half));
+                    if shape_space_oval {
+                        if let Some(ellipse) = circle.transform(ellipse_transform) {
+                            ooxml_raster::fill_path(
+                                &mut target,
+                                &ellipse,
+                                &paint,
+                                rule,
+                                transform,
+                                clip,
+                            );
+                        }
+                    } else {
                         ooxml_raster::fill_path(
                             &mut target,
-                            &ellipse,
-                            paint,
+                            &circle,
+                            &paint,
                             rule,
-                            transform,
+                            ellipse_transform,
                             clip,
                         );
                     }
-                } else {
-                    ooxml_raster::fill_path(
-                        &mut target,
-                        &circle,
-                        paint,
-                        rule,
-                        ellipse_transform,
-                        clip,
-                    );
                 }
             }
         }
-        _ => {}
     }
+    Ok(())
 }
 
 /// Decoded assets shared across the slides of one render job, keyed by asset
@@ -1801,32 +1695,34 @@ impl ImageCache {
         if let Some(image) = self.decoded.get(&key) {
             return Some(image.clone());
         }
-        let svg = if metafile {
-            Some(self.metafiles.resolve(&source.to_string(), bytes)?)
-        } else {
-            None
-        };
-        let image = if let Some(svg) = svg {
-            let left = (MAX_SLIDE_IMAGE_PIXELS.saturating_sub(budget.pixels))
-                .min(MAX_SLIDE_IMAGE_BYTES.saturating_sub(budget.bytes) / 8)
-                .min(MAX_IMAGE_PIXELS);
-            let fontdb = if svg::has_text_element(&svg) {
-                fonts.map(|fonts| self.fontdb_for(fonts))
-            } else {
-                None
-            };
-            let work_left = MAX_SLIDE_SVG_WORK.saturating_sub(budget.work);
-            let image = svg::parse_metafile_within(&svg, left, work_left, fontdb).ok()?;
-            budget.charge(image.pixels(), image.pixels().saturating_mul(8))?;
-            budget.work += image.work();
-            let intrinsic = image.intrinsic();
-            let (data, size) = image.render().ok()?;
+        let image = if metafile {
+            let (data, size, intrinsic) =
+                self.metafile_pixels(&source.to_string(), bytes, budget, fonts)?;
             decoded_image(data, size, intrinsic, effects)?
         } else {
             budget.decode(bytes, effects)?
         };
         self.remember(key, image.clone());
         Some(image)
+    }
+
+    fn metafile_pixels(
+        &mut self,
+        id: &str,
+        bytes: &[u8],
+        budget: &mut ImageBudget,
+        fonts: Option<&FontStore>,
+    ) -> Option<(Vec<u8>, IntSize, (f32, f32))> {
+        let svg = self.metafiles.resolve(id, bytes)?;
+        let fontdb = if svg::has_text_element(&svg) {
+            fonts.map(|fonts| self.fontdb_for(fonts))
+        } else {
+            None
+        };
+        let work_left = MAX_SLIDE_SVG_WORK.saturating_sub(budget.work);
+        let image =
+            svg::parse_metafile_within(&svg, budget.svg_pixels(), work_left, fontdb).ok()?;
+        budget.render_svg(image)
     }
 
     fn fontdb_for(&mut self, fonts: &FontStore) -> Arc<svg::usvg::fontdb::Database> {
@@ -1928,6 +1824,7 @@ struct ImageBudget {
     pixels: u64,
     bytes: u64,
     work: u64,
+    output_limit: Option<u64>,
 }
 
 /// Decoder limits holding one image to what the slide may still spend on
@@ -1959,13 +1856,17 @@ impl ImageBudget {
         bytes: &[u8],
         effects: &[pptx_render::ImageEffect],
     ) -> Option<DecodedImage> {
-        let (data, size, intrinsic) = if svg::looks_like_svg(bytes) {
-            self.rasterize_svg(bytes)?
+        let (data, size, intrinsic) = self.source_pixels(bytes)?;
+        decoded_image(data, size, intrinsic, effects)
+    }
+
+    fn source_pixels(&mut self, bytes: &[u8]) -> Option<(Vec<u8>, IntSize, (f32, f32))> {
+        if svg::looks_like_svg(bytes) {
+            self.rasterize_svg(bytes)
         } else {
             let (data, size) = self.decode_raster(bytes)?;
-            (data, size, (size.width() as f32, size.height() as f32))
-        };
-        decoded_image(data, size, intrinsic, effects)
+            Some((data, size, (size.width() as f32, size.height() as f32)))
+        }
     }
 
     /// Straight-alpha RGBA from any format `image` identifies.
@@ -2033,6 +1934,12 @@ impl ImageBudget {
     ) -> Option<(Vec<u8>, IntSize)> {
         let (pixels, cost) =
             ooxml_raster::downscale::reduced_cost(bytes, width, height, MAX_IMAGE_PIXELS)?;
+        if let Some(limit) = self.output_limit {
+            let (w, h) = ooxml_raster::downscale::reduced_size(width, height, MAX_IMAGE_PIXELS)?;
+            if u64::from(w) * u64::from(h) > limit {
+                return None;
+            }
+        }
         if self.pixels + pixels > MAX_SLIDE_IMAGE_PIXELS
             || cost > MAX_IMAGE_BYTES
             || self.bytes + cost > MAX_SLIDE_IMAGE_BYTES
@@ -2051,11 +1958,20 @@ impl ImageBudget {
     /// the raster and every layer the render stacks on it. A refusal is an
     /// undecodable image like any other, and carries nothing from the document.
     fn rasterize_svg(&mut self, bytes: &[u8]) -> Option<(Vec<u8>, IntSize, (f32, f32))> {
-        let left = (MAX_SLIDE_IMAGE_PIXELS.saturating_sub(self.pixels))
-            .min(MAX_SLIDE_IMAGE_BYTES.saturating_sub(self.bytes) / 8)
-            .min(MAX_IMAGE_PIXELS);
         let work_left = MAX_SLIDE_SVG_WORK.saturating_sub(self.work);
-        let image = svg::parse_within_work(bytes, left, work_left).ok()?;
+        let image = svg::parse_within_work(bytes, self.svg_pixels(), work_left).ok()?;
+        self.render_svg(image)
+    }
+
+    fn svg_pixels(&self) -> u64 {
+        MAX_SLIDE_IMAGE_PIXELS
+            .saturating_sub(self.pixels)
+            .min(MAX_SLIDE_IMAGE_BYTES.saturating_sub(self.bytes) / 8)
+            .min(MAX_IMAGE_PIXELS)
+            .min(self.output_limit.unwrap_or(u64::MAX))
+    }
+
+    fn render_svg(&mut self, image: svg::SvgImage) -> Option<(Vec<u8>, IntSize, (f32, f32))> {
         let pixels = image.pixels();
         self.charge(pixels, pixels.saturating_mul(8))?;
         self.work += image.work();
@@ -2066,6 +1982,9 @@ impl ImageBudget {
     /// Charges a decode before it allocates, so a stream that fails late still
     /// costs what it claimed.
     fn charge(&mut self, pixels: u64, bytes: u64) -> Option<()> {
+        if self.output_limit.is_some_and(|limit| pixels > limit) {
+            return None;
+        }
         if pixels > MAX_IMAGE_PIXELS || self.pixels + pixels > MAX_SLIDE_IMAGE_PIXELS {
             return None;
         }
@@ -4025,6 +3944,7 @@ mod tests {
             pixels: MAX_SLIDE_IMAGE_PIXELS - 16,
             bytes: MAX_SLIDE_IMAGE_BYTES - 1024,
             work: 0,
+            output_limit: None,
         };
         assert!(budget.decode_raster(&gif).is_none());
 
@@ -4143,6 +4063,7 @@ mod tests {
             pixels: MAX_SLIDE_IMAGE_PIXELS - 1,
             bytes: 0,
             work: 0,
+            output_limit: None,
         };
         assert!(budget.decode_raster(&tiff).is_none());
         assert_eq!(budget.pixels, MAX_SLIDE_IMAGE_PIXELS - 1);

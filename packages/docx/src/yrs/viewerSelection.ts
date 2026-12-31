@@ -315,8 +315,8 @@ export function resolveRevisionTarget(
     ? displayRange(
         index,
         rootStory,
-        { story: revision.story, ...revision.range.start },
-        { story: revision.story, ...revision.range.end }
+        { story: revision.range.story, ...revision.range.start },
+        { story: revision.range.story, ...revision.range.end }
       )
     : null;
 }

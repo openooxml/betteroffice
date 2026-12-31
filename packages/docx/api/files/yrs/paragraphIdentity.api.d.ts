@@ -140,6 +140,12 @@ export interface DocxParagraphSavePlan extends Omit<RustParagraphIds, 'splicedPa
     touchedParts?: Array<{
         part: string;
         touched: number[];
+        unedited?: Array<[number, string]>;
+        lines?: {
+            stayed: NonNullable<NonNullable<RustParagraphIds['splicedParts']>[number]['stayed']>;
+            edited: Array<[number, string]>;
+            made: string[];
+        };
     }>;
     /** Parts written from the model whose changes are all run formatting: kept as their source when writing them would drop structure. */
     wholeParts?: Array<{
@@ -171,5 +177,6 @@ export interface DocxParagraphSavePlan extends Omit<RustParagraphIds, 'splicedPa
         replaced?: Array<[number, string]>;
         /** The changed paragraphs whose run formatting alone changed. */
         formatOnly?: number[];
+        stayed?: NonNullable<RustParagraphIds['splicedParts']>[number]['stayed'];
     }>;
 }

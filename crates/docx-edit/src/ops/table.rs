@@ -22,7 +22,7 @@ use yrs::{
 use crate::identity::IdAllocator;
 use crate::op::{OpError, OpResult};
 use crate::ops::{SuggestionEnds, paragraph_content_before, utf16_len};
-use crate::seed::border_side_sources;
+use crate::seed::{any_from_value, border_side_sources, same_any};
 use crate::sticky_positions::{sticky_index, sticky_offset};
 use crate::{
     DEL, EditCtx, EditingDoc, HYPERLINK, INS, KIND_KEY, PARA_ID, PILCROW_KIND, ParagraphIdOrigin,
@@ -158,15 +158,35 @@ pub(crate) struct TableRowChange {
     pub author: String,
     pub date: String,
     pub start: u32,
+    /// The first row that carries the change; none for a change of the whole table.
+    pub row: Option<usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct CellData {
     tc_pr: HashMap<String, Any>,
     story: String,
 }
 
-#[derive(Clone, Debug)]
+/// Row properties to set; an omitted one keeps its value.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RowFormat {
+    pub height: Option<RowHeight>,
+    /// Keeps the row on one page (`w:cantSplit`).
+    pub cant_split: Option<bool>,
+}
+
+/// A row height in twips; `Auto` removes the row's own height.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RowHeight {
+    Auto,
+    AtLeast(f64),
+    Exact(f64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct RowData {
     tr_pr: HashMap<String, Any>,
     cells: Vec<CellData>,
@@ -353,10 +373,13 @@ fn to_any_array(values: Vec<Any>) -> Any {
 }
 
 /// Merges physical border edges into a cell's `tcPr.borders`. A `None` value
-/// drops that edge; an emptied object drops the whole key.
+/// drops that edge; an emptied object drops the whole key. A left or right
+/// edge replaces the start or end line the cell holds on that side, which is
+/// the other one in a right-to-left table.
 fn merge_cell_borders<'a>(
     cell: &mut CellData,
     edges: impl IntoIterator<Item = (&'a str, &'a Option<Any>)>,
+    bidi: bool,
 ) {
     let mut merged = cell
         .tc_pr
@@ -367,6 +390,11 @@ fn merge_cell_borders<'a>(
         })
         .unwrap_or_default();
     for (edge, value) in edges {
+        match (edge, bidi) {
+            ("left", false) | ("right", true) => merged.remove("start"),
+            ("right", false) | ("left", true) => merged.remove("end"),
+            _ => None,
+        };
         match value {
             Some(value) => merged.insert(edge.to_owned(), value.clone()),
             None => merged.remove(edge),
@@ -393,29 +421,40 @@ fn authored_border(value: &Any) -> Any {
     }
 }
 
-/// `tcPr.borders` for a freshly inserted table: Word's Table Grid rules, a
-/// single 0.5pt (`w:sz="4"`) black line on every edge.
-fn default_cell_borders() -> Any {
-    let edge = to_any_map(HashMap::from([
+/// The bottom side a command writes on a merged cell that was opened with the side `opened`, while
+/// its last row drew another line. It never equals `opened`, so that line no longer counts.
+fn written_bottom(value: Option<&Any>, opened: &Any) -> Any {
+    let none = || to_any_map(HashMap::from([("style".to_owned(), Any::from("none"))]));
+    let value = value.filter(|value| !matches!(value, Any::Null));
+    let value = value.cloned().unwrap_or_else(none);
+    match &value {
+        Any::Map(side) if same_any(&value, opened) => {
+            let mut side = side.as_ref().clone();
+            let space = side.remove("space");
+            if any_number(space.as_ref()) != Some(0.0) {
+                side.insert("space".to_owned(), Any::Number(0.0));
+            }
+            to_any_map(side)
+        }
+        _ => value,
+    }
+}
+
+/// The edge of a new table that cannot take the Table Grid style: the rules of that style, a
+/// single 0.5pt (`w:sz="4"`) black line.
+fn default_edge() -> Any {
+    to_any_map(HashMap::from([
         ("style".to_owned(), Any::from("single")),
         ("size".to_owned(), Any::Number(4.0)),
         (
             "color".to_owned(),
             to_any_map(HashMap::from([("rgb".to_owned(), Any::from("000000"))])),
         ),
-    ]));
-    to_any_map(HashMap::from([
-        ("top".to_owned(), edge.clone()),
-        ("bottom".to_owned(), edge.clone()),
-        ("left".to_owned(), edge.clone()),
-        ("right".to_owned(), edge),
     ]))
 }
 
-fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
-    let rows = data
-        .rows
-        .iter()
+fn row_values(rows: &[RowData]) -> Vec<Any> {
+    rows.iter()
         .map(|row| {
             let cells = row
                 .cells
@@ -432,10 +471,36 @@ fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
                 ("cells".to_owned(), to_any_array(cells)),
             ]))
         })
-        .collect();
+        .collect()
+}
+
+/// The style of a table, when it turns on `key` of its `trPr` or `tcPr` somewhere.
+fn style_turning_on<'a>(
+    source: Option<&'a crate::seed::SourceMetadata>,
+    data: &TableData,
+    properties: &str,
+    key: &str,
+) -> Option<crate::seed::UnseededTableStyle<'a>> {
+    let source = source?;
+    let style_id = match data.tbl_pr.get("styleId") {
+        Some(Any::String(id)) => Some(id.as_ref()),
+        _ => None,
+    };
+    if !source.table_style_turns_on(style_id, properties, key) {
+        return None;
+    }
+    let table = crate::bridge::style_table(&data.tbl_pr, &data.grid, &row_values(&data.rows));
+    Some(source.unseeded_table_style(table, None))
+}
+
+fn write_table(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
     map.insert(txn, "tblPr", to_any_map(data.tbl_pr.clone()));
     map.insert(txn, "grid", to_any_array(data.grid.clone()));
-    map.insert(txn, "rows", to_any_array(rows));
+    write_rows(txn, map, data);
+}
+
+fn write_rows(txn: &mut TransactionMut<'_>, map: &MapRef, data: &TableData) {
+    map.insert(txn, "rows", to_any_array(row_values(&data.rows)));
 }
 
 fn span(cell: &CellData) -> OpResult<(usize, usize)> {
@@ -1086,6 +1151,52 @@ fn row_cell_ends(rows: usize, anchors: &[CellAnchor]) -> Vec<usize> {
     ends
 }
 
+/// The grid columns a row whose cells end at `end` skips on each side, with the width it states.
+fn omissions(end: usize) -> [(&'static str, &'static str, usize); 2] {
+    [
+        ("gridBefore", "widthBefore", 0),
+        ("gridAfter", "widthAfter", end),
+    ]
+}
+
+/// Sets the widths a row states for the columns it skips to what `grid` gives those columns.
+/// Columns as wide as in `before` keep what the row states.
+fn refresh_omission_widths(
+    row: &mut RowData,
+    end: usize,
+    before: &[Any],
+    grid: &[Any],
+) -> OpResult<()> {
+    for (key, width, start) in omissions(end) {
+        let count = omitted_columns(row, key)?;
+        if count == 0 {
+            continue;
+        }
+        let skipped = start..start + count;
+        if before
+            .get(skipped.clone())
+            .is_some_and(|before| grid.get(skipped) == Some(before))
+        {
+            continue;
+        }
+        let columns = grid.iter().skip(start).take(count);
+        let sum = columns.filter_map(|w| any_number(Some(w))).sum();
+        let holder = if row.tr_pr.contains_key(width) {
+            &mut row.tr_pr
+        } else if let Some(Any::Map(original)) = row.tr_pr.get_mut("_originalFormatting") {
+            Arc::make_mut(original)
+        } else {
+            continue;
+        };
+        if let Some(Any::Map(stated)) = holder.get_mut(width) {
+            let stated = Arc::make_mut(stated);
+            stated.insert("type".to_owned(), Any::from("dxa"));
+            stated.insert("value".to_owned(), Any::Number(sum));
+        }
+    }
+    Ok(())
+}
+
 fn resize_omissions(
     row: &mut RowData,
     end: usize,
@@ -1093,11 +1204,7 @@ fn resize_omissions(
     replacement: usize,
     grid: &[Any],
 ) -> OpResult<()> {
-    let skips = [
-        ("gridBefore", "widthBefore", 0),
-        ("gridAfter", "widthAfter", end),
-    ];
-    for (key, width, start) in skips {
+    for (key, width, start) in omissions(end) {
         let count = omitted_columns(row, key)?;
         let left = range.start.max(start);
         let overlap = range.end.min(start + count).saturating_sub(left);
@@ -1318,6 +1425,48 @@ fn selected_anchors(data: &TableData, range: &TableRange) -> OpResult<Vec<CellAn
         .collect())
 }
 
+/// A row's own `w:cantSplit`, which may turn off that of the table style.
+fn own_cant_split(row: &RowData) -> Option<bool> {
+    let Some(Any::Map(original)) = row.tr_pr.get("_originalFormatting") else {
+        return None;
+    };
+    match original.get("cantSplit") {
+        Some(Any::Bool(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+/// `inherited` is whether the table style keeps the row on one page.
+fn format_row(row: &mut RowData, format: &RowFormat, inherited: bool) {
+    let height = match format.height {
+        Some(RowHeight::AtLeast(value)) => Some((value, "atLeast")),
+        Some(RowHeight::Exact(value)) => Some((value, "exact")),
+        _ => None,
+    };
+    if let Some((value, rule)) = height {
+        row.tr_pr.insert("height".to_owned(), Any::Number(value));
+        row.tr_pr.insert("heightRule".to_owned(), Any::from(rule));
+    } else if format.height.is_some() {
+        row.tr_pr.remove("height");
+        row.tr_pr.remove("heightRule");
+    }
+    if let Some(cant_split) = format.cant_split
+        && own_cant_split(row).unwrap_or(inherited) != cant_split
+    {
+        let mut original = match row.tr_pr.get("_originalFormatting") {
+            Some(Any::Map(original)) => original.as_ref().clone(),
+            _ => HashMap::new(),
+        };
+        if cant_split || inherited {
+            original.insert("cantSplit".to_owned(), Any::Bool(cant_split));
+        } else {
+            original.remove("cantSplit");
+        }
+        row.tr_pr
+            .insert("_originalFormatting".to_owned(), Any::Map(original.into()));
+    }
+}
+
 fn reset_cell_spans(mut cell: CellData) -> CellData {
     let source_story = Any::from(cell.story.as_str());
     cell.tc_pr
@@ -1327,6 +1476,32 @@ fn reset_cell_spans(mut cell: CellData) -> CellData {
     cell.tc_pr.remove("colwidth");
     cell.tc_pr.remove("cellMarker");
     cell.tc_pr.remove("_originalFormatting");
+    cell
+}
+
+/// A cell that an edit adds beside `source`: its look without the diagonals it draws,
+/// which cross out that one cell.
+fn added_cell(source: CellData) -> CellData {
+    let mut cell = reset_cell_spans(source);
+    let Some(Any::Map(borders)) = cell.tc_pr.get("borders") else {
+        return cell;
+    };
+    let drawn = |side: &&str| match borders.get(*side) {
+        Some(Any::Map(line)) => !matches!(
+            line.get("style"),
+            Some(Any::String(style)) if matches!(style.as_ref(), "none" | "nil")
+        ),
+        _ => false,
+    };
+    let diagonals: Vec<&str> = ["tl2br", "tr2bl"].into_iter().filter(drawn).collect();
+    if !diagonals.is_empty() {
+        let none = None;
+        merge_cell_borders(
+            &mut cell,
+            diagonals.into_iter().map(|side| (side, &none)),
+            false,
+        );
+    }
     cell
 }
 
@@ -1807,6 +1982,62 @@ fn ensure_grid(data: &mut TableData, columns: usize) {
     data.grid = vec![Any::Number(width); columns];
 }
 
+/// Adds the columns that the grid lacks and keeps the widths it has. The new ones share what is left
+/// of the table's width, or else are as wide as the others on average.
+fn complete_grid(data: &mut TableData, columns: usize) {
+    let known = data.grid.len();
+    if known >= columns {
+        return;
+    }
+    let taken: f64 = data
+        .grid
+        .iter()
+        .filter_map(|width| any_number(Some(width)))
+        .sum();
+    let twips = match data.tbl_pr.get("widthType") {
+        Some(Any::String(unit)) => unit.as_ref() == "dxa",
+        _ => true,
+    };
+    let width = any_number(data.tbl_pr.get("width"))
+        .filter(|_| twips)
+        .map(|table| (table - taken) / (columns - known) as f64)
+        .filter(|width| *width >= 1.0)
+        .or_else(|| (taken > 0.0).then(|| taken / known as f64))
+        .unwrap_or(9360.0 / columns as f64)
+        .floor()
+        .max(1.0);
+    data.grid.resize(columns, Any::Number(width));
+}
+
+/// Gives each cell the dxa width of the grid columns it spans, and each row that of those it skips
+/// when they differ from the grid `before`.
+fn refresh_cell_widths(
+    data: &mut TableData,
+    before: &[Any],
+    mut cell_anchors: Vec<CellAnchor>,
+) -> OpResult<()> {
+    for anchor in &mut cell_anchors {
+        let width: f64 = data.grid[anchor.column..anchor.column + anchor.colspan]
+            .iter()
+            .filter_map(|value| any_number(Some(value)))
+            .sum();
+        anchor
+            .cell
+            .tc_pr
+            .insert("width".to_owned(), Any::Number(width));
+        anchor
+            .cell
+            .tc_pr
+            .insert("widthType".to_owned(), Any::from("dxa"));
+    }
+    let ends = row_cell_ends(data.rows.len(), &cell_anchors);
+    for (row, end) in data.rows.iter_mut().zip(ends) {
+        refresh_omission_widths(row, end, before, &data.grid)?;
+    }
+    data.rows = reconstruct_rows(std::mem::take(&mut data.rows), cell_anchors)?;
+    Ok(())
+}
+
 fn receipt(
     locator: TableLocator,
     data: Option<&TableData>,
@@ -1922,6 +2153,30 @@ pub(crate) fn table_row_changes<T: ReadTxn>(story: &TextRef, txn: &T) -> Vec<Tab
     changes
 }
 
+/// The stories of the cells of each row of `table`.
+pub(crate) fn row_stories<T: ReadTxn>(table: &MapRef, txn: &T) -> Vec<Vec<String>> {
+    let Some(Out::Any(Any::Array(rows))) = table.get(txn, "rows") else {
+        return Vec::new();
+    };
+    let stories = |row: &Any| {
+        let Any::Map(row) = row else {
+            return Vec::new();
+        };
+        let Some(Any::Array(cells)) = row.get("cells") else {
+            return Vec::new();
+        };
+        let story = |cell: &Any| match cell {
+            Any::Map(cell) => match cell.get("story") {
+                Some(Any::String(story)) => Some(story.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        cells.iter().filter_map(story).collect()
+    };
+    rows.iter().map(stories).collect()
+}
+
 /// [`table_row_changes`] of the one embed `map` at story index `offset`, if it is a table.
 pub(crate) fn push_table_row_changes<T: ReadTxn>(
     map: &MapRef,
@@ -1947,11 +2202,12 @@ pub(crate) fn push_table_row_changes<T: ReadTxn>(
             TableRowChangeKind::TableDeletion,
         ),
     ] {
-        let revisions: Vec<(String, String, String)> = data
+        let (at, revisions): (Vec<usize>, Vec<(String, String, String)>) = data
             .rows
             .iter()
-            .filter_map(|row| row.tr_pr.get(key).and_then(row_revision_parts))
-            .collect();
+            .enumerate()
+            .filter_map(|(at, row)| Some((at, row.tr_pr.get(key).and_then(row_revision_parts)?)))
+            .unzip();
         let whole_table = revisions.len() == data.rows.len()
             && revisions
                 .first()
@@ -1964,10 +2220,11 @@ pub(crate) fn push_table_row_changes<T: ReadTxn>(
                 author,
                 date,
                 start: offset,
+                row: None,
             });
             continue;
         }
-        for (revision_id, author, date) in revisions {
+        for (row, (revision_id, author, date)) in at.into_iter().zip(revisions) {
             if changes.iter().any(|change: &TableRowChange| {
                 change.start == offset
                     && change.kind == row_kind
@@ -1981,6 +2238,7 @@ pub(crate) fn push_table_row_changes<T: ReadTxn>(
                 author,
                 date,
                 start: offset,
+                row: Some(row),
             });
         }
     }
@@ -2249,19 +2507,33 @@ impl EditingDoc {
         let revision = revision_id
             .as_ref()
             .map(|id| revision_value(id, &ctx.revision_author()));
-        let borders = default_cell_borders();
+        let source = self.source_metadata();
+        // A copy in a document without the style, or a peer without the file, has only the borders
+        // of the cells. Row and column edits keep those in place, so a style that draws its edges
+        // differently is not taken.
+        let style = source.as_deref().and_then(|source| {
+            let id = source.table_style_named("Table Grid")?;
+            Some((source.uniform_table_edge(&id)?, id))
+        });
+        let (edge, style) = match style {
+            Some((edge, id)) => (any_from_value(edge).map_err(invalid)?, Some(id)),
+            None => (default_edge(), None),
+        };
+        let sides = ["top", "bottom", "left", "right"];
+        let borders = to_any_map(sides.map(|side| (side.to_owned(), edge.clone())).into());
         let mut table_rows = Vec::with_capacity(rows as usize);
         for row in 0..rows as usize {
             let mut cells = Vec::with_capacity(columns as usize);
             for column in 0..columns as usize {
                 let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
                 let para_id = create_cell_story(self, &mut txn, &mut ids, &story_id)?;
+                let tc_pr = HashMap::from([
+                    ("rowspan".to_owned(), Any::Number(1.0)),
+                    ("colspan".to_owned(), Any::Number(1.0)),
+                    ("borders".to_owned(), borders.clone()),
+                ]);
                 cells.push(CellData {
-                    tc_pr: HashMap::from([
-                        ("rowspan".to_owned(), Any::Number(1.0)),
-                        ("colspan".to_owned(), Any::Number(1.0)),
-                        ("borders".to_owned(), borders.clone()),
-                    ]),
+                    tc_pr,
                     story: story_id.clone(),
                 });
                 created_story_ids.push(story_id);
@@ -2274,11 +2546,15 @@ impl EditingDoc {
             table_rows.push(RowData { tr_pr, cells });
         }
         let width = (9360.0 / columns as f64).floor().max(1.0);
+        let mut tbl_pr = HashMap::from([
+            ("width".to_owned(), Any::Number(9360.0)),
+            ("widthType".to_owned(), Any::from("dxa")),
+        ]);
+        if let Some(style) = style {
+            tbl_pr.insert("styleId".to_owned(), Any::from(style));
+        }
         let data = TableData {
-            tbl_pr: HashMap::from([
-                ("width".to_owned(), Any::Number(9360.0)),
-                ("widthType".to_owned(), Any::from("dxa")),
-            ]),
+            tbl_pr,
             grid: vec![Any::Number(width); columns as usize],
             rows: table_rows,
         };
@@ -2628,7 +2904,7 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row_slot, column, self.client_id());
-            let mut cell = reset_cell_spans(template);
+            let mut cell = added_cell(template);
             cell.story = story_id.clone();
             inserted_anchors.push(CellAnchor {
                 row: boundary,
@@ -2722,7 +2998,7 @@ impl EditingDoc {
                     story: String::new(),
                 });
             let story_id = fresh_cell_story(&mut used, &base, row, column_slot, self.client_id());
-            let mut cell = reset_cell_spans(template);
+            let mut cell = added_cell(template);
             cell.story = story_id.clone();
             inserted.push(CellAnchor {
                 row,
@@ -3115,7 +3391,7 @@ impl EditingDoc {
                     continue;
                 }
                 let story_id = fresh_cell_story(&mut used, &base, row, column, self.client_id());
-                let mut cell = reset_cell_spans(target.cell.clone());
+                let mut cell = added_cell(target.cell.clone());
                 cell.story = story_id.clone();
                 next_anchors.push(CellAnchor {
                     row,
@@ -3247,8 +3523,9 @@ impl EditingDoc {
     /// Merges the supplied border sides into every selected cell's
     /// `tcPr.borders`. `insideH`/`insideV` resolve per cell to the physical
     /// edges interior to the selection, the same mapping seeding uses to push
-    /// `tblBorders` down. An omitted side is left untouched, `style: "none"`
-    /// authors an explicit no-border, and JSON `null` drops the authored side.
+    /// `tblBorders` down. `tl2br`/`tr2bl` are the diagonals of each selected
+    /// cell. An omitted side is left untouched, `style: "none"` authors an
+    /// explicit no-border, and JSON `null` drops the authored side.
     pub fn set_cell_borders(
         &self,
         ctx: &EditCtx,
@@ -3262,6 +3539,12 @@ impl EditingDoc {
         let rect = checked_rect(&data, range)?;
         let selected = selected_anchors(&data, range)?;
         let (all, _) = anchors(&data)?;
+        // A new grid has a style but no look and no formatting from a file. Where it lacks a
+        // side, the style's line shows only to peers with the styles, so a dropped side draws none.
+        let dropped = (data.tbl_pr.contains_key("styleId")
+            && !data.tbl_pr.contains_key("look")
+            && !data.tbl_pr.contains_key("_originalFormatting"))
+        .then(|| to_any_map(HashMap::from([("style".to_owned(), Any::from("none"))])));
 
         let resolved: Vec<(&CellAnchor, Vec<(&'static str, Option<Any>)>)> = selected
             .iter()
@@ -3273,21 +3556,35 @@ impl EditingDoc {
                     anchor.column + anchor.colspan == rect.right,
                 )
                 .into_iter()
+                .chain([("tl2br", "tl2br"), ("tr2bl", "tr2bl")])
                 .filter_map(|(edge, source)| {
                     let value = borders.get(source)?;
-                    let keep = !matches!(value, Any::Null | Any::Undefined);
-                    Some((edge, keep.then(|| authored_border(value))))
+                    Some(match value {
+                        Any::Null | Any::Undefined => (edge, dropped.clone()),
+                        _ => (edge, Some(authored_border(value))),
+                    })
                 })
                 .collect();
                 (anchor, edges)
             })
             .collect();
 
-        for (anchor, edges) in &resolved {
+        let source = self.source_metadata();
+        let bidi = matches!(data.tbl_pr.get("bidi"), Some(Any::Bool(true)));
+        let mut write = |cell: &CellAnchor, edge: &'static str, value: &Option<Any>| {
+            let source = source.as_ref().filter(|_| edge == "bottom");
+            let opened = source.and_then(|source| source.opened_merge_bottom(&cell.cell.story));
+            let written = opened.map(|opened| Some(written_bottom(value.as_ref(), &opened)));
             merge_cell_borders(
-                &mut data.rows[anchor.row].cells[anchor.cell_index],
-                edges.iter().map(|(edge, value)| (*edge, value)),
+                &mut data.rows[cell.row].cells[cell.cell_index],
+                std::iter::once((edge, written.as_ref().unwrap_or(value))),
+                bidi,
             );
+        };
+        for (anchor, edges) in &resolved {
+            for (edge, value) in edges {
+                write(anchor, edge, value);
+            }
         }
 
         // Keep shared edges symmetric. A resolved edge is mirrored onto the
@@ -3295,7 +3592,7 @@ impl EditingDoc {
         // the selection.
         for (anchor, edges) in &resolved {
             for (edge, value) in edges {
-                let (facing, slots): (&str, Vec<(usize, usize)>) = match *edge {
+                let (facing, slots): (&'static str, Vec<(usize, usize)>) = match *edge {
                     "top" if anchor.row > 0 => (
                         "bottom",
                         (anchor.column..anchor.column + anchor.colspan)
@@ -3330,10 +3627,7 @@ impl EditingDoc {
                     if !neighbors.insert(neighbor.cell.story.clone()) {
                         continue;
                     }
-                    merge_cell_borders(
-                        &mut data.rows[neighbor.row].cells[neighbor.cell_index],
-                        std::iter::once((facing, value)),
-                    );
+                    write(neighbor, facing, value);
                 }
             }
         }
@@ -3359,30 +3653,62 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
-        let (mut cell_anchors, columns) = anchors(&data)?;
+        let (cell_anchors, columns) = anchors(&data)?;
         let column = at.column as usize;
         if column >= columns {
             return Err(invalid(format!("column {column} is outside the table")));
         }
+        let before = data.grid.clone();
         ensure_grid(&mut data, columns);
         data.grid[column] = Any::Number(width_twips);
-        for anchor in &mut cell_anchors {
-            let width: f64 = data.grid[anchor.column..anchor.column + anchor.colspan]
-                .iter()
-                .filter_map(|value| any_number(Some(value)))
-                .sum();
-            anchor
-                .cell
-                .tc_pr
-                .insert("width".to_owned(), Any::Number(width));
-            anchor
-                .cell
-                .tc_pr
-                .insert("widthType".to_owned(), Any::from("dxa"));
-        }
-        data.rows = reconstruct_rows(data.rows, cell_anchors)?;
+        refresh_cell_widths(&mut data, &before, cell_anchors)?;
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// Sets the widths in twips of the first grid columns as [`Self::set_column_width`] sets one,
+    /// and writes the table once. Changes nothing when it already has them.
+    pub fn set_column_widths(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        widths_twips: &[f64],
+    ) -> OpResult<TableReceipt> {
+        if widths_twips.is_empty()
+            || !widths_twips
+                .iter()
+                .all(|width| width.is_finite() && *width > 0.0)
+        {
+            return Err(OpError::InvalidFormatValue(
+                "column width must be a positive finite twip value".to_owned(),
+            ));
+        }
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        let mut data = read_table(&table, &txn)?;
+        let (cell_anchors, columns) = anchors(&data)?;
+        if widths_twips.len() > columns {
+            return Err(invalid(format!(
+                "{} widths do not fit {columns} columns",
+                widths_twips.len()
+            )));
+        }
+        let before = (data.grid.clone(), data.rows.clone());
+        complete_grid(&mut data, columns);
+        for (column, width) in data.grid.iter_mut().zip(widths_twips) {
+            *column = Any::Number(*width);
+        }
+        refresh_cell_widths(&mut data, &before.0, cell_anchors)?;
+        if (&data.grid, &data.rows) != (&before.0, &before.1) {
+            write_table(&mut txn, &table, &data);
+        }
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// Sets one row's height in twips and its `w:hRule`, `atLeast` or `exact`.
@@ -3416,6 +3742,169 @@ impl EditingDoc {
         row.tr_pr.insert("heightRule".to_owned(), Any::from(rule));
         write_table(&mut txn, &table, &data);
         receipt(locator, Some(&data), Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// The story of a table's first cell, which layout names the table by.
+    pub(crate) fn first_cell_story(&self, locator: &TableLocator) -> OpResult<Option<String>> {
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, locator)?;
+        let data = read_table(&table, &txn)?;
+        Ok(data
+            .rows
+            .iter()
+            .find_map(|row| row.cells.first())
+            .map(|cell| cell.story.clone()))
+    }
+
+    /// Whether the style of a table keeps each of the rows `first..=last` on one page. A row's own
+    /// setting comes first.
+    pub fn style_cant_split(
+        &self,
+        locator: &TableLocator,
+        first: u32,
+        last: u32,
+    ) -> OpResult<Vec<bool>> {
+        let source = self.source_metadata();
+        let txn = self.yrs_doc().transact();
+        let (_, table, _) = table_at(&txn, locator)?;
+        let payload = crate::unavailable_tables::table_payload(&table, &txn)
+            .ok_or(OpError::TableUnavailable)?;
+        let style_id = match &payload.tbl_pr {
+            Out::Any(Any::Map(properties)) => match properties.get("styleId") {
+                Some(Any::String(id)) => Some(id.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let count = match &payload.rows {
+            Out::Any(Any::Array(rows)) => rows.len(),
+            _ => 0,
+        };
+        let rows = first as usize..count.min((last as usize).saturating_add(1));
+        // The editor asks at every key in a table: rows are read only for a style that needs them.
+        if !source
+            .as_ref()
+            .is_some_and(|source| source.table_style_turns_on(style_id, "trPr", "cantSplit"))
+        {
+            return Ok(rows.map(|_| false).collect());
+        }
+        let data = read_table(&table, &txn)?;
+        let style = style_turning_on(source.as_deref(), &data, "trPr", "cantSplit");
+        Ok(rows
+            .map(|row| {
+                style
+                    .as_ref()
+                    .is_some_and(|style| style.turns_on("trPr", "cantSplit", row, 0, 1, 1))
+            })
+            .collect())
+    }
+
+    /// Formats rows of a table, each entry the rows `first..=last`, and writes the table once.
+    /// Changes nothing when they already have the format.
+    pub fn set_row_formats(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        formats: &[(u32, u32, RowFormat)],
+    ) -> OpResult<TableReceipt> {
+        for (_, _, format) in formats {
+            if let Some(RowHeight::AtLeast(value) | RowHeight::Exact(value)) = format.height
+                && !(value.is_finite() && value > 0.0)
+            {
+                return Err(OpError::InvalidFormatValue(
+                    "row height must be a positive finite twip value".to_owned(),
+                ));
+            }
+        }
+        let source = self.source_metadata();
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        let mut data = read_table(&table, &txn)?;
+        let style = if formats
+            .iter()
+            .any(|(.., format)| format.cant_split.is_some())
+        {
+            style_turning_on(source.as_deref(), &data, "trPr", "cantSplit")
+        } else {
+            None
+        };
+        let mut changed = false;
+        for (first, last, format) in formats {
+            let rows = data
+                .rows
+                .get_mut(*first as usize..=*last as usize)
+                .filter(|rows| !rows.is_empty())
+                .ok_or_else(|| invalid(format!("rows {first} to {last} are outside the table")))?;
+            for (index, row) in (*first as usize..).zip(rows) {
+                let before = row.tr_pr.clone();
+                let inherited = format.cant_split.is_some()
+                    && style
+                        .as_ref()
+                        .is_some_and(|style| style.turns_on("trPr", "cantSplit", index, 0, 1, 1));
+                format_row(row, format, inherited);
+                changed |= row.tr_pr != before;
+            }
+        }
+        if changed {
+            write_table(&mut txn, &table, &data);
+        }
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Repeats the first `count` rows at the top of every page the table runs
+    /// onto (`w:tblHeader`) and stops every other row repeating. A cell merged
+    /// down from these rows adds the rows it covers.
+    pub fn set_table_header_rows(
+        &self,
+        ctx: &EditCtx,
+        locator: &TableLocator,
+        count: u32,
+    ) -> OpResult<TableReceipt> {
+        let mut txn = self.transact_for(ctx);
+        let (_, table, _) = table_at(&txn, locator)?;
+        if crate::policy::Ownership::build(self, &txn)
+            .chain(&locator.story)
+            .is_ok_and(|chain| chain.iter().any(|owner| owner.content_locked()))
+        {
+            return Err(OpError::LockedSdt);
+        }
+        let mut data = read_table(&table, &txn)?;
+        let mut count = count as usize;
+        if count > data.rows.len() {
+            return Err(invalid(format!(
+                "{count} header rows exceed the table's {} rows",
+                data.rows.len()
+            )));
+        }
+        for anchor in anchors(&data)?.0 {
+            if anchor.row < count {
+                count = count.max(anchor.row + anchor.rowspan);
+            }
+        }
+        let mut changed = false;
+        for (index, row) in data.rows.iter_mut().enumerate() {
+            let header = index < count;
+            if matches!(row.tr_pr.get("isHeader"), Some(Any::Bool(true))) != header {
+                row.tr_pr.insert("isHeader".to_owned(), Any::Bool(header));
+                changed = true;
+            }
+        }
+        if changed {
+            write_rows(&mut txn, &table, &data);
+        }
+        receipt(
+            locator.clone(),
+            Some(&data),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// Sets the table-wide preferred width in twips (`tblPr.widthType = dxa`).
@@ -3482,6 +3971,7 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let (_, table, _) = table_at(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
+        let before = data.tbl_pr.clone();
         for (key, value) in patch {
             if matches!(value, Any::Null | Any::Undefined) {
                 data.tbl_pr.remove(key);
@@ -3489,10 +3979,16 @@ impl EditingDoc {
                 data.tbl_pr.insert(key.clone(), value.clone());
             }
         }
-        if matches!(data.tbl_pr.get("widthType"), Some(Any::String(kind)) if &**kind == "auto") {
+        let auto = |props: &HashMap<String, Any>| matches!(props.get("widthType"), Some(Any::String(kind)) if &**kind == "auto");
+        if auto(&data.tbl_pr) {
             data.tbl_pr.remove("width");
+            if let Some(width) = before.get("width").filter(|_| auto(&before)) {
+                data.tbl_pr.insert("width".to_owned(), width.clone());
+            }
         }
-        table.insert(&mut txn, "tblPr", to_any_map(data.tbl_pr.clone()));
+        if data.tbl_pr != before {
+            table.insert(&mut txn, "tblPr", to_any_map(data.tbl_pr.clone()));
+        }
         receipt(
             locator.clone(),
             Some(&data),
@@ -3583,6 +4079,171 @@ mod tests {
 
     fn cell(row: u32, column: u32) -> CellLoc {
         CellLoc::new("body", 0, row, column)
+    }
+
+    fn held_alone(cells: &[&str]) -> EditingDoc {
+        let cells: String = cells
+            .iter()
+            .map(|cell| format!("<w:tc><w:tcPr/>{cell}</w:tc>"))
+            .collect();
+        let body = format!(
+            "<w:p/><w:sdt><w:sdtContent><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr>{cells}</w:tr></w:tbl></w:sdtContent></w:sdt><w:p/>"
+        );
+        let doc = EditingDoc::new(84);
+        let bytes = crate::seed::fixture::Package::new(&body).bytes();
+        crate::seed_from_docx(&doc, &bytes).unwrap();
+        doc
+    }
+
+    #[test]
+    fn a_row_of_a_lone_table_has_its_change_listed_in_the_row() {
+        for below in [false, true] {
+            let doc = held_alone(&["<w:p/>"]);
+            let only = CellLoc::new("body:sdt0", 0, 0, 0);
+            let added = doc.insert_row(&suggesting(), &only, below).unwrap();
+            let listed = doc.list_revisions().unwrap();
+            assert_eq!(listed.len(), 1);
+            let place = &listed[0].change.range.start;
+            assert_eq!([place.story.as_str()], added.created_story_ids[..]);
+        }
+    }
+
+    #[test]
+    fn the_change_of_a_lone_table_has_its_place_again_after_an_undo() {
+        let nested = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl>";
+        for (cells, left) in [
+            (&[nested][..], &[][..]),
+            (&[nested, "<w:p/>"][..], &["body:sdt0:t0:r0c1"][..]),
+        ] {
+            let doc = held_alone(cells);
+            let row = TableRange::cell(CellLoc::new("body:sdt0", 0, 0, 0));
+            doc.delete_row(&suggesting(), &row).unwrap();
+            let places = || {
+                let listed = doc.list_revisions().unwrap().into_iter();
+                let places: Vec<_> = listed.map(|entry| entry.change.range.start).collect();
+                assert!(places.iter().all(|place| doc.locate(place).is_ok()));
+                places
+            };
+            let first = places();
+            assert_eq!(first.len(), 1);
+            let mut undo = doc.undo_manager();
+            doc.delete_table(&direct(), &TableLocator::new("body:sdt0:t0:r0c0", 0))
+                .unwrap();
+            let now = places();
+            let stories: Vec<_> = now.iter().map(|place| place.story.as_str()).collect();
+            assert_eq!(stories, left);
+            assert!(undo.undo());
+            assert_eq!(places(), first);
+        }
+    }
+
+    #[test]
+    fn the_change_of_a_whole_lone_table_is_listed_in_the_first_row_with_a_paragraph() {
+        let row = |content: &str| {
+            let deleted = r#"<w:del w:id="7" w:author="Lin" w:date="2025-03-04T05:06:07Z"/>"#;
+            format!("<w:tr><w:trPr>{deleted}</w:trPr><w:tc><w:tcPr/>{content}</w:tc></w:tr>")
+        };
+        let grid = "<w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>";
+        let nested = format!("<w:tbl>{grid}<w:tr><w:tc><w:tcPr/><w:p/></w:tc></w:tr></w:tbl>");
+        let rows = row(&nested) + &row("<w:p/>");
+        let body = format!(
+            "<w:p/><w:sdt><w:sdtContent><w:tbl>{grid}{rows}</w:tbl></w:sdtContent></w:sdt><w:p/>"
+        );
+        let doc = EditingDoc::new(85);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        doc.delete_table(&direct(), &TableLocator::new("body:sdt0:t0:r0c0", 0))
+            .unwrap();
+        let listed = doc.list_revisions().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].change.kind, crate::ChangeKind::TableDeletion);
+        assert_eq!(listed[0].change.range.start.story, "body:sdt0:t0:r1c0");
+    }
+
+    #[test]
+    fn a_row_of_a_lone_table_merged_into_the_row_above_has_its_change_listed_there() {
+        let doc = held_alone(&["<w:p/>"]);
+        let at = |row| CellLoc::new("body:sdt0", 0, row, 0);
+        doc.insert_row(&suggesting(), &at(0), true).unwrap();
+        doc.merge_cells(&direct(), &TableRange::new(at(0), at(1)))
+            .unwrap();
+        let listed = doc.list_revisions().unwrap();
+        assert_eq!(listed.len(), 1);
+        let place = &listed[0].change.range.start;
+        assert!(doc.locate(place).is_ok());
+        assert_eq!(place.story, "body:sdt0:t0:r0c0");
+    }
+
+    #[test]
+    fn the_place_of_a_lone_tables_change_follows_the_paragraphs_of_its_cell() {
+        let mark = r#"<w:pPr><w:rPr><w:del w:id="5" w:author="Lin" w:date="2025-03-04T05:06:07Z"/></w:rPr></w:pPr>"#;
+        let two = format!("<w:p>{mark}<w:r><w:t>One</w:t></w:r></w:p><w:p/>");
+        let doc = held_alone(&[&two]);
+        let lone = TableLocator::new("body:sdt0", 0);
+        let row = TableRange::cell(CellLoc::new(&lone.story, 0, 0, 0));
+        doc.delete_row(&suggesting(), &row).unwrap();
+        let place = |doc: &EditingDoc| {
+            let listed = doc.list_revisions().unwrap();
+            let of_table = listed.iter().find(|entry| entry.story == lone.story);
+            of_table.unwrap().change.range.start.clone()
+        };
+        let first = place(&doc);
+        assert!(doc.locate(&first).is_ok());
+        let mut undo = doc.undo_manager();
+        let joined = crate::ChangeTarget::Revision("5".to_owned());
+        doc.accept_change(&direct(), &joined).unwrap();
+        assert!(doc.locate(&place(&doc)).is_ok());
+        assert!(undo.undo());
+        assert_eq!(place(&doc), first);
+    }
+
+    #[test]
+    fn a_tracked_row_of_a_table_alone_in_a_content_control_is_listed() {
+        let row = |marks: &str, content: &str| {
+            format!("<w:tr><w:trPr>{marks}</w:trPr><w:tc><w:tcPr/>{content}</w:tc></w:tr>")
+        };
+        let deleted = r#"<w:del w:id="7" w:author="Lin" w:date="2025-03-04T05:06:07Z"/>"#;
+        let held = |rows: String| {
+            format!(
+                "<w:sdt><w:sdtContent><w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{rows}</w:tbl></w:sdtContent></w:sdt>"
+            )
+        };
+        let control = "<w:sdt><w:sdtContent><w:p/></w:sdtContent></w:sdt>".to_owned();
+        for content in [
+            "<w:p/>".to_owned(),
+            control.clone(),
+            held(row("", &control)),
+        ] {
+            let table = held(row(deleted, &content) + &row("", &content));
+            let body = format!("<w:p/>{table}<w:p/>");
+            let doc = EditingDoc::new(82);
+            let bytes = crate::seed::fixture::Package::new(&body).bytes();
+            crate::seed_from_docx(&doc, &bytes).unwrap();
+            let listed = doc.list_revisions().unwrap();
+            assert_eq!(listed.len(), 1, "{content}");
+            assert_eq!(listed[0].change.author, "Lin");
+            let place = &listed[0].change.range.start;
+            assert!(doc.locate(place).is_ok(), "{content}: {place:?}");
+        }
+    }
+
+    #[test]
+    fn a_suggested_row_deletion_in_a_table_alone_in_a_cell_is_listed_and_rejected() {
+        let inner = "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc>{inner}</w:tc></w:tr></w:tbl><w:p/>"
+        );
+        let doc = EditingDoc::new(83);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let row = TableRange::cell(CellLoc::new("body:t0:r0c0", 0, 0, 0));
+        let marked = doc.delete_row(&suggesting(), &row).unwrap();
+        let listed = doc.list_revisions().unwrap();
+        assert_eq!(listed.len(), 1);
+        let place = &listed[0].change.range;
+        assert_eq!(place.start.story, "body:t0:r0c0:t0:r0c0");
+        assert_eq!(place.start, place.end);
+        let target = crate::ChangeTarget::Revision(marked.revision_ids[0].clone());
+        doc.reject_change(&direct(), &target).unwrap();
+        assert!(doc.list_revisions().unwrap().is_empty());
     }
 
     #[test]
@@ -3888,6 +4549,32 @@ mod tests {
             row_properties_xml(&doc, 1),
             r#"<w:trPr><w:gridBefore w:val="1"/></w:trPr>"#
         );
+    }
+
+    #[test]
+    fn a_column_width_leaves_the_stated_width_of_other_skipped_columns() {
+        let tc = "<w:tc><w:tcPr/><w:p/></w:tc>";
+        let skips = r#"<w:gridBefore w:val="1"/><w:wBefore w:w="1250" w:type="pct"/>"#;
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr><w:tr><w:trPr>{skips}</w:trPr>{}</w:tr></w:tbl>",
+            r#"<w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/>"#,
+            tc.repeat(3),
+            tc.repeat(2),
+        );
+        let doc = EditingDoc::new(77);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let stated = |doc: &EditingDoc| row_properties_xml(doc, 1);
+        doc.set_column_width(&direct(), &cell(0, 1), 3500.0)
+            .unwrap();
+        doc.set_column_width(&direct(), &cell(0, 2), 2500.0)
+            .unwrap();
+        let locator = TableLocator::new("body", 0);
+        doc.set_column_widths(&direct(), &locator, &[2000.0, 3000.0, 3000.0])
+            .unwrap();
+        assert_eq!(stated(&doc), format!("<w:trPr>{skips}</w:trPr>"));
+        doc.set_column_width(&direct(), &cell(0, 0), 2400.0)
+            .unwrap();
+        assert!(stated(&doc).contains(r#"<w:wBefore w:w="2400" w:type="dxa"/>"#));
     }
 
     #[test]
@@ -4586,6 +5273,257 @@ mod tests {
     }
 
     #[test]
+    fn set_column_widths_leaves_what_setting_each_column_does_in_one_update() {
+        let (each, all) = (seed_table(), seed_table());
+        let table = TableLocator::new("body", 0);
+        let updates = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = updates.clone();
+        let _observer = all
+            .yrs_doc()
+            .observe_update_v1(move |_, _| seen.set(seen.get() + 1))
+            .unwrap();
+        let columns = table_value(&all).1.as_array().unwrap().len();
+        let widths: Vec<f64> = (0..columns).map(|column| 900.0 + column as f64).collect();
+        for (column, width) in widths.iter().enumerate() {
+            each.set_column_width(&direct(), &cell(0, column as u32), *width)
+                .unwrap();
+        }
+        all.set_column_widths(&direct(), &table, &widths).unwrap();
+        assert_eq!(updates.get(), 1);
+        assert_eq!(table_value(&all), table_value(&each));
+        all.set_column_widths(&direct(), &table, &widths).unwrap();
+        assert_eq!(updates.get(), 1, "the same widths again");
+        for bad in [vec![900.0; columns + 1], Vec::new()] {
+            assert!(all.set_column_widths(&direct(), &table, &bad).is_err());
+        }
+        for bad in [0.0, f64::NAN] {
+            let widths = vec![bad; columns];
+            assert!(all.set_column_widths(&direct(), &table, &widths).is_err());
+        }
+        assert_eq!(updates.get(), 1);
+        all.set_column_widths(&direct(), &table, &[700.0]).unwrap();
+        let grid = table_value(&all).1;
+        assert_eq!(grid[0].as_f64(), Some(700.0));
+        assert_eq!(grid[1].as_f64(), Some(widths[1]));
+    }
+
+    #[test]
+    fn widths_for_the_first_columns_leave_the_later_ones_as_they_are() {
+        let row = "<w:tc><w:p/></w:tc>".repeat(3);
+        let body = format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"4500\" w:type=\"dxa\"/></w:tblPr><w:tr>{row}</w:tr></w:tbl>"
+        );
+        let table = TableLocator::new("body", 0);
+        for (stored, wide, unit, expected) in [
+            (vec![], 4500.0, "dxa", [700, 1500, 1500]),
+            (vec![1000.0, 2500.0], 4500.0, "dxa", [700, 2500, 1000]),
+            (vec![1000.0, 2500.0], 3000.0, "dxa", [700, 2500, 1750]),
+            (vec![1000.0, 2500.0, 400.0], 4500.0, "dxa", [700, 2500, 400]),
+            (vec![1000.0, 2500.0], 5000.0, "pct", [700, 2500, 1750]),
+            (vec![], 5000.0, "pct", [700, 3120, 3120]),
+        ] {
+            let doc = EditingDoc::new(74);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            {
+                let mut txn = doc.transact_for(&direct());
+                let (_, node, _) = table_at(&txn, &table).unwrap();
+                let mut data = read_table(&node, &txn).unwrap();
+                data.grid = stored.into_iter().map(Any::Number).collect();
+                data.tbl_pr.insert("width".to_owned(), Any::Number(wide));
+                data.tbl_pr.insert("widthType".to_owned(), Any::from(unit));
+                write_table(&mut txn, &node, &data);
+            }
+            doc.set_column_widths(&direct(), &table, &[700.0]).unwrap();
+            let value = table_value(&doc);
+            assert_eq!(value.1, serde_json::json!(expected));
+            for (column, width) in expected.into_iter().enumerate() {
+                let cell = &value.2[0]["cells"][column];
+                assert_eq!(cell["tcPr"]["width"], f64::from(width));
+            }
+        }
+    }
+
+    #[test]
+    fn setting_column_widths_gives_skipped_columns_their_new_widths() {
+        for (before, after, cells) in [(1, 0, 3), (0, 1, 3), (1, 1, 2), (0, 2, 2), (0, 0, 4)] {
+            let doc = offset_table(before, after, cells);
+            let table = TableLocator::new("body", 0);
+            doc.set_column_widths(&direct(), &table, &[100.0, 200.0, 300.0, 400.0])
+                .unwrap();
+            let trailing = [0, 400, 700][after];
+            assert_eq!(
+                row_properties_xml(&doc, 1),
+                offset_xml(before, after, 100, trailing)
+            );
+            for column in [0, 3] {
+                doc.set_column_width(&direct(), &cell(0, column), 500.0)
+                    .unwrap();
+            }
+            let trailing = [0, 500, 800][after];
+            assert_eq!(
+                row_properties_xml(&doc, 1),
+                offset_xml(before, after, 500, trailing)
+            );
+        }
+    }
+
+    #[test]
+    fn set_row_formats_changes_only_the_given_rows_and_properties() {
+        let doc = seed_table();
+        let table = TableLocator::new("body", 0);
+        let set = |first, last, format: Value| {
+            let format: RowFormat = serde_json::from_value(format).unwrap();
+            doc.set_row_formats(&direct(), &table, &[(first, last, format)])
+        };
+        let before = table_value(&doc);
+        set(
+            1,
+            1,
+            serde_json::json!({"height": {"exact": 500}, "cantSplit": true}),
+        )
+        .unwrap();
+        let (tbl_pr, grid, rows) = table_value(&doc);
+        assert_eq!((&tbl_pr, &grid), (&before.0, &before.1));
+        assert_eq!(rows[0], before.2[0]);
+        assert_eq!(rows[1]["trPr"]["height"].as_f64(), Some(500.0));
+        assert_eq!(rows[1]["trPr"]["heightRule"], "exact");
+        assert_eq!(rows[1]["trPr"]["_originalFormatting"]["cantSplit"], true);
+        set(0, 1, serde_json::json!({"height": "auto"})).unwrap();
+        let (_, _, rows) = table_value(&doc);
+        for row in rows.as_array().unwrap() {
+            assert!(row["trPr"].get("height").is_none());
+            assert!(row["trPr"].get("heightRule").is_none());
+        }
+        assert_eq!(rows[1]["trPr"]["_originalFormatting"]["cantSplit"], true);
+        set(1, 1, serde_json::json!({"cantSplit": false})).unwrap();
+        let (_, _, rows) = table_value(&doc);
+        assert!(
+            rows[1]["trPr"]["_originalFormatting"]
+                .get("cantSplit")
+                .is_none()
+        );
+        for (first, last, format) in [
+            (0, 99, serde_json::json!({"cantSplit": true})),
+            (1, 0, serde_json::json!({"cantSplit": true})),
+            (0, 0, serde_json::json!({"height": {"atLeast": 0}})),
+        ] {
+            assert!(set(first, last, format).is_err());
+        }
+        assert_eq!(table_value(&doc).2, rows);
+        let split = RowFormat {
+            height: None,
+            cant_split: Some(true),
+        };
+        assert!(
+            doc.set_row_formats(&direct(), &table, &[(0, 0, split.clone()), (9, 9, split)])
+                .is_err()
+        );
+        assert_eq!(table_value(&doc).2, rows);
+        let version = doc.yrs_doc().transact().state_vector();
+        set(
+            1,
+            1,
+            serde_json::json!({"height": "auto", "cantSplit": false}),
+        )
+        .unwrap();
+        assert_eq!(doc.yrs_doc().transact().state_vector(), version);
+    }
+
+    #[test]
+    fn set_table_header_rows_marks_only_the_leading_rows() {
+        let doc = seed_table();
+        let table = TableLocator::new("body", 0);
+        let headers = |doc: &EditingDoc| {
+            let (_, _, rows) = table_value(doc);
+            [0, 1].map(|row: usize| rows[row]["trPr"]["isHeader"] == true)
+        };
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert_eq!(headers(&doc), [true, false]);
+        let state = doc.encode_state_as_update_v1();
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert_eq!(doc.encode_state_as_update_v1(), state);
+        doc.set_table_header_rows(&direct(), &table, 2).unwrap();
+        assert_eq!(headers(&doc), [true, true]);
+        assert!(doc.set_table_header_rows(&direct(), &table, 3).is_err());
+        doc.set_table_header_rows(&direct(), &table, 0).unwrap();
+        assert_eq!(headers(&doc), [false, false]);
+
+        doc.merge_cells(&direct(), &TableRange::new(cell(0, 0), cell(1, 0)))
+            .unwrap();
+        doc.set_table_header_rows(&direct(), &table, 1).unwrap();
+        assert_eq!(headers(&doc), [true, true]);
+        doc.set_table_header_rows(&direct(), &table, 0).unwrap();
+        assert_eq!(headers(&doc), [false, false]);
+    }
+
+    #[test]
+    fn set_table_header_rows_keeps_a_colleagues_table_properties() {
+        let baseline = seed_table();
+        let state = baseline.encode_state_as_update_v1();
+        let table = TableLocator::new("body", 0);
+        for (rows_id, props_id) in [(72, 99), (99, 72)] {
+            let rows_peer = EditingDoc::new(rows_id);
+            rows_peer.apply_update_v1(&state).unwrap();
+            let props_peer = EditingDoc::new(props_id);
+            props_peer.apply_update_v1(&state).unwrap();
+            rows_peer
+                .set_table_header_rows(&direct(), &table, 1)
+                .unwrap();
+            props_peer
+                .set_table_properties(
+                    &direct(),
+                    &table,
+                    &HashMap::from([("justification".to_owned(), Any::from("center"))]),
+                )
+                .unwrap();
+            let from_rows = rows_peer.encode_state_as_update_v1();
+            let from_props = props_peer.encode_state_as_update_v1();
+            rows_peer.apply_update_v1(&from_props).unwrap();
+            props_peer.apply_update_v1(&from_rows).unwrap();
+            for doc in [&rows_peer, &props_peer] {
+                let (tbl_pr, _, rows) = table_value(doc);
+                assert_eq!(tbl_pr["justification"], "center");
+                assert_eq!(rows[0]["trPr"]["isHeader"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn set_table_header_rows_refuses_a_table_in_a_locked_control() {
+        for (lock, refused) in [
+            ("contentLocked", true),
+            ("sdtContentLocked", true),
+            ("sdtLocked", false),
+        ] {
+            let doc = seed_table();
+            doc.create_story("body:sdt0", "", "Normal", "left").unwrap();
+            let held = doc
+                .insert_table(&direct(), Position::new("body:sdt0", 0), 2, 2)
+                .unwrap()
+                .table;
+            doc.apply_raw_ops(
+                "body",
+                vec![RawOp::InsertEmbed {
+                    index: 0,
+                    kind: "blockSdt".to_owned(),
+                    payload: vec![
+                        ("story".to_owned(), Any::from("body:sdt0")),
+                        ("lock".to_owned(), Any::from(lock)),
+                    ],
+                    attrs: Default::default(),
+                }],
+                &direct(),
+            )
+            .unwrap();
+            let state = doc.encode_state_as_update_v1();
+            let result = doc.set_table_header_rows(&direct(), &held, 1);
+            assert_eq!(result.is_err(), refused, "{lock}");
+            assert_eq!(doc.encode_state_as_update_v1() == state, refused, "{lock}");
+        }
+    }
+
+    #[test]
     fn set_table_properties_does_not_rewrite_rows_or_grid() {
         let baseline = seed_table();
         let state = baseline.encode_state_as_update_v1();
@@ -4886,6 +5824,108 @@ mod tests {
             }
         }
         assert_eq!(rule_counts(&doc), (6, 6));
+    }
+
+    /// The painted rules that are neither horizontal nor vertical.
+    fn slanted(doc: &EditingDoc) -> Vec<(f64, f64, f64, f64, String)> {
+        rules(doc)
+            .into_iter()
+            .filter(|rule| rule.0 != rule.2 && rule.1 != rule.3)
+            .collect()
+    }
+
+    #[test]
+    fn diagonal_borders_stay_in_the_cell_and_paint_corner_to_corner() {
+        let doc = grid_table();
+        let first = TableRange::cell(cell(0, 0));
+        for (side, falls_right) in [("tl2br", true), ("tr2bl", false)] {
+            doc.set_cell_borders(&direct(), &first, &sides(&[side], &line("FF0000")))
+                .unwrap();
+            let (_, _, rows) = table_value(&doc);
+            assert_eq!(
+                rows[0]["cells"][0]["tcPr"]["borders"][side]["style"],
+                "single"
+            );
+            for (row, column) in [(0, 1), (1, 0), (1, 1)] {
+                assert!(rows[row]["cells"][column]["tcPr"]["borders"][side].is_null());
+            }
+            let painted = slanted(&doc);
+            assert_eq!(painted.len(), 1, "{painted:?}");
+            assert!(painted[0].1 < painted[0].3);
+            assert_eq!(painted[0].0 < painted[0].2, falls_right);
+            assert_eq!(rule_counts(&doc), (6, 6));
+            doc.set_cell_borders(&direct(), &first, &sides(&[side], &Any::Null))
+                .unwrap();
+            assert!(slanted(&doc).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_diagonal_survives_other_border_and_shading_changes() {
+        let doc = grid_table();
+        let first = TableRange::cell(cell(0, 0));
+        doc.set_cell_borders(&direct(), &first, &sides(&["tl2br"], &line("FF0000")))
+            .unwrap();
+        let before = slanted(&doc);
+        assert_eq!(before.len(), 1);
+        doc.set_cell_borders(&direct(), &whole_table(), &sides(ALL, &line("0000FF")))
+            .unwrap();
+        doc.set_cell_shading(&direct(), &first, Some("AABBCC"))
+            .unwrap();
+        assert_eq!(slanted(&doc), before);
+    }
+
+    #[test]
+    fn a_cell_added_beside_a_diagonal_has_the_other_sides_only() {
+        let first = TableRange::cell(cell(0, 0));
+        for (edit, added) in [
+            ("row below", (1, 0)),
+            ("row above", (0, 0)),
+            ("column", (0, 1)),
+            ("split", (0, 1)),
+        ] {
+            let doc = grid_table();
+            let both = sides(&["tl2br", "tr2bl"], &line("FF0000"));
+            doc.set_cell_borders(&direct(), &first, &both).unwrap();
+            let receipt = match edit {
+                "row below" => doc.insert_row(&direct(), &cell(0, 0), true),
+                "row above" => doc.insert_row(&direct(), &cell(0, 0), false),
+                "column" => doc.insert_column(&direct(), &cell(0, 0), true),
+                _ => doc.split_cell_grid(&direct(), &cell(0, 0), Some(2), Some(2)),
+            };
+            receipt.unwrap();
+            let (_, _, rows) = table_value(&doc);
+            let crossed = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|row| row["cells"].as_array().unwrap())
+                .map(|cell| &cell["tcPr"]["borders"])
+                .filter(|borders| !borders["tl2br"].is_null() || !borders["tr2bl"].is_null())
+                .count();
+            assert_eq!(crossed, 1, "{edit}");
+            assert_eq!(slanted(&doc).len(), 2, "{edit}");
+            let others = edges(&doc, added.0, added.1);
+            assert_eq!(others, authored(["single"; 4]), "{edit}");
+        }
+    }
+
+    #[test]
+    fn a_row_without_a_height_paints_no_diagonal() {
+        let red = |hidden: &str| {
+            let side = r#"w:val="single" w:sz="4" w:color="FF0000""#;
+            let body = format!(
+                "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:tcPr>\
+                 <w:tcBorders><w:tl2br {side}/><w:tr2bl {side}/></w:tcBorders>{hidden}</w:tcPr>\
+                 <w:p/></w:tc></w:tr></w:tbl>"
+            );
+            let doc = EditingDoc::new(76);
+            let bytes = crate::seed::fixture::Package::new(&body).bytes();
+            crate::seed_from_docx(&doc, &bytes).unwrap();
+            rules(&doc).iter().filter(|r| r.4 == "#FF0000").count()
+        };
+        assert_eq!(red(""), 2);
+        assert_eq!(red("<w:hideMark/>"), 0);
     }
 
     #[test]

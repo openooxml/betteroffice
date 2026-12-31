@@ -11,7 +11,7 @@ import { DEFAULT_COMPATIBILITY_FLAGS } from '../docx/settingsParser';
 import { preloadEditWasm } from './wasm/index';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { createResidentEngineSession } from './residentEngineSession';
+import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import * as projectionModule from './yrsToDocument';
 import * as facadeModule from './yrsSessionFacade';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
@@ -53,7 +53,7 @@ beforeAll(async () => {
   startWorker = await residentWorkerFactory();
 }, 30_000);
 
-function syntheticDocument(headersFooters = false, notes = false, controls = false, bodyXml?: string, sectPr?: string, commentsXml?: string, commentsExtendedXml?: string, imageMedia = false, headerXml?: string): Uint8Array {
+function syntheticDocument(headersFooters = false, notes: boolean | string = false, controls = false, bodyXml?: string, sectPr?: string, commentsXml?: string, commentsExtendedXml?: string, imageMedia = false, headerXml?: string): Uint8Array {
   const parts = new Map<string, Uint8Array>();
   parts.set('[Content_Types].xml', toBytes(
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
@@ -84,6 +84,7 @@ function syntheticDocument(headersFooters = false, notes = false, controls = fal
       '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header.xml"/><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer.xml"/></Relationships>'
     ));
     parts.set('word/header.xml', toBytes(headerXml ?? '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>H</w:t></w:r></w:p></w:hdr>'));
+    if (imageMedia) parts.set('word/_rels/header.xml.rels', toBytes('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/picture.png"/></Relationships>'));
     parts.set('word/footer.xml', toBytes('<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>F</w:t></w:r></w:p></w:ftr>'));
   }
   if (notes) {
@@ -92,7 +93,8 @@ function syntheticDocument(headersFooters = false, notes = false, controls = fal
     const relationships = parts.get('word/_rels/document.xml.rels');
     const xml = relationships ? new TextDecoder().decode(relationships) : '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
     parts.set('word/_rels/document.xml.rels', toBytes(xml.replace('</Relationships>', '<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/></Relationships>')));
-    parts.set('word/footnotes.xml', toBytes('<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>'));
+    parts.set('word/footnotes.xml', toBytes('<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      (typeof notes === 'string' ? notes : '<w:footnote w:id="1"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote>') + '</w:footnotes>'));
   }
   if (commentsXml) {
     parts.set('[Content_Types].xml', toBytes(new TextDecoder().decode(parts.get('[Content_Types].xml')!).replace('</Types>',
@@ -114,7 +116,7 @@ function syntheticDocument(headersFooters = false, notes = false, controls = fal
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
-export async function openWorker(options: { source?: 'bytes' | 'parsed'; collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string;
+export async function openWorker(options: { source?: 'bytes' | 'parsed' | 'notes unread' | 'without its file'; collaboration?: boolean; headersFooters?: boolean; layoutWithRegions?: boolean; notes?: boolean | string; controls?: boolean; propertyImages?: boolean; objects?: boolean; imageMedia?: boolean; bodyXml?: string; sectPr?: string; comments?: string; displayWindow?: [number, number]; factory?: typeof startWorker; prepare?: (engine: Awaited<ReturnType<typeof createResidentEngineSession>>) => { story: string; paraId: string; offset: number }; commentsXml?: string; commentsExtendedXml?: string; headerXml?: string;
   /** Also registers a Noto Sans KR subset: Liberation Sans falls back to it, and `Noto Sans KR` names it. */
   korean?: boolean;
   /** With `korean`, also a Dotum view of that subset (Dotum's line metrics), which `돋움` names. */
@@ -124,9 +126,10 @@ export async function openWorker(options: { source?: 'bytes' | 'parsed'; collabo
   try {
     const bytes = syntheticDocument(options.headersFooters, options.notes, options.controls, options.bodyXml, options.sectPr, options.commentsXml ?? options.comments, options.commentsExtendedXml, options.imageMedia, options.headerXml);
     if (client instanceof DocxSourceWorkerClient) {
-      const source = options.source === 'parsed'
-        ? { document: await parseDocx(bytes, { preloadFonts: false }) }
-        : { bytes };
+      const parsed = options.source && options.source !== 'bytes' &&
+        await parseDocx(bytes, { preloadFonts: false, parseNotes: options.source !== 'notes unread' });
+      if (parsed && options.source === 'without its file') delete parsed.originalBuffer;
+      const source = parsed ? { document: parsed } : { bytes };
       await client.openSource({ ...source, ...(options.collaboration ? { collaboration: { clientId: 8301 } } : {}) });
     } else await client.open(bytes, { generation: 'd1-command-worker' });
     const engine = worker.sessions[0]!;
@@ -156,7 +159,7 @@ export async function openWorker(options: { source?: 'bytes' | 'parsed'; collabo
       },
     };
     let layoutInput = JSON.stringify({ ...JSON.parse(LAYOUT), measurement });
-    if (options.notes) layoutInput = JSON.stringify({ ...JSON.parse(layoutInput), notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] } });
+    if (options.notes === true) layoutInput = JSON.stringify({ ...JSON.parse(layoutInput), notes: { contents: [{ id: 1, noteKind: 'footnote', height: 0 }] } });
     let extras = JSON.stringify({ fontChains: { ...measurement.fontChains, 'calibri|0|0': [fontId] } });
     if (options.headersFooters) {
       layoutInput = JSON.stringify({ ...JSON.parse(layoutInput), regions: { sections: [{
@@ -363,10 +366,8 @@ test('a drag selection step transfers no page bitmap', async () => {
   } finally { client.destroy(); }
 }, TIMEOUT);
 
-test('drag selection steps feed the query engine an unchanged page at most once and an edited page again', async () => {
-  const texts = ['Alpha beta gamma', 'Second paragraph', 'Third paragraph', 'Fourth paragraph'];
-  const { client, engine } = await openWorker({ bodyXml: texts.map((text, index) =>
-    `<w:p w14:paraId="0000000${index + 1}"><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
+/** Records in `fed` the index of every page whose content the query engine is given to parse, by a stored list or with a question. */
+async function recordFedPages() {
   const queryEngine = await loadRustDisplayListQueryEngine();
   const { openDisplayList, updateDisplayList } = queryEngine;
   const fed: number[] = [];
@@ -381,6 +382,65 @@ test('drag selection steps feed the query engine an unchanged page at most once 
     feed((JSON.parse(json) as { replace?: [number, { primitives?: unknown[] }][] }).replace ?? []);
     updateDisplayList!.call(queryEngine, handle, json);
   };
+  // Without a stored list, a question takes the whole list along.
+  const { hitTestRegionsJson, verticalMoveJson, rangeRectsJson, rangeRectsOnPagesJson, rangeRectsRegionJson } = queryEngine;
+  const whole = { hitTestRegionsJson, verticalMoveJson, rangeRectsJson, rangeRectsOnPagesJson, rangeRectsRegionJson };
+  for (const [name, ask] of Object.entries(whole)) {
+    Object.assign(queryEngine, { [name]: (json: string, ...args: unknown[]) => {
+      feed((JSON.parse(json) as { pages: { primitives?: unknown[] }[] }).pages.map((page, index) => [index, page]));
+      return (ask as (...all: unknown[]) => string).call(queryEngine, json, ...args);
+    } });
+  }
+  return { fed, restore: () => Object.assign(queryEngine, { openDisplayList, updateDisplayList, ...whole }) };
+}
+
+test('arrow keys and typing send no page back into the engine that drew it', async () => {
+  const texts = ['Alpha beta gamma', 'Second paragraph', 'Third paragraph', 'Fourth paragraph'];
+  const { client, engine } = await openWorker({ bodyXml: texts.map((text, index) =>
+    `<w:p w14:paraId="0000000${index + 1}"><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
+  const { fed, restore } = await recordFedPages();
+  try {
+    const spans = engine.geometryReader.paragraphSpans('body');
+    const start = { story: 'body', paraId: spans[0]!.paraId, offset: 2 };
+    await editWithFrame(client, intent(1, 0, 'select', { selection: { anchor: start, focus: start } }));
+    let seq = 1;
+    let version = 0;
+    /** Moves down, right, up and left, then the same with the selection held; ends in the paragraph it began in. */
+    const round = async () => {
+      let selection: DocxCommandAck['selection'];
+      for (const extend of [false, true]) {
+        for (const [unit, direction, paragraph] of [
+          ['line', 'down', 1], ['character', 'forward', 1], ['line', 'up', 0], ['character', 'backward', 0],
+        ] as const) {
+          const ack = await editWithFrame(client, intent(seq += 1, version, 'navigate', unit === 'line'
+            ? { unit, direction, extend, goalX: 110 } : { unit, direction, extend }));
+          expect(ack.outcomes[0]?.status, `${unit} ${direction}`).not.toBe('refused');
+          selection = ack.selection;
+          expect(selection!.focus.paraId, `${unit} ${direction}`).toBe(spans[paragraph]!.paraId);
+        }
+      }
+      return selection!;
+    };
+    await round();
+    const selection = await round();
+    expect(fed, 'pages sent by the arrow keys').toEqual([]);
+    const at = selection.focus;
+    const typed = await client.edit(intent(seq += 1, version, 'insertText', { text: 'X', selection: { anchor: at, focus: at } }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    version = typed.version;
+    await round();
+    expect(fed, 'pages sent after the edit').toEqual([]);
+  } finally {
+    restore();
+    client.destroy();
+  }
+}, TIMEOUT);
+
+test('a drag selection sends no page back into the engine that drew it, before and after an edit', async () => {
+  const texts = ['Alpha beta gamma', 'Second paragraph', 'Third paragraph', 'Fourth paragraph'];
+  const { client, engine } = await openWorker({ bodyXml: texts.map((text, index) =>
+    `<w:p w14:paraId="0000000${index + 1}"><w:r><w:t>${text}</w:t></w:r></w:p>`).join('') });
+  const { fed, restore } = await recordFedPages();
   try {
     const spans = engine.geometryReader.paragraphSpans('body');
     const whole = await editWithFrame(client, intent(1, 0, 'select', { selection: {
@@ -403,30 +463,21 @@ test('drag selection steps feed the query engine an unchanged page at most once 
       frame = ack.frame!;
       return ack;
     };
-    const timesFed = () => {
-      const counts = new Map<number, number>();
-      for (const index of fed) counts.set(index, (counts.get(index) ?? 0) + 1);
-      return counts;
-    };
-    fed.length = 0;
     const steps: ['selectPoint' | 'extendSelection', number, number][] = [
       ['selectPoint', 0, 0.2], ['extendSelection', 0, 0.6], ['extendSelection', 1, 0.5],
       ['extendSelection', 2, 0.5], ['extendSelection', 3, 0.8], ['extendSelection', 3, 0.3],
     ];
     for (const [index, [kind, row, fraction]] of steps.entries()) await step(2 + index, kind, row, fraction);
-    expect([...timesFed()].filter(([, times]) => times > 1), 'pages fed more than once during the drag').toEqual([]);
     const pressed = await step(8, 'selectPoint', 0, 0.3);
-    fed.length = 0;
     const typed = await client.edit(intent(9, version, 'insertText', { text: 'X', selection: pressed.selection! }));
     expect(typed.outcomes[0]?.status).toBe('applied');
     version = typed.version;
     if (typed.frame) frame = typed.frame;
     await step(10, 'extendSelection', 1, 0.5);
     await step(11, 'extendSelection', 2, 0.5);
-    expect(timesFed().get(rows[0]!.pageIndex), 'times the edited page was fed after the edit').toBe(1);
+    expect(fed, 'pages sent by the drag').toEqual([]);
   } finally {
-    queryEngine.openDisplayList = openDisplayList;
-    queryEngine.updateDisplayList = updateDisplayList;
+    restore();
     client.destroy();
   }
 }, TIMEOUT);
@@ -1768,6 +1819,201 @@ test('worker property queries and section mutations preserve versions undo layou
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+const NOTE_BODY = '<w:p w14:paraId="00000001"><w:r><w:t>First text</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="00000002"><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p w14:paraId="00000003"><w:r><w:t>Last text</w:t></w:r></w:p>';
+const LEADING_TABLE = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+
+async function savedNotes(client: Awaited<ReturnType<typeof openWorker>>['client']) {
+  const bytes = (await client.save({ comments: [] })).bytes;
+  const parts = unzipContainer(new Uint8Array(bytes));
+  const text = (path: string) => new TextDecoder().decode(parts[path]);
+  const { parseDocx } = await import('../docx/parser');
+  const reopened = (await parseDocx(bytes)).package;
+  return { bytes, text, references: [...text('word/document.xml').matchAll(/<w:footnoteReference w:id="(\d+)"/g)].map(([, id]) => Number(id)),
+    notes: (reopened.footnotes ?? []).map(note => note.id).sort() };
+}
+
+test.each([undefined, 'bytes', 'parsed'] as const)('a footnote is inserted at the caret, typed in, undone, redone and saved (%p)', async source => {
+  const { client, engine, initial, point } = await openWorker({ bodyXml: NOTE_BODY, ...(source ? { source } : {}) });
+  try {
+    const at = { ...point, offset: 5 };
+    const added = await client.edit(intent(1, 0, 'insertFootnote', { selection: { anchor: at, focus: at } }));
+    expect(added.outcomes[0]).toMatchObject({ status: 'applied' });
+    expect(added.editState?.activePart).toMatchObject({ kind: 'footnote', noteId: 1, story: 'fn:1' });
+    expect(engine.selection()?.head).toMatchObject({ story: 'fn:1', offset: 1 });
+    expect(engine.storySegments('body').flatMap(segment => segment.kind === 'embed' && segment.embedKind === 'noteRef' ? [segment.payload] : [])).toEqual([{ footnoteRefId: 1 }]);
+    const frame = applyFrameDeltaOwned(applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame)), decodeFrameDelta(added.frame!.payload.frame));
+    expect(frame.displayList.pages[0]!.noteAreas?.flatMap(area => area.noteIds ?? [])).toEqual([1]);
+    expect((await client.edit(intent(2, 1, 'insertText', { text: 'See page 4.' }))).outcomes[0]?.status).toBe('applied');
+    const saved = await savedNotes(client);
+    expect(saved.references).toEqual([1]);
+    expect(saved.text('word/document.xml')).toContain('<w:t>First</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>');
+    expect(saved.text('word/footnotes.xml')).toMatch(/<w:footnote w:id="1"><w:p[^>]*><w:pPr><w:pStyle w:val="FootnoteText"\/><\/w:pPr>.*<w:rStyle w:val="FootnoteReference"\/><\/w:rPr><w:footnoteRef\/><\/w:r><w:r><w:t xml:space="preserve"> See page 4\.<\/w:t>/);
+    expect(saved.text('word/styles.xml')).toContain('w:styleId="FootnoteText"');
+
+    expect((await client.edit(intent(3, 2, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+    expect((await client.edit(intent(4, 3, 'undo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(engine.selection()?.head).toMatchObject({ story: 'body', paraId: point.paraId, offset: 5 });
+    expect(await savedNotes(client)).toMatchObject({ references: [], notes: [] });
+    for (const seq of [5, 6]) expect((await client.edit(intent(seq, seq - 1, 'redo', {}))).outcomes[0]?.status).toBe('applied');
+    expect(await savedNotes(client)).toMatchObject({ references: [1], notes: [1] });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a footnote goes after the selection, into cells and before existing notes, and leaves with its reference', async () => {
+  const { client, engine } = await openWorker({ notes: true, bodyXml: NOTE_BODY.replace('Last text</w:t></w:r>', 'Last text</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>') });
+  try {
+    let seq = 0;
+    let version = 0;
+    const edit = async (kind: string, payload: DocxCommandEnvelope['payload'] = {}) => {
+      const result = await client.edit(intent(++seq, version, kind, payload));
+      version = result.version!;
+      return result.outcomes[0]!;
+    };
+    const cell = engine.geometryReader.storyIds().find(story => story.startsWith('body:'))!;
+    const spot = (story: string, offset: number) => ({ story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset });
+    const first = { anchor: spot('body', 0), focus: spot('body', 5) };
+    expect(await edit('insertFootnote', { selection: first })).toMatchObject({ status: 'applied' });
+    expect(engine.paragraphs('body')[0]!.text).toStartWith('First');
+    expect(await edit('insertFootnote', { selection: { anchor: spot(cell, 4), focus: spot(cell, 4) } })).toMatchObject({ status: 'applied' });
+    let saved = await savedNotes(client);
+    expect(saved).toMatchObject({ references: [2, 3, 1], notes: [1, 2, 3] });
+    expect(saved.text('word/footnotes.xml')).toContain('<w:t>Note</w:t>');
+    expect(saved.text('word/document.xml')).toContain('<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p w14:paraId="00000002">');
+
+    const after = spot('body', 6);
+    expect(await edit('deleteBackward', { selection: { anchor: after, focus: after } })).toMatchObject({ status: 'applied' });
+    expect(await savedNotes(client)).toMatchObject({ references: [3, 1], notes: [1, 3] });
+    expect(await edit('undo')).toMatchObject({ status: 'applied' });
+    expect(await savedNotes(client)).toMatchObject({ references: [2, 3, 1], notes: [1, 2, 3] });
+
+    const inNote = spot('fn:1', 2);
+    expect(await edit('deleteFootnote', { selection: { anchor: inNote, focus: inNote } })).toMatchObject({ status: 'applied' });
+    expect(engine.selection()?.head).toMatchObject({ story: 'body', paraId: '00000003', offset: 10 });
+    saved = await savedNotes(client);
+    expect(saved).toMatchObject({ references: [2, 3], notes: [2, 3] });
+    expect(await edit('undo')).toMatchObject({ status: 'applied' });
+    expect(await savedNotes(client)).toMatchObject({ references: [2, 3, 1], notes: [1, 2, 3] });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a footnote is refused where the notes of the file were not read, which stay', async () => {
+  const { client, point } = await openWorker({ source: 'notes unread', notes: true, bodyXml: NOTE_BODY });
+  try {
+    const refused = await client.edit(intent(1, 0, 'insertFootnote', { selection: { anchor: point, focus: point } }));
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported-command' });
+    expect((await savedNotes(client)).text('word/footnotes.xml')).toContain('Note');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a document without its file keeps a note nobody refers to, and a new one leaves with its reference', async () => {
+  const { client, point } = await openWorker({ source: 'without its file', notes: true, bodyXml: NOTE_BODY });
+  try {
+    expect((await savedNotes(client)).notes).toEqual([1]);
+    const added = await client.edit(intent(1, 0, 'insertFootnote', { selection: { anchor: point, focus: point } }));
+    expect(added.outcomes[0]).toMatchObject({ status: 'applied' });
+    expect(await savedNotes(client)).toMatchObject({ references: [2], notes: [1, 2] });
+    expect((await client.edit(intent(2, added.version!, 'deleteFootnote', {}))).outcomes[0]).toMatchObject({ status: 'applied' });
+    expect(await savedNotes(client)).toMatchObject({ references: [], notes: [1] });
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a footnote with a mark of its own is not deleted without it', async () => {
+  const bodyXml = '<w:p w14:paraId="00000001"><w:r><w:t>Text</w:t></w:r><w:r><w:footnoteReference w:customMarkFollows="1" w:id="1"/><w:t>*</w:t></w:r></w:p>';
+  const { client, engine } = await openWorker({ notes: true, bodyXml });
+  try {
+    const at = { story: 'fn:1', paraId: engine.geometryReader.paragraphSpans('fn:1')[0]!.paraId, offset: 0 };
+    const refused = await client.edit(intent(1, 0, 'deleteFootnote', { selection: { anchor: at, focus: at } }));
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported-object' });
+    const saved = await savedNotes(client);
+    expect(saved.notes).toEqual([1]);
+    expect(saved.text('word/document.xml')).toContain('<w:t>*</w:t>');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test.each([undefined, 'without its file'] as const)('a new footnote does not take the id of a separator (%p)', async source => {
+  const separator = '<w:footnote w:type="continuationSeparator" w:id="1"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>';
+  const { client, point } = await openWorker({ notes: separator, bodyXml: NOTE_BODY, ...(source ? { source } : {}) });
+  try {
+    const added = await client.edit(intent(1, 0, 'insertFootnote', { selection: { anchor: point, focus: point } }));
+    expect(added.editState?.activePart).toMatchObject({ kind: 'footnote', noteId: 2 });
+    const saved = await savedNotes(client);
+    expect(saved).toMatchObject({ references: [2], notes: [2] });
+    expect([...saved.text('word/footnotes.xml').matchAll(/<w:footnote [^>]*w:id="(\d+)"/g)].map(([, id]) => id)).toEqual(['1', '2']);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('footnotes in a control with locked content are neither added nor removed', async () => {
+  for (const lock of ['contentLocked', 'sdtContentLocked', 'unlocked']) {
+    const bodyXml = `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Held</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>`;
+    const { client, engine } = await openWorker({ notes: true, bodyXml });
+    try {
+      const control = engine.geometryReader.storyIds().find(story => story.startsWith('body:sdt'))!;
+      let seq = 0;
+      const attempt = async (kind: string, story: string) => {
+        const at = { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 0 };
+        const outcome = (await client.edit(intent(++seq, 0, kind, { selection: { anchor: at, focus: at } }))).outcomes[0]!;
+        return 'reason' in outcome ? outcome.reason : outcome.status;
+      };
+      const expected = lock === 'unlocked' ? 'applied' : 'locked-target';
+      expect(await attempt('deleteFootnote', 'fn:1')).toBe(expected);
+      if (lock !== 'unlocked') expect(await attempt('insertFootnote', control)).toBe('locked-target');
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT);
+
+test('a footnote in a locked control is refused behind deleted text and behind a table as well', async () => {
+  const text = '<w:p w14:paraId="00000001"><w:r><w:t>End</w:t></w:r></w:p>';
+  const deleted = '<w:p w14:paraId="00000001"><w:del w:id="5" w:author="A"><w:r><w:delText>Old</w:delText></w:r></w:del><w:r><w:footnoteReference w:id="1"/></w:r></w:p>';
+  for (const [content, kinds] of [[LEADING_TABLE + text, ['insertFootnote']], [deleted, ['insertFootnote', 'deleteFootnote']]] as const) {
+    const bodyXml = `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="sdtContentLocked"/></w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt><w:p w14:paraId="00000002"/>`;
+    const { client, engine } = await openWorker({ notes: true, bodyXml });
+    try {
+      const story = engine.geometryReader.storyIds().find(story => /^body:sdt[^:]*$/.test(story))!;
+      const { paraId, length } = engine.geometryReader.paragraphSpans(story)[0]!;
+      const at = { story, paraId, offset: length };
+      for (const [index, kind] of kinds.entries()) {
+        expect((await client.edit(intent(index + 1, 0, kind, { selection: { anchor: at, focus: at } }))).outcomes[0]).toMatchObject({ status: 'refused', reason: 'locked-target' });
+      }
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT);
+
+test('a footnote where a document begins with a table or a page break goes behind it', async () => {
+  for (const [leading, behind] of [
+    [`${LEADING_TABLE}<w:p w14:paraId="00000001"><w:r><w:t>After</w:t></w:r></w:p>`, /<\/w:tbl><w:p[^>]*><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:footnoteReference w:id="1"\/><\/w:r><w:r><w:t>After/],
+    ['<w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p w14:paraId="00000001"><w:r><w:t>After</w:t></w:r></w:p>', /<w:br w:type="page"\/>.*<w:footnoteReference w:id="1"\/>.*After/],
+  ] as const) {
+    const { client } = await openWorker({ bodyXml: leading });
+    try {
+      const at = { story: 'body', paraId: '00000001', offset: 0 };
+      const added = await client.edit(intent(1, 0, 'insertFootnote', { selection: { anchor: at, focus: at } }));
+      expect(added.outcomes[0]).toMatchObject({ status: 'applied' });
+      expect((await client.edit(intent(2, added.version!, 'insertText', { text: 'Written' }))).outcomes[0]).toMatchObject({ status: 'applied' });
+      const saved = await savedNotes(client);
+      expect(saved).toMatchObject({ references: [1], notes: [1] });
+      expect(saved.text('word/document.xml')).toMatch(behind);
+      expect(saved.text('word/footnotes.xml')).toContain('Written');
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT);
+
+test('footnotes are refused in notes, headers and suggestions, and removing needs one', async () => {
+  const { client, engine, point } = await openWorker({ notes: true, headersFooters: true });
+  try {
+    let seq = 0;
+    const refusal = async (kind: string, story: string, payload = {}) => {
+      const at = { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 0 };
+      const outcome = (await client.edit(intent(++seq, 0, kind, { selection: { anchor: at, focus: at }, ...payload }))).outcomes[0]!;
+      return 'reason' in outcome ? outcome.reason : outcome.status;
+    };
+    expect(await refusal('insertFootnote', 'fn:1')).toBe('unsupported-story');
+    expect(await refusal('insertFootnote', 'hf:rIdHeader')).toBe('unsupported-story');
+    expect(await refusal('insertFootnote', point.story, { suggesting: { name: 'A', date: '2026-01-01T00:00:00Z' } })).toBe('unsupported-suggesting');
+    expect(await refusal('deleteFootnote', 'hf:rIdHeader')).toBe('invalid-selection');
+    expect(await refusal('deleteFootnote', 'body')).toBe('invalid-selection');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker hyperlink properties expand contiguous runs at both caret boundaries', async () => {
   const { client, point } = await openWorker({ bodyXml: '<w:p w14:paraId="00000001"><w:hyperlink w:anchor="target"><w:r><w:t>First</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Second</w:t></w:r></w:hyperlink><w:r><w:t> plain</w:t></w:r></w:p>' });
   try {
@@ -1929,8 +2175,94 @@ test('worker accepts a read word text watermark written back with new text', asy
     expect(written.outcomes[0]?.status).toBe('applied');
     expect((await client.documentRead({ kind: 'properties', target: { kind: 'watermark' } })).value)
       .toMatchObject({ watermark: { kind: 'text', text: 'DRAFT' } });
+    const marks = (bytes: Uint8Array) => Object.entries(unzipContainer(bytes)).filter(([path]) => /^word\/header\d*\.xml$/.test(path))
+      .flatMap(([, part]) => [...new TextDecoder().decode(part).matchAll(/<v:textpath[^>]* string="([^"]*)"/g)].map(([, text]) => text));
+    const saved = await client.save({ comments: [] });
+    expect(marks(new Uint8Array(saved.bytes))).toEqual(['DRAFT']);
+    const removed = await client.edit(intent(2, 1, 'setWatermark', { watermark: null, expectVersion: saved.version }));
+    expect(removed.outcomes[0]?.status).toBe('applied');
+    expect(marks(new Uint8Array((await client.save({ comments: [] })).bytes))).toEqual([]);
   } finally { client.destroy(); }
 }, TIMEOUT);
+
+test('a header keeps one watermark, the last one named, through edits and saves', async () => {
+  const mark = '<w:pict><v:shape id="PowerPlusWaterMarkObject1" type="#_x0000_t136" style="position:absolute;width:515pt;height:147pt;rotation:315" fillcolor="silver" stroked="f">' +
+    '<v:textpath style="font-family:&quot;Liberation Serif&quot;;font-size:1pt" string="SAMPLE"/></v:shape></w:pict>';
+  const text = '<w:r><w:t>Header text</w:t></w:r>';
+  const steps = { change: 'DRAFT', again: 'COPY', remove: null } as const;
+  const RUNS: Array<[Array<keyof typeof steps | 'type' | 'delete' | 'save'>, string[]]> = [
+    [['change', 'type'], ['DRAFT']], [['type', 'change'], ['DRAFT']], [['remove', 'type'], []], [['change', 'save', 'type'], ['DRAFT']],
+    [['change', 'save', 'again'], ['COPY']], [['change', 'save', 'remove', 'save', 'type'], []], [['remove', 'save', 'type'], []],
+    [['remove', 'save', 'change', 'type'], ['DRAFT']], [['type', 'save', 'type'], ['SAMPLE']], [['delete'], []], [['delete', 'save', 'type'], []],
+  ];
+  for (const header of [`<w:p><w:r>${mark}</w:r>${text}</w:p>`, `<w:p><w:r>${mark}</w:r></w:p><w:p>${text}</w:p>`]) for (const [run, expected] of RUNS) {
+    const { client, engine, initial } = await openWorker({ headersFooters: true,
+      headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml">${header}</w:hdr>` });
+    try {
+      const story = engine.geometryReader.storyIds().find((id) => id.startsWith('hf:') && engine.paragraphs(id).some((entry) => entry.text.includes('Header text')))!;
+      let seq = 0, applied = 0, version = initial.frame.payload.documentVersion!;
+      const edit = async (kind: string, payload: DocxCommandEnvelope['payload']) => {
+        const ack = await client.edit(intent(++seq, applied, kind, payload));
+        expect(ack.outcomes[0]?.status, `${run} ${kind}`).toBe('applied');
+        applied += 1;
+        version = ack.frame?.payload.documentVersion ?? version;
+      };
+      const save = async () => {
+        const saved = await client.save({ comments: [] });
+        version = saved.version;
+        return Object.entries(unzipContainer(new Uint8Array(saved.bytes))).filter(([path]) => /^word\/header\d*\.xml$/.test(path)).map(([, part]) => new TextDecoder().decode(part)).join('');
+      };
+      for (const step of run) {
+        if (step === 'save') await save();
+        else if (step === 'type') {
+          const at = { story, paraId: engine.paragraphs(story).at(-1)!.paraId, offset: engine.paragraphs(story).at(-1)!.text.length };
+          await edit('insertText', { text: 'Q', selection: { anchor: at, focus: at } } as DocxCommandEnvelope['payload']);
+        } else if (step === 'delete') {
+          const at = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 };
+          await edit('deleteForward', { selection: { anchor: at, focus: { ...at, offset: 1 } } } as DocxCommandEnvelope['payload']);
+        } else await edit('setWatermark', { watermark: steps[step] === null ? null : { kind: 'text', text: steps[step], font: 'Calibri', color: '#C0C0C0', semitransparent: true, layout: 'diagonal' },
+          expectVersion: version } as DocxCommandEnvelope['payload']);
+      }
+      const xml = await save();
+      expect([...xml.matchAll(/<v:textpath[^>]* string="([^"]*)"/g)].map(([, shown]) => shown), run.join(', ')).toEqual(expected);
+      const text = xml.replace(/<[^>]*>/g, '').trim();
+      expect([text.replaceAll('Q', ''), text.split('Q').length - 1], run.join(', ')).toEqual(['Header text', run.filter((step) => step === 'type').length]);
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT * 4);
+
+test('a picture watermark stays while its header is typed in and saved, and goes when it is removed', async () => {
+  const picture = '<w:pict><v:shape id="WordPictureWatermark1" style="position:absolute;width:200pt;height:100pt"><v:imagedata r:id="rIdImage" gain="19661f" blacklevel="22938f"/></v:shape></w:pict>';
+  for (const [run, count] of [[['type', 'save', 'type'], 1], [['remove', 'type'], 0], [['remove', 'save', 'undo', 'type'], 1]] as const) {
+    const { client, engine, initial } = await openWorker({ headersFooters: true, imageMedia: true,
+      headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p><w:r>${picture}</w:r><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>` });
+    try {
+      const story = engine.geometryReader.storyIds().find((id) => id.startsWith('hf:') && engine.paragraphs(id).some((entry) => entry.text.includes('Header text')))!;
+      let seq = 0, applied = 0, version = initial.frame.payload.documentVersion!;
+      const edit = async (kind: string, payload: object) => {
+        const ack = await client.edit(intent(++seq, applied, kind, payload as DocxCommandEnvelope['payload']));
+        expect(ack.outcomes[0]?.status, `${run} ${kind}`).toBe('applied');
+        applied += 1;
+        version = ack.frame?.payload.documentVersion ?? version;
+      };
+      const save = async () => {
+        const saved = await client.save({ comments: [] });
+        version = saved.version;
+        return Object.entries(unzipContainer(new Uint8Array(saved.bytes))).filter(([path]) => /^word\/header\d*\.xml$/.test(path)).map(([, part]) => new TextDecoder().decode(part)).join('');
+      };
+      for (const step of run) {
+        const at = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 };
+        if (step === 'save') await save();
+        else if (step === 'undo') await edit('undo', {});
+        else if (step === 'remove') await edit('setWatermark', { watermark: null, expectVersion: version });
+        else await edit('insertText', { text: 'Q', selection: { anchor: at, focus: at } });
+      }
+      const xml = await save();
+      expect(xml.match(/<v:imagedata /g) ?? [], run.join(', ')).toHaveLength(count);
+      expect(xml).toContain('QHeader text');
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT * 2);
 
 test('worker property image handles distinguish shared ids and refuse deleted targets', async () => {
   const { client, engine, initial, point } = await openWorker({ propertyImages: true });
@@ -3052,6 +3384,164 @@ function pictureFlags(ack: { frame?: DocxCommandAck['frame'] }): Array<[string, 
   return ack.frame!.payload.geometry!.objects.filter(object => object.kind === 'image').map(object => [object.handle, object.selected]);
 }
 
+const positionPicture = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', width: 24, height: 12 };
+
+type PositionReader = ResidentEngineSession & { positionSegments: ResidentEngineSession['paragraphSegments'] };
+
+const PLACED: Array<[string, Record<string, unknown>, object]> = [
+  ['wrapType', { wrapType: 'behind' }, { floating: true, behindText: true }],
+  ['wrap', { wrap: 'behind' }, { floating: true, behindText: true }],
+  ['displayMode', { displayMode: 'float' }, { floating: true, behindText: false }],
+  ['position', { position: { behindDoc: true } }, { floating: true, behindText: true }],
+  ['transform', { transform: 'rotate(15deg)' }, { floating: false, rotation: 15 }],
+  ['noChangeAspect', { noChangeAspect: true }, { floating: false, noChangeAspect: true }],
+];
+test.each(PLACED)('a position read keeps %s, the one field that places a picture', async (_, field, placed) => {
+  const { imagePlacement } = await import('./residentObjectGeometry');
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: { ...positionPicture, ...field } }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  try {
+    const payload = (read: ResidentEngineSession['paragraphSegments']) => read('body', [0])[0]!
+      .flatMap(segment => segment.kind === 'embed' && segment.embedKind === 'image' ? [segment.payload] : [])[0]!;
+    const position = payload((engine as PositionReader).positionSegments);
+    expect(position).toEqual(field);
+    expect(imagePlacement(position)).toEqual(placed as ReturnType<typeof imagePlacement>);
+    expect(imagePlacement(position)).toEqual(imagePlacement(payload(engine.paragraphSegments)));
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test.each([1, 10])('typing beside %i copies of a picture reads positions without its data URL', async count => {
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', Array.from({ length: count }, (_, index) => ({
+      op: 'insertEmbed' as const, index: index + 1, kind: 'image', payload: positionPicture,
+    })));
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  const full = spyOn(EngineEditSession.prototype, 'story_segment_units');
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json');
+  try {
+    const typed = await editWithFrame(client, intent(1, 0, 'insertText', { text: 'x' }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    expect(pictureFlags(typed)).toHaveLength(count);
+    const reads = [...full.mock.results, ...geometry.mock.results].map(result => String(result.value));
+    for (const json of reads) expect(json).not.toContain(positionPicture.src);
+    expect(reads.some(json => json.split('"embedKind":"image"').length === count + 1)).toBe(true);
+    expect(JSON.stringify(engine.paragraphSegments('body', [0])).split(positionPicture.src)).toHaveLength(count + 1);
+  } finally { full.mockRestore(); geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test.each([
+  ['answers with rectangles', (read: () => string) => read()],
+  ['refuses', (): string => { throw new Error('unsupported geometry projection'); }],
+])('an older engine that %s to a position read is asked for the full paragraphs', async (_, older) => {
+  const { positionSegments } = await import('./residentPositionSegments');
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  const read = EngineEditSession.prototype.resident_geometry_json;
+  const asked: number[][] = [];
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json')
+    .mockImplementation(function (this: EngineEditSession, story: string, request: string) {
+      const { positionUnits, ...known } = JSON.parse(request) as { positionUnits?: number[] };
+      const answer = () => read.call(this, story, JSON.stringify(known));
+      if (!positionUnits) return answer();
+      asked.push(positionUnits);
+      return older(answer);
+    });
+  try {
+    expect(positionSegments(engine, 'body', [0])).toEqual(engine.paragraphSegments('body', [0]));
+    const typed = await editWithFrame(client, intent(1, 0, 'insertText', { text: 'x' }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    expect(pictureFlags(typed)).toHaveLength(1);
+    expect(asked.length).toBeGreaterThan(1);
+  } finally { geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test('a position read that ends the engine asks it for nothing more', async () => {
+  const { positionSegments } = await import('./residentPositionSegments');
+  const trap = new WebAssembly.RuntimeError('unreachable');
+  const engine = {
+    positionSegments: () => { throw trap; },
+    paragraphSegments: () => { throw new Error('asked again'); },
+  };
+  expect(() => positionSegments(engine, 'body', [0])).toThrow(trap);
+});
+
+test('picture positions match full segments in the body, a cell, a header and a text box', async () => {
+  const { readResidentFrameGeometry } = await import('./residentObjectGeometry');
+  const shapeJson = JSON.stringify({ shapeType: 'textBox', size: { width: 914400, height: 457200 },
+    textBody: { content: [{ type: 'paragraph', content: [{ type: 'run', content: [{ type: 'drawing',
+      image: { src: positionPicture.src, size: { width: 228600, height: 114300 } },
+    }] }] }] } });
+  const { client, engine, initial, point } = await openWorker({ headersFooters: true,
+    bodyXml: '<w:p><w:r><w:t>Seed</w:t></w:r></w:p>' + OUTER_TABLE, prepare: engine => {
+      engine.applyRawOps('body', [
+        { op: 'insertEmbed', index: 1, kind: 'image', payload: { ...positionPicture, noChangeAspect: true, transform: 'rotate(15deg)' } },
+        { op: 'insertEmbed', index: 2, kind: 'image', payload: { ...positionPicture, displayMode: 'float', wrapType: 'behind',
+          position: { behindDoc: true, horizontal: { relativeTo: 'margin', posOffset: 0 }, vertical: { relativeTo: 'margin', posOffset: 0 } } } },
+        { op: 'insertEmbed', index: 3, kind: 'image', payload: { ...positionPicture, cropLeft: 12000 } },
+        { op: 'insertEmbed', index: 4, kind: 'image', payload: { ...positionPicture, hlinkHref: 'https://example.com/picture' } },
+        { op: 'insertEmbed', index: 5, kind: 'shape', payload: { shapeJson } },
+      ]);
+      for (const story of ['body:t0:r0c0', 'hf:rIdHeader']) {
+        engine.applyRawOps(story, [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+      }
+      return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+    } });
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json');
+  try {
+    const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+    const selection = { anchor: point, focus: { ...point, offset: 2 } };
+    const projected = await readResidentFrameGeometry(engine, frame, selection, 1);
+    const reads = geometry.mock.results.map(result => String(result.value));
+    expect(reads.some(json => json.includes('"embedKind":"shape"'))).toBe(true);
+    for (const json of reads) expect(json).not.toContain(positionPicture.src);
+    expect(frame.displayList.pages.flatMap(page => page.primitives.filter(primitive => primitive.kind === 'image'))).toHaveLength(6);
+    const images = projected.objects.filter(object => object.kind === 'image');
+    expect(images.filter(object => object.story === 'body')).toHaveLength(4);
+    expect(images.some(object => object.story === 'body:t0:r0c0' && object.nested)).toBe(true);
+    expect(images.some(object => object.story === 'hf:rIdHeader')).toBe(true);
+    Object.assign(engine, { positionSegments: engine.paragraphSegments });
+    expect(projected).toEqual(await readResidentFrameGeometry(engine, frame, selection, 1));
+  } finally { geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test('picture selection, copy, replacement, history and peer updates retain full sources', async () => {
+  const { client, engine, initial } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 0 };
+  } });
+  const remote = await createYrsSession({ clientId: 8322 });
+  try {
+    const handle = pictureFlags(initial)[0]![0];
+    const selected = await editWithFrame(client, intent(1, 0, 'select', { object: {
+      handle, expectVersion: initial.frame.payload.documentVersion!,
+    } }));
+    expect(pictureFlags(selected)).toEqual([[handle, true]]);
+    const selection = selected.selection!;
+    const properties = await client.documentRead({ kind: 'properties', target: { kind: 'objectSelection', selection } });
+    expect(properties.value).toMatchObject({ kind: 'object', properties: positionPicture });
+    const copied = await client.documentRead({ kind: 'clipboardSlice', selection });
+    expect(copied.value.fragment?.paragraphs[0]?.inlines).toMatchObject([{ image: positionPicture }]);
+    const sources = () => engine.paragraphSegments('body', [0])[0]!.flatMap(segment =>
+      segment.kind === 'embed' && segment.embedKind === 'image' ? [segment.payload.src] : []);
+    const replacement = { ...positionPicture, src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==' };
+    const replaced = await client.edit(intent(2, selected.version, 'insertImage', { image: replacement }));
+    expect(sources()).toEqual([replacement.src]);
+    const undone = await client.edit(intent(3, replaced.version, 'undo', {}));
+    expect(sources()).toEqual([positionPicture.src]);
+    await client.edit(intent(4, undone.version, 'redo', {}));
+    expect(sources()).toEqual([replacement.src]);
+    remote.loadState(engine.encodeState());
+    remote.applyRawOps('body', [{ op: 'setEmbedAttr', index: 1, key: 'src', value: positionPicture.src }]);
+    await client.applyRemoteUpdate(remote.encodeStateAsUpdate(engine.encodeStateVector()));
+    expect(sources()).toEqual([positionPicture.src]);
+  } finally { remote.destroy(); client.destroy(); }
+}, TIMEOUT);
+
 test('a click on a picture reads fresh frame geometry that flags it under its stable handle', async () => {
   const { client, initial, point } = await openWorker({ objects: true });
   try {
@@ -3944,6 +4434,25 @@ const OUTER_TABLE = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblG
 const syntheticParagraphs = (count: number) => Array.from({ length: count }, (_, index) =>
   '<w:p w14:paraId="' + (index + 1).toString(16).padStart(8, '0') + '"><w:r><w:t>Seed paragraph ' + index + '</w:t></w:r></w:p>').join('');
 
+test('equal rows use the layout after typed text and repeat as a noop', async () => {
+  const row = (index: number, properties: string) => `<w:tr>${properties}<w:tc><w:p><w:r><w:t>Row ${index}</w:t></w:r></w:p></w:tc></w:tr>`;
+  const bodyXml = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid>${Array.from({ length: 80 }, (_, index) =>
+    row(index, index === 79 ? '<w:trPr><w:trHeight w:val="600" w:hRule="atLeast"/></w:trPr>' : '')).join('')}</w:tbl><w:p/>`;
+  const { client, engine } = await openWorker({ bodyXml, prepare(engine) {
+    const story = 'body:t0:r0c0';
+    return { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 5 };
+  } });
+  const heights = () => (engine.tablePayload('body', 0) as unknown as { rows: { trPr?: { height?: number } }[] }).rows.map(({ trPr }) => trPr?.height);
+  try {
+    const typed = await client.edit(intent(1, 0, 'insertText', { text: '!' }));
+    const equal = await client.edit(intent(2, typed.version, 'setTableProperties', { op: 'equalRows' }));
+    expect(equal.outcomes[0]?.status).toBe('applied');
+    expect(heights()).toEqual(new Array(80).fill(600));
+    const again = await client.edit(intent(3, equal.version, 'setTableProperties', { op: 'equalRows' }));
+    expect(again.outcomes[0]?.status).toBe('noop');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('round two page release retains a matching review preview frame', async () => {
   const { client } = await openWorker({ bodyXml: syntheticParagraphs(120), displayWindow: [0, 2] });
   try {
@@ -4105,11 +4614,11 @@ test('round two object geometry reads only paragraphs on resident pages', async 
   const { client, engine, initial } = await openWorker({ bodyXml: syntheticParagraphs(1000), displayWindow: [0, 1] });
   try {
     const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
-    const read = spyOn(engine, 'paragraphSegments');
+    const read = spyOn(engine, 'paragraphSegments'), positions = spyOn(engine as PositionReader, 'positionSegments');
     try {
       await readResidentFrameGeometry(engine, frame, initial.selection ?? null, 1);
-      expect(read.mock.calls.reduce((total, [, indices]) => total + indices.length, 0)).toBeLessThan(100);
-    } finally { read.mockRestore(); }
+      expect([...read.mock.calls, ...positions.mock.calls].reduce((total, [, indices]) => total + indices.length, 0)).toBeLessThan(100);
+    } finally { read.mockRestore(); positions.mockRestore(); }
   } finally { client.destroy(); }
 }, TIMEOUT);
 
@@ -4120,13 +4629,14 @@ test('frame geometry reads the resident layout without a second display list or 
   try {
     const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
     const opened = spyOn(await loadRustDisplayListQueryEngine(), 'openDisplayList');
-    const segments = spyOn(engine, 'paragraphSegments');
+    const segments = spyOn(engine, 'paragraphSegments'), positions = spyOn(engine as PositionReader, 'positionSegments');
     try {
       const geometry = await readResidentFrameGeometry(engine, frame, initial.selection ?? null, 1);
       expect(geometry.objects.filter(object => object.kind === 'text').length).toBeGreaterThan(10);
       expect(opened.mock.calls).toHaveLength(0);
       expect(segments.mock.calls).toHaveLength(0);
-    } finally { opened.mockRestore(); segments.mockRestore(); }
+      expect(positions.mock.calls).toHaveLength(0);
+    } finally { opened.mockRestore(); segments.mockRestore(); positions.mockRestore(); }
   } finally { client.destroy(); }
 }, TIMEOUT);
 

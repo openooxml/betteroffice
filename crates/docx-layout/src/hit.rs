@@ -48,8 +48,9 @@
 //! image, then a run's own box, then `in_typeable_area`.
 
 use crate::display_list::{
-    DisplayBounds, DisplayList, DisplayPage, DocAttrs, HfRegion, ImagePrimitive, NoteRegion,
-    Primitive, ShapePathCommand, ShapePrimitive, TableCellRef, doc_attrs, note_group_id,
+    DisplayBounds, DisplayList, DisplayPage, DocAttrs, GlyphRunPrimitive, HfRegion, ImagePrimitive,
+    NoteRegion, Primitive, ShapePathCommand, ShapePrimitive, TableCellRef, doc_attrs,
+    note_group_id,
 };
 use serde::Serialize;
 use serde_json::{Number, Value};
@@ -125,6 +126,7 @@ enum StopsCell<'a> {
 
 enum StopsSource<'a> {
     Text(&'a crate::display_list::TextRunPrimitive),
+    ReorderedField,
     Glyphs {
         text: &'a str,
         glyphs: &'a [crate::display_list::PlacedGlyph],
@@ -142,6 +144,16 @@ impl TextHit<'_> {
             #[cfg(test)]
             CARET_STOPS_BUILD_COUNT.with(|count| count.set(count.get() + 1));
             let stops = match self.stops_source {
+                StopsSource::ReorderedField => {
+                    let rtl = self.attrs.bidi_level.is_some_and(ooxml_text::level_is_rtl);
+                    edge_stops(
+                        self.x,
+                        self.x + self.width,
+                        rtl,
+                        self.doc_start,
+                        self.doc_end,
+                    )
+                }
                 StopsSource::Text(run) => canvas_caret_stops(run, self.doc_start, self.doc_end)
                     .unwrap_or_else(|| {
                         text_caret_stops(
@@ -308,6 +320,19 @@ fn canvas_caret_stops(
     Some(stops)
 }
 
+fn edge_stops(left: f64, right: f64, rtl: bool, doc_start: i64, doc_end: i64) -> Vec<CaretStop> {
+    vec![
+        CaretStop {
+            x: left,
+            position: if rtl { doc_end } else { doc_start },
+        },
+        CaretStop {
+            x: right,
+            position: if rtl { doc_start } else { doc_end },
+        },
+    ]
+}
+
 /// Caret stops taken from shaped cluster bounds, so reordered clusters land on
 /// real boundaries rather than an even split across the run. Inside one Latin,
 /// Greek or Cyrillic cluster of several graphemes, such as an "ffi" ligature,
@@ -348,21 +373,7 @@ fn glyph_caret_stops(
             .iter()
             .map(|(_, _, right)| *right)
             .fold(f64::NEG_INFINITY, f64::max);
-        let (left_position, right_position) = if rtl {
-            (doc_end, doc_start)
-        } else {
-            (doc_start, doc_end)
-        };
-        return vec![
-            CaretStop {
-                x: left,
-                position: left_position,
-            },
-            CaretStop {
-                x: right,
-                position: right_position,
-            },
-        ];
+        return edge_stops(left, right, rtl, doc_start, doc_end);
     }
     let one_position_per_unit = doc_end - doc_start == utf16_len;
     let mut stops = Vec::with_capacity(clusters.len() * 2);
@@ -428,7 +439,11 @@ fn text_doc_range(primitive: &Primitive) -> Option<(i64, i64)> {
     }
 }
 
-fn text_hit(primitive: &Primitive) -> Option<TextHit<'_>> {
+/// The hit of an enumerated primitive of `prims`; the pieces of a reordered field answer as one.
+fn text_hit<'a>(
+    prims: &'a [Primitive],
+    (index, primitive): (usize, &'a Primitive),
+) -> Option<TextHit<'a>> {
     match primitive {
         Primitive::Text(t) => {
             let (Some(ds), Some(de)) = (t.attrs.doc_start, t.attrs.doc_end) else {
@@ -453,53 +468,110 @@ fn text_hit(primitive: &Primitive) -> Option<TextHit<'_>> {
                 caret_stops: StopsCell::Own(std::cell::OnceCell::new()),
             })
         }
-        Primitive::GlyphRun(g) => {
-            let (Some(ds), Some(de)) = (g.attrs.doc_start, g.attrs.doc_end) else {
-                return None;
-            };
-            if g.glyphs.is_empty() {
-                return None;
-            }
-            #[cfg(test)]
-            TEXT_HIT_BUILD_COUNT.with(|count| count.set(count.get() + 1));
-            let fp = g.size;
-            // Bounds use glyph positions and advances; marks sit above the base baseline.
-            let baseline = g
-                .glyphs
-                .iter()
-                .map(|gl| gl.y)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let min_x = g.glyphs.iter().map(|gl| gl.x).fold(f64::INFINITY, f64::min);
-            let right = g
-                .glyphs
-                .iter()
-                .map(|gl| gl.x + gl.advance)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let width = (right - min_x).max(0.0);
-            let rtl = is_rtl(&g.attrs, g.rtl);
-            Some(TextHit {
-                attrs: &g.attrs,
-                x: min_x,
-                width,
-                baseline,
-                top: baseline - fp,
-                bottom: baseline + fp * 0.25,
-                doc_start: ds,
-                doc_end: de,
-                stops_source: StopsSource::Glyphs {
-                    text: &g.text,
-                    glyphs: &g.glyphs,
-                    rtl,
-                },
-                caret_stops: StopsCell::Own(std::cell::OnceCell::new()),
-            })
+        Primitive::GlyphRun(run) if run.attrs.bidi_level.is_some() && run.attrs.field.is_some() => {
+            field_hit(prims, index, run)
         }
+        Primitive::GlyphRun(run) => glyph_hit(run),
         _ => None,
     }
 }
 
+#[inline]
+fn glyph_hit(g: &GlyphRunPrimitive) -> Option<TextHit<'_>> {
+    let (Some(ds), Some(de)) = (g.attrs.doc_start, g.attrs.doc_end) else {
+        return None;
+    };
+    if g.glyphs.is_empty() {
+        return None;
+    }
+    #[cfg(test)]
+    TEXT_HIT_BUILD_COUNT.with(|count| count.set(count.get() + 1));
+    let fp = g.size;
+    // Bounds use glyph positions and advances; marks sit above the base baseline.
+    // Plain comparisons take fewer instructions per glyph than `f64::max` and `f64::min`.
+    let (mut baseline, mut min_x, mut right) =
+        (f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for glyph in &g.glyphs {
+        let end = glyph.x + glyph.advance;
+        baseline = if glyph.y > baseline {
+            glyph.y
+        } else {
+            baseline
+        };
+        min_x = if glyph.x < min_x { glyph.x } else { min_x };
+        right = if end > right { end } else { right };
+    }
+    Some(TextHit {
+        attrs: &g.attrs,
+        x: min_x,
+        width: (right - min_x).max(0.0),
+        baseline,
+        top: baseline - fp,
+        bottom: baseline + fp * 0.25,
+        doc_start: ds,
+        doc_end: de,
+        stops_source: StopsSource::Glyphs {
+            text: &g.text,
+            glyphs: &g.glyphs,
+            rtl: is_rtl(&g.attrs, g.rtl),
+        },
+        caret_stops: StopsCell::Own(std::cell::OnceCell::new()),
+    })
+}
+
+// Only directionally split pieces share the field's whole range.
+fn same_field(attrs: &DocAttrs, primitive: &Primitive) -> bool {
+    matches!(primitive, Primitive::GlyphRun(piece) if piece.attrs.field.is_some()
+        && piece.attrs.bidi_level == attrs.bidi_level
+        && piece.attrs.doc_start == attrs.doc_start
+        && piece.attrs.doc_end == attrs.doc_end)
+}
+
+#[cold]
+#[inline(never)]
+fn field_hit<'a>(
+    prims: &'a [Primitive],
+    index: usize,
+    run: &'a GlyphRunPrimitive,
+) -> Option<TextHit<'a>> {
+    let mut hit = glyph_hit(run)?;
+    let in_field = |p: &&Primitive| same_field(&run.attrs, p);
+    let mut reordered = run.field_level_override().is_some();
+    for previous in prims[..index].iter().rev().take_while(in_field) {
+        if matches!(previous, Primitive::GlyphRun(piece) if !piece.glyphs.is_empty()) {
+            return None;
+        }
+        reordered = true;
+    }
+    let scale = run
+        .horizontal_scale
+        .as_ref()
+        .and_then(Number::as_f64)
+        .unwrap_or(100.0)
+        / 100.0;
+    let mut right = hit.x + hit.width * scale;
+    for next in prims[index + 1..].iter().take_while(in_field) {
+        reordered = true;
+        if let Primitive::GlyphRun(piece) = next
+            && let Some(piece) = glyph_hit(piece)
+        {
+            right = right.max(piece.x + piece.width * scale);
+            hit.x = hit.x.min(piece.x);
+        }
+    }
+    if reordered {
+        hit.stops_source = StopsSource::ReorderedField;
+        hit.width = right - hit.x;
+    }
+    Some(hit)
+}
+
 fn text_hits(prims: &[Primitive]) -> Vec<TextHit<'_>> {
-    prims.iter().filter_map(text_hit).collect()
+    prims
+        .iter()
+        .enumerate()
+        .filter_map(|item| text_hit(prims, item))
+        .collect()
 }
 
 fn position_in_run(hit: &TextHit<'_>, x: f64) -> i64 {
@@ -1184,7 +1256,7 @@ fn resolve_point_in<'a>(
     let image_target = over_selectable_image(prims, candidates.clone(), x, y);
     let mut hits: Vec<_> = candidates
         .clone()
-        .filter_map(|(_, p)| text_hit(p))
+        .filter_map(|item| text_hit(prims, item))
         .collect();
     // What the point earns once no run claims it. An area with no positionable
     // text is not typeable whatever it encloses: such a click is answered with
@@ -1469,7 +1541,9 @@ fn text_box_distance_squared(prims: &[Primitive], x: f64, y: f64) -> f64 {
 
 /// Whether `primitive` carries a document position and paints its hit box at
 /// the point, inside its clip as the canvas and raster painters draw it.
-fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y: f64) -> bool {
+fn painted_body_hit_at(prims: &[Primitive], index: usize, x: f64, y: f64) -> bool {
+    let primitive = &prims[index];
+    let preceding = &prims[..index];
     if let Primitive::Shape(shape) = primitive
         && is_connector(shape)
     {
@@ -1502,8 +1576,18 @@ fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y
     }
     let paints = match primitive {
         Primitive::Text(text) => !js_blank(&text.text) && !text_fill_none(attrs),
-        Primitive::GlyphRun(run) => {
-            !run.glyphs.is_empty() && !js_blank(&run.text) && !text_fill_none(attrs)
+        Primitive::GlyphRun(_) => {
+            let ink = |p: &Primitive| {
+                matches!(p, Primitive::GlyphRun(run)
+                if !run.glyphs.is_empty() && !js_blank(&run.text) && !text_fill_none(&run.attrs))
+            };
+            ink(primitive)
+                || (attrs.field.is_some()
+                    && attrs.bidi_level.is_some()
+                    && prims[index + 1..]
+                        .iter()
+                        .take_while(|p| same_field(attrs, p))
+                        .any(ink))
         }
         Primitive::Shape(shape) => shape_fill_paints(shape),
         _ => true,
@@ -1525,7 +1609,7 @@ fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y
             return false;
         }
     }
-    if let Some(hit) = text_hit(primitive) {
+    if let Some(hit) = text_hit(prims, (index, primitive)) {
         let (paint_clip, rotation, scale) = match primitive {
             Primitive::Text(text) => (
                 text.paint_clip.as_ref(),
@@ -1541,9 +1625,10 @@ fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y
         };
         // A turned or compressed run paints outside or short of its box.
         if rotation.and_then(Number::as_f64).unwrap_or(0.0) % 360.0 != 0.0
-            || scale
-                .and_then(Number::as_f64)
-                .is_some_and(|scale| scale < 100.0)
+            || (!matches!(hit.stops_source, StopsSource::ReorderedField)
+                && scale
+                    .and_then(Number::as_f64)
+                    .is_some_and(|scale| scale < 100.0))
         {
             return false;
         }
@@ -1771,9 +1856,7 @@ pub fn hit_test_regions(dl: &DisplayList, page_index: usize, x: f64, y: f64) -> 
                 .primitives
                 .iter()
                 .enumerate()
-                .filter(|(index, primitive)| {
-                    painted_body_hit_at(primitive, &page.primitives[..*index], x, y)
-                })
+                .filter(|(index, _)| painted_body_hit_at(&page.primitives, *index, x, y))
                 .collect();
             let body = resolve_point_in(&page.primitives, painted.into_iter(), false, x, y);
             if body.direct {
@@ -2073,6 +2156,9 @@ impl KeptHit {
     fn view<'a>(&'a self, primitive: &'a Primitive) -> Option<TextHit<'a>> {
         let (attrs, stops_source) = match primitive {
             Primitive::Text(run) => (&run.attrs, StopsSource::Text(run)),
+            Primitive::GlyphRun(run) if self.glyph_input.is_none() => {
+                (&run.attrs, StopsSource::ReorderedField)
+            }
             Primitive::GlyphRun(run) => (
                 &run.attrs,
                 StopsSource::Glyphs {
@@ -2107,7 +2193,7 @@ impl KeptRangePage {
         let mut hits = Vec::new();
         let mut atoms = Vec::new();
         for (primitive, prim) in prims.iter().enumerate() {
-            if let Some(hit) = text_hit(prim) {
+            if let Some(hit) = text_hit(prims, (primitive, prim)) {
                 let glyph_input = match hit.stops_source {
                     StopsSource::Glyphs {
                         text,
@@ -2120,7 +2206,7 @@ impl KeptRangePage {
                         glyphs.extend(run.iter().map(glyph_key));
                         Some((text_range, glyph_range, rtl))
                     }
-                    StopsSource::Text(_) => None,
+                    StopsSource::Text(_) | StopsSource::ReorderedField => None,
                 };
                 hits.push(KeptHit {
                     primitive,
@@ -2195,7 +2281,7 @@ impl KeptRangePage {
         let mut hits = self.hits.iter_mut();
         let mut atoms = self.atoms.iter();
         for (primitive, prim) in prims.iter().enumerate() {
-            if let Some(hit) = text_hit(prim) {
+            if let Some(hit) = text_hit(prims, (primitive, prim)) {
                 let kept = hits.next()?;
                 let same_box = [hit.x, hit.width, hit.baseline, hit.top, hit.bottom]
                     .iter()
@@ -2210,7 +2296,9 @@ impl KeptRangePage {
                 }
                 moved(kept.doc_start, hit.doc_start)?;
                 match (&kept.glyph_input, hit.stops_source) {
-                    (None, StopsSource::Text(_)) => kept.stops = std::cell::OnceCell::new(),
+                    (None, StopsSource::Text(_) | StopsSource::ReorderedField) => {
+                        kept.stops = std::cell::OnceCell::new()
+                    }
                     (
                         Some((text_range, glyph_range, kept_rtl)),
                         StopsSource::Glyphs { text, glyphs, rtl },
@@ -2430,14 +2518,16 @@ pub fn range_rects(dl: &DisplayList, from: i64, to: i64) -> Vec<RangeRect> {
 /// exactly at it.
 pub fn caret_rect(dl: &DisplayList, pos: i64) -> Option<CaretRect> {
     for (page_index, page) in dl.pages.iter().enumerate() {
-        if let Some(hit) = page.primitives.iter().find_map(|primitive| {
-            let (start, end) = text_doc_range(primitive)?;
-            if (start == end && pos == start) || (pos >= start && pos < end) {
-                text_hit(primitive)
-            } else {
-                None
-            }
-        }) {
+        let mut rest = page.primitives.iter();
+        let mut covering = std::iter::from_fn(|| {
+            let primitive = rest.find(|primitive| {
+                text_doc_range(primitive).is_some_and(|(start, end)| {
+                    (start == end && pos == start) || (pos >= start && pos < end)
+                })
+            })?;
+            Some((page.primitives.len() - rest.len() - 1, primitive))
+        });
+        if let Some(hit) = covering.find_map(|item| text_hit(&page.primitives, item)) {
             return Some(CaretRect {
                 page_index,
                 x: x_at_position(&hit, pos),
@@ -2517,14 +2607,14 @@ pub fn caret_rect(dl: &DisplayList, pos: i64) -> Option<CaretRect> {
                 height: shape.h.as_f64().unwrap_or(0.0),
             });
         }
-        if let Some(hit) = page.primitives.iter().rev().find_map(|primitive| {
-            let (start, end) = text_doc_range(primitive)?;
-            if pos > start && pos <= end {
-                text_hit(primitive)
-            } else {
-                None
-            }
-        }) {
+        let mut rest = page.primitives.iter();
+        let mut ending = std::iter::from_fn(|| {
+            let primitive = rest.rfind(|primitive| {
+                text_doc_range(primitive).is_some_and(|(start, end)| pos > start && pos <= end)
+            })?;
+            Some((rest.len(), primitive))
+        });
+        if let Some(hit) = ending.find_map(|item| text_hit(&page.primitives, item)) {
             return Some(CaretRect {
                 page_index,
                 x: x_at_position(&hit, pos),
@@ -5095,6 +5185,86 @@ mod tests {
             let (start_x, end_x) = if rtl { (158.0, 102.0) } else { (102.0, 158.0) };
             assert_eq!(hit_test(&dl, 0, start_x, 195.0), Some(10), "rtl={rtl}");
             assert_eq!(hit_test(&dl, 0, end_x, 195.0), Some(11), "rtl={rtl}");
+        }
+    }
+
+    fn rtl_field_piece(text: &str, x: i64, advance: i64, rtl: bool) -> serde_json::Value {
+        let mut run = ligature_run(
+            text,
+            10,
+            serde_json::json!([{
+                "id": 1, "x": x, "y": 200, "cluster": 0, "advance": advance
+            }]),
+        );
+        run["field"] = serde_json::json!({"type": "REF"});
+        run["docEnd"] = 11.into();
+        run["bidiLevel"] = 1.into();
+        run["rtl"] = rtl.into();
+        run
+    }
+
+    #[test]
+    fn a_body_field_with_a_leading_space_takes_clicks_over_the_header() {
+        let dl = band_page(
+            "header",
+            160.0,
+            vec![
+                rtl_field_piece(" ", 120, 5, true),
+                rtl_field_piece("12", 100, 20, false),
+            ],
+        );
+        for (x, position) in [(105.0, 11), (111.0, 11), (122.0, 10)] {
+            let hit = hit_test_regions(&dl, 0, x, 195.0).unwrap();
+            assert_eq!(hit.region, HitRegion::Body, "x {x}");
+            assert_eq!(hit.pos, Some(position), "x {x}");
+        }
+    }
+
+    #[test]
+    fn a_direction_mark_without_glyphs_preserves_the_field_hit_box() {
+        for index in 0..=2 {
+            let mut pieces = vec![
+                rtl_field_piece("אבג ", 120, 40, true),
+                rtl_field_piece("12", 100, 20, false),
+            ];
+            let mut mark = rtl_field_piece("\u{200f}", 0, 0, true);
+            mark["glyphs"] = serde_json::json!([]);
+            pieces.insert(index, mark);
+            let dl = page(serde_json::Value::Null, pieces);
+            assert_eq!(caret_rect(&dl, 10).unwrap().x, 160.0);
+            for (x, position) in [(105.0, 11), (119.0, 11), (131.0, 10)] {
+                assert_eq!(hit_test(&dl, 0, x, 195.0), Some(position), "x {x}");
+            }
+            assert_eq!(range_rects(&dl, 10, 11)[0].width, 60.0);
+        }
+    }
+
+    #[test]
+    fn a_mixed_rtl_field_takes_clicks_and_carets_only_at_its_outer_edges() {
+        let dl = page(
+            serde_json::Value::Null,
+            vec![
+                rtl_field_piece("אבג ", 120, 40, true),
+                rtl_field_piece("12", 100, 20, false),
+            ],
+        );
+        assert_eq!(caret_rect(&dl, 10).unwrap().x, 160.0);
+        assert_eq!(caret_rect(&dl, 11).unwrap().x, 100.0);
+        for (x, position) in [
+            (101.0, 11),
+            (119.0, 11),
+            (129.0, 11),
+            (131.0, 10),
+            (159.0, 10),
+        ] {
+            assert_eq!(hit_test(&dl, 0, x, 195.0), Some(position));
+        }
+        let rects = range_rects(&dl, 10, 11);
+        assert_eq!(rects.len(), 1);
+        assert_eq!((rects[0].x, rects[0].width), (100.0, 60.0));
+        let mut kept = RangeRectPages::default();
+        for _ in 0..2 {
+            assert_eq!(kept.rects(&dl.pages, &[(10, 11)])[0], rects);
         }
     }
 

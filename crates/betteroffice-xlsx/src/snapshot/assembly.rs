@@ -15,8 +15,8 @@ use crate::snapshot::wire::{ChunkKind, Reader, Writer, frame, unframe};
 use crate::snapshot::{SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult};
 
 use super::{
-    Arc, BTreeMap, ChartAnchor, ChartCache, HashMap, Mutex, PackageSlot, PreservedSheetState,
-    ProposalSet, SheetId, UndoStack, UpdateObservers, Workbook, WorkbookMode,
+    Arc, BTreeMap, ChartAnchor, ChartCache, HashMap, Mutex, OnceLock, PackageSlot,
+    PreservedSheetState, ProposalSet, SheetId, UndoStack, UpdateObservers, Workbook, WorkbookMode,
 };
 use crate::{CalculationOptions, CalculationResult, CellAddress};
 
@@ -92,7 +92,9 @@ impl Lineage {
             version_nonce,
             committed_changes,
             chart_cache: _,
+            source_sheet_names: _,
             conditional_cache: _,
+            print_cache: _,
             source_part_hashes: _,
             calculated_now: _,
         } = workbook;
@@ -107,6 +109,9 @@ impl Lineage {
             || !proposals.list().is_empty()
         {
             return Err(error("snapshot requires an initial workbook"));
+        }
+        if model.styles.application_language().is_some() {
+            return Err(error("snapshots leave out the language of an application"));
         }
         if *calculations_since_open != u64::from(*recalculated_since_open) {
             return Err(error("snapshot requires an initial calculation count"));
@@ -2052,6 +2057,12 @@ impl WorkbookSnapshotBuilder {
             model.styles.inherit_xf_xml_markers(&styles);
             authority.inherit_xf_xml_markers(&styles);
         }
+        if let Some(source) = &source_container
+            && let Some(language) = super::source_language(source.as_bytes())
+        {
+            model.styles.set_file_language(language);
+        }
+        authority.share_text_languages(&model.styles);
         let source_package = if package_present {
             let facts = self
                 .facts
@@ -2141,7 +2152,9 @@ impl WorkbookSnapshotBuilder {
             version_nonce,
             committed_changes,
             chart_cache: Mutex::new(ChartCache::default()),
+            source_sheet_names: OnceLock::new(),
             conditional_cache: Mutex::default(),
+            print_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
             calculated_now: None,
         });

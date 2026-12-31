@@ -20,7 +20,10 @@ export const xlsxExtras = {
     setHeapLimit: { reason: 'native-only heap budget; no wasm equivalent mapped yet', pending: 'item 8' },
   },
   members: {
-    XlsxDocument: { renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' } },
+    XlsxDocument: {
+      exportPdf: { reason: 'prints worksheets with the native PDF painter', backs: 'exportPdf' },
+      renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
+    },
   },
 } satisfies ExtraReasons<XlsxNativeExtras>;
 
@@ -38,7 +41,17 @@ export const pptxExtras = {
 } satisfies ExtraReasons<PptxNativeExtras>;
 
 export const docxExtras = {
-  functions: {},
+  functions: {
+    layout_document_json: { reason: 'lays out a measured document without a session; the editor lays out in its session', backs: 'the native package API' },
+    parse_docx_relationships: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s2: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s3: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s4: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s5: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s6: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s7: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+    parse_docx_s8: { reason: 'reads one stage of a document as JSON; the editor reads the whole document', backs: 'the native package API' },
+  },
   members: {
     EditSession: {
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
@@ -49,8 +62,6 @@ export const docxExtras = {
 } satisfies ExtraReasons<DocxNativeExtras>;
 
 export const docxWasmOnly = {
-  'EditSession.prototype.project_document_json': { reason: 'exposes the WASM document projection for diagnostics', backs: 'the projection parity harness' },
-  'EditSession.prototype.project_story_json': { reason: 'exposes the WASM story projection for diagnostics', backs: 'the projection parity harness' },
   'EditSession.prototype.save_docx_native': { reason: 'exposes the Rust session save for diagnostics', backs: 'the native session save parity test' },
   compare_docx_native: { reason: 'exposes the Rust compare and its native session save for diagnostics', backs: 'the native compare parity test' },
 } satisfies Record<string, Extra>;
@@ -100,7 +111,7 @@ const NAPI_INTERNALS: Record<string, Internal> = { __napiBindingTarget: { reason
 const PANIC_HOOK: Internal = { reason: 'panic-hook installer; runs once when the engine loads' };
 
 const DOCX_WASM_ONLY = {
-  'EditSession.prototype.section_save_plan_json': { reason: 'test-only section save plan parity export', runtimeOnly: true },
+  read_fields_in_changes: { reason: 'the editor worker, which runs on the wasm engine, sets it for documents opened alone', runtimeOnly: true },
 } as const satisfies Record<string, Extra>;
 
 /** Formats whose wasm glue and native binding export install_panic_hook. */
@@ -134,6 +145,7 @@ export function rawAllowances(format: Format): Allowances {
   if (format === 'pptx') wasmOnly.MetafileConverter = { reason: 'metafile conversion runs inside the native engine; no standalone converter', pending: 'item 11' };
   const sharedInternals: Record<string, Internal> = {};
   if (format === 'pptx') sharedInternals['PptxDocument.prototype.changeSnapshotJson'] = { reason: 'provides change snapshots for the command host' };
+  if (format === 'pptx') sharedInternals['PptxDocument.prototype.applyUpdates'] = { reason: 'applies the updates of a recovered presentation in one step' };
   return {
     nativeOnly: flatten(extras),
     wasmOnly,

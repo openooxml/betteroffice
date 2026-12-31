@@ -14,9 +14,11 @@ use yrs::{
 };
 
 mod batch;
+mod broken_shapes;
 mod comments;
 mod deck;
 mod effects;
+mod group;
 mod inherit;
 #[doc(hidden)]
 pub mod links;
@@ -26,6 +28,8 @@ mod outline_gradients;
 #[cfg(test)]
 mod owner_lookup_tests;
 pub mod paragraph;
+#[cfg(all(test, feature = "engine"))]
+mod pasted_lines_tests;
 mod peer;
 mod proposal_diff;
 mod proposals;
@@ -122,6 +126,13 @@ pub struct DeckSession {
     table_edits: RefCell<std::collections::HashMap<String, Vec<String>>>,
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
+    /// Set once shapes were grouped or ungrouped here, which undo must not repeat once shared; in
+    /// a stage with what that did.
+    regrouped: RefCell<Option<undo::Regrouped>>,
+    /// Whether an edit was made here that the previous release would not save.
+    newer: std::cell::Cell<bool>,
+    /// Whether this is a private replica whose changes another session adopts.
+    staged: bool,
     proposals: RefCell<proposals::ProposalStore>,
     /// Bumped on every committed transaction via `_epoch_observer`, so a value
     /// uniquely identifies the doc's state for memoized computations.
@@ -135,7 +146,12 @@ pub struct DeckSession {
     remote_deletions: remote_cleanup::RemoteDeletions,
     metafile_svgs: RefCell<MetafileSvgCache>,
     added_parts: RefCell<Vec<u8>>,
+    /// The number of the last save and the slides it found as in the file, each with its part. One
+    /// that nothing has touched since is not read again.
+    #[cfg(any(feature = "engine", test))]
+    kept_slides: RefCell<(u64, std::collections::HashMap<String, String>)>,
     story_owners: story_owners::StoryOwners,
+    broken_shapes: broken_shapes::BrokenShapes,
 }
 
 fn watch_epoch(doc: &Doc) -> EditResult<(Arc<AtomicU64>, UpdateSubscription)> {
@@ -216,8 +232,17 @@ impl DeckSession {
                 "update exceeds {MAX_UPDATE_BYTES} bytes"
             )));
         }
-        let doc = session_doc(client_id);
+        let mut doc = session_doc(client_id);
         hydrate_doc(&doc, update)?;
+        let lost = broken_shapes::lacking(None, &doc);
+        if !lost.is_empty() {
+            let incoming = decode_update_v1(update).map_err(EditError::InvalidUpdate)?;
+            let empty = Update::new().encode_v1();
+            if let Some(rest) = broken_shapes::without(&empty, &incoming, lost) {
+                doc = session_doc(client_id);
+                hydrate_decoded(&doc, rest)?;
+            }
+        }
         let first_id = written_items(&doc, client_id);
         deck::migrate_doc(&doc)?;
         collect_garbage(&doc, None);
@@ -250,6 +275,9 @@ impl DeckSession {
             table_edits: Default::default(),
             discarded_tables: Default::default(),
             collaborative: Default::default(),
+            regrouped: Default::default(),
+            newer: Default::default(),
+            staged: false,
             proposals: Default::default(),
             epoch,
             version_nonce: AtomicU64::new(version_nonce),
@@ -260,7 +288,10 @@ impl DeckSession {
             remote_deletions: Default::default(),
             metafile_svgs: Default::default(),
             added_parts: Default::default(),
+            #[cfg(any(feature = "engine", test))]
+            kept_slides: Default::default(),
             story_owners: Default::default(),
+            broken_shapes: Default::default(),
         })
     }
 
@@ -337,6 +368,8 @@ impl DeckSession {
         Ok(Self {
             package: Arc::new(package),
             baseline_epoch: self.epoch(),
+            #[cfg(any(feature = "engine", test))]
+            kept_slides: Default::default(),
             ..self
         })
     }
@@ -412,13 +445,19 @@ impl DeckSession {
             )));
         }
         let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
-        let staged = doc_with_client_id(self.client_id);
-        hydrate_doc(&staged, &self.encode_state_as_update_v1())?;
-        let carried = remote_cleanup::apply_staged_update(
-            &mut staged.transact_mut_with(REMOTE_ORIGIN),
-            incoming,
-        )
-        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        let deletes = !incoming.delete_set().is_empty();
+        let (mut staged, mut carried) = self.stage_update(incoming)?;
+        let lost = if deletes {
+            broken_shapes::lacking(Some(&self.doc), &staged)
+        } else {
+            Vec::new()
+        };
+        if !lost.is_empty() {
+            let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
+            if let Some(rest) = broken_shapes::without(&self.state_update_v1(), &incoming, lost) {
+                (staged, carried) = self.stage_update(rest)?;
+            }
+        }
         let (_, snapshot) = deck::validate_doc(&staged)?;
         let watched: std::collections::BTreeSet<String> = self
             .undo
@@ -462,6 +501,18 @@ impl DeckSession {
         Ok(snapshot)
     }
 
+    /// A copy of the deck that has taken `incoming` in, and the deletions that brought.
+    fn stage_update(&self, incoming: Update) -> EditResult<(Doc, IdSet)> {
+        let staged = doc_with_client_id(self.client_id);
+        hydrate_doc(&staged, &self.state_update_v1())?;
+        let carried = remote_cleanup::apply_staged_update(
+            &mut staged.transact_mut_with(REMOTE_ORIGIN),
+            incoming,
+        )
+        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        Ok((staged, carried))
+    }
+
     /// A remote update whose integration also deleted formatting it did not carry is followed by
     /// a local delete-only update with those deletions, for peers.
     pub fn observe_update_v1<F>(&self, callback: F) -> EditResult<Subscription>
@@ -469,8 +520,13 @@ impl DeckSession {
         F: Fn(UpdateEvent) + 'static,
     {
         let remote_deletions = self.remote_deletions.clone();
+        let broken_shapes = self.broken_shapes.clone();
+        let held = RefCell::default();
         self.doc
             .observe_update_v1(move |txn, event| {
+                let Some(update) = broken_shapes.publish(&event.update, &held) else {
+                    return;
+                };
                 let remote = txn
                     .origin()
                     .is_some_and(|origin| origin.as_ref() == REMOTE_ORIGIN.as_bytes());
@@ -479,10 +535,7 @@ impl DeckSession {
                 } else {
                     UpdateOrigin::Local
                 };
-                let update = UpdateEvent {
-                    update: event.update.clone(),
-                    origin,
-                };
+                let update = UpdateEvent { update, origin };
                 let _ = catch_unwind(AssertUnwindSafe(|| callback(update)));
                 if !remote {
                     return;
@@ -499,13 +552,24 @@ impl DeckSession {
     }
 
     pub fn undo(&self) -> bool {
-        self.typing_link.take();
-        self.undo.borrow_mut().undo()
+        self.step_history(false)
     }
 
     pub fn redo(&self) -> bool {
+        self.step_history(true)
+    }
+
+    /// One undo or redo; `false` when it left the deck as it was.
+    fn step_history(&self, redo: bool) -> bool {
         self.typing_link.take();
-        self.undo.borrow_mut().redo()
+        let watch = self.broken_shapes.watch(&self.doc);
+        let applied = self.undo.borrow_mut().step(redo);
+        drop(watch);
+        let taken_back = self.broken_shapes.repair(&self.doc);
+        if taken_back {
+            self.undo.borrow_mut().forget_step(&self.doc, redo);
+        }
+        applied && !taken_back
     }
 
     /// Clears local undo and redo history.
@@ -513,8 +577,10 @@ impl DeckSession {
         self.undo.borrow_mut().clear();
     }
 
-    /// Marks this session as part of a shared session: structural table operations are refused
-    /// from now on, and local structural table undo and redo items are dropped.
+    /// Marks this session as part of a shared session: hiding slides, grouping, ungrouping and
+    /// structural table operations are refused from now on. The local undo and redo items of
+    /// hiding and of tables are dropped, or the whole local history where shapes were grouped or
+    /// ungrouped.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();
@@ -522,6 +588,9 @@ impl DeckSession {
         let tables: Vec<_> = undo.tracked_tables().cloned().collect();
         for id in &tables {
             undo.drop_table(&self.doc, id)?;
+        }
+        if self.regrouped.take().is_some() {
+            undo.clear();
         }
         Ok(())
     }

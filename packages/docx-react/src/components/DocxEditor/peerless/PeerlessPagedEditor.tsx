@@ -690,8 +690,8 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   const tableRowHandles = useMemo(() => canResizeTables ? tableRowResizeHandles(geometry, tablePageIndices) : [],
     [canResizeTables, geometry, tablePageIndices]);
   const tableSelects = useMemo(() => tableSelectFragments(geometry, tablePageIndices), [geometry, tablePageIndices]);
-  const tableSelect = useRef<{ from: TableSelectTarget; head: string } | null>(null);
-  const pressedTable = useRef<string | null>(null);
+  const tableSelect = useRef<{ from: TableSelectTarget; head: string; began: { pageIndex: number; x: number; y: number } } | null>(null);
+  const pressedTable = useRef<{ table: string; pageIndex: number; x: number; y: number } | null>(null);
   const [tableSelectHover, setTableSelectHover] = useState<TableSelectTarget['target'] | null>(null);
   const tableDrag = useRef<(TableBorderDrag & { pointerId: number; start: number; scale: number; moved: boolean }) | null>(null);
   const [tableDragPreview, setTableDragPreview] = useState<{ border: string; axis: 'x' | 'y'; delta: number } | null>(null);
@@ -724,19 +724,18 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     const point = clientPointToPage(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), zoom, pages);
     if (!point) return null;
     const { page, x, y } = point;
-    const from = tableSelectAt(tableSelects, page.page.pageIndex, x, y, 1 / zoom, page.displayPage?.contentBounds?.x, () => {
-      const line = provisionalTextHitAtPoint(page, x, y, pageQueries)?.caret;
-      const top = line ? line.y - page.bounds.y : 0;
-      return line && y >= top && y < top + line.height ? { x: line.x - page.bounds.x, y: top, height: line.height } : null;
-    });
+    // While the page cannot say what text it shows there, a press sets the caret.
+    const queries = page.displayPage && pageQueries.get(page.displayPage);
+    if (!queries) return null;
+    const from = tableSelectAt(tableSelects, page.page.pageIndex, x, y, 1 / zoom, page.displayPage?.contentBounds?.x, () => queries.lineAt(x, y));
     // Headers, footers and notes keep their clicks, also where they touch a table.
-    return from && textHitAtPoint(page, x, y, pageQueries)?.body !== false ? from : null;
+    return from && textHitAtPoint(page, x, y, pageQueries)?.body !== false ? { from, began: { pageIndex: page.page.pageIndex, x, y } } : null;
   };
   const selectTableLines = ({ from, head }: NonNullable<typeof tableSelect.current>) =>
     binding.commands.submit({ kind: 'selectTableCells', payload: { target: from.target, cells: { anchor: from.cell, head } } }, { source: 'selection', fence: true });
   const armTableSelect = (event: PointerEvent<HTMLDivElement>) => {
-    const from = tableSelectionAt(event);
-    tableSelect.current = from && { from, head: from.cell };
+    const target = tableSelectionAt(event);
+    tableSelect.current = target && { ...target, head: target.from.cell };
     if (!tableSelect.current) return false;
     event.preventDefault();
     click.current = null;
@@ -747,7 +746,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
   };
   const moveTableSelect = (active: NonNullable<typeof tableSelect.current>, event: PointerEvent<HTMLDivElement>) => {
     const point = clientPointToPage(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), zoom, pages);
-    const head = point && tableSelectHead(tableSelects, active.from, point.page.page.pageIndex, point.x, point.y);
+    const head = point && tableSelectHead(tableSelects, active.from, point.page.page.pageIndex, point.x, point.y, active.began);
     if (!head || head === active.head) return;
     active.head = head;
     extendDrag(() => selectTableLines(active));
@@ -786,9 +785,11 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     if (!point) return;
     let { page, x, y } = point;
     if (!drag && (x < 0 || x > page.bounds.width || y < 0 || y > page.bounds.height)) return;
-    if (!drag) pressedTable.current = tableAt(tableSelects, page.page.pageIndex, x, y);
-    else if (pressedTable.current) {
-      const held = clampToTable(tableSelects, pressedTable.current, page.page.pageIndex, x, y);
+    if (!drag) {
+      const table = tableAt(tableSelects, page.page.pageIndex, x, y);
+      pressedTable.current = table === null ? null : { table, pageIndex: page.page.pageIndex, x, y };
+    } else if (pressedTable.current) {
+      const held = clampToTable(tableSelects, pressedTable.current.table, page.page.pageIndex, x, y, pressedTable.current);
       page = current.pages.find((candidate) => candidate.page.pageIndex === held.pageIndex) ?? page;
       ({ x, y } = held);
     }
@@ -974,7 +975,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
           }
           if (event.buttons === 0) {
             const border = tableBorderAt(event);
-            setTableSelectHover(border ? null : tableSelectionAt(event)?.target ?? null);
+            setTableSelectHover(border ? null : tableSelectionAt(event)?.from.target ?? null);
             if (border?.id !== tableHover?.id) setTableHover(border && { id: border.id, axis: border.axis });
           }
           const resizing = resize.current;

@@ -189,7 +189,7 @@ describe('fontSource.bundled.baseUrl', () => {
     expect((await sliceSourceOf(face))?.rejectRedirects).toBe(true);
     expect(decode).toHaveBeenCalledTimes(2);
     expect(requests.sort()).toEqual(sliceFiles.map((file) => versioned(baseUrl, cjk, file)).sort());
-    expect(requestOptions).toEqual(sliceFiles.map(() => ({ redirect: 'error' })));
+    expect(requestOptions).toEqual(sliceFiles.map(() => ({ redirect: 'error', signal: expect.any(AbortSignal) })));
   });
 
   test('a missing root decoder falls back to the packaged decoder', async () => {
@@ -243,7 +243,7 @@ describe('fontSource.bundled.baseUrl', () => {
     const provider = fonts.createFontProvider({ baseUrl: 'https://flat.example/', ...bundled(root) }, runtime);
     await loadFrom(provider, thai);
     expect(requests).toEqual([versioned(root, intl, thai.file)]);
-    expect(requestOptions).toEqual([{ redirect: 'error' }]);
+    expect(requestOptions).toEqual([{ redirect: 'error', signal: expect.any(AbortSignal) }]);
   });
 
   test.each([false, true])('rejects a 404 without fallback (strict: %s)', async (strict) => {
@@ -468,7 +468,7 @@ describe('pack redirects', () => {
     const fetch = spyOnFontFetch(async (url, init) => {
       expect(String(url)).toBe(href);
       if (init?.redirect === 'error') throw new TypeError('redirect blocked');
-      expect(init).toBeUndefined();
+      expect(init).toEqual({ signal: expect.any(AbortSignal) });
       started.resolve();
       await reply.promise;
       return layoutAssetResponse(href);

@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
-import { createElement, memo } from 'react';
+import type { EditorHostProps } from '../../../shared/host-contracts/editor';
+import type { PptxLegacyEditorProps, PptxWorkerViewerProps } from './PptxEditor';
+import type { PptxWorkerEditorProps } from './worker/PptxWorkerEditor';
+import { createElement, createRef, memo } from 'react';
 import type { ComponentProps } from 'react';
 import type { FontDefinition } from '@betteroffice/fonts/options';
 import type { AsyncCollaborationReplica, CollaborationReplica, PptxFontFace, PresentationHandle } from '@betteroffice/pptx';
@@ -16,8 +19,28 @@ type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
   (<T>() => T extends B ? 1 : 2) ? true : false;
 function assertType<T extends true>(_value?: T): void {}
 
+test('shares the editor host contract and accepts every input on each route', () => {
+  type Contract = EditorHostProps<PptxAsyncEditorApi, void | (() => void)>;
+  assertType<Equal<Pick<PptxAsyncEditorProps, keyof Contract>, Contract>>();
+  type Input<Props extends Pick<Contract, 'file' | 'onError'>> = Pick<Props, 'file' | 'onError'>;
+  type Expected = Pick<Contract, 'file' | 'onError'>;
+  assertType<Equal<Input<PptxEditorProps>, Expected>>();
+  assertType<Equal<Input<PptxAsyncEditorProps>, Expected>>();
+  assertType<Equal<Input<PptxInThreadEditorProps>, Expected>>();
+  assertType<Equal<Input<PptxLegacyEditorProps>, Expected>>();
+  assertType<Equal<Input<PptxWorkerEditorProps>, Expected>>();
+  assertType<Equal<Input<PptxWorkerViewerProps>, Expected>>();
+});
+
 test('default and in-thread async props preserve async contextual APIs', () => {
+  const ref = createRef<PptxAsyncEditorApi>();
   const check = () => [
+    <PptxEditor ref={(api) => { assertType<Equal<typeof api, PptxAsyncEditorApi | null>>(); }} />,
+    <PptxEditor experimentalWorkerOpen={false} ref={ref} />,
+    // @ts-expect-error
+    <PptxEditor legacySyncApi ref={ref} />,
+    // @ts-expect-error
+    <PptxEditor legacySyncApi experimentalWorkerOpen readOnly ref={ref} />,
     <PptxEditor fonts={[]} onReady={(api) => {
       assertType<Equal<typeof api, PptxAsyncEditorApi>>();
       assertType<Equal<ReturnType<typeof api.goToSlide>, Promise<boolean>>>();
@@ -90,6 +113,7 @@ test('only legacy sync props expose sync contextual APIs', () => {
 
 test('exported union narrows and forwards through React wrappers', () => {
   assertType<Equal<ComponentProps<typeof PptxEditor>, PptxEditorProps>>();
+  assertType<Equal<Parameters<typeof PptxEditor>, [PptxEditorProps]>>();
   const Wrapped = memo(PptxEditor);
   function Forward(props: PptxEditorProps) { return <PptxEditor {...props} />; }
   const check = (props: PptxEditorProps) => {

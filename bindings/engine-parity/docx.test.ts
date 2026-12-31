@@ -129,6 +129,7 @@ let effectFixture: Uint8Array;
 let embeddedFontFixture: Uint8Array;
 let pageTotalFixture: Uint8Array;
 let rawMarkFixture: Uint8Array;
+let rowStyleFixture: Uint8Array;
 let contentsFixture: Uint8Array;
 
 const SECOND_RUN = '<w:r><w:t xml:space="preserve">Second body paragraph, alpha again.</w:t></w:r>';
@@ -221,6 +222,15 @@ function embeddedFontParts(): Record<string, string | Uint8Array> {
   };
 }
 
+// The fixture table in a style that keeps every row but the first on one page.
+function rowStyleParts(): Record<string, string> {
+  return {
+    'word/styles.xml': patched('word/styles.xml', '</w:styles>', '<w:style w:type="table" w:styleId="KeptRows"><w:name w:val="Kept Rows"/><w:trPr><w:cantSplit/></w:trPr>' +
+      '<w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit w:val="0"/></w:trPr></w:tblStylePr></w:style></w:styles>'),
+    'word/document.xml': patched('word/document.xml', '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>', '<w:tbl><w:tblPr><w:tblStyle w:val="KeptRows"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:firstRow="1"/>'),
+  };
+}
+
 beforeAll(async () => {
   await initWasm({ module_or_path: readFileSync(new URL('../../packages/docx/src/wasm/generated/edit/docx_edit_bg.wasm', import.meta.url)) });
   await initPreflight({ module_or_path: readFileSync(new URL('../../packages/docx/src/wasm/generated/preflight/docx_preflight_bg.wasm', import.meta.url)) });
@@ -234,6 +244,7 @@ beforeAll(async () => {
   embeddedFontFixture = await buildFixture(embeddedFontParts());
   pageTotalFixture = await buildFixture(pageTotalParts());
   rawMarkFixture = await buildFixture(rawMarkParts());
+  rowStyleFixture = await buildFixture(rowStyleParts());
   contentsFixture = await buildFixture(contentsParts());
 });
 
@@ -1168,8 +1179,6 @@ function decodedPng(png: Uint8Array, width: number): Uint8Array {
   return png;
 }
 
-const PARSES =['parse_docx_s2', 'parse_docx_s3', 'parse_docx_s4', 'parse_docx_s5', 'parse_docx_s6', 'parse_docx_s7', 'parse_docx_s8'] as const;
-
 const rows: Row<Docx>[] = [
   { method: 'EditSession.open_docx_preview', call: ({ fresh }) => fresh().open_docx_preview(fixture, 4) },
   { method: 'EditSession.open_docx_preview_with_budget', call: ({ fresh }) => fresh().open_docx_preview_with_budget(fixture, 4, 2) },
@@ -1478,7 +1487,41 @@ const rows: Row<Docx>[] = [
   },
   { method: 'EditSession.set_column_width', mutates: true, call: ({ session: s }) => s.set_column_width(cellLoc(0, 1), 3000) },
   { method: 'EditSession.set_row_height', mutates: true, call: ({ session: s }) => s.set_row_height(cellLoc(1, 0), 400, 'atLeast') },
+  { method: 'EditSession.set_table_header_rows', mutates: true, call: ({ session: s }) => s.set_table_header_rows(TABLE_LOC, 1) },
   { method: 'EditSession.set_table_width', mutates: true, call: ({ session: s }) => s.set_table_width(TABLE_LOC, 5000) },
+  { method: 'EditSession.set_column_widths', mutates: true, call: ({ session: s }) => s.set_column_widths(TABLE_LOC, '[3000,1500]') },
+  { method: 'EditSession.set_row_formats', mutates: true, call: ({ session: s }) => s.set_row_formats(TABLE_LOC, JSON.stringify([[0, 1, { height: { exact: 400 }, cantSplit: true }]])) },
+  defineRow({
+    method: 'EditSession.shown_column_widths',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const widths = s.shown_column_widths(TABLE_LOC);
+      expect(JSON.parse(widths!)).toHaveLength(2);
+      return widths;
+    },
+  }),
+  defineRow({
+    method: 'EditSession.style_cant_split',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(rowStyleFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const kept = f.style_cant_split(TABLE_LOC, 0, 1);
+      expect(kept).toBe('[false,true]');
+      return kept;
+    },
+  }),
+  defineRow({
+    method: 'EditSession.equal_row_heights',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const heights = s.equal_row_heights(TABLE_LOC, 0, 1);
+      expect(JSON.parse(heights!)).toHaveLength(2);
+      return heights;
+    },
+  }),
   {
     method: 'EditSession.set_table_properties',
     mutates: true,
@@ -1508,8 +1551,6 @@ const rows: Row<Docx>[] = [
   { method: 'write_docx_s13_wasm', call: ({ engine }) => new ZipReturn(engine.write_docx_s13_wasm(saveRequest(engine), fixture)) },
   { method: 'write_docx_s13_wasm_with_warnings', call: ({ engine }) => new FramedZipReturn(engine.write_docx_s13_wasm_with_warnings(saveRequest(engine), fixture)) },
   { method: 'parse_docx_s9', call: ({ engine }) => engine.parse_docx_s9(fixture, '') },
-  { method: 'parse_docx_relationships', call: ({ engine }) => engine.parse_docx_relationships(fixture) },
-  ...PARSES.map((method): Row<Docx> => ({ method, call: ({ engine }) => engine[method](fixture) })),
   { method: 'export_docx_structured_json', call: ({ engine }) => engine.export_docx_structured_json(fixture, EXPORT) },
   { method: 'export_docx_markdown_json', call: ({ engine }) => engine.export_docx_markdown_json(fixture, EXPORT) },
   { method: 'list_docx_content_controls_json', call: ({ engine }) => engine.list_docx_content_controls_json(fixture, '{}') },
@@ -2323,16 +2364,9 @@ const rows: Row<Docx>[] = [
     throws: { name: 'string', reason: 'input that is not JSON is refused' },
     call: ({ session: s }) => s.layout_document_json('{'),
   },
-  { method: 'layout_document_json', call: ({ engine }) => engine.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS })) },
-  {
-    method: 'layout_document_json',
-    name: 'layout_document_json (unparseable)',
-    throws: { name: 'string', reason: 'input that is not JSON is refused' },
-    call: ({ engine }) => engine.layout_document_json('{'),
-  },
   defineRow({
     method: 'build_display_list_json',
-    setup: ({ engine }: Docx) => JSON.parse(engine.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS }))) as unknown,
+    setup: ({ session: s }: Docx) => JSON.parse(s.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS }))) as unknown,
     call: ({ engine }, layout) => engine.build_display_list_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS, layout })),
   }),
   {
@@ -3472,6 +3506,7 @@ const rows: Row<Docx>[] = [
     setup: ({ session: s }: Docx) => [
       JSON.stringify({ ranges: [[0, 400]], selection: [residentLoc(s, 'Second body', 0), residentLoc(s, 'Second body', 6)] }),
       JSON.stringify({ ranges: [[0, 40], [60, 120]] }),
+      JSON.stringify({ ranges: [], positionUnits: [0, 1, 2, 5] }),
     ],
     call: ({ session: s }, requests) => requests.map((request) => s.resident_geometry_json('body', request)),
   }),
@@ -3761,11 +3796,11 @@ const notYetCovered: string[] = [
 ];
 
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/docx/src/wasm/enginePng.ts';
-const PROJECTION_DIAGNOSTIC = 'WASM projection diagnostic for the parity harness without a native binding yet';
 const NATIVE_SAVE_DIAGNOSTIC = 'WASM diagnostic for the native session save parity test without a native binding yet';
 const oneEngineOnly: OneEngineOnly[] = [
-  { name: 'EditSession.project_document_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
-  { name: 'EditSession.project_story_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
+  { name: 'layout_document_json', side: 'native', reason: 'BY_DESIGN', note: 'the editor lays out in its session; the native package also lays out a measured document without one' },
+  ...['parse_docx_relationships', 'parse_docx_s2', 'parse_docx_s3', 'parse_docx_s4', 'parse_docx_s5', 'parse_docx_s6', 'parse_docx_s7', 'parse_docx_s8']
+    .map((name): OneEngineOnly => ({ name, side: 'native', reason: 'BY_DESIGN', note: 'the editor reads the whole document; the native package also reads it stage by stage' })),
   { name: 'EditSession.save_docx_native', side: 'wasm', reason: 'PARKED', note: NATIVE_SAVE_DIAGNOSTIC },
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'EditSession.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'the wasm build carries no PDF painter; PDF export paints through the native PdfPainter' },

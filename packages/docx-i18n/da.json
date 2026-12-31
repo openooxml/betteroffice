@@ -353,7 +353,14 @@
         "left": "Venstre",
         "center": "Centrer",
         "right": "Højre"
-      }
+      },
+      "rowHeight": "Rækkehøjde",
+      "heightRules": {
+        "atLeast": "Mindst",
+        "exact": "Præcis"
+      },
+      "allowRowBreak": "Tillad, at rækken deles over flere sider",
+      "columnWidth": "Kolonnebredde"
     },
     "footnoteProperties": {
       "title": "Egenskaber for fodnoter og slutnoter",
@@ -656,6 +663,8 @@
       "bottom": "Nederste kant",
       "left": "Venstre kant",
       "right": "Højre kant",
+      "diagonalDown": "Diagonal kant nedad",
+      "diagonalUp": "Diagonal kant opad",
       "styleAriaLabel": "Kantstil",
       "tooltip": "Kantlinjer"
     },
@@ -687,6 +696,7 @@
     "toggleNoWrap": "Slå ombrydning til eller fra",
     "height": "Højde",
     "toggleHeaderRow": "Slå overskriftsrække til eller fra",
+    "distributeRows": "Fordel rækker jævnt",
     "distributeColumns": "Fordel kolonner jævnt",
     "autoFit": "Tilpas automatisk til indhold",
     "tableProperties": "Tabelsegenskaber...",
@@ -731,6 +741,12 @@
     "resolvedComment": "Kommentar markeret som løst",
     "comment": "Kommentar"
   },
+  "connection": {
+    "ended": "Du har mistet forbindelsen.",
+    "notShared": "De andre kan ikke se det, du skriver nu.",
+    "saveCopy": "Gem først en kopi.",
+    "connectAgain": "Opret forbindelse igen"
+  },
   "editor": {
     "toggleCommentsSidebar": "Slå kommentarpanel til eller fra",
     "showDocumentOutline": "Vis dokumentoversigt",
@@ -744,9 +760,11 @@
     "linkRemoved": "Linket er fjernet",
     "linkCopied": "Linket er kopieret til udklipsholderen",
     "pasteFailed": "Indsættelsen kunne ikke gennemføres. Der er ikke ændret noget.",
+    "tableChangeFailed": "Tabelændringen kunne ikke gennemføres. Der er ikke ændret noget.",
     "cutRefused": "Markeringen indeholder objekter, der ikke kan klippes. Der er ikke ændret noget.",
-    "failedToSave": "Dokumentet kunne ikke gemmes",
+    "failedToSave": "Dokumentet kunne ikke gemmes. Dine ændringer er her stadig.",
     "documentInput": "Dokumentinput",
+    "leaveDocument": "Tryk på Esc, og slip tasten for at flytte fokus ud af dokumentet; tryk derefter på Tab, eller på Shift og Tab samtidig for at gå tilbage.",
     "documentPreview": "Forhåndsvisning af dokument",
     "closeNote": "Luk note",
     "recoverableText": "Gendanbart dokumentindhold",
@@ -832,6 +850,8 @@
     "removeRepeatingItem": "Fjern element"
   },
   "commands": {
+    "insertFootnote": "Indsæt fodnote",
+    "deleteFootnote": "Fjern fodnote",
     "paragraphStyle": "Afsnitstypografi",
     "fontFamily": "Skrifttype",
     "imageWrap": "Tekstombrydning",

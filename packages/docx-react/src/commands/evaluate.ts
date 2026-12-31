@@ -67,6 +67,8 @@ export interface DocxCommandEnvironment {
   styles: readonly DocxCommandOption<'paragraphStyle'>[];
   fonts: readonly DocxCommandOption<'fontFamily'>[];
   translate(key: TranslationKey): string;
+  /** Footnotes can be added and removed by command. */
+  footnotes?: boolean;
 }
 
 const REASON_KEYS: Record<DocxCommandFailureCode, TranslationKey> = {
@@ -203,7 +205,11 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
   { wrap: 'inFront', labelKey: 'imageWrap.inFrontOfText' },
 ];
 
+/** Available only where the shell names them in `tableActions`. */
+const TABLE_SIZE_ACTIONS: readonly string[] = ['rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns'];
+
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
+  ...TABLE_SIZE_ACTIONS,
   'cellFillColor',
   'borderColor',
   'borderWidth',
@@ -211,6 +217,7 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'tableProperties',
   'openTableProperties',
   'applyTableStyle',
+  'toggleHeaderRow',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
@@ -245,6 +252,8 @@ const TABLE_STRING_ACTIONS: ReadonlySet<string> = new Set([
   'borderBottom',
   'borderLeft',
   'borderRight',
+  'borderDiagonalDown',
+  'borderDiagonalUp',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -407,6 +416,15 @@ function validTableAction(value: unknown): boolean {
       );
     case 'tableProperties':
       return isRecord(value.props);
+    case 'rowHeight':
+      return (
+        (value.height === null || (finite(value.height) && value.height > 0)) &&
+        (value.rule === undefined || ['auto', 'atLeast', 'exact'].includes(String(value.rule)))
+      );
+    case 'rowCantSplit':
+      return typeof value.cantSplit === 'boolean';
+    case 'columnWidth':
+      return finite(value.width) && value.width > 0;
     case 'applyTableStyle':
       return nonEmpty(value.styleId);
     default:
@@ -426,7 +444,7 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
   const table = env.table;
   if (!table?.isInTable) return 'table-required';
   if (key === null) return null;
-  if (env.tableActions && !env.tableActions.has(key)) return 'unsupported-command';
+  if (env.tableActions ? !env.tableActions.has(key) : TABLE_SIZE_ACTIONS.includes(key)) return 'unsupported-command';
   if (typeof action === 'object' && !SUPPORTED_TABLE_OBJECT_ACTIONS.has(key)) {
     return 'unsupported-command';
   }
@@ -442,6 +460,9 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
       return table.hasMultiCellSelection ? null : 'multiple-cells-required';
     case 'splitCell':
       return table.canSplitCell ? null : 'cannot-split-cell';
+    case 'borderDiagonalDown':
+    case 'borderDiagonalUp':
+      return table.cellDiagonals ? null : 'unsupported-command';
     default:
       return null;
   }
@@ -607,6 +628,15 @@ function evaluate<K extends DocxCommandId>(
     case 'insertLink':
     case 'insertImage':
       return { gate: bodyGate(env) };
+    case 'insertFootnote':
+    case 'deleteFootnote':
+      return {
+        gate:
+          writeGate(env) ??
+          (env.footnotes ? null : 'unsupported-command') ??
+          (id === 'insertFootnote' ? bodyGate(env) : textGate(env)) ??
+          suggestingGate(env),
+      };
     case 'insertTable':
     case 'insertPageBreak':
     case 'insertSectionBreakNextPage':
@@ -650,6 +680,10 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  ...(table.rowHeight === undefined ? {} : { rowHeight: table.rowHeight }),
+                  ...(table.rowCantSplit === undefined ? {} : { rowCantSplit: table.rowCantSplit }),
+                  ...(table.columnWidth === undefined ? {} : { columnWidth: table.columnWidth }),
+                  ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
                 }
               : null
             : undefined,

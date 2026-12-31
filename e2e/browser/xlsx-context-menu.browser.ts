@@ -1,6 +1,7 @@
 import { test, expect, type Page, type TestInfo } from 'playwright/test';
 import { readFile } from 'node:fs/promises';
 import { clipboardWorkbook, selectCell, workbookXml } from './xlsx-async-clipboard-helpers';
+import { sheetKeyboard } from './xlsx-keyboard';
 
 const sheet = 'xl/worksheets/sheet1.xml';
 
@@ -65,7 +66,7 @@ test('cell menu opens at the pointer, selects the cell under it and lists Excel 
   await expect(menu.getByRole('menuitem', { name: /^Copy/ })).toContainText(/Ctrl\+C|⌘C/);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
-  await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
 });
 
 test('Shift+F10 opens the cell menu from the keyboard with the first item focused', async ({ page }) => {
@@ -74,7 +75,7 @@ test('Shift+F10 opens the cell menu from the keyboard with the first item focuse
   await page.keyboard.press('ArrowDown');
   await expect(menu.getByRole('menuitem', { name: /^Copy/ })).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
 });
 
 test('copy, paste, plain paste, cut and clear contents from the cell menu', async ({ page }, info) => {

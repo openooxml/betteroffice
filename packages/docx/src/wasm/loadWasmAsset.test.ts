@@ -77,8 +77,20 @@ describe('preload', () => {
 
     await stateFor(() => remote, seen).preload();
 
-    expect(seen).toEqual([remote]);
+    expect(seen[0]).toBeInstanceOf(WebAssembly.Module);
     expect(requested).toEqual([remote]);
+  });
+
+  it('downloads the packaged asset once more when the network fails', async () => {
+    const requested = mock(() => Promise.resolve(new Response(WASM_BYTES, { headers: { 'Content-Type': 'application/wasm' } })));
+    requested.mockImplementationOnce(() => Promise.reject(new TypeError('Load failed')));
+    globalThis.fetch = requested as unknown as typeof fetch;
+    const state = stateFor(() => new URL('https://cdn.example/docx_query_bg.wasm'), []);
+
+    await state.preload();
+
+    expect(state.status()).toBe('ready');
+    expect(requested).toHaveBeenCalledTimes(2);
   });
 
   it('honours an explicit input over the packaged asset', async () => {
@@ -315,6 +327,19 @@ describe('shared module', () => {
     await state.preload();
     expect(state.status()).toBe('ready');
     expect(seen).toEqual([await retried]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('downloads once more, unseen by its callers, when the network fails', async () => {
+    const fetch = installFetch();
+    fetch.mockImplementationOnce(() => Promise.reject(new TypeError('Load failed')));
+    const seen: WasmAsyncInput[] = [];
+    const state = stateFor(() => remote, seen, true);
+    const loading = state.preload();
+    const module = state.module();
+    await loading;
+    expect(state.status()).toBe('ready');
+    expect(seen).toEqual([await module]);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 

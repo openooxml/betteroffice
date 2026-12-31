@@ -841,6 +841,7 @@ test('PPTX shape proposals expose refs, story targeting, previews, acceptance, a
       { type: 'setShapeFill', slideId: '@slide', shapeId: '@box', color: '#123456' },
       { type: 'addShape', ref: 'shape', slideId: '@slide', draft: { name: 'Card', rect, geometry: 'rect' } },
       { type: 'addPicture', ref: 'image', slideId: '@slide', draft: { name: 'Pixel', rect, contentType: 'image/png', mediaBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } },
+      { type: 'groupShapes', ref: 'group', slideId: '@slide', shapeIds: ['@shape', '@image'] },
       { type: 'removeShape', slideId: slide.id, shapeId: slide.shapes[0]!.id },
     ] });
     expect(proposal.changes.some(change => change.kind === 'deleted')).toBe(true);
@@ -849,7 +850,7 @@ test('PPTX shape proposals expose refs, story targeting, previews, acceptance, a
     try { expect(preview.snapshot().slides[0]!.shapes.some(shape => shape.name === 'Box')).toBe(true); }
     finally { preview.dispose(); }
     await deck.accept(proposal.id);
-    expect(handle.snapshot().slides[0]!.shapes).toHaveLength(3);
+    expect(handle.snapshot().slides[0]!.shapes.map(shape => shape.kind)).toEqual(['shape', 'group']);
     handle.undo();
     expect(handle.snapshot()).toEqual(before);
     const rejected = deck.propose({ author: 'agent', edits: [{ type: 'addShape', slideId: slide.id, draft: { name: 'Rejected', rect, geometry: 'rect' } }] });
@@ -925,6 +926,24 @@ test('PPTX slide property proposals expose layout mappings, backgrounds, refs an
     expect(handle.snapshot().slides[0]!.background).toEqual(background);
     handle.undo();
     expect(handle.snapshot()).toEqual(before);
+    const second = handle.duplicateSlide(slide.id, 1);
+    const hiding = deck.propose({ author: 'agent', edits: [{ type: 'setSlideHidden', slideId: second.slideId, hidden: true }] });
+    expect(hiding.changes.map(change => [change.slide, change.kind])).toEqual([[2, 'hidden']]);
+    expect(deck.review(hiding.id).changes[0]!.kind).toBe('hidden');
+    deck.reject(hiding.id);
+    const showing = deck.propose({ author: 'agent', edits: [{ type: 'setSlideHidden', slideId: second.slideId, hidden: false }] });
+    expect(showing.changes.map(change => change.kind)).toEqual(['shown']);
+    deck.reject(showing.id);
+    const hide = { type: 'setSlideHidden' as const, slideId: second.slideId, hidden: true };
+    const painted = deck.propose({ author: 'agent', edits: [hide, { type: 'setSlideBackground', slideId: second.slideId, background }] });
+    expect(painted.changes.map(change => change.kind)).toEqual(['content', 'hidden']);
+    deck.reject(painted.id);
+    const moved = deck.propose({ author: 'agent', edits: [{ type: 'moveSlide', slideId: second.slideId, afterSlideId: null }, hide] });
+    expect(moved.changes.map(change => [change.slide, change.kind])).toEqual([[1, 'moved'], [1, 'hidden']]);
+    expect((await deck.accept(moved.id)).receipt).toMatchObject({ changedSlides: 1 });
+    expect(handle.snapshot().slides.map(candidate => candidate.hidden === true)).toEqual([true, false]);
+    handle.undo();
+    handle.undo();
     const rejected = deck.propose({ author: 'agent', edits: [{ type: 'setSlideBackground', slideId: slide.id, background: null }] });
     deck.reject(rejected.id);
     expect(handle.snapshot()).toEqual(before);

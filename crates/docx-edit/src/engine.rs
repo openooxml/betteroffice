@@ -3326,6 +3326,10 @@ struct DisplayState {
     binary_frame_epoch: u64,
     encoded_doc_epoch: u64,
     encoded_layout_epoch: u64,
+    /// The document and the layout of the time `list` was built from JSON, and a fingerprint of
+    /// the layout in that JSON.
+    #[cfg(feature = "pdf")]
+    json_layout: Option<(u64, u64, u64)>,
     pages: Vec<FramePageSnapshot>,
     next_page_id: u64,
     font_cache_identity: Option<(u64, u64)>,
@@ -3488,6 +3492,50 @@ pub struct EngineSession {
     page_text_headings: RefCell<Option<(PageTextHeadingsRead, Rc<HashMap<String, u8>>)>>,
     #[cfg(test)]
     preview_refresh: Cell<bool>,
+}
+
+/// What the retained layout knows about a table.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LaidOutTable<T> {
+    /// The retained layout is not of the whole document as it is now.
+    Pending,
+    /// The layout does not hold the table.
+    Unknown,
+    Known(T),
+}
+
+/// Reads the measured table named `id` in `block`, at any depth of nesting. `read` also gets
+/// whether the table is in a cell.
+fn find_measured_table<T>(
+    block: &LayoutBlock,
+    extent: &BlockExtent,
+    id: &BlockId,
+    nested: bool,
+    read: &impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent, bool) -> T,
+) -> Option<T> {
+    let (LayoutBlock::Table(table), BlockExtent::Table(extent)) = (block, extent) else {
+        return None;
+    };
+    if table.id == *id {
+        return Some(read(table, extent, nested));
+    }
+    table
+        .rows
+        .iter()
+        .zip(&extent.rows)
+        .find_map(|(row, extent)| {
+            row.cells
+                .iter()
+                .zip(&extent.cells)
+                .find_map(|(cell, extent)| {
+                    cell.blocks
+                        .iter()
+                        .zip(&extent.blocks)
+                        .find_map(|(block, extent)| {
+                            find_measured_table(block, extent, id, true, read)
+                        })
+                })
+        })
 }
 
 struct RelayoutTriggerReset<'a>(&'a EngineSession);
@@ -5929,14 +5977,38 @@ fn position_deltas(previous: &LayoutInput, next: &LayoutInput) -> HashMap<String
         .collect()
 }
 
+/// Whether every block before `index` is where it was, and the text in its cells
+/// too. Their pages are kept as they are, and typing in hidden text moves what
+/// follows without changing a block.
+fn blocks_before_stay(previous: &LayoutInput, next: &LayoutInput, index: usize) -> bool {
+    fn cell_blocks(table: &docx_layout::types::TableBlock) -> impl Iterator<Item = &LayoutBlock> {
+        let cells = table.rows.iter().flat_map(|row| &row.cells);
+        cells.flat_map(|cell| &cell.blocks)
+    }
+    fn stays(previous: &LayoutBlock, next: &LayoutBlock) -> bool {
+        let starts = previous.pm_start().zip(next.pm_start());
+        starts.is_none_or(|(previous, next)| previous == next)
+            && match (previous, next) {
+                (LayoutBlock::Table(previous), LayoutBlock::Table(next)) => cell_blocks(previous)
+                    .zip(cell_blocks(next))
+                    .all(|(previous, next)| stays(previous, next)),
+                _ => true,
+            }
+    }
+    previous.measured[..index]
+        .iter()
+        .zip(&next.measured[..index])
+        .all(|(previous, next)| stays(&previous.block, &next.block))
+}
+
 fn incremental_eligible_plain(
     previous: &PaginationState,
     next: &LayoutInput,
     next_options_fingerprint: u64,
-    next_fingerprints: Option<&[Fingerprint]>,
+    next_fingerprints: &[Fingerprint],
 ) -> bool {
     previous.options_fingerprint == next_options_fingerprint
-        && incremental_structure_eligible(previous, next, next_fingerprints)
+        && incremental_structure_eligible(previous, next, Some(next_fingerprints))
 }
 
 fn incremental_eligible(
@@ -9391,6 +9463,109 @@ impl EngineSession {
         })
     }
 
+    /// The heights that paint the rows `first..=last` of `table` equally high, by row. A row that
+    /// has an exact height keeps that rule. With each goes the exact height, in twips, that paints
+    /// the row the same.
+    pub fn equal_row_heights(
+        &self,
+        table: &crate::TableLocator,
+        first: u32,
+        last: u32,
+    ) -> Result<LaidOutTable<Vec<(u32, crate::RowHeight, f64)>>, String> {
+        self.read_laid_out_table(table, |table, extent, nested| {
+            docx_layout::measure_blocks::equal_row_heights(
+                table,
+                extent,
+                first as usize,
+                last as usize,
+                nested,
+            )
+            .into_iter()
+            .map(|row| {
+                // Whole twips rounded down, so repeating the command cannot raise the rows.
+                let whole = |px: f64| (px * 15.0 + 1e-6).floor();
+                let twips = row.height.map_or(0.0, whole);
+                let height = match (twips > 0.0, row.exact) {
+                    (false, _) => crate::RowHeight::Auto,
+                    (true, true) => crate::RowHeight::Exact(twips),
+                    (true, false) => crate::RowHeight::AtLeast(twips),
+                };
+                (row.source_row as u32, height, whole(row.exact_height))
+            })
+            .collect()
+        })
+    }
+
+    /// The width in twips each column of `table` is laid out at, which autofit can move away
+    /// from the stored grid.
+    pub fn shown_column_widths(
+        &self,
+        table: &crate::TableLocator,
+    ) -> Result<LaidOutTable<Vec<f64>>, String> {
+        self.read_laid_out_table(table, |_, extent, _| {
+            extent
+                .column_widths
+                .iter()
+                .map(|px| (px * 15.0).round())
+                .collect()
+        })
+    }
+
+    /// Reads `table` in the retained layout, in the body, a header, a footer or a note.
+    /// [`LaidOutTable::Pending`] until the layout of the whole document as it is now is retained.
+    fn read_laid_out_table<T>(
+        &self,
+        table: &crate::TableLocator,
+        read: impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent, bool) -> T,
+    ) -> Result<LaidOutTable<T>, String> {
+        let pagination = self.pagination.borrow();
+        let provisional = self
+            .regions
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.provisional);
+        if provisional || pagination.doc_epoch != self.doc_epoch() {
+            return Ok(LaidOutTable::Pending);
+        }
+        let Some(input) = pagination.input.as_ref() else {
+            return Ok(LaidOutTable::Pending);
+        };
+        let story = self
+            .doc
+            .first_cell_story(table)
+            .map_err(|error| error.to_string())?;
+        let Some(story) = story else {
+            return Ok(LaidOutTable::Unknown);
+        };
+        let id = BlockId::Str(format!("{}:table:{story}", table.story));
+        let measured = |blocks: &[MeasuredBlock]| {
+            blocks.iter().find_map(|entry| {
+                find_measured_table(&entry.block, &entry.measure, &id, false, &read)
+            })
+        };
+        let found = measured(&input.measured)
+            .or_else(|| {
+                let capture = self.capture.borrow();
+                let bands = capture.as_ref()?.headers_footers.as_ref()?;
+                bands
+                    .variants
+                    .iter()
+                    .find_map(|variant| measured(&variant.measured))
+            })
+            .or_else(|| {
+                let render = self.render.borrow();
+                render.notes.entries.values().find_map(|note| {
+                    note.blocks
+                        .iter()
+                        .zip(&note.measures)
+                        .find_map(|(block, extent)| {
+                            find_measured_table(block, extent, &id, false, &read)
+                        })
+                })
+            });
+        Ok(found.map_or(LaidOutTable::Unknown, LaidOutTable::Known))
+    }
+
     pub fn retained_layout_json(&self) -> Result<String, String> {
         let pass = {
             let regions = self.regions.borrow();
@@ -12536,8 +12711,7 @@ impl EngineSession {
                 previous,
                 input,
                 input_options_fingerprint,
-                (self.certified_measurement_epoch.get() == Some(self.doc_epoch()))
-                    .then_some(&*block_fingerprints),
+                block_fingerprints,
             )
             && let moved = (resident && previous.doc_epoch == self.doc_epoch())
                 .then(|| self.preview_changed_paragraphs(&previous.revision_preview, preview))
@@ -12711,10 +12885,14 @@ impl EngineSession {
                         &previous,
                         &input,
                         input_options_fingerprint,
-                        (self.certified_measurement_epoch.get() == Some(self.doc_epoch()))
-                            .then_some(block_fingerprints.as_slice()),
+                        &block_fingerprints,
                     )
                 }
+                && blocks_before_stay(
+                    previous.input.as_ref().expect("eligibility checked input"),
+                    &input,
+                    dirty_index,
+                )
                 && (!trigger.uses_region_path()
                     || (previous.doc_epoch != self.doc_epoch()
                         && revision_preview
@@ -14537,11 +14715,24 @@ impl EngineSession {
 
     /// Builds and retains the typed display list.
     pub fn build_display_list_json(&self, input_json: &str) -> Result<String, String> {
+        #[cfg(feature = "pdf")]
+        let (list, print) = {
+            let input: serde_json::Value =
+                serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
+            let print = crate::page_references::pdf::layout_print(&input["layout"]);
+            (docx_layout::build_display_list_from_layout(input)?, print)
+        };
+        #[cfg(not(feature = "pdf"))]
         let list = docx_layout::build_display_list_value(input_json)?;
         let display_json =
             serde_json::to_string(&list).map_err(|error| format!("serialize: {error}"))?;
         let mut display = self.display.borrow_mut();
         display.list = Some(list);
+        #[cfg(feature = "pdf")]
+        {
+            let layout_epoch = self.pagination.borrow().layout_epoch;
+            display.json_layout = Some((self.doc_epoch(), layout_epoch, print));
+        }
         *display.range_rect_pages.get_mut() = Default::default();
         display.resident_input = None;
         display.frame_epoch = display.frame_epoch.wrapping_add(1);
@@ -15206,6 +15397,49 @@ impl EngineSession {
             start,
             limit,
         )
+    }
+
+    /// Whether `pages` of `list` are those of the list built last, and that from the layout of now.
+    #[cfg(feature = "pdf")]
+    pub(crate) fn shows_current_layout(&self, list: &DisplayList, pages: &[u32]) -> bool {
+        let display = self.display.borrow();
+        let (Some((doc_epoch, layout_epoch, print)), Some(built)) =
+            (display.json_layout, &display.list)
+        else {
+            return false;
+        };
+        let current = || {
+            let json = serde_json::to_string(self.pagination.borrow().layout.as_ref()?).ok()?;
+            let layout = serde_json::from_str(&json).ok()?;
+            Some(crate::page_references::pdf::layout_print(&layout))
+        };
+        doc_epoch == self.doc_epoch()
+            && layout_epoch == self.pagination.borrow().layout_epoch
+            && crate::page_references::pdf::same_runs(list, built, pages)
+            && current() == Some(print)
+    }
+
+    #[cfg(feature = "pdf")]
+    #[doc(hidden)]
+    pub fn pdf_navigation(&self, list: &DisplayList) -> docx_layout::pdf::Navigation {
+        let pagination = self.pagination.borrow();
+        if let (Some((epoch, map)), Some(input), Some(layout)) = (
+            &pagination.input_lowering,
+            &pagination.input,
+            &pagination.layout,
+        ) && *epoch == self.doc_epoch()
+            && map.stories.first().is_some_and(|story| story == "body")
+            && layout.pages.len() == list.pages.len()
+        {
+            return crate::page_references::pdf::build(
+                self.doc(),
+                map,
+                layout,
+                &input.measured,
+                list,
+            );
+        }
+        Default::default()
     }
 
     #[doc(hidden)]
@@ -20250,8 +20484,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                         &previous,
                         &next,
                         options_fingerprint(&next).unwrap(),
-                        (engine.certified_measurement_epoch.get() == Some(engine.doc_epoch()))
-                            .then_some(fingerprints.as_slice()),
+                        fingerprints,
                     ) {
                     docx_layout::place::layout_document_incremental_ranges(
                         &mut next,
@@ -25107,6 +25340,218 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
+    fn unpatched_typing_before_neighbouring_shapes_updates_in_part() {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let section = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#;
+        let left = INSIDE_SHAPE
+            .replace("relativeFrom=\"margin\"", "relativeFrom=\"column\"")
+            .replace("<wp:align>inside</wp:align>", "<wp:align>left</wp:align>");
+        let right = left
+            .replace("<wp:align>left</wp:align>", "<wp:align>right</wp:align>")
+            .replace("cx=\"1828800\"", "cx=\"914400\"")
+            .replace("id=\"1\"", "id=\"2\"");
+        for two_sections in [false, true] {
+            let mut body = String::new();
+            for index in 0..40 {
+                let mut content = String::new();
+                if two_sections && index == 31 {
+                    content.push_str(&format!("<w:pPr>{section}</w:pPr>"));
+                } else if index > 0 && index % 8 == 0 {
+                    content.push_str("<w:pPr><w:pageBreakBefore/></w:pPr>");
+                }
+                content.push_str(&preview_fixture::run(&format!("Text {index}.")));
+                if index == 19 {
+                    content.push_str(&left);
+                    content.push_str(&right);
+                }
+                body.push_str(&preview_fixture::paragraph(index + 1, &content));
+            }
+            body.push_str(section);
+            let bytes = preview_fixture::document(&body);
+            let engine = EngineSession::new(9636);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            engine.set_local_lowering(false);
+            let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            let mut retained = HashMap::new();
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            let cached = || {
+                let display = engine.display.borrow();
+                let input = format!("{:?}", display.resident_input.as_ref().unwrap());
+                input.split(',').next().unwrap().to_owned()
+            };
+            let names = || {
+                let pagination = engine.pagination.borrow();
+                let measured = &pagination.input.as_ref().unwrap().measured;
+                measured
+                    .iter()
+                    .filter_map(|measured| match &measured.block {
+                        LayoutBlock::Shape(shape) => Some(shape.id.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = cached();
+            for text in [Some("x"), Some("y"), Some("z"), None, None] {
+                let old = names();
+                let offset = certified_float_offset(&engine, 17);
+                engine
+                    .edit_resident_text(
+                        crate::StoryRange::new("body", offset, offset + u32::from(text.is_none())),
+                        text,
+                        true,
+                    )
+                    .unwrap();
+                certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+                assert!(engine.certified_measurement_epoch.get().is_none());
+                let new = names();
+                assert_eq!(new.len(), 2);
+                if text.is_some() {
+                    assert_eq!(new[0], old[1]);
+                } else {
+                    assert_eq!(new[1], old[0]);
+                }
+                assert!(
+                    engine.pagination.borrow().last_incremental,
+                    "two_sections={two_sections} {text:?}"
+                );
+                assert_certified_float_cold(&engine, &request, &mut retained);
+                assert_eq!(cached(), before, "two_sections={two_sections} {text:?}");
+            }
+
+            let mut offset = 0;
+            let mut stored = None;
+            for segment in engine.doc().story_segments("body").unwrap() {
+                match segment.content {
+                    crate::SegmentContent::Text(text) => {
+                        offset += text.encode_utf16().count() as u32;
+                    }
+                    crate::SegmentContent::OtherEmbed { kind, payload } if kind == "shape" => {
+                        stored = Some(payload["shapeJson"].to_string());
+                        break;
+                    }
+                    _ => offset += 1,
+                }
+            }
+            let stored = stored.unwrap();
+            assert!(stored.contains("1828800"));
+            engine
+                .doc()
+                .set_embed_attrs(
+                    &crate::EditCtx::local("", "2030-01-02T03:04:05Z"),
+                    crate::Position::new("body", offset),
+                    vec![(
+                        "shapeJson".to_owned(),
+                        yrs::Any::from(stored.replace("1828800", "1371600")),
+                    )],
+                )
+                .unwrap();
+            let offset = certified_float_offset(&engine, 17);
+            engine
+                .edit_resident_text(
+                    crate::StoryRange::new("body", offset, offset),
+                    Some("w"),
+                    true,
+                )
+                .unwrap();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            assert!(engine.pagination.borrow().last_incremental);
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            assert_eq!(cached(), before, "two_sections={two_sections} resized");
+        }
+    }
+
+    /// Runs `edits` (story, paragraph, typed text or a deletion) as one layout,
+    /// twice, in five pages with hidden paragraphs, one of them in a table cell.
+    fn assert_hidden_edits_match_cold(shape: bool, edits: &[(&str, u32, Option<&str>)]) {
+        let fonts = docx_layout::MeasureFonts::default();
+        let _scope = fonts.enter();
+        let font = docx_layout::register_measure_font_bytes(lowering_pages::FONT).unwrap();
+        let hidden = |id: u32| {
+            preview_fixture::paragraph(
+                id,
+                "<w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>Hidden.</w:t></w:r>",
+            )
+        };
+        let visible = |id: u32, properties: &str, more: &str| {
+            let text = preview_fixture::run(&format!("Text {id}."));
+            preview_fixture::paragraph(id, &format!("{properties}{text}{more}"))
+        };
+        let table = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}{}</w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{}</w:tc></w:tr></w:tbl>"#,
+            hidden(101),
+            visible(102, "", ""),
+            visible(103, "", ""),
+        );
+        let mut body = String::new();
+        for id in 1..=40 {
+            body.push_str(&match id {
+                3 | 21 => hidden(id),
+                9 | 17 | 25 | 33 => visible(id, "<w:pPr><w:pageBreakBefore/></w:pPr>", ""),
+                36 if shape => visible(id, "", INSIDE_SHAPE),
+                _ => visible(id, "", ""),
+            });
+            if id == 5 {
+                body.push_str(&table);
+                body.push_str(&hidden(41));
+            }
+        }
+        body.push_str(r#"<w:sectPr><w:pgSz w:w="7200" w:h="8640"/><w:pgMar w:top="300" w:right="300" w:bottom="300" w:left="300"/></w:sectPr>"#);
+        let bytes = preview_fixture::document(&body);
+        for local in [false, true] {
+            let engine = EngineSession::new(9637);
+            crate::seed_from_docx(engine.doc(), &bytes).unwrap();
+            engine.set_local_lowering(local);
+            let request = lowering_pages::region_request(&engine, &bytes, font).to_string();
+            certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+            let mut retained = HashMap::new();
+            assert_certified_float_cold(&engine, &request, &mut retained);
+            for _ in 0..2 {
+                for &(story, id, text) in edits {
+                    let index = engine.doc().paragraph_index(story).unwrap();
+                    let start = index.para_span(&format!("{id:08X}")).unwrap().0 + 1;
+                    let end = start + u32::from(text.is_none());
+                    engine
+                        .edit_resident_text(crate::StoryRange::new(story, start, end), text, true)
+                        .unwrap();
+                }
+                certified_float_layout(&engine, &request, RelayoutTrigger::Interactive);
+                assert_certified_float_cold(&engine, &request, &mut retained);
+            }
+        }
+    }
+
+    #[test]
+    fn typing_in_a_hidden_paragraph_moves_the_pages_before_a_shape() {
+        assert_hidden_edits_match_cold(true, &[("body", 3, Some("x"))]);
+    }
+
+    #[test]
+    fn typing_in_a_hidden_paragraph_moves_the_pages_before_a_later_edit() {
+        assert_hidden_edits_match_cold(false, &[("body", 3, Some("x")), ("body", 34, Some("y"))]);
+    }
+
+    #[test]
+    fn hidden_edits_that_cancel_out_move_the_pages_between_them() {
+        let edits = [
+            ("body", 3, Some("x")),
+            ("body", 21, None),
+            ("body", 34, Some("y")),
+        ];
+        assert_hidden_edits_match_cold(false, &edits);
+    }
+
+    #[test]
+    fn typing_in_hidden_text_of_a_cell_moves_the_other_cells() {
+        let cell = ("body:t0:r0c0", 101, Some("x"));
+        assert_hidden_edits_match_cold(true, &[cell]);
+        let edits = [cell, ("body", 41, None), ("body", 34, Some("y"))];
+        assert_hidden_edits_match_cold(false, &edits);
+    }
+
+    #[test]
     fn resident_certified_float_segments_match_cold_after_typing() {
         let fonts = docx_layout::MeasureFonts::default();
         let _scope = fonts.enter();
@@ -27991,6 +28436,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     fn resident_stateful_preview_matches_cold_full(kind: &str) {
+        docx_parse::xml::read_fields_in_changes(true);
         use super::lowering_fixture::{Package, para, run};
 
         for instruction in ["REF mark", "PAGEREF mark"] {
@@ -28045,7 +28491,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                         &request,
                         &format!("{kind} {instruction} preview enabled={enabled}"),
                     );
-                    local_patch_paragraph_edits(&engine, &request, 1, content == &field);
+                    local_patch_paragraph_edits(&engine, &request, 1, false);
                     local_patch_paragraph_edits(&engine, &request, 0, false);
                     local_patch_paragraph_edits(&engine, &request, 2, true);
                 }
@@ -31834,11 +32280,16 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let markup =
             crate::bridge::yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default())
                 .unwrap();
-        assert!(
-            !markup
-                .iter()
-                .any(|block| matches!(block, LayoutBlock::Paragraph(_)))
-        );
+        let markers: Vec<_> = markup
+            .iter()
+            .filter_map(|block| match block {
+                LayoutBlock::Paragraph(paragraph) => {
+                    paragraph.attrs.as_ref()?.list_marker.as_deref()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(markers, ["1."]);
         let exact = assert_preview_font_preflight_covers(
             &engine,
             "8",

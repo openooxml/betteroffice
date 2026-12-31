@@ -220,6 +220,12 @@
     "moveSheetLeft": "Move left",
     "moveSheetRight": "Move right"
   },
+  "connection": {
+    "ended": "You are no longer connected.",
+    "notShared": "What you type now is not shared with the others.",
+    "saveCopy": "Save a copy first.",
+    "connectAgain": "Connect again"
+  },
   "editor": {
     "appLabel": "Spreadsheet editor",
     "demoCellText": "OpenOOXML xlsx",
@@ -227,8 +233,14 @@
     "openErrorDescription": "The file may be damaged, or it uses something this editor can't read yet.",
     "stoppedError": "The editor ran into a problem",
     "stoppedErrorDescription": "Reopen the workbook to keep editing.",
+    "recoveryDescription": "Editing is unavailable. Download the recovered workbook to keep your changes.",
+    "downloadRecovery": "Download recovered workbook",
+    "recoveryIncomplete": "The last text you typed may be missing.",
+    "recoveryFailed": "The recovered workbook couldn't be downloaded. Try again.",
     "loadError": "The editor couldn't load",
     "loadErrorDescription": "Check your connection, then reload the page.",
+    "failedToSave": "The workbook could not be saved. Your changes are still here.",
+    "slowSave": "Saving is taking longer than usual.",
     "reloadPage": "Reload page",
     "showDetails": "Show details",
     "openPrompt": "Open an XLSX file",

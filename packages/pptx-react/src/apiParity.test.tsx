@@ -237,7 +237,7 @@ async function selectStoryStart(api: PptxAsyncEditorApi) {
 
 const missingPart = 'ppt/media/missing.emf';
 const asyncReadCases = {
-  async renderPng(access, direct) {
+  async renderPng(access, direct, _route, api) {
     const canvas = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
     const encode = spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) =>
       callback(new Blob([Uint8Array.of(137, 80, 78, 71)])));
@@ -245,8 +245,10 @@ const asyncReadCases = {
     try {
       const target = { slide: direct.snapshot().slides[0]!.id };
       const options = { scale: 2, background: 'transparent' } as const;
-      expect(await access.renderPng(target, options)).toEqual(await direct.renderPng(target, options));
-      if (engineKind === 'wasm') expect(encode).toHaveBeenCalledTimes(2);
+      const expected = await direct.renderPng(target, options);
+      expect(await access.renderPng(target, options)).toEqual(expected);
+      expect(await api.renderPng(target, options)).toEqual(expected);
+      if (engineKind === 'wasm') expect(encode).toHaveBeenCalledTimes(3);
       await expect(access.renderPng({ slide: -1 })).rejects.toThrow('out of range');
     } finally {
       if (canvas) Object.defineProperty(globalThis, 'OffscreenCanvas', canvas);
@@ -286,14 +288,16 @@ const asyncReadCases = {
     expect(await access.layouts()).toEqual(expected);
     expect(await access.layouts()).toEqual(expected);
   },
-  async mediaBytes(access, direct) {
+  async mediaBytes(access, direct, _route, api) {
     for (const part of [pngPart, emfPart]) {
       const expected = direct.mediaBytes(part);
       expect(expected.byteLength).toBeGreaterThan(0);
       expect(await access.mediaBytes(part)).toEqual(expected);
+      expect(await api.mediaBytes(part)).toEqual(expected);
     }
     expect(() => direct.mediaBytes(missingPart)).toThrow('media part was not found');
     await expect(access.mediaBytes(missingPart)).rejects.toThrow('media part was not found');
+    await expect(api.mediaBytes(missingPart)).rejects.toThrow('media part was not found');
   },
   async metafileSvg(access, direct, route) {
     const expected = direct.metafileSvg(emfPart);
@@ -314,7 +318,7 @@ const asyncReadCases = {
     } finally { lean?.mockRestore(); }
   },
 } satisfies Partial<Record<keyof PptxAsyncEditorAccess,
-  (access: PptxAsyncEditorAccess, direct: PresentationHandle, route: EditorRoute) => Promise<void>>>;
+  (access: PptxAsyncEditorAccess, direct: PresentationHandle, route: EditorRoute, api: PptxAsyncEditorApi) => Promise<void>>>;
 
 const commentDraft = { author: 'Writer', text: 'Comment', created: '2026-01-01T00:00:00Z' };
 const asyncMutationMethods = [...PRESENTATION_COMMAND_MUTATIONS, 'registerFont', 'registerFallbackFont'] as const;
@@ -332,7 +336,7 @@ async function expectDirectError(operation: Promise<unknown>, expected: Error, m
 }
 
 const directMutationMembers = Object.keys(directMutationCases('', '')) as (keyof ReturnType<typeof directMutationCases>)[];
-const engineValidatedMethods: readonly string[] = [...directMutationMembers, 'setSlideLayout'];
+const engineValidatedMethods: readonly string[] = [...directMutationMembers, 'setSlideLayout', 'groupShapes', 'ungroupShapes'];
 
 type SetSlideLayoutArgs = Parameters<PresentationHandle['setSlideLayout']>;
 type SlideLayoutAccess = PptxAsyncEditorAccess & {
@@ -428,6 +432,34 @@ for (const route of ['worker', 'in-thread'] as const) {
       } finally { direct.dispose(); view.unmount(); }
     }, 30_000);
   }
+
+  test(`${route} handleAsync groups and ungroups shapes like the direct handle`, async () => {
+    const file = await deck();
+    const clientId = 7811;
+    const direct = openPresentation(file, { clientId });
+    try {
+      const { api, view } = await openAsyncEditor(route, false, file, undefined, clientId);
+      try {
+        const access = await api.handleAsync();
+        const { slideId, storyId } = await story(api);
+        const [, card] = directMutationCases(slideId, storyId).addShape.valid;
+        await act(async () => {
+          const added = direct.addShape(slideId, card);
+          expect(await access.addShape(slideId, card)).toEqual(added);
+          const text = direct.snapshot().slides[0]!.shapes[0]!.id;
+          await expectDirectError(access.groupShapes(slideId, [text]),
+            directMutationError(() => direct.groupShapes(slideId, [text])));
+          const group = direct.groupShapes(slideId, [text, added.shapeId]);
+          expect(await access.groupShapes(slideId, [text, added.shapeId])).toEqual(group);
+          expect(await access.snapshot()).toEqual(direct.snapshot());
+          const ungrouped = direct.ungroupShapes(slideId, group.shapeId);
+          expect(ungrouped.shapeIds).toEqual([text, added.shapeId]);
+          expect(await access.ungroupShapes(slideId, group.shapeId)).toEqual(ungrouped);
+        });
+        expect(await access.snapshot()).toEqual(direct.snapshot());
+      } finally { view.unmount(); }
+    } finally { direct.dispose(); }
+  }, 30_000);
 
   for (const mapped of [false, true]) {
     test(`${route} handleAsync setSlideLayout matches the direct state and save ${mapped ? 'with' : 'without'} mapping`, async () => {
@@ -880,7 +912,7 @@ for (const route of ['worker', 'in-thread'] as const) {
           ? stubMetafileWasmLoad() : undefined;
         try {
           const { api, view } = await openAsyncEditor(route, false, file);
-          try { await check(await api.handleAsync(), direct, route); }
+          try { await check(await api.handleAsync(), direct, route, api); }
           finally { view.unmount(); }
         } finally { converterLoad?.mockRestore(); }
       } finally { direct.dispose(); }
@@ -907,6 +939,8 @@ for (const route of ['worker', 'in-thread'] as const) {
           setShapeAdjust: [slide.id, shapeId, { 'invalid-name': 1 }],
           setShapeRotation: [slide.id, shapeId, Number.NaN],
           removeShape: [slide.id, 'missing-shape'],
+          groupShapes: [slide.id, [shapeId]],
+          ungroupShapes: [slide.id, 'missing-shape'],
           bringShapeToFront: [slide.id, 'missing-shape'],
           sendShapeToBack: [slide.id, 'missing-shape'],
           bringShapeForward: [slide.id, 'missing-shape'],
@@ -916,6 +950,7 @@ for (const route of ['worker', 'in-thread'] as const) {
           moveSlide: [slide.id, -1],
           duplicateSlide: [slide.id, -1],
           setSlideNotes: [slide.id, '\u0000'],
+          setSlideHidden: [slide.id, 'yes'],
           setSlideLayout: [slide.id, targetSlideLayout],
           addComment: [slide.id, { ...commentDraft, text: '' }],
           replyToComment: ['missing-comment', commentDraft],
@@ -947,6 +982,10 @@ for (const route of ['worker', 'in-thread'] as const) {
           }
         });
         expect(refusals).toEqual(methods.map((method) => ({ method, code })));
+        expect(await api.proposeChanges({ agentId: 'Writer', edits: code === 'read-only' ? [
+          { type: 'setSlideNotes', slideId: slide.id, text: 'Proposed' },
+        ] : [] })).toMatchObject({ ok: false, failure: { code } });
+        expect(await access.listProposals()).toEqual([]);
         if (code === 'read-only') {
           expect(refusals).toContainEqual({ method: 'setSlideLayout', code });
           await act(async () => { await expectAdmissionError(access.setSlideNotes(slide.id, 'Valid notes'), 'read-only'); });
@@ -974,16 +1013,30 @@ for (const route of ['worker', 'in-thread'] as const) {
     } finally { view.unmount(); }
   }, 30_000);
 
-  test(`${route} handleAsync returns the engine's stale proposal targets`, async () => {
+  test(`${route} proposes notes and reports stale targets at the current version`, async () => {
     const { api, view } = await openAsyncEditor(route);
     try {
       const access = await api.handleAsync();
       const slideId = (await access.snapshot()).slides[0]!.id;
       await act(async () => {
-        const { id } = await access.propose('Writer', null, [{ type: 'setSlideNotes', slideId, text: 'Proposed' }]);
+        const request: publicApi.PptxProposalRequest = {
+          agentId: 'Writer', edits: [{ type: 'setSlideNotes', slideId, text: 'Proposed' }],
+        };
+        const pending = api.proposeChanges(request);
+        request.edits.length = 0;
+        const result: publicApi.PptxProposalResult = await pending;
+        if (!result.ok) throw new Error(result.failure.message);
+        const { id } = result.proposal;
+        expect(result.proposal).toMatchObject({ agentId: 'Writer', note: null,
+          edits: [{ type: 'setSlideNotes', slideId, text: 'Proposed' }] });
+        expect(await access.listProposals()).toEqual([result.proposal]);
+        expect(await api.readProposals()).toEqual({ ok: true, version: await api.version(),
+          proposals: [{ ...result.proposal, stale: false }] });
         await access.setSlideNotes(slideId, 'Updated separately');
         expect(await access.listProposals()).toMatchObject([{ id, staleTargets: [slideId] }]);
         const before = await access.version();
+        expect(await api.readProposals()).toMatchObject({ ok: true, version: before,
+          proposals: [{ id, stale: true, staleTargets: [slideId] }] });
         const acceptance = access.acceptProposal(id);
         await expect(acceptance).rejects.toBeInstanceOf(StaleProposalError);
         await expect(acceptance).rejects.toMatchObject({ targets: [slideId] });

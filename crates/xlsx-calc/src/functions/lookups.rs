@@ -4,16 +4,16 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use xlsx_model::{CellRange, CellRef, CellValue, ErrorValue};
+use xlsx_model::{Cell, CellRange, CellRef, CellValue, ErrorValue, Sheet, SheetId, Workbook};
 
-use crate::array::{lookup_modes, lookup_position};
+use crate::array::{lifts, lookup_modes, lookup_position};
 use crate::eval::{Area, EvalContext, as_area, cmp_values, err, evaluate, num};
 use crate::graph::formula_source;
 use crate::parser::{Expr, parse_released_definition};
 use crate::reference::{offset_rect, r1c1_rect};
 
 use super::criteria::{has_wildcard, wildcard_match};
-use super::{nth_int, nth_int_lifted, nth_number};
+use super::{nth_int, nth_int_lifted, nth_number, strip_ascii_prefix};
 
 /// VLOOKUP(value, table, col_index, [range_lookup]). range_lookup defaults to
 /// TRUE (approximate match on a first column sorted ascending).
@@ -26,9 +26,111 @@ pub(crate) fn hlookup(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     table_lookup(args, ctx, false)
 }
 
+/// what `lookup` answers when its table is written as a list in braces: the
+/// list stands in the cells of a sheet of its own. only in an ordinary cell and
+/// with one value for every other argument, checked before `takes` sees the
+/// columns and values of the list; `None` leaves any other shape alone, and
+/// charges nothing.
+fn over_written_list(
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+    takes: impl FnOnce(usize, &[Expr]) -> bool,
+    lookup: impl FnOnce(&[Expr], &EvalContext<'_>) -> CellValue,
+) -> Option<CellValue> {
+    let Expr::ArrayLiteral { cols, values } = args.get(1)? else {
+        return None;
+    };
+    let cols = *cols;
+    if ctx.in_array() || cols == 0 || values.is_empty() || !values.len().is_multiple_of(cols) {
+        return None;
+    }
+    let mut others = args.iter().enumerate().filter(|(place, _)| *place != 1);
+    if !others.all(|(_, arg)| one_value(arg)) {
+        return None;
+    }
+    ctx.try_indexed(|| takes(cols, values).then_some(()))?;
+    if !ctx.consume_cells(values.len() as u64) {
+        return Some(err(ErrorValue::Num));
+    }
+    let mut sheet = Sheet::new("List");
+    for (place, value) in values.iter().enumerate() {
+        let at = CellRef::new((place / cols) as u32, (place % cols) as u32);
+        let cell = Cell {
+            value: evaluate(value, ctx),
+            ..Cell::default()
+        };
+        sheet.set_cell(at, cell);
+    }
+    let last = CellRef::new((values.len() / cols) as u32 - 1, cols as u32 - 1);
+    let args: Vec<Expr> = args
+        .iter()
+        .enumerate()
+        .map(|(place, arg)| match place {
+            1 => Expr::Range {
+                sheet: None,
+                range: CellRange::new(CellRef::new(0, 0), last),
+            },
+            _ => Expr::Literal(evaluate(arg, ctx)),
+        })
+        .collect();
+    let book = Workbook {
+        sheets: vec![sheet],
+        ..Workbook::default()
+    };
+    Some(lookup(&args, &EvalContext::new(&book, SheetId(0))))
+}
+
+/// whether `arg` is one value: a constant, one cell, or what operators and
+/// functions make of these value by value.
+fn one_value(arg: &Expr) -> bool {
+    match arg {
+        Expr::Number(_)
+        | Expr::Literal(_)
+        | Expr::Text(_)
+        | Expr::Bool(_)
+        | Expr::Error(_)
+        | Expr::Ref { .. } => true,
+        Expr::Unary { expr, .. } | Expr::Percent(expr) => one_value(expr),
+        Expr::Binary { lhs, rhs, .. } => one_value(lhs) && one_value(rhs),
+        Expr::FuncCall { name, args, .. } => {
+            let name = super::bare_name(name).to_ascii_uppercase();
+            (lifts(&name) || matches!(name.as_str(), "TODAY" | "NOW")) && args.iter().all(one_value)
+        }
+        _ => false,
+    }
+}
+
+/// whether VLOOKUP and HLOOKUP look for the value itself, or by order in a
+/// written list whose keys rise.
+fn searched_in_order(
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+    vertical: bool,
+    cols: usize,
+    values: &[Expr],
+) -> bool {
+    let exact = args.len() == 4 && matches!(nth_number(args, ctx, 3), Ok(near) if near == 0.0);
+    let step = if vertical { cols } else { 1 };
+    let last = if vertical { values.len() } else { cols };
+    exact || never(Ordering::Greater, values[..last].iter().step_by(step), ctx)
+}
+
+/// whether no two neighbours of a written list stand in the order `wrong`. what
+/// excel's halving search finds in any other list is not known here.
+fn never<'e>(wrong: Ordering, keys: impl Iterator<Item = &'e Expr>, ctx: &EvalContext<'_>) -> bool {
+    let keys: Vec<_> = keys.map(|key| evaluate(key, ctx)).collect();
+    keys.windows(2)
+        .all(|pair| cmp_values(&pair[0], &pair[1]) != wrong)
+}
+
 fn table_lookup(args: &[Expr], ctx: &EvalContext<'_>, vertical: bool) -> CellValue {
     if args.len() < 3 || args.len() > 4 {
         return err(ErrorValue::Value);
+    }
+    let takes = |cols: usize, list: &[Expr]| searched_in_order(args, ctx, vertical, cols, list);
+    let lookup = |args: &[Expr], ctx: &EvalContext<'_>| table_lookup(args, ctx, vertical);
+    if let Some(answer) = over_written_list(args, ctx, takes, lookup) {
+        return answer;
     }
     let target = lookup_key(evaluate(&args[0], ctx));
     if let CellValue::Error { value } = target {
@@ -218,6 +320,10 @@ pub(crate) fn xmatch(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 2 || args.len() > 4 {
         return err(ErrorValue::Value);
     }
+    let takes = |cols: usize, list: &[Expr]| line_in_order(args, ctx, cols, list);
+    if let Some(answer) = over_written_list(args, ctx, takes, xmatch) {
+        return answer;
+    }
     let target = evaluate(&args[0], ctx);
     if let CellValue::Error { value } = target {
         return err(value);
@@ -303,6 +409,20 @@ pub(crate) fn xmatch(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         Some(i) => num(i as f64 + 1.0),
         None => err(ErrorValue::NA),
     }
+}
+
+/// whether XMATCH takes a written list: one row or one column, which it reads
+/// from one end, or halves when it rises, or falls for a search mode of -2.
+fn line_in_order(args: &[Expr], ctx: &EvalContext<'_>, cols: usize, values: &[Expr]) -> bool {
+    if cols != 1 && cols != values.len() {
+        return false;
+    }
+    let wrong = match args.get(3).map(|_| nth_int(args, ctx, 3)) {
+        Some(Ok(2)) => Ordering::Greater,
+        Some(Ok(-2)) => Ordering::Less,
+        _ => return true,
+    };
+    never(wrong, values.iter(), ctx)
 }
 
 /// INDEX(area, row_num, [col_num]). for a single-row or single-column area the
@@ -987,6 +1107,46 @@ pub(crate) fn hyperlink(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// `formula` without the prefixes a file writes before the names of newer
+/// functions and before what `LET` and `LAMBDA` bind. texts, quoted sheet names
+/// and what stands in brackets keep theirs.
+fn without_storage_prefixes(formula: &str) -> String {
+    let mut shown = String::with_capacity(formula.len());
+    let (mut quote, mut brackets, mut inside_name) = (None, 0usize, false);
+    let mut rest = formula;
+    while let Some(ch) = rest.chars().next() {
+        if quote.is_none() && brackets == 0 && !inside_name {
+            let bare = strip_ascii_prefix(rest, "_xlpm.")
+                .unwrap_or_else(|| crate::array::strip_eta_prefixes(rest));
+            let named = bare.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '\\'));
+            if bare.len() < rest.len() && named {
+                rest = bare;
+                inside_name = true;
+                continue;
+            }
+        }
+        shown.push(ch);
+        rest = &rest[ch.len_utf8()..];
+        inside_name = ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\\');
+        match (quote, ch) {
+            (Some(open), _) if open == ch => quote = None,
+            (Some(_), _) => {}
+            // a `'` in brackets takes the next character as it is
+            (None, '\'') if brackets > 0 => {
+                let escaped = rest.chars().next();
+                shown.extend(escaped);
+                rest = &rest[escaped.map_or(0, char::len_utf8)..];
+            }
+            (None, '"') if brackets > 0 => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '[') => brackets += 1,
+            (None, ']') => brackets = brackets.saturating_sub(1),
+            _ => {}
+        }
+    }
+    shown
+}
+
 /// FORMULATEXT(reference): the formula the top-left cell of `reference` holds,
 /// as excel shows it — braced when the cell is an array formula. A cell with
 /// no formula is `#N/A`.
@@ -1001,6 +1161,7 @@ pub(crate) fn formulatext(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let Some(formula) = ctx.provider.formula(area.sheet, at).map(formula_source) else {
         return err(ErrorValue::NA);
     };
+    let formula = without_storage_prefixes(formula);
     let text = match ctx.provider.spill_range(area.sheet, at) {
         Some(_) => format!("{{={formula}}}"),
         None => format!("={formula}"),

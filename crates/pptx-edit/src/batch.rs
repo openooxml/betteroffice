@@ -274,6 +274,8 @@ pub enum EditStep {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<BackgroundGuard>,
     },
+    /// Leaves the slide out of the slide show, or puts it back in.
+    SetSlideHidden { target: SlideTarget, hidden: bool },
     SetShapeRect {
         target: ShapeTarget,
         rect: ShapeRect,
@@ -298,6 +300,13 @@ pub enum EditStep {
         target: ShapeTarget,
         adjustments: BTreeMap<String, f64>,
     },
+    /// Groups two or more of the slide's shapes; its receipt targets the new group.
+    GroupShapes {
+        target: SlideTarget,
+        shape_ids: Vec<String>,
+    },
+    /// Puts a group's shapes back on the slide, where the group drew them.
+    UngroupShapes { target: ShapeTarget },
     /// Clockwise degrees around the shape's center.
     SetShapeRotation { target: ShapeTarget, degrees: f64 },
 }
@@ -532,6 +541,7 @@ impl Claim {
 enum Property {
     Notes,
     Background,
+    Hidden,
     Rect,
     Fill,
     Stroke,
@@ -567,10 +577,13 @@ enum Effect {
     },
     Notes(String),
     Background(Option<Box<ShapeFill>>),
+    Hidden(bool),
     Rect(ShapeRect),
     Fill(Option<String>),
     Stroke(ShapeStroke),
     Adjust(BTreeMap<String, f64>),
+    Group(Vec<String>),
+    Ungroup,
     Rotation(f64),
 }
 
@@ -610,6 +623,8 @@ struct Planned {
     /// Conflicts with every other write to its paragraphs.
     exclusive: bool,
     property: Option<Property>,
+    /// Shapes that change level; no other step may write their properties.
+    regrouped: Vec<String>,
     effect: Option<Effect>,
     location: Location,
 }
@@ -634,6 +649,7 @@ impl Planned {
             paragraphs,
             exclusive,
             property: None,
+            regrouped: Vec::new(),
             effect,
             location,
         }
@@ -657,6 +673,7 @@ impl Planned {
             paragraphs: Vec::new(),
             exclusive: false,
             property: Some(property),
+            regrouped: Vec::new(),
             effect,
             location: Location::Target,
         }
@@ -665,7 +682,7 @@ impl Planned {
     fn owned_property(&self) -> Option<(&str, Property)> {
         let property = self.property?;
         let owner = match property {
-            Property::Notes | Property::Background => self.slide_id.as_str(),
+            Property::Notes | Property::Background | Property::Hidden => self.slide_id.as_str(),
             _ => self.shape_id.as_deref()?,
         };
         Some((owner, property))
@@ -677,6 +694,15 @@ impl Planned {
 
     fn conflicts(&self, other: &Self) -> bool {
         if self.property.is_some() && self.owned_property() == other.owned_property() {
+            return true;
+        }
+        let regroups = |owner: &Self, other: &Self| {
+            owner.regrouped.iter().any(|id| {
+                other.regrouped.contains(id)
+                    || (other.property.is_some() && other.shape_id.as_ref() == Some(id))
+            })
+        };
+        if regroups(self, other) || regroups(other, self) {
             return true;
         }
         if self.story_id.is_none() || self.story_id != other.story_id {
@@ -740,6 +766,7 @@ impl Plan {
 struct Staged {
     stage: DeckSession,
     update: Update,
+    added: Vec<(u32, String)>,
 }
 
 fn unsupported(message: impl Into<String>, target: &EditTarget) -> EditFailure {
@@ -756,6 +783,14 @@ fn invalid(error: impl fmt::Display, target: &EditTarget) -> EditFailure {
 
 fn mismatch(message: impl Into<String>, target: &EditTarget) -> EditFailure {
     failure(EditFailureCode::ContentMismatch, message, Some(target))
+}
+
+fn shared_failure(target: &EditTarget) -> EditFailure {
+    failure(
+        EditFailureCode::Unsupported,
+        EditError::CollaborativeStructureOperation.to_string(),
+        Some(target),
+    )
 }
 
 fn pending_failure() -> EditFailure {
@@ -1381,6 +1416,20 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
             background,
             expect,
         } => plan_background(deck, index, target, background, expect.as_ref()),
+        EditStep::SetSlideHidden { target, hidden } => {
+            let requested = EditTarget::Slide(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            let effect =
+                (deck.slide_hidden(slide) != Some(*hidden)).then_some(Effect::Hidden(*hidden));
+            Ok(Planned::property(
+                index,
+                requested,
+                &slide.id,
+                None,
+                Property::Hidden,
+                effect,
+            ))
+        }
         EditStep::SetShapeRect {
             target,
             rect,
@@ -1456,14 +1505,70 @@ fn plan_step(deck: &Deck<'_>, index: u32, step: &EditStep) -> Result<Planned, Ed
                 effect,
             ))
         }
+        EditStep::GroupShapes { target, shape_ids } => {
+            let requested = EditTarget::Slide(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            let plan = crate::group::plan_group(deck.package(), slide, shape_ids)
+                .map_err(|error| ungroupable(error, &requested))?;
+            Ok(Planned {
+                index,
+                target: requested,
+                slide_id: slide.id.clone(),
+                shape_id: None,
+                story_id: None,
+                claims: Vec::new(),
+                paragraphs: Vec::new(),
+                exclusive: false,
+                property: None,
+                regrouped: plan.shape_ids.clone(),
+                effect: Some(Effect::Group(plan.shape_ids)),
+                location: Location::Target,
+            })
+        }
+        EditStep::UngroupShapes { target } => {
+            let requested = EditTarget::Shape(target.clone());
+            let slide = deck.slide(&target.slide_id, &requested)?;
+            let placements = crate::group::plan_ungroup(deck.package(), slide, &target.shape_id)
+                .map_err(|error| ungroupable(error, &requested))?;
+            Ok(Planned {
+                index,
+                target: requested,
+                slide_id: slide.id.clone(),
+                shape_id: Some(target.shape_id.clone()),
+                story_id: None,
+                claims: Vec::new(),
+                paragraphs: Vec::new(),
+                exclusive: false,
+                property: None,
+                regrouped: std::iter::once(target.shape_id.clone())
+                    .chain(placements.into_iter().map(|placement| placement.shape_id))
+                    .collect(),
+                effect: Some(Effect::Ungroup),
+                location: Location::Target,
+            })
+        }
+    }
+}
+
+fn ungroupable(error: EditError, target: &EditTarget) -> EditFailure {
+    match error {
+        EditError::ShapeNotFound(id) => failure(
+            EditFailureCode::MissingTarget,
+            format!("shape {} is not on the slide", quoted(&id)),
+            Some(target),
+        ),
+        EditError::InvalidGeometry(message) => unsupported(message, target),
+        error => invalid(error, target),
     }
 }
 
 /// Runs the plan on `stage`: effects that keep offsets first, then text changes from the end
-/// of each story backwards, so every captured offset stays valid when its step runs.
-fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
+/// of each story backwards, so every captured offset stays valid when its step runs. Returns the
+/// shapes that steps added.
+fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<Vec<(u32, String)>> {
     let context = EditCtx::local("batch");
-    let run = |planned: &Planned| -> EditResult<()> {
+    let mut added = Vec::new();
+    let mut run = |planned: &Planned| -> EditResult<()> {
         let slide = planned.slide_id.as_str();
         let shape = planned.shape_id.as_deref().unwrap_or_default();
         let story = planned.story_id.as_deref().unwrap_or_default();
@@ -1503,6 +1608,9 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             Some(Effect::Background(background)) => {
                 stage.set_slide_background(&context, slide, background.as_deref())?;
             }
+            Some(Effect::Hidden(hidden)) => {
+                stage.set_slide_hidden(&context, slide, *hidden)?;
+            }
             Some(Effect::Rect(rect)) => {
                 stage.set_shape_rect(&context, slide, shape, *rect)?;
             }
@@ -1514,6 +1622,15 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             }
             Some(Effect::Adjust(adjustments)) => {
                 stage.set_shape_adjust(&context, slide, shape, adjustments)?;
+            }
+            Some(Effect::Group(shape_ids)) => {
+                added.push((
+                    planned.index,
+                    stage.group_shapes(&context, slide, shape_ids)?.shape_id,
+                ));
+            }
+            Some(Effect::Ungroup) => {
+                stage.ungroup_shapes(&context, slide, shape)?;
             }
             Some(Effect::Rotation(degrees)) => {
                 stage.set_shape_rotation(&context, slide, shape, *degrees)?;
@@ -1531,7 +1648,7 @@ fn execute(stage: &DeckSession, steps: &[Planned]) -> EditResult<()> {
             EditError::InvalidState(format!("staged step {} failed: {error}", planned.index))
         })?;
     }
-    Ok(())
+    Ok(added)
 }
 
 /// Receipts in request order; unapplied receipts keep their pre-batch targets.
@@ -1605,6 +1722,17 @@ impl DeckSession {
             let deck = Deck::new(&before, &self.package);
             for (index, step) in request.steps.iter().enumerate() {
                 let index = index as u32;
+                let unshared = match step {
+                    EditStep::SetSlideHidden { target, .. }
+                    | EditStep::GroupShapes { target, .. } => {
+                        Some(EditTarget::Slide(target.clone()))
+                    }
+                    EditStep::UngroupShapes { target } => Some(EditTarget::Shape(target.clone())),
+                    _ => None,
+                };
+                if let Some(target) = unshared.filter(|_| self.is_collaborative()) {
+                    return refuse(shared_failure(&target).at(index));
+                }
                 let mut planned = match plan_step(&deck, index, step) {
                     Ok(planned) => planned,
                     Err(failure) => return refuse(failure.at(index)),
@@ -1669,7 +1797,7 @@ impl DeckSession {
         }
         let base_state = self.doc.transact().state_vector();
         let stage = self.stage()?;
-        execute(&stage, &plan.steps)?;
+        let added = execute(&stage, &plan.steps)?;
         let staged = match stage.validated_snapshot() {
             Ok(staged) => staged,
             Err(error) => {
@@ -1713,7 +1841,11 @@ impl DeckSession {
             );
         }
         self.rehearse(&base, &bytes, &stage, &staged)?;
-        Ok(Ok(Some(Staged { stage, update })))
+        Ok(Ok(Some(Staged {
+            stage,
+            update,
+            added,
+        })))
     }
 
     fn check_commit(&self, plan: &Plan) -> Result<(), EditRefusal> {
@@ -1767,7 +1899,7 @@ impl DeckSession {
     /// failures come back as an [`EditRefusal`] with the deck, history and id allocation
     /// untouched; `Err` means an internal failure. An applied batch commits one transaction.
     pub fn apply_edits(&self, request: &EditRequest) -> EditResult<EditOutcome> {
-        let plan = match self.plan(request)? {
+        let mut plan = match self.plan(request)? {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
         };
@@ -1791,6 +1923,13 @@ impl DeckSession {
             EditHistory::None => Adoption::Untracked,
         };
         self.adopt(&staged.stage, staged.update, adoption)?;
+        for (index, shape_id) in staged.added {
+            let planned = &mut plan.steps[index as usize];
+            planned.target = EditTarget::Shape(ShapeTarget {
+                slide_id: planned.slide_id.clone(),
+                shape_id,
+            });
+        }
         Ok(Ok(plan.application(true, self.version())))
     }
 }

@@ -1,6 +1,7 @@
 import { test, expect, type Page, type TestInfo } from 'playwright/test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
+import { sheetKeyboard } from './xlsx-keyboard';
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Grid = { x: number; y: number; width: number; height: number };
@@ -387,7 +388,7 @@ test('xlsx selection: Tab and Shift-Tab navigate cells while retaining grid focu
     await page.keyboard.press(key);
     await expectActiveCell(page, cell, String(200 + col));
     await expectRange(page, grid, 2, col);
-    await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+    await expect(sheetKeyboard(page)).toHaveCount(1);
   }
   await saveAndCheck(page, info, buffer, 'tab-navigation', false, true);
 });

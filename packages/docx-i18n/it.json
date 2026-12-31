@@ -353,7 +353,14 @@
         "left": "Sinistra",
         "center": "Al centro",
         "right": "Destra"
-      }
+      },
+      "rowHeight": "Altezza riga",
+      "heightRules": {
+        "atLeast": "Almeno",
+        "exact": "Esatta"
+      },
+      "allowRowBreak": "Consenti la divisione della riga tra le pagine",
+      "columnWidth": "Larghezza colonna"
     },
     "footnoteProperties": {
       "title": "Proprietà note a piè di pagina e di chiusura",
@@ -656,6 +663,8 @@
       "bottom": "Bordo inferiore",
       "left": "Bordo sinistro",
       "right": "Bordo destro",
+      "diagonalDown": "Bordo diagonale discendente",
+      "diagonalUp": "Bordo diagonale ascendente",
       "styleAriaLabel": "Stile bordo",
       "tooltip": "Bordi"
     },
@@ -687,6 +696,7 @@
     "toggleNoWrap": "Attiva/disattiva testo non a capo",
     "height": "Altezza",
     "toggleHeaderRow": "Attiva/disattiva riga di intestazione",
+    "distributeRows": "Distribuisci righe uniformemente",
     "distributeColumns": "Distribuisci colonne uniformemente",
     "autoFit": "Adatta al contenuto",
     "tableProperties": "Proprietà tabella...",
@@ -731,6 +741,12 @@
     "resolvedComment": "Commento risolto",
     "comment": "Commento"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "toggleCommentsSidebar": "Attiva/disattiva barra laterale dei commenti",
     "showDocumentOutline": "Mostra struttura del documento",
@@ -744,9 +760,11 @@
     "linkRemoved": "Collegamento rimosso",
     "linkCopied": "Collegamento copiato negli Appunti",
     "pasteFailed": "Impossibile completare l’operazione Incolla. Non è stato modificato nulla.",
+    "tableChangeFailed": "Impossibile completare la modifica della tabella. Non è stato modificato nulla.",
     "cutRefused": "La selezione contiene oggetti che non possono essere tagliati. Non è stato modificato nulla.",
-    "failedToSave": "Impossibile salvare il documento",
+    "failedToSave": "Impossibile salvare il documento. Le modifiche sono ancora qui.",
     "documentInput": "Immissione documento",
+    "leaveDocument": "Per spostare lo stato attivo fuori dal documento, premi e rilascia Esc, poi premi Tab, o Maiuscole e Tab insieme per tornare indietro.",
     "documentPreview": "Anteprima documento",
     "closeNote": "Chiudi nota",
     "recoverableText": "Testo del documento recuperabile",
@@ -832,6 +850,8 @@
     "removeRepeatingItem": "Rimuovi elemento"
   },
   "commands": {
+    "insertFootnote": "Inserisci nota a piè di pagina",
+    "deleteFootnote": "Rimuovi nota a piè di pagina",
     "paragraphStyle": "Stile paragrafo",
     "fontFamily": "Carattere",
     "imageWrap": "Testo a capo",

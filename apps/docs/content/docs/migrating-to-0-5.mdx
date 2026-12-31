@@ -445,7 +445,9 @@ When one of those browser features is missing, the editor falls back to the
 deprecated in-thread engine and logs a warning. The fallback does not cover a
 worker or chunk that fails to load: a chunk that fails to load reports
 `DocxWorkerEditorChunkLoadError`, `XlsxWorkerEditorChunkLoadError` or
-`PptxWorkerEditorChunkLoadError` through `onError`; remount to retry. The
+`PptxWorkerEditorChunkLoadError` through `onError`; remount to retry. In
+the default editors, an engine that fails to load in the worker reports an
+error with the `reason` `engine-load-failed`; reload the page to retry. The
 editors do not use `SharedArrayBuffer`, so no cross-origin isolation headers
 are needed.
 

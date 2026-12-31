@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { clampToTable, tableAt, tableSelectAt, tableSelectFragments, tableSelectHead } from './tableSelect';
 import type { PeerlessFrameGeometry } from './viewStore';
 
-type Cell = { name: string; table?: string; story?: string; x: number; y: number; width: number; height: number; pageIndex?: number };
+type Cell = { name: string; place?: number; table?: string; story?: string; x: number; y: number; width: number; height: number; pageIndex?: number; repeatedHeader?: boolean };
 
 function geometry(cells: Cell[], version = 'v1'): PeerlessFrameGeometry {
   return {
@@ -79,7 +79,40 @@ test('the text line above a table keeps its clicks', () => {
 test("the table's own first line, whose caret reaches above the border, is no line above the table", () => {
   const fragments = tableSelectFragments(geometry(grid), pages);
   const at = (y: number) => tableSelectAt(fragments, 0, 120, y, 1, 96, () => y >= 97.6 ? { x: 120, y: 97.6, height: 16.7 } : null)?.target ?? null;
-  expect([93, 94, 95, 96, 97, 98, 99, 100, 103].map(at)).toEqual([null, ...Array(8).fill('column')]);
+  expect([93, 94, 95, 96, 97, 98, 99, 100].map(at)).toEqual([null, ...Array(7).fill('column')]);
+});
+
+test('letters under the top border keep their clicks, and zooming out does not reach further into the table', () => {
+  const fragments = tableSelectFragments(geometry(grid), pages);
+  const at = (x: number, y: number, pixel: number) =>
+    tableSelectAt(fragments, 0, x, y, pixel, 96, () => y >= 97.6 && y < 114.3 ? { x: Math.min(x, 130), y: 97.6, height: 16.7 } : null)?.target ?? null;
+  for (const pixel of [1, 4]) {
+    expect([95, 99, 100].map((y) => at(120, y, pixel))).toEqual(['column', 'column', 'column']);
+    expect([101, 103, 112].map((y) => at(120, y, pixel))).toEqual([null, null, null]);
+    expect([102, 112].map((y) => at(200, y, pixel))).toEqual(['column', null]);
+    expect([93, 80].map((y) => at(120, y, pixel))).toEqual([null, null]);
+  }
+});
+
+test('a table that runs on in the next text column of a page has a part in each, and a drag stays in the one it began in', () => {
+  const cells: Cell[] = [0, 1, 2, 3].flatMap((row) => ['a', 'b'].map((name, column) => ({ name: `${name}${row}`, place: row >> 1, x: (row < 2 ? 96 : 320) + column * 100,
+    y: (row < 2 ? 900 : 96) + (row % 2) * 30, width: 100, height: 30 })));
+  const fragments = tableSelectFragments(geometry(cells), pages);
+  const at = (x: number, y: number) => tableSelectAt(fragments, 0, x, y, 1, 96);
+  expect([at(20, 110), at(20, 910), at(304, 110), at(304, 140), at(304, 910)].map((hit) => hit?.cell ?? null)).toEqual([null, 'a0', 'a2', 'a3', null]);
+  const drag = (x: number, y: number, to: [number, number][]) => to.map(([toX, toY]) => tableSelectHead(fragments, at(x, y)!, 0, toX, toY, { pageIndex: 0, x, y }));
+  expect(drag(304, 110, [[304, 140], [290, 140], [250, 905], [304, 1000]])).toEqual(['a3', 'a3', 'a3', 'a3']);
+  expect(drag(20, 910, [[20, 940], [310, 940], [400, 100]])).toEqual(['a1', 'a1', 'a0']);
+  // Drawn beside each other the parts are as tall as the page; the gap still belongs to the rows it selects.
+  const tall = tableSelectFragments(geometry(cells.map((cell) => ({ ...cell, y: 96 + (Number(cell.name[1]) % 2) * 400, height: 400 }))), pages);
+  expect(tableSelectHead(tall, { target: 'row', table: 'body#0', cell: 'a2' }, 0, 304, 600, { pageIndex: 0, x: 304, y: 110 })).toBe('a3');
+  // From another page: the nearest part, by its zone.
+  const next = tableSelectFragments(geometry([...cells.map((cell) => ({ ...cell, pageIndex: 1 })), { name: 'z', x: 96, y: 900, width: 200, height: 30 }]), pages);
+  expect([[20, 940], [304, 140], [304, 600]].map(([x, y]) => tableSelectHead(next, { target: 'row', table: 'body#0', cell: 'z' }, 1, x!, y!, { pageIndex: 0, x: 20, y: 910 }))).toEqual(['a1', 'a3', 'a0']);
+  // A drag from cell to cell goes where the pointer is, and outside every part stays in its own.
+  const press = { pageIndex: 0, x: 330, y: 100 };
+  expect([[150, 910], [304, 110], [600, 20]].map(([x, y]) => clampToTable(fragments, 'body#0', 0, x!, y!, press))).toEqual(
+    [{ pageIndex: 0, x: 150, y: 910 }, { pageIndex: 0, x: 321, y: 110 }, { pageIndex: 0, x: 519, y: 97 }]);
 });
 
 test('text beside a floating table keeps its clicks and the gap after it names a row', () => {
@@ -101,6 +134,20 @@ test('a drag reaches the nearest row or column of its own table, on every page i
   expect(tableSelectHead(after, row, 2, 300, 50)).toBe('a2');
   expect(tableSelectHead(after, { ...row, cell: 'a2' }, 0, 300, 900)).toBe('a1');
   expect(tableSelectHead(after, { ...row, target: 'column' }, 2, 480, 0)).toBe('b1');
+});
+
+test('a row drag across a header row repeated on the next page goes on to the rows under it', () => {
+  const fragments = tableSelectFragments(geometry([...grid,
+    { name: 'a1', x: 96, y: 40, width: 200, height: 30, pageIndex: 1, repeatedHeader: true },
+    { name: 'a3', x: 96, y: 70, width: 200, height: 30, pageIndex: 1 }]), pages);
+  const row = { target: 'row', table: 'body#0', cell: 'a2' } as const;
+  expect([45, 60, 80].map((y) => tableSelectHead(fragments, row, 1, 4, y))).toEqual(['a3', 'a3', 'a3']);
+  const pressed = tableSelectAt(fragments, 1, 4, 50, 1, 96)!;
+  expect(pressed.cell).toBe('a1');
+  // A drag that began in the repeated row stays on it until it leaves it.
+  expect([20, 50, 51, 69, 80].map((y) => tableSelectHead(fragments, pressed, 1, 5, y))).toEqual(['a1', 'a1', 'a1', 'a1', 'a3']);
+  // One that began in the row itself, on the page before, crosses it.
+  expect(tableSelectHead(fragments, tableSelectAt(fragments, 0, 4, 115, 1, 96)!, 1, 4, 50)).toBe('a3');
 });
 
 test('a drag that leaves its table is held to the outermost one it began in', () => {

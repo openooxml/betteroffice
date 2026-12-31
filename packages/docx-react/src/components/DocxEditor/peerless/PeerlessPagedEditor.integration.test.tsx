@@ -1842,8 +1842,16 @@ async function dragEditor(props: Partial<PeerlessPagedEditorProps> = {}, content
   return { ...editor, host, point };
 }
 
+/** A text engine that answers with `queries`, or finds no text. */
+function textEngine(queries: object = { hitTestRegions: () => null }) {
+  const loaded = spyOn(display, 'loadedRustDisplayListQueryEngine').mockReturnValue({} as display.RustDisplayListQueryEngine);
+  const created = spyOn(display, 'createDisplayListQueries').mockImplementation(() => ({ dispose() {}, ...queries }) as unknown as display.DisplayListQueries);
+  restorers.push(() => loaded.mockRestore(), () => created.mockRestore());
+}
+
 /** An editor whose page starts with 20px above a table of two rows, optionally with a page after it. */
 async function tableEditor(props: Partial<PeerlessPagedEditorProps> = {}, nextPage = false) {
+  if (!display.loadedRustDisplayListQueryEngine()) textEngine();
   const cell = (row: number) => ({ kind: 'cell', handle: `r${row}`, story: `body:t0:r${row}c0`,
     rects: [{ ...page, x: 40, y: 20 + row * 10, width: 120, height: 10 }],
     cell: { table: 'body#0', row, column: 0, rowspan: 1, colspan: 1, columns: 1, exact: true } });
@@ -1937,7 +1945,7 @@ test('a drag that jumps to a page without its table reaches the end of the table
 test('a press on the text line above a table places the caret, one in the gap selects the column', async () => {
   const loaded = spyOn(display, 'loadedRustDisplayListQueryEngine').mockReturnValue({} as display.RustDisplayListQueryEngine);
   const queries = spyOn(display, 'createDisplayListQueries').mockImplementation(() => ({
-    hitTestRegions: () => ({ region: 'body', pos: 3 }), caretRect: () => ({ pageIndex: 0, x: 0, y: 0, width: 0, height: 19 }), dispose() {},
+    hitTestRegions: () => ({ region: 'body', pos: 3 }), caretRect: () => ({ pageIndex: 0, x: 0, y: 0, width: 0, height: 19 }), rangeRectsOnPages: () => [], dispose() {},
   }) as unknown as display.DisplayListQueries);
   restorers.push(() => loaded.mockRestore(), () => queries.mockRestore());
   const editor = await tableEditor();
@@ -1949,11 +1957,33 @@ test('a press on the text line above a table places the caret, one in the gap se
   await waitFor(() => expect(editor.commands.map(({ kind }) => kind)).toEqual(['selectPoint', 'selectTableCells']));
 });
 
+test('a press on letters that run right to left places the caret above and beside a table', async () => {
+  textEngine({ hitTestRegions: () => ({ region: 'body', pos: 3 }), caretRect: () => null,
+    rangeRectsOnPages: () => [{ pageIndex: 0, x: 20, y: 10, width: 100, height: 20 }] });
+  const editor = await tableEditor();
+  for (const at of [{ clientX: 160, clientY: 2442 }, { clientX: 128, clientY: 2445 }]) {
+    fireEvent.pointerDown(editor.host, { ...editor.point, ...at });
+    fireEvent.pointerUp(editor.host, { ...editor.point, ...at, buttons: 0 });
+  }
+  await editor.acknowledge(0, 'noop');
+  await waitFor(() => expect(editor.commands.map(({ kind }) => kind)).toEqual(['selectPoint', 'selectPoint']));
+});
+
+test('a press beside a table places the caret while the page cannot say what text is there', async () => {
+  const editor = await tableEditor();
+  const loading = spyOn(display, 'loadedRustDisplayListQueryEngine').mockReturnValue(null);
+  restorers.push(() => loading.mockRestore());
+  const beside = { ...editor.point, clientX: 120, clientY: 2450 };
+  fireEvent.pointerDown(editor.host, beside);
+  fireEvent.pointerUp(editor.host, { ...beside, buttons: 0 });
+  await waitFor(() => expect(editor.commands.map(({ kind }) => kind)).toEqual(['selectPoint']));
+});
+
 test('a press on header text that touches a table opens the header instead of selecting a column', async () => {
   let region = 'header';
   const loaded = spyOn(display, 'loadedRustDisplayListQueryEngine').mockReturnValue({} as display.RustDisplayListQueryEngine);
   const queries = spyOn(display, 'createDisplayListQueries').mockImplementation(() => ({
-    hitTestRegions: () => ({ region, pos: 3 }), caretRect: () => null, dispose() {},
+    hitTestRegions: () => ({ region, pos: 3 }), caretRect: () => null, rangeRectsOnPages: () => [], dispose() {},
   }) as unknown as display.DisplayListQueries);
   restorers.push(() => loaded.mockRestore(), () => queries.mockRestore());
   const onPartPoint = mock(() => false);

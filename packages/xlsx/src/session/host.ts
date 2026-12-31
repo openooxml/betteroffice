@@ -10,6 +10,7 @@ import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPo
 import type { XlsxEditRefusal } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from '../exports';
 import { wasmAssetUrl } from '../wasm/asset';
+import type { FormulaLanguageOptions } from '../wasm/formulaLanguage';
 import {
   decodeFontFace, engineAllocationFailure, initWasm, isPngExportAvailable, openWorkbook, openWorkbookPeer, StaleProposalError, workbookDisplayListJson, workbookPeerHydration,
   workbookPeerSnapshot, workbookRecoveryCheckpoint,
@@ -472,12 +473,17 @@ export function createWorkbookSessionHost(
         nowSerial: localNowSerial(Date.now()),
         randSeed: globalThis.crypto.getRandomValues(new Uint32Array(1))[0] >>> 0,
       } : undefined);
-      const opened = openWorkbook(new Uint8Array(bytes), {
+      // An edit peer on the page types and reads English alone, and so does the worker beside it.
+      const asked: FormulaLanguageOptions = input;
+      const formulaLocale = retainPeerHydration ? undefined : asked.formulaLocale ?? initial?.formatConventions?.formulaLocale;
+      const openOptions: FormulaLanguageOptions = {
         collaborative: input.collaborative,
         clientId: input.clientId,
         calculation,
         recalculate: input.recalculate,
-      });
+        ...formulaLocale && { formulaLocale },
+      };
+      const opened = openWorkbook(new Uint8Array(bytes), openOptions);
       collaborative = input.collaborative === true;
       try {
         if (input.initialUpdate) {
@@ -583,6 +589,15 @@ export function createWorkbookSessionHost(
       const version = opened.version();
       if (sheet < 0) return { ok: false, version, rules: [] };
       return { ok: true, version, rules: opened.conditionalFormats(sheet) };
+    },
+    readDataValidations(_, { sheetId, range }) {
+      const opened = workbook();
+      const sheetIds = commands && (commands.throughSeq || commands.sheetRevision)
+        ? commands.sheetIds : opened.sheetInfo().sheetIds;
+      const sheet = sheetIds.indexOf(sheetId);
+      const version = opened.version();
+      if (sheet < 0) return { ok: false, version, rules: [] };
+      return { ok: true, version, rules: opened.dataValidations(sheet, range) };
     },
     readSheetLayout(_, { sheetId, columns, rows }) {
       const opened = workbook();

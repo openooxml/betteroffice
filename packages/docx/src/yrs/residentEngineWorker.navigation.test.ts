@@ -12,7 +12,9 @@ import { createResidentDocxCommandHooks } from './residentCommandActions';
 import { releaseResidentSelectionReads } from './residentCommandSelection';
 import { cellSelectionHeadPosition } from './residentCommandTableSelection';
 import { ResidentSessionFonts } from './residentFontEnvironment';
-import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import {
+  releaseResidentCaretQueries, releaseResidentDisplayListQueries, residentCaretQueries, residentDisplayListQueries,
+} from './residentDisplayListQueries';
 import { StagedEchoPages } from './residentStagedEcho';
 import type { DocxCommandApplyContext, DocxCommandEnvelope, DocxCommandIntent, DocxCommandHooks, DocxCommandHooksFactory, DocxCommandHostOptions, DocxCommandInitRequest } from './residentCommandProtocol';
 
@@ -194,9 +196,11 @@ function splitRowWorker(direction: 'up' | 'down', queryEngine?: RustDisplayListQ
       };
     },
     loadRustDisplayListQueryEngine: async () => {}, loadedRustDisplayListQueryEngine: () => queryEngine,
-    residentDisplayListQueries: (owner: object, list: RetainedFrame['displayList']): queryModule.DisplayListQueries =>
-      residentDisplayListQueries(owner, list, options.productionHooks ? undefined : harnessQueries),
-    releaseResidentDisplayListQueries, StagedEchoPages,
+    residentDisplayListQueries: (owner: object, shown: RetainedFrame): queryModule.DisplayListQueries =>
+      residentDisplayListQueries(owner, shown, options.productionHooks ? undefined : harnessQueries),
+    residentCaretQueries: (owner: object, shown: RetainedFrame): queryModule.DisplayListQueries =>
+      residentCaretQueries(owner, shown, options.productionHooks ? undefined : harnessQueries),
+    releaseResidentDisplayListQueries, releaseResidentCaretQueries, StagedEchoPages,
     applyFrameDelta: (_frame: RetainedFrame, next: RetainedFrame) => next,
     decodeFrameDelta: (next: RetainedFrame) => next,
     retainedPageByKey: (current: RetainedFrame, pageId: string) => retainedFramePageById(current, BigInt(pageId)),

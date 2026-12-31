@@ -2,7 +2,8 @@
  * TableBorderPicker - Google Docs-style border preset popover
  *
  * Shows a grid of border preset buttons: All, Outside, Inside,
- * Top, Bottom, Left, Right, and Clear.
+ * Top, Bottom, Left, Right, and Clear, plus the two diagonals where the
+ * editor can draw them.
  */
 
 import { useState, useCallback } from 'react';
@@ -18,11 +19,21 @@ import type { TranslationKey } from '@betteroffice/docx-i18n';
 export interface TableBorderPickerProps {
   onAction: (action: TableAction) => void;
   disabled?: boolean;
+  /** The diagonals the current cell draws; omitted when the editor can't change them. */
+  diagonals?: { down: boolean; up: boolean };
   /** A view-only gridlines toggle under the presets; omitted when the editor has none. */
   gridlines?: { checked: boolean; onToggle: () => void };
 }
 
-const BORDER_PRESETS: { action: TableAction; icon: string; labelKey: TranslationKey }[] = [
+interface BorderPreset {
+  action: TableAction;
+  icon: string;
+  labelKey: TranslationKey;
+  /** Set on the diagonals, which toggle a line of the cell. */
+  line?: 'down' | 'up';
+}
+
+const BORDER_PRESETS: BorderPreset[] = [
   { action: 'borderAll', icon: 'border_all', labelKey: 'table.borders.all' },
   { action: 'borderOutside', icon: 'border_outer', labelKey: 'table.borders.outside' },
   { action: 'borderInside', icon: 'border_inner', labelKey: 'table.borders.inside' },
@@ -33,7 +44,27 @@ const BORDER_PRESETS: { action: TableAction; icon: string; labelKey: Translation
   { action: 'borderNone', icon: 'border_clear', labelKey: 'table.borders.none' },
 ];
 
-export function TableBorderPicker({ onAction, disabled = false, gridlines }: TableBorderPickerProps) {
+const DIAGONAL_PRESETS: BorderPreset[] = [
+  {
+    action: 'borderDiagonalDown',
+    icon: 'border_diagonal_down',
+    labelKey: 'table.borders.diagonalDown',
+    line: 'down',
+  },
+  {
+    action: 'borderDiagonalUp',
+    icon: 'border_diagonal_up',
+    labelKey: 'table.borders.diagonalUp',
+    line: 'up',
+  },
+];
+
+export function TableBorderPicker({
+  onAction,
+  disabled = false,
+  diagonals,
+  gridlines,
+}: TableBorderPickerProps) {
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const close = useCallback(() => setIsOpen(false), []);
@@ -49,6 +80,8 @@ export function TableBorderPicker({ onAction, disabled = false, gridlines }: Tab
     },
     [onAction]
   );
+
+  const presets = diagonals ? [...BORDER_PRESETS, ...DIAGONAL_PRESETS] : BORDER_PRESETS;
 
   const button = (
     <Button
@@ -97,11 +130,12 @@ export function TableBorderPicker({ onAction, disabled = false, gridlines }: Tab
               gap: 2,
             }}
           >
-            {BORDER_PRESETS.map(({ action, icon, labelKey }) => (
+            {presets.map(({ action, icon, labelKey, line }) => (
               <button
                 key={typeof action === 'string' ? action : action.type}
                 type="button"
                 title={t(labelKey)}
+                aria-pressed={line && diagonals?.[line]}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -112,7 +146,7 @@ export function TableBorderPicker({ onAction, disabled = false, gridlines }: Tab
                   borderRadius: 4,
                   backgroundColor: 'transparent',
                   cursor: 'pointer',
-                  color: 'var(--doc-text)',
+                  color: line && diagonals?.[line] ? 'var(--doc-primary)' : 'var(--doc-text)',
                 }}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={(e) => {
