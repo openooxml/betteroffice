@@ -233,7 +233,7 @@ export function lackingReferences(
     const of = (key: keyof SectionReferences) => {
       const named = (authored[key] ?? []).filter(({ rId }) => lives(rId));
       const missing = (shown.get(closingParagraphId)?.[key] ?? []).filter(({ type, rId }) =>
-        added.has(rId) && before.get(key + type) !== rId && !named.some(ref => ref.type === type));
+        added.has(rId) && lives(rId) && before.get(key + type) !== rId && !named.some(ref => ref.type === type));
       for (const { type, rId } of [...named, ...missing]) before.set(key + type, rId);
       return missing;
     };

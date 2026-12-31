@@ -69,6 +69,10 @@ const shown = (xml: string): [string, string | undefined][] => {
   return Object.entries(closing(xml)).map(([text, ids]) => [text, header = ids[0] ?? header]);
 };
 
+/** The headers and footers the document names whose part the file does not have. */
+const unheld = ({ files, text }: { files: Record<string, Uint8Array>; text: (name: string) => string }) => Array.from(text('word/document.xml').matchAll(/<w:(?:header|footer)Reference\b[^>]*r:id="([^"]*)"/g), match => match[1]!)
+  .filter(id => { const target = new RegExp(`<Relationship\\b[^>]*Id="${id}"[^>]*>`).exec(text('word/_rels/document.xml.rels'))?.[0].match(/Target="([^"]*)"/)?.[1]; return target === undefined || !files[`word/${target}`]; });
+
 const ids = (engine: ResidentEngineSession) => engine.paragraphs('body').map(({ paraId }) => paraId);
 const cut = (engine: ResidentEngineSession, start: string, offset: number, end: string, last: number) =>
   engine.deleteRange({ story: 'body', start: { paraId: start, offset }, end: { paraId: end, offset: last } });
@@ -132,7 +136,18 @@ test('a footer added elsewhere while the page saves leaves the new header in its
   const { pauses } = await saveWith({}, removeOwn);
   for (let turn = 0; turn < pauses; turn++) {
     const { first } = await saveWith({ [turn]: add }, removeOwn);
-    expect([turn, closing(first.text('word/document.xml')), first.files['word/header1.xml'] === undefined]).toEqual([turn, { 'Section zero': [], 'Section one': [NEW], 'Section two': [] }, true]);
+    expect([turn, closing(first.text('word/document.xml')), first.files['word/header1.xml'] === undefined, unheld(first)]).toEqual([turn, { 'Section zero': [], 'Section one': [NEW], 'Section two': [] }, true, []]);
+  }
+}, TIMEOUT);
+
+test('a new header that goes while the page saves is named with its text or not at all', async () => {
+  const write: Change = engine => { const story = engine.partStory(NEW); engine.insertText({ story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 }, 'Draft'); };
+  const remove: Change = engine => { expect(engine.setPartDocument(withoutHeader(engine.partDocument()), [engine.partStory(NEW)])).toBe(true); };
+  const { pauses } = await saveWith({}, write);
+  for (let turn = 0; turn < pauses; turn++) {
+    const { first, second } = await saveWith({ [turn]: remove }, write);
+    const named = closing(first.text('word/document.xml'))['Section one']!.includes(NEW);
+    expect([turn, named && !first.text('word/header-new.xml').includes('Draft'), unheld(first), closing(second.text('word/document.xml'))['Section one']]).toEqual([turn, false, [], []]);
   }
 }, TIMEOUT);
 

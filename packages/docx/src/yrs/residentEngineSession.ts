@@ -51,7 +51,7 @@ import type { DocxListStoriesResult } from './stories';
 import type { DocxCommentPatch } from './residentReview';
 import { mergeBesideReviewLists } from './residentReviewLists';
 import type { DocxSvgMedia } from './residentCommandProtocol';
-import type { HeadersFooters } from './headerFooterSave';
+import { endsInSectionBreak, lackingReferences, listedSections, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters, type HeadersFooters } from './headerFooterSave';
 import type { SectionInfo } from './sections';
 import { projectResidentComments, type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { DirtyProjectionStories } from './dirtyProjectionStories';
@@ -381,8 +381,6 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
   let otherSections = false;
   /** The text as its file has it. */
   let fileBody: DocumentBody | undefined;
-  /** Asks the file whether its text ends in a section break, for who joins later, before a save first needs to know. */
-  let askFile: (() => Promise<void>) | undefined;
   const seededSectionMarks = new Map<string, string>();
   /** The headers and footers added since opening that `save` wrote, by relationship id. */
   const savedParts = new Set<string>();
@@ -446,7 +444,6 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
    * start from what `save` wrote.
    */
   const withHeadersAndFooters = async (save: () => Promise<ArrayBuffer>): Promise<ArrayBuffer> => {
-    if (askFile && session.part_metadata_json() !== '{}') await askFile();
     const named = (properties?: SectionProperties | null) => [...properties?.headerReferences ?? [], ...properties?.footerReferences ?? []].map(({ rId }) => rId);
     // Page setup of the last section alone leaves `sections: null` in the metadata.
     const listed = ({ sections, finalSectionProperties }: DocumentBody) => [...(sections ?? []).map(({ properties }) => properties), finalSectionProperties].flatMap(named);
@@ -463,7 +460,6 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     const sections = early ? readSections() : [], revision = session.resident_section_revision();
     const saved = await save();
     if (!partBase || !opened || !current) return saved;
-    const { lackingReferences, listedSections, missingHeadersFooters, namedReferences, removedHeadersFooters, withoutMissingHeadersFooters } = await import('./headerFooterSave');
     // The file may hold a part that came or went while it was written.
     const after = session.part_metadata_json(), late = after === metadata ? undefined : JSON.parse(after) as ResidentPartMetadata;
     for (const id of [...added, ...[...late?.headers ?? [], ...late?.footers ?? []].map(([id]) => id)]) if (!opened.has(id)) savedParts.add(id);
@@ -478,9 +474,10 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     if (!endsInBreak) for (const id of savedParts) if (!added.has(id) && !hasStory(storyOf(id))) removed.add(id);
     const lacking = same && early ? lackingReferences(sections.slice(0, -1), listedSections(shownBody!),
       added, id => hasStory(storyOf(id))) : null;
-    if (!lacking && !missingHeadersFooters(saved, opened).size) return removed.size ? withoutMissingHeadersFooters(saved, new Set(), removed) : saved;
-    const unopened = new Set([...(same && early ? sections : readSections()).flatMap(({ authored }) => named(authored)),
-      ...listed(same && shownBody || partDocument().package.document)].filter(id => !opened.has(id)));
+    const missing = missingHeadersFooters(saved, opened);
+    if (!lacking && !missing.size && !removed.size) return saved;
+    // Reading all paragraphs is dear in a long document, and only a file that names a part it lacks needs it.
+    const unopened = missing.size ? new Set([...added, ...readSections().flatMap(({ authored }) => named(authored)), ...listed(partDocument().package.document)].filter(id => missing.has(id))) : missing;
     return unopened.size || removed.size || lacking ? withoutMissingHeadersFooters(saved, unopened, removed, lacking) : saved;
   };
   const partLayoutInput = (input: string): string => {
@@ -500,47 +497,36 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       headersFooters: request.regions?.headersFooters ? { ...request.regions.headersFooters, watermark } : undefined }, notes: { ...request.notes, contents },
       ...(request.workerOwned ? { workerHeadersFooters: { ...request.workerHeadersFooters, variants } } : {}) });
   };
+  /** A file that cannot be asked counts as one that ends so: a save goes on, and new headers and footers go by their page. */
+  const fileEndsInBreak = (document: Document): boolean => {
+    try { return endsInSectionBreak(document); } catch { return true; }
+  };
   const keySections = (document: Document, joined = false): Document => {
     sectionNames = { host: new Map(), resident: new Map() };
     seededSectionMarks.clear();
     savedParts.clear();
     endsInBreak = otherSections = false;
-    askFile = undefined;
     fileBody = document.package.document;
     if (!geometryReader.hasStory('body')) return document;
     const body = resident.paragraphs('body');
     const closing = body.filter(paragraph => paragraph.properties.sectPr ?? paragraph.properties._sectionProperties);
-    const listed = fileBody.sections?.length ?? 1;
-    endsInBreak = closing.length >= listed && closing.at(-1) === body.at(-1);
+    const listed = fileBody.sections?.length ?? 1, atBreak = closing.length >= listed && closing.at(-1) === body.at(-1);
+    endsInBreak = joined ? fileEndsInBreak(document) : atBreak;
     otherSections = !joined && closing.length !== listed - 1;
     for (const paragraph of closing) {
       seededSectionMarks.set(paragraph.paraId,
         sectionMarkKey(paragraph.properties.sectPr ?? paragraph.properties._sectionProperties));
     }
-    if (joined) {
-      const inText = withTextSections(document, closing.map(({ paraId, properties }) => ({ paraId, mark: (properties.sectPr ?? properties._sectionProperties) as SectionProperties })));
-      const ask = askFile = async () => {
-        // A file that cannot be asked counts as one that ends so: a save goes on, and writes what it did before.
-        const ends = await import('./headerFooterSave').then(({ endsInSectionBreak }) => endsInSectionBreak(document)).catch(() => true);
-        if (askFile !== ask) return;
-        askFile = undefined;
-        if (endsInBreak && !ends) {
-          partBase = inText;
-          sectionLayout = sectionSnapshot = null;
-        }
-        endsInBreak = ends;
-      };
-      if (!endsInBreak) return inText;
-    }
-    if (listed < 2) return document;
-    const keyed = withSectionIds(document, closing.map(paragraph => paragraph.paraId));
-    document.package.document.sections!.forEach(({ id }, index) => {
-      const key = keyed.package.document.sections![index]!.id;
+    // Who joins a text that still ends so lists its sections as who opened it.
+    const fromText = joined && !(endsInBreak && atBreak);
+    if (listed > 1 && (!fromText || closing.length === listed - 1)) fileBody.sections!.forEach(({ id }, index) => {
+      const key = closing[index]?.paraId;
       if (id === undefined || key === undefined || id === key) return;
       sectionNames.host.set(key, id);
       sectionNames.resident.set(id, key);
     });
-    return keyed;
+    if (fromText) return withTextSections(document, closing.map(({ paraId, properties }) => ({ paraId, mark: (properties.sectPr ?? properties._sectionProperties) as SectionProperties })));
+    return listed > 1 ? withSectionIds(document, closing.map(paragraph => paragraph.paraId)) : document;
   };
   const setSectionMark = (paraId: string, sectPr: SectionProperties): boolean => {
     const version = session.version();
