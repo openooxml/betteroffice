@@ -934,7 +934,7 @@ fn snapshot_singleton_strings_survive_alternating_allowances() {
 #[cfg(target_pointer_width = "64")]
 fn snapshot_empty_workbook_refuses_small_authority_scaffolding_and_retries() {
     let worker = initial_string_workbook(0);
-    let small = SnapshotBudget::new(1, 512).unwrap();
+    let small = SnapshotBudget::new(1, size_of::<xlsx_model::Sheet>().max(512)).unwrap();
     let chunks = encode(&worker, small);
     let mut builder = WorkbookSnapshotBuilder::new();
     for chunk in &chunks {
