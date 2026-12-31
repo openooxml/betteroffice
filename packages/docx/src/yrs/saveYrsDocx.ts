@@ -13,7 +13,7 @@ import type { RustParagraphIds } from '../docx/rustSaveFacade';
 import { newPictureIds, writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
-import type { Comment, Paragraph } from '../types/content';
+import type { Comment, Paragraph, Watermark } from '../types/content';
 import type { BlockContent, Document, SectionProperties } from '../types/document';
 import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
@@ -421,6 +421,9 @@ function withSourceOrdinals(
 
 type TouchedParts = NonNullable<RustParagraphIds['touchedParts']>;
 
+/** The plan of a write, with the text watermark each opened header had, for a save over an earlier one's file. */
+type SavePlan = RustParagraphIds & { openedWatermarks?: Array<[string, Watermark | null]> };
+
 /**
  * `touched`, which names paragraphs by their place in the source, for `written`, a file of the
  * same session, where they may stand elsewhere: every paragraph whose ID is not known as one
@@ -760,7 +763,7 @@ async function writeSessionSaveInternal(
       await preloadOpcWasm();
       touched = touchedInWritten(inSource, originalBuffer, capture.identities);
     }
-    const plan: RustParagraphIds = {
+    const plan: SavePlan = {
       ...(options.commentBaseline ? {
         removedCommentIds: [...new Set([
           ...(sessionMaterializedSource(session)?.package.document.comments ?? []).map(comment => String(comment.id)),
@@ -798,6 +801,10 @@ async function writeSessionSaveInternal(
     const source = options.commentDeletion && options.commentBaseline ? Uint8Array.from(options.commentBaseline.bytes).buffer
       : options.commentBaseline ? commentSourceBuffer(sectionEdits ? sourceBuffer : originalBuffer, options.commentBaseline.bytes)
         : sectionEdits ? sourceBuffer : originalBuffer;
+    if (source !== openedBuffer && output.package.headers?.size) {
+      plan.openedWatermarks = [...(sessionMaterializedSource(session)?.package.headers ?? [])]
+        .map(([id, { watermark }]) => [id, watermark?.kind === 'text' ? watermark : null]);
+    }
     const listPlan = created.length
       ? plannedListDefinitions(
         session, created, unzipContainer(new Uint8Array(source)), sessionMaterializedSource(session)?.package.numbering,

@@ -2174,8 +2174,61 @@ test('worker accepts a read word text watermark written back with new text', asy
     expect(written.outcomes[0]?.status).toBe('applied');
     expect((await client.documentRead({ kind: 'properties', target: { kind: 'watermark' } })).value)
       .toMatchObject({ watermark: { kind: 'text', text: 'DRAFT' } });
+    const marks = (bytes: Uint8Array) => Object.entries(unzipContainer(bytes)).filter(([path]) => /^word\/header\d*\.xml$/.test(path))
+      .flatMap(([, part]) => [...new TextDecoder().decode(part).matchAll(/<v:textpath[^>]* string="([^"]*)"/g)].map(([, text]) => text));
+    const saved = await client.save({ comments: [] });
+    expect(marks(new Uint8Array(saved.bytes))).toEqual(['DRAFT']);
+    const removed = await client.edit(intent(2, 1, 'setWatermark', { watermark: null, expectVersion: saved.version }));
+    expect(removed.outcomes[0]?.status).toBe('applied');
+    expect(marks(new Uint8Array((await client.save({ comments: [] })).bytes))).toEqual([]);
   } finally { client.destroy(); }
 }, TIMEOUT);
+
+test('a header keeps one watermark, the last one named, through edits and saves', async () => {
+  const mark = '<w:pict><v:shape id="PowerPlusWaterMarkObject1" type="#_x0000_t136" style="position:absolute;width:515pt;height:147pt;rotation:315" fillcolor="silver" stroked="f">' +
+    '<v:textpath style="font-family:&quot;Liberation Serif&quot;;font-size:1pt" string="SAMPLE"/></v:shape></w:pict>';
+  const text = '<w:r><w:t>Header text</w:t></w:r>';
+  const steps = { change: 'DRAFT', again: 'COPY', remove: null } as const;
+  const RUNS: Array<[Array<keyof typeof steps | 'type' | 'delete' | 'save'>, string[]]> = [
+    [['change', 'type'], ['DRAFT']], [['type', 'change'], ['DRAFT']], [['remove', 'type'], []], [['change', 'save', 'type'], ['DRAFT']],
+    [['change', 'save', 'again'], ['COPY']], [['change', 'save', 'remove', 'save', 'type'], []], [['remove', 'save', 'type'], []],
+    [['remove', 'save', 'change', 'type'], ['DRAFT']], [['type', 'save', 'type'], ['SAMPLE']], [['delete'], []], [['delete', 'save', 'type'], []],
+  ];
+  for (const header of [`<w:p><w:r>${mark}</w:r>${text}</w:p>`, `<w:p><w:r>${mark}</w:r></w:p><w:p>${text}</w:p>`]) for (const [run, expected] of RUNS) {
+    const { client, engine, initial } = await openWorker({ headersFooters: true,
+      headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml">${header}</w:hdr>` });
+    try {
+      const story = engine.geometryReader.storyIds().find((id) => id.startsWith('hf:') && engine.paragraphs(id).some((entry) => entry.text.includes('Header text')))!;
+      let seq = 0, applied = 0, version = initial.frame.payload.documentVersion!;
+      const edit = async (kind: string, payload: DocxCommandEnvelope['payload']) => {
+        const ack = await client.edit(intent(++seq, applied, kind, payload));
+        expect(ack.outcomes[0]?.status, `${run} ${kind}`).toBe('applied');
+        applied += 1;
+        version = ack.frame?.payload.documentVersion ?? version;
+      };
+      const save = async () => {
+        const saved = await client.save({ comments: [] });
+        version = saved.version;
+        return Object.entries(unzipContainer(new Uint8Array(saved.bytes))).filter(([path]) => /^word\/header\d*\.xml$/.test(path)).map(([, part]) => new TextDecoder().decode(part)).join('');
+      };
+      for (const step of run) {
+        if (step === 'save') await save();
+        else if (step === 'type') {
+          const at = { story, paraId: engine.paragraphs(story).at(-1)!.paraId, offset: engine.paragraphs(story).at(-1)!.text.length };
+          await edit('insertText', { text: 'Q', selection: { anchor: at, focus: at } } as DocxCommandEnvelope['payload']);
+        } else if (step === 'delete') {
+          const at = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 };
+          await edit('deleteForward', { selection: { anchor: at, focus: { ...at, offset: 1 } } } as DocxCommandEnvelope['payload']);
+        } else await edit('setWatermark', { watermark: steps[step] === null ? null : { kind: 'text', text: steps[step], font: 'Calibri', color: '#C0C0C0', semitransparent: true, layout: 'diagonal' },
+          expectVersion: version } as DocxCommandEnvelope['payload']);
+      }
+      const xml = await save();
+      expect([...xml.matchAll(/<v:textpath[^>]* string="([^"]*)"/g)].map(([, shown]) => shown), run.join(', ')).toEqual(expected);
+      const text = xml.replace(/<[^>]*>/g, '').trim();
+      expect([text.replaceAll('Q', ''), text.split('Q').length - 1], run.join(', ')).toEqual(['Header text', run.filter((step) => step === 'type').length]);
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT * 4);
 
 test('worker property image handles distinguish shared ids and refuse deleted targets', async () => {
   const { client, engine, initial, point } = await openWorker({ propertyImages: true });

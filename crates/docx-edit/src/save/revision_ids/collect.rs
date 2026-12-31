@@ -1820,6 +1820,7 @@ record!(docx_parse::serializer::S13ParagraphIds {
     spliced_parts => "splicedParts",
     whole_parts => "wholeParts",
     touched_parts => "touchedParts",
+    opened_watermarks => "openedWatermarks",
 } skip { page_numbers });
 
 record!(docx_parse::serializer::S13PatchedPart { part, para_ids => "paraIds" });

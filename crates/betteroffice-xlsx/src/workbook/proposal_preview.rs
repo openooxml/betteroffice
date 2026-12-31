@@ -316,8 +316,8 @@ pub(super) fn written_cells(
     after: &WorkbookModel,
     cells: impl Iterator<Item = (SheetId, CellRef)>,
 ) -> Vec<ProposedCellChange> {
-    let before_names = DefinedFunctionNames::new(&before.defined_names);
-    let after_names = DefinedFunctionNames::new(&after.defined_names);
+    let before_names = DefinedFunctionNames::for_locale(&before.defined_names, None);
+    let after_names = DefinedFunctionNames::for_locale(&after.defined_names, None);
     cells
         .map(|(sheet, cell)| {
             let visible = Some(sheet);

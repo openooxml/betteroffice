@@ -352,6 +352,108 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
     }
   }, 30_000);
 
+  test('after a decision the caret goes to the next change, which stays whole when the person types, and stays where they went meanwhile', async () => {
+    for (const types of [false, true]) {
+      const review = await openReview(line(added(1, 'one') + run(' and ') + added(2, 'two', 'Bob') + run(' end')), () => {});
+      const { commands } = review.controller;
+      try {
+        walks(review);
+        await commands.store.execute('reviewNext', null);
+        expect(await commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+        if (types) {
+          expect(await review.type('x')).toBe('applied');
+          const { focus } = review.selected().workerSelection!;
+          commands.goOnReview();
+          await new Promise(resolve => setTimeout(resolve, 200));
+          expect(review.controller.markedRevision()).toBeUndefined();
+          expect(review.selected().workerSelection!.focus).toEqual(focus);
+          continue;
+        }
+        commands.goOnReview();
+        await settled(() => review.controller.markedRevision() === '2');
+        const { anchor, focus } = review.selected().workerSelection!;
+        expect(anchor).toEqual(focus);
+        expect(review.controller.environment().currentRevisionId).toBe('2');
+        expect(await review.type('x')).toBe('applied');
+        expect(await names(review)).toEqual(['2']);
+        expect((await review.left()).map(({ preview }) => preview).join('')).toContain('two');
+      } finally { await review.close(); }
+    }
+  }, 30_000);
+
+  test('previous pressed while the editor goes on by itself leads to the change before', async () => {
+    for (const wait of [0, 2, 5, 15, 60]) {
+      const review = await openReview(line(added(1, 'one') + run(' and ') + added(2, 'two', 'Bob') + run(' and ') + added(3, 'three')), () => {});
+      const { commands } = review.controller;
+      const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+      try {
+        walks(review);
+        for (const at of ['1', '2']) {
+          await commands.store.execute('reviewNext', null);
+          expect(review.controller.markedRevision()).toBe(at);
+        }
+        expect(await commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+        commands.goOnReview();
+        if (wait) await pause(wait);
+        expect(await commands.store.execute('reviewPrevious', null)).toEqual({ ok: true, status: 'executed' });
+        await pause(100);
+        expect([wait, review.controller.markedRevision()]).toEqual([wait, '1']);
+      } finally { await review.close(); }
+    }
+  }, 30_000);
+
+  test('a click into the text ends the way that waits for the editor to go on by itself', async () => {
+    const review = await openReview(line(added(1, 'one') + run(' and ') + added(2, 'two', 'Bob') + run(' and ') + added(3, 'three')), () => {});
+    const { commands } = review.controller;
+    const select = async (range: { story: string; start: object; end: object }) =>
+      (await review.controller.submit({ kind: 'select', payload: { selection: { anchor: { story: range.story, ...range.end }, focus: { story: range.story, ...range.start } } } } as Parameters<typeof review.controller.submit>[0])).ok;
+    try {
+      const { focus: before } = review.selected().workerSelection!;
+      walks(review);
+      for (let turn = 0; turn < 2; turn += 1) await commands.store.execute('reviewNext', null);
+      expect(await commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+      let selected = false;
+      let goOn = () => {};
+      const gate = new Promise<void>(resolve => { goOn = resolve; });
+      review.reveal(async (_target, found) => {
+        const reached = await select(found!);
+        selected = true;
+        await gate;
+        return reached;
+      });
+      commands.goOnReview();
+      await settled(() => selected);
+      const previous = commands.store.execute('reviewPrevious', null);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const { story, ...place } = before;
+      expect(await select({ story, start: place, end: place })).toBe(true);
+      goOn();
+      expect(await previous).toEqual({ ok: true, status: 'noop' });
+      expect(review.selected().workerSelection!.focus).toEqual(before);
+    } finally { await review.close(); }
+  }, 30_000);
+
+  test('after a decision the way passes over a change that somebody else decided meanwhile, and ends when none is left', async () => {
+    const review = await openReview(line(added(1, 'one') + added(2, 'two', 'Bob') + added(3, 'three', 'Cid')), () => {});
+    const { commands } = review.controller;
+    try {
+      walks(review);
+      await commands.store.execute('reviewNext', null);
+      expect(await commands.store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+      review.other.acceptChange({ revisionId: '2' });
+      await review.merge();
+      await review.list();
+      commands.goOnReview();
+      await settled(() => review.controller.markedRevision() === '3');
+      expect(await commands.store.execute('reviewReject', null)).toEqual({ ok: true, status: 'executed' });
+      expect(await names(review)).toEqual([]);
+      await review.list();
+      commands.goOnReview();
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(review.controller.markedRevision()).toBeNull();
+    } finally { await review.close(); }
+  }, 30_000);
+
   test('a change that somebody altered is not decided in the toolbar because a program has read it since', async () => {
     const review = await openReview(two, () => false);
     try {

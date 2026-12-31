@@ -47,3 +47,17 @@ test('memoized cards use current accept and reject handlers after an edit', () =
   expect(accept).toHaveBeenCalledTimes(1);
   expect(reject).toHaveBeenCalledTimes(1);
 });
+
+test('a card keeps its id when a change before it goes, and two entries of one change have their own', () => {
+  let items: ReturnType<typeof useCommentSidebarItems> = [];
+  function Harness({ changes }: { changes: TrackedChangeEntry[] }) {
+    items = useCommentSidebarItems({ comments: [], trackedChanges: changes, callbacks: {} });
+    return null;
+  }
+  const at = (revisionId: number, from: number) => ({ ...change, revisionId, from, to: from + 5 });
+  const view = render(<Harness changes={[at(7, 1), at(8, 10), at(9, 20), at(8, 30)]} />);
+  const [, second, third, fourth] = items.map(({ id }) => id);
+  expect(new Set(items.map(({ id }) => id)).size).toBe(4);
+  view.rerender(<Harness changes={[at(8, 5), at(9, 15), at(8, 25)]} />);
+  expect(items.map(({ id }) => id)).toEqual([second, third, fourth]);
+});
