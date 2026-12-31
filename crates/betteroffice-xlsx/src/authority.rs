@@ -1682,6 +1682,14 @@ impl WorkbookAuthority {
         assert_eq!(self.next_sheet_id, 0);
     }
 
+    pub(crate) fn structure_generation(&self) -> Result<i64, AuthorityError> {
+        let txn = self.doc.transact();
+        let meta = txn.get_map(META);
+        let meta =
+            meta.ok_or_else(|| AuthorityError::InvalidState("missing workbook metadata".into()))?;
+        structure_generation(&meta, &txn).map_err(AuthorityError::InvalidState)
+    }
+
     pub(crate) fn state_vector_entries(&self) -> usize {
         self.doc.transact().state_vector().len()
     }
