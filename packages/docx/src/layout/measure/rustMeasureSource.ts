@@ -105,7 +105,7 @@ export function getRustTextEngine(): Promise<RustTextEngine> {
       registerSubstituteFont: module.registerSubstituteMeasureFont,
       clearFonts: module.clearMeasureFonts,
     };
-  });
+  }).catch((error: unknown) => { enginePromise = null; throw error; });
   return enginePromise;
 }
 

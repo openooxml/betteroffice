@@ -240,6 +240,7 @@ pub struct PreparedText<'a> {
     run: &'a TextRunPrimitive,
     font: &'a ParsedFont,
     kind: TextKind<'a>,
+    pub(crate) field_levels: Vec<u8>,
 }
 
 enum TextKind<'a> {
@@ -266,13 +267,18 @@ impl<'a> PreparedText<'a> {
         font: &'a ParsedFont,
         mut emit: impl FnMut(PlacementEvent<'_>) -> Result<(), String>,
     ) -> Result<Self, String> {
+        let mut field_levels = Vec::new();
         let kind = if run.text.is_empty() {
             TextKind::Empty
         } else if let Some(leader) = active_leader(run.attrs.leader_glyphs.as_deref()) {
             TextKind::Leader(leader)
         } else {
             emit(PlacementEvent::Charge(painted_chars(run)))?;
-            let upper = run.all_caps.then(|| {
+            // Native placement and PDF source ranges both index the original UTF-8 bytes.
+            for (level, ch) in run.field_levels().into_iter().zip(run.text.chars()) {
+                field_levels.extend(std::iter::repeat_n(level, ch.len_utf8()));
+            }
+            let upper = (run.all_caps && field_levels.is_empty()).then(|| {
                 let mut segment = CaseSegment::default();
                 for (start, ch) in run.text.char_indices() {
                     segment.push(start..start + ch.len_utf8(), ch.to_uppercase());
@@ -306,7 +312,12 @@ impl<'a> PreparedText<'a> {
                 features,
             })
         };
-        Ok(Self { run, font, kind })
+        Ok(Self {
+            run,
+            font,
+            kind,
+            field_levels,
+        })
     }
 
     pub fn is_leader(&self) -> bool {
@@ -392,6 +403,7 @@ fn number_f32(number: &Number) -> Result<f32, String> {
 struct CaseSegment {
     text: String,
     source: Vec<(usize, Range<usize>)>,
+    level: u8,
     small: bool,
     expanded: bool,
 }
@@ -455,7 +467,7 @@ where
         let font = prepared.font;
         let spec = &font.spec;
         let small_caps = (run.small_caps || spec.small_caps) && !run.all_caps;
-        if !small_caps {
+        if !small_caps && prepared.field_levels.is_empty() {
             let (text, source) = match &shape.upper {
                 Some(upper) => (upper.text.as_str(), Some(upper.source.as_slice())),
                 None => (run.text.as_str(), None),
@@ -467,6 +479,7 @@ where
                 spec,
                 &font.chain_key,
                 shape,
+                shape.rtl,
                 shape.letter_spacing,
                 &run.color,
             );
@@ -475,21 +488,38 @@ where
         let mut segments: Vec<CaseSegment> = Vec::new();
         for (start, ch) in run.text.char_indices() {
             let source = start..start + ch.len_utf8();
-            if !ch.is_lowercase() {
-                if segments.last().is_none_or(|segment| segment.small) {
-                    segments.push(CaseSegment::default());
+            let level = prepared
+                .field_levels
+                .get(start)
+                .copied()
+                .unwrap_or(u8::from(shape.rtl));
+            if !small_caps || !ch.is_lowercase() {
+                if segments
+                    .last()
+                    .is_none_or(|segment| segment.small || segment.level != level)
+                {
+                    segments.push(CaseSegment {
+                        level,
+                        ..CaseSegment::default()
+                    });
                 }
-                segments.last_mut().unwrap().push(source, [ch]);
+                let segment = segments.last_mut().unwrap();
+                if run.all_caps {
+                    segment.push(source, ch.to_uppercase());
+                } else {
+                    segment.push(source, [ch]);
+                }
                 continue;
             }
             let upper = ooxml_text::uppercase_for_language(ch, shape.language);
             let expanded = upper.len() > 1;
             if expanded
-                || segments
-                    .last()
-                    .is_none_or(|segment| !segment.small || segment.expanded)
+                || segments.last().is_none_or(|segment| {
+                    !segment.small || segment.expanded || segment.level != level
+                })
             {
                 segments.push(CaseSegment {
+                    level,
                     small: true,
                     expanded,
                     ..CaseSegment::default()
@@ -497,7 +527,13 @@ where
             }
             segments.last_mut().unwrap().push(source, upper);
         }
-        if shape.rtl {
+        if !prepared.field_levels.is_empty() {
+            let levels: Vec<_> = segments.iter().map(|segment| segment.level).collect();
+            segments = ooxml_text::visual_order_for_levels(&levels)
+                .into_iter()
+                .map(|index| std::mem::take(&mut segments[index]))
+                .collect();
+        } else if shape.rtl {
             segments.reverse();
         }
         let small_spec = FontSpec {
@@ -519,6 +555,7 @@ where
                 if segment.small { &small_spec } else { spec },
                 &font.chain_key,
                 shape,
+                ooxml_text::level_is_rtl(segment.level),
                 spacing,
                 &run.color,
             )?;
@@ -538,14 +575,15 @@ where
         spec: &FontSpec,
         key: &str,
         shape: &TextShape<'_>,
+        rtl: bool,
         letter_spacing: f32,
         fill: &str,
     ) -> Result<f32, String> {
         let segments = self.resolve_segments(text, spec, key)?;
         let mut pen = x;
-        let direction = direction(shape.rtl);
+        let direction = direction(rtl);
         for index in 0..segments.len() {
-            let segment_index = if shape.rtl {
+            let segment_index = if rtl {
                 segments.len() - 1 - index
             } else {
                 index
@@ -597,7 +635,7 @@ where
                         pen += shape.word_spacing;
                     }
                     let has_more = glyph_index + 1 < glyphs.len()
-                        || if shape.rtl {
+                        || if rtl {
                             segment_index > 0
                         } else {
                             segment_index + 1 < segments.len()

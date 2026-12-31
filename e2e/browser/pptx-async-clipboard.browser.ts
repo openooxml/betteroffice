@@ -92,14 +92,14 @@ test.beforeEach(async ({ context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 });
 
-for (const multiline of [false, true]) {
-  test(multiline ? 'external multiline paste creates separate paragraphs in one undo step' : 'external plain text paste replaces the selection in one undo step', async ({ page }, info) => {
+for (const [multiline, lineEnd] of [[false, ''], [true, '\n'], [true, '\r\n']] as const) {
+  test(multiline ? `external multiline paste${lineEnd === '\r\n' ? ' with Windows line ends' : ''} creates separate paragraphs in one undo step` : 'external plain text paste replaces the selection in one undo step', async ({ page }, info) => {
     await open(page);
     const before = (await save(page, info, 'before')).deck;
     await selectText(page, 1);
     const originalPaint = await painted(page);
     const text = multiline ? 'First line\nSecond line\nThird line' : 'Outside text Ω';
-    await page.evaluate((text) => navigator.clipboard.writeText(text), text);
+    await page.evaluate((text) => navigator.clipboard.writeText(text), text.replaceAll('\n', lineEnd));
     await input(page).press('ControlOrMeta+v');
     await expectRepaint(page, originalPaint);
     const saved = await save(page, info, 'pasted');

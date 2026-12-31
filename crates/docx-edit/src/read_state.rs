@@ -82,8 +82,9 @@ fn fold_selection_font<'a>(
     if matches!(family, ValueAgg::Mixed) {
         return;
     }
-    let ChunkKind::Text(text) = &chunk.kind else {
-        return;
+    let text = match &chunk.kind {
+        ChunkKind::Text(text) => text.as_str(),
+        _ => "",
     };
     let fonts = match chunk.attrs.get("fontFamily") {
         Some(Any::Map(fonts)) => Some(fonts),
@@ -402,7 +403,7 @@ impl EditingDoc {
             chunks
                 .iter()
                 .find(|chunk| chunk.start <= index && index < chunk.end())
-                .is_some_and(|chunk| matches!(chunk.kind, ChunkKind::Text(_)))
+                .is_some_and(|chunk| chunk.is_run_text(&txn))
         };
 
         // The effective mark range: the range itself, or the caret-adjacent
@@ -436,7 +437,7 @@ impl EditingDoc {
             if chunk.start >= mark_to {
                 break;
             }
-            if chunk.end() <= mark_from || !matches!(chunk.kind, ChunkKind::Text(_)) {
+            if chunk.end() <= mark_from || !chunk.is_run_text(&txn) {
                 continue;
             }
             bold = TriState::fold(bold, chunk.attr_active("bold"));

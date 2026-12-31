@@ -30,6 +30,7 @@ are refused until then.
 | applyRemoteUpdateChunks | none | engine.applyUpdateChunks residentCollaboration.ts:113; same repair | n/a | as applyRemoteUpdate | none |
 | collabPipe | none | transport into the same merge path (residentCollaboration.ts:105) | n/a | as applyRemoteUpdate | none |
 | applyEdits | none | proposalEngine.applyEdits via residentCommandBatches.ts:12; batch steps are text/paragraph/section only (batch.rs) | n/a | DeleteText/DeleteParagraphs remove a table embed whole; no payload read | explicit: story, paragraph, range and paragraphs targets per step; search and content-control targets resolve in Rust |
+| refreshPageNumbers | none | engine.refreshPageNumbers Actions:1230 | n/a | none | none |
 | setRenderEnvironment | none | none | n/a | none | none |
 | setFontEnvironment | none | none | n/a | none | none |
 | setContentControlValue | none | engine.setControlValue Actions:974 | n/a | a control inside an unavailable table does not resolve (stale-control) | explicit: the resolved control's story |

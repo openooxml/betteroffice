@@ -487,6 +487,12 @@ test('link hits follow rotation, partial runs and covering shapes', () => {
   expect(slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, { x: 210, y: 50 })).toBeNull();
 });
 
+test.each(['layout:ppt/slideLayouts/slideLayout1.xml:0', 'slide:0:256:shape:1:0'])('inherited text keeps its links in %s', (id) => {
+  const list = rotatedLink();
+  Object.assign(list.primitives[0], { shapeId: id, storyId: `inherited:${id}` });
+  expect(links.slideLinkAt(list, { x: 210, y: 50 })).toEqual({ kind: 'url', href });
+});
+
 test('slide-sized anonymous artwork drawn after a link covers it', () => {
   const list = rotatedLink();
   const cover = { kind: 'image', objectId: 2, name: '', x: 0, y: 0, w: list.width, h: list.height } as const;

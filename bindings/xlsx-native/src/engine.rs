@@ -527,7 +527,10 @@ impl XlsxDocument {
     #[napi(catch_unwind)]
     pub fn encode_state_as_update(&self, env: Env) -> Result<Uint8Array> {
         let _call = EngineCall::new(env);
-        byte_result(env, self.document(env)?.encode_state_as_update())
+        self.document(env)?
+            .encode_state_as_update()
+            .map_err(|error| map_error(env, error))
+            .and_then(|bytes| byte_result(env, bytes))
     }
 
     #[napi(catch_unwind)]

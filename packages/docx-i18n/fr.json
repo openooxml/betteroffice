@@ -571,7 +571,8 @@
     "addComment": "Commenter",
     "resizeImage": "Redimensionner l’image",
     "moveImage": "Déplacer l’image",
-    "columnWidth": "Largeur de colonne"
+    "columnWidth": "Largeur de colonne",
+    "updatePageNumbers": "Mettre à jour les numéros de page"
   },
   "documentOutline": {
     "ariaLabel": "Plan du document",
@@ -742,8 +743,9 @@
     "linkCopied": "Lien copié dans le presse-papiers",
     "pasteFailed": "Le collage n’a pas pu être effectué. Rien n’a été modifié.",
     "cutRefused": "La sélection contient des objets qui ne peuvent pas être coupés. Rien n’a été modifié.",
-    "failedToSave": "Échec de l'enregistrement du document",
+    "failedToSave": "Le document n’a pas pu être enregistré. Vos modifications sont toujours là.",
     "documentInput": "Saisie dans le document",
+    "leaveDocument": "Pour déplacer le focus hors du document, appuyez sur Échap, relâchez la touche, puis appuyez sur Tab, ou simultanément sur Majuscule et Tab pour reculer.",
     "documentPreview": "Aperçu du document",
     "closeNote": "Fermer la note",
     "recoverableText": "Texte du document récupérable",

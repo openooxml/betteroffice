@@ -2305,12 +2305,10 @@ fn structured_references_survive_the_shared_state_projection() {
     }
 }
 
-/// A structural edit moves the table's rectangle, which no save rewrites yet,
-/// so the edit is refused rather than stranding the reference.
 #[test]
-fn a_row_insert_is_refused_while_a_formula_reads_a_table() {
+fn a_formula_still_reads_its_table_after_a_row_insert() {
     let mut workbook = Workbook::open(&table_package()).unwrap();
-    let error = workbook
+    workbook
         .apply_ops(
             vec![Op::InsertRows {
                 sheet: SheetId(0),
@@ -2319,12 +2317,16 @@ fn a_row_insert_is_refused_while_a_formula_reads_a_table() {
             }],
             CalculationOptions::default(),
         )
-        .unwrap_err();
-    assert!(matches!(error, Error::Operation(_)), "{error:?}");
-    assert_eq!(
-        workbook.model().sheets[0].cell(cell("A2")).unwrap().value,
-        CellValue::Number { value: 2.0 }
-    );
+        .unwrap();
+    let reopened =
+        Workbook::open_recalculated(&workbook.save().unwrap(), CalculationOptions::default())
+            .unwrap();
+    for workbook in [&workbook, &reopened] {
+        assert_eq!(
+            workbook.model().sheets[0].cell(cell("C6")).unwrap().value,
+            CellValue::Number { value: 5.0 }
+        );
+    }
 }
 
 #[test]
@@ -4005,6 +4007,67 @@ fn inserting_a_row_preserves_the_grouped_subtraction_zero_comparison() {
             Some(shifted)
         );
         assert_eq!(sheet.cell(cell("D2")).unwrap().value, expected);
+    }
+}
+
+#[test]
+fn structural_edits_keep_omitted_arguments() {
+    // the arguments left out: rows of OFFSET, row of INDEX, the value of a
+    // failed IF, the answer XLOOKUP gives when nothing matches
+    let formulas = [
+        "=OFFSET(A1,,2)",
+        "=INDEX(A1:C1,,2)",
+        "=IF(A1>5,B1,)",
+        "=XLOOKUP(9,A1:C1,A1:C1,,0)",
+        "=IF(A1=1,\"\",)",
+        "=LET(a,A1,IF(a>5,a,))",
+        "=SUM(MAP(A1:C1,LAMBDA(x,INDEX(x,,1))))",
+    ];
+    let sheet = SheetId(0);
+    for formula in formulas {
+        for (op, address, refs) in [
+            (
+                Op::InsertRows {
+                    sheet,
+                    at: 0,
+                    count: 1,
+                },
+                "D2",
+                ["A2", "B2", "C2"],
+            ),
+            (
+                Op::InsertCols {
+                    sheet,
+                    at: 0,
+                    count: 1,
+                },
+                "E1",
+                ["B1", "C1", "D1"],
+            ),
+        ] {
+            let mut workbook = workbook_with_first_row(&["1", "2", "3", formula]);
+            let before = workbook.model().sheets[0].cell(cell("D1")).unwrap().clone();
+            workbook
+                .apply_ops(vec![op], CalculationOptions::default())
+                .unwrap();
+            let after = workbook.model().sheets[0]
+                .cell(cell(address))
+                .unwrap()
+                .clone();
+            let source = before.formula.as_deref().unwrap();
+            let shifted = source
+                .replace("C1", refs[2])
+                .replace("B1", refs[1])
+                .replace("A1", refs[0]);
+            assert_eq!(after.formula.as_deref(), Some(shifted.as_str()));
+            assert_eq!(after.value, before.value, "{formula} at {address}");
+            workbook.undo(CalculationOptions::default()).unwrap();
+            let undone = workbook.model().sheets[0].cell(cell("D1")).unwrap();
+            assert_eq!(
+                (&undone.formula, &undone.value),
+                (&before.formula, &before.value)
+            );
+        }
     }
 }
 
@@ -9137,7 +9200,11 @@ fn sheet_rename_rewrites_chart_references() {
 /// would, rather than leaving it on addresses that no longer exist.
 #[test]
 fn deleted_rows_collapse_chart_references_to_ref_errors() {
-    let mut workbook = Workbook::open(&charted_fixture()).unwrap();
+    let mut parts = ooxml_opc::unzip_parts(&charted_fixture()).unwrap();
+    // A table on the deleted rows would refuse the edit.
+    let table = test_part_text(&parts, "xl/tables/table1.xml").replace("A1:B2", "A8:B9");
+    set_test_part(&mut parts, "xl/tables/table1.xml", table.into_bytes());
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
     workbook
         .apply_ops(
             vec![Op::DeleteRows {

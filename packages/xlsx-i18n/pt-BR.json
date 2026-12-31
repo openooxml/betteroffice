@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Reabra a pasta de trabalho para continuar editando.",
     "loadError": "O editor não pôde ser carregado",
     "loadErrorDescription": "Verifique sua conexão e recarregue a página.",
+    "failedToSave": "Não foi possível salvar a pasta de trabalho. Suas alterações ainda estão aqui.",
     "reloadPage": "Recarregar página",
     "showDetails": "Mostrar detalhes",
     "openPrompt": "Abrir um arquivo XLSX",

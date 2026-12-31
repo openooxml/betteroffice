@@ -14,6 +14,7 @@ import { deferReply, transferable, type TransferResult } from '../../../../share
 import { isCommandEnvelope } from '../../../../shared/office-session/commands/types';
 import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { isDirectMutation } from '../../../../shared/pptxCommandArguments';
+import { hitEditable } from '../../../../shared/pptxEditableHit';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
@@ -22,9 +23,9 @@ import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionS
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
-import type { ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
+import type { DeckSnapshot, ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
-  canMoveShape, canResizeShape, effectiveShapeRect, findShape, findTopLevelShape, hasValidShapeSize,
+  canMoveShape, canResizeShape, effectiveShapeRect, findDrawnShape, findShape, findTopLevelShape, hasValidShapeSize,
   isConnectorGeometry, MIN_SHAPE_SIZE_EMU, resizedShapeRect,
 } from './commandShapes';
 import {
@@ -46,6 +47,7 @@ import type {
   DefaultFontFace, DefaultFontLanding, DefaultFontPayload, FontFaceLookup, FontPolicy, FontPolicyOption,
   HostFontFaceLoader, RequestedFontFace,
 } from '../../../../shared/pptxDefaultFonts';
+import { changeParts, type WireChange } from './commandChange';
 import { createPresentationCommandProjection,
   type PresentationSharedAck, type PresentationSharedMethods, type PresentationSharedOpenResult } from './commandSharedAdapter';
 import { findLine, hitGeometry, indexHitGeometry, navigateGeometry, transformedRect,
@@ -61,6 +63,7 @@ import {
   type PresentationCommandFrameTag,
   type PresentationCommandIdentity,
   type PresentationCommandMethods,
+  type PresentationCommandMotion,
   type PresentationCommandOutcome,
   type PresentationCommandRefusalReason,
   type PresentationCommandSelection,
@@ -78,6 +81,8 @@ const DEFAULT_FONT_RETRY_DELAYS_MS = [2000, 8000];
 const MIN_FONT_SIZE_PT = 1;
 const MAX_FONT_SIZE_PT = 4000;
 const MAX_FONT_BYTES = 64 * 1024 * 1024;
+/** The renderer draws no text with more paragraphs, and finds out only after an edit was written. */
+const MAX_TEXT_PARAGRAPHS = 20_000;
 const PIPE_OPTION_KEYS = new Set(['maxFrameBytes', 'maxMessagesPerFrame', 'user']);
 
 export const commandDefaultFontModule = { load: (): Promise<FontModule> => import('./commandDefaultFonts') };
@@ -153,9 +158,9 @@ export function registerPresentationCommandHandlers(
     | { kind: 'font'; font: { family: string; bytes: ArrayBuffer; bold?: boolean; italic?: boolean }; fallback: boolean; fontId?: number }
     | { kind: 'insertSlide'; index: number; layoutPartPath?: string; receipt?: PresentationHistoryReceipt }
     | { kind: 'insertion'; slideId: string; draft: ShapeDraft | PresetShapeDraft | PictureDraft; receipt?: ShapeReceipt }
-    | { kind: 'object'; object: PresentationCommandObjectSelection }
+    | { kind: 'object'; object: PresentationCommandObjectSelection; part: boolean }
     | { kind: 'transform'; object: PresentationCommandObjectSelection; rect: ShapeRect; move: boolean }
-    | { kind: 'history'; direction: 'undo' | 'redo'; receipt?: PresentationHistoryReceipt }
+    | { kind: 'history'; direction: 'undo' | 'redo'; receipt?: PresentationHistoryReceipt; takenBack?: boolean }
     | { kind: 'activation'; slideId: string }
     | { kind: 'mode'; readOnly: boolean }
     | { kind: 'selection'; selection: PresentationCommandSelection | null }
@@ -247,12 +252,15 @@ export function registerPresentationCommandHandlers(
   let activeSlideId: string | null = null;
   let selection: PresentationCommandSelection | null = null;
   let objectSelection: PresentationCommandObjectSelection | null = null;
+  /** The SmartArt frame selected through its artwork, which does not follow a new frame size. */
+  let artworkFrame: string | null = null;
   let nextObjectToken = 0;
   const objectTokens = new Map<string, { signature: string; token: string }>();
   let pointerRange: { group: string; selection: AnchoredSelection } | undefined;
   let readOnly = false;
   let observeChanges = false;
-  let referenceChangeMedia = false;
+  let partialChanges = false;
+  let wholeChanges = false;
   let failedSeq: number | undefined;
   const storedMarks: TextStyle = {};
   const draftStyles = new Map<string, TextStyleSnapshot>();
@@ -590,18 +598,22 @@ export function registerPresentationCommandHandlers(
     object: PresentationCommandObjectSelection;
     allowZeroAxis: boolean;
   } | null {
-    const deck = changeSnapshot(false).snapshot;
+    const deck = selectionSnapshot();
     const slide = deck.slides.find((slide) => slide.id === slideId);
     const shape = slide && findShape(slide.shapes, shapeId);
     const geometry = authoritativeGeometry(slideId);
     if (!shape || shape.id !== shapeId || !geometry) return null;
     const ids = new Set<string>();
+    const artwork: string[] = [];
     function collect(shape: ShapeSnapshot): void {
       ids.add(shape.id);
+      // A frame in a group is placed by the group, so only its drawn parts tell where it is.
+      if (shape.kind === 'graphicFrame' && !slide!.shapes.includes(shape)) artwork.push(`${shape.id}:`);
       for (const child of shape.children) collect(child);
     }
     collect(shape);
-    const rectangles = geometry.hits.filter((entry) => entry.primitive.shapeId && ids.has(entry.primitive.shapeId))
+    const rectangles = geometry.hits.filter(({ primitive: { shapeId } }) => shapeId &&
+      (ids.has(shapeId) || artwork.some((prefix) => shapeId.startsWith(prefix))))
       .map((entry) => transformedRect(entry.transforms, { x: entry.primitive.x, y: entry.primitive.y,
         width: entry.primitive.w, height: entry.primitive.h }));
     const rect = effectiveShapeRect(shape);
@@ -623,7 +635,7 @@ export function registerPresentationCommandHandlers(
       object: { kind: 'object', slideId, shapeId, storyId: story?.id ?? '',
         anchor: 0, focus: 0, affinity: 'downstream', token: objectToken(slideId, shape), bounds, rect,
         canMove: slide!.shapes.includes(shape) && canMoveShape(shape),
-        canResize: slide!.shapes.includes(shape) && canResizeShape(shape),
+        canResize: slide!.shapes.includes(shape) && shape.id !== artworkFrame && canResizeShape(shape),
         aspectRatioLocked: shape.aspectRatioLocked ?? false, units },
       allowZeroAxis: isConnectorGeometry(shape.geometry),
     };
@@ -694,18 +706,23 @@ export function registerPresentationCommandHandlers(
     return handle;
   }
 
-  function changeSnapshot(publish: boolean): {
-    snapshot: ReturnType<PresentationHandle['snapshot']>;
-    media?: { added: [string, string][] };
-  } {
-    const opened = presentation();
-    const context = presentationContexts.get(opened);
+  function changeSnapshotJson(publish: boolean): string | undefined {
+    const context = presentationContexts.get(presentation());
     type ChangeSnapshotDocument = PptxDocument & { changeSnapshotJson(publish: boolean): string };
     const doc = context?.doc as ChangeSnapshotDocument | undefined;
-    if (!referenceChangeMedia || !context || typeof doc?.changeSnapshotJson !== 'function') {
-      return { snapshot: opened.snapshot() };
-    }
-    return context.jsonWasmCall(() => doc.changeSnapshotJson(publish));
+    if (!partialChanges || !context || typeof doc?.changeSnapshotJson !== 'function') return undefined;
+    return context.wasmCall(() => doc.changeSnapshotJson(publish));
+  }
+
+  function selectionSnapshot(): DeckSnapshot {
+    const json = changeSnapshotJson(false);
+    return json === undefined ? presentation().snapshot() : JSON.parse(json) as DeckSnapshot;
+  }
+
+  function change(): WireChange {
+    const published = changeSnapshotJson(true);
+    return { ...identity!, throughSeq, version,
+      ...(wholeChanges || published === undefined ? { snapshot: presentation().snapshot() } : { parts: changeParts(published) }) };
   }
 
   function matches(value: PresentationCommandIdentity): boolean {
@@ -893,7 +910,7 @@ export function registerPresentationCommandHandlers(
         && cached.text.paragraphs.some((paragraph) => paragraph.paragraphId === neighbour.paragraphId
           && paragraph.editable && paragraph.fields.length === 0)) echoRun = neighbour.neighbour;
     }
-    const slide = objectSelection ? changeSnapshot(false).snapshot.slides.find((slide) => slide.id === objectSelection!.slideId) : null;
+    const slide = objectSelection ? selectionSnapshot().slides.find((slide) => slide.id === objectSelection!.slideId) : null;
     const shape = slide && slide.shapes.find((shape) => shape.id === objectSelection!.shapeId);
     const color = (value: string | null | undefined) => value && /^[#]?[0-9a-f]{6}$/i.test(value) ? `#${value.replace(/^#/, '')}` : null;
     lastEditState = { readOnly, ...(opened.isProposalsAvailable() ? { proposals: opened.listProposals() } : {}), notes: activeSlideId ? { slideId: activeSlideId, text: notes.get(activeSlideId) ?? '' } : null,
@@ -1042,7 +1059,7 @@ export function registerPresentationCommandHandlers(
     const reply = transferable<PresentationCommandAck>({ ...identity!, epoch: documentEpoch, throughSeq, version,
       ...(updates.length ? { updates } : {}),
       ...(observeChanges && commandOutcomes.some((outcome) => outcome.committed)
-        ? { change: { ...identity!, throughSeq, version, ...changeSnapshot(true) } } : {}),
+        ? { change: change() as PresentationCommandAck['change'] } : {}),
       selection: objectSelection ?? (selection
         ? { ...selection, canResize: stories.get(storyKey(selection))?.canResize ?? false } : null),
       editState: edit, outcomes: commandOutcomes,
@@ -1232,18 +1249,23 @@ export function registerPresentationCommandHandlers(
       if (composition) return 'invalid-composition';
       if ('shapeId' in command.payload) {
         if (typeof command.payload.shapeId !== 'string') return 'invalid-payload';
-        const object = selectedObject(tag.slideId, command.payload.shapeId);
-        return object ? { kind: 'object', object } : 'bad-target';
+        const { shapeId } = command.payload;
+        const slide = presentation().snapshot().slides.find((slide) => slide.id === tag.slideId);
+        const shape = slide && findDrawnShape(slide.shapes, shapeId);
+        const part = shape?.id !== shapeId;
+        // Only a press, which sends its point too, reaches a frame through its SmartArt.
+        const object = shape && (!part || 'x' in command.payload) ? selectedObject(tag.slideId, shape.id) : null;
+        return object ? { kind: 'object', object, part } : 'bad-target';
       }
       const { x, y, scale } = command.payload;
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(scale) || scale <= 0) return 'invalid-payload';
       const geometry = frames.get(frameKey(tag))!.geometry;
-      const hit = hitGeometry(geometry, { x, y }, undefined, scale);
+      const hit = hitEditable(geometry, (index) => hitGeometry(index, { x, y }, undefined, scale));
       if (hit?.kind !== 'shape') return 'bad-target';
       const slide = presentation().snapshot().slides.find((slide) => slide.id === tag.slideId);
       const shape = slide && findTopLevelShape(slide, hit.shapeId);
       const object = shape ? selectedObject(tag.slideId, shape.id) : null;
-      return object ? { kind: 'object', object } : 'bad-target';
+      return object ? { kind: 'object', object, part: shape!.kind === 'graphicFrame' && shape!.id !== hit.shapeId } : 'bad-target';
     }
     if (command.kind === 'moveShape' || command.kind === 'setShapeRect') {
       const relativeMove = command.kind === 'moveShape' && 'delta' in command.payload ? command.payload : null;
@@ -1254,7 +1276,10 @@ export function registerPresentationCommandHandlers(
         !relative.delta || !Number.isFinite(relative.delta.x) || !Number.isFinite(relative.delta.y) ||
         relativeResize &&
         !['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].includes(relativeResize.handle))) return 'invalid-payload';
-      const resolvedTarget = relative ? objectSelection?.shapeId === relative.shapeId
+      const slide = relative && objectSelection
+        && presentation().snapshot().slides.find((slide) => slide.id === objectSelection!.slideId);
+      const resolvedTarget = relative ? objectSelection && (objectSelection.shapeId === relative.shapeId ||
+        slide && findTopLevelShape(slide, relative.shapeId)?.id === objectSelection.shapeId)
         ? resolveTransformTarget(objectSelection) : null : 'target' in command.payload ? resolveTransformTarget(command.payload.target) : null;
       if (!resolvedTarget) return 'bad-target';
       const { object, allowZeroAxis } = resolvedTarget;
@@ -1292,7 +1317,7 @@ export function registerPresentationCommandHandlers(
       const previous = reference?.source === 'afterSeq' ? selections.get(reference.seq) : undefined;
       const dragTarget = command.payload.drag ? reference?.source === 'confirmed' ? reference.selection
         : previous ? resolve(previous) : null : undefined;
-      const hit = hitGeometry(geometry, { x, y }, dragTarget);
+      const hit = hitEditable(geometry, (index) => hitGeometry(index, { x, y }, dragTarget));
       if (hit?.kind !== 'text') return { kind: 'noop' };
       point = { slideId: tag.slideId, shapeId: hit.shapeId, storyId: hit.storyId,
         anchor: hit.position, focus: hit.position, affinity: hit.affinity ?? 'downstream' };
@@ -1406,9 +1431,9 @@ export function registerPresentationCommandHandlers(
         typeof command.payload.extend !== 'boolean') return 'invalid-payload';
       const geometry = authoritativeGeometry(at.slideId);
       if (!geometry) return 'bad-target';
-      const moved = navigateGeometry(geometry, at,
-        command.payload.motion, command.payload.extend, story.text);
-      return moved ? { kind: 'selection', selection: moved } : 'bad-target';
+      const { motion, extend } = command.payload;
+      const moved = navigateGeometry(geometry, at, motion, extend, story.text);
+      return moved ? { kind: 'selection', selection: withinText(geometry, target(moved) ?? story, at, moved, motion, extend) } : 'bad-target';
     }
     if (command.kind === 'formatText' || command.kind === 'setParagraphAlignment') {
       const start = Math.min(at.anchor, at.focus);
@@ -1504,9 +1529,13 @@ export function registerPresentationCommandHandlers(
     if (!validText(text) || story.text.length - (end - start) + text.length > 0xfffffffe) {
       return 'invalid-payload';
     }
+    text = text.replace(/\r\n?/g, '\n');
     if (command.kind === 'compositionCommit' && text === '') {
       return { kind: 'text', selection: { ...at }, start, end, text };
     }
+    const breaks = text.split('\n').length - 1;
+    if (breaks > 0 && breaks + story.paragraphs.filter((paragraph) => paragraph.end < start || paragraph.end >= end).length >
+      MAX_TEXT_PARAGRAPHS) return 'unsupported';
     const cached = stories.get(storyKey(at))!;
     const joinsParagraphs = story.paragraphs.some((paragraph) => start <= paragraph.end && paragraph.end < end);
     for (const paragraph of story.paragraphs) {
@@ -1638,9 +1667,12 @@ export function registerPresentationCommandHandlers(
     if (admitted.kind === 'history') {
       if (!(admitted.direction === 'undo' ? opened.canUndo() : opened.canRedo())) return false;
       opened.addUndoBoundary();
+      const before = opened.version();
       const result = opened.historyStep(admitted.direction);
-      if (!result.applied) return false;
+      if (!result.applied && opened.version() === before) return false;
       admitted.receipt = result;
+      admitted.takenBack = !result.applied;
+      if (admitted.takenBack) return true;
       typing = undefined;
       composition = undefined;
       selection = null;
@@ -1773,6 +1805,9 @@ export function registerPresentationCommandHandlers(
     }
     if (admitted.kind === 'object' || admitted.kind === 'transform') {
       const object = admitted.object;
+      if (admitted.kind === 'object' && !(admitted.part && objectSelection?.shapeId === object.shapeId)) {
+        artworkFrame = admitted.part ? object.shapeId : null;
+      }
       clearMarks();
       selection = objectStory(object);
       objectSelection = object;
@@ -1896,7 +1931,13 @@ export function registerPresentationCommandHandlers(
     };
     const admitted = admit(command);
     if (typeof admitted === 'string') return refuse(admitted);
-    const previous = { version, selection, objectSelection, activeSlideId, editState: lastEditState,
+    if (admitted.kind === 'selection' && admitted.selection) {
+      const next = admitted.selection;
+      const text = stories.get(storyKey(next))?.text.text;
+      if (text === undefined) return refuse('bad-target');
+      if (!boundary(text, next.anchor) || !boundary(text, next.focus)) return refuse('invalid-offset');
+    }
+    const previous = { version, selection, objectSelection, artworkFrame, activeSlideId, editState: lastEditState,
       pointerRange, marks: { ...storedMarks },
       proposalCount: admitted.kind === 'invoke' && ['propose', 'acceptProposal', 'rejectProposal'].includes(admitted.method)
         ? presentation().listProposals().length : undefined };
@@ -1908,7 +1949,9 @@ export function registerPresentationCommandHandlers(
       const beforeText = admitted.kind === 'text' ? target(admitted.selection)!.text : '';
       committed = apply(command, admitted);
       if (admitted.kind === 'invoke' && admitted.error) return refuse('invalid-payload', undefined, admitted.error);
-      const historyDirtySlideIds = committed && admitted.kind === 'history'
+      // A 'noop' that moved the version: the shared command host of the other editors throws on one.
+      const takenBack = admitted.kind === 'history' && admitted.takenBack;
+      const historyDirtySlideIds = committed && admitted.kind === 'history' && !takenBack
         ? refreshHistory(command.seq, admitted.receipt!, true)
         : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
           ? admitted.receipt?.changedSlideIds : undefined;
@@ -1924,7 +1967,8 @@ export function registerPresentationCommandHandlers(
       metadataVersion = version;
       if (committed) projection.commit(version);
       if (!versions.has(version) && version !== retainedBasis?.version) versions.set(version, throughSeq);
-      const outcome: PresentationCommandOutcome = { seq: command.seq,
+      const outcome: PresentationCommandOutcome = takenBack
+        ? { seq: command.seq, status: 'noop', reason: 'stale-basis', committed } : { seq: command.seq,
         status: command.kind === 'compositionCommit' && command.payload.text === '' ? 'cancelled'
           : committed || admitted.kind === 'invoke' && admitted.method === 'propose' ||
           admitted.kind === 'format' || admitted.kind === 'alignment' ||
@@ -1978,6 +2022,7 @@ export function registerPresentationCommandHandlers(
       version = previous.version;
       selection = previous.selection;
       objectSelection = previous.objectSelection;
+      artworkFrame = previous.artworkFrame;
       activeSlideId = previous.activeSlideId;
       lastEditState = previous.editState;
       if (changedSlideId !== undefined && previousRevision !== undefined) revisions.set(changedSlideId, previousRevision);
@@ -2147,7 +2192,7 @@ export function registerPresentationCommandHandlers(
         identity = { session: input.session, incarnation: input.incarnation };
         readOnly = input.readOnly ?? false;
         observeChanges = input.observeChanges ?? false;
-        referenceChangeMedia = 'referenceChangeMedia' in input && input.referenceChangeMedia === true;
+        partialChanges = 'changeParts' in input && input.changeParts === true;
         initialUpdate = input.initialUpdate !== undefined;
         activeSlideId = openedMetadata.slides[Math.max(0, Math.min(index, openedMetadata.slides.length - 1))]?.id ?? null;
         handle.setUndoCaptureMode('manual');
@@ -2203,6 +2248,7 @@ export function registerPresentationCommandHandlers(
     },
     command(_: null, command: PresentationCommandEnvelope):
       TransferResult<PresentationCommandAck> | Promise<TransferResult<PresentationCommandAck>> {
+      wholeChanges ||= asksForWholeChanges(command);
       return runCommand(command);
     },
     previewShapeRect(_, request) {
@@ -2240,6 +2286,7 @@ export function registerPresentationCommandHandlers(
           reason: command.session !== identity!.session ? 'wrong-session' : 'stale-incarnation' }];
         return result;
       }
+      wholeChanges ||= asksForWholeChanges(command);
       const envelope = projection.envelope(command, identity!);
       if (command.seq === throughSeq + 1) {
         if (command.basis.epoch !== documentEpoch) sharedReasons.set(command.seq, 'stale-epoch');
@@ -2416,6 +2463,11 @@ export function registerPresentationCommandHandlers(
   }, drainPipe: () => pipe?.drain(), renderSlide, fontCoverage: () => slicedFonts?.coverage, dispose };
 }
 
+/** Whether the page could not continue the deck it holds, and wants every further change whole. */
+function asksForWholeChanges(command: unknown): boolean {
+  return (command as { wholeChanges?: unknown } | undefined)?.wholeChanges === true;
+}
+
 function storyKey(value: PptxStoryTarget): string {
   return JSON.stringify([value.slideId, value.shapeId, value.storyId]);
 }
@@ -2431,6 +2483,30 @@ function commonEnds(source: string, target: string): [number, number] {
   }
   if (!boundary(source, source.length - suffix) || !boundary(target, target.length - suffix)) suffix -= 1;
   return [prefix, suffix];
+}
+
+/** A slide number can be shown with more digits than the text holds: then no key passes the end of that text, and End,
+ *  Up and Down stay in their paragraph. */
+function withinText(geometry: CommandHitGeometryIndex, { text, paragraphs }: PptxStoryText, from: PresentationCommandSelection,
+  moved: PresentationCommandSelection, motion: PresentationCommandMotion, extend: boolean): PresentationCommandSelection {
+  if ((motion === 'nextCell' || motion === 'previousCell') && moved.storyId !== from.storyId) {
+    return { ...moved, focus: text.length, affinity: text.length ? 'upstream' : 'downstream' };
+  }
+  let limit = text.length;
+  if ((motion === 'lineEnd' || motion === 'up' || motion === 'down') && moved.focus !== from.focus) {
+    const entry = findLine(geometry, moved);
+    const lines = [...geometry.lines.values()].find((story) => entry && story.includes(entry));
+    if (entry && lines && lines[lines.length - 1]!.line.end > text.length) {
+      // Paragraphs are one offset apart; the lines of one paragraph follow each other without a gap.
+      const paragraph = motion === 'lineEnd' ? paragraphs.findIndex(({ end }) => from.focus <= end)
+        : lines.slice(1, lines.indexOf(entry) + 1).filter(({ line }, at) => line.start > lines[at]!.line.end).length;
+      limit = paragraphs[paragraph]?.end ?? limit;
+    }
+  }
+  let focus = Math.min(moved.focus, limit);
+  if (!boundary(text, focus)) focus -= 1;
+  if (focus === moved.focus) return moved;
+  return { ...moved, anchor: extend || moved.anchor !== moved.focus ? moved.anchor : focus, focus, affinity: 'downstream' };
 }
 
 function boundary(text: string, offset: number): boolean {

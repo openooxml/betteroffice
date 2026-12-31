@@ -5,11 +5,11 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader, Writer};
 use xlsx_model::sort::sort_by_shared;
-use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
+use xlsx_model::{CellRange, CellRef, RowId, SheetId, Workbook};
 
 use crate::read::{
     IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy,
-    parse_index, unescape_name, workbook_style_and_string_parts,
+    row_position, unescape_name, workbook_style_and_string_parts,
 };
 use crate::reference::UnpatchableReference;
 use crate::tree::Part;
@@ -47,6 +47,8 @@ pub struct PreservedPackage {
     pub(crate) drawing_anchors: Arc<OnceLock<Vec<Vec<crate::drawing_anchors::SheetDrawing>>>>,
     pub(crate) rich_shared_strings: BTreeSet<usize>,
     pub(crate) text_runs: Arc<OnceLock<crate::rich_text::RichTextIndex>>,
+    /// The table whose part [`crate::table_names_cells`]; read on first use.
+    pub(crate) cell_formula_table: Arc<OnceLock<Option<usize>>>,
     /// Whether a shared string or an inline string of a source sheet carried
     /// formatted runs.
     pub(crate) holds_text_runs: bool,
@@ -213,6 +215,7 @@ impl PreservedPackage {
             drawing_anchors: Arc::new(OnceLock::new()),
             rich_shared_strings,
             text_runs: Arc::new(OnceLock::new()),
+            cell_formula_table: Arc::new(OnceLock::new()),
             holds_text_runs,
         })
     }
@@ -246,6 +249,16 @@ impl PreservedPackage {
         }
         let rows = read_custom_rows(self.part_bytes(&sheet.path)?).ok()?;
         Some((family, rows))
+    }
+
+    /// The part the workbook relates to as the metadata of its cells.
+    pub(crate) fn cell_metadata(&self) -> Option<&[u8]> {
+        let target = self
+            .workbook_relationships
+            .iter()
+            .find(|relationship| relationship.has_type("sheetMetadata"))?
+            .target()?;
+        self.part_bytes(&resolve_part_path("xl", target))
     }
 
     /// Returns retained bytes for a package part.
@@ -1120,6 +1133,7 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
     reader.config_mut().expand_empty_elements = true;
     let mut depth = 0_usize;
     let mut in_sheet_data = false;
+    let mut previous = None;
     loop {
         match reader.read_event().map_err(xml_err)? {
             Event::Start(e) => {
@@ -1130,13 +1144,15 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
                     && in_sheet_data
                     && e.local_name().as_ref() == b"row"
                     && is_spreadsheet_namespace(reader.resolver().resolve_element(e.name()).0)
-                    && attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok())
                 {
-                    let row = attr(&e, b"r")?.map_or(Ok(0), |row| parse_index(&row, MAX_ROWS))?;
-                    if has_custom_height(&reader, &e)? {
-                        rows.insert(row);
-                    } else {
-                        rows.remove(&row);
+                    let row = row_position(&e, previous)?;
+                    previous = Some(row);
+                    if attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok()) {
+                        if has_custom_height(&reader, &e)? {
+                            rows.insert(row);
+                        } else {
+                            rows.remove(&row);
+                        }
                     }
                 }
                 depth += 1;

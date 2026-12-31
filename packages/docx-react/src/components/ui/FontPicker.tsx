@@ -149,11 +149,11 @@ export function FontPicker({
     >
       <SelectTrigger
         className={cn('h-7 text-sm', disabled && 'opacity-[0.38]', className)}
-        style={{ minWidth: typeof width === 'number' ? `${width}px` : width }}
+        style={{ width: typeof width === 'number' ? `${width}px` : width }}
         aria-label={t('font.selectAriaLabel')}
         aria-disabled={reason.triggerProps['aria-disabled']}
         aria-describedby={reason.triggerProps['aria-describedby']}
-        title={reason.title}
+        title={reason.title ?? displayValue}
       >
         <SelectValue placeholder={placeholder}>{displayValue}</SelectValue>
         {reason.node}

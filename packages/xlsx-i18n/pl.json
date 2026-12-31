@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Otwórz skoroszyt ponownie, aby kontynuować edycję.",
     "loadError": "Nie udało się załadować edytora",
     "loadErrorDescription": "Sprawdź połączenie, a następnie odśwież stronę.",
+    "failedToSave": "Nie udało się zapisać skoroszytu. Zmiany nadal tu są.",
     "reloadPage": "Odśwież stronę",
     "showDetails": "Pokaż szczegóły",
     "openPrompt": "Otwórz plik XLSX",

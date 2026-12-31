@@ -229,6 +229,7 @@
     "stoppedErrorDescription": "Düzenlemeye devam etmek için çalışma kitabını yeniden açın.",
     "loadError": "Düzenleyici yüklenemedi",
     "loadErrorDescription": "Bağlantınızı denetleyip sayfayı yeniden yükleyin.",
+    "failedToSave": "Çalışma kitabı kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "reloadPage": "Sayfayı yeniden yükle",
     "showDetails": "Ayrıntıları göster",
     "openPrompt": "XLSX dosyası aç",

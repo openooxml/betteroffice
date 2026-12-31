@@ -402,12 +402,15 @@ describe.skipIf(engineKind === 'native')('the wasm PNG engine', () => {
       const installed = primary && await bundled.bundledFaceInstalled(primary) ? primary : undefined;
       await push(installed);
       for (const script of request) await push(bundled.resolveScriptFallbackFace(script, false, false, family));
-      await push(bundled.resolveGlyphFallbackFace(family, false, false, 'word'));
       const last = bundled.resolveLastResortChoice(family, false, false, 'word');
+      if (!installed && family === 'Aptos Narrow') await push(last.face);
+      await push(bundled.resolveGlyphFallbackFace(family, false, false, 'word'));
       if (!last.onlyIfPrimaryFails || !installed) await push(last.face);
     }
     return chain;
   }
+  const chainBytes = (chain: bundled.BundledFontFace[]) => Promise.all(chain.map(async (face) => sameFace(face, korean)
+    ? KOREAN_BYTES : (await bundled.loadBundledFontBytes(face)).byteLength));
   function koreanLoads(stalled?: bundled.BundledFontFace) {
     const original = bundled.loadBundledFontBytes;
     const files: string[] = [];
@@ -463,6 +466,32 @@ describe.skipIf(engineKind === 'native')('the wasm PNG engine', () => {
       expect(calls.faces.length).toBe(chain.length);
     } finally { loads.restore(); }
   });
+
+  for (const [value, scripts, families] of [
+    ['Total 2024', [], ['Carlito', 'Liberation Sans']],
+    ['합계 2024', ['cjk-kr'], [korean.family, 'Carlito', 'Liberation Sans']],
+  ] as const) {
+    test(`without fonts, Aptos Narrow paints "${value}" with Liberation Sans behind Carlito, as natively`, async () => {
+      const calls = stubBrowser();
+      const loads = koreanLoads();
+      try {
+        await renderPng(cells([{ fontFamily: 'Aptos Narrow', text: value }]), box, {});
+        const chain = await nativeChain('Aptos Narrow', [[...scripts]]);
+        expect(chain.map((face) => face.family)).toEqual([...families]);
+        expect(calls.bytes).toEqual(await chainBytes(chain));
+      } finally { loads.restore(); }
+    });
+  }
+
+  for (const family of ['Segoe UI Medium', 'Segoe UI Black']) {
+    test(`without fonts, ${family} paints with its glyph fallback alone, as natively`, async () => {
+      const calls = stubBrowser();
+      await renderPng(sheetOf(family), box, {});
+      const face = bundled.resolveGlyphFallbackFace(family, false, false, 'word')!;
+      expect(face.family).toBe('Liberation Sans');
+      expect(calls.bytes).toEqual(await chainBytes([face]));
+    });
+  }
 
   test('without fonts, a script face whose package is not installed is left out and never loaded', async () => {
     const calls = stubBrowser();

@@ -427,6 +427,9 @@ pub struct ChartPlotGroup {
     pub first_slice_angle: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hole_size: Option<f64>,
+    /// `c:view3D/c:rotX` of a 3-D pie: 90 looks straight down on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pie_tilt: Option<f64>,
     pub show_data_labels: bool,
     /// `c:scatterStyle`: `lineMarker`, `marker`, `smoothMarker`, `line`, `smooth`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
