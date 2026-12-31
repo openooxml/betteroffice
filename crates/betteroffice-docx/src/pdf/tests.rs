@@ -39,6 +39,10 @@ fn document(with_header_and_link: bool, two_pages: bool) -> Document {
 }
 
 fn document_with_body(body: &str, header: &str) -> Document {
+    document_with_styles(body, header, "")
+}
+
+fn document_with_styles(body: &str, header: &str, styles: &str) -> Document {
     let parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
@@ -46,10 +50,22 @@ fn document_with_body(body: &str, header: &str) -> Document {
         ("word/document.xml", format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}<w:sectPr>{header}<w:pgSz w:w="10080" w:h="12960"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>"#)),
         ("word/header1.xml", r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>"#.to_owned()),
     ];
-    let parts: Vec<_> = parts
+    let mut parts: Vec<_> = parts
         .into_iter()
         .map(|(name, xml)| (name.to_owned(), xml.into_bytes()))
         .collect();
+    if !styles.is_empty() {
+        for (name, end, entry) in [
+            ("[Content_Types].xml", "</Types>", r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>"#),
+            ("word/_rels/document.xml.rels", "</Relationships>", r#"<Relationship Id="styles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#),
+        ] {
+            let (_, xml) = parts.iter_mut().find(|(part, _)| part == name).unwrap();
+            let text = String::from_utf8(std::mem::take(xml)).unwrap();
+            *xml = text.replace(end, &format!("{entry}{end}")).into_bytes();
+        }
+        let xml = format!(r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#);
+        parts.push(("word/styles.xml".into(), xml.into_bytes()));
+    }
     let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
     #[cfg(feature = "fonts")]
     let document = Document::open_with_options(
@@ -345,6 +361,22 @@ fn hyperlink_has_a_run_box_and_header_has_an_artifact() {
         .map(|run| run.text.as_str())
         .collect::<String>();
     assert_eq!(header, "Header text");
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn export_names_the_language_and_accepts_a_language_code() {
+    for (lang, written) in [("de-CH", true), ("0409", false), ("en_US", false)] {
+        let defaults = format!(
+            r#"<w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="{lang}"/></w:rPr></w:rPrDefault></w:docDefaults>"#
+        );
+        let body = format!("<w:p><w:r><w:t>{TEXT}</w:t></w:r></w:p>");
+        let document = document_with_styles(&body, "", &defaults);
+        let export = document.export_pdf(&PdfOptions::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        assert_eq!(pdf.contains(&format!("/Lang ({lang})")), written, "{lang}");
+        assert_eq!(pdf.contains("/Lang "), written, "{lang}");
+    }
 }
 
 #[cfg(feature = "raster")]
