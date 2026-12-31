@@ -4,6 +4,7 @@ import {
   type CommandArm,
 } from './residentCommandTestSupport';
 import type { DocxCommandEnvelope } from './residentCommandProtocol';
+import type { TableCommandIntent } from './residentCommandTables';
 import type { YrsCellBorders } from './index';
 import { projectDocxEditState } from './residentCommandEditState';
 import { tableAnchors, type TablePayload } from './storyPlainText';
@@ -529,6 +530,31 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
+test('set_table_header_rows_repeats_the_leading_rows', async () => {
+  const arm = await inCell();
+  const headers = () => payload(arm)!.rows.map((row) => row.trPr?.isHeader === true);
+  const off = headers().map(() => false);
+  const on = off.map((_, index) => index === 0);
+  expect(headers()).toEqual(off);
+  const applied = execute(arm, tableCommand(arm, 'setTableHeaderRows', { count: 1 }));
+  expect(applied.status).toBe('applied');
+  expect(applied.editState?.tableContext?.headerRows).toBe(1);
+  expect(applied.editState?.tableContext?.selectedRows).toEqual({ first: 0, last: 0 });
+  expect(headers()).toEqual(on);
+  expect(undo(arm).status).toBe('applied');
+  expect(headers()).toEqual(off);
+  expect(redo(arm).status).toBe('applied');
+  expect(headers()).toEqual(on);
+  expect(execute(arm, tableCommand(arm, 'setTableHeaderRows', { count: 0 })).status).toBe('applied');
+  expect(headers()).toEqual(off);
+  for (const count of [-1, 0.5, '1']) {
+    expect(execute(arm, tableCommand(arm, 'setTableHeaderRows', { count })))
+      .toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+  expect(execute(arm, tableCommand(arm, 'setTableHeaderRows', { count: off.length + 1 })))
+    .toMatchObject({ status: 'refused', reason: 'invalid-table-size' });
+}, TIMEOUT);
+
 test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_mutation', async () => {
   const arm = await openCommandEngine([], { bodyXml: body });
   const kinds: [string, Record<string, unknown>][] = [
@@ -541,6 +567,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['splitTableCell', { rows: 1, columns: 2 }],
     ['setTableCellShading', { color: 'FF0000' }],
     ['setTableBorders', { borders: { top: { style: 'single', size: 4, color: { rgb: '000000' } } } }],
+    ['setTableHeaderRows', { count: 1 }],
   ];
   for (const [kind, extra] of kinds) {
     const version = arm.engine.proposalEngine.version();
@@ -731,3 +758,51 @@ test('suggesting_delete_table_row_again_is_a_noop_that_keeps_the_first_author', 
   expect(JSON.stringify(payload(arm))).toBe(marked);
   expect(arm.engine.geometryReader.listRevisions()).toMatchObject([{ author: 'Writer' }]);
 }, TIMEOUT);
+
+/** Every table command, each with payloads it takes on a table of two rows and columns. */
+const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unknown>[]> = {
+  insertTableRow: [{ side: 'below' }], insertTableColumn: [{ side: 'right' }], deleteTableRow: [{}], deleteTableColumn: [{}], deleteTable: [{}],
+  mergeTableCells: [{}], splitTableCell: [{ rows: 2, columns: 2 }], setTableCellShading: [{ color: 'FF0000' }],
+  setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
+  setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }], setTableHeaderRows: [{ count: 1 }],
+};
+
+test('no table command changes a table whose content control locks its contents', async () => {
+  const held = (lock: string) => paragraph('Before') + `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>` +
+    `${table([cell('A') + cell('B'), cell('C') + cell('D')])}</w:sdtContent></w:sdt>${paragraph('After')}`;
+  for (const [kind, payloads] of Object.entries(EVERY_TABLE_COMMAND)) for (const values of payloads) {
+    for (const [lock, status] of [['contentLocked', 'refused'], ['sdtContentLocked', 'refused'], ['sdtLocked', 'applied']] as const) {
+      const arm = await openCommandEngine([], { bodyXml: held(lock) });
+      const story = cellStory(arm, 'A');
+      execute(arm, tableCommand(arm, 'select', { selection: selection(arm.engine.paragraphs(story)[0]!.paraId, 0, 0, story) }));
+      if (kind === 'mergeTableCells') execute(arm, tableCommand(arm, 'selectTableCells', { target: 'row' }));
+      const vector = arm.engine.encodeStateVector();
+      const result = execute(arm, tableCommand(arm, kind, values));
+      expect([kind, lock, result.status]).toEqual([kind, lock, status]);
+      if (status === 'refused') {
+        expect(result).toMatchObject({ reason: 'locked-target' });
+        expect(arm.engine.encodeStateVector()).toEqual(vector);
+      }
+    }
+  }
+  // An added repeating item holds its table as the first one does.
+  const control = (properties: string, content: string) => `<w:sdt><w:sdtPr>${properties}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const w15 = 'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"';
+  for (const [lock, status] of [['contentLocked', 'refused'], ['sdtLocked', 'applied']] as const) {
+    const item = control(`<w:id w:val="11"/><w15:repeatingSectionItem ${w15}/>`, control(`<w:id w:val="12"/><w:lock w:val="${lock}"/>`, table([cell('A') + cell('B'), cell('C') + cell('D')])));
+    const arm = await openCommandEngine([], { bodyXml: paragraph('Before') + control(`<w:id w:val="10"/><w15:repeatingSection ${w15}/>`, item) + paragraph('After') });
+    const first = arm.engine.controlTargets().find((target) => target.control.controlType === 'repeatingSectionItem')!;
+    expect(arm.engine.repeatControlAt(first.at, false)).toBe(true);
+    const copy = arm.engine.geometryReader.storyIds().find((id) => id.includes(':repeat:') && arm.engine.paragraphs(id)[0]?.text === 'A')!;
+    execute(arm, tableCommand(arm, 'select', { selection: selection(arm.engine.paragraphs(copy)[0]!.paraId, 0, 0, copy) }));
+    for (const kind of ['setTableHeaderRows', 'deleteTable'] as const) {
+      expect([kind, lock, execute(arm, tableCommand(arm, kind, EVERY_TABLE_COMMAND[kind][0]!)).status]).toEqual([kind, lock, status]);
+    }
+  }
+  // A locked control inside a cell does not hold the table around it.
+  const inner = `<w:tc><w:tcPr/><w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>${paragraph('Held')}</w:sdtContent></w:sdt></w:tc>`;
+  const arm = await openCommandEngine([], { bodyXml: paragraph('Before') + table([inner + cell('B')]) + paragraph('After') });
+  const story = arm.engine.geometryReader.storyIds().find((id) => arm.engine.paragraphs(id)[0]?.text === 'Held')!;
+  execute(arm, tableCommand(arm, 'select', { selection: selection(arm.engine.paragraphs(story)[0]!.paraId, 0, 0, story) }));
+  expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
+}, TIMEOUT * 3);

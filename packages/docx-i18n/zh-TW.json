@@ -731,6 +731,12 @@
     "resolvedComment": "已解決的註解",
     "comment": "註解"
   },
+  "connection": {
+    "ended": "連線已中斷。",
+    "notShared": "其他人看不到您現在輸入的內容。",
+    "saveCopy": "請先儲存複本。",
+    "connectAgain": "重新連線"
+  },
   "editor": {
     "toggleCommentsSidebar": "切換註解側邊欄",
     "showDocumentOutline": "顯示文件大綱",

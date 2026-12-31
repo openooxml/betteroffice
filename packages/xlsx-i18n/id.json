@@ -220,6 +220,12 @@
     "moveSheetLeft": "Pindahkan ke kiri",
     "moveSheetRight": "Pindahkan ke kanan"
   },
+  "connection": {
+    "ended": "Koneksi terputus.",
+    "notShared": "Orang lain tidak dapat melihat apa yang Anda ketik sekarang.",
+    "saveCopy": "Simpan salinan terlebih dahulu.",
+    "connectAgain": "Hubungkan kembali"
+  },
   "editor": {
     "appLabel": "Editor spreadsheet",
     "demoCellText": "OpenOOXML xlsx",

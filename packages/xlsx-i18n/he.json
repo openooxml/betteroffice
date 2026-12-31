@@ -220,6 +220,12 @@
     "moveSheetLeft": "הזז שמאלה",
     "moveSheetRight": "הזז ימינה"
   },
+  "connection": {
+    "ended": "החיבור נותק.",
+    "notShared": "האחרים לא יראו את מה שתקליד עכשיו.",
+    "saveCopy": "שמור תחילה עותק.",
+    "connectAgain": "התחבר מחדש"
+  },
   "editor": {
     "appLabel": "עורך גיליונות אלקטרוניים",
     "demoCellText": "OpenOOXML xlsx",

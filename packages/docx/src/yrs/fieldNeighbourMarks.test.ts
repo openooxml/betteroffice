@@ -250,6 +250,51 @@ describe('with a page break in the document', () => {
     }
   });
 
+  const BESIDE = [`${FIELD}${text('aa')}${LINE}`, `${text('ab')}${LINE}${SIMPLE}`];
+  test.each<[string, number[]]>([
+    ['page', [0, 1]],
+    ['page', [1, 0]],
+    ['page', [0, 1, 0]],
+    ['column', [0, 1]],
+  ])('letters beside fields leave the %s break of each of their lines %p', async (kind, order) => {
+    const ends = PAGE.replace('page', kind);
+    const source = lines(...order.flatMap((at) => [`${BESIDE[at]}${ends}`, text('Free')]), text('End'));
+    const saved = await save(source, ...order.map((at, index) => type(index * 2, at === 0 ? 1 : 4)));
+    expect(saved.match(new RegExp(`w:type="${kind}"`, 'g'))).toHaveLength(order.length);
+  });
+
+  test.each<[string, Edit, number]>([
+    ['put into a later line', (session, at) => void session.insertPageBreak(at(2, 1)), 2],
+    ['put in and taken back', (session, at) => undone((session) => void session.insertPageBreak(at(2, 1)))(session, at), 1],
+  ])('letters beside fields leave the page break of their line beside one %s', async (_name, edit, breaks) => {
+    const source = lines(`${BESIDE[0]}${PAGE}`, text('Free'), BESIDE[1]!, text('End'));
+    expect(count(await save(source, type(0, 1), type(2, 4), edit)).breaks).toBe(breaks);
+  });
+
+  const margin: Edit = (session) => session.setSectionProperties('final', { margins: { left: 1800 } });
+  test('letters in two lines and a new margin leave each page break once', async () => {
+    const source = lines(`${text('aa')}${LINE}${PAGE}`, text('Free'), `${BESIDE[0]}${PAGE}`, text('End'));
+    const again: Edit = (session, at) => void session.insertText(at(0, 1), 'a');
+    expect(count(await save(source, again, type(2, 2), margin)).breaks).toBe(2);
+  });
+
+  test('letters in two lines, a rejected page break and a new margin leave the other page break', async () => {
+    const inserted = `<w:ins w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z">${PAGE}${text('Own')}</w:ins>${text(' kept')}`;
+    const source = lines(`${BESIDE[0]}${PAGE}`, text('Free'), `${FIELD}${text('ab')}`, inserted, text('End'));
+    const reject: Edit = (session) => {
+      for (const { revisionId } of session.listRevisions()) session.rejectChange({ revisionId });
+    };
+    const saved = await save(source, type(0, 1), type(2, 2), reject, margin);
+    expect(saved).not.toContain('Own');
+    expect(count(saved).breaks).toBe(1);
+  });
+
+  test('a page break and a column break of neighbouring lines stay once', async () => {
+    const column = PAGE.replace('page', 'column');
+    const saved = await save(lines(`${text('ab')}${LINE}${PAGE}`, `${text('cd')}${LINE}${SIMPLE}${column}`, text('End')), type(0, 1), type(1, 1));
+    expect([count(saved).breaks, saved.match(/w:type="column"/g)?.length]).toEqual([1, 1]);
+  });
+
   test('letters in two lines leave each page break once', async () => {
     const saved = await save(lines(`${text('ab')}${LINE}${text('cd')}${PAGE}`, `${text('Next')}${PAGE}${text('Tail')}${SIMPLE}`, text('End')), type(0, 1), type(1, 3));
     expect(count(saved).breaks).toBe(2);

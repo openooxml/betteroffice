@@ -121,6 +121,8 @@ export function useTableDialogs({
           }
           case 'tableProperties':
             return apply({ type: 'tableProperties', properties: action.props });
+          case 'toggleHeaderRow':
+            return apply({ type: 'tableToggleHeaderRow' });
           case 'openTableProperties':
             setTablePropsOpen(true);
             return 'opened';

@@ -1,4 +1,7 @@
+import { connectionRecovery } from '../collaboration-errors';
+import { ROOM_FULL_REASON } from '../collaboration-limits';
 import {
+  REPLICA_RETIRED,
   clockOrigin,
   pipeOpBuffers,
   type PipeCursor,
@@ -8,9 +11,10 @@ import {
   type PipeOutput,
   type PipePeer,
   type PipeProviderOptions,
+  type PipeStatusChange,
 } from './protocol';
 
-type Status = 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+type Status = PipeStatusChange['status'];
 type TransportEvent =
   | { type: 'open' }
   | { type: 'message'; data: Uint8Array }
@@ -79,12 +83,16 @@ function isSyncUpdate(data: Uint8Array): boolean {
  */
 export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   private readonly endpoint: CollaborationPipeEndpoint<C>;
-  private readonly statusListeners = new Map<number, (change: { status: Status; synced: boolean }) => void>();
+  private readonly statusListeners = new Map<number, (change: PipeStatusChange) => void>();
   private readonly errorListeners = new Map<number, (error: E) => void>();
   private readonly peerListeners = new Map<number, (peers: readonly P[]) => void>();
   private nextListenerId = 0;
   private connectionStatus: Status = 'disconnected';
   private isSynced = false;
+  private connectionEnded: PipeStatusChange['ended'];
+  private statusRevision = 0;
+  /** What helps once the worker gave this provider up while the document stays open. */
+  private lost: PipeStatusChange['ended'];
   private peerList: readonly P[] = [];
   private seq = 0;
   /** The op of main's latest lifecycle call; older worker output describes a connection main has left. */
@@ -127,6 +135,10 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     return this.isSynced;
   }
 
+  get ended(): PipeStatusChange['ended'] {
+    return this.connectionEnded;
+  }
+
   get pendingBytes(): number {
     return this.queuedBytes;
   }
@@ -148,7 +160,7 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     return () => this.peerListeners.delete(id);
   }
 
-  onStatus(listener: (change: { status: Status; synced: boolean }) => void): () => void {
+  onStatus(listener: (change: PipeStatusChange) => void): () => void {
     if (this.isDestroyed) return () => {};
     const id = this.nextListenerId++;
     this.statusListeners.set(id, listener);
@@ -165,7 +177,8 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   connect(): void {
     if (this.isDestroyed || this.connectionStatus === 'connected' || this.connectionStatus === 'connecting') return;
     if (this.closed) {
-      this.report(this.options.makeError('replica', 'Collaboration replica is retired'));
+      if (this.lost) this.setStatus('disconnected', false, this.lost);
+      this.report(this.options.makeError('replica', REPLICA_RETIRED));
       return;
     }
     this.wantsConnection = true;
@@ -213,19 +226,19 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     }
   }
 
-  disconnect(): void {
+  disconnect(ended?: 'retry'): void {
     if (this.isDestroyed) return;
-    if (this.closed) {
+    const active = this.wantsConnection || this.unsubscribeTransport !== null || this.connectionStatus !== 'disconnected';
+    if (this.closed || !active) {
+      this.floor = ++this.seq;
       this.setStatus('disconnected', false);
       return;
     }
-    const active = this.wantsConnection || this.unsubscribeTransport !== null || this.connectionStatus !== 'disconnected';
-    if (!active) return;
     this.sendLeave();
     this.floor = ++this.seq;
     this.enqueue({ op: 'disconnect', seq: this.floor });
     const errors = this.release(true);
-    this.setStatus('disconnected', false);
+    this.setStatus('disconnected', false, ended);
     for (const error of errors) this.report(error);
   }
 
@@ -285,13 +298,16 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   private fail(error: E): void {
     if (this.isDestroyed || !this.wantsConnection) return;
     const code = (error as { code?: unknown }).code;
-    this.floor = ++this.seq;
-    this.enqueue({ op: 'fail', seq: this.floor, error: {
+    const failure: PipeError = {
       code: (typeof code === 'string' && ERROR_CODES.includes(code) ? code : 'transport') as PipeError['code'],
       message: error.message,
-    } });
+    };
+    const ended = connectionRecovery(failure.code, 'cause' in error ? error.cause : undefined);
+    if (failure.code === 'transport' && ended === 'reload') failure.cause = ROOM_FULL_REASON;
+    this.floor = ++this.seq;
+    this.enqueue({ op: 'fail', seq: this.floor, error: failure });
     const errors = this.release(true);
-    this.setStatus('disconnected', false);
+    this.setStatus('disconnected', false, ended);
     this.report(error);
     for (const cleanup of errors) this.report(cleanup);
   }
@@ -397,13 +413,15 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
   }
 
   private receive(out: readonly PipeOutput<P>[]): void {
+    let ended = false;
     for (const output of out) {
       if (this.closed || this.isDestroyed) return;
       if (output.do === 'lost') {
-        this.lose('Collaboration replica is retired');
+        this.lose(REPLICA_RETIRED, 'reload');
         return;
       }
-      if (output.through < this.floor) continue;
+      // The error of an end goes with its status, also when a listener connects again in between.
+      if (output.through < this.floor && !(ended && output.do === 'error')) continue;
       switch (output.do) {
         case 'unsubscribe': {
           const errors = this.release(false);
@@ -423,7 +441,9 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
           if (output.through >= this.sendFloor) this.leaveFrame = output.data ? new Uint8Array(output.data) : null;
           break;
         case 'status':
-          if (output.through >= this.sendFloor) this.setStatus(output.status, output.synced);
+          // A transport close can overtake the worker's final status for this connection.
+          if (output.ended) ended = true;
+          if (output.ended || output.through >= this.sendFloor) this.setStatus(output.status, output.synced, output.ended);
           break;
         case 'peers': {
           if (output.through < this.sendFloor || (output.peers.length === 0 && this.peerList.length === 0)) break;
@@ -435,7 +455,7 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
         }
         case 'error': {
           const { error } = output;
-          const cause = 'cause' in error && typeof error.cause === 'string' ? new Error(error.cause) : undefined;
+          const cause = typeof error.cause === 'string' ? new Error(error.cause) : undefined;
           this.report(this.options.makeError(error.code, error.message, cause));
           break;
         }
@@ -508,15 +528,18 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
    * The worker no longer runs this provider. Hands the host transport back at once; reports the loss a task later,
    * so a host that destroys the provider on `onReplica(null)` hears nothing.
    */
-  private lose(reason: string): void {
+  private lose(reason: string, ended: PipeStatusChange['ended'] = reason === REPLICA_RETIRED ? undefined : 'reload'): void {
     if (this.closed) return;
     this.close();
     if (this.isDestroyed) return;
+    this.lost = ended;
     this.sendLeave();
-    const errors = this.release(this.wantsConnection || this.connectionStatus !== 'disconnected');
+    const { floor } = this;
+    const active = this.wantsConnection || this.connectionStatus !== 'disconnected';
+    const errors = this.release(active);
     setTimeout(() => {
       if (this.isDestroyed) return;
-      this.setStatus('disconnected', false);
+      this.setStatus('disconnected', false, this.connectionEnded || (active && floor === this.floor) ? ended : undefined);
       this.report(this.options.makeError('replica', reason));
       for (const error of errors) this.report(error);
     }, 0);
@@ -536,14 +559,17 @@ export class PipedCollaboration<E extends Error, C = PipeCursor, P = PipePeer> {
     this.emitPeers();
   }
 
-  private setStatus(status: Status, synced: boolean): void {
-    if (this.connectionStatus === status && this.isSynced === synced) return;
+  private setStatus(status: Status, synced: boolean, ended?: PipeStatusChange['ended']): void {
+    if (this.connectionStatus === status && this.isSynced === synced && this.connectionEnded === ended) return;
     this.connectionStatus = status;
     if (synced && !this.isSynced && this.queue.length > 0) this.schedule(false);
     this.isSynced = synced;
+    this.connectionEnded = ended;
+    const revision = ++this.statusRevision;
     for (const [id, listener] of [...this.statusListeners]) {
+      if (this.statusRevision !== revision) return;
       if (this.statusListeners.get(id) !== listener) continue;
-      try { listener({ status, synced }); } catch {}
+      try { listener(ended ? { status, synced, ended } : { status, synced }); } catch {}
     }
   }
 
