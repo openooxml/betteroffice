@@ -1097,7 +1097,7 @@ impl Drawing {
         // An encoded copy of the drawing that Office would read instead.
         self.set_attr(shape, "o:gfxdata", None)?;
         if touched.moved || touched.resized {
-            self.vml_frame(after, touched)?;
+            self.vml_frame(before, after, touched)?;
         }
         if touched.moved {
             self.vml_wrap(after)?;
@@ -1118,7 +1118,7 @@ impl Drawing {
         Ok(())
     }
 
-    fn vml_frame(&mut self, after: &Shape, touched: &Touched) -> Edit {
+    fn vml_frame(&mut self, before: &Shape, after: &Shape, touched: &Touched) -> Edit {
         let shape = self.vml()?;
         let mut style = Style::parse(&self.attr(shape, "style").unwrap_or_default());
         let line = self.name(shape) == "v:line";
@@ -1155,10 +1155,14 @@ impl Drawing {
             self.set_attr(shape, "from", Some(&pair(start)))?;
             self.set_attr(shape, "to", Some(&pair(end)))?;
         } else if touched.resized {
-            for (name, percent, value) in [
-                ("width", "mso-width-percent", size[0]),
-                ("height", "mso-height-percent", size[1]),
+            let old = [points(before.size.width), points(before.size.height)];
+            for (name, percent, value, old) in [
+                ("width", "mso-width-percent", size[0], old[0]),
+                ("height", "mso-height-percent", size[1], old[1]),
             ] {
+                if value == old {
+                    continue;
+                }
                 style.set(name, Some(format!("{}pt", js_number(value))));
                 if style.has(percent) {
                     style.set(percent, Some("0".to_owned()));
@@ -1529,6 +1533,15 @@ mod tests {
                 ]
             )
         );
+    }
+
+    #[test]
+    fn a_height_leaves_a_width_in_percent_alone() {
+        let (_, xml) = changed(SHAPE, r#"{"height":1371600}"#).unwrap().unwrap();
+        for kept in ["<wp14:pctWidth>40000<", "width:2in", "mso-width-percent:400"] {
+            assert!(xml.contains(kept), "{kept}: {xml}");
+        }
+        assert!(xml.contains("height:108pt"), "{xml}");
     }
 
     #[test]
