@@ -675,6 +675,36 @@ fn same_properties(before: &Value, after: &Value) -> bool {
             && changed_key(&before["tcPr"], &after["tcPr"], ignored).is_none())
 }
 
+/// For each of `rows`, the story above each cell that the model leaves out as merged into it.
+fn covering<'v>(rows: &[Row], values: &'v [Value]) -> Option<Vec<Vec<Option<&'v str>>>> {
+    let mut above = BTreeMap::new();
+    rows.iter()
+        .zip(values)
+        .map(|(row, value)| {
+            let whole = row.modelled(value)?.len() == row.cells.len();
+            let mut stories = stories(value)?.into_iter();
+            row.cells
+                .iter()
+                .map(|cell| {
+                    if !whole && cell.merge == Merge::Continue {
+                        return Some(above.get(&cell.grid.0).copied());
+                    }
+                    above.insert(cell.grid.0, stories.next()?);
+                    Some(None)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A row, its model value and the stories that cover its cells: see [`covering`].
+#[derive(Clone, Copy)]
+struct Placed<'r> {
+    row: &'r Row,
+    value: &'r Value,
+    covered: &'r [Option<&'r str>],
+}
+
 /// Writes a table whose cells changed, keeping the source of every row and cell that did not.
 struct Rewriter<'a> {
     paragraphs: &'a Paragraphs<'a>,
@@ -739,17 +769,26 @@ impl Rewriter<'_> {
 
     fn row(
         &mut self,
-        old: (&Row, &Value),
-        new: (&Row, &Value),
+        old: Placed<'_>,
+        new: Placed<'_>,
         cells: &BTreeMap<&str, (&Cell, &Value)>,
+        steady: &BTreeSet<&str>,
     ) -> Option<String> {
         let paragraphs = self.paragraphs;
-        let ((old, before), (new, after)) = (old, new);
-        let values = after["cells"].as_array()?;
-        let modelled = new.modelled(after)?;
-        let kept: Vec<_> = (modelled.iter())
-            .zip(values)
-            .map(|(cell, value)| {
+        let (before, after) = (old.value, new.value);
+        let mut values = after["cells"].as_array()?.iter();
+        let whole = new.row.modelled(after)?.len() == new.row.cells.len();
+        let kept: Vec<_> = (new.row.cells.iter())
+            .zip(new.covered)
+            .map(|(cell, covered)| {
+                if !whole && cell.merge == Merge::Continue {
+                    // The model does not hold what a cell merged into the one above contains.
+                    let owner = (*covered)?;
+                    let mut sources = old.row.cells.iter().zip(old.covered);
+                    let (source, _) = sources.find(|(_, covered)| **covered == Some(owner))?;
+                    return Some((source, source.grid == cell.grid && steady.contains(owner)));
+                }
+                let value = values.next()?;
                 let (source, before) = *cells.get(value["story"].as_str()?)?;
                 self.same_paragraphs(source, cell).then_some((
                     source,
@@ -758,6 +797,7 @@ impl Rewriter<'_> {
                 ))
             })
             .collect();
+        let (old, new) = (old.row, new.row);
         let same_row = before["trPr"] == after["trPr"];
         let same_cells = old.aligned(new) && stories(before)? == stories(after)?;
         if same_row && same_cells && kept.iter().all(|cell| cell.is_some_and(|(_, same)| same)) {
@@ -775,17 +815,8 @@ impl Rewriter<'_> {
             new.gaps(paragraphs.target)?
         }
         .into_iter();
-        let mut kept = kept.into_iter();
-        for cell in &new.cells {
+        for (cell, source) in new.cells.iter().zip(kept) {
             output.push_str(gaps.next()?);
-            let source = if modelled.len() < new.cells.len() && cell.merge == Merge::Continue {
-                // The model does not hold what a cell merged into the one above contains.
-                (old.cells.iter())
-                    .find(|old| old.merge == cell.merge && old.grid == cell.grid)
-                    .map(|old| (old, false))
-            } else {
-                kept.next()?
-            };
             output.push_str(&match source {
                 Some((source, true)) => self.render(source.span.clone())?,
                 Some((source, false)) => format!(
@@ -825,6 +856,17 @@ impl Rewriter<'_> {
                 homes.insert(story, at);
             }
         }
+        // What the lines of a merged cell mean to the ones below hangs on the table's shape.
+        let shaped = keeps_cells(patch);
+        let steady: BTreeSet<&str> = (after.iter())
+            .filter(|_| shaped)
+            .flat_map(|row| row["cells"].as_array().into_iter().flatten())
+            .filter_map(|value| {
+                let story = value["story"].as_str()?;
+                same_properties(cells.get(story)?.1, value).then_some(story)
+            })
+            .collect();
+        let covered = [covering(&old.rows, before)?, covering(&new.rows, after)?];
         let mut free: BTreeSet<usize> = (0..old.rows.len()).collect();
         let mut origins = after
             .iter()
@@ -835,10 +877,22 @@ impl Rewriter<'_> {
                 Some(homes.copied().find(|home| free.remove(home)))
             })
             .collect::<Option<Vec<_>>>()?;
-        if before.len() == after.len() {
-            for (at, origin) in origins.iter_mut().enumerate() {
-                if origin.is_none() && free.remove(&at) {
-                    *origin = Some(at);
+        // A row that is covered whole follows the one above, unless content of its own was deleted.
+        let mut owner = None;
+        for (at, row) in after.iter().enumerate() {
+            if !stories(row)?.is_empty() {
+                owner = origins[at].map(|origin| (at, origin));
+            } else if let Some((first, origin)) = owner {
+                let from = origin + at - first;
+                let kept = old.rows.get(from).is_some_and(|row| {
+                    let paragraphs = &paragraphs.source_paragraphs;
+                    let first = paragraphs.partition_point(|at| at.tag.start < row.span.start);
+                    (paragraphs[first..].iter())
+                        .take_while(|paragraph| paragraph.tag.start < row.span.end)
+                        .all(|paragraph| !self.removed.contains(&paragraph.ordinal))
+                });
+                if kept && free.remove(&from) {
+                    origins[at] = Some(from);
                 }
             }
         }
@@ -847,9 +901,18 @@ impl Rewriter<'_> {
             .enumerate()
             .map(|(at, origin)| match origin {
                 Some(origin) => self.row(
-                    (&old.rows[*origin], &before[*origin]),
-                    (&new.rows[at], &after[at]),
+                    Placed {
+                        row: &old.rows[*origin],
+                        value: &before[*origin],
+                        covered: &covered[0][*origin],
+                    },
+                    Placed {
+                        row: &new.rows[at],
+                        value: &after[at],
+                        covered: &covered[1][at],
+                    },
                     &cells,
+                    &steady,
                 ),
                 None => paragraphs.replacement(new.rows[at].span.clone()),
             })
