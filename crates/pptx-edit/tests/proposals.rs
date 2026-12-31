@@ -6,6 +6,8 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+use yrs::updates::decoder::Decode;
+use yrs::{Map, Transact};
 
 const FILE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 
@@ -2147,6 +2149,90 @@ fn a_transition_proposal_changes_one_slide_and_goes_stale_with_it() {
         }))
         .is_err()
     );
+}
+
+#[test]
+fn a_transition_proposal_that_changes_nothing_leaves_the_slide_unchanged_in_the_review() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 553).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    let edit = |transition: serde_json::Value| -> ProposalEdit {
+        serde_json::from_value(serde_json::json!({
+            "type": "setSlideTransition", "slideId": slide, "transition": transition,
+        }))
+        .unwrap()
+    };
+    let fade = || edit(serde_json::json!({"effect": {"type": "fade"}}));
+    let none = || edit(serde_json::Value::Null);
+    for (edits, status) in [
+        (vec![none()], pptx_edit::ProposalStripStatus::Unchanged),
+        (
+            vec![fade(), none()],
+            pptx_edit::ProposalStripStatus::Unchanged,
+        ),
+        (vec![fade()], pptx_edit::ProposalStripStatus::Changed),
+    ] {
+        let proposal = session.propose(request(edits)).unwrap();
+        let strip = session.proposal_slide_strip(&proposal.id).unwrap();
+        assert_eq!(strip[0].status, status);
+        let accepted = session.accept_proposal(&proposal.id, false).unwrap();
+        let changes = status == pptx_edit::ProposalStripStatus::Changed;
+        assert_eq!(accepted.applied, changes);
+    }
+}
+
+#[test]
+fn a_preview_session_asks_for_this_release_where_its_edits_do() {
+    let version = |session: &DeckSession| {
+        let doc = yrs::Doc::new();
+        let update = yrs::Update::decode_v1(&session.encode_state_as_update_v1()).unwrap();
+        doc.transact_mut().apply_update(update).unwrap();
+        let meta = doc.get_or_insert_map("pptx:meta");
+        match meta.get(&doc.transact(), "schemaVersion") {
+            Some(yrs::Out::Any(yrs::Any::Number(version))) => version,
+            other => panic!("{other:?}"),
+        }
+    };
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 554).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    let rect = serde_json::json!({"x": 100_000, "y": 100_000, "width": 900_000, "height": 900_000});
+    let shape = |name: &str| {
+        serde_json::json!({"type": "addShape", "ref": name, "slideId": slide,
+            "draft": {"name": name, "geometry": "rect", "rect": rect, "fill": null}})
+    };
+    for (edits, asked) in [
+        (
+            serde_json::json!([{"type": "setSlideNotes", "slideId": slide, "text": "Notes"}]),
+            2.5,
+        ),
+        (
+            serde_json::json!([{"type": "setSlideTransition", "slideId": slide,
+                "transition": {"effect": {"type": "fade"}}}]),
+            2.6,
+        ),
+        (
+            serde_json::json!([{"type": "setSlideHidden", "slideId": slide, "hidden": true}]),
+            2.6,
+        ),
+        (
+            serde_json::json!([{"type": "addTable", "slideId": slide,
+                "draft": {"rect": rect, "rows": 1, "columns": 1}}]),
+            2.6,
+        ),
+        (
+            serde_json::json!([shape("one"), shape("two"),
+                {"type": "groupShapes", "slideId": slide, "shapeIds": ["@one", "@two"]}]),
+            2.6,
+        ),
+    ] {
+        let edits: Vec<ProposalEdit> = serde_json::from_value(edits).unwrap();
+        let proposal = session.propose(request(edits)).unwrap();
+        let preview = session.proposal_preview_session(&proposal.id).unwrap();
+        assert_eq!(version(&preview), asked, "{:?}", proposal.edits);
+        assert_eq!(version(&session), 2.5);
+        let shown = session.preview_proposal(&proposal.id).unwrap().snapshot;
+        assert_eq!(preview.snapshot().unwrap(), shown);
+        assert!(session.reject_proposal(&proposal.id));
+    }
 }
 
 #[test]

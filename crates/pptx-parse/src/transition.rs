@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::xml::{XmlElement, XmlNode};
 
@@ -18,17 +18,31 @@ pub struct SlideTransition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<TransitionSpeed>,
     /// The exact length, which PowerPoint 2010 and later prefer over `speed`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub duration_ms: Option<u32>,
     #[serde(default = "advances")]
     pub advance_on_click: bool,
     /// Moves on by itself after this time on the slide.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub advance_after_ms: Option<u32>,
 }
 
 fn advances() -> bool {
     true
+}
+
+/// A time that is left out where there is none: `null` is what JSON makes of a number that is not
+/// finite, and would drop the time without a word.
+fn given<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
