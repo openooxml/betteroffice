@@ -657,7 +657,6 @@ fn an_invalid_equation_is_refused_before_the_selection_goes() {
 
 #[test]
 fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
-    docx_parse::xml::read_fields_in_changes(true);
     let session = open(&package(&body()));
     let epsilon = key(&session, "body", "Epsilon");
     session
@@ -680,15 +679,11 @@ fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
     let insertion = &insertion[..insertion.find("</w:ins>").unwrap()];
     assert!(insertion.contains(&declared(FRACTION)), "{xml}");
     let reopened = open(&save(&session).bytes);
-    let segments: serde_json::Value =
-        serde_json::from_str(&reopened.story_segments("body").unwrap()).unwrap();
-    let equation = segments
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|segment| segment["embedKind"] == "math")
-        .expect("the reopened story holds the equation");
-    assert_eq!(equation["attributes"]["ins"]["author"], REVIEWER);
+    let delta = key(&reopened, "body", "Delta");
+    reopened
+        .insert_text("body", &delta, 0, "X", None, None)
+        .unwrap();
+    assert!(document_xml(&save(&reopened).bytes).contains(insertion));
 }
 
 fn suggest_equation(session: &EditSessionCore, range: std::ops::Range<u32>) -> String {
@@ -730,7 +725,6 @@ fn a_suggested_equation_over_text_is_one_revision() {
 
 #[test]
 fn an_equation_joins_a_saved_suggestion_in_its_paragraph() {
-    docx_parse::xml::read_fields_in_changes(true);
     let session = open(&package(&body()));
     suggest_equation(&session, 7..7);
     let saved = save(&session).bytes;

@@ -1222,7 +1222,7 @@ function sameSelection(left: DocxCommandSelection | null, right: DocxCommandSele
     left[key].paraId === right[key].paraId && left[key].offset === right[key].offset);
 }
 
-const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertEquation']);
+const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak']);
 
 function resetCellSelectionForEdit(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, kind: string): void {
   if (state.selection && CELL_RESET_KINDS.has(kind)) writeCellSelection(engine, cellsForCaret(engine, state.selection.focus.story));
@@ -1856,6 +1856,7 @@ function applyPreparedDocxCommand(
       const receipt = engine.insertEquation(range, command.payload.omml, command.payload.suggesting);
       if (!receipt.range) throw new Error('Equation receipt lacks range');
       state.storedMarks = null;
+      writeCellSelection(engine, cellsForCaret(engine, receipt.range.story));
       caret({ story: receipt.range.story, ...receipt.range.end });
       break;
     }

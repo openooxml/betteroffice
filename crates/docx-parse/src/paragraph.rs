@@ -817,9 +817,7 @@ fn parse_paragraph_contents(
                                 | InlineNode::InlineSdt(_)),
                             ) => Some(node),
                             ParagraphContent::Inline(
-                                node @ (InlineNode::SimpleField(_)
-                                | InlineNode::ComplexField(_)
-                                | InlineNode::Math(_)),
+                                node @ (InlineNode::SimpleField(_) | InlineNode::ComplexField(_)),
                             ) => (budget.reads_fields_in_changes() && fields.is_empty())
                                 .then_some(node),
                             ParagraphContent::Tracked(change) => {

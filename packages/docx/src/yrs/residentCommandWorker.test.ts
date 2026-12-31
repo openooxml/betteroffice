@@ -9,7 +9,6 @@ import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList
 import { getCommentText } from '../utils/comments';
 import { DEFAULT_COMPATIBILITY_FLAGS } from '../docx/settingsParser';
 import { preloadEditWasm } from './wasm/index';
-import { readFieldsInChanges } from './fieldsInChanges.support';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
@@ -6069,6 +6068,18 @@ function cellObjects(response: { frame?: DocxCommandFrame | null }) {
   return response.frame!.payload.geometry!.objects.filter((object) => object.kind === 'cell');
 }
 
+test('a refused equation leaves two cells selected', async () => {
+  const { client, engine } = await openWorker({ bodyXml: TABLE_BODY });
+  try {
+    await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+    const at = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
+    engine.setCellSelection({ anchor: at(0), head: at(1) });
+    const selected = engine.cellSelection();
+    expect((await client.edit(intent(2, 0, 'insertEquation', { omml: '<m:oMath><w:p/></m:oMath>' }))).outcomes[0]?.status).toBe('refused');
+    expect(engine.cellSelection()).toEqual(selected);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('a Backspace after an equation put into two selected cells takes the equation alone', async () => {
   const { client, engine } = await openWorker({ bodyXml: TABLE_BODY });
   try {
@@ -6965,11 +6976,5 @@ test('a suggested equation saves as an insertion beside the struck-out text', as
     expect(receipt.outcomes[0]?.status).toBe('applied');
     const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
     expect(xml).toMatch(/<w:del [\s\S]*<\/w:del><w:ins [^>]*><m:oMath [\s\S]*?<\/m:oMath><\/w:ins>/);
-    if (!readFieldsInChanges) return;
-    readFieldsInChanges(true);
-    const reopened = await parseDocx((await client.save({ comments: [] })).bytes).finally(() => readFieldsInChanges!(false));
-    expect(reopened.package.document.content[0]).toMatchObject({ content: expect.arrayContaining([
-      expect.objectContaining({ type: 'insertion', content: [expect.objectContaining({ type: 'mathEquation', display: 'inline' })] }),
-    ]) });
   } finally { client.destroy(); }
 }, TIMEOUT);
