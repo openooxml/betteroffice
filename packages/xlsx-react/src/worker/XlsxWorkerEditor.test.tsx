@@ -2588,7 +2588,7 @@ for (const cached of [true, false]) describe(`peerless F2 prefill keyboard repla
       await act(async () => host.ack(edit, { status: 'refused' }));
       expect((view.getByTestId('xlsx-name-box') as HTMLInputElement).value).toBe('A2');
       expect(view.queryByTestId('xlsx-cell-editor')).toBeNull();
-      expect(document.activeElement).toBe(view.getByTestId('xlsx-scroll'));
+      expect(document.activeElement).toBe(view.getByTestId('xlsx-keyboard-field'));
       expect(view.getByTestId('xlsx-refused-draft').textContent).toBe(`${value}X`);
       expect(host.cells.get('0:0:0')).toBe(value);
       fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'ArrowDown' });
@@ -2696,7 +2696,7 @@ for (const cached of [true, false]) describe(`peerless F2 prefill keyboard repla
       await act(async () => { await bold; });
       expect(host.sent.filter((command) => command.kind === 'editCell').map((command) => command.payload.args))
         .toEqual([[0, 0, 0, `${value}X変`]]);
-      expect(document.activeElement).toBe(view.getByTestId('xlsx-scroll'));
+      expect(document.activeElement).toBe(view.getByTestId('xlsx-keyboard-field'));
     });
 
     it('holds successive IME results once and preserves them when a later composition cancels', async () => {
@@ -3604,7 +3604,7 @@ describe('XlsxEditor async API', () => {
       expect(host.cells.get('0:0:0')).toBe('final composed text');
       expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('final composed text');
       expect(view.queryByTestId('xlsx-cell-editor')).toBeNull();
-      const sink = view.getByTestId(source === 'cell' ? 'xlsx-scroll' : 'xlsx-formula-input');
+      const sink = view.getByTestId(source === 'cell' ? 'xlsx-keyboard-field' : 'xlsx-formula-input');
       expect(document.activeElement).toBe(sink);
       if (source === 'cell') {
         fireEvent.keyDown(document.activeElement!, { key: 'F2' });
@@ -3873,7 +3873,7 @@ describe('XlsxEditor async API', () => {
     expect(api.commands.getState('bold')).toBe(host.commands().getState('bold'));
     expect(api.commands.getState('bold').enabled).toBe(true);
     api.focus();
-    expect(document.activeElement).toBe(view.getByTestId('xlsx-scroll'));
+    expect(document.activeElement).toBe(view.getByTestId('xlsx-keyboard-field'));
   });
 
   it('cleans up replaced and unmounted workbooks and refuses stale APIs', async () => {
@@ -5541,7 +5541,7 @@ describe('peerless workbook worker editor', () => {
       const press = { clientX: 120, clientY: 12, button: 0 };
       fireEvent.pointerDown(element, { ...press, pointerId: 1 });
       fireEvent.mouseDown(element, press);
-      expect(document.activeElement === scroll).toBe(true);
+      expect(document.activeElement).toBe(view.getByTestId('xlsx-keyboard-field'));
       const getData = mock(() => 'late');
       expect(fireEvent.paste(scroll, { clipboardData: { types: ['text/plain'], getData } })).toBe(true);
       await act(async () => {});
@@ -11399,7 +11399,7 @@ describe('peerless composition keyboard focus', () => {
       expect(host.cells.get('0:0:0')).toBe('final composed text');
       expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('final composed text');
       expect(view.queryByTestId('xlsx-cell-editor')).toBeNull();
-      const sink = view.getByTestId(source === 'cell' ? 'xlsx-scroll' : 'xlsx-formula-input');
+      const sink = view.getByTestId(source === 'cell' ? 'xlsx-keyboard-field' : 'xlsx-formula-input');
       expect(document.activeElement).toBe(sink);
       if (source === 'cell') {
         fireEvent.keyDown(document.activeElement!, { key: 'F2' });
