@@ -4499,7 +4499,7 @@ export interface DataValidationRule {
     operator?: 'between' | 'notBetween' | 'equal' | 'notEqual' | 'greaterThan' | 'lessThan' | 'greaterThanOrEqual' | 'lessThanOrEqual';
     /** Typed list entries, at most 255 characters together; otherwise a list reads `formula1`. */
     values?: string[];
-    /** A bound, a list's range or a custom formula; relative references are read from the first cell. */
+    /** A bound, a list's range or a custom formula; relative references are read from the top left corner of its cells. */
     formula1?: string;
     /** The second bound of `between` and `notBetween`. */
     formula2?: string;
@@ -4576,6 +4576,8 @@ export interface CellEdit {
     input: string;
     isFormula: boolean;
     isArrayFormula?: boolean;
+    /** The cell's value is a picture placed in the cell; a picture floating over it does not count. */
+    isPicture?: boolean;
 }
 /**
  * Options for a direct cell or format write. `protectedSheets: 'allow'` writes locked cells,

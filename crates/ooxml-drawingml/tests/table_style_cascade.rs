@@ -224,6 +224,7 @@ fn build_style(style: usize, parts: Parts) -> TableStyle {
     TableStyle {
         style_id: IDS[style].to_owned(),
         style_name: None,
+        table_bg: None,
         whole_table: part(Part::WholeTable),
         band1_row: part(Part::Band1Row),
         band2_row: part(Part::Band2Row),

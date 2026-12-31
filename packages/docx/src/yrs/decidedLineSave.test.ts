@@ -43,7 +43,7 @@ function withIds(file: Uint8Array): Uint8Array {
 }
 
 /** The text after every change was decided and somebody typed in the last line. */
-async function decided(body: string, decision: 'accept' | 'reject', alone: boolean, beside: (session: YrsSession) => void = () => {}, typed = true, ids = false) {
+async function decided(body: string, decision: 'accept' | 'reject', alone: boolean, beside: (session: YrsSession) => void = () => {}, typed = true, ids = false, only?: string) {
   const plain = makeDocx(body, `<w:comment w:id="1" w:author="Ben">${line(text('Why?'))}</w:comment>`);
   const bytes = ids ? withIds(plain) : plain;
   const session = await createYrsSession();
@@ -52,7 +52,7 @@ async function decided(body: string, decision: 'accept' | 'reject', alone: boole
     readingFieldsInChanges(() => session.openDocx(bytes, true));
     fieldsInChangesSessions.add(session);
   } else session.openDocx(bytes, true);
-  for (const revisionId of new Set(session.listRevisions().map(revision => revision.revisionId))) session[`${decision}Change`]({ revisionId });
+  for (const revisionId of new Set(session.listRevisions().map(revision => revision.revisionId))) if (!only || revisionId === only) session[`${decision}Change`]({ revisionId });
   beside(session);
   if (typed) session.insertText({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: 0 }, 'q');
   const saved = await saveYrsDocx(session, { updateModifiedDate: false });
@@ -288,3 +288,44 @@ for (const [what, [lines, offset]] of Object.entries(alike)) for (const ids of [
     expect(after).not.toContain(DATA);
   });
 }
+
+const PAGE = run('<w:br w:type="page"/>');
+// The model keeps the page break of such lines with the next one.
+const FIRST = line(text('One') + END);
+const hoisting = {
+  'the first line': FIRST,
+  'a line that ends with a suggested one': line(text('Intro')) + line(`${text('One')}<w:ins w:id="19" w:author="Ada" w:date="2026-01-01T00:00:00Z">${PAGE}</w:ins>`),
+};
+const LINKED = line(struck(text('old ')) + `<w:hyperlink w:anchor="a">${mark('begin')}${run('<w:instrText xml:space="preserve"> PAGEREF a </w:instrText>')}${mark('separate')}${text('7')}${mark('end')}</w:hyperlink>`);
+for (const decision of ['accept', 'reject'] as const) {
+  for (const [which, lines] of Object.entries(hoisting)) test(`${decision}ing beside a linked field writes the page break of ${which} once`, async () => {
+    const tail = line(text('Before') + PAGE + text('after'));
+    const { after } = await decided(lines + COMMENTED + LINKED + tail, decision, false, undefined, false, false, '7');
+    expect(count(after, /<w:br w:type="page"\/>/g)).toBe(2);
+    expect(after).not.toContain('<w:delText');
+    expect(count(after, />old </g)).toBe(decision === 'reject' ? 1 : 0);
+  });
+
+  test(`${decision}ing a change keeps the other lines when an empty line stands between two page breaks`, async () => {
+    const { after } = await decided(FIRST + line('') + line(PAGE + text('Two')) + DECIDED + UNTOUCHED + COMMENTED, decision, false);
+    const order = [...after.matchAll(/>(One|Two)<|(w:type="page")|<\/w:p>|<w:p(?: [^>]*)?\/>/g)].map(([, words, page]) => words ?? (page ? '#' : '/')).join('');
+    expect(order).toMatch(/^One\/?#\/+#Two[^#]*$/);
+    expect(after).toContain(UNTOUCHED);
+  });
+}
+
+test('deleting a deleted page break with the line behind it keeps the ordinary break that follows', async () => {
+  const lines = line(text('A') + struck(PAGE)) + line(citation('') + PAGE) + line(text('B') + PAGE) + line(text('C'));
+  const { after } = await decided(lines, 'accept', false, session => {
+    const units = session.storySegments('body').flatMap(segment => segment.kind === 'text' ? [...segment.text].map(() => 'text') : [segment.kind === 'embed' ? segment.embedKind : segment.kind]);
+    const first = units.indexOf('pageBreak'), end = units.indexOf('pilcrow', units.indexOf('field'));
+    expect(first).toBeGreaterThan(0);
+    session.applyRawOps('body', [{ op: 'delete', index: first, len: end - first + 1 }]);
+  }, true, false, 'none');
+  expect(after).not.toContain('EN.CITE');
+  expect(after).toMatch(/>q[^<]*</);
+  const kept = after.replace(/<w:del .*?<\/w:del>/g, '');
+  expect(count(kept, /<w:br w:type="page"\/>/g)).toBe(2);
+  expect(kept.indexOf('w:type="page"')).toBeLessThan(kept.indexOf('>B<'));
+});
+

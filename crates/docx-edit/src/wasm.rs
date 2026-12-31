@@ -1664,10 +1664,17 @@ impl EditSession {
     }
 
     /// Removes the table `table_json` ([`TableLocator`]) names plus every one
-    /// of its reachable cell stories. Always a plain local edit; the receipt
-    /// has `deletedTable: true`.
-    pub fn delete_table(&self, table_json: &str) -> Result<String, JsValue> {
-        self.core.delete_table(table_json).map_err(JsValue::from)
+    /// of its reachable cell stories; the receipt has `deletedTable: true`. In
+    /// suggesting mode every row is marked `trDel` instead.
+    pub fn delete_table(
+        &self,
+        table_json: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .delete_table(table_json, author_name, author_date)
+            .map_err(JsValue::from)
     }
 
     /// Merges the rectangle the [`TableRange`] `range_json` covers into its
@@ -1834,6 +1841,23 @@ impl EditSession {
     pub fn set_table_width(&self, table_json: &str, width_twips: f64) -> Result<String, JsValue> {
         self.core
             .set_table_width(table_json, width_twips)
+            .map_err(JsValue::from)
+    }
+
+    /// The grid widths, in twips, that fit the columns of the body table `table_json`
+    /// ([`TableLocator`]) names to their content. Empty when the table already is that way,
+    /// `undefined` while the layout is not of the current document.
+    pub fn fitted_column_widths(&self, table_json: &str) -> Result<Option<Vec<f64>>, JsValue> {
+        self.core
+            .fitted_column_widths(table_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Gives the table `table_json` ([`TableLocator`]) names the grid `widths`, in twips, and
+    /// automatic table and cell widths. Always a plain local edit.
+    pub fn fit_table_columns(&self, table_json: &str, widths: &[f64]) -> Result<String, JsValue> {
+        self.core
+            .fit_table_columns(table_json, widths)
             .map_err(JsValue::from)
     }
 

@@ -15,6 +15,13 @@ published yet: names and shapes may still change.
 | Propose | `propose` (`propose_cells` in workbooks), `review`, `accept`, `reject`, `discard` |
 | Go back | `checkpoint`, `restore`, `changes_since` |
 | Save | `export`, `verify`: which parts of the original file are gone, and of which elements it has fewer |
-| PowerPoint only | `compare`: the changes of another version of a deck as requests, and a list of the differences that are left; `accept_attributed`: accept with a comment on each change of a slide that stays |
+| Compare (PowerPoint, Excel) | `compare`: the changes of another version of the file as requests, and a list of the differences that are left |
+| Accept with comments (PowerPoint, Excel) | `accept_attributed`: accept with a comment of the author on each change of a slide that stays, or on each changed cell |
 
-Comparing two workbooks is not in yet.
+`compare` for workbooks requests what was typed into cells. Formats, tables, charts
+and settings that differ are only listed, and so is a formula that names something
+this workbook does not have or gives an error only here. A renamed table column is
+listed too: rename it first, then compare again. When only one of the two files
+counts its dates from 1904, every changed number and formula is listed. Pictures,
+shapes, comments, data validation, page setup, what a protected sheet still allows
+and the formatting of parts of a text are not looked at.

@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Family } from "@/components/family/Family";
 import { FINALES } from "@/finale";
-import { Bullets, Code, Questions, Section, StructuredData } from "@/components/Parts";
+import { Code, Questions, Section, StructuredData } from "@/components/Parts";
 import { FreePackage, type Piece } from "@/components/FreePackage";
 import * as docxFree from "@/content/free/docx";
 import * as pptxFree from "@/content/free/pptx";
@@ -60,10 +60,6 @@ export default async function Home({ params }: Props) {
       </Section>
 
       <FreePackage {...free} />
-
-      <Section wide id="limits" heading={content.limits.heading}>
-        <Bullets>{content.limits.items}</Bullets>
-      </Section>
 
       <Section wide id="questions" heading="Questions">
         <Questions items={content.questions} />
