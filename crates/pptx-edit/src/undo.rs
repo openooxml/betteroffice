@@ -1,6 +1,6 @@
 #[cfg(any(feature = "engine", test))]
 use std::collections::BTreeSet;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -10,9 +10,9 @@ use yrs::sync::time::Clock;
 #[cfg(any(feature = "engine", test))]
 use yrs::types::{Event, PathSegment};
 use yrs::undo::StackItem;
+use yrs::{ClientID, Doc, ID, IdSet, Origin, ReadTxn, Transact};
 #[cfg(any(feature = "engine", test))]
 use yrs::{DeepObservable, Map, MapRef, Subscription};
-use yrs::{Doc, IdSet, Origin, ReadTxn, Transact};
 
 use crate::{COMMENTS, EditError, EditResult, META, SHAPES, SLIDE_ORDER, SLIDES, STORIES};
 
@@ -115,6 +115,8 @@ pub struct DeckUndoManager {
     tables: HashMap<String, IdSet>,
     /// How many undo items may point to content that an undo or redo has since put back as new.
     replaced: Option<usize>,
+    /// Of each step that put text of the file back: the ids that were deleted, and the new ones.
+    put_back: Vec<(IdSet, IdSet)>,
     #[cfg(any(feature = "engine", test))]
     history: Option<HistoryObserver>,
 }
@@ -383,6 +385,7 @@ impl DeckUndoManager {
             client_id,
             tables: HashMap::new(),
             replaced: None,
+            put_back: Vec::new(),
             #[cfg(any(feature = "engine", test))]
             history: None,
         })
@@ -411,6 +414,11 @@ impl DeckUndoManager {
         };
         self.inner = build_inner(doc, self.client_id, &self.clock, &self.kept, undo, redo)?;
         Ok(())
+    }
+
+    /// Knows in a copy of the document what was put back in it.
+    pub(crate) fn adopt_put_back(&mut self, from: &Self) {
+        self.put_back = from.put_back.clone();
     }
 
     /// Ties `changes` to the table `shape_id`, so its history can be dropped on its own.
@@ -482,6 +490,7 @@ impl DeckUndoManager {
         let puts_back = popped
             .as_ref()
             .is_some_and(|item| !item.deletions().is_empty());
+        let next = self.next_put_back(redo);
         let applied = if redo {
             self.inner.redo_blocking()
         } else {
@@ -496,6 +505,18 @@ impl DeckUndoManager {
             && target.len() > before
             && let (Some(popped), Some(pushed)) = (popped, target.last())
         {
+            let steps = match redo {
+                true => self.inner.redo_stack(),
+                false => self.inner.undo_stack(),
+            };
+            if let Some((_, deleted)) = next.filter(|(left, _)| *left == steps.len()) {
+                let added = pushed.insertions().clone();
+                // What comes back once more takes the place of what stood for it before.
+                match self.put_back.iter_mut().find(|(_, now)| *now == deleted) {
+                    Some((_, now)) => *now = added,
+                    None => self.put_back.push((deleted, added)),
+                }
+            }
             let pushed = pushed.insertions().merge(pushed.deletions());
             for changes in self.tables.values_mut() {
                 if touches(&popped, changes) {
@@ -510,6 +531,66 @@ impl DeckUndoManager {
             false => self.replaced.map(|replaced| replaced.min(left)),
         };
         applied
+    }
+
+    /// The next step that puts text of the file back, by the number of steps then left, and what it
+    /// puts back. A step that deleted only what it made puts nothing back and is passed over.
+    fn next_put_back(&self, redo: bool) -> Option<(usize, IdSet)> {
+        let steps = match redo {
+            true => self.inner.redo_stack(),
+            false => self.inner.undo_stack(),
+        };
+        let file = ClientID::new(crate::BOOTSTRAP_CLIENT_ID);
+        let mut steps = steps.iter().enumerate().rev();
+        let (left, deleted) = steps.find_map(|(left, step)| {
+            let deleted = step.deletions().diff(step.insertions());
+            let next = step.deletions().is_empty() || !deleted.is_empty();
+            next.then_some((left, deleted))
+        })?;
+        let from_file = deleted.iter().any(|(client, _)| *client == file);
+        let again = !deleted.is_empty() && !self.put_back.is_empty();
+        (from_file || again).then_some((left, deleted))
+    }
+
+    /// The ids the file gave the letters that an undo or redo put back as new. `letters` are those of
+    /// one text, the deleted ones among them. Yrs puts a piece right in front of the deleted one, so
+    /// what a step deleted and what it put back for that stand in the same order.
+    pub(crate) fn file_ids(&self, letters: &[(char, ID)]) -> HashMap<ID, ID> {
+        if self.put_back.is_empty() {
+            return HashMap::new();
+        }
+        let places = letters.iter().enumerate().map(|(at, (_, id))| (*id, at));
+        let places: BTreeMap<ID, usize> = places.collect();
+        let in_order = |ids: &IdSet| {
+            let mut order = Vec::new();
+            for (&client, ranges) in ids.iter() {
+                for range in ranges.iter() {
+                    let ids = ID::new(client, range.start)..ID::new(client, range.end);
+                    order.extend(places.range(ids).map(|(_, at)| *at));
+                }
+            }
+            order.sort_unstable();
+            order
+        };
+        let text = |order: &[usize]| order.iter().map(|&at| letters[at].0).collect::<String>();
+        let mut file = HashMap::new();
+        for (deleted, added) in &self.put_back {
+            let (before, now) = (in_order(deleted), in_order(added));
+            if text(&before) != text(&now) {
+                continue;
+            }
+            for (before, now) in before.into_iter().zip(now) {
+                let before = letters[before].1;
+                let first = match before.client.get() == crate::BOOTSTRAP_CLIENT_ID {
+                    true => Some(before),
+                    false => file.get(&before).copied(),
+                };
+                if let Some(first) = first {
+                    file.insert(letters[now].1, first);
+                }
+            }
+        }
+        file
     }
 
     pub(crate) fn assert_replay_capture(&self) -> Result<(), crate::peer::PeerError> {
@@ -691,6 +772,38 @@ mod tests {
         package.presentation.height_emu = 6858000;
         DeckSession::from_package_with_fingerprint(package, "history-receipts".to_owned(), 7)
             .unwrap()
+    }
+
+    #[test]
+    fn letters_put_back_stand_for_those_of_the_file_in_the_order_of_the_text() {
+        let id = |client, clock| ID::new(ClientID::new(client), clock);
+        let ids = |client, clock, length| {
+            let mut ids = IdSet::new();
+            ids.insert(id(client, clock), length);
+            ids
+        };
+        let file = crate::BOOTSTRAP_CLIENT_ID;
+        let session = session();
+        let mut undo = session.undo.borrow_mut();
+        undo.put_back = vec![
+            (ids(file, 0, 2), ids(7, 10, 2)),
+            (ids(7, 10, 1), ids(7, 20, 1)),
+            (ids(file, 5, 1), ids(7, 30, 1)),
+        ];
+        // "ab" came back in two pieces, the last one first, then "b" once more. "x" is not "y".
+        let letters = [
+            ('a', id(7, 11)),
+            ('a', id(file, 0)),
+            ('b', id(7, 20)),
+            ('b', id(7, 10)),
+            ('b', id(file, 1)),
+            ('x', id(7, 30)),
+            ('y', id(file, 5)),
+        ];
+        let found = undo.file_ids(&letters);
+        assert_eq!(found.get(&id(7, 11)), Some(&id(file, 0)));
+        assert_eq!(found.get(&id(7, 20)), Some(&id(file, 1)));
+        assert_eq!(found.get(&id(7, 30)), None);
     }
 
     #[test]

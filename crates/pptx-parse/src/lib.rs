@@ -51,4 +51,6 @@ pub use write::{
 pub use xml::ParseLimits;
 
 #[doc(hidden)]
-pub use write::{LinkTextColor, paragraph_properties_template, write_pptx_with_edits_reusing};
+pub use write::{
+    FileLines, Letters, LinkTextColor, paragraph_properties_template, write_pptx_with_edits_reusing,
+};
