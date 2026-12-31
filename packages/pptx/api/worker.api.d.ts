@@ -1731,6 +1731,8 @@ export declare class PptxPeerNotReadyError extends Error {
 export declare class PptxWorkerEditorFailedError extends Error {
     readonly cause: unknown;
     readonly code = "editor-failed";
+    /** Set when the engine could not be loaded. */
+    readonly reason?: 'engine-load-failed';
     constructor(cause: unknown);
 }
 export declare class PptxWorkerEditorDisposedError extends Error {
