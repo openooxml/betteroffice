@@ -93,6 +93,12 @@ pub struct ParagraphSnapshot {
     pub alignment: Option<String>,
     pub level: u32,
     pub bullet_json: Option<String>,
+    /// The left margin in EMU an edit gave the paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_left: Option<i64>,
+    /// The first-line indent in EMU an edit gave the paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indent: Option<i64>,
     pub runs: Vec<TextRunSnapshot>,
 }
 
@@ -750,7 +756,7 @@ pub enum EditError {
     #[error("invalid table: {0}")]
     InvalidTable(String),
     #[error(
-        "adding tables, changing the slide size or a transition, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
+        "adding tables, changing the slide size or a transition, numbering or bulleting paragraphs, hiding a slide, grouping shapes and changing table rows or columns are unavailable in collaborative mode; edit the shapes and cell text instead, or make the change outside the shared session"
     )]
     CollaborativeStructureOperation,
     #[error("invalid text: {0}")]

@@ -36,11 +36,24 @@ export interface TextRunSnapshot {
 /** OOXML `a:pPr@algn` token. */
 export type ParagraphAlignment = 'l' | 'ctr' | 'r' | 'just';
 
+export type ParagraphNumberScheme = `${'alphaLc' | 'alphaUc' | 'arabic' | 'romanLc' | 'romanUc'}${'ParenBoth' | 'ParenR' | 'Period'}` | 'arabicPlain';
+
+/** A paragraph's list marker; `none` also hides an inherited one. */
+export type ParagraphBullet =
+  | { type: 'none' }
+  | { type: 'character'; value: string }
+  /** `startAt` defaults to 1; any other value starts a new list. */
+  | { type: 'autoNumber'; scheme: ParagraphNumberScheme; startAt?: number };
+
 export interface ParagraphSnapshot {
   id: string;
   alignment: string | null;
   level: number;
   bulletJson: string | null;
+  /** The left margin in EMU an edit gave the paragraph. */
+  marginLeft?: number;
+  /** The first-line indent in EMU an edit gave the paragraph. */
+  indent?: number;
   runs: TextRunSnapshot[];
 }
 
