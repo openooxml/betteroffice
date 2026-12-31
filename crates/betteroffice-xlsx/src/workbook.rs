@@ -44,6 +44,7 @@ use self::staging::PreparedCommit;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::{Range, RangeInclusive};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -56,11 +57,12 @@ use xlsx_calc::{
     RecalcResult, rebuild_and_recalc_all_after, rebuild_and_recalc_all_with_seed,
     recalc_after_with_recomputed, recalc_after_with_seed,
 };
-use xlsx_model::numfmt::FormatConventions;
+use xlsx_model::numfmt::{FormatConventions, format_value};
 use xlsx_model::{
-    Border, BorderEdge, BorderStyle, CellFormat, CellRange, CellRef, CellValue, ChartAnchor,
-    DefinedName, ErrorValue, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS, NumberFormat,
-    Sheet, SheetChart, SheetId, SheetPicture, Stylesheet, VAlign, Workbook as WorkbookModel,
+    Border, BorderEdge, BorderStyle, BoxPlot, CellFormat, CellRange, CellRef, CellValue,
+    ChartAnchor, DefinedName, ErrorValue, Fill, FreezePane, HAlign, Hyperlink, MAX_COLS, MAX_ROWS,
+    NumberFormat, PictureContent, Sheet, SheetChart, SheetId, SheetPicture, Stylesheet, VAlign,
+    Workbook as WorkbookModel,
 };
 #[cfg(test)]
 use xlsx_ops::cell_state_for_input_no_eval;
@@ -595,6 +597,8 @@ pub struct Workbook {
     committed_changes: u64,
     /// Chart plans by part path and resolutions by part path and owner sheet.
     chart_cache: Mutex<ChartCache>,
+    /// the names the file gives its source sheets, read when a drawn object names a cell.
+    source_sheet_names: OnceLock<Vec<String>>,
     conditional_cache: Mutex<crate::conditional::Cache>,
     print_cache: Mutex<Option<Box<PrintCache>>>,
     /// SHA-256 of retained source parts that exports have cited.
@@ -749,6 +753,15 @@ struct ChartCache {
     edited: HashMap<(String, String), Option<Arc<ChartSpace>>>,
     /// the pictures each source sheet draws, as authored.
     pictures: HashMap<usize, Arc<Vec<SheetPicture>>>,
+    /// the pictures each sheet shows now.
+    shown: HashMap<usize, ShownPictures>,
+}
+
+struct ShownPictures {
+    epoch: u64,
+    pictures: Arc<Vec<SheetPicture>>,
+    /// where in `pictures` the box plots are whose cells are not read yet.
+    unread: Vec<usize>,
 }
 
 struct CachedChartSpace {
@@ -1229,6 +1242,7 @@ impl Workbook {
             version_nonce,
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
+            source_sheet_names: OnceLock::new(),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             print_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),
@@ -2882,6 +2896,7 @@ impl Workbook {
         }
         self.ensure_cells_writable(sheet, edits.iter().map(|edit| edit.cell), protection)?;
         let mut touched = Vec::with_capacity(edits.len());
+        let mut rewritten = Vec::new();
         let mut ops = Vec::with_capacity(edits.len());
         let mut preview = self.with_staged_model(WorkbookModel::clone);
         let names = DefinedFunctionNames::new(&preview.defined_names);
@@ -2901,6 +2916,7 @@ impl Workbook {
             let header = xlsx_ops::table_header_at(&preview.tables, sheet, edit.cell).is_some();
             validate_cell_input_state(&state, header)?;
             if format.is_none() && cell_write_is_unchanged(&preview, sheet, edit.cell, &state)? {
+                rewritten.push(CellRange::new(edit.cell, edit.cell));
                 continue;
             }
             touched.push((sheet, edit.cell, state.formula.clone()));
@@ -2941,6 +2957,9 @@ impl Workbook {
         )? {
             let (mutation, update) =
                 self.commit_precalculated_cells(prepared, &touched, options, true)?;
+            for cell in rewritten {
+                self.end_overwritten_pictures(sheet, cell, None);
+            }
             self.publish(update);
             return Ok(mutation);
         }
@@ -2949,6 +2968,9 @@ impl Workbook {
         let tables_changed =
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared_cell_inputs(prepared)?;
+        for cell in rewritten {
+            self.end_overwritten_pictures(sheet, cell, None);
+        }
         let seeds: Vec<_> = touched
             .iter()
             .map(|(sheet, cell, _)| (*sheet, *cell))
@@ -2983,7 +3005,11 @@ impl Workbook {
         options: CalculationOptions,
     ) -> Result<MutationResult> {
         let ops = self.plan_fill_range(sheet, source, destination, ProtectedSheets::Refuse)?;
-        self.apply_carried_ops(ops, options)
+        let result = self.apply_carried_ops(ops, options)?;
+        if result.applied {
+            self.end_overwritten_pictures(sheet, destination, Some(source));
+        }
+        Ok(result)
     }
 
     fn plan_fill_range(
@@ -3043,13 +3069,17 @@ impl Workbook {
             return Ok(MutationResult::default());
         }
         let moved_answers = self.moved_answers(sheet, source, target, &ops);
-        self.apply_ops_marked(
+        let result = self.apply_ops_marked(
             ops,
             options,
             FormulaEntry::Carried,
             &moved_answers,
             &mut |_| {},
-        )
+        )?;
+        if result.applied {
+            self.end_overwritten_pictures(sheet, target, None);
+        }
+        Ok(result)
     }
 
     fn move_range_target(
@@ -4443,7 +4473,7 @@ impl Workbook {
             sheet,
             viewport,
             &ghosts,
-            &self.sheet_pictures(sheet),
+            &self.pictures_in_view(sheet, Some((&geometry, viewport))),
             |chart| self.resolve_chart_space(&owner, chart),
             None,
             Some(&geometry),
@@ -4840,7 +4870,7 @@ impl Workbook {
             &[],
             geometry,
             Some(MAX_DISPLAY_CELLS),
-            &self.sheet_pictures(sheet),
+            &self.pictures_in_view(sheet, Some((geometry, viewport))),
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&sheet_ref.name, chart),
             |rows, cols| {
@@ -9172,48 +9202,244 @@ impl Workbook {
     ///
     /// For betteroffice-agents, no promise.
     #[doc(hidden)]
-    pub fn sheet_pictures(&self, sheet: SheetId) -> Vec<SheetPicture> {
+    pub fn sheet_pictures(&self, sheet: SheetId) -> Arc<Vec<SheetPicture>> {
+        self.pictures_in_view(sheet, None)
+    }
+
+    /// [`Self::sheet_pictures`] for a frame of `view`: a box plot outside it may still hold the
+    /// values of the source file. Kept until the model changes, so scrolling copies nothing.
+    fn pictures_in_view(
+        &self,
+        sheet: SheetId,
+        view: Option<(&GridGeometry, &Viewport)>,
+    ) -> Arc<Vec<SheetPicture>> {
         let index = sheet.0 as usize;
-        let (Some(origin), Some(package)) = (
+        let (Some(origin), Some(package), Some(model)) = (
             self.preserved.origins.get(index).copied().flatten(),
             self.source_package.as_ref(),
+            self.model.sheets.get(index),
         ) else {
-            return Vec::new();
+            return Arc::default();
         };
         let authored = self.source_pictures(package, origin);
-        match self.preserved.axes.get(index).and_then(Option::as_ref) {
-            Some(axes) => authored
-                .iter()
-                .filter_map(|picture| {
-                    Some(SheetPicture {
-                        anchor: xlsx_parse::followed_anchor(&picture.anchor, axes)?,
-                        ..picture.clone()
-                    })
-                })
-                .collect(),
-            None => authored.to_vec(),
+        if authored.is_empty() {
+            return authored;
         }
+        let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let shown = match cache.shown.entry(index) {
+            Entry::Occupied(entry) if entry.get().epoch == self.model_epoch => entry.into_mut(),
+            entry => entry
+                .insert_entry(self.shown_pictures(sheet, origin, &authored))
+                .into_mut(),
+        };
+        let due: Vec<usize> = shown
+            .unread
+            .iter()
+            .copied()
+            .filter(|&at| {
+                view.is_none_or(|(geometry, viewport)| {
+                    xlsx_render::chart::anchor_in_view(
+                        shown.pictures[at].anchor,
+                        model,
+                        geometry,
+                        viewport,
+                    )
+                })
+            })
+            .collect();
+        if !due.is_empty() {
+            let pictures = Arc::make_mut(&mut shown.pictures);
+            for &at in &due {
+                if let PictureContent::BoxPlot(plot) = &mut pictures[at].content {
+                    self.read_box_plot(sheet, plot);
+                }
+            }
+            shown.unread.retain(|at| !due.contains(at));
+        }
+        Arc::clone(&shown.pictures)
+    }
+
+    /// The `authored` pictures of source sheet `origin` as `sheet` shows them now, without the
+    /// cells its box plots name.
+    fn shown_pictures(
+        &self,
+        sheet: SheetId,
+        origin: usize,
+        authored: &[SheetPicture],
+    ) -> ShownPictures {
+        let axes = self
+            .preserved
+            .axes
+            .get(sheet.0 as usize)
+            .and_then(Option::as_ref);
+        let pictures: Vec<SheetPicture> = authored
+            .iter()
+            .filter_map(|picture| {
+                let mut picture = picture.clone();
+                if let (PictureContent::CellImage { .. }, ChartAnchor::TwoCell { from, .. }) =
+                    (&picture.content, &picture.anchor)
+                {
+                    let axes = axes?;
+                    // The picture of a deleted cell goes with it, and one of a cell written
+                    // since may belong to another cell by now.
+                    axes.rows.current(from.row)?;
+                    axes.cols.current(from.col)?;
+                    if !self.keeps_source_content(origin, CellRef::new(from.row, from.col)) {
+                        return None;
+                    }
+                }
+                if let Some(axes) = axes {
+                    picture.anchor = xlsx_parse::followed_anchor(&picture.anchor, axes)?;
+                }
+                self.current_picture(sheet, picture)
+            })
+            .collect();
+        ShownPictures {
+            epoch: self.model_epoch,
+            unread: (0..pictures.len())
+                .filter(|&at| matches!(pictures[at].content, PictureContent::BoxPlot(_)))
+                .collect(),
+            pictures: Arc::new(pictures),
+        }
+    }
+
+    /// The values of the cells `formula` of the source file names, on the sheet that had the name
+    /// there.
+    fn source_reference_values(
+        &self,
+        sheet: SheetId,
+        formula: &Option<String>,
+    ) -> Option<Vec<CellValue>> {
+        let formula = formula.as_deref()?;
+        let sheet_named = |name: &str| {
+            let names = self.source_sheet_names.get_or_init(|| {
+                let package = self.source_package.as_ref();
+                package.map_or_else(Vec::new, PackageSlot::source_sheet_names)
+            });
+            let origin = names
+                .iter()
+                .position(|source| source.eq_ignore_ascii_case(name));
+            let mut origins = self.preserved.origins.iter();
+            origins.position(|now| now.is_some() && *now == origin)
+        };
+        let axes = &self.preserved.axes;
+        xlsx_parse::reference_values(formula, &self.model, sheet, axes, sheet_named)
+    }
+
+    /// Replaces the cached points of `plot` with the cells it names.
+    fn read_box_plot(&self, sheet: SheetId, plot: &mut BoxPlot) {
+        let values = |formula: &Option<String>| self.source_reference_values(sheet, formula);
+        let label = |value: &CellValue| format_value(value, "General", self.model.date_system).text;
+        for series in &mut plot.series {
+            if let Some(found) = values(&series.formula) {
+                series.values = found
+                    .iter()
+                    .map(|value| match value {
+                        CellValue::Number { value } => *value,
+                        _ => f64::NAN,
+                    })
+                    .collect();
+            }
+            if let Some(found) = values(&series.category_formula) {
+                series.categories = found.iter().map(label).collect();
+            }
+            if let Some(name) = values(&series.name_formula)
+                && let Some(name) = name.first()
+            {
+                series.name = Some(label(name));
+            }
+        }
+    }
+
+    /// `picture` with what it takes from cells; `None` for the picture of a cell whose value is
+    /// no longer that picture.
+    fn current_picture(&self, sheet: SheetId, mut picture: SheetPicture) -> Option<SheetPicture> {
+        let model = self.model.sheets.get(sheet.0 as usize)?;
+        match &mut picture.content {
+            PictureContent::CellImage { .. } => {
+                let ChartAnchor::TwoCell { from, to, .. } = &mut picture.anchor else {
+                    return None;
+                };
+                let at = CellRef::new(from.row, from.col);
+                // an array formula that has its room fills the cell with a value of its own
+                let blocked = CellValue::Error {
+                    value: ErrorValue::Spill,
+                };
+                let fills = |anchor| model.cell(anchor).is_some_and(|cell| cell.value != blocked);
+                if model
+                    .array_formulas()
+                    .any(|(anchor, filled)| filled.contains(at) && fills(anchor))
+                {
+                    return None;
+                }
+                model.cell(at).filter(|cell| {
+                    cell.formula.is_none()
+                        && matches!(
+                            cell.value,
+                            CellValue::Error {
+                                value: ErrorValue::Value
+                            }
+                        )
+                })?;
+                let end = model
+                    .merges
+                    .iter()
+                    .find(|merge| merge.start == at)
+                    .map_or(at, |merge| merge.end);
+                (to.row, to.col) = (end.row + 1, end.col + 1);
+                if to.row >= MAX_ROWS || to.col >= MAX_COLS {
+                    return None;
+                }
+            }
+            PictureContent::Control(control) => {
+                if let Some(value) = self
+                    .source_reference_values(sheet, &control.link)
+                    .and_then(|found| found.into_iter().next())
+                {
+                    control.checked = match (value, control.option) {
+                        (CellValue::Number { value }, Some(option)) => {
+                            Some(value == f64::from(option))
+                        }
+                        (_, Some(_)) => Some(false),
+                        (CellValue::Bool { value }, None) => Some(value),
+                        (CellValue::Number { value }, None) => Some(value != 0.0),
+                        (CellValue::Error { .. }, None) => None,
+                        (CellValue::Empty | CellValue::Text { .. }, None) => Some(false),
+                    };
+                }
+            }
+            _ => {}
+        }
+        Some(picture)
     }
 
     fn source_pictures(&self, package: &PackageSlot, origin: usize) -> Arc<Vec<SheetPicture>> {
         let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            cache
-                .pictures
-                .entry(origin)
-                .or_insert_with(|| Arc::new(package.source_sheet_pictures(origin))),
-        )
+        Arc::clone(cache.pictures.entry(origin).or_insert_with(|| {
+            let theme = &self.model.styles.theme;
+            Arc::new(package.source_sheet_pictures(origin, theme))
+        }))
     }
 
     /// The encoded bytes of the image an `image` draw command names by `asset_id`.
     pub fn media_bytes(&self, asset_id: &str) -> Result<Vec<u8>> {
         let missing = || Error::InvalidOperation(format!("no picture draws {asset_id}"));
         let package = self.source_package.as_ref().ok_or_else(missing)?;
-        let drawn = (0..package.facts().source_sheet_count()).any(|origin| {
-            self.source_pictures(package, origin)
-                .iter()
-                .any(|picture| same_part(&picture.media, asset_id))
-        });
+        let holds = |pictures: &[SheetPicture]| {
+            pictures.iter().any(|picture| {
+                picture
+                    .media()
+                    .is_some_and(|media| same_part(media, asset_id))
+            })
+        };
+        // A frame names the image, so its sheet is read already.
+        let read = {
+            let cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.pictures.values().any(|pictures| holds(pictures))
+        };
+        let drawn = read
+            || (0..package.facts().source_sheet_count())
+                .any(|origin| holds(&self.source_pictures(package, origin)));
         drawn
             .then(|| package.part_bytes(asset_id))
             .flatten()
@@ -9821,6 +10047,7 @@ impl Workbook {
             version_nonce,
             committed_changes: 0,
             chart_cache: Mutex::new(ChartCache::default()),
+            source_sheet_names: OnceLock::new(),
             conditional_cache: Mutex::new(crate::conditional::Cache::default()),
             print_cache: Mutex::default(),
             source_part_hashes: Mutex::new(BTreeMap::new()),

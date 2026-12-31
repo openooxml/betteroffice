@@ -5,4 +5,4 @@
 '@betteroffice/rust-crates': patch
 ---
 
-When a DOCX line that holds a page number or another field is removed, by a decision on a suggestion or by deleting it, more saves take out just that line and leave the section ends, bookmarks and comments of the others as they are.
+When a DOCX line with a page number, a date or a cross-reference is removed, by a decision or by deleting it, more saves take out just that line and leave the section ends, bookmarks and comments of the others as they are.
