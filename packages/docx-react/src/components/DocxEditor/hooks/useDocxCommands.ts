@@ -292,7 +292,8 @@ function revisionIndex(session: YrsSession, version: string): RevisionIndex {
     try {
       spans.push({
         revisionId: revision.revisionId,
-        story,
+        // The caret in a cell means a change of the cell's own, not the one of a row around it.
+        story: revision.story,
         start:
           session.locateParagraph(story, revision.range.start.paraId).start +
           revision.range.start.offset,
@@ -1089,7 +1090,8 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
           for (const revision of session.listRevisions()) {
             const sidebarId = yrsIdToNumericId(revision.revisionId);
             if (!sidebarIds.has(sidebarId)) sidebarIds.set(sidebarId, revision.revisionId);
-            const story = revision.range.story;
+            // A table alone in a content control has its changes placed in one of its cells.
+            const { story } = revision;
             const listed = stories.get(story) ?? [];
             listed.push(revision);
             stories.set(story, listed);
