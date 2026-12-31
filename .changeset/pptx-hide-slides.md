@@ -7,4 +7,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-**New:** `setSlideHidden` and Python `set_slide_hidden` leave a slide out of the slide show or put it back in, outside shared sessions. Edit batches and proposals accept it too, and the review of an agent's proposal names it `hidden` or `shown`. The slide show of the editor passes over hidden slides.
+**New:** `setSlideHidden` and Python `set_slide_hidden` leave a slide out of the slide show or put it back in, outside shared sessions. Batches and proposals accept it; an agent's review says `hidden` or `shown`. The slide show passes over hidden slides.
