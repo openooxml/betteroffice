@@ -1347,8 +1347,8 @@ function inlineSdtContent(content: ParagraphContent[]): InlineSdt['content'] {
 }
 
 /**
- * What a field's code or its `result` may hold of `content`. A result holds tracked changes too,
- * which the public type does not name; a comment's reference stands beside them.
+ * What a field's code or its `result` may hold of `content`. Only a result holds tracked changes;
+ * a comment's reference stands beside them.
  */
 function fieldInlineContent(content: ParagraphContent[], result: boolean): FieldInlineContent[] {
   const parts = result ? content.flatMap(withReferencesBeside) : content;
