@@ -40,7 +40,10 @@ test('xlsx: a narrow toolbar keeps every control in a keyboard menu inside the v
   const wasBold = await menu.locator('[data-label="Bold"]').getAttribute('aria-checked');
 
   await page.keyboard.press('End');
-  await expect(page.locator(':focus')).toHaveAttribute('data-label', 'Text wrapping');
+  for (const label of ['Remove image', 'Insert image', 'Text wrapping']) {
+    await expect(page.locator(':focus')).toHaveAttribute('data-label', label);
+    if (label !== 'Text wrapping') await page.keyboard.press('ArrowUp');
+  }
   await page.keyboard.press('ArrowRight');
   const wrapping = page.getByRole('menu', { name: 'Text wrapping' });
   await expect(wrapping).toBeVisible();

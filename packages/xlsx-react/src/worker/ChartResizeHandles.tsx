@@ -24,6 +24,17 @@ const HANDLE_LABELS: Record<ChartResizeHandle, TranslationKey> = {
   w: 'a11y.chartResizeW',
 };
 
+const PICTURE_LABELS: Record<ChartResizeHandle, TranslationKey> = {
+  nw: 'a11y.pictureResizeNw',
+  n: 'a11y.pictureResizeN',
+  ne: 'a11y.pictureResizeNe',
+  e: 'a11y.pictureResizeE',
+  se: 'a11y.pictureResizeSe',
+  s: 'a11y.pictureResizeS',
+  sw: 'a11y.pictureResizeSw',
+  w: 'a11y.pictureResizeW',
+};
+
 /** Which arrow keys move an edge handle; corners accept both axes. */
 function handleAxes(handle: ChartResizeHandle): { horizontal: boolean; vertical: boolean } {
   const horizontal = handle === 'nw' || handle === 'w' || handle === 'sw' ||
@@ -47,7 +58,7 @@ const handleStyle: CSSProperties = {
 };
 
 /**
- * The eight resize handles around a selected chart. The overlay host is
+ * The eight resize handles around a selected chart or picture. The overlay host is
  * `pointer-events: none`, so each handle re-enables hit testing for itself; the
  * shared gesture hook owns the drag from pointerdown to release. A mousedown is
  * stopped here so the press can never fall through to the grid's cell selection
@@ -55,8 +66,9 @@ const handleStyle: CSSProperties = {
  * button: arrow keys move its edge through the same commit path, with Shift
  * taking a ten-pixel step.
  */
-export function ChartResizeHandles({ rect, onStart, onNudge }: {
+export function ChartResizeHandles({ rect, picture, onStart, onNudge }: {
   rect: ScaledChartRect;
+  picture?: boolean;
   onStart: (handle: ChartResizeHandle, event: ReactPointerEvent<HTMLElement>) => void;
   onNudge: (handle: ChartResizeHandle, dx: number, dy: number) => void;
 }) {
@@ -68,7 +80,7 @@ export function ChartResizeHandles({ rect, onStart, onNudge }: {
         axes.vertical ? 'ArrowUp ArrowDown' : null].filter(Boolean).join(' ');
       const hint: TranslationKey = axes.horizontal && axes.vertical ? 'a11y.chartResizeHintBoth'
         : axes.horizontal ? 'a11y.chartResizeHintHorizontal' : 'a11y.chartResizeHintVertical';
-      const label = t(HANDLE_LABELS[spec.handle]);
+      const label = t((picture ? PICTURE_LABELS : HANDLE_LABELS)[spec.handle]);
       return (
         <button key={spec.handle} type="button"
           data-testid="xlsx-chart-resize-handle" data-handle={spec.handle}

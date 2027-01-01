@@ -48,6 +48,9 @@ interface EngineRead {
   canRedo: boolean;
 }
 
+/** Images go into the default editor only. */
+const UNSUPPORTED_COMMANDS: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>(['insertImage', 'removeImage']);
+
 const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'zoom',
   'searchMenus',
@@ -164,6 +167,7 @@ export function createWorkerXlsxCommandBinding(
       allowHostProposals: current.allowHostProposals?.(),
       collaborative: current.collaborative(),
       selection,
+      unsupportedCommands: UNSUPPORTED_COMMANDS,
       canUndo: read?.canUndo ?? false,
       canRedo: read?.canRedo ?? false,
       pendingInput: current.coordinator.draft !== null || current.coordinator.committed.length > 0,

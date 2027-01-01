@@ -83,7 +83,8 @@ export function engineStructuralRefusal(
 /** The worker commands that change the workbook, whose refusal the banner reports as a declined edit. */
 const EDIT_COMMANDS: ReadonlySet<string> = new Set([
   'editCell', 'editCells', 'applyEdits', 'applyOps', 'patchRangeStyle', 'setNumberFormat', 'applyFormat',
-  'moveChart', 'resizeChart', 'moveRange', 'fillRange', 'undo', 'redo', 'acceptProposal', 'rejectProposal',
+  'moveChart', 'resizeChart', 'addPicture', 'movePicture', 'resizePicture', 'removePicture',
+  'moveRange', 'fillRange', 'undo', 'redo', 'acceptProposal', 'rejectProposal',
 ]);
 
 /** `applyOps` toolbar commands that read or capture rather than edit. */

@@ -308,6 +308,17 @@ describe('cell clipboard', () => {
     });
   });
 
+  test('takes a picture only where no text lies beside it', async () => {
+    const blob = new Blob(['pixels'], { type: 'image/png' });
+    const holding = (types: string[]) => ({ types, getType: async () => blob }) as unknown as ClipboardItem;
+    await withClipboard({ readText: async () => '', read: async () => [holding(['text/html', 'image/png'])] }, async () => {
+      expect(await readCellClipboard()).toEqual({ text: '', html: null, picture: blob });
+    });
+    await withClipboard({ readText: async () => '1', read: async () => [holding(['text/plain', 'image/png'])] }, async () => {
+      expect(await readCellClipboard()).toEqual({ text: '1', html: null });
+    });
+  });
+
   test('refuses oversized HTML before decoding its blob', async () => {
     let decoded = false;
     const blob = { size: 16 * 1024 * 1024 + 1, text: async () => { decoded = true; return ''; } } as Blob;
