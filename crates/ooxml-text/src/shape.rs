@@ -725,7 +725,7 @@ mod tests {
         };
         let ids = |(store, font): &(FontStore, FontId), language| -> Vec<u32> {
             let direction = ShapeDirection::Ltr;
-            shape_with_properties(store, *font, "0.", 16.0, &[], direction, language)
+            shape_with_properties(store, *font, "A0.", 16.0, &[], direction, language)
                 .unwrap()
                 .iter()
                 .map(|glyph| glyph.glyph_id)
