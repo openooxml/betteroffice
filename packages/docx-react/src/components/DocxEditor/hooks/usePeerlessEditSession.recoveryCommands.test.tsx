@@ -584,6 +584,32 @@ test('undo steps are the same again for commands without a time of their own', a
   expect(editor.text()).not.toContain(' one');
 }, 30_000);
 
+for (const checkpointed of [false, true]) for (const undone of [0, 1, 2]) test(`Delete held over two line ends and ${undone} undone: the next worker has the same steps${checkpointed ? ', after a checkpoint' : ''}`, async () => {
+  const editor = await openEditor(sample);
+  if (checkpointed) {
+    await reachCheckpoint(editor);
+    await new Promise(resolve => setTimeout(resolve, 600));
+  }
+  await editor.caret('First line');
+  const texts = [editor.text()];
+  for (let press = 0; press < 'Second line about cats'.length + 2; press += 1) {
+    await editor.send('deleteForward', {}, 300_000 + press * 33);
+    if (press === 'Second line about cats'.length) texts.unshift(editor.text());
+  }
+  texts.unshift(editor.text());
+  expect(texts.map(text => text.split('\n').slice(0, 2))).toEqual([['First lineNoted', 'Kept added'], ['First line', 'Noted'], ['First line', 'Second line about cats']]);
+  const undo = async (step: number) => {
+    await editor.send('undo');
+    expect(editor.text()).toBe(texts[step]!);
+  };
+  for (let step = 1; step <= undone; step += 1) await undo(step);
+  const before = await contents(editor);
+  expect(await editor.kill()).toBe('recovered');
+  expect(sameAs(before, await contents(editor))).toBe('same');
+  expect(editor.leftOut).toEqual([]);
+  for (let step = undone + 1; step <= 2; step += 1) await undo(step);
+}, 30_000);
+
 test('a click that lands elsewhere is put where it was, and one that cannot be is told', async () => {
   for (const strays of [undefined, 'selectPoint']) {
     const editor = await openEditor(sample, { strays });
