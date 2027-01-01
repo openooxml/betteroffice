@@ -3,6 +3,7 @@
 import { docxInputText } from '@betteroffice/shared/docxText';
 import { isEngineTrap, nativeBudgetFailure } from '@betteroffice/shared/office-session/trap';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
+import { isLockedContentRefusal } from './lockedControls';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
@@ -19,9 +20,10 @@ import { isTransferResult, type TransferResult } from '@betteroffice/shared/offi
 import { SessionFailure } from '@betteroffice/shared/office-session/types';
 import { buildCommandFrame, exactFrameBuffer, packResidentFrame } from './residentCommandFrame';
 import { createResidentCommandHost, isSelectionStepCommand } from './residentCommandHost';
-import { createResidentDocxCommandHooks } from './residentCommandActions';
+import { createResidentDocxCommandHooks, holdsWords } from './residentCommandActions';
 import { readDocxSelectionFocus, releaseResidentSelectionReads } from './residentCommandSelection';
 import { currentSelectionRange, readCommandStickyPosition } from './residentCommandAnchors';
+import { selectedShape, shapeRefusal } from './shapeDraft';
 import { projectCommandEchoContext } from './residentCommandViewProjection';
 import { EchoGlyphSources, type EchoGlyphEngine } from './residentEchoGlyphSource';
 import { echoBackgroundPage, stageCommandPresentation } from './residentCommandPresentation';
@@ -1725,7 +1727,7 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
-    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
+    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertShape' || kind === 'setShape' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
@@ -2530,6 +2532,18 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'findContentControls':
         value = session.findContentControls(request.read.query, request.read.options);
         break;
+      case 'shape': {
+        const { id, selection } = request.read;
+        try {
+          const range = id === undefined && selection ? currentSelectionRange(session, selection) : null;
+          value = session.shapeProperties(id !== undefined ? { id }
+            : selectedShape(range ? { story: range.story, ...range.start } : undefined, range ? { story: range.story, ...range.end } : undefined));
+        } catch (error) {
+          if (shapeRefusal(error) === null) throw error;
+          value = null;
+        }
+        break;
+      }
       case 'rangeHighlights':
         value = !retainedFrame || engine.version() !== request.read.expectVersion || retainedLayoutVersion !== engine.version() ||
           (request.read.expectFrameEpoch !== undefined && request.read.expectFrameEpoch !== retainedFrame.frameEpoch) ||
@@ -2742,9 +2756,11 @@ async function handle(request: ScheduledRequest): Promise<void> {
       }
       case 'stickyAnchors': {
         const currentSession = session;
-        value = request.read.locs.map((loc) => {
+        const { locs, words } = request.read;
+        value = locs.map((loc, index) => {
           try {
-            return readCommandStickyPosition(currentSession, loc);
+            const held = words?.[index];
+            return held && !holdsWords(currentSession, loc, held) ? null : readCommandStickyPosition(currentSession, loc);
           } catch {
             return null;
           }
@@ -3062,9 +3078,9 @@ async function handle(request: ScheduledRequest): Promise<void> {
       id: request.id,
       ok: false,
       error: message,
-      // A write into a table cell with no story is refused before the engine changes anything.
+      // A write into a table cell with no story or into locked contents is refused before the engine changes anything.
       residentUnavailable: message.includes('resident input state is not ready') ||
-        (pendingUpdates.length === 0 && isCellHasNoStoryRefusal(error)),
+        (pendingUpdates.length === 0 && (isCellHasNoStoryRefusal(error) || isLockedContentRefusal(error))),
       // The edit committed here but never reached the host: this replica is
       // no longer the host's, so the host must replace it.
       ...(pendingUpdates.length > 0 ? { terminal: true } : {}),

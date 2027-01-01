@@ -909,8 +909,8 @@ test('dots review keeps revisions out of the sidebar, preserves comment space an
   h.controller.dispose();
 });
 
-for (const reason of ['unknown-revision', 'stale-version'] as const) {
-  test(`accepting everything ${reason === 'unknown-revision' ? 'goes on after a change that an earlier one took along' : 'stops at a change it cannot accept and says so'}`, async () => {
+for (const reason of ['unknown-revision', 'stale-version', 'another listed behind it', 'a list that cannot be read'] as const) {
+  test(`accepting everything ${{ 'unknown-revision': 'goes on after a change that an earlier one took along', 'stale-version': 'stops at a change it cannot accept and says so', 'another listed behind it': 'takes a change of the file that is listed once the one around it is accepted, and none just made', 'a list that cannot be read': 'accepts the proposals of an agent when the changes left cannot be listed' }[reason]}`, async () => {
     const h = proposalHost();
     await h.submit('propose', { proposals: inputs }, {}).ack;
     h.binding.viewStore.getSnapshot().geometry!.pages = [0, 1].map(pageIndex => ({
@@ -920,20 +920,31 @@ for (const reason of ['unknown-revision', 'stale-version'] as const) {
     const base = await h.readAt({ kind: 'reviewSnapshot', expectPreviewVersion: h.snapshot().previewVersion }, h.snapshot().version) as { value: yrs.DocxReviewSnapshot };
     const changes = [7, 8, 9].map(id => ({ revisionId: String(id), kind: 'deletion', story: 'body', author: 'Editor', date: '2026-10-01T09:00:00Z', preview: `Change ${id}`,
       range: { story: 'body', start: { paraId: 'p0', offset: id }, end: { paraId: 'p0', offset: id + 1 } } }));
+    let behind: typeof changes = [], typed = 2;
     const revisionGeometry = Object.fromEntries([7, 8, 9].map(id => [id, [{ pageIndex: 0, x: id * 10, y: 40, width: 8, height: 12 }]]));
     const sidebar = { comments: [], revisions: [...base.value.revisions, ...changes].map(({ revisionId }, position) => ({ key: `revision-${frameRender.yrsIdToNumericId(revisionId)}`, start: { story: 'body', position } })), trackedChanges: {
       entries: [7, 8, 9].map(id => ({ revisionId: id, type: 'deletion', text: `Change ${id}`, author: 'Editor', from: id, to: id + 1 })), commentToRevision: [] } };
     const readAt = spyOn(yrs.ResidentEngineWorkerClient.prototype, 'documentReadAt').mockImplementation((async (request: { kind: string; expectPreviewVersion?: number }, version: string) => {
       if (request.kind === 'sidebar') return { status: 'ok', version, value: sidebar };
       if (request.kind !== 'reviewSnapshot') return h.readAt(request, version);
+      if (behind.length && reason === 'a list that cannot be read' && request.expectPreviewVersion === undefined) return { status: 'ok', version, value: null };
+      // Somebody types while the list is read again.
+      if (behind.length && reason === 'another listed behind it' && typed > 0) {
+        typed -= 1;
+        return typed > 0 ? { status: 'ok', version, value: null } : { status: 'superseded', version };
+      }
       const live = await h.readAt(request, h.snapshot().version) as { value?: yrs.DocxReviewSnapshot | null };
       const value = live.value ?? (request.expectPreviewVersion === undefined ? base.value : null);
-      return { status: 'ok', version, value: value && { ...value, revisions: [...value.revisions, ...changes], revisionGeometry } };
+      return { status: 'ok', version, value: value && { ...value, revisions: [...value.revisions, ...changes, ...behind], revisionGeometry } };
     }) as never);
     restorers.push(() => readAt.mockRestore(), () => h.controller.dispose());
     const submit = h.submit.getMockImplementation()!;
     h.submit.mockImplementation((kind, payload, metadata) => {
       const ticket = submit(kind, payload, metadata);
+      if (reason === 'another listed behind it' || reason === 'a list that cannot be read') {
+        if (kind === 'acceptRevision' && (payload as { revisionId: string }).revisionId === '9') behind = ['10', '77:1'].map(revisionId => ({ ...changes[2]!, revisionId }));
+        return ticket;
+      }
       return kind === 'acceptRevision' && (payload as { revisionId: string }).revisionId === '8'
         ? { ...ticket, ack: ticket.ack.then(outcome => ({ ...outcome, status: 'refused' as const, reason })) } : ticket;
     });
@@ -945,9 +956,11 @@ for (const reason of ['unknown-revision', 'stale-version'] as const) {
     await waitFor(() => expect(view.container.querySelectorAll('.docx-review-dot')).toHaveLength(7));
     fireEvent.click(view.getByRole('button', { name: 'Accept all changes' }));
     const sent = () => h.submit.mock.calls.filter(call => call[0] === 'acceptRevision').map(call => (call[1] as { revisionId: string }).revisionId);
-    if (reason === 'unknown-revision') {
-      await waitFor(() => expect([errors, ...h.snapshot().proposals.map(proposal => proposal.state)]).toEqual([[], ...inputs.map(() => 'accepted' as const)]));
-      expect(sent()).toEqual(['7', '8', '9']);
+    if (reason !== 'stale-version') {
+      await waitFor(() => expect(h.snapshot().proposals.map(proposal => proposal.state)).toEqual(inputs.map(() => 'accepted' as const)));
+      await act(async () => { h.present(); });
+      await waitFor(() => expect(errors).toEqual(reason === 'a list that cannot be read' ? ['The changes that are left could not be listed.'] : []));
+      expect(sent()).toEqual(reason === 'another listed behind it' ? ['7', '8', '9', '10'] : ['7', '8', '9']);
     } else {
       await waitFor(() => expect(errors).toEqual(['stale-version']));
       expect(sent()).toEqual(['7', '8']);

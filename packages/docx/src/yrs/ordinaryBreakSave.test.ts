@@ -1,11 +1,11 @@
-import { afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
-import * as rustWriter from '../docx/rustSaveWriter';
 import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import type { Document } from '../types/document';
+import { type EditorSaveRecord, saveEditorDocument } from './editorSave';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
 import { yrsToDocument } from './yrsToDocument';
 
@@ -50,7 +50,25 @@ async function opened(bytes: Uint8Array): Promise<YrsSession> {
  * `-` a hyphen that does not break, `F` a field, `i(` a suggestion.
  */
 async function saved(session: YrsSession): Promise<string> {
-  const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+  return savedLines((await saveYrsDocx(session, { updateModifiedDate: false })).bytes);
+}
+
+/** The saved lines after each of `steps`, as the editor saves: from the document of the save before. */
+async function savedByEditor(session: YrsSession, steps: ReadonlyArray<() => unknown>): Promise<string[]> {
+  const record: EditorSaveRecord = { full: false };
+  const lines: string[] = [];
+  let document = session.materializeDocx()!;
+  for (const step of steps) {
+    session.addUndoBoundary();
+    step();
+    document = yrsToDocument(session, document);
+    document.originalBuffer = await saveEditorDocument(session, document, [], record);
+    lines.push(savedLines(new Uint8Array(document.originalBuffer)));
+  }
+  return lines;
+}
+
+function savedLines(bytes: Uint8Array): string {
   const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
   const tokens = /<w:t(?: [^>]*)?>([^<]*)<|(<\/w:p>|<w:br w:type="page"\/>|<w:br w:type="column"\/>|<w:br\/>|<w:tab\/>|<w:noBreakHyphen\/>|<\/w:fldSimple>|<w:ins [^>]*>|<\/w:ins>)/g;
   const signs: Record<string, string> = {
@@ -190,21 +208,21 @@ describe('a break that went from a line with the same words, or came to it', () 
   const GLOW = '<w14:glow w14:rad="63500"><w14:srgbClr w14:val="FF0000"/></w14:glow>';
   const field = (data: string, code: string) => run(`<w:fldChar w:fldCharType="begin">${data}</w:fldChar>`) +
     run(`<w:instrText xml:space="preserve"> ${code} </w:instrText>`) + run('<w:fldChar w:fldCharType="separate"/>') + t('(1)') + run('<w:fldChar w:fldCharType="end"/>');
-  for (const [name, stays, held, thing, mark = ''] of [
-    ['a smart tag', true, '<w:smartTag w:uri="urn:x" w:element="place">', `<w:smartTag w:uri="urn:x" w:element="place">${t('Xy')}</w:smartTag>`],
-    ['custom XML', true, '<w:customXml w:uri="urn:x" w:element="name">', `<w:customXml w:uri="urn:x" w:element="name">${t('Xy')}</w:customXml>`],
-    ['the data of a citation', false, '<w:fldData xml:space="preserve">PEVuZE5vdGU+</w:fldData>', field('<w:fldData xml:space="preserve">PEVuZE5vdGU+</w:fldData>', 'ADDIN EN.CITE')],
-    ['a text effect', true, GLOW, run(`<w:rPr>${GLOW}</w:rPr><w:t>Xy</w:t>`)],
-    ['a position tab', true, '<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>', run('<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>')],
-    ['a line break that clears', false, '<w:br w:type="textWrapping" w:clear="all"/>', run('<w:br w:type="textWrapping" w:clear="all"/>') + t('Xy')],
-    ['an effect that its mark has too', true, `<w:r><w:rPr>${GLOW}</w:rPr><w:t>Xy</w:t></w:r>`, run(`<w:rPr>${GLOW}</w:rPr><w:t>Xy</w:t>`), `<w:pPr><w:rPr>${GLOW}</w:rPr></w:pPr>`],
-  ] as const) it(`does not cost its line ${name} when it is deleted, and ${stays ? 'stays for it' : 'goes'}`, async () => {
+  for (const [name, held, thing, mark = ''] of [
+    ['a smart tag', '<w:smartTag w:uri="urn:x" w:element="place">', `<w:smartTag w:uri="urn:x" w:element="place">${t('Xy')}</w:smartTag>`],
+    ['custom XML', '<w:customXml w:uri="urn:x" w:element="name">', `<w:customXml w:uri="urn:x" w:element="name">${t('Xy')}</w:customXml>`],
+    ['the data of a citation', '<w:fldData xml:space="preserve">PEVuZE5vdGU+</w:fldData>', field('<w:fldData xml:space="preserve">PEVuZE5vdGU+</w:fldData>', 'ADDIN EN.CITE')],
+    ['a text effect', GLOW, run(`<w:rPr>${GLOW}</w:rPr><w:t>Xy</w:t>`)],
+    ['a position tab', '<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>', run('<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>')],
+    ['a line break that clears', '<w:br w:type="textWrapping" w:clear="all"/>', run('<w:br w:type="textWrapping" w:clear="all"/>') + t('Xy')],
+    ['an effect that its mark has too', `<w:r><w:rPr>${GLOW}</w:rPr><w:t>Xy</w:t></w:r>`, run(`<w:rPr>${GLOW}</w:rPr><w:t>Xy</w:t>`), `<w:pPr><w:rPr>${GLOW}</w:rPr></w:pPr>`],
+  ] as const) it(`goes when it is deleted and does not cost its line ${name}`, async () => {
     const session = await opened(docx(mark + t('ab') + thing + PAGE + t('ef')));
     session.deleteRange({ story: 'body', start: { paraId: NEXT, offset: 0 }, end: { paraId: NEXT, offset: 1 } });
     const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
     const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
     expect(xml).toContain(held);
-    expect(xml.includes(PAGE)).toBe(stays);
+    expect(xml).not.toContain(PAGE);
   });
 
   it('is not written any more when it is deleted in a line of several runs with a spelling mark', async () => {
@@ -228,6 +246,22 @@ describe('a break that went from a line with the same words, or came to it', () 
     expect(await saved(session)).toBe('abcd|Next|');
   });
 
+  for (const [where, end] of [['', ''], [' that ends a section', '<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>']] as const) {
+    for (const [name, slots] of [
+      ['one theme font', 'w:ascii="Lato" w:eastAsiaTheme="minorHAnsi"'],
+      ['theme fonts', 'w:asciiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia" w:hAnsiTheme="minorHAnsi" w:cstheme="minorBidi"'],
+    ] as const) it(`stays deleted when its line, with ${name}, is joined with the next one${where}, and that is undone`, async () => {
+      const own = run(`<w:rPr><w:rFonts ${slots}/></w:rPr><w:t>ab</w:t>`) + PAGE;
+      const session = await opened(docx(`${own}</w:p><w:p w14:paraId="1A2B3C05">${end}${t('cd')}`));
+      expect(await savedByEditor(session, [
+        () => session.deleteRange({ story: 'body', start: { paraId: '1A2B3C05', offset: 0 }, end: { paraId: '1A2B3C05', offset: 1 } }),
+        () => session.mergeParagraphs('body', OWN),
+        () => session.undo(),
+        () => typeAt(session, '1A2B3C09', 4, 'q'),
+      ])).toEqual(['ab|cd|Next|', 'abcd|Next|', 'ab|cd|Next|', 'ab|cd|Next|Lastq|']);
+    });
+  }
+
   it('is not written any more when it is deleted beside a table with one', async () => {
     const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p>${PAGE}</w:p></w:tc></w:tr></w:tbl>`;
     const session = await opened(docx(`${t('cell')}</w:p>${table}<w:p w14:paraId="1A2B3C05">${t('ab') + PAGE + t('cd')}`));
@@ -235,12 +269,12 @@ describe('a break that went from a line with the same words, or came to it', () 
     expect(await saved(session)).toBe('cell|#|abcd|Next|');
   });
 
-  it('is not written behind a table it stood in front of, and a letter in its line loses it', async () => {
+  it('stays in front of a table when somebody types in its line', async () => {
     const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:p>${t('cell')}</w:p></w:tc></w:tr></w:tbl>`;
     const marked = `<w:bookmarkStart w:id="7" w:name="here"/>${t('behind')}<w:bookmarkEnd w:id="7"/>`;
     const session = await opened(docx(`${PAGE}</w:p>${table}<w:p w14:paraId="1A2B3C05">${marked}`));
     typeAt(session, OWN, 0, 'q');
-    expect(await saved(session)).toBe('q|cell|behind|Next|');
+    expect(await saved(session)).toBe('q#|cell|behind|Next|');
   });
 
   it('does not come back from a suggestion that is rejected', async () => {
@@ -250,11 +284,11 @@ describe('a break that went from a line with the same words, or came to it', () 
     expect(await saved(session)).not.toContain('#');
   });
 
-  it('is written in front of a line that opens with one, in a file whose lines have no ids', async () => {
+  it('stays behind the words its line is joined to, in a file whose lines have no ids', async () => {
     const session = await opened(docx([t('Title'), PAGE, PAGE + t('Third')].join('</w:p><w:p>'), false, false));
     session.mergeParagraphs('body', session.paragraphs('body')[1]!.paraId);
     session.insertPageBreak({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: 0 });
-    expect(await saved(session)).toBe('Title|##Third|Next|#');
+    expect(await saved(session)).toBe('Title#|#Third|Next|#');
   });
 
   for (const [mark, close] of [['#', PAGE], ['%', COLUMN]] as const) {
@@ -280,13 +314,22 @@ describe('a break that went from a line with the same words, or came to it', () 
       expect(await saved(session)).toBe(`#ab~cd${mark}|Next|#`);
     });
 
-    it(`stays in a line that nobody edited when the next one goes and another one reads the same: ${mark}`, async () => {
+    it(`of a line that is deleted stands in front of the next one, which keeps its own: ${mark}`, async () => {
       const alike = (close: string) => t('A') + run('<w:br/>') + close + t('B');
       const other = close === PAGE ? COLUMN : PAGE;
       const session = await opened(docx([alike(other), alike(other), alike(close)].join('</w:p><w:p w14:paraId="1A2B3C05">')
         .replace('1A2B3C05', '1A2B3C04')));
       session.deleteRange({ story: 'body', start: { paraId: '1A2B3C04', offset: 0 }, end: { paraId: '1A2B3C05', offset: 0 } });
-      expect(await saved(session)).toBe(`A~${mark === '#' ? '%' : '#'}B|A~B|${mark}Next|`);
+      expect(await saved(session)).toBe(`A~B|${mark === '#' ? '%' : '#'}A~${mark}B|Next|`);
+    });
+
+    it(`goes with its line when the line is deleted from its first word to that of the next one: ${mark}`, async () => {
+      const alike = (close: string) => t('A') + run('<w:br/>') + close + t('B');
+      const other = close === PAGE ? COLUMN : PAGE;
+      const session = await opened(docx([alike(other), alike(other), alike(close)].join('</w:p><w:p w14:paraId="1A2B3C05">')
+        .replace('1A2B3C05', '1A2B3C04')));
+      session.deleteRange({ story: 'body', start: { paraId: '1A2B3C04', offset: 1 }, end: { paraId: '1A2B3C05', offset: 1 } });
+      expect(await saved(session)).toBe(`A~${mark === '#' ? '%' : '#'}B|A~${mark}B|Next|`);
     });
   }
 });
@@ -364,30 +407,12 @@ describe('a break in a line that nobody edited, when another one is deleted', ()
     expect(await saved(session)).toContain('|~cat#dog|');
   });
 
-  it('is not held back by another one that stays lost', async () => {
+  it('stays when the one in front goes and another line is edited', async () => {
     const session = await opened(docx([t('ab') + SOFT + t('cd') + PAGE, t('ab') + PAGE, t('x') + SOFT + t('cat') + COLUMN + t('dog'), LINK + PAGE + t('dog')]
       .map((inner, index) => index === 0 ? inner : `</w:p><w:p w14:paraId="1A2B3C1${index}">${inner}`).join('')));
     removed(session, '1A2B3C12');
     removed(session, OWN);
-    expect(await saved(session)).toBe('b~cd#|ab|x~catdog|Go1F#dog|Next|');
-  });
-
-  it('does not fail the save when the file cannot be written a second time', async () => {
-    const session = await opened(docx(t('ab') + PAGE + t('cd')));
-    removed(session, NEXT);
-    const write = rustWriter.writeDocumentWithRustOrdinals;
-    let writes = 0;
-    const writer = spyOn(rustWriter, 'writeDocumentWithRustOrdinals').mockImplementation(async (...all) => {
-      writes += 1;
-      if (writes === 2) throw new Error('planted');
-      return write(...all);
-    });
-    try {
-      expect(await saved(session)).toBe('ab#cd|Next|');
-      expect(writes).toBe(2);
-    } finally {
-      writer.mockRestore();
-    }
+    expect(await saved(session)).toBe('b~cd#|ab|x~cat%dog|Go1F#dog|Next|');
   });
 });
 

@@ -1,4 +1,5 @@
 import { connectorHit, containsConnector } from '@betteroffice/shared/bentConnectorHit';
+import { letterPosition, mixedLetters } from '@betteroffice/shared/pptxLineLetters';
 import type {
   DeckSnapshot,
   ShapeRect,
@@ -18,6 +19,9 @@ export interface SlidePoint {
 export interface TextPointLocation {
   position: number;
   lineIndex: number;
+  /** In a line of two writing directions: the letter the point is on, and whether the position is behind it. */
+  letter?: number;
+  behind?: boolean;
 }
 
 export type HoverTarget = 'text' | 'shape';
@@ -259,7 +263,8 @@ export function textLocationAtPoint(
       Math.abs(candidate.x - local.x) < Math.abs(nearest.x - local.x) ? candidate : nearest,
     firstCaret
   );
-  return { position: caret.position, lineIndex };
+  const on = letterPosition(mixedLetters(line) ?? [], local.x);
+  return on ? { ...on, lineIndex } : { position: caret.position, lineIndex };
 }
 
 /** Mirrors the engine's `hitTest`, which resolves text only where a caret can

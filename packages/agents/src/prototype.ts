@@ -58,8 +58,8 @@ export abstract class PrototypeDocument<Change, Step> {
   protected constructor(maxEdits?: number) { this.maxEdits = editLimit(maxEdits); }
   private readonly proposals = new Map<string, { value: AgentProposal<Change>; steps: Step[]; engineId?: string }>();
   private readonly cursors = new Map<string, { signature: string; version: string; offset: number; remaining?: string[] }>();
-  private nextId = 1;
-  protected readonly prefix = crypto.randomUUID();
+  protected nextId = 1;
+  protected readonly prefix = crypto.randomUUID().slice(0, 8);
   protected closed = false;
   abstract readonly format: 'xlsx' | 'pptx';
   abstract readonly name: string;
@@ -94,7 +94,7 @@ export abstract class PrototypeDocument<Change, Step> {
       if (old) this.proposals.delete(old[0]);
       else throw new DocumentToolError('PROPOSAL_LIMIT', 'Reject or discard a proposal before staging more than 64.');
     }
-    const value: AgentProposal<Change> = { id: `proposal${this.nextId++}`, author: input.author, note: input.note ?? '', status: 'pending', version, changes, stale: false };
+    const value: AgentProposal<Change> = { id: `${this.prefix}:proposal${this.nextId++}`, author: input.author, note: input.note ?? '', status: 'pending', version, changes, stale: false };
     const engineId = this.createProposal(value, steps);
     this.proposals.set(value.id, { value: structuredClone(value), steps: structuredClone(steps), engineId });
     return value;

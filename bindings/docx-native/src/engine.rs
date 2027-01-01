@@ -2690,6 +2690,22 @@ impl EditSession {
         Ok(self.document(env)?.content_locked(&story))
     }
 
+    #[napi(catch_unwind, js_name = "open_parts")]
+    pub fn open_parts(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .open_parts_json(&story, (&start_para, start_offset), (&end_para, end_offset))
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "header_footer_aliases_json")]
     pub fn header_footer_aliases_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
@@ -2799,6 +2815,35 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .insert_section_break(&story, &para_id, offset, &break_type)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "insert_shape")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_shape(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+        shape_json: String,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .insert_shape(
+                &story,
+                &start_para,
+                start_offset,
+                &end_para,
+                end_offset,
+                &shape_json,
+                author_name,
+                author_date,
+            )
             .map_err(|error| map_error(env, error))
     }
 
@@ -3855,6 +3900,51 @@ impl EditSession {
         let _call = EngineCall::new(env);
         self.document(env)?
             .set_image_geometry(&embed_id, &geometry_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "set_shape")]
+    pub fn set_shape(&self, env: Env, shape_id: String, change_json: String) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_shape(&shape_id, &change_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "set_shape_at")]
+    pub fn set_shape_at(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+        offset: u32,
+        change_json: String,
+    ) -> Result<()> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .set_shape_at(&story, &para_id, offset, &change_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "shape_properties")]
+    pub fn shape_properties(&self, env: Env, shape_id: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .shape_properties(&shape_id)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "shape_properties_at")]
+    pub fn shape_properties_at(
+        &self,
+        env: Env,
+        story: String,
+        para_id: String,
+        offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .shape_properties_at(&story, &para_id, offset)
             .map_err(|error| map_error(env, error))
     }
 

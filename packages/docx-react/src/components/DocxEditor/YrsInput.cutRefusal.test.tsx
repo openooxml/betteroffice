@@ -37,10 +37,10 @@ afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
 
-async function mount() {
+async function mount(body = BODY) {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
-  zip.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body>${BODY}<w:sectPr><w:cols w:num="2" w:space="720"/></w:sectPr></w:body></w:document>`);
+  zip.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body>${body}<w:sectPr><w:cols w:num="2" w:space="720"/></w:sectPr></w:body></w:document>`);
   const session = await createYrsSession();
   sessions.push(session);
   session.openDocx(await zip.generateAsync({ type: 'uint8array' }), true);
@@ -150,4 +150,31 @@ test('a Shift+Delete over a range with no clipboard available deletes nothing', 
   expect(session.storySegments('body')).toEqual(before);
   expect(written).toEqual([]);
   expect(refusals).toEqual([]);
+});
+
+test('a cut in locked contents copies the words, keeps them and throws nothing, and the next cut elsewhere goes on', async () => {
+  const { session, textarea, flush } = await mount('<w:p><w:r><w:t>Before</w:t></w:r></w:p>' +
+    '<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Locked</w:t></w:r></w:p></w:sdtContent></w:sdt>');
+  const cut = async (text: string): Promise<string> => {
+    const story = session.storyIds().find(id => session.paragraphs(id).some(paragraph => paragraph.text === text))!;
+    const at = { story, paraId: session.paragraphs(story).find(paragraph => paragraph.text === text)!.paraId };
+    session.setSelection({ ...at, offset: 0 }, { ...at, offset: 2 });
+    let copied = '';
+    fireEvent.cut(textarea, { clipboardData: { clearData: () => {}, setData: (type: string, value: string) => { if (type === 'text/plain') copied = value; } } });
+    await flush();
+    return copied;
+  };
+  const words = () => session.storyIds().flatMap(id => session.paragraphs(id).map(paragraph => paragraph.text)).filter(Boolean).sort();
+  const thrown: unknown[] = [];
+  const onError = (event: ErrorEvent) => { thrown.push(event.error); event.preventDefault(); };
+  window.addEventListener('error', onError);
+  try {
+    expect(await cut('Locked')).toBe('Lo');
+    expect(words()).toEqual(['Before', 'Locked']);
+    expect(await cut('Before')).toBe('Be');
+    expect(words()).toEqual(['Locked', 'fore']);
+    expect(thrown).toEqual([]);
+  } finally {
+    window.removeEventListener('error', onError);
+  }
 });

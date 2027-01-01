@@ -225,7 +225,8 @@ export function preflightTableCommand(
   if (command.kind === 'setTableProperties' && command.payload.op !== 'patch') {
     const data = engine.tablePayload(resolved.table.story, resolved.table.tableIndex) as TablePayload | null;
     if (!data || isUnavailableTablePayload(data)) return { reason: 'invalid-cell-target' };
-    const range = wholeCellRange(tableAnchors(data).anchors, resolved.range);
+    const { anchors } = tableAnchors(data);
+    const range = wholeCellRange(anchors, resolved.range);
     if (command.payload.op === 'equalRows') {
       const [first, last] = sharedSpan(range, 'row', data.rows.length);
       const heights = engine.equalRowHeights(resolved.table, first, last);
@@ -242,7 +243,7 @@ export function preflightTableCommand(
     if (shown === null) return { reason: 'unsupported-table-columns' };
     const widths = columns && shown && changedColumnWidths(data, range, columns, shown);
     if (widths && 'reason' in widths) return widths;
-    const rowFormats = rows && [[Math.min(range.anchor.row, range.head.row), Math.max(range.anchor.row, range.head.row), rows] as const];
+    const rowFormats = rows && [[range.anchor.row, lastStartingRow(anchors, range), rows] as const];
     return { target: { ...resolved, near: null, ...widths, ...(rowFormats ? { rowFormats } : {}) } };
   }
   const removes = command.kind === 'deleteTable' || command.kind === 'deleteTableRow' || command.kind === 'deleteTableColumn';
@@ -288,6 +289,11 @@ function sortedOrder(
     ? order : 'range-across-rows';
 }
 
+/** @internal The last row a cell of `range` starts in. Word gives no height to the rows below it and leaves their page breaks alone. */
+export function lastStartingRow(anchors: readonly TableCellAnchor[], range: YrsTableRange): number {
+  return Math.max(range.anchor.row, ...cellsInRange(anchors, range).map(({ row }) => row));
+}
+
 function liveAnchors(engine: DocxWorkerCommandEngine, at: YrsCellLoc) {
   const payload = engine.tablePayload(at.story, at.tableIndex) as TablePayload | null;
   return payload && !isUnavailableTablePayload(payload) && Array.isArray(payload.rows)
@@ -301,9 +307,17 @@ function coveringAnchor(anchors: readonly TableCellAnchor[], at: YrsCellLoc): Ta
     anchor.column <= at.column && at.column < anchor.column + anchor.colspan) ?? null;
 }
 
-/** @internal `range` widened to hold whole every cell it touches, as the engine widens it. One slot stays one slot. */
+/**
+ * @internal `range` widened to hold whole every cell it touches, as the engine widens it. One slot
+ * stays in its row and takes every column of its cell: Word gives a width to all of them and a
+ * height to the first row alone.
+ */
 export function wholeCellRange(anchors: readonly TableCellAnchor[], range: YrsTableRange): YrsTableRange {
-  if (range.anchor.row === range.head.row && range.anchor.column === range.head.column) return range;
+  if (range.anchor.row === range.head.row && range.anchor.column === range.head.column) {
+    const cell = coveringAnchor(anchors, range.anchor);
+    return !cell ? range : { anchor: { ...range.anchor, column: cell.column },
+      head: { ...range.head, column: cell.column + cell.colspan - 1 } };
+  }
   let top = Math.min(range.anchor.row, range.head.row);
   let bottom = Math.max(range.anchor.row, range.head.row) + 1;
   let left = Math.min(range.anchor.column, range.head.column);

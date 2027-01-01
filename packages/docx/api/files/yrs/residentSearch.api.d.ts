@@ -7,6 +7,8 @@ export interface ResidentSearchMatch {
     story: string;
     paraId: string;
     start: number;
+    /** The words found, as they stand in the document. */
+    text: string;
     displayFrom: number;
     displayTo: number;
 }

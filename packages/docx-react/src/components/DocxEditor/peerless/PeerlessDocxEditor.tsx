@@ -38,6 +38,7 @@ import { createDocxPluginHost, type DocxPluginHost } from '../../../plugins/crea
 import { usePluginReservations } from '../../../plugins/reservations';
 import { DocxCommandProvider } from '../../../commands/DocxCommandProvider';
 import { DocxEditorShell } from '../DocxEditorShell';
+import { tellOutcome } from '../../commandNotice';
 import { tellRefusedReview } from '../../reviewNotice';
 import { DocxEditorToolbar } from '../DocxEditorToolbar';
 import { EditorChromeContext } from '../../EditorToolbarContext';
@@ -1212,6 +1213,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     source, openConnection, recovery: workerCollaboration.openOptions ? undefined : recovery, canvasForPage, prepareGeometry, rescaleGeometry, onError: reportError,
     onRecoverableError: error => { controller.stalled(error); reportRecoverableError(error); },
     onLeftOut: () => { toast(t('errors.changesNotRestored')); },
+    onOutcome: (kind, outcome) => tellOutcome(kind, outcome, t),
   } : null, [source, openConnection, recovery, workerCollaboration.openOptions, canvasForPage, prepareGeometry, rescaleGeometry, reportError, reportRecoverableError, controller, t]);
   useEffect(() => {
     if (shellState.status !== 'ready' || !previewJob) return;
@@ -1568,13 +1570,35 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const nativeIds = new Map(snapshot?.revisions.map(revision => [yrsIdToNumericId(revision.revisionId), revision.revisionId]));
       const revisions = shown.filter(item => !item.review!.proposalId);
       const unresolved = revisions.filter(item => !reviewRevisionIds(item.review!.change).some(id => nativeIds.has(id)));
+      const settled = (result: DocxCommandResult) => {
+        // One decision can take a later one along, such as the rows of a deleted table.
+        if (!result.ok && result.failure.code !== 'revision-not-found') throw new Error(result.failure.message);
+      };
       for (const id of new Set(revisions.flatMap(item => reviewRevisionIds(item.review!.change)))) {
         const revisionId = nativeIds.get(id);
-        if (revisionId) {
-          const result = await controller.commands.store.execute('reviewAccept', { revisionId });
-          // One decision can take a later one along, such as the rows of a deleted table.
-          if (!result.ok && result.failure.code !== 'revision-not-found') throw new Error(result.failure.message);
+        if (revisionId) settled(await controller.commands.store.execute('reviewAccept', { revisionId }));
+      }
+      // What somebody else wrote in a new fraction of an equation is listed once that one is accepted,
+      // before the list on the page shows it. A change of the file has a plain number, one just made
+      // in an editor has not. A list read while somebody types is read again, and one that cannot be
+      // read is told once the proposals are accepted.
+      const known = new Set(snapshot?.revisions.map(revision => revision.revisionId));
+      let unread: unknown;
+      for (let more = revisions.length > 0, tries = 0; more;) {
+        const listed = await controller.query<'reviewSnapshot'>({ kind: 'reviewSnapshot' }, { selectionIndependent: true })
+          .catch(error => { unread = error; });
+        if (!listed?.value) {
+          more = (tries += 1) < 10;
+          if (!more) unread ??= new Error('The changes that are left could not be listed.');
+          continue;
         }
+        unread = undefined;
+        const next = listed.value.revisions.filter(({ revisionId }) => /^\d+$/.test(revisionId) && !known.has(revisionId));
+        for (const { revisionId } of next) {
+          known.add(revisionId);
+          settled(await controller.submit({ kind: 'acceptRevision', payload: { revisionId } }));
+        }
+        more = next.length > 0;
       }
       const proposals = [...new Set(shown.flatMap(item => item.review!.proposalId ? [item.review!.proposalId] : []))];
       if (proposals.length) {
@@ -1584,6 +1608,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         if (!result.ok) throw new Error(result.failure.message ?? result.failure.code);
       }
       if (unresolved.length) throw new Error(`Accept all could not resolve revisions ${unresolved.map(item => item.review!.change.revisionId).join(', ')}`);
+      if (unread) throw unread;
     })().catch(reportRecoverableError);
   }, [reviewItems, controller, reportRecoverableError]);
   const showOutlineButton = props.showOutlineButton ?? true;

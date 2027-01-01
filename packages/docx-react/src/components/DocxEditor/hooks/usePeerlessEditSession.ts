@@ -18,7 +18,7 @@ import { coalesceInputDrafts, holdInputForCoalescing } from '../peerless/inputCo
 import type { Document } from '@betteroffice/docx/types/document';
 import { createInputAdmission, type PeerlessInputAdmission } from '../peerless/inputAdmission';
 import { createPeerlessViewStore, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewStore } from '../peerless/viewStore';
-import type { CommandTicket } from '@betteroffice/shared/office-session/commands/types';
+import type { CommandTicket, TicketOutcome } from '@betteroffice/shared/office-session/commands/types';
 import { useDocumentEffect } from '@betteroffice/shared/documentEffect';
 
 const MAX_DEFERRED_COMMANDS = 32;
@@ -52,6 +52,8 @@ export interface UsePeerlessEditSessionOptions {
   onLeftOut?(typed: string, more: boolean): void;
   /** Failures the editor survives, such as pages that cannot be painted until the viewport or zoom changes. */
   onRecoverableError?(error: Error): void;
+  /** What became of a command of this kind, whoever gave it. */
+  onOutcome?(kind: string, outcome: TicketOutcome): void;
 }
 
 /** @internal */
@@ -346,6 +348,7 @@ export function usePeerlessEditSession(
           const ticket = submit(kind, payload, options);
           submitted++;
           if (kind === 'replacePasteFragment') trackPasteChoice(ticket.ack);
+          void ticket.ack.then(outcome => { if (!controller.signal.aborted) callbacks.current.onOutcome?.(kind, outcome); }, () => {});
           return ticket;
         };
         const admission = createInputAdmission({ session, viewStore, echoPainter, onDeferredPasteChoice: trackPasteChoice, page: () => page,

@@ -6,10 +6,13 @@ import type { PipeOutputBatch } from '@betteroffice/shared/collaboration-pipe/pr
 import type { MethodPolicies, SessionState } from '@betteroffice/shared/office-session';
 import type { Direction, SelectionData } from '../selection/types';
 import type { DisplayList, Rect } from '../display-list/types';
+import type { PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
 import type { XlsxPngFont, XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
 
 /** PNG options a session call carries; an abort signal stays on the caller's side. */
-export type WorkbookPngOptions = Omit<XlsxPngOptions, 'signal'>;
+export type WorkbookPngOptions = Omit<XlsxPngOptions, 'signal' | 'onDiagnostic'>;
+/** A PNG, with the pictures it leaves out if there are any. */
+export type WorkbookPngReply = ArrayBuffer | { png: ArrayBuffer; diagnostic: PngPictureUnavailableDiagnostic };
 import type { AwarenessPeer, CollaborationUpdateOrigin } from '../collaboration/types';
 import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxStructuredContent } from '../exports';
 import type {
@@ -212,7 +215,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   calculationStatus(): CalculationStatus;
   /** The image part an `image` draw command names by `assetId`. */
   mediaBytes(assetId: string): ArrayBuffer;
-  renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): ArrayBuffer;
+  renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): WorkbookPngReply;
   /**
    * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
    * @internal

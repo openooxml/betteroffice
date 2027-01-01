@@ -12,6 +12,8 @@ export interface ResidentSearchMatch {
   story: string;
   paraId: string;
   start: number;
+  /** The words found, as they stand in the document. */
+  text: string;
   displayFrom: number;
   displayTo: number;
 }
@@ -73,7 +75,7 @@ export function readResidentSearch(
     const displayTo = positionFor({ ...loc, offset: hit.end });
     if (displayFrom == null || displayTo == null || displayFrom >= displayTo) continue;
     matches.push({
-      story: hit.story, paraId: hit.paraId, start: hit.start, displayFrom, displayTo,
+      story: hit.story, paraId: hit.paraId, start: hit.start, text: hit.text, displayFrom, displayTo,
     });
   }
   matches.sort((a, b) => a.displayFrom - b.displayFrom);

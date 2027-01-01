@@ -1,6 +1,7 @@
 import { useImperativeHandle, useMemo, useRef } from 'react';
 import type { Comment } from '@betteroffice/docx/types/content';
 import type { Document } from '@betteroffice/docx/types/document';
+import { selectedShape, shapeRefusal } from '@betteroffice/docx/yrs';
 import type {
   DocxEditStep,
   DocxExportResult,
@@ -120,6 +121,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   readReview: 'await',
   getParagraphIdentities: 'await',
   resolveParagraphAnchors: 'await',
+  readShape: 'await',
   listContentControls: 'await',
   findContentControls: 'await',
   findText: 'await',
@@ -918,6 +920,23 @@ export function useDocxEditorRefApi({
         const authority = proposalAuthority();
         return authority ? authority.resolveParagraphAnchors(anchors, main) : main(anchors);
       },
+      readShape: async (options) => {
+        const { session } = held() ? await flushedSession(pagedEditorRef, experimentalWorkerOpen) : await mainSession();
+        const selection = session.selection();
+        if (held() && readWorkerDocument) {
+          const { version, value } = await readWorkerDocument({ kind: 'shape', ...(options?.id === undefined
+            ? { selection: selection && { anchor: selection.anchor, focus: selection.head } } : { id: options.id }) });
+          return { version, shape: value };
+        }
+        const version = session.version();
+        try {
+          return { version, shape: session.shapeProperties(options?.id === undefined
+            ? selectedShape(selection?.anchor, selection?.head) : { id: options.id }) };
+        } catch (error) {
+          if (shapeRefusal(error) === null) throw error;
+          return { version, shape: null };
+        }
+      },
       listContentControls: (options) => {
         const main = async () =>
           (await mainSession()).session.listContentControls(options);
@@ -1200,7 +1219,7 @@ export function useDocxEditorRefApi({
         const editor = pagedEditorRef.current;
         const session = editor?.getYrsSession();
         const located = session ? locateParagraph(session, options.paraId) : null;
-        if (!editor || !session || !located) return false;
+        if (!editor || !session || !located || session.contentLocked(located.story)) return false;
         const at = { paraId: options.paraId, offset: 0 };
         const range: YrsStoryRange = { story: located.story, start: at, end: at };
         const styles = editorStyles(historyStateRef.current);

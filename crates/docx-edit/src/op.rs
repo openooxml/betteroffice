@@ -155,6 +155,7 @@ impl From<EditError> for OpError {
             EditError::InvalidStateVector(message) => Self::InvalidUpdate(message),
             EditError::InvalidUpdate(message) => Self::InvalidUpdate(message),
             EditError::ReservedParagraphKey(key) => Self::ReservedKey(key),
+            EditError::LockedSdt => Self::LockedSdt,
         }
     }
 }

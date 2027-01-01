@@ -1,3 +1,4 @@
+import type { DocxShapeChange, ShapeDraft } from './shapeDraft';
 import type { PipeCommandPayload } from '@betteroffice/shared/collaboration-pipe/protocol';
 import type { DocxEditRequest, DocxEditResult, DocxTextRange } from './edits';
 import type { DisplayListRect } from '../layout/render/displayListQueries';
@@ -441,6 +442,9 @@ export interface DocxCommandPayloads {
   toggleList: DocxSelectionIntent & { kind: 'bullet' | 'numbered' };
   changeIndent: DocxSelectionIntent & { direction: 'increase' | 'decrease'; preserveNumbering?: boolean };
   insertImage: DocxSelectionIntent & { image: Readonly<Record<string, unknown>> };
+  insertShape: DocxSelectionIntent & { shape: ShapeDraft };
+  /** Changes the selected shape, or the one with a drawing ID. */
+  setShape: { selection?: DocxCommandSelection; id?: string; change: DocxShapeChange };
   /** Adds an empty footnote at the end of the selection and puts the caret in it. */
   insertFootnote: DocxSelectionIntent;
   /** Removes the footnote the caret is in, or whose reference it touches. */
@@ -500,7 +504,17 @@ export interface DocxCommandPayloads {
   /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
   selectTableCells: DocxSelectionIntent & { target: 'table' | 'row' | 'column'; cells?: { anchor: string; head: string } };
   /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
-  select: { selection: DocxCommandSelection; object?: undefined } | { selection?: undefined; object: { handle: string; expectVersion: string } };
+  select: {
+    selection: DocxCommandSelection;
+    object?: undefined;
+    /** @internal The words a search found at that version: selected where the anchor stands now; the caret stays when they are not whole there. */
+    found?: { text: string; version: string };
+  } | {
+    selection?: undefined;
+    /** @internal */
+    found?: undefined;
+    object: { handle: string; expectVersion: string };
+  };
   navigate: DocxNavigationIntent;
   selectPoint: DocxSelectionPointIntent;
   extendSelection: DocxSelectionPointIntent;
@@ -666,6 +680,8 @@ export interface PreparedDocxCommand {
    * @internal
    */
   cellRanges?: YrsStoryRange[];
+  /** The command leaves out text that a content control locks. */
+  keepsLocked?: true;
   table?: DocxTableCommandTarget;
   paragraphChanges?: Array<{ range: YrsStoryRange; attrs: YrsParagraphAttrs }>;
   sectionBreakProperties?: SectionProperties;
@@ -833,7 +849,7 @@ export interface DocxTypedText {
 
 export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession,
   | 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload'
-  | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
+  | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
   | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle'
   | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable'
   | 'mergeCells' | 'splitCell' | 'setCellShading'

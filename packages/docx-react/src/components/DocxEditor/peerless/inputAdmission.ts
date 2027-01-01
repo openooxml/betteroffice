@@ -391,7 +391,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const captured = target?.kind === 'worker-selection' ? target.snapshot.workerSelection
         : 'selection' in intent.payload ? intent.payload.selection : undefined;
       // A place in numbers holds for the version it was read at, and the decision changes that.
-      if (tail && waiting.has(tail) && captured && !(captured.anchor.sticky && captured.focus.sticky)) outdated = true;
+      if (tail && waiting.has(tail) && captured && !(captured.anchor?.sticky && captured.focus?.sticky) && !('found' in intent.payload && intent.payload.found)) outdated = true;
       if (compositionSlot !== null && !target) {
         let release!: (result: PeerlessAdmissionResult) => void;
         let drop!: (error: Error) => void;
@@ -604,7 +604,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
               ...metadata, after: dependencyOf(predecessor), fence: true,
             });
             submitted = backing;
-            void backing.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(); }, () => {});
+            void backing.ack.then((outcome) => { if (isUntoldRefusal(outcome)) onRefused(); }, () => {});
             return { status: 'submitted', ticket, echoEnabled: false };
           },
         };
@@ -867,6 +867,11 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   return admission;
 }
 
+/** Whether a paste was refused for a reason that no notice tells. */
+function isUntoldRefusal({ status, reason }: TicketOutcome): boolean {
+  return status === 'refused' && reason !== 'locked-target';
+}
+
 /**
  * Submits a clipboard fragment paste, returns its submission and calls `onRefused` when the worker
  * refuses it, so a paste that does not land is never silent.
@@ -881,7 +886,7 @@ export function submitPasteFragment(
 ): PeerlessAdmissionResult {
   const watch = (result: PeerlessAdmissionResult): void => {
     if (result.status === 'submitted') {
-      void result.ticket.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(); }, () => {});
+      void result.ticket.ack.then((outcome) => { if (isUntoldRefusal(outcome)) onRefused(); }, () => {});
     } else if (result.status === 'held') {
       void result.released.then(watch, () => {});
     }
@@ -966,7 +971,7 @@ const SUGGESTED = {
   insertText: true, replaceSelection: true, deleteBackward: true, deleteForward: true, paragraphBreak: true, lineBreak: true,
   pasteFragment: true,
   replacePasteFragment: true,
-  applyEdits: true, replaceMatches: true, insertImage: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
+  applyEdits: true, replaceMatches: true, insertImage: true, insertShape: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
   toggleMark: true, formatRange: true, clearFormatting: true, setParagraphAttrs: true, applyParagraphStyle: true,
   formatSelection: true, toggleStrike: true, toggleList: true, changeIndent: true, navigateCell: true,
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
@@ -974,7 +979,7 @@ const SUGGESTED = {
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true, setTableHeaderRows: true,
   selectTableCells: false,
   addComment: false, updateComment: false, removeComment: false, resizeObject: false, moveObject: false, moveEmbed: true,
-  setHyperlink: true, setObjectProperties: false, setSectionProperties: false, setNoteProperties: false, setWatermark: false,
+  setHyperlink: true, setShape: false, setObjectProperties: false, setSectionProperties: false, setNoteProperties: false, setWatermark: false,
   setSectionMargins: false, setTabStops: false, removeTabStop: false,
   setContentControlValue: false, addRepeatingItem: false, removeRepeatingItem: false,
   openPart: false, ensurePart: false, removePart: false,

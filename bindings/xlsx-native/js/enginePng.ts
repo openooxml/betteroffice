@@ -21,11 +21,12 @@ type NativePngDocument = XlsxNativeExtras['members']['XlsxDocument'];
 export async function renderPng(engine: XlsxPngEngine, target: ResolvedPngTarget, options: XlsxPngOptions): Promise<Uint8Array> {
   options.signal?.throwIfAborted();
   const doc = engine.doc as unknown as NativePngDocument;
-  const { signal: _signal, fonts, ...native } = options;
+  const { signal: _signal, onDiagnostic, fonts, ...native } = options;
   const targetJson = JSON.stringify(target);
   const optionsJson = JSON.stringify(native);
+  let report: ReturnType<NativePngDocument['renderPngTargetReport']>;
   try {
-    return doc.renderPngTarget(targetJson, optionsJson, fonts);
+    report = doc.renderPngTargetReport(targetJson, optionsJson, fonts);
   } catch (error) {
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
     if (message === 'unsupported font face codec: woff2') {
@@ -33,6 +34,8 @@ export async function renderPng(engine: XlsxPngEngine, target: ResolvedPngTarget
     }
     throw message.startsWith(UNAVAILABLE) ? fontUnavailable(message.slice(UNAVAILABLE.length), 'sheet') : error;
   }
+  if (report.pictures.length) onDiagnostic?.({ code: 'picture-unavailable', pictures: report.pictures.map((picture) => ({ ...picture })) });
+  return report.png;
 }
 
 export default renderPng;

@@ -452,6 +452,7 @@ impl Scalar for docx_parse::serializer::S13PageNumbers {}
 impl Scalar for docx_parse::serializer::S13StayedUnits {}
 impl Scalar for docx_parse::serializer::S13EditedLines {}
 impl Scalar for docx_parse::serializer::FieldOrigins {}
+impl Scalar for docx_parse::serializer::S13ToldBreaks {}
 /// A part as it was opened, whose numbers the written one does not take.
 impl Scalar for (String, Option<String>) {}
 
@@ -1356,6 +1357,8 @@ record!(docx_parse::numbering::AbstractNumbering {
     name,
 } skip { abstract_num_id });
 
+record!(docx_parse::paragraph_patch::AtomEditV1 { payload } skip { at });
+
 record!(docx_parse::paragraph_patch::AttrDeltaV1 {
     path,
     before,
@@ -1778,6 +1781,7 @@ record!(docx_parse::paragraph_patch::ParagraphPatchV1 {
     session_key => "sessionKey",
     seed,
     control_text => "controlText",
+    atom_edits => "atomEdits",
     text_edits => "textEdits",
     run_edits => "runEdits",
     para_deltas => "paraDeltas",
@@ -1849,7 +1853,7 @@ record!(docx_parse::serializer::S13SplicedPart {
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",
-} skip { paragraphs, changed, removed, format_only, stayed });
+} skip { paragraphs, changed, removed, format_only, stayed, breaks });
 
 record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,

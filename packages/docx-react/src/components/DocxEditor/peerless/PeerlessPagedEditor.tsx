@@ -1237,7 +1237,7 @@ export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, clas
   }, [options.prepareGeometry, canvasForPage]);
   const session = usePeerlessEditSession(useMemo(() => ({ ...options, rasterScale, canvasForPage: residentCanvasForPage, prepareGeometry,
     onLeftOut: (typed, more) => { if (typed) retainText(typed); if (more) options.onLeftOut?.(typed, more); } }), [
-    options.source, options.openConnection, options.recovery, prepareGeometry, options.onError, options.onRecoverableError, options.onLeftOut, retainText,
+    options.source, options.openConnection, options.recovery, prepareGeometry, options.onError, options.onRecoverableError, options.onLeftOut, options.onOutcome, retainText,
     residentCanvasForPage, rasterScale,
   ]));
   useLayoutEffect(() => {

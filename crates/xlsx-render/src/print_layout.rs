@@ -2,8 +2,8 @@ use std::ops::{ControlFlow, Range};
 
 use hashbrown::{HashMap, HashSet};
 use xlsx_model::{
-    Cell, CellRange, CellRef, CellValue, ChartAnchor, Fill, MAX_COLS, MAX_ROWS, Sheet, SheetId,
-    SheetPicture, Stylesheet, Workbook,
+    Cell, CellRange, CellRef, CellValue, Fill, MAX_COLS, MAX_ROWS, Sheet, SheetId, SheetPicture,
+    Stylesheet, Workbook,
 };
 use xlsx_parse::{
     InspectionBudget, PageOrder as SourcePageOrder, PageOrientation, PreservedPackage,
@@ -11,6 +11,7 @@ use xlsx_parse::{
     parse_print_ranges,
 };
 
+use crate::picture::{TurnedAnchor, resolve_reach, turned_anchor};
 use crate::region::{empty_sheet_range, grow_to_drawings};
 use crate::{
     GridGeometry, Margins, PageOrder, PaperSize, PrintLayoutInput, PrintScaling,
@@ -285,16 +286,16 @@ fn print_drawings(
     source: Option<(&PreservedPackage, usize)>,
     sheet: &Sheet,
     pictures: Option<&[SheetPicture]>,
-) -> Result<impl Iterator<Item = ChartAnchor>, String> {
+) -> Result<impl Iterator<Item = TurnedAnchor>, String> {
     let live = pictures.unwrap_or_default().iter();
-    let mut drawings: Vec<_> = live.map(|picture| picture.anchor).collect();
+    let mut drawings: Vec<_> = live.map(turned_anchor).collect();
     let mut hidden_anchors = HashMap::<String, HashSet<usize>>::new();
     let mut limit = None;
     let visit = |object: SourceObject| {
         match object {
             SourceObject::Object(object) if !object.hidden => {
                 if pictures.is_none() {
-                    drawings.extend(object.anchor);
+                    drawings.extend(object.anchor.map(|anchor| (anchor, object.turn)));
                 }
             }
             SourceObject::Object(object) => {
@@ -325,7 +326,8 @@ fn print_drawings(
             .get(&chart.drawing)
             .is_some_and(|anchors| anchors.contains(&chart.anchor_index))
     });
-    Ok(charts.map(|chart| chart.anchor).chain(drawings))
+    let charts = charts.map(|chart| (chart.anchor, Default::default()));
+    Ok(charts.chain(drawings))
 }
 
 /// Calls `visit` with the last cell of every chart of a sheet and of `pictures`, which lie where the
@@ -339,7 +341,7 @@ pub fn visit_print_drawings(
     mut visit: impl FnMut(CellRef),
 ) -> Result<(), String> {
     let drawing = |anchor| {
-        if let Ok(anchor) = crate::resolve_chart_anchor(anchor, geometry, 0, 0) {
+        if let Ok(anchor) = resolve_reach(anchor, geometry, (0, 0)) {
             let rect = anchor.rect;
             let bottom = ((rect.y + rect.h) as f32).next_down();
             let right = ((rect.x + rect.w) as f32).next_down();
