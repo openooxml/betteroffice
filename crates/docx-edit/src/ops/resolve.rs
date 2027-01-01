@@ -42,13 +42,17 @@ use yrs::{Any, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, Transactio
 
 use crate::op::{OpError, OpResult, Receipt, loc_range_in_txn};
 use crate::ops::bookmarks::{Carry, Change};
-use crate::ops::paragraph::{TABS, sync_original_formatting};
+use crate::ops::paragraph::{
+    TABS, follow_restored_paragraph, inherit_tab_stops, keep_rejected_run_formatting,
+    paragraph_formatting, restore_paragraph_style, sync_original_formatting,
+};
 use crate::ops::table::resolve_table_row_revisions;
 use crate::ops::{
     After, Chunk, ChunkKind, SuggestionEnds, inherit_block_revisions, is_move_pair, remove_units,
-    snapshot,
+    snapshot, snapshot_range,
 };
 use crate::queries::{OMML, revision_parts};
+use crate::seed::SourceMetadata;
 use crate::structured::RevisionKind;
 use crate::structured::source::{InlineRecord, Provenance, Witness};
 use crate::{
@@ -231,8 +235,18 @@ fn property_map<'a>(change: &'a Any, key: &str) -> Option<&'a HashMap<String, An
 /// Rewinds a pilcrow to the `previousFormatting` a `pPrChange` captured:
 /// properties the change introduced are removed, then the previous values are
 /// written back. Introducing `numPr` also clears the derived list attributes.
-/// Schema-managed keys are never touched.
-fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, change: &Any) {
+/// Schema-managed keys are never touched. Returns whether the paragraph went back to another style.
+#[allow(clippy::too_many_arguments)]
+fn restore_paragraph_properties(
+    txn: &mut TransactionMut<'_>,
+    source: Option<&SourceMetadata>,
+    story_id: &str,
+    story: &TextRef,
+    chunks: &[Chunk],
+    pilcrow: u32,
+    map: &MapRef,
+    change: &Any,
+) -> bool {
     let previous = property_map(change, "previousFormatting");
     let current = property_map(change, "currentFormatting");
     if let Some(current) = current {
@@ -269,36 +283,72 @@ fn restore_paragraph_properties(txn: &mut TransactionMut<'_>, map: &MapRef, chan
             }
         }
     }
+    // A change read from a file names the style as `styleId`: writing its keys back leaves the live style.
+    let style = |formatting: Option<&HashMap<String, Any>>| {
+        formatting.and_then(|formatting| formatting.get("styleId").cloned())
+    };
+    if let Some(source) = source
+        && style(previous) != style(current)
+    {
+        let earlier = previous.cloned().unwrap_or_default();
+        restore_paragraph_style(
+            source, txn, story_id, story, chunks, pilcrow, map, &earlier, change,
+        );
+        return true;
+    }
     // A change read from a file does not hold the direct formatting that a save starts from.
     let holds = |formatting: Option<&HashMap<String, Any>>, key: &str| {
         formatting.is_some_and(|formatting| formatting.contains_key(key))
     };
     if !holds(previous, "_originalFormatting") && (holds(previous, TABS) || holds(current, TABS)) {
         sync_original_formatting(txn, map, &[TABS], &[]);
+        if let Some(source) = source {
+            inherit_tab_stops(source, txn, story_id, map);
+        }
     }
+    false
 }
 
 /// Resolves the `pPrChange` records on one pilcrow. Matching records are
 /// consumed — rejecting restores their captured properties, accepting only
-/// drops them — and non-matching records stay for a later resolve.
+/// drops them, the newest first — and non-matching records stay for a later resolve. Returns
+/// whether the paragraph went back to another style.
+#[allow(clippy::too_many_arguments)]
 fn resolve_paragraph_property_changes(
     txn: &mut TransactionMut<'_>,
+    source: Option<&SourceMetadata>,
+    story_id: &str,
+    story: &TextRef,
+    chunks: &[Chunk],
+    pilcrow: u32,
     map: &MapRef,
     mode: ResolveMode,
     filter: Option<&str>,
     resolved: &mut Vec<String>,
-) {
+) -> bool {
     let changes = match map.get(txn, PPR_CHANGE) {
         Some(Out::Any(Any::Array(changes))) => changes.to_vec(),
-        _ => return,
+        _ => return false,
     };
+    let mut restyled = false;
     let total = changes.len();
     let mut remaining = Vec::new();
-    for change in changes {
+    for change in changes.into_iter().rev() {
         if active_stamp(Some(change.clone()), filter).is_some() {
             record(resolved, Some(&change));
             if mode == ResolveMode::Reject {
-                restore_paragraph_properties(txn, map, &change);
+                let live = restyled.then(|| snapshot_range(story, txn, 0, pilcrow));
+                let chunks = live.as_deref().unwrap_or(chunks);
+                let before = paragraph_formatting(map, txn);
+                if restore_paragraph_properties(
+                    txn, source, story_id, story, chunks, pilcrow, map, &change,
+                ) {
+                    restyled = true;
+                    let after = paragraph_formatting(map, txn);
+                    for later in &mut remaining {
+                        *later = follow_restored_paragraph(later, &before, &after);
+                    }
+                }
             }
         } else {
             remaining.push(change);
@@ -307,8 +357,10 @@ fn resolve_paragraph_property_changes(
     if remaining.is_empty() {
         map.remove(txn, PPR_CHANGE);
     } else if remaining.len() < total {
+        remaining.reverse();
         map.insert(txn, PPR_CHANGE, Any::Array(Arc::from(remaining)));
     }
+    restyled
 }
 
 /// The breaks of a story that go with the resolved changes.
@@ -655,6 +707,7 @@ fn remove_breaks_beside(
 fn resolve_story(
     doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
+    source: Option<&SourceMetadata>,
     story_id: &str,
     story: &TextRef,
     mode: ResolveMode,
@@ -705,6 +758,28 @@ fn resolve_story(
             before
         })
         .collect();
+    if mode == ResolveMode::Reject
+        && let Some(source) = source
+    {
+        let mut first = 0;
+        for (slot, chunk) in chunks.iter().enumerate() {
+            if let ChunkKind::Pilcrow(map) = &chunk.kind {
+                keep_rejected_run_formatting(
+                    story,
+                    source,
+                    txn,
+                    story_id,
+                    map,
+                    &chunks[first..slot],
+                    (span_start, span_end),
+                    |change| active_stamp(Some(change.clone()), filter).is_some(),
+                );
+            }
+            if matches!(chunk.kind, ChunkKind::Pilcrow(_)) || chunk.is_block_embed(txn) {
+                first = slot + 1;
+            }
+        }
+    }
     if !breaks.leading.is_empty() {
         for chunk in &chunks {
             if let ChunkKind::Pilcrow(map) = &chunk.kind
@@ -716,6 +791,7 @@ fn resolve_story(
     }
     let mut removed = 0;
     let mut next_block_revisions = None;
+    let mut restyled = false;
     // Reverse walk so physical removals never shift the indices still to be visited.
     for (slot, chunk) in chunks.iter().enumerate().rev() {
         let overlap_start = chunk.start.max(span_start);
@@ -726,7 +802,18 @@ fn resolve_story(
         }
         match &chunk.kind {
             ChunkKind::Pilcrow(map) => {
-                resolve_paragraph_property_changes(txn, map, mode, filter, resolved);
+                restyled = resolve_paragraph_property_changes(
+                    txn,
+                    source,
+                    story_id,
+                    story,
+                    &chunks,
+                    chunk.start,
+                    map,
+                    mode,
+                    filter,
+                    resolved,
+                );
                 // A suggested split/merge stamps BOTH the pilcrow unit's text attr and the
                 // pPr marker; either signal (matching the filter) selects the mark.
                 let ppr_ins = active_stamp(map_stamp(map, txn, PPR_INS), filter);
@@ -831,9 +918,16 @@ fn resolve_story(
                         next_block_revisions = None;
                     }
                 } else {
-                    let patch = resolve_run_property_changes(&chunk.attrs, mode, filter, resolved);
-                    if !patch.is_empty() {
-                        story.format(txn, overlap_start, overlap_end - overlap_start, patch);
+                    let live = (restyled && chunk.attrs.contains_key(crate::format::RPR_CHANGE))
+                        .then(|| snapshot_range(story, txn, overlap_start, overlap_end));
+                    for part in live.as_deref().unwrap_or(std::slice::from_ref(chunk)) {
+                        let start = part.start.max(overlap_start);
+                        let end = part.end().min(overlap_end);
+                        let patch =
+                            resolve_run_property_changes(&part.attrs, mode, filter, resolved);
+                        if !patch.is_empty() {
+                            story.format(txn, start, end - start, patch);
+                        }
                     }
                     if let ChunkKind::Embed(Some(map)) = &chunk.kind
                         && crate::map_string(map, txn, crate::KIND_KEY).as_deref() == Some("sdt")
@@ -922,6 +1016,7 @@ impl EditingDoc {
         let source = self.own_layout();
         let provenance = source.as_deref().map(|source| &source.read().provenance);
         let mut txn = self.transact_for(ctx);
+        let metadata = self.source_metadata();
         let mut resolved: Vec<String> = Vec::new();
         match target {
             ChangeTarget::Range(range) => {
@@ -958,6 +1053,7 @@ impl EditingDoc {
                 let removed = resolve_story(
                     self,
                     &mut txn,
+                    metadata.as_deref(),
                     &range.story,
                     &story,
                     mode,
@@ -1018,6 +1114,7 @@ impl EditingDoc {
                     resolve_story(
                         self,
                         &mut txn,
+                        metadata.as_deref(),
                         story_id,
                         story,
                         mode,

@@ -1,5 +1,13 @@
-import type { ParagraphFormatting } from '../types/document';
+import type { ParagraphFormatting, TabStop } from '../types/document';
 import { mergeTextFormatting } from './textFormattingMerge';
+
+/** `own` over `inherited`: an own stop, `clear` included, replaces only the inherited ones at its position. */
+export function cascadeTabStops(inherited: TabStop[] | undefined, own: TabStop[]): TabStop[] {
+  if (!inherited?.length) return [...own];
+  const positions = new Set(own.map(({ position }) => position));
+  return [...inherited.filter(({ position }) => !positions.has(position)), ...own]
+    .sort((a, b) => a.position - b.position);
+}
 
 export function mergeParagraphFormatting(
   target: ParagraphFormatting | undefined,
@@ -23,7 +31,7 @@ export function mergeParagraphFormatting(
           ...(sourceValue || {}),
         };
       } else if (key === 'tabs' && Array.isArray(value)) {
-        result.tabs = [...value];
+        result.tabs = cascadeTabStops(result.tabs, value as TabStop[]);
       } else {
         (result as Record<string, unknown>)[key] = value;
       }

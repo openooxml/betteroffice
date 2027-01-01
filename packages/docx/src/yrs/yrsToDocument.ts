@@ -298,6 +298,8 @@ interface OriginalRunBoundary {
   inline?: boolean;
   /** False for the unit of a kept inline element seeded as an embed, which is no run. */
   formatsRun?: boolean;
+  /** In the runs listed with a paragraph change: the source run keeps its formatting. */
+  kept?: boolean;
 }
 
 interface LiveParagraphBreaks {
@@ -773,15 +775,14 @@ function propertyChanges(changes: unknown[]): unknown[] {
   });
 }
 
-/** The change with the stops of the style that the paragraph had cleared before it: rejecting it must not bring them back. */
-function withClearedTabStops(change: unknown): unknown {
-  const value = asObject(change);
-  const previous = value?.previousFormatting as (ParagraphFormatting & Pick<ParagraphSaveAttrs, '_originalFormatting'>) | undefined;
-  const stops = previous?.tabs ?? [];
-  const cleared = previous?._originalFormatting?.tabs?.filter(({ alignment, position }) =>
-    alignment === 'clear' && !stops.some(stop => stop.position === position)) ?? [];
-  if (!cleared.length) return change;
-  return { ...value, previousFormatting: { ...previous, tabs: [...stops, ...cleared].sort((a, b) => a.position - b.position) } };
+/** The change with the paragraph's earlier style and its own earlier tab stops, cleared ones included: rejecting it must bring back neither more nor less. */
+function withOwnFormatting(source: unknown): unknown {
+  const { runFormatting: _runs, ...change } = asObject(source) ?? {};
+  const value = change as Attrs;
+  const previous = value?.previousFormatting as (ParagraphFormatting & Pick<ParagraphSaveAttrs, '_originalFormatting'> & { pStyle?: string }) | undefined;
+  const tabs = previous?._originalFormatting?.tabs;
+  const styleId = previous?.pStyle;
+  return tabs || styleId ? { ...value, previousFormatting: { ...previous, ...(tabs && { tabs }), ...(styleId && { styleId }) } } : change;
 }
 
 /** Serialized ids for a session revision's deletion and insertion. */
@@ -3181,7 +3182,7 @@ function preserveSourceRunFormatting(
     sourceOffset += source.text.length;
     const end = index + 1 === sources.length ? current.length : mapped(sourceOffset);
     return {
-      start, end, index, formatting: source.formatting,
+      start, end, index, formatting: source.formatting, kept: source.kept,
       changed: current.slice(start, end) !== source.text,
     };
   });
@@ -3204,7 +3205,7 @@ function preserveSourceRunFormatting(
       const source = Object.fromEntries(SOURCE_RUN_PROPERTIES
         .filter((key) => span?.formatting?.[key] !== undefined)
         .map((key) => [key, span!.formatting![key]]));
-      const attributes = { ...item.attributes, _sourceRunFormatting: source };
+      const attributes = span?.kept ? item.attributes : { ...item.attributes, _sourceRunFormatting: source };
       slices.push(item.kind === 'text'
         ? {
           ...item, text: item.text.slice(item.text.length - (end - offset), item.text.length - (end - next)), attributes,
@@ -3293,7 +3294,11 @@ function paragraphFromStory(
   ) && items.every(item => item.kind === 'text' &&
     !item.attributes.hyperlink && !item.attributes.ins && !item.attributes.del && !item.attributes.rPrChange
   ) && sources.map(source => source.text).join('') !== items.map(item => item.kind === 'text' ? item.text : '').join('');
-  let content = buildParagraphContent(preserveSourceRunFormatting(items, sources, coalesce), recovery, format, revisionIds);
+  // After a rejected change of the runs, the paragraph's own change lists their formatting.
+  const listed = asObject(Array.isArray(properties.pPrChange) ? properties.pPrChange[0] : undefined)?.runFormatting;
+  const authored = preserveSourceRunFormatting(
+    preserveSourceRunFormatting(items, sources, coalesce), Array.isArray(listed) ? listed as OriginalRunBoundary[] : []);
+  let content = buildParagraphContent(authored, recovery, format, revisionIds);
   markResolvedFields(content, baseParagraph);
   content = restoreOriginalRuns(
     content,
@@ -3362,7 +3367,7 @@ function paragraphFromStory(
   if (pPrIns) paragraph.pPrIns = pPrIns;
   if (pPrDel) paragraph.pPrDel = pPrDel;
   if (Array.isArray(properties.pPrChange) && properties.pPrChange.length > 0) {
-    paragraph.propertyChanges = propertyChanges(properties.pPrChange).map(withClearedTabStops) as Paragraph['propertyChanges'];
+    paragraph.propertyChanges = propertyChanges(properties.pPrChange).map(withOwnFormatting) as Paragraph['propertyChanges'];
   }
   if (properties.sectPr) {
     paragraph.sectionProperties = properties.sectPr as Paragraph['sectionProperties'];
