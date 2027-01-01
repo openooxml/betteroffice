@@ -448,7 +448,7 @@ fn data_validation_ops_have_fixed_tags_and_round_trip() {
             source: None,
         },
         xlsx_model::DataValidationEdit {
-            range,
+            range: CellRange::new(CellRef::new(0, 0), CellRef::new(0, 0)),
             rule: None,
             source: Some(2),
         },

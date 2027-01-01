@@ -233,7 +233,26 @@ function validBorders(value: unknown): boolean {
   });
 }
 
-/** Word's largest row height and column width, 22 inches. */
+const languageTag = (value: unknown) => {
+  try {
+    return typeof value === 'string' && Intl.getCanonicalLocales(value).length === 1;
+  } catch {
+    return false;
+  }
+};
+
+function validTableSort(value: unknown): boolean {
+  return object(value) && value.keys !== undefined && value.header !== undefined && value.rows !== undefined && fields(value, {
+    keys: (keys) => Array.isArray(keys) && keys.length > 0 && keys.length <= 3 && keys.every((key) =>
+      object(key) && key.column !== undefined && key.direction !== undefined && fields(key, {
+        column: (column) => Number.isSafeInteger(column) && Number(column) >= 0,
+        direction: oneOf('ascending', 'descending'), type: oneOf('text', 'number', 'date'),
+      })),
+    header: boolean, rows: oneOf('all', 'selected'), language: languageTag,
+  });
+}
+
+/** Word's largest row height, column width and cell margin, 22 inches. */
 const twipsFrom = (low: number) => (value: unknown) =>
   Number.isSafeInteger(value) && (value as number) >= low && (value as number) <= MAX_TABLE_TWIPS;
 
@@ -252,12 +271,20 @@ function validColumnPatch(value: unknown): boolean {
 }
 
 function validCellPatch(value: unknown): boolean {
-  return object(value) && Object.keys(value).length > 0 && fields(value, { textDirection: nullable(oneOf('btLr', 'tbRl')) });
+  const margin = twipsFrom(0);
+  return object(value) && Object.keys(value).length > 0 && fields(value, {
+    textDirection: nullable(oneOf('btLr', 'tbRl')),
+    margins: (entry) => object(entry) && Object.keys(entry).length > 0 &&
+      fields(entry, { top: margin, right: margin, bottom: margin, left: margin }),
+    noWrap: boolean,
+    verticalAlign: oneOf('top', 'center', 'bottom'),
+  });
 }
 
 const TABLE_PROPERTY_PATCHES: Record<string, (value: unknown) => boolean> = {
   patch: validTablePatch,
   equalRows: (value) => value === undefined,
+  sort: validTableSort,
   format: (value) => object(value) && Object.keys(value).length > 0 &&
     fields(value, { table: validTablePatch, rows: validRowPatch, columns: validColumnPatch, cells: validCellPatch }),
 };
@@ -268,6 +295,9 @@ function validTablePatch(value: unknown): boolean {
     width: nullable((entry) => number(entry) && (entry as number) >= 0 && Number.isInteger(entry as number)),
     widthType: nullable(oneOf('auto', 'dxa', 'pct', 'nil')),
     justification: nullable(oneOf('left', 'center', 'right')),
+    indent: nullable((entry) => Number.isSafeInteger(entry) && Math.abs(entry as number) <= MAX_TABLE_TWIPS),
+    caption: nullable(string),
+    description: nullable(string),
   });
 }
 

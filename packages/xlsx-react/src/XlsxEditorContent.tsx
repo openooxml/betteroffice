@@ -5,7 +5,7 @@ import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures
 import { commandReason } from './commands/evaluate';
 import { isEngineTrap } from '../../../shared/office-session/trap';
 import {
-  anchorSelection, clearedCells, copiedRange, mergeAnchorCell, selectionDataRequest, selectionHidden, selectionMerges,
+  anchorSelection, clearedCells, copiedRange, mergeAnchorCell, selectedBlock, selectionDataRequest, selectionHidden, selectionMerges,
   workbookSelectionMerges,
 } from './selectionData';
 import {
@@ -69,7 +69,13 @@ import type {
 } from '@betteroffice/xlsx';
 import type { AwarenessPeer, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from './sheetLimits';
-import { CellClipboard, clipboardMarker, holdsPicture, parseCellClipboardText, readCellClipboard } from './clipboard';
+import { followSheets, type SheetList } from './sheetList';
+import {
+  CellClipboard, clipboardMarker, copyRangeStep, holdsPicture, parseCellClipboardText, readCellClipboard,
+  type CellCapture,
+} from './clipboard';
+import { localNowSerial } from '@betteroffice/xlsx/worker';
+import { pastesWholeBlock, prepareRangePaste } from '../../../shared/office-session/xlsxClipboard';
 import { chartResizeRect, chartResizeSpace, type ChartDragPreview, type SelectedChart } from './worker/chartResize';
 import { ChartResizeHandles } from './worker/ChartResizeHandles';
 import { useChartResizeGesture } from './worker/useChartResizeGesture';
@@ -134,7 +140,7 @@ import { ROW_GUTTER_WIDTH } from './plugins/rowDecorations';
 import { frozenGridExtent, visibleGridRange } from './plugins/geometry';
 import { PluginDock, useDockArea, type DockPlacement } from './plugins/PluginPanels';
 import {
-  cellEditable as cellEditableByPlugins, gateClear, GATE_CELL_LIMIT, gatePaste, gateWrites,
+  cellEditable as cellEditableByPlugins, formatsGate, gateClear, GATE_CELL_LIMIT, gatePaste, gateWrites,
 } from './plugins/editGate';
 import type { XlsxPluginSelection } from './plugins/types';
 import { useXlsxPluginHost } from './plugins/useXlsxPluginHost';
@@ -588,7 +594,14 @@ export function XlsxEditorContent({
   const allowHostProposalsRef = useRef(allowHostProposals);
   allowHostProposalsRef.current = allowHostProposals;
 
-  const [sheetInfo, setSheetInfo, sheetInfoRef] = useSyncedState<SheetInfo | null>(null);
+  const [sheetInfo, storeSheetInfo, sheetInfoRef] = useSyncedState<SheetInfo | null>(null);
+  const sheetListRef = useRef<SheetList | null>(null);
+  const sharedRef = useRef(collaborationEnabled);
+  sharedRef.current = collaborationEnabled;
+  const setSheetInfo = useCallback((next: SheetInfo | null) => {
+    sheetListRef.current = next && followSheets(sheetListRef.current, next, sharedRef.current);
+    storeSheetInfo(next);
+  }, [storeSheetInfo]);
   const [renaming, setRenaming, renamingRef] = useSyncedState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<{ code?: XlsxCommandFailureCode; message?: string } | null>(null);
@@ -2049,13 +2062,20 @@ export function XlsxEditorContent({
     const token = cellClipboard.begin();
     try {
       const { range, cells } = copiedCells(target);
+      let source: Pick<CellCapture, 'sheetKey' | 'version' | 'block'> = {};
+      try {
+        source = {
+          sheetKey: sheetListRef.current?.keys[sheet], version: handle.version(),
+          block: selectedBlock(target.range, handle.selectionData(sheet, range.top, range.left, 'merge').merge),
+        };
+      } catch { /* a copy without them pastes as text */ }
       const marked = !cut && typeof ClipboardItem === 'function' && typeof navigator.clipboard.write === 'function';
       if (marked) await navigator.clipboard.write([new ClipboardItem({
         'text/plain': new Blob([toTsv(cells)], { type: 'text/plain' }), 'text/html': clipboardMarker(token, toTsv(cells)),
       })]);
       else await navigator.clipboard.writeText(toTsv(cells));
       if (marked && handleRef.current === handle) {
-        cellClipboard.capture(token, { owner: handle, sheet, range, cells, cut: false }, marked);
+        cellClipboard.capture(token, { owner: handle, sheet, ...source, range, cells, cut: false }, marked);
       }
       return true;
     } catch (e) {
@@ -2183,10 +2203,34 @@ export function XlsxEditorContent({
           width = Math.max(width, rowArr.length);
           rowArr.forEach((input, dc) => edits.push({ row: r.top + dr, col: r.left + dc, input }));
         });
-        const written = gateOutcome(gatePaste(editGate, handle, sheet, edits, t('commands.reasons.hostRefused'),
-          t('commands.reasons.hostStarting'), t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT })));
-        if (!Array.isArray(written)) return;
-        applyResult(handle.editCells(sheet, written));
+        const gated = gatePaste(editGate, handle, sheet, edits, t('commands.reasons.hostRefused'),
+          t('commands.reasons.hostStarting'), t('commands.reasons.tooManyToCheck', { limit: GATE_CELL_LIMIT }));
+        if (!('edits' in gated)) {
+          gateOutcome(gated);
+          return;
+        }
+        const { edits: written, unasked } = gated;
+        const catalog = () => {
+          try { return handle.sheetInfo(); } catch { return null; }
+        };
+        const info = pasted?.sheetKey === undefined ? null : catalog();
+        const copy = pasted?.sheetKey !== undefined && info && copyRangeStep(pasted, written,
+          info.sheetIds[followSheets(sheetListRef.current, info, sharedRef.current).keys.indexOf(pasted.sheetKey)],
+          info.sheetIds[sheet], unasked, formatsGate(editGate, info.sheetIds[sheet], written.length - unasked.length),
+          (step) => !editGate.gatesEdits() || pastesWholeBlock(handle, info.sheetIds, step));
+        if (copy && pasted?.version) {
+          const expectVersion = handle.version();
+          const paste = prepareRangePaste(handle, handle, info.sheetIds, copy.step, copy.inputs, pasted.version, expectVersion);
+          const pinned = Reflect.get(handle, Symbol.for('@betteroffice/xlsx/calculationContextSet')) === true;
+          const apply = (attempt: typeof copy.step) => handle.applyEdits({ expectVersion, steps: [attempt],
+            ...(pinned ? {} : { calculation: { nowSerial: localNowSerial(Date.now()) } }) });
+          let result = apply(paste.steps[0]);
+          if (!result.ok && paste.steps.length > 1) result = apply(paste.steps[1]);
+          if (result.ok) {
+            paste.committed(result.version);
+            applyResult({ applied: result.applied, sheetInfo: handle.sheetInfo() });
+          } else applyResult(handle.editCells(sheet, written));
+        } else applyResult(handle.editCells(sheet, written));
         if (selectionRef.current === selection && activeSheetRef.current === sheet) {
           setSelection({
             anchor: { row: r.top, col: r.left },

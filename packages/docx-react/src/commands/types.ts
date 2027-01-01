@@ -57,6 +57,7 @@ export type DocxTableAction =
   | { type: 'cellVerticalAlign'; align: 'top' | 'center' | 'bottom' }
   | {
       type: 'cellMargins';
+      /** In twips; a side left out keeps its margin. */
       margins: { top?: number; bottom?: number; left?: number; right?: number };
     }
   | { type: 'cellTextDirection'; direction: 'btLr' | 'tbRl' | null }
@@ -75,9 +76,22 @@ export type DocxTableAction =
         width?: number | null;
         widthType?: string | null;
         justification?: 'left' | 'center' | 'right' | null;
+        /** Whole twips from the left margin; negative to the left of it. */
+        indent?: number | null;
+        /** Title and description for screen readers. */
+        caption?: string | null;
+        description?: string | null;
       };
     }
   | { type: 'openTableProperties' }
+  /** Orders rows by one to three zero-based columns; without `type` the values decide it. `header` keeps the first of the rows in place. */
+  | {
+      type: 'sortTable';
+      keys: { column: number; direction: 'ascending' | 'descending'; type?: 'text' | 'number' | 'date' }[];
+      header: boolean;
+      rows: 'all' | 'selected';
+    }
+  | { type: 'openTableSort' }
   | { type: 'applyTableStyle'; styleId: string };
 
 /**
@@ -107,12 +121,29 @@ export type DocxTableValue = {
   /** RGB hex without `#`. */
   fillColor: string | null;
   justification: string | null;
+  /** Distance in twips of the table from the left margin; negative to the left of it. */
+  tableIndent?: number;
+  /** Title and description of the table for screen readers. */
+  tableCaption?: string;
+  tableDescription?: string;
+  /** Zero-based column of the cell at the selection. */
+  columnIndex?: number;
+  columnCount?: number;
+  selectedRowCount?: number;
+  /** Whether the table formats its first row as a header. */
+  headerRow?: boolean;
   /** Height in twips of the selected rows; `auto` follows their content. Left out when it differs among them. */
   rowHeight?: 'auto' | { atLeast: number } | { exact: number };
   /** Whether the selected rows stay on one page. Left out when it differs among them. */
   rowCantSplit?: boolean;
   /** Width in twips of the selected columns. Left out when it differs among them. */
   columnWidth?: number;
+  /** Margins in twips of the cell at the selection; a side left out follows the table style. */
+  cellMargins?: { top?: number; right?: number; bottom?: number; left?: number };
+  /** Whether the text of the cell at the selection stays on one line. */
+  cellNoWrap?: boolean;
+  /** Set only when the cell at the selection has its own vertical alignment. */
+  cellVerticalAlign?: 'top' | 'center' | 'bottom';
   /** The diagonals the cell holding the caret draws, when the editor can change them. */
   cellDiagonals?: { down: boolean; up: boolean };
   /** How the text of the cell runs, as the file names it. Left out when it runs as usual. */

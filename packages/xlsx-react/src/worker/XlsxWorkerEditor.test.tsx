@@ -519,7 +519,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
     get editState() { return failure ? { ...editState, readOnly: true } : editState; }, get selection() { return selection; },
     get failure() { return failure; },
     get throughSeq() { return throughSeq; }, get presentedThroughSeq() { return presentedThroughSeq; },
-    call: { sheetView, cellInputs, cellGeometry, selectionData, frame } as unknown as WorkbookSession['call'],
+    call: { sheets: async () => editState.sheets, sheetView, cellInputs, cellGeometry, selectionData, frame } as unknown as WorkbookSession['call'],
     submit: mock(async (command: xlsxWorker.WorkbookCommand) => {
       sent.push(command);
       commandWaiters.get(sent.length - 1)?.resolve(command);
@@ -5623,8 +5623,23 @@ describe('peerless workbook worker editor', () => {
     });
   }
 
+  function pasteArea(row: number, col: number, bottom = row): xlsx.XlsxRangeTarget {
+    return { sheetId: 'sheet:0', range: { kind: 'rowCol', start: { row, col }, end: { row: bottom, col } } };
+  }
+
+  function expectCopyCommand(
+    commands: PeerlessWorkerCommand[], source: xlsx.XlsxRangeTarget, target: xlsx.XlsxRangeTarget, inputs: string[][],
+    expectVersion = 'v1',
+  ) {
+    expect(commands).toHaveLength(1);
+    const [command] = commands;
+    if (command.kind !== 'applyEdits') throw new Error('Expected a range paste');
+    expect(command.payload.fallbackInputs).toEqual(inputs);
+    expect(command.payload.args).toEqual([{ expectVersion, steps: [{ op: 'copyRange', source, target }] }]);
+  }
+
   for (const cut of [false, true]) {
-    it(`preserves numbers and text on marked ${cut ? 'cut without rebasing' : 'copy with relative formula coordinates'}`, async () => {
+    it(`sends ${cut ? 'editCells for a marked cut' : 'copyRange for a marked copy'} with the original inputs`, async () => {
       const host = peerlessHarness(false, true);
       const clipboard = promisedClipboard();
       host.cells.set('0:0:0', '=B1');
@@ -5647,14 +5662,50 @@ describe('peerless workbook worker editor', () => {
       fireEvent.keyDown(scroll, { key: 'ArrowRight' });
       await act(async () => host.ack(await host.commandAt(cut ? 3 : 2)));
       await act(async () => pasteWritten(scroll, clipboard));
-      const command = host.sent[host.sent.length - 1];
+      if (!cut) {
+        expectCopyCommand(host.sent.slice(3), pasteArea(0, 0, 2), pasteArea(0, 1, 2), [['=B1'], ['-5'], ["'-5"]]);
+        return;
+      }
+      expect(host.sent).toHaveLength(5);
+      const command = host.sent[4];
       if (command.kind !== 'editCells') throw new Error('Expected pasted cells');
-      expect(command.payload.args[1]).toEqual([
-        { row: 0, col: 1, input: '=B1', ...(cut ? {} : { copyFrom: { row: 0, col: 0 } }) },
-        { row: 1, col: 1, input: '-5' }, { row: 2, col: 1, input: "'-5" },
-      ]);
+      expect(command.payload.args).toEqual([0, [
+        { row: 0, col: 1, input: '=B1' }, { row: 1, col: 1, input: '-5' }, { row: 2, col: 1, input: "'-5" },
+      ]]);
     });
   }
+
+  it('copies what a cell held before a Delete that follows at once', async () => {
+    const host = peerlessHarness(false, true);
+    const clipboard = promisedClipboard();
+    host.cells.set('0:0:0', 'kept');
+    const scroll = (await mountPeerlessClipboard(host)).getByTestId('xlsx-scroll');
+    const sheets = await host.session.call.sheets();
+    const listed = deferred<typeof sheets>();
+    Object.assign(host.session.call, { sheets: () => listed.promise });
+    fireEvent.keyDown(scroll, { ...mod, key: 'c' });
+    fireEvent.keyDown(scroll, { key: 'Delete' });
+    await act(async () => host.ack(await host.commandAt(0)));
+    expect(host.cells.get('0:0:0') ?? '').toBe('');
+    await act(async () => { listed.resolve(sheets); await clipboard.writes[0]; });
+    expect(clipboard.copied).toEqual(['kept']);
+  });
+
+  it('pastes the inputs when the sheets of a copy cannot be listed', async () => {
+    const host = peerlessHarness(false, true);
+    const clipboard = promisedClipboard();
+    host.cells.set('0:0:0', 'kept');
+    const scroll = (await mountPeerlessClipboard(host)).getByTestId('xlsx-scroll');
+    Object.assign(host.session.call, { sheets: async () => { throw new Error('not listed'); } });
+    fireEvent.keyDown(scroll, { ...mod, key: 'c' });
+    await act(async () => { await clipboard.writes[0]; });
+    fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+    await act(async () => host.ack(await host.commandAt(0)));
+    await act(async () => pasteWritten(scroll, clipboard));
+    const command = host.sent[1];
+    if (command.kind !== 'editCells') throw new Error('Expected pasted cells');
+    expect(command.payload.args).toEqual([0, [{ row: 0, col: 1, input: 'kept' }]]);
+  });
 
   it('keeps both numbers when a second cut starts while the first paste waits for its clear', async () => {
     const host = peerlessHarness(false, true);
@@ -5707,14 +5758,27 @@ describe('peerless workbook worker editor', () => {
     }
   });
 
-  it('keeps formula coordinates when a marked two-row paste event uses LF', async () => {
+  async function pasteTwoRows(rewrite: boolean) {
     const host = peerlessHarness(false, true);
     const clipboard = promisedClipboard();
-    const view = await mountPeerlessClipboard(host);
+    let loaded = false;
+    const plugins = rewrite ? [defineXlsxPlugin({
+      id: 'rewrite', createState: () => null,
+      onEvent(_context, event) { if (event.type === 'load') loaded = true; },
+      beforeCellCommit(_context, { row, source }) {
+        return source === 'paste' && row === 0 ? { action: 'replace', input: 'changed' } : { action: 'accept' };
+      },
+    })] : undefined;
+    if (rewrite) Object.assign(host.session.call, {
+      readCells: async () => ({ ok: true, version: 'v1', sheets: [{ sheetId: 'sheet:0', editable: true }] }),
+      translateFormulas: async () => [{ ok: true, formula: 'B1*2' }],
+    });
+    const view = rewrite ? await host.mount(undefined, false, { plugins }) : await mountPeerlessClipboard(host);
+    if (rewrite) await waitFor(() => expect(loaded).toBe(true));
     const scroll = view.getByTestId('xlsx-scroll');
     fireEvent.keyDown(scroll, { key: 'ArrowDown', shiftKey: true });
     await act(async () => host.ack(await host.commandAt(0)));
-    host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: 'v1', cells: [
+    host.cellInputs.mockResolvedValueOnce({ sheet: 0, version: rewrite ? 'v1' : 'copy-version', cells: [
       [{ a1: 'A1', input: 'initial', isFormula: false }],
       [{ a1: 'A2', input: '=A1*2', isFormula: true }],
     ] });
@@ -5725,10 +5789,22 @@ describe('peerless workbook worker editor', () => {
     fireEvent.keyDown(scroll, { key: 'ArrowRight' });
     await act(async () => host.ack(await host.commandAt(1)));
     await act(async () => pasteCells(fireEvent, scroll, 'initial\n=A1*2', html));
-    expect(host.sent[2]).toMatchObject({ kind: 'editCells', payload: { args: [0, [
-      { row: 0, col: 1, input: 'initial' },
+    return host.sent.slice(2);
+  }
+
+  it('sends copyRange with both original inputs when a marked two-row paste event uses LF', async () => {
+    expectCopyCommand(await pasteTwoRows(false), pasteArea(0, 0, 1), pasteArea(0, 1, 1), [['initial'], ['=A1*2']], 'copy-version');
+  });
+
+  it('keeps copyFrom on the untouched formula when a plugin rewrites the other pasted cell', async () => {
+    const commands = await pasteTwoRows(true);
+    expect(commands).toHaveLength(1);
+    const [command] = commands;
+    if (command.kind !== 'editCells') throw new Error('Expected rewritten cells');
+    expect(command.payload.args).toEqual([0, [
+      { row: 0, col: 1, input: 'changed' },
       { row: 1, col: 1, input: '=A1*2', copyFrom: { row: 1, col: 0 } },
-    ]] } });
+    ]]);
   });
 
   it('queues consecutive pastes before immediate typing and Enter', async () => {
@@ -6093,9 +6169,7 @@ describe('peerless workbook worker editor', () => {
     await act(async () => pasteWritten(scroll, clipboard));
     await act(async () => {});
     expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
-    expect(host.sent[host.sent.length - 1]).toMatchObject({ kind: 'editCells', payload: {
-      args: [0, [{ row: 1, col: 0, input: 'initial' }]],
-    } });
+    expectCopyCommand(host.sent.slice(acked), pasteArea(0, 0), pasteArea(1, 0), [['initial']]);
   });
 
   it('read-only host proposals use ordered worker commands and leave other writes disabled', async () => {

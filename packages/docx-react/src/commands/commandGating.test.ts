@@ -66,6 +66,8 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
   { type: 'toggleHeaderRow' },
   { type: 'distributeColumns' },
   { type: 'autoFitContents' },
+  { type: 'sortTable', keys: [{ column: 0, direction: 'ascending' }], header: true, rows: 'all' },
+  { type: 'openTableSort' },
 ];
 
 const UNSUPPORTED_TABLE_ACTIONS = new Set([
@@ -78,6 +80,8 @@ const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'columnWidth',
   'distributeColumns',
   'autoFitContents',
+  'sortTable',
+  'openTableSort',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS = new Set([

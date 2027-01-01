@@ -99,6 +99,7 @@ import { partMetadata } from './residentParts';
 import { readControlHandles } from './residentControls';
 import { readResidentProperties } from './residentProperties';
 import { readResidentFrameGeometry, readResidentCellSelectionRects, selectsImage } from './residentObjectGeometry';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { cellSelectionHeadPosition, readCellSelection, rootOf, shownStory } from './residentCommandTableSelection';
 import {
   resolveBookmarkPosition,
@@ -1149,7 +1150,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         for (const page of stagedPages) pendingOffscreenPageIds.delete(page.pageId);
         const shown: ReturnType<typeof presentLayout> = init.provisionalPages === undefined ? {} : presentLayout();
         const selected = hooks.selection();
-        const cells = readCellSelection(engine);
+        const held = readCellSelection(engine);
+        // Rows that somebody else sorts can leave the caret outside the cells: the commands then take its cell alone.
+        const cells = held && selected && !cellSelectionContainsCaret(engine, held, selected.focus.story) ? null : held;
         const cellsShown = !shown.layoutProvisional && (!cells || !selected ||
           (rootOf(cells.anchor.story) === 'body' && rootOf(selected.focus.story) === 'body') ||
           hooks.editState().tableContext?.hasMultiCellSelection);

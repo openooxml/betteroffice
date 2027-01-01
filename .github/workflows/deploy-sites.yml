@@ -20,7 +20,7 @@ concurrency:
 defaults:
   run:
     shell: bash
-    working-directory: sites
+    working-directory: apps/sites
 
 jobs:
   deploy:

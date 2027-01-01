@@ -340,6 +340,8 @@
       "widthType": "نوع العرض",
       "widthLabel": "العرض",
       "alignmentLabel": "المحاذاة",
+      "cellMargins": "هوامش الخلية",
+      "cellMarginRange": "أدخل هوامش خلية من 0 إلى {max} twips.",
       "widthTypes": {
         "auto": "تلقائي",
         "fixed": "ثابت (twips)",
@@ -354,6 +356,12 @@
         "center": "توسيط",
         "right": "يمين"
       },
+      "indentFromLeft": "مسافة بادئة من اليسار",
+      "indentRange": "أدخل مسافة بادئة من {min} إلى {max} twips.",
+      "altText": {
+        "title": "عنوان",
+        "description": "الوصف"
+      },
       "rowHeight": "ارتفاع الصف",
       "heightRules": {
         "atLeast": "على الأقل",
@@ -361,6 +369,25 @@
       },
       "allowRowBreak": "السماح بتقسيم الصف عبر الصفحات",
       "columnWidth": "عرض العمود"
+    },
+    "tableSort": {
+      "title": "فرز الجدول",
+      "sortBy": "الفرز حسب",
+      "thenBy": "ثم حسب",
+      "none": "(بلا)",
+      "column": "العمود {number}",
+      "type": "النوع",
+      "types": {
+        "automatic": "تلقائي",
+        "text": "نص",
+        "number": "رقم",
+        "date": "تاريخ"
+      },
+      "order": "الترتيب",
+      "ascending": "تصاعدي",
+      "descending": "تنازلي",
+      "headerRow": "الصف الأول رأس",
+      "selectedRows": "الصفوف المحدّدة فقط"
     },
     "footnoteProperties": {
       "title": "خصائص الحواشي السفلية والتعليقات الختامية",
@@ -648,6 +675,11 @@
     "selectTable": "تحديد الجدول بأكمله",
     "mergeCells": "دمج الخلايا",
     "splitCell": "تقسيم الخلايا",
+    "sort": {
+      "ascending": "فرز تصاعدي",
+      "descending": "فرز تنازلي",
+      "more": "فرز…"
+    },
     "editingTools": "أدوات تحرير الجدول",
     "label": "جدول:",
     "cellFillColor": "لون تعبئة الخلية",
@@ -889,6 +921,14 @@
       "cannotSplitCell": "لا يمكن تقسيم هذه الخلية.",
       "lastRow": "يحتاج الجدول إلى صف واحد على الأقل.",
       "lastColumn": "يحتاج الجدول إلى عمود واحد على الأقل.",
+      "mergedCells": "يحتوي الجدول على خلايا مدمجة. قسّمها أولًا.",
+      "pendingRevisions": "يحتوي الجدول على تغييرات متعقّبة. اقبلها أو ارفضها أولًا.",
+      "tooFewRows": "يتطلب الفرز صفين على الأقل بالإضافة إلى الرأس.",
+      "rangeAcrossRows": "تمتد إشارة مرجعية أو تعليق أو حقل أو إذن تحرير عبر عدة صفوف.",
+      "notANumber": "تتعذر قراءة بعض القيم كأرقام.",
+      "ambiguousNumber": "قد تكون بعض الأرقام، مثل 1,250، آلافًا أو كسورًا. اكتب الآلاف بدون فاصل.",
+      "notADate": "تتعذر قراءة بعض القيم كتواريخ.",
+      "mixedUnits": "للقيم وحدات أو عملات مختلفة.",
       "revisionRequired": "ضع المؤشر في تغيير متعقّب.",
       "revisionNotFound": "لم يعد هذا التغيير المتعقّب موجودًا.",
       "noRevisions": "لا يحتوي المستند على تغييرات متعقّبة.",

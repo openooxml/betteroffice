@@ -23,6 +23,8 @@ export interface DocxTableCommandTarget {
     range: YrsTableRange;
     table: YrsTableLoc;
     near: YrsLoc | null;
+    /** Current row indexes in their sorted order. */
+    order?: number[];
     /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
     fittedColumns?: number[] | null;
 }

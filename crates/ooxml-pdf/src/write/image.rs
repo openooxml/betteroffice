@@ -127,7 +127,10 @@ pub(super) fn embed(
                     return writer.jpeg(jpeg, &icc).map(Some);
                 }
             }
-            decode(bytes, budget)?
+            match decode(bytes, budget) {
+                Err(PdfError::MemoryBudgetExceeded { .. }) if png_lacks_end(bytes) => None,
+                raster => raster?,
+            }
         }
         ImageSource::Rgba8 {
             width,
@@ -358,7 +361,9 @@ fn decoded<T>(
 }
 
 fn decode<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Option<Raster<'a>>, PdfError> {
-    let Ok(reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
+    let mut closed_png = Vec::new();
+    let mut unclosed_png = false;
+    let Ok(mut reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format() else {
         return Ok(None);
     };
     let Some(
@@ -392,22 +397,37 @@ fn decode<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Option<Raster<'a
         {
             return Ok(None);
         }
-    }
-    let jpeg_input_copy = if format == ImageFormat::Jpeg {
-        if jpeg_dimensions(bytes).and_then(rgba_size).is_none() {
+        unclosed_png = png_lacks_end(bytes);
+        // The closed copy, the pixels and the channels all need room before the picture is read.
+        let room = bytes.len() as u64 + 4 * rgba_bytes;
+        if unclosed_png && budget.check(room).is_err() {
             return Ok(None);
         }
-        bytes.len() as u64
-    } else {
-        0
+    }
+    let input_copy = match format {
+        ImageFormat::Jpeg => {
+            if jpeg_dimensions(bytes).and_then(rgba_size).is_none() {
+                return Ok(None);
+            }
+            bytes.len() as u64
+        }
+        ImageFormat::Png if unclosed_png => bytes.len() as u64 + 12,
+        _ => 0,
     };
-    let Some(image_limit) = MAX_IMAGE_DECODED_BYTES.checked_sub(jpeg_input_copy) else {
+    let Some(image_limit) = MAX_IMAGE_DECODED_BYTES.checked_sub(input_copy) else {
         return Ok(None);
     };
-    let input = budget.reserve(jpeg_input_copy)?;
+    let input = budget.reserve(input_copy)?;
+    if unclosed_png {
+        closed_png.reserve_exact(input_copy as usize);
+        closed_png.extend_from_slice(bytes);
+        append_png_chunk(&mut closed_png, b"IEND", &[]);
+        reader = ImageReader::with_format(Cursor::new(closed_png.as_slice()), format);
+    }
     let Some(image) = read_rgba(reader, format, image_limit, budget)? else {
         return Ok(None);
     };
+    drop(closed_png);
     drop(input);
     raster(
         image.pixels.dimensions(),
@@ -552,6 +572,21 @@ impl<'a> Iterator for PngChunks<'a> {
             checksum,
         })
     }
+}
+
+/// Whether the file holds picture data and stops after a whole chunk without the closing one.
+/// Browsers draw such a picture.
+fn png_lacks_end(bytes: &[u8]) -> bool {
+    let Some(rest) = bytes.strip_prefix(PNG_SIGNATURE) else {
+        return false;
+    };
+    let mut chunks = PngChunks(rest);
+    let mut data = false;
+    let closed = chunks.any(|chunk| {
+        data |= chunk.kind == b"IDAT";
+        chunk.kind == b"IEND"
+    });
+    data && !closed && chunks.0.is_empty()
 }
 
 fn png_crc(kind: &[u8; 4], data: &[u8]) -> u32 {
