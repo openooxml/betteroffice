@@ -1793,7 +1793,7 @@ impl PyDocument {
         })
     }
 
-    #[pyo3(signature = (*, pages = None, title = None, author = None, max_bytes = None))]
+    #[pyo3(signature = (*, pages = None, title = None, author = None, max_bytes = None, tagged = true))]
     fn export_pdf(
         &self,
         py: Python<'_>,
@@ -1801,8 +1801,9 @@ impl PyDocument {
         title: Option<String>,
         author: Option<String>,
         max_bytes: Option<u64>,
+        tagged: bool,
     ) -> PyResult<PyPdfExport> {
-        let mut options = PdfOptions::default();
+        let mut options = PdfOptions::default().tagged(tagged);
         if let Some(pages) = pages {
             let invalid =
                 || PyValueError::new_err("pages must contain only nonnegative page indexes");
@@ -2025,6 +2026,7 @@ mod tests {
             ),
             (PdfWarningKind::OpUnsupported, "op_unsupported"),
             (PdfWarningKind::TextUnmapped, "text_unmapped"),
+            (PdfWarningKind::AltTextMissing, "alt_text_missing"),
             (PdfWarningKind::Other, "other"),
         ];
         for (kind, expected) in &cases {
