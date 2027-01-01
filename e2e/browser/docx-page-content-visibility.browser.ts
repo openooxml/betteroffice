@@ -9,6 +9,10 @@ const FORCE_VISIBLE = '.paged-editor__page, .canvas-page, canvas[data-page-id] {
 const SETTLE = '[data-docx-caret], [data-testid="caret"] { visibility: hidden !important; } * { caret-color: transparent !important; }';
 const CLICK_WINDOW_MS = 500;
 const CLICK_WINDOW_MARGIN_MS = 250;
+/** The in-thread editor shows two pages beside the view and builds two more at idle time. */
+const PAGES_BUILT_BESIDE_VIEW = 4;
+/** Built pages further from the view than this go back to their empty form, at idle time too. */
+const PAGES_KEPT_BESIDE_VIEW = 11;
 type Rect = { x: number; y: number; width: number; height: number };
 
 async function longDocument(): Promise<Buffer> {
@@ -113,7 +117,7 @@ async function state(page: Page, worker: boolean) {
     const rect = (scroller ?? document.documentElement).getBoundingClientRect();
     return { x: rect.x, y: rect.y, width: Math.min(rect.width, innerWidth - rect.x), height: Math.min(rect.height, innerHeight - rect.y) };
   });
-  const readUncoveredPages = () => root.evaluate((editor, count) => {
+  const readUncoveredPages = () => worker ? root.evaluate((editor, count) => {
     const covered = new Set(Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]:has([data-page-chrome-built]), [data-docx-unbuilt-page]'))
       .filter((element) => !element.dataset.pageIndex || editor.querySelector(`canvas[data-page-index="${element.dataset.pageIndex}"]`))
       .map((element) => Number(element.dataset.pageIndex ?? element.dataset.docxUnbuiltPage)));
@@ -122,20 +126,27 @@ async function state(page: Page, worker: boolean) {
       for (let index = Number(from) - 1; index < Number(to); index++) covered.add(index);
     }
     return Array.from({ length: count }, (_, index) => index).filter((index) => !covered.has(index));
-  }, PAGES);
+  }, PAGES) : root.evaluate((editor, { top, bottom, built, kept }) => {
+    const pages = Array.from(editor.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]'));
+    const inView = pages.map((element) => element.getBoundingClientRect()).map((box) => box.bottom > top && box.top < bottom);
+    const first = inView.indexOf(true), last = inView.lastIndexOf(true);
+    return pages.flatMap((element, index) => {
+      const away = Math.max(first - index, index - last);
+      const ready = element.querySelector('.canvas-page-mirror[data-page-chrome-built]') !== null;
+      return away <= built && !ready || away > kept && ready ? [index] : [];
+    });
+  }, { top: clip.y, bottom: clip.y + clip.height, built: PAGES_BUILT_BESIDE_VIEW, kept: PAGES_KEPT_BESIDE_VIEW });
   const readPendingRanges = () => root.locator('[data-docx-unbuilt-pending]').count();
   const readTree = async () => ({
     layout: await readLayout(),
     text: await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('.canvas-page[data-page-index]'))
       .map((element) => `${element.dataset.pageIndex}:${element.textContent ?? ''}`)),
     aria: await root.ariaSnapshot(),
-    uncovered: worker ? await readUncoveredPages() : [],
+    uncovered: await readUncoveredPages(),
     pending: worker ? await readPendingRanges() : 0,
   });
-  if (worker) {
-    await expect.poll(readUncoveredPages, { timeout: 30_000 }).toEqual([]);
-    await expect.poll(readPendingRanges, { timeout: 30_000 }).toBe(0);
-  }
+  await expect.poll(readUncoveredPages, { timeout: 30_000 }).toEqual([]);
+  if (worker) await expect.poll(readPendingRanges, { timeout: 30_000 }).toBe(0);
   let tree = await readTree();
   for (let attempt = 0; attempt < 40; attempt++) {
     await page.waitForTimeout(500);
@@ -144,10 +155,8 @@ async function state(page: Page, worker: boolean) {
     tree = next;
   }
   const { layout, uncovered, pending, ...rest } = tree;
-  if (worker) {
-    expect(uncovered, 'uncovered worker page indexes').toEqual([]);
-    expect(pending, 'pending worker page ranges').toBe(0);
-  }
+  expect(uncovered, 'uncovered page indexes').toEqual([]);
+  if (worker) expect(pending, 'pending worker page ranges').toBe(0);
   return { ...layout, ...rest, pixels: await settledShot(page, clip) };
 }
 
