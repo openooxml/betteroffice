@@ -1134,12 +1134,14 @@ impl Rewriter<'_> {
     }
 }
 
-/// The edits for the changed tables, none of which touches a byte outside its table.
+/// The edits for the changed tables, none of which touches a byte outside its table. The ends and
+/// references the model moved into a table stay where the source has them for the comments `loose`.
 pub(super) fn patch_tables(
     changed: &ChangedTables<'_>,
     rendered: &BTreeMap<u32, String>,
     removed: &BTreeSet<u32>,
     beside: Option<&BTreeSet<String>>,
+    loose: Option<&BTreeSet<String>>,
 ) -> Option<TableEdits> {
     let mut result = TableEdits::default();
     let Some(paragraphs) = &changed.paragraphs else {
@@ -1183,8 +1185,9 @@ pub(super) fn patch_tables(
             Some(new) => {
                 let kept = rewriter.table(patch, old, new).filter(|edits| {
                     let model = &target[new.span.clone()];
+                    let was = &source[old.span.clone()];
                     applied(source, old.span.clone(), edits.clone())
-                        .and_then(|xml| holds_markers(&source[old.span.clone()], &xml, model))
+                        .and_then(|xml| holds_markers(was, &xml, model, loose))
                         .unwrap_or_default()
                 });
                 match kept {
