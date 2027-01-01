@@ -18,16 +18,16 @@ pub(super) struct Marked {
     pub(super) patch: Option<String>,
 }
 
-struct Marker<'x> {
-    xml: &'x str,
+pub(super) struct Marker<'x> {
+    pub(super) xml: &'x str,
     /// Where `xml` begins in the paragraph it was read from.
-    at: usize,
-    id: String,
-    start: bool,
+    pub(super) at: usize,
+    pub(super) id: String,
+    pub(super) start: bool,
     /// The unit it stands ahead of, and how many pieces without a unit, such as page breaks, stand
     /// between the unit before and it.
-    unit: u32,
-    rank: usize,
+    pub(super) unit: u32,
+    pub(super) rank: usize,
 }
 
 /// The markers of the paragraph `source` in `carried`, the same one as the model writes it with them
@@ -253,7 +253,7 @@ pub(super) fn split(
 }
 
 /// A paragraph as the file has it, and the parts of it the model leaves out.
-fn opened_line<'t, 'a>(
+pub(super) fn opened_line<'t, 'a>(
     xml: &'a str,
     tags: &'t [Tag<'a>],
 ) -> Option<(Line<'t, 'a>, Vec<Range<usize>>)> {
@@ -276,7 +276,11 @@ fn expanded(xml: &str) -> Cow<'_, str> {
 
 /// The markers of `xml`, one in a part the model leaves out at the unit that part stands ahead of.
 /// `None` where one stands in something the model reads as one object.
-fn markers<'x>(xml: &'x str, tags: &[Tag<'_>], line: &Line<'_, '_>) -> Option<Vec<Marker<'x>>> {
+pub(super) fn markers<'x>(
+    xml: &'x str,
+    tags: &[Tag<'_>],
+    line: &Line<'_, '_>,
+) -> Option<Vec<Marker<'x>>> {
     let inside = |at: usize| {
         let holds = |span: &Range<usize>| span.start < at && at < span.end;
         line.pieces.iter().any(|piece| holds(&piece.span))
@@ -393,7 +397,7 @@ fn put(line: &Line<'_, '_>, markers: &[Marker<'_>]) -> Option<BTreeMap<usize, (C
 /// The place in the XML of `line` for `marker`: beside the piece its range holds, and beside a link or
 /// change that begins or ends there. A second run may not have the id of a tracked change in its
 /// properties: the range gets smaller, up to the next run.
-fn cut(line: &Line<'_, '_>, marker: &Marker<'_>) -> Option<Cut> {
+pub(super) fn cut(line: &Line<'_, '_>, marker: &Marker<'_>) -> Option<Cut> {
     let (mut unit, mut rank) = (marker.unit, marker.rank);
     loop {
         let from = line.starts.partition_point(|start| *start < unit);

@@ -28,7 +28,8 @@ import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
-import { breaksInTheirPlaces, toldBreaks } from './breakPlaces';
+import { breaksInTheirPlaces, breaksUntold, toldBreaks } from './breakPlaces';
+import { savedBreaks, type WrittenAnew } from './savedBreaks';
 import { fileDigest, sameBytes, writtenFiles } from './writtenFiles';
 import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
 import { refuseUnavailableTables } from './tableUnavailable';
@@ -405,13 +406,13 @@ function withoutSyntheticParagraphs(
 
 /**
  * `document` with each paragraph of a spliced part marked with the source occurrence it was seeded from, and with the
- * content `breaksPlaced` has for those whose breaks the document holds elsewhere.
+ * content `breaksPlaced` has for those whose breaks the document holds elsewhere, or without as many breaks at its front.
  */
 function withSourceOrdinals(
   document: Document,
   parts: NonNullable<DocxParagraphSavePlan['splicedParts']>,
   origins: ReadonlyMap<string, FieldOrigins>,
-  breaksPlaced: ReadonlyMap<string, ParagraphContent[]>
+  breaksPlaced: ReadonlyMap<string, ParagraphContent[] | number>
 ): Document {
   const ordinals = new Map(
     parts.flatMap(({ paragraphs }) => paragraphs.map(([ordinal, key]) => [key, ordinal] as const))
@@ -421,7 +422,8 @@ function withSourceOrdinals(
     const key = projectedSessionKey(paragraph) ?? '';
     const sourceOrdinal = ordinals.get(key) ?? paragraph.sourceOrdinal;
     const fieldOrigins = origins.get(key);
-    const content = breaksPlaced.get(key);
+    const placed = breaksPlaced.get(key);
+    const content = typeof placed === 'number' ? paragraph.content.slice(placed) : placed;
     return fieldOrigins === undefined && paragraph.sourceOrdinal === sourceOrdinal && content === undefined
       ? paragraph
       : {
@@ -779,7 +781,8 @@ async function writeSessionSaveInternal(
   // The file of an earlier save no longer holds the comments deleted before it, the text of the model can still hold their marks.
   const left = output.package.document.comments && new Set(output.package.document.comments.map(comment => comment.id));
   const deletedCommentIds = left ? (sessionSourcePackage(session)?.keys.commentIds ?? []).filter(id => !left.has(id)).map(String) : [];
-  const write = async (sectionEdits: RustParagraphIds['sectionEdits']) => {
+  const write = async (sectionEdits: RustParagraphIds['sectionEdits'], anew?: WrittenAnew) => {
+    const rewrite = anew?.paragraphs ?? [];
     const modelBody = (part: string) => sectionPlan !== undefined && !sectionEdits && part === bodyPart;
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
     const whole = (capture.plan.wholeParts ?? []).filter(({ part }) => splices(part) && !rewritten(part) && !(part === bodyPart && (modelBody(part) || sectionEdits)));
@@ -820,7 +823,7 @@ async function writeSessionSaveInternal(
                 part,
                 sha256,
                 paragraphs: paragraphs.map(([ordinal]) => ordinal),
-                changed: kept(changed, ordinal => ordinal),
+                changed: kept(part.replace(/^\//, '') === bodyPart && rewrite.length ? [...new Set([...changed, ...rewrite])].sort((left, right) => left - right) : changed, ordinal => ordinal),
                 ...(inserted?.length ? { inserted } : {}),
                 ...(removed?.length ? { removed } : {}),
                 ...(replaced?.length ? { replaced } : {}),
@@ -829,7 +832,7 @@ async function writeSessionSaveInternal(
                 ...(tablePatches === undefined ? {} : { tablePatches }),
                 ...(stayed?.length ? { stayed } : {}),
                 ...toldBreaks(entry),
-                ...(formatOnly?.length ? { formatOnly: kept(formatOnly, ordinal => ordinal) } : {}),
+                ...(formatOnly?.length ? { formatOnly: kept(formatOnly, ordinal => ordinal).filter(ordinal => !rewrite.includes(ordinal) || part.replace(/^\//, '') !== bodyPart) } : {}),
               };
             }),
           }),
@@ -858,7 +861,7 @@ async function writeSessionSaveInternal(
       if (opened) await preloadOpcWasm();
       plan.openedFields = [...new Set(fieldOrigins.map(([, { part }]) => part))].map((part) => [part, opened ? partText(opened, part) : null]);
     }
-    const modelled = withSourceOrdinals(written, spliced, new Map(fieldOrigins), breaksInTheirPlaces(written, capture.plan));
+    const modelled = withSourceOrdinals(written, spliced, new Map(fieldOrigins), anew?.twice ?? breaksInTheirPlaces(written, capture.plan));
     const bodyOrdinals = planned
       ? undefined
       : wholeBodySourceOrdinals(written, capture.identities);
@@ -905,6 +908,14 @@ async function writeSessionSaveInternal(
     if (sectionPlan?.lossy) throw refuse(error instanceof Error ? error.message : String(error));
     if (sectionPlan?.strict) throw refuse('Cannot safely locate section boundaries after this structural edit');
     result = await write(undefined);
+  }
+  // Where the plan does not tell the breaks, a paragraph with the text it was opened with keeps its source, also when a break went from it or came to it.
+  const breaks = sectionPlan || !breaksUntold(capture.plan) || !splicesFor(undefined).some(({ part }) => part === bodyPart)
+    ? undefined
+    : savedBreaks(session, document, materialized(), capture.plan, bodyPart, originalBuffer);
+  if (breaks && !breaks.holds(result.buffer)) {
+    const again = await write(undefined, breaks).catch(() => undefined);
+    if (again && breaks.better(again.buffer, result.buffer)) result = again;
   }
   const { buffer, plan, structure, keptParagraphs, structureDropped, lists, listPlan } = result;
   if (yieldSave) await yieldSave();

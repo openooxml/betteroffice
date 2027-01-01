@@ -3,7 +3,7 @@ import { readCommandSelection } from './residentCommandAnchors';
 import { lastStartingRow, wholeCellRange } from './residentCommandTables';
 import { positionSegments } from './residentPositionSegments';
 import { cellSelectionContainsCaret } from './cellSelectionFormatting';
-import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
+import { readCellSelection, resolveLiveCell, selectedCellRanges } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type { CellMargins } from '../types/formatting';
 import type {
@@ -210,6 +210,11 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
   };
 }
 
+/** The part of a selection's context that says how its text looks. */
+function runMarks({ bold, italic, underline, strike, superscript, subscript, fontFamily, fontSize, color, highlight }: YrsSelectionContext) {
+  return { bold, italic, underline, strike, superscript, subscript, fontFamily, fontSize, color, highlight };
+}
+
 export function projectDocxEditState(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
@@ -228,7 +233,11 @@ export function projectDocxEditState(
   const collapsed = range.start.paraId === range.end.paraId && range.start.offset === range.end.offset;
   const stored = collapsed && state.storedMarks?.story === range.story && state.storedMarks.paraId === range.start.paraId
     ? state.storedMarks : null;
-  const toolbar = withStoredMarks(context ?? engine.selectionContext(range), stored);
+  const read = context ?? engine.selectionContext(range);
+  // Formatting over locked text reaches the open controls in it, so the buttons show theirs.
+  const open = context || !engine.contentLocked(range.story) ? undefined
+    : (collapsed ? selectedCellRanges(engine, selection.focus) ?? [] : [range]).flatMap((chosen) => engine.openParts(chosen))[0];
+  const toolbar = withStoredMarks(open ? { ...read, ...runMarks(engine.selectionContext(open)) } : read, stored);
   const defaults = toolbar.paragraphProperties.defaultTextFormatting as
     { fontSize?: number | { size?: number }; fontFamily?: Partial<Record<'ascii' | 'hAnsi' | 'asciiTheme' | 'hAnsiTheme', string | null>> | null } | undefined;
   const defaultSize = typeof defaults?.fontSize === 'number' ? defaults.fontSize : defaults?.fontSize?.size;

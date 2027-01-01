@@ -1233,6 +1233,11 @@ test('a refused paste fragment is reported, an applied one is not, and a held on
   pasted.settle({ status: 'refused', seq: 4, reason: 'stale-anchor' });
   for (let turn = 0; turn < 10; turn++) await Promise.resolve();
   expect(refused).toBe(2);
+  // Another notice tells this one.
+  submitPasteFragment(admission, fragment, { source: 'paste', fence: true }, () => { refused += 1; });
+  submitted.at(-1)!.settle({ status: 'refused', seq: 5, reason: 'locked-target' });
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+  expect(refused).toBe(2);
   admission.dispose();
 });
 

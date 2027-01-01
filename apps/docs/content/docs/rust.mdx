@@ -160,6 +160,11 @@ let query = ContentControlQuery::Tag { tag: "customer.name".to_owned() };
 let named = document.find_content_controls(&query, &ContentControlsOptions::default())?;
 ```
 
+Edits of text, formatting, paragraphs and tables in the locked contents of a control
+return `OpError::LockedSdt`; the nearest control around the text decides. A format over a
+larger range changes its open text, and the `_keeping` calls count the locked paragraphs
+in it as `KeptReason::Locked`.
+
 Ids and anchors address the returned snapshot. A live `EditingDoc` lists the same
 controls with its version, fills plain- and rich-text ones through
 `setContentControlText` steps of `apply_edits` and ticks checkboxes through

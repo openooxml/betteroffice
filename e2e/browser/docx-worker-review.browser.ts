@@ -56,6 +56,45 @@ async function suggest(page: Page, replace = false) {
 
 test.beforeEach(async ({ page }) => { await page.setViewportSize({ width: 2560, height: 1200 }); });
 
+test('every suggestion for a whole line has a card that names it and decides it', async ({ page }, info) => {
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  const who = (id: number) => `w:id="${id}" w:author="Grace" w:date="2026-01-01T00:00:00Z"`;
+  const line = (words: string, look = '', id = 0) => `<w:p><w:pPr>${look}${id ? `<w:pPrChange ${who(id)}><w:pPr/></w:pPrChange>` : ''}</w:pPr><w:r><w:t>${words}</w:t></w:r></w:p>`;
+  zip.file('word/document.xml', `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${[
+    line('Centred', '<w:jc w:val="center"/>', 1), line('Plain'), line('Indented', '<w:ind w:left="720"/>', 2), line('Plain'),
+    line('Spaced', '<w:spacing w:before="240" w:after="240"/>', 3), line('Plain'),
+    line('Parted', `<w:rPr><w:ins ${who(4)}/></w:rPr>`), line('here'), line('Joined', `<w:rPr><w:del ${who(5)}/></w:rPr>`), line('here'),
+  ].join('')}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`);
+  await page.goto('/?format=docx');
+  await page.locator('input[type=file]').last().setInputFiles({
+    name: 'lines.docx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+  });
+  const cards = page.locator('.docx-review-card');
+  await expect(cards.locator('.docx-review-card__diff')).toHaveText([
+    'Changed paragraph properties', 'Changed paragraph properties', 'Changed paragraph properties', 'Inserted paragraph break', 'Deleted paragraph break',
+  ], { timeout: 60_000 });
+  const tops = await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
+  expect(tops).toEqual([...tops].sort((first, second) => first - second));
+  await cards.nth(0).getByRole('button', { name: 'Reject change' }).click();
+  await expect(cards).toHaveCount(4);
+  await cards.nth(0).getByRole('button', { name: 'Accept change' }).click();
+  await expect(cards).toHaveCount(3);
+  await cards.nth(1).getByRole('button', { name: 'Reject change' }).click();
+  await expect(cards).toHaveCount(2);
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+  const file = info.outputPath('decided.docx');
+  await (await downloading).saveAs(file);
+  const xml = await documentXml(await readFile(file));
+  expect(xml).not.toContain('<w:jc ');
+  expect(xml).toContain('w:left="720"');
+  expect([...xml.matchAll(/<w:(pPrChange|ins|del) /g)].map(([, name]) => name)).toEqual(['pPrChange', 'del']);
+});
+
 test('repeated Delete advances past retained tracked deletions', async ({ page }, info) => {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');

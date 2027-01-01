@@ -320,7 +320,7 @@ pub struct CommentInfo {
     pub ranges: Vec<LocRange>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ChangeKind {
     Insertion,
     Deletion,
@@ -385,8 +385,11 @@ fn lower_char(ch: char) -> char {
 /// The key of an equation's XML in its embed.
 pub(crate) const OMML: &str = "ommlXml";
 
+/// The number, the author and the date of a change.
+pub(crate) type Stamp = (String, String, String);
+
 /// Parses a `{id, author, date}` revision value (shared with the resolve ops).
-pub(crate) fn revision_parts(value: &Any) -> Option<(String, String, String)> {
+pub(crate) fn revision_parts(value: &Any) -> Option<Stamp> {
     let Any::Map(map) = value else {
         return None;
     };
@@ -412,23 +415,68 @@ pub(crate) fn revision_parts(value: &Any) -> Option<(String, String, String)> {
     ))
 }
 
-fn visit_chunk_revisions<T: ReadTxn>(
-    chunk: &Chunk,
-    txn: &T,
-    mut visit: impl FnMut(ChangeKind, (String, String, String)),
+/// The number, author and date of each change `segments` show, as the list of changes holds them.
+pub(crate) fn shown_changes(segments: &[crate::StorySegment]) -> HashSet<Stamp> {
+    use crate::SegmentContent;
+
+    let mut shown = HashSet::new();
+    for segment in segments {
+        let (pilcrow, held) = match &segment.content {
+            SegmentContent::Text(_) => (false, None),
+            SegmentContent::Pilcrow(properties) => (true, Some(&properties.values)),
+            SegmentContent::OtherEmbed { payload, .. } => (false, Some(payload)),
+        };
+        let control =
+            matches!(&segment.content, SegmentContent::OtherEmbed { kind, .. } if kind == "sdt");
+        visit_revisions(
+            (pilcrow, control),
+            |key| segment.attributes.get(key),
+            |key| held?.get(key).cloned(),
+            |_, stamp| {
+                shown.insert(stamp);
+            },
+        );
+    }
+    shown
+}
+
+fn visit_chunk_revisions<T: ReadTxn>(chunk: &Chunk, txn: &T, visit: impl FnMut(ChangeKind, Stamp)) {
+    let (pilcrow, map) = match &chunk.kind {
+        ChunkKind::Pilcrow(map) => (true, Some(map)),
+        ChunkKind::Embed(map) => (false, map.as_ref()),
+        _ => (false, None),
+    };
+    let kind = map.filter(|_| !pilcrow);
+    let kind = kind.and_then(|map| map_string(map, txn, KIND_KEY));
+    visit_revisions(
+        (pilcrow, kind.as_deref() == Some("sdt")),
+        |key| chunk.attrs.get(key),
+        |key| match map?.get(txn, key)? {
+            Out::Any(value) => Some(value),
+            _ => None,
+        },
+        visit,
+    );
+}
+
+/// Visits the changes of a `pilcrow`, a `control` or something else in a line, by its attributes
+/// and what it holds.
+fn visit_revisions<'a>(
+    (pilcrow, control): (bool, bool),
+    attr: impl Fn(&str) -> Option<&'a Any>,
+    held: impl Fn(&str) -> Option<Any>,
+    mut visit: impl FnMut(ChangeKind, Stamp),
 ) {
-    if let ChunkKind::Pilcrow(map) = &chunk.kind {
+    if pilcrow {
         for (key, kind) in [
             (crate::PPR_INS, ChangeKind::ParagraphMarkInsertion),
             (crate::PPR_DEL, ChangeKind::ParagraphMarkDeletion),
         ] {
-            if let Some(Out::Any(value)) = map.get(txn, key)
-                && let Some(stamp) = revision_parts(&value)
-            {
+            if let Some(stamp) = held(key).as_ref().and_then(revision_parts) {
                 visit(kind, stamp);
             }
         }
-        if let Some(Out::Any(Any::Array(changes))) = map.get(txn, crate::PPR_CHANGE) {
+        if let Some(Any::Array(changes)) = held(crate::PPR_CHANGE) {
             for change in changes.iter() {
                 if let Some(stamp) = revision_parts(change) {
                     visit(ChangeKind::ParagraphPropertiesChanged, stamp);
@@ -436,7 +484,7 @@ fn visit_chunk_revisions<T: ReadTxn>(
             }
         }
     } else {
-        if let Some(Any::Array(changes)) = chunk.attrs.get(crate::format::RPR_CHANGE) {
+        if let Some(Any::Array(changes)) = attr(crate::format::RPR_CHANGE) {
             for change in changes.iter() {
                 if let Some(stamp) = revision_parts(change) {
                     visit(ChangeKind::RunPropertiesChanged, stamp);
@@ -444,25 +492,16 @@ fn visit_chunk_revisions<T: ReadTxn>(
             }
         }
         for (key, kind) in [(INS, ChangeKind::Insertion), (DEL, ChangeKind::Deletion)] {
-            if let Some(stamp) = chunk.attrs.get(key).and_then(revision_parts) {
+            if let Some(stamp) = attr(key).and_then(revision_parts) {
                 visit(kind, stamp);
             }
         }
-        if let ChunkKind::Embed(Some(map)) = &chunk.kind
-            && map_string(map, txn, KIND_KEY).as_deref() == Some("sdt")
-            && let Some(Out::Any(content)) = map.get(txn, "content")
-        {
-            let mut seen: Vec<_> = [(INS, ChangeKind::Insertion), (DEL, ChangeKind::Deletion)]
+        if let Some(content) = held("content").filter(|_| control) {
+            let mut seen: HashSet<_> = [(INS, ChangeKind::Insertion), (DEL, ChangeKind::Deletion)]
                 .into_iter()
-                .filter_map(|(key, kind)| {
-                    chunk
-                        .attrs
-                        .get(key)
-                        .and_then(revision_parts)
-                        .map(|stamp| (kind, stamp))
-                })
+                .filter_map(|(key, kind)| Some((kind, revision_parts(attr(key)?)?)))
                 .collect();
-            if let Some(Any::Array(changes)) = chunk.attrs.get(crate::format::RPR_CHANGE) {
+            if let Some(Any::Array(changes)) = attr(crate::format::RPR_CHANGE) {
                 seen.extend(
                     changes
                         .iter()
@@ -478,8 +517,7 @@ fn visit_chunk_revisions<T: ReadTxn>(
                     for change in changes.iter() {
                         if let Some(stamp) = revision_parts(change) {
                             let entry = (ChangeKind::RunPropertiesChanged, stamp);
-                            if !seen.contains(&entry) {
-                                seen.push(entry.clone());
+                            if seen.insert(entry.clone()) {
                                 visit(entry.0, entry.1);
                             }
                         }
@@ -488,17 +526,14 @@ fn visit_chunk_revisions<T: ReadTxn>(
                 for (key, kind) in [(INS, ChangeKind::Insertion), (DEL, ChangeKind::Deletion)] {
                     if let Some(stamp) = attrs.get(key).and_then(revision_parts) {
                         let entry = (kind, stamp);
-                        if !seen.contains(&entry) {
-                            seen.push(entry.clone());
+                        if seen.insert(entry.clone()) {
                             visit(entry.0, entry.1);
                         }
                     }
                 }
             });
         }
-        if let ChunkKind::Embed(Some(map)) = &chunk.kind
-            && let Some(omml) = map_string(map, txn, OMML)
-        {
+        if let Some(Any::String(omml)) = held(OMML) {
             for change in docx_parse::equation_changes::listed(&omml) {
                 let kind = match change.inserted {
                     true => ChangeKind::Insertion,

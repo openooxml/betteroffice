@@ -60,7 +60,10 @@ pub(super) fn told<'a, 'b, T: ReadTxn + 'b>(
     };
     let origins = match &units {
         None => vec![None; stand.len()],
-        Some(units) => break_origins([&breaks, &stand], units)?,
+        Some(units) => {
+            units.fit().then_some(())?;
+            break_origins([&breaks, &stand], units)?
+        }
     };
     let ordinals = part.backed.iter();
     let ordinals = ordinals.filter_map(|(at, keys)| Some((keys.first()?.as_str(), *at)));
@@ -180,6 +183,13 @@ pub(super) fn behind_breaks<'a>(
     let markers = markers.iter().cloned();
     let markers = markers.map(|(at, kind, start)| (at.saturating_sub(width), kind, start));
     (line, markers.collect())
+}
+
+/// Whether one of the `stories` holds a page or column break.
+pub(super) fn holds_any(stories: [&StoryState; 2], seeded_units: &UnitIndex<'_>) -> bool {
+    let held = stories.map(|story| story_breaks(story, seeded_units));
+    held.iter()
+        .any(|held| held.as_ref().is_none_or(|held| !held.is_empty()))
 }
 
 /// A page or column break of a story.
@@ -530,6 +540,34 @@ struct OpenedUnits<'a, 'b, T: ReadTxn> {
 impl<'a, T: ReadTxn> OpenedUnits<'a, '_, T> {
     fn unit(&self, clock: u32) -> yrs::ID {
         yrs::ID::new(self.first.client, clock)
+    }
+
+    /// Whether the lines the document was filled with are those of this file: who opened another
+    /// version of it counts other units. Where the mark of a line was, a unit that is left is still
+    /// that mark, unless another line has it now: one joined to it, whose own one is gone then, or
+    /// a new one, when the line was divided and got a new mark.
+    fn fit(&self) -> bool {
+        let lines = self.was.lines.iter();
+        let lines = lines.filter_map(|(line, _)| Some((line.key.as_deref()?, line.end)));
+        let own = |end: u32| Some(self.unit(self.first.clock.checked_add(end)?));
+        let own: HashMap<&str, yrs::ID> = lines
+            .filter_map(|(key, end)| Some((key, own(end)?)))
+            .collect();
+        let filled: HashSet<&yrs::ID> = own.values().collect();
+        let marks = self.marks.iter().filter(|(_, mark)| mark.story == "body");
+        let marks = marks.filter_map(|(key, mark)| Some((*key, nested(&mark.map)?)));
+        let now: HashMap<&str, yrs::ID> = marks.collect();
+        let holders: HashMap<&yrs::ID, &str> = now.iter().map(|(key, id)| (id, *key)).collect();
+        let left = |id: &yrs::ID| self.positions.lives(*id);
+        own.iter().filter(|(_, id)| left(id)).all(|(line, id)| {
+            let Some(holder) = holders.get(id) else {
+                return false;
+            };
+            match own.get(holder) {
+                Some(its) => holder == line || !left(its),
+                None => now.get(line).is_none_or(|id| !filled.contains(id)),
+            }
+        })
     }
 
     /// Where the line `at` of the opening starts now, if it holds all of its units and no other.

@@ -293,6 +293,35 @@ describe('a break that goes or comes while the page gets another width', () => {
   }
 });
 
+describe('somebody who opened another version of the file', () => {
+  const lines = [t('cat') + PAGE + t('dog'), t('one'), t('ab') + PAGE + t('cd'), t('two')];
+  /** Somebody in the same document whose own file has `other` lines. */
+  async function guest(session: YrsSession, other: readonly string[]): Promise<YrsSession> {
+    const peer = await createYrsSession({ clientId: (clientId += 1) });
+    sessions.push(peer);
+    peer.openDocx(docx(other), false);
+    peer.applyUpdate(session.encodeState());
+    return peer;
+  }
+  for (const [name, other] of [
+    ['one line more', [...lines, t('more')]],
+    ['two lines in another order', [lines[0]!, lines[2]!, lines[1]!, lines[3]!]],
+  ] as const) {
+    it(`does not get a deleted break back: ${name}`, async () => {
+      const session = await opened(lines);
+      removeBreak(session, 2);
+      const [first] = (await saved(await guest(session, other))).split('|');
+      expect(first).toBe('catdog');
+    });
+
+    it(`saves as many breaks as there are after an edit: ${name}`, async () => {
+      const session = await opened(lines);
+      session.insertText({ story: 'body', paraId: id(2), offset: 1 }, 'q');
+      expect((await saved(await guest(session, other))).match(/#/g)).toHaveLength(2);
+    });
+  }
+});
+
 describe('a line that ends a section and takes the break of the line behind it', () => {
   const SETTINGS = {
     width: { pageWidth: 15000 }, height: { pageHeight: 15000 }, margins: { margins: { left: 2000 } }, orientation: { orientation: 'landscape' },

@@ -12,6 +12,14 @@ export function toldBreaks(part: SplicedPart): { breaks?: ToldBreaks } {
   return breaks === undefined ? {} : { breaks };
 }
 
+/** The breaks of the body. None or null: there is none to tell of. Empty: there are or were some, and the plan cannot say which is which. */
+type TellsBreaks = { breakPlaces?: readonly Told[] | null };
+
+/** Whether the plan cannot say where the breaks belong: the shared document was filled from another version of the file. */
+export function breaksUntold(plan: DocxParagraphSavePlan): boolean {
+  return (plan as DocxParagraphSavePlan & TellsBreaks).breakPlaces?.length === 0;
+}
+
 type Kind = 'page' | 'column';
 
 /**
@@ -27,8 +35,8 @@ type Told = [kind: Kind | 'opens', line: string, place: [at: number, from: numbe
  * line, the plan says where each belongs. None where the plan does not know.
  */
 export function breaksInTheirPlaces(document: Document, plan: DocxParagraphSavePlan): Map<string, ParagraphContent[]> {
-  const { breakPlaces } = plan as DocxParagraphSavePlan & { breakPlaces?: readonly Told[] };
-  if (!breakPlaces) return new Map();
+  const { breakPlaces } = plan as DocxParagraphSavePlan & TellsBreaks;
+  if (!breakPlaces?.length) return new Map();
   const paragraphs = new Map<string, Paragraph>();
   const held = new Map<string, ReturnType<typeof flowBreaks>>();
   for (const block of document.package.document.content) {

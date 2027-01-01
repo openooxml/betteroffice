@@ -80,7 +80,13 @@ struct CaptureClockState {
     rewritten: BTreeSet<ID>,
     /// Those the transaction being written overwrites.
     rewriting: Vec<ID>,
-    takes_rewritten: bool,
+    /// What the open step and the transaction being written have inserted.
+    made: IdSet,
+    making: IdSet,
+    /// What somebody else has written on line ends that the open step has made.
+    theirs: BTreeSet<(ID, Arc<str>)>,
+    /// Whether the transaction being written begins a step.
+    parts: bool,
 }
 
 impl CaptureClock {
@@ -95,7 +101,10 @@ impl CaptureClock {
                 after_update: false,
                 rewritten: BTreeSet::new(),
                 rewriting: Vec::new(),
-                takes_rewritten: false,
+                made: IdSet::new(),
+                making: IdSet::new(),
+                theirs: BTreeSet::new(),
+                parts: false,
             }),
             source,
             update,
@@ -114,50 +123,75 @@ impl CaptureClock {
         self.state.lock().unwrap().input = span.map(|(first, last)| (first, first.max(last)));
     }
 
-    /// Reads which line ends an own transaction overwrites and whether it takes one the open step has
-    /// overwritten. One that somebody else takes is only forgotten: Undo does not bring it back.
+    /// Reads which line ends an own transaction overwrites, and whether it takes one the open step has
+    /// overwritten or writes over what somebody else has written on one the open step has made. One that
+    /// somebody else takes is only forgotten: Undo does not bring it back.
     fn note_line_ends(&self, own: bool, txn: &TransactionMut<'_>, events: &Events<'_>) {
         let mut state = self.state.lock().unwrap();
         if state.mode == UndoCaptureMode::Manual {
             return;
         }
-        let mut taken = Vec::new();
+        let (mut taken, mut gone) = (Vec::new(), Vec::new());
+        let none: Arc<str> = Arc::from("");
         for (client, ranges) in txn.delete_set().iter() {
             for range in ranges.iter() {
                 let ids = ID::new(*client, range.start)..ID::new(*client, range.end);
+                let theirs = (ids.start, none.clone())..(ids.end, none.clone());
+                gone.extend(state.theirs.range(theirs).cloned());
                 taken.extend(state.rewritten.range(ids).copied());
             }
         }
         #[cfg(test)]
         LINE_ENDS_FOUND.with(|found| found.set(found.get() + taken.len()));
-        state.takes_rewritten = own && !taken.is_empty();
+        state.parts = own && !taken.is_empty();
         for end in taken {
             state.rewritten.remove(&end);
         }
-        if !own {
-            return;
+        if own {
+            let written = written_line_ends(txn, events, true);
+            state.parts |= written.iter().any(|written| state.theirs.contains(written));
+            state.rewriting = written.into_iter().map(|(end, _)| end).collect();
+            state.making = txn.insert_set().clone();
+        } else if !state.made.is_empty() {
+            let mut written = written_line_ends(txn, events, false);
+            written.retain(|(end, _)| state.made.contains(end) && !txn.delete_set().contains(end));
+            state.theirs.extend(written);
         }
-        state.rewriting = events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Map(event) if crate::is_pilcrow(event.target(), txn) => {
-                    let BranchID::Nested(id) = event.target().as_ref().id() else {
-                        return None;
-                    };
-                    event
-                        .keys(txn)
-                        .values()
-                        .any(|change| !matches!(change, EntryChange::Inserted(_)))
-                        .then_some(id)
-                }
-                _ => None,
-            })
-            .collect();
+        for written in gone {
+            state.theirs.remove(&written);
+        }
     }
 
     fn forget_line_ends(&self) {
-        self.state.lock().unwrap().rewritten.clear();
+        let mut state = self.state.lock().unwrap();
+        state.rewritten.clear();
+        state.theirs.clear();
+        state.made = IdSet::new();
     }
+}
+
+/// What `events` write on line ends, or only what they overwrite there.
+fn written_line_ends(
+    txn: &TransactionMut<'_>,
+    events: &Events<'_>,
+    over: bool,
+) -> Vec<(ID, Arc<str>)> {
+    let mut written = Vec::new();
+    for event in events.iter() {
+        let Event::Map(event) = event else { continue };
+        if !crate::is_pilcrow(event.target(), txn) {
+            continue;
+        }
+        let BranchID::Nested(end) = event.target().as_ref().id() else {
+            continue;
+        };
+        for (key, change) in event.keys(txn) {
+            if !over || !matches!(change, EntryChange::Inserted(_)) {
+                written.push((end, key.clone()));
+            }
+        }
+    }
+    written
 }
 
 impl Clock for CaptureClock {
@@ -166,12 +200,12 @@ impl Clock for CaptureClock {
         let now = self.source.now();
         // Yrs has no runtime timeout setter; its clock controls capture policy.
         let update = !self.update.is_empty();
-        let takes_rewritten = std::mem::take(&mut state.takes_rewritten);
+        let parts = std::mem::take(&mut state.parts);
         let elapsed = match state.mode {
             // A page number update is a step of its own.
             _ if update || state.after_update => UNDO_CAPTURE_TIMEOUT_MS + 1,
             // Undoing both in one step brings the line end back without its settings for the others.
-            UndoCaptureMode::Auto if takes_rewritten => UNDO_CAPTURE_TIMEOUT_MS + 1,
+            UndoCaptureMode::Auto if parts => UNDO_CAPTURE_TIMEOUT_MS + 1,
             UndoCaptureMode::Auto => match (state.input, state.last_input) {
                 (Some((first, _)), Some(previous)) => first.saturating_sub(previous),
                 _ => now.saturating_sub(state.last_source),
@@ -184,7 +218,11 @@ impl Clock for CaptureClock {
         state.ticks = state.ticks.saturating_add(elapsed);
         if elapsed >= UNDO_CAPTURE_TIMEOUT_MS {
             state.rewritten.clear();
+            state.theirs.clear();
+            state.made = IdSet::new();
         }
+        let making = std::mem::take(&mut state.making);
+        state.made.merge_with(making);
         let rewriting = std::mem::take(&mut state.rewriting);
         state.rewritten.extend(rewriting);
         state.ticks
@@ -1525,6 +1563,169 @@ mod tests {
         now.fetch_add(33, Ordering::Relaxed);
         join(&doc, 0, &now);
         assert_eq!(undo.undo_depth(), 1);
+    }
+
+    /// Delivers everything to both until nobody has anything new, and expects one document.
+    fn agree(one: &EditingDoc, other: &EditingDoc) {
+        for _ in 0..8 {
+            let (had, has) = (one.encode_state_vector_v1(), other.encode_state_vector_v1());
+            for (from, to) in [(one, other), (other, one)] {
+                let update = from.encode_diff_v1(&to.encode_state_vector_v1()).unwrap();
+                to.apply_update_v1(&update).unwrap();
+            }
+            if had == one.encode_state_vector_v1() && has == other.encode_state_vector_v1() {
+                assert_eq!(
+                    one.paragraphs(BODY).unwrap(),
+                    other.paragraphs(BODY).unwrap()
+                );
+                return;
+            }
+        }
+        panic!("the two go on answering each other");
+    }
+
+    fn enter(doc: &EditingDoc, at: u32, now: &AtomicU64) {
+        doc.split_paragraph(&EditCtx::local("", ""), Position::new(BODY, at), None)
+            .unwrap();
+        now.fetch_add(33, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn writing_over_what_somebody_else_has_written_on_a_new_line_end_begins_a_step() {
+        for again in ["enter", "join"] {
+            let (doc, undo, now) = headings();
+            let other = EditingDoc::new(300);
+            agree(&doc, &other);
+            enter(&doc, 13, &now);
+            agree(&doc, &other);
+            join(&other, 1, &AtomicU64::new(0));
+            agree(&doc, &other);
+            let between = doc.paragraphs(BODY).unwrap();
+            if again == "enter" {
+                enter(&doc, 6, &now);
+            } else {
+                join(&doc, 0, &now);
+            }
+            agree(&doc, &other);
+            let after = doc.paragraphs(BODY).unwrap();
+            assert_eq!(undo.undo_steps(), 2, "{again}");
+            for _ in 0..2 {
+                assert!(undo.undo());
+                agree(&doc, &other);
+                assert_eq!(doc.paragraphs(BODY).unwrap(), between, "{again}");
+                assert!(undo.redo());
+                agree(&doc, &other);
+                assert_eq!(doc.paragraphs(BODY).unwrap(), after, "{again}");
+            }
+            while undo.undo() {
+                agree(&doc, &other);
+            }
+            while undo.redo() {
+                agree(&doc, &other);
+            }
+        }
+    }
+
+    #[test]
+    fn another_setting_of_a_line_end_that_somebody_else_has_written_parts_no_step() {
+        let (doc, undo, now) = headings();
+        let other = EditingDoc::new(300);
+        agree(&doc, &other);
+        append(&doc, BODY, "x");
+        now.fetch_add(33, Ordering::Relaxed);
+        agree(&doc, &other);
+        let first = doc.paragraphs(BODY).unwrap().remove(0).para_id;
+        align(&other, ParaSelector::One(first), &AtomicU64::new(0));
+        agree(&doc, &other);
+        doc.delete_range(&EditCtx::local("", ""), StoryRange::new(BODY, 1, 2))
+            .unwrap();
+        enter(&doc, 1, &now);
+        agree(&doc, &other);
+        assert_eq!(undo.undo_steps(), 1);
+        for _ in 0..2 {
+            assert!(undo.undo());
+            agree(&doc, &other);
+            assert!(undo.redo());
+            agree(&doc, &other);
+        }
+    }
+
+    #[test]
+    fn nothing_is_kept_of_what_somebody_else_writes_on_line_ends_of_others() {
+        let (doc, undo, _) = headings();
+        let other = EditingDoc::new(300);
+        agree(&doc, &other);
+        append(&doc, BODY, "x");
+        for _ in 0..200 {
+            enter(&other, 2, &AtomicU64::new(0));
+            agree(&doc, &other);
+            join(&other, 0, &AtomicU64::new(0));
+            agree(&doc, &other);
+        }
+        let manager = undo.manager.borrow();
+        let state = manager.as_ref().unwrap().clock.state.lock().unwrap();
+        assert!(state.theirs.is_empty());
+    }
+
+    #[test]
+    fn a_line_end_made_by_a_local_worker_counts_as_made_by_the_step() {
+        let (doc, undo, now) = headings();
+        let (worker, other) = (EditingDoc::new(200), EditingDoc::new(300));
+        agree(&doc, &worker);
+        agree(&doc, &other);
+        let edit = |change: &dyn Fn(&EditingDoc)| {
+            let before = doc.encode_state_vector_v1();
+            agree(&doc, &worker);
+            change(&worker);
+            let update = worker.encode_diff_v1(&before).unwrap();
+            doc.apply_local_update_v1(&update).unwrap();
+            agree(&doc, &other);
+        };
+        edit(&|worker| enter(worker, 13, &now));
+        join(&other, 1, &AtomicU64::new(0));
+        agree(&doc, &other);
+        edit(&|worker| enter(worker, 6, &now));
+        assert_eq!(undo.undo_steps(), 2);
+        for _ in 0..2 {
+            assert!(undo.undo());
+            agree(&doc, &other);
+            assert!(undo.redo());
+            agree(&doc, &other);
+        }
+    }
+
+    #[test]
+    fn an_edit_beside_the_text_makes_no_old_line_end_new() {
+        let (doc, undo, now) = headings();
+        let other = EditingDoc::new(300);
+        agree(&doc, &other);
+        let metadata = r#"{"title":"Plan"}"#;
+        doc.set_document_property(&EditCtx::local("", ""), "metadata", metadata)
+            .unwrap();
+        now.fetch_add(33, Ordering::Relaxed);
+        agree(&doc, &other);
+        join(&other, 0, &AtomicU64::new(0));
+        agree(&doc, &other);
+        enter(&doc, 2, &now);
+        assert_eq!(undo.undo_steps(), 1);
+    }
+
+    #[test]
+    fn two_line_ends_made_at_once_stay_one_step_while_somebody_looks_on() {
+        let (doc, undo, now) = headings();
+        let other = EditingDoc::new(300);
+        agree(&doc, &other);
+        enter(&doc, 2, &now);
+        agree(&doc, &other);
+        enter(&doc, 0, &now);
+        agree(&doc, &other);
+        assert_eq!(undo.undo_steps(), 1);
+        for _ in 0..2 {
+            assert!(undo.undo());
+            agree(&doc, &other);
+            assert!(undo.redo());
+            agree(&doc, &other);
+        }
     }
 
     #[test]

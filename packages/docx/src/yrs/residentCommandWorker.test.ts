@@ -3177,6 +3177,30 @@ test('review_commands_order_proposals_preview_withdrawal_and_revision_resolution
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('what is suggested for a whole line stands at its last letter, in the text and on the first page of a repeated header', async () => {
+  const who = (id: number) => `w:id="${id}" w:author="Ada" w:date="2026-01-01T00:00:00Z"`;
+  const line = (words: string, look = '') => `<w:p><w:pPr>${look}</w:pPr><w:r><w:t>${words}</w:t></w:r></w:p>`;
+  const lines = (first: number, words: string) => [
+    `<w:ind w:left="720"/><w:pPrChange ${who(first)}><w:pPr/></w:pPrChange>`, `<w:rPr><w:ins ${who(first + 1)}/></w:rPr>`, `<w:rPr><w:del ${who(first + 2)}/></w:rPr>`,
+  ].map(look => line(words, look)).join('') + line(words);
+  const { client } = await openWorker({
+    headersFooters: true, headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${lines(10, 'Head')}</w:hdr>`,
+    bodyXml: `${lines(1, 'Text')}${line('many words in a line of two rows '.repeat(5), `<w:ind w:left="0"/><w:pPrChange ${who(4)}><w:pPr/></w:pPrChange>`)}${line('Next', '<w:pageBreakBefore/>')}`,
+  });
+  try {
+    const { revisions, revisionGeometry } = (await client.documentRead({ kind: 'reviewSnapshot' })).value!;
+    const places = Object.fromEntries(revisions.map(({ revisionId }) => [revisionId, revisionGeometry[revisionId]!]));
+    expect(Object.keys(places).sort()).toEqual(['1', '10', '11', '12', '2', '3', '4']);
+    for (const [id, [place, ...more]] of Object.entries(places)) {
+      expect({ id, more, page: place?.pageIndex, letter: !!place && place.height > 0 && place.width > 0 && place.width < 12 }).toEqual({ id, more: [], page: 0, letter: true });
+    }
+    const [first, second, third, long] = ['1', '2', '3', '4'].map(id => places[id]![0]!);
+    const row = second!.y - first!.y;
+    expect(third!.y - second!.y).toBeCloseTo(row, 0);
+    expect(long!.y).toBeGreaterThan(third!.y + 2.5 * row);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 function standalonePreviewLayoutBuilder() {
   const source = readFileSync(`${import.meta.dir}/residentEngineWorker.ts`, 'utf8');
   const declaration = source.match(/^function buildPreviewLayoutInput\([\s\S]*?^\}/m)![0];
@@ -7344,7 +7368,7 @@ test('a locked content control keeps its text and its shape', async () => {
     for (const command of [
       intent(1, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }), intent(2, 0, 'setShape', { id: '41', change: { width: 914400 } } as never),
     ]) {
-      expect((await client.edit(command)).outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: the content control around it is locked' });
+      expect((await client.edit(command)).outcomes[0]).toMatchObject({ status: 'refused', reason: 'locked-target' });
     }
     expect(engine.storySegments(story)).toEqual(before);
   } finally { client.destroy(); }
@@ -7359,7 +7383,7 @@ test('a refused shape leaves the caret and the selected cells where they were', 
     await client.edit(intent(1, 0, 'select', { selection: { anchor: caret, focus: caret } }));
     engine.setCellSelection({ anchor: cell(0), head: cell(1) });
     const refused = (await client.edit(intent(2, 0, 'insertShape', { selection: { anchor: at, focus: at }, shape: FLOATING_SHAPE }))).outcomes[0];
-    expect(refused).toMatchObject({ status: 'refused', reason: 'invalid shape: the content control around it is locked' });
+    expect(refused).toMatchObject({ status: 'refused', reason: 'locked-target' });
     expect(engine.cellSelection()).toMatchObject({ anchor: cell(0), head: cell(1) });
     engine.clearCellSelection();
     expect((await client.edit(intent(3, 0, 'insertText', { text: '!' }))).outcomes[0]?.status).toBe('applied');

@@ -1648,6 +1648,8 @@ export function wrapSession(
     storyIds: () => session.story_ids(),
     hasStory: (story) => !LONE_SURROGATE.test(story) && session.has_story(story),
     contentLocked: (story) => !LONE_SURROGATE.test(story) && session.content_locked(story),
+    openParts: ({ story, start, end }) =>
+      JSON.parse(session.open_parts(story, start.paraId, start.offset, end.paraId, end.offset)) as YrsStoryRange[],
     storyLength: (story) => session.story_len(story),
     storyChecksum: (story) => BigInt(session.story_checksum(story)),
     yrsBlocksForStory: (story, env = {}) => {

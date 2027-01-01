@@ -1219,7 +1219,7 @@ export function useDocxEditorRefApi({
         const editor = pagedEditorRef.current;
         const session = editor?.getYrsSession();
         const located = session ? locateParagraph(session, options.paraId) : null;
-        if (!editor || !session || !located) return false;
+        if (!editor || !session || !located || session.contentLocked(located.story)) return false;
         const at = { paraId: options.paraId, offset: 0 };
         const range: YrsStoryRange = { story: located.story, start: at, end: at };
         const styles = editorStyles(historyStateRef.current);
