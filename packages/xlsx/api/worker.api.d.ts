@@ -419,9 +419,15 @@ export interface ImageCrop {
     right?: number;
     bottom?: number;
 }
+/** A picture mirrored, then turned clockwise, about the middle of its rect; absent members are `0` and `false`. */
+export interface ImageTurn {
+    rotationDeg?: number;
+    flipH?: boolean;
+    flipV?: boolean;
+}
 /**
  * A worksheet picture: the image part `assetId` names, its `crop` discarded and
- * the rest stretched over the rect. The host supplies the image, for example
+ * the rest stretched over the rect, then turned. The host supplies the image, for example
  * from `XlsxDocument.mediaBytes(assetId)`.
  */
 export interface ImageCmd {
@@ -432,6 +438,7 @@ export interface ImageCmd {
     h: number;
     assetId: string;
     crop?: ImageCrop;
+    turn?: ImageTurn;
     clip?: Rect;
 }
 /**
@@ -531,6 +538,8 @@ export interface PictureRegion {
     movable: boolean;
     /** Whether an edit can resize it. */
     resizable: boolean;
+    /** The corners of a turned picture in order around it, where they are not those of `rect`, which then lies around them. */
+    corners?: [number, number][];
     /** Where it lies among the frame's charts and pictures, the topmost highest. */
     order?: number;
 }
@@ -1277,9 +1286,18 @@ export declare function newPictureId(): string;
 
 // ---- render/pictures.d.ts ----
 type PictureBytes = ArrayBuffer | Uint8Array;
-type PictureResolver = (assetId: string) => ImageBitmap | null;
+/** The size a whole picture is painted at, in the canvas's own pixels. */
+interface DrawnSize {
+    width: number;
+    height: number;
+}
+type PictureResolver = (assetId: string, drawn?: DrawnSize) => ImageBitmap | null;
+/**
+ * The pictures of a workbook as bitmaps, each decoded as large as it is drawn and no larger. Those out of sight make room
+ * for those in sight, and when even these are too many, each gets a smaller bitmap: none is left out.
+ */
 export declare function createSheetPictures(read: (assetId: string) => PictureBytes | Promise<PictureBytes>, repaint?: () => void): PictureResolver & {
-    loadAll(assetIds: Iterable<string>): Promise<PictureResolver>;
+    loadAll(assetIds: Iterable<string>, drawn?: ReadonlyMap<string, DrawnSize>): Promise<PictureResolver>;
     dispose(): void;
 };
 export {};
@@ -1798,9 +1816,15 @@ import type { PipeOutputBatch } from '../../../../shared/collaboration-pipe/prot
 import type { MethodPolicies, SessionState } from '../../../../shared/office-session';
 import type { Direction, SelectionData } from '../selection/types';
 import type { DisplayList, Rect } from '../display-list/types';
+import type { PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
 import type { XlsxPngFont, XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
 /** PNG options a session call carries; an abort signal stays on the caller's side. */
-export type WorkbookPngOptions = Omit<XlsxPngOptions, 'signal'>;
+export type WorkbookPngOptions = Omit<XlsxPngOptions, 'signal' | 'onDiagnostic'>;
+/** A PNG, with the pictures it leaves out if there are any. */
+export type WorkbookPngReply = ArrayBuffer | {
+    png: ArrayBuffer;
+    diagnostic: PngPictureUnavailableDiagnostic;
+};
 import type { AwarenessPeer, CollaborationUpdateOrigin } from '../collaboration/types';
 import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxStructuredContent } from '../exports';
 import type { WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandSelection, WorkbookCommandWireFrame, WorkbookEditState, WorkbookWireAck, WorkbookSharedCommand, WorkbookSharedWireAck, WorkbookCommandFrameRequest } from './commandProtocol';
@@ -2015,7 +2039,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
     calculationStatus(): CalculationStatus;
     /** The image part an `image` draw command names by `assetId`. */
     mediaBytes(assetId: string): ArrayBuffer;
-    renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): ArrayBuffer;
+    renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): WorkbookPngReply;
     /**
      * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
      * @internal
@@ -2760,6 +2784,8 @@ export type CommandOutcome = {
     seq: number;
     status: 'applied' | 'noop' | 'refused' | 'cancelled' | 'duplicate';
     reason?: string;
+    /** With `noop`: the command could not be done where it stood. What was sent behind it goes on; who asked for it is told no. */
+    declined?: true;
     committed?: false;
     affectedSeqs?: number[];
 };
@@ -2901,10 +2927,13 @@ export type ApplyContext = {
 export type ApplyResult<S, E> = {
     status: 'applied';
     committed?: false;
+    reason?: string;
     selection?: S;
     editState?: E;
 } | {
     status: 'noop';
+    reason?: string;
+    declined?: true;
     selection?: S;
     editState?: E;
 } | {
@@ -4694,6 +4723,7 @@ export declare function renderXlsxMarkdown(content: XlsxStructuredContent, optio
 export declare function wasmVersion(): string;
 
 // ---- wasm/pngTarget.d.ts ----
+import type { PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
 import type { Viewport } from './loader';
 /** A sheet by zero-based index or by tab name. */
 export type XlsxSheetRef = number | string;
@@ -4747,6 +4777,8 @@ export interface XlsxPngOptions {
     /** Largest PNG height in pixels; a taller target is cut at its bottom edge. */
     maxHeight?: number;
     signal?: AbortSignal;
+    /** Told, once per export, about pictures left out because they could not be drawn. */
+    onDiagnostic?: (diagnostic: PngPictureUnavailableDiagnostic) => void;
     /**
      * Faces to paint the sheet's fonts with, matched by family and style. Each
      * export installs them under private names and drops them afterwards; one

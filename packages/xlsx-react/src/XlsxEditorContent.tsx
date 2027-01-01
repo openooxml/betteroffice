@@ -1,6 +1,7 @@
 import { useInputConventions, writtenConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
 import { ConnectionEnded } from '../../../shared/ConnectionEnded';
+import { applySharedState, isSharedStateRefusal } from '../../../shared/office-session/sharedState';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
 import { isEngineTrap } from '../../../shared/office-session/trap';
@@ -604,6 +605,7 @@ export function XlsxEditorContent({
   }, [storeSheetInfo]);
   const [renaming, setRenaming, renamingRef] = useSyncedState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [joinRefused, setJoinRefused] = useState(false);
   const [refusal, setRefusal] = useState<{ code?: XlsxCommandFailureCode; message?: string } | null>(null);
   /** Shows a failed edit: a sheet protection refusal as a notice, anything else as a failure. */
   const reportEditFailure = useCallback((cause: unknown) => {
@@ -1065,6 +1067,7 @@ export function XlsxEditorContent({
         cleanup();
       } catch {}
     };
+    setJoinRefused(false);
     const failOpen = (e: unknown) => {
       if (pendingReadyRef.current?.handle === handle) pendingReadyRef.current = null;
       runReadyCleanup();
@@ -1075,6 +1078,7 @@ export function XlsxEditorContent({
       handleRef.current = null;
       setSheetInfo(null);
       setSelection(null);
+      setJoinRefused(isSharedStateRefusal(e));
       setError(e instanceof Error ? e.message : String(e));
       try { onErrorRef.current?.(e instanceof Error ? e : new Error(String(e))); } catch {}
     };
@@ -1088,7 +1092,8 @@ export function XlsxEditorContent({
             ...conventionsRef.current?.formulaLocale && { formulaLocale: conventionsRef.current.formulaLocale },
           });
           if (collaborationInitialUpdate) {
-            handle.applyUpdate(collaborationInitialUpdate.slice());
+            const opened = handle;
+            applySharedState(() => opened.applyUpdate(collaborationInitialUpdate.slice()));
           }
           handleRef.current = handle;
           lastDocumentVersionRef.current = handle.version();
@@ -3513,7 +3518,7 @@ export function XlsxEditorContent({
         </div>
       )}
 
-      {error && <WorkbookFailure kind="open" details={error} />}
+      {error && <WorkbookFailure kind={joinRefused ? 'join' : 'open'} details={error} />}
       {refusal && (
         <div data-testid="xlsx-input-refusal" role="alert">
           {refusal.message ?? (refusal.code && commandReason(refusal.code, { translate: t }).message)}

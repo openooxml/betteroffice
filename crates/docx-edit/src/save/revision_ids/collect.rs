@@ -452,8 +452,10 @@ impl Scalar for docx_parse::serializer::S13PageNumbers {}
 impl Scalar for docx_parse::serializer::S13StayedUnits {}
 impl Scalar for docx_parse::serializer::S13EditedLines {}
 impl Scalar for docx_parse::serializer::FieldOrigins {}
+impl Scalar for docx_parse::serializer::S13ToldBreaks {}
 /// A part as it was opened, whose numbers the written one does not take.
 impl Scalar for (String, Option<String>) {}
+impl Scalar for (Option<String>, Vec<Option<String>>) {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1126,8 +1128,12 @@ impl Visit for docx_parse::serializer::S13TablePatch {
             ordinal,
             before,
             after,
+            whole,
+            row_plan,
         } = self;
         scalar(ordinal);
+        scalar(whole);
+        scalar(row_plan);
         collector.at("before", |collector| collector.model(before));
         collector.at("after", |collector| collector.model(after));
     }
@@ -1355,6 +1361,8 @@ record!(docx_parse::numbering::AbstractNumbering {
     levels,
     name,
 } skip { abstract_num_id });
+
+record!(docx_parse::paragraph_patch::AtomEditV1 { payload } skip { at });
 
 record!(docx_parse::paragraph_patch::AttrDeltaV1 {
     path,
@@ -1778,6 +1786,7 @@ record!(docx_parse::paragraph_patch::ParagraphPatchV1 {
     session_key => "sessionKey",
     seed,
     control_text => "controlText",
+    atom_edits => "atomEdits",
     text_edits => "textEdits",
     run_edits => "runEdits",
     para_deltas => "paraDeltas",
@@ -1849,12 +1858,13 @@ record!(docx_parse::serializer::S13SplicedPart {
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",
-} skip { paragraphs, changed, removed, format_only, stayed });
+} skip { paragraphs, changed, removed, format_only, stayed, breaks });
 
 record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,
     unedited,
-} skip { touched, lines });
+    opened,
+} skip { touched, lines, names });
 
 record!(docx_parse::serializer::paragraph_ids::S13WholePart {
     part, sha256,

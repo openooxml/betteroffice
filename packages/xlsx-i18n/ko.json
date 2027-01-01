@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "이 통합 문서를 열 수 없습니다",
     "openErrorDescription": "파일이 손상되었거나 이 편집기에서 아직 읽을 수 없는 내용이 포함되어 있을 수 있습니다.",
+    "joinError": "공유 통합 문서에 참여할 수 없습니다",
+    "joinErrorDescription": "파일 자체에는 문제가 없지만 다른 사용자의 변경 내용을 불러올 수 없습니다. 다른 사용자에게 복사본을 보내 달라고 요청하세요.",
     "stoppedError": "편집기에 문제가 발생했습니다",
     "stoppedErrorDescription": "계속 편집하려면 통합 문서를 다시 여세요.",
     "recoveryDescription": "편집할 수 없습니다. 변경 내용을 유지하려면 복구된 통합 문서를 다운로드하세요.",

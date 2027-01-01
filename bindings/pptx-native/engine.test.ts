@@ -16,13 +16,12 @@ type Engine = Pick<typeof wasm,
   | 'exportPptxStructuredJson'
   | 'exportPptxMarkdownJson'
   | 'renderPptxMarkdownJson'
-  | 'compileSlideJson'
   | 'rendererVersion'
   | 'decodeTiffPng'
   | 'decodeFontFace'
 >;
 
-const native = require('./index.js') as Engine & { engineVersion(): string };
+const native = require('./index.js') as Engine & { compileSlideJson(slideJson: string): string; engineVersion(): string };
 const fixture = readFileSync(new URL('../../apps/demo/public/betteroffice-demo.pptx', import.meta.url));
 const bytes = () => new Uint8Array(fixture);
 const normalized = (json: string): unknown => JSON.parse(json.replace(/[0-9a-f]{16}-\d+/g, '<version>'));
@@ -242,8 +241,7 @@ describe('pptx native engine parity', () => {
       const structured = engine.exportPptxStructuredJson(bytes(), '{}');
       const markdown = engine.exportPptxMarkdownJson(bytes(), '{}');
       const rendered = engine.renderPptxMarkdownJson(JSON.stringify(JSON.parse(structured).content), '{}');
-      const compiled = engine.compileSlideJson(JSON.stringify({ widthPx: 960, heightPx: 540, shapes: [] }));
-      return [parsed, metadata, structured, markdown, rendered, compiled].map(normalized);
+      return [parsed, metadata, structured, markdown, rendered].map(normalized);
     };
     expect(run(native)).toEqual(run(wasm));
     const failure = expectThrownParity(
@@ -251,6 +249,11 @@ describe('pptx native engine parity', () => {
       () => native.decodeTiffPng(new Uint8Array([1, 2, 3])),
     );
     expect(typeof failure).toBe('string');
+  });
+
+  test('compiles a slide given as JSON', () => {
+    const compiled = JSON.parse(native.compileSlideJson(JSON.stringify({ widthPx: 960, heightPx: 540, shapes: [] })));
+    expect(compiled).toMatchObject({ width: 960, height: 540, background: { color: '#ffffff' }, primitives: [] });
   });
 
   test('requested font faces match for the deck, each slide and an unknown slide', () => {

@@ -2,6 +2,7 @@ import type { XlsxPaintFont, XlsxSessionPaintPixels, XlsxSessionPaintRequest } f
 import { cellScriptFamilies, type ScriptFontDisplayList } from '../../../../shared/office-session/xlsxScriptFonts';
 import type { DisplayList, TextCmd } from '../display-list/types';
 import { paintDisplayList } from '../render/canvas2d';
+import { drawnSizes } from '../render/drawnSize';
 import { createSheetPictures } from '../render/pictures';
 
 export type WorkbookSessionPaintMethods = {
@@ -135,7 +136,7 @@ export class WorkbookSessionPainter {
       set: (value: string) => setFont.call(context, this.fonts.resolveFont(value)),
     });
     const requestedImages = new Set(request.images);
-    const images = await this.pictures.loadAll(requestedImages);
+    const images = await this.pictures.loadAll(requestedImages, drawnSizes(list, request.scale));
     if (this.disposed) throw new Error('XLSX worker paint session is disposed');
     const paint: ScriptFontDisplayList = { ...list,
       cellScriptFamilies: (command: TextCmd) => cellScriptFamilies(command, scriptMap),

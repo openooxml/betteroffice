@@ -17,18 +17,20 @@
 //! published claims keep their IDs over unpublished ones and copies, and only
 //! an explicit persistence repairs duplicated source IDs.
 
+mod breaks;
 mod unit_matches;
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::size_of;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, paragraph_occurrences,
-    parse_paragraph_id,
+    ParagraphOccurrence, UnusualSpots, allocate_paragraph_id_where, format_paragraph_id,
+    paragraph_occurrences, parse_paragraph_id,
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode};
 use docx_parse::serializer::{
@@ -384,8 +386,9 @@ pub struct ParagraphSavePlan {
     /// (`header10` before `header2`) and each part's ordinals ascend, so the list is the same in
     /// every session.
     pub touched_parts: Vec<(String, Vec<u32>)>,
-    /// `(part path, [(ordinal, ID)])`: the paragraphs with a tracked change nobody edited in those
-    /// parts, not even their formatting.
+    /// `(part path, [(ordinal, ID)])`: the paragraphs with a tracked change nobody edited, not even
+    /// their formatting, in those parts and in the ones nobody edited at all. One that is written
+    /// without an ID goes by `#` and its session key.
     #[doc(hidden)]
     pub unedited_parts: Vec<(String, Vec<(u32, String)>)>,
     /// What the document says of the units of the edited paragraphs in those parts.
@@ -395,6 +398,13 @@ pub struct ParagraphSavePlan {
     /// parts that hold field data.
     #[doc(hidden)]
     pub field_origins: Vec<(String, docx_parse::serializer::FieldOrigins)>,
+    /// Each page and column break of the body, by the key of the line it stands in, how many units of
+    /// it before and from and to which other places it could stand as well. No key for one that is no
+    /// longer there; an `opens` one is a setting of its line. The document and its source say so,
+    /// whoever saves. `None`: there is none to tell of. Empty: the body has or had breaks, and the
+    /// document cannot say which is which, as it was filled from another version of the source.
+    #[doc(hidden)]
+    pub break_places: Option<Vec<(&'static str, String, [u32; 3])>>,
 }
 
 /// A story part whose stories hold the paragraphs seeded from it that they still hold in the
@@ -424,6 +434,9 @@ pub struct SplicedPart {
     /// See [`S13SplicedPart::stayed`](docx_parse::serializer::S13SplicedPart::stayed).
     #[doc(hidden)]
     pub stayed: Vec<S13StayedUnits>,
+    /// See [`S13SplicedPart::breaks`](docx_parse::serializer::S13SplicedPart::breaks).
+    #[doc(hidden)]
+    pub breaks: Option<docx_parse::serializer::S13ToldBreaks>,
 }
 
 impl Eq for SplicedPart {}
@@ -476,8 +489,10 @@ struct SourcePart {
     uri: String,
     /// Lowercase hex SHA-256 of the part's XML.
     sha256: String,
-    /// Whether the parser reads the part's XML exactly as written, so its bytes can be kept.
+    /// Whether the parser reads the part's XML as written but for `spots`, so its bytes can be kept.
     as_written: bool,
+    #[serde(skip)]
+    spots: OnceLock<Option<UnusualSpots>>,
     kind: SourceStoryKind,
     #[serde(with = "crate::peer_bootstrap::occurrences")]
     occurrences: Vec<ParagraphOccurrence>,
@@ -495,6 +510,8 @@ struct SourcePart {
     #[serde(skip)]
     holds_change: OnceLock<bool>,
     #[serde(skip)]
+    unwritten: OnceLock<Vec<u32>>,
+    #[serde(skip)]
     field_data: OnceLock<bool>,
     #[serde(skip)]
     holds_permission: OnceLock<bool>,
@@ -510,6 +527,24 @@ impl SourcePart {
     fn holds_change<'x>(&self, xml: impl FnOnce() -> Option<&'x str>) -> bool {
         let holds = || xml().is_none_or(docx_parse::serializer::may_hold_unwritten);
         *self.holds_change.get_or_init(holds)
+    }
+
+    /// The ordinals of the paragraphs that hold something a save may have to put back; `source` reads
+    /// the part where they are not known. `None` while nobody has it.
+    fn unwritten<'x>(
+        &self,
+        source: impl FnOnce() -> Option<&'x ParagraphPatchSource>,
+    ) -> Option<&[u32]> {
+        if let Some(known) = self.unwritten.get() {
+            return Some(known);
+        }
+        let source = source()?;
+        let held = self.occurrences.iter().filter(|occurrence| {
+            let xml = source.paragraph_xml(occurrence.tag.start);
+            xml.is_some_and(docx_parse::serializer::holds_unwritten)
+        });
+        let held = held.map(|occurrence| occurrence.ordinal).collect();
+        Some(self.unwritten.get_or_init(|| held))
     }
 
     /// Whether the part holds a passage only some may edit; `xml` as in [`Self::holds_change`].
@@ -646,6 +681,7 @@ impl SourceIndex {
         {
             part.body_tables.clone_from(&own.body_tables);
             part.table_checks.clone_from(&own.table_checks);
+            part.spots.clone_from(&own.spots);
         }
     }
 
@@ -657,6 +693,7 @@ impl SourceIndex {
                 let same = |own: &&SourcePart| own.uri == part.uri && own.sha256 == part.sha256;
                 if let Some(own) = local.parts.iter().find(same) {
                     part.holds_change = own.holds_change.clone();
+                    part.unwritten = own.unwritten.clone();
                     part.holds_permission = own.holds_permission.clone();
                 }
             }
@@ -946,6 +983,67 @@ impl SourceIndex {
         })
     }
 
+    /// The XML the package holds for `shape`, looked for in the paragraph `key` first, then in its
+    /// story's part, then anywhere. Refused when it is not found in a form that can be changed.
+    pub(crate) fn shape_source(
+        &self,
+        story: &str,
+        key: &str,
+        shape: &docx_parse::shape::Shape,
+    ) -> Result<String, &'static str> {
+        use docx_parse::serializer::shape_edit::find_shape_sources;
+
+        let root = crate::structured::source::story_root(story);
+        let own = self
+            .parts
+            .iter()
+            .position(|part| part.roots.iter().any(|story| story == root));
+        let mut differs = false;
+        let mut search = |part: usize, ordinal: Option<u32>| {
+            let part = &self.parts[part];
+            let Some(xml) = self.part_xml(part) else {
+                return Ok(None);
+            };
+            let range = match ordinal {
+                Some(ordinal) => {
+                    let Some(at) = part.occurrence(ordinal).map(|found| found.tag.start) else {
+                        return Ok(None);
+                    };
+                    let source = ParagraphPatchSource::new(xml);
+                    let end = source.paragraph_xml(at).map_or(at, |xml| at + xml.len());
+                    let sources = find_shape_sources(source.as_str(), at..end, shape);
+                    differs |= sources.differs;
+                    return one_source(sources.found);
+                }
+                None => 0..xml.len(),
+            };
+            let sources = find_shape_sources(&xml, range, shape);
+            differs |= sources.differs;
+            one_source(sources.found)
+        };
+        if let Some(((part, ordinal), _)) = self.view_of(key)
+            && let Some(source) = search(part, Some(ordinal))?
+        {
+            return Ok(source);
+        }
+        for part in own
+            .into_iter()
+            .chain((0..self.parts.len()).filter(|part| Some(*part) != own))
+        {
+            if let Some(source) = search(part, None)? {
+                if Some(part) != own && source.contains(" r:") {
+                    return Err("it uses a picture or link of another part");
+                }
+                return Ok(source);
+            }
+        }
+        Err(if differs {
+            "the file holds it in another form"
+        } else {
+            "the file holds it in a form that cannot be changed"
+        })
+    }
+
     pub(crate) fn run_size_source(&self, key: &str, story: &str) -> Option<Arc<ParagraphSizes>> {
         if self.seeded.get(key)?.root != crate::structured::source::story_root(story) {
             return None;
@@ -1068,14 +1166,16 @@ impl SourceIndex {
         let mut part_of_root = HashMap::new();
         for input in inputs {
             use docx_parse::paragraph_identity as ids;
-            let as_written = docx_parse::xml::reads_as_written(input.xml.as_bytes());
-            let collect = local_defaults && as_written && input.kind == SourceStoryKind::Body;
+            let spots = ids::UnusualSpots::find(&input.xml);
+            let plain = spots.as_ref().is_some_and(ids::UnusualSpots::is_empty);
+            let collect = local_defaults && plain && input.kind == SourceStoryKind::Body;
             let (occurrences, body_tables, table_checks) =
                 ids::paragraph_inventory(&input.xml, collect).unwrap_or_default();
             let part = SourcePart {
                 uri: format!("/{}", input.path),
                 sha256: format!("{:x}", crate::sha256::digest(input.xml.as_bytes())),
-                as_written,
+                as_written: spots.is_some(),
+                spots: spots.into(),
                 kind: input.kind,
                 occurrences,
                 body_tables,
@@ -1084,6 +1184,7 @@ impl SourceIndex {
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
                 holds_change: docx_parse::serializer::may_hold_unwritten(&input.xml).into(),
+                unwritten: OnceLock::new(),
                 field_data: input.xml.contains(FIELD_DATA).into(),
                 holds_permission: holds_permission(&input.xml).into(),
             };
@@ -1348,6 +1449,15 @@ pub(crate) enum SourcePackage {
     Ready(Arc<SourceIndex>),
 }
 
+fn one_source(mut found: Vec<String>) -> Result<Option<String>, &'static str> {
+    found.dedup();
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        _ => Err("the file holds more than one like it"),
+    }
+}
+
 pub(crate) fn source_index(source: &Mutex<Option<SourcePackage>>) -> Option<Arc<SourceIndex>> {
     let mut source = source.lock().unwrap();
     let index = match source.as_ref()? {
@@ -1545,6 +1655,8 @@ struct UnitProjection {
     /// Where those embeds stand in the unit.
     block_places: Vec<u32>,
     content_digest: [u8; 32],
+    /// The same without the breaks that stand ahead of its line.
+    line_digest: [u8; 32],
     section_digest: [u8; 32],
     /// Whether the unit holds anything besides those embeds and its pilcrow.
     inline: bool,
@@ -1560,6 +1672,13 @@ impl std::ops::Deref for UnitState {
 }
 
 impl UnitState {
+    /// Whether nothing but page and column breaks stands in it.
+    fn holds_breaks_alone(&self) -> bool {
+        use sha2::Digest as _;
+        let nothing: [u8; 32] = sha2::Sha256::new().finalize().into();
+        self.inline && !self.has_blocks() && self.line_digest == nothing
+    }
+
     fn same_projection(&self, other: &Self) -> bool {
         self.projection.same_projection(&other.projection)
     }
@@ -1630,6 +1749,7 @@ impl UnitProjection {
             && self.digest == other.digest
             && self.blocks == other.blocks
             && self.content_digest == other.content_digest
+            && self.line_digest == other.line_digest
             && self.section_digest == other.section_digest
             && self.inline == other.inline
     }
@@ -2351,6 +2471,10 @@ struct StoryFingerprint<'a> {
     blocks: sha2::Sha256,
     block_content: Vec<serde_json::Value>,
     inline_content: sha2::Sha256,
+    /// The same without the breaks ahead of the current line, if there are any.
+    line_content: Option<sha2::Sha256>,
+    /// Whether anything of the current line but the blocks and breaks ahead of it was digested.
+    line_begun: bool,
     section_content: sha2::Sha256,
     inline: bool,
     unit_segments: Vec<crate::StorySegment>,
@@ -2417,6 +2541,8 @@ impl<'a> StoryFingerprint<'a> {
             blocks: sha2::Sha256::new(),
             block_content: Vec::new(),
             inline_content: sha2::Sha256::new(),
+            line_content: None,
+            line_begun: false,
             section_content: sha2::Sha256::new(),
             inline: false,
             unit_segments: Vec::new(),
@@ -2459,6 +2585,15 @@ impl<'a> StoryFingerprint<'a> {
             if !block {
                 self.inline_content.update(&self.bytes);
                 self.inline_content.update(b"\n");
+                if !self.line_begun && breaks::is_break(&segment) {
+                    self.line_content.get_or_insert_default();
+                } else {
+                    if let Some(line) = &mut self.line_content {
+                        line.update(&self.bytes);
+                        line.update(b"\n");
+                    }
+                    self.line_begun = !matches!(segment.content, crate::SegmentContent::Pilcrow(_));
+                }
             }
             self.position += match &segment.content {
                 crate::SegmentContent::Text(text) => {
@@ -2484,8 +2619,13 @@ impl<'a> StoryFingerprint<'a> {
                         self.markers.push((relative - excluded, key, end));
                         self.section_content.update(&marker);
                         self.inline_content.update(&marker);
+                        if let Some(line) = &mut self.line_content {
+                            line.update(&marker);
+                        }
                     }
                     self.start = self.position;
+                    let content = std::mem::take(&mut self.inline_content).finalize().into();
+                    let line = self.line_content.take();
                     let single_leading_block = self.block_positions == [0];
                     let block_places = std::mem::take(&mut self.block_positions);
                     self.units.push(UnitState::from_projection(
@@ -2496,9 +2636,8 @@ impl<'a> StoryFingerprint<'a> {
                             block_content: std::mem::take(&mut self.block_content),
                             single_leading_block,
                             block_places,
-                            content_digest: std::mem::take(&mut self.inline_content)
-                                .finalize()
-                                .into(),
+                            content_digest: content,
+                            line_digest: line.map_or(content, |line| line.finalize().into()),
                             section_digest: std::mem::take(&mut self.section_content)
                                 .finalize()
                                 .into(),
@@ -2607,9 +2746,14 @@ impl<'a> StoryFingerprint<'a> {
                 .push((relative.saturating_sub(excluded), key, end));
             self.section_content.update(&marker);
             self.inline_content.update(&marker);
+            if let Some(line) = &mut self.line_content {
+                line.update(&marker);
+            }
         }
         let trailing = self.unit.finish();
         let empty: [u8; 32] = Sha256::new().finalize().into();
+        let content = self.inline_content.finalize().into();
+        let line = self.line_content;
         let mut units = self.units;
         if trailing != empty {
             units.push(UnitState::from_projection(
@@ -2620,7 +2764,8 @@ impl<'a> StoryFingerprint<'a> {
                     block_content: self.block_content,
                     single_leading_block: self.block_positions == [0],
                     block_places: self.block_positions,
-                    content_digest: self.inline_content.finalize().into(),
+                    content_digest: content,
+                    line_digest: line.map_or(content, |line| line.finalize().into()),
                     section_digest: self.section_content.finalize().into(),
                     inline: self.inline,
                     markers: self.markers,
@@ -5425,7 +5570,8 @@ impl EditingDoc {
         provenance_net: &mut u32,
         page_numbers: Option<&mut Option<S13PageNumbers>>,
         checkboxes: bool,
-        // Whether a line that took over a like field of a removed one is written from the model.
+        // Whether a line that took over a like field of a removed one is written from the model, and
+        // whether the document says where each break of the body belongs.
         like_fields: bool,
     ) -> ParagraphSavePlan {
         let Some(source) = self.source_index() else {
@@ -5475,6 +5621,7 @@ impl EditingDoc {
             unedited_parts: Vec::new(),
             edited_parts: Vec::new(),
             field_origins: Vec::new(),
+            break_places: None,
         };
         let metadata = self.source_metadata();
         let provenance = if use_local_provenance {
@@ -5531,9 +5678,9 @@ impl EditingDoc {
         let positions = OnceCell::new();
         // The shared document and the source decide this, never what this session knows, so that
         // whoever saves writes the same.
-        let (fills, written) = (OnceCell::new(), RefCell::new(HashMap::new()));
+        let (fills, starts) = (OnceCell::new(), OnceCell::new());
         // Whether the part `root` was read from holds passages only some may edit: what is put back
-        // there can come to lie on the other side of a marker.
+        // there can come to lie on the other side of a marker, so only the markers are told by it.
         let beside_passages = |root: &str| {
             let mut parts = source.parts.iter().filter(|part| part.holds_root(root));
             parts.any(|part| {
@@ -5556,15 +5703,20 @@ impl EditingDoc {
                     .iter()
                     .map(|(story, state)| {
                         let marks = state.units.iter().filter(|unit| unit.key.is_some());
-                        let places: Vec<u32> = marks.map(|unit| unit.end).collect();
+                        let mut places: Vec<u32> = marks.map(|unit| unit.end).collect();
                         let ends = places.iter().copied().collect();
                         let end = places.last().copied().unwrap_or_default();
+                        // A page break of the last line was opened behind its mark.
+                        let tail = split_tail(&state.units).1;
+                        places.extend(tail.and_then(|tail| tail.end.checked_sub(1)));
                         let last = lasts.get(story.as_str()).copied();
                         let kept = state.units.iter().filter_map(|unit| {
                             let pilcrow = by_key.get(unit.key.as_deref()?)?;
                             Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
                         });
+                        let asked = Cell::new(false);
                         let begins = |first| {
+                            asked.set(true);
                             let positions = positions
                                 .get_or_init(|| crate::provenance::UnitPositions::new(&txn));
                             let marks = last.map(|mark| (end, mark));
@@ -5572,7 +5724,6 @@ impl EditingDoc {
                             let kept = kept.map(|(place, _, mark)| (place, mark));
                             let marks: Vec<_> = marks.into_iter().chain(kept).collect();
                             positions.first_unit(story, &places, &marks) == Some(first)
-                                && !beside_passages(&state.root)
                         };
                         let first = crate::provenance::story_fill(
                             &txn,
@@ -5583,16 +5734,15 @@ impl EditingDoc {
                             &ends,
                             begins,
                         )?;
-                        Some((story.as_str(), first))
+                        let markers_only =
+                            first.is_some() && asked.get() && beside_passages(&state.root);
+                        Some((story.as_str(), first.map(|first| (first, markers_only))))
                     })
                     .collect()
             });
-            let (first, last) = fills.as_ref()?.get(story).copied().flatten()?;
-            let mut written = written.borrow_mut();
-            let written = written
-                .entry(last)
-                .or_insert_with(|| crate::provenance::ends_its_story(&txn, last));
-            written.then_some(first)
+            let (first, markers_only) = fills.as_ref()?.get(story).copied().flatten()?;
+            let starts = starts.get_or_init(|| crate::provenance::story_starts(&txn));
+            (starts.get(story) == Some(&first)).then_some((first, markers_only))
         };
         let (first_units, lasts) = (RefCell::new(HashMap::new()), OnceCell::new());
         let living = OnceCell::new();
@@ -5609,6 +5759,7 @@ impl EditingDoc {
             let first = yrs::ID::new(story.client, clock);
             own.then_some(crate::provenance::Fill { first, len })
         };
+        let shown_changes = RefCell::new(HashMap::new());
         let unread = self.unread_headers(&source, &live);
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
@@ -5639,6 +5790,26 @@ impl EditingDoc {
                     told.clear();
                 }
             }
+            let line_breaks = (like_fields && part.kind == SourceStoryKind::Body).then(|| {
+                let stories = [seeded.get("body")?, live.get("body")?].map(Arc::as_ref);
+                let told = breaks::told(
+                    stories,
+                    [seeded_units, &live_units],
+                    part,
+                    |start| load_source()?.paragraph_xml(start),
+                    &by_key,
+                    || Some(fill("body")?.0),
+                    || positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn)),
+                );
+                if told.is_none() && breaks::holds_any(stories, seeded_units) {
+                    plan.break_places = Some(Vec::new());
+                }
+                told
+            });
+            let mut line_breaks = line_breaks.flatten().map(|breaks| {
+                plan.break_places = Some(breaks.places).filter(|places| !places.is_empty());
+                (breaks.lines, breaks.hold_others)
+            });
             let numbers = numbers
                 .as_ref()
                 .filter(|numbers| numbers.part == part.path());
@@ -5653,6 +5824,13 @@ impl EditingDoc {
                 };
                 numbered_source.get_or_init(read).as_ref()
             };
+            let spots = || {
+                part.spots
+                    .get_or_init(|| load_xml().and_then(UnusualSpots::find))
+                    .as_ref()
+            };
+            let holds_spot = |ordinal| spots().is_none_or(|spots| spots.holds(ordinal));
+            let needs_model = |ordinal| spots().is_none_or(|spots| spots.needs_model(ordinal));
             let (mut patched_equal, mut anew) = (Vec::new(), Vec::<u32>::new());
             let isolated = (!equal_output.contains_key(&index)
                 && !plan.assignments.iter().any(|a| a.0 == part.path()))
@@ -5692,6 +5870,15 @@ impl EditingDoc {
                         !changes.is_empty() && changes.is_disjoint(&living.changes)
                     })
             };
+            // The changes a paragraph shows, by its address: `seeded` and `live` stay as they are here.
+            let shown = |unit: &UnitState| {
+                let mut read = shown_changes.borrow_mut();
+                let changes = read.entry(std::ptr::from_ref(unit)).or_insert_with(|| {
+                    let segments = unit.segments.as_deref().unwrap_or_default();
+                    Rc::new(crate::queries::shown_changes(segments))
+                });
+                Rc::clone(changes)
+            };
             // Which units of the source paragraph are left, and where, by the names `name` gives
             // the paragraphs of a story.
             let stayed_in = |ordinal: u32, name: &NameParagraph<'_>, every: bool| {
@@ -5704,13 +5891,13 @@ impl EditingDoc {
                 };
                 let &(story, was) = seeded_units.get(key.as_str())?;
                 stands(story).then_some(())?;
-                let first = fill(story)?;
+                let (first, markers_only) = fill(story)?;
                 let width = inline_width(was.segments.as_deref()?);
                 let mark = yrs::ID::new(first.client, first.clock.checked_add(was.end)?);
                 let start = mark.clock.checked_sub(width)?;
                 let opened = &seeded.get(story)?.units;
-                let ahead = opened.iter().rev().find(|unit| unit.end < was.end);
-                let ahead = match ahead {
+                let ahead = opened.partition_point(|unit| unit.end < was.end);
+                let ahead = match opened[..ahead].last() {
                     Some(unit) => Some(first.clock.checked_add(unit.end)?),
                     None => None,
                 };
@@ -5725,9 +5912,12 @@ impl EditingDoc {
                     width,
                 )?;
                 let units = &live.get(story)?.units;
+                let own = live_units.get(key.as_str()).map(|(_, unit)| *unit);
+                let mut held: Vec<&UnitState> = own.into_iter().collect();
                 let runs = runs.into_iter().map(|(from, to, offset)| {
                     let at = units.partition_point(|unit| unit.end <= offset);
                     let unit = units.get(at)?;
+                    held.push(unit);
                     let width = inline_width(unit.segments.as_deref()?);
                     Some(S13StayedRun {
                         from,
@@ -5737,19 +5927,49 @@ impl EditingDoc {
                         paragraph: name(units, at)?,
                     })
                 });
+                let runs = runs.collect::<Option<_>>()?;
+                let decided = source.fields_in_changes && {
+                    let changes = shown(was);
+                    !changes.is_empty()
+                        && (held.iter()).all(|unit| shown(unit).is_disjoint(&changes))
+                };
                 Some(S13StayedUnits {
                     ordinal,
                     width,
-                    runs: runs.collect::<Option<_>>()?,
+                    runs,
                     joined_ahead: ahead
                         .is_some_and(|mark| !positions.holds(yrs::ID::new(first.client, mark))),
                     joined_behind: !positions.holds(mark),
                     went: width == 0 && gone_at(key.as_str(), was),
+                    markers_only,
+                    decided,
                 })
             };
-            if let Some((mut spliced, stale)) =
-                spliced_part(&source, index, seeded, &live, &by_key, load_xml, isolated)
-            {
+            let breaks_told = line_breaks.is_some();
+            let mut written_anew = BTreeSet::new();
+            if let Some((mut spliced, stale)) = spliced_part(
+                &source,
+                index,
+                seeded,
+                &live,
+                &by_key,
+                load_xml,
+                isolated,
+                breaks_told,
+            ) {
+                if let Some((told, hold_others)) = line_breaks.take() {
+                    spliced.breaks = Some(docx_parse::serializer::S13ToldBreaks {
+                        lines: told,
+                        counted: breaks::beside_the_body(part, [seeded_units, &live_units]),
+                    });
+                    spliced.changed.extend(&hold_others);
+                    spliced.changed.sort_unstable();
+                    spliced.changed.dedup();
+                    // One that ends a section whose settings changed too is more than its section.
+                    let section_only = &mut spliced.section_only;
+                    section_only.retain(|ordinal| !hold_others.contains(ordinal));
+                    written_anew = hold_others;
+                }
                 let same_stories = part_stories(seeded, part)
                     .keys()
                     .eq(part_stories(&live, part).keys());
@@ -5919,7 +6139,13 @@ impl EditingDoc {
                     spliced.changed.sort_unstable();
                     spliced.changed.dedup();
                 }
-                if part.as_written {
+                let anchors = spliced.inserted.iter().map(|anchor| anchor.position().0);
+                let moved: Vec<u32> = anchors.chain(spliced.removed.iter().copied()).collect();
+                let tables = spliced.table_patches.iter().any(|table| !table.row_plan);
+                if part.as_written
+                    && (moved.is_empty() && !tables
+                        || spots().is_some_and(|spots| spots.admits(moved, tables)))
+                {
                     let inline_tail = ends_with_inline_tail(seeded, part);
                     let source_at = |ordinal| {
                         let Some(numbers) = numbers else {
@@ -5945,10 +6171,11 @@ impl EditingDoc {
                             .into_iter()
                             .flatten()
                             .filter(|(ordinal, _)| {
-                                spliced
-                                    .paragraphs
-                                    .binary_search_by_key(ordinal, |(at, _)| *at)
-                                    .is_ok()
+                                !holds_spot(*ordinal)
+                                    && spliced
+                                        .paragraphs
+                                        .binary_search_by_key(ordinal, |(at, _)| *at)
+                                        .is_ok()
                             });
                     let mut equal_patches = Vec::new();
                     let steady = spliced.inserted.is_empty() && spliced.removed.is_empty();
@@ -6052,6 +6279,28 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
+                        // What a break ahead of it was or is now is told, and no edit of the line.
+                        let told = breaks_told
+                            && story == "body"
+                            && equal.is_none()
+                            && [seeded, live]
+                                .iter()
+                                .any(|line| line.first().is_some_and(breaks::is_break));
+                        let (was_behind, now_behind) = (
+                            breaks::behind_breaks(seeded, &was.markers),
+                            breaks::behind_breaks(live, &now.markers),
+                        );
+                        let (seeded, live) = if told {
+                            (was_behind.0, now_behind.0)
+                        } else {
+                            (seeded, live)
+                        };
+                        let (was_markers, now_markers) = if told {
+                            (&was_behind.1, &now_behind.1)
+                        } else {
+                            (&was.markers, &now.markers)
+                        };
+                        let checked = checked.filter(|_| !told);
                         let widths = (units_width(seeded), units_width(live));
                         let shown = (holds_unit(seeded) || holds_unit(live))
                             .then(|| (Shown::new(seeded), Shown::new(live)));
@@ -6059,7 +6308,7 @@ impl EditingDoc {
                             (was.segments.as_slice(), now.segments.as_slice())
                         });
                         let markers = shown.as_ref().map(|(seeded, live)| {
-                            (seeded.markers(&was.markers), live.markers(&now.markers))
+                            (seeded.markers(was_markers), live.markers(now_markers))
                         });
                         let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
                         // The story's next paragraph may stand behind a table. One with marks the save
@@ -6098,8 +6347,8 @@ impl EditingDoc {
                                     .strip_prefix(cell.as_str())
                                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
                             }),
-                            seeded_markers: markers.as_ref().map_or(&was.markers, |(was, _)| was),
-                            live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
+                            seeded_markers: markers.as_ref().map_or(was_markers, |(was, _)| was),
+                            live_markers: markers.as_ref().map_or(now_markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
                             checkboxes,
                             loose_marks: Some(&loose_marks),
@@ -6111,8 +6360,10 @@ impl EditingDoc {
                         let leaves_out = || {
                             let leaves_out = docx_parse::serializer::leaves_out;
                             part.holds_change(load_xml)
-                                && source_paragraph(ordinal)
-                                    .is_some_and(|xml| leaves_out(xml, source.fields_in_changes))
+                                && source_paragraph(ordinal).is_some_and(|xml| {
+                                    let passages = part.holds_permission(load_xml);
+                                    leaves_out(xml, source.fields_in_changes, passages)
+                                })
                         };
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
@@ -6140,10 +6391,12 @@ impl EditingDoc {
                         if same_stories
                             && equal.is_none()
                             && !taken_over.contains(&ordinal)
+                            && !written_anew.contains(&ordinal)
                             && formatting_alone(was, now)
                         {
                             spliced.format_only.push(ordinal);
                         }
+                        let modelled = equal.is_none() && needs_model(ordinal);
                         let patch = match recorded_patch {
                             // Such a line reads as when it was opened, and keeps its source.
                             Some((patch, _))
@@ -6156,7 +6409,7 @@ impl EditingDoc {
                                 continue;
                             }
                             Some((patch, used_base)) => {
-                                part_provenance_net += u32::from(used_base);
+                                part_provenance_net += u32::from(used_base && !modelled);
                                 Ok(patch)
                             }
                             None if equal.is_some() => continue,
@@ -6176,7 +6429,7 @@ impl EditingDoc {
                                     }
                                 };
                                 let proof = || {
-                                    let first = fill(story)?;
+                                    let (first, _) = fill(story).filter(|(_, only)| !only)?;
                                     let mark = first.clock.checked_add(was.end)?;
                                     crate::provenance::positioned_edits(
                                         positions.get_or_init(|| {
@@ -6241,6 +6494,18 @@ impl EditingDoc {
                                     detail: format!("{TAKEN_OVER}, edited"),
                                     ..crate::paragraph_patch_plan::unproven_paragraph(ordinal)
                                 });
+                            }
+                            Ok(_) if written_anew.contains(&ordinal) => {
+                                spliced.legacy_paragraphs.push(LegacyParagraphV1 {
+                                    ordinal,
+                                    code: PatchErrorCode::UnsupportedStructure,
+                                    detail: "key:pageBreak".to_owned(),
+                                });
+                            }
+                            Ok(_) if modelled => {
+                                spliced
+                                    .legacy_paragraphs
+                                    .push(crate::paragraph_patch_plan::modelled_paragraph(ordinal));
                             }
                             Ok(patch) => {
                                 if equal.is_some() {
@@ -6373,6 +6638,28 @@ impl EditingDoc {
             }
             // One written for a field it holds is touched, even if it reads as it was opened.
             patched_equal.extend(anew);
+            let patched: HashSet<u32> = patched_equal.iter().copied().collect();
+            let holds = part.holds_change(load_xml);
+            let name_of = |key: &str| {
+                let saved = by_key.get(key)?.saved_id(Some(&source));
+                Some(saved.map_or_else(|| format!("#{key}"), |(id, _)| id))
+            };
+            let held = holds.then(|| part.unwritten(load_source)).flatten();
+            let unedited = held.into_iter().flatten().filter_map(|&ordinal| {
+                let keys = part.backed.get(&ordinal)?;
+                let key = keys.first().filter(|_| keys.len() == 1)?;
+                let (story, was) = seeded_units.get(key.as_str())?;
+                let (now_story, now) = live_units.get(key.as_str())?;
+                // The tables ahead of a line belong to its unit, not to the line.
+                let same = story == now_story && was.content_digest == now.content_digest;
+                (same && !patched.contains(&ordinal) && stands(story)).then_some(())?;
+                Some((ordinal, name_of(key)?))
+            });
+            let mut unedited: Vec<(u32, String)> = unedited.collect();
+            crate::sort::sort(&mut unedited);
+            if !unedited.is_empty() {
+                plan.unedited_parts.push((part.path().to_owned(), unedited));
+            }
             if !patched_equal.is_empty() || stories_of(seeded, part) != stories_of(&live, part) {
                 let mut touched: Vec<u32> = part
                     .backed
@@ -6390,37 +6677,13 @@ impl EditingDoc {
                     })
                     .map(|(ordinal, _)| *ordinal)
                     .collect();
-                let patched: HashSet<u32> = patched_equal.iter().copied().collect();
                 touched.extend(patched_equal);
                 crate::sort::sort(&mut touched);
                 touched.dedup();
-                let holds_change = |ordinal: u32| {
-                    let start = part.occurrence(ordinal)?.tag.start;
-                    let xml = load_source()?.paragraph_xml(start)?;
-                    docx_parse::serializer::holds_unwritten(xml).then_some(())
-                };
-                let holds = part.holds_change(load_xml);
-                let backed = part.backed.iter().filter(|_| holds);
-                let unedited = backed.filter_map(|(&ordinal, keys)| {
-                    let key = keys.first().filter(|_| keys.len() == 1)?;
-                    let (story, was) = seeded_units.get(key.as_str())?;
-                    let (now_story, now) = live_units.get(key.as_str())?;
-                    // The tables ahead of a line belong to its unit, not to the line.
-                    let same = story == now_story && was.content_digest == now.content_digest;
-                    (same && !patched.contains(&ordinal) && stands(story)).then_some(())?;
-                    holds_change(ordinal)?;
-                    let (id, _) = by_key.get(key.as_str())?.saved_id(Some(&source))?;
-                    Some((ordinal, id))
-                });
-                let mut unedited: Vec<(u32, String)> = unedited.collect();
-                crate::sort::sort(&mut unedited);
-                if !unedited.is_empty() {
-                    plan.unedited_parts.push((part.path().to_owned(), unedited));
-                }
                 let lines = RefCell::new(S13EditedLines::default());
                 let name = |units: &[UnitState], at: usize| {
                     let key = units.get(at)?.key.as_deref()?;
-                    let (id, _) = by_key.get(key)?.saved_id(Some(&source))?;
+                    let id = name_of(key)?;
                     let mut lines = lines.borrow_mut();
                     if let Some(((part, ordinal), _)) = source.view_of(key) {
                         (part == index).then_some(())?;
@@ -6439,7 +6702,15 @@ impl EditingDoc {
                 let mut stayed: Vec<S13StayedUnits> = Vec::new();
                 // A line with a passage says which others stand in a paragraph with it.
                 let every = holds && part.holds_permission(load_xml);
-                for &ordinal in &touched {
+                // One of which only the formatting changed is written anew here too.
+                let reformatted = part.backed.iter().filter(|_| holds);
+                let reformatted = reformatted.filter_map(|(ordinal, keys)| {
+                    let key = keys.first()?.as_str();
+                    let ((_, was), (_, now)) = (seeded_units.get(key)?, live_units.get(key)?);
+                    (was.digest != now.digest && formatting_alone(was, now)).then_some(*ordinal)
+                });
+                let written: BTreeSet<u32> = touched.iter().copied().chain(reformatted).collect();
+                for ordinal in written {
                     let Some(units) = stayed_in(ordinal, &name, every) else {
                         continue;
                     };
@@ -6628,6 +6899,7 @@ fn with_numbers(
         let content = renumbered == segments;
         if content {
             projection.content_digest = now.content_digest;
+            projection.line_digest = now.line_digest;
         }
         if was.blocks == now.blocks {
             if content {
@@ -6757,10 +7029,7 @@ fn holds_other_than_text(segments: &[crate::StorySegment]) -> bool {
 
 /// Whether a page or column break stands in `segments`.
 fn shows_break(segments: &[crate::StorySegment]) -> bool {
-    segments.iter().any(|segment| {
-        matches!(&segment.content, crate::SegmentContent::OtherEmbed { kind, .. }
-            if kind == "pageBreak" || kind == "columnBreak")
-    })
+    segments.iter().any(breaks::is_break)
 }
 
 fn separator_paragraphs<'a>(
@@ -6800,9 +7069,189 @@ struct RowSplices {
     inserted: HashMap<String, SpliceAnchor>,
     removed: HashSet<String>,
     tables: Vec<S13TablePatch>,
+    /// The source paragraphs of each table written anew, in writing order.
+    walks: Vec<Vec<u32>>,
     /// The cell stories of every table whose rows, cells or table properties changed: their
     /// recorded style inheritance may no longer match the table.
     stale: HashSet<String>,
+}
+
+/// How a save writes the tables whose rows or cells changed.
+#[derive(Clone, Copy, PartialEq)]
+enum TableEdit {
+    /// Patches the rows of simple tables that hold the same cells or lost some to a merge.
+    Patch,
+    /// Inserts and removes whole rows.
+    Rows,
+    /// As `Rows`, in nested tables too, and with rows a merge goes on below. It is only asked,
+    /// never written.
+    NestedRows,
+    /// Writes each changed table anew and removes the deleted ones.
+    Rewrite,
+}
+
+/// The stories a table or block content control embed holds, in order.
+fn child_stories(block: &serde_json::Value) -> Option<Vec<&str>> {
+    let payload = &block[0]["payload"];
+    match block[0]["embed"].as_str()? {
+        "table" => payload["rows"]
+            .as_array()?
+            .iter()
+            .flat_map(|row| row["cells"].as_array().into_iter().flatten())
+            .map(|cell| cell["story"].as_str())
+            .collect(),
+        "blockSdt" => Some(vec![payload["story"].as_str()?]),
+        _ => None,
+    }
+}
+
+/// The rows of a table's payload, and all else it holds.
+fn table_rows(
+    payload: &serde_json::Value,
+) -> Option<(&[serde_json::Value], BTreeMap<&String, &serde_json::Value>)> {
+    let payload = payload.as_object()?;
+    let rest = payload.iter().filter(|(key, _)| *key != "rows").collect();
+    Some((payload.get("rows")?.as_array()?, rest))
+}
+
+/// Whether a cell of the first of `rows` covers cells below the last one. Only a rewrite of the
+/// table can remove those rows then, as the model does not hold the covered cells.
+fn reaches_below(rows: &[serde_json::Value]) -> bool {
+    let mut cells = rows[0]["cells"].as_array().into_iter().flatten();
+    cells.any(|cell| {
+        let span = cell["tcPr"]["rowspan"].as_f64();
+        span.is_some_and(|span| span > rows.len() as f64)
+    })
+}
+
+/// Collects the tables that were deleted from the unit `was` or changed in it.
+fn admit_table_rewrites(
+    was: &UnitState,
+    now: &UnitState,
+    (source, index): (&SourceIndex, usize),
+    before: &BTreeMap<&String, &StoryState>,
+    after: &BTreeMap<&String, &StoryState>,
+    edits: &mut RowSplices,
+) -> Option<()> {
+    fn remove(
+        block: &serde_json::Value,
+        before: &BTreeMap<&String, &StoryState>,
+        after: &BTreeMap<&String, &StoryState>,
+        removed: &mut HashSet<String>,
+    ) -> Option<()> {
+        for story in child_stories(block)? {
+            let story = story.to_owned();
+            if after.contains_key(&story) {
+                continue;
+            }
+            let state = before.get(&story)?;
+            removed.insert(story).then_some(())?;
+            for block in state.units.iter().flat_map(|unit| &unit.block_content) {
+                remove(block, before, after, removed)?;
+            }
+        }
+        Some(())
+    }
+    /// Lists the source paragraphs under `block` and the stories the source lacks.
+    fn walk<'a>(
+        block: &'a serde_json::Value,
+        (source, index): (&SourceIndex, usize),
+        before: &BTreeMap<&String, &StoryState>,
+        after: &BTreeMap<&String, &'a StoryState>,
+        visited: &mut HashSet<&'a str>,
+        entries: &mut Vec<Result<u32, &'a str>>,
+    ) -> Option<()> {
+        for story in child_stories(block)? {
+            visited.insert(story).then_some(())?;
+            let key = story.to_owned();
+            if !before.contains_key(&key) {
+                entries.push(Err(story));
+                continue;
+            }
+            for unit in &after.get(&key)?.units {
+                for block in &unit.block_content {
+                    walk(block, (source, index), before, after, visited, entries)?;
+                }
+                if let Some(((part, ordinal), 0)) =
+                    unit.key.as_deref().and_then(|key| source.view_of(key))
+                {
+                    (part == index).then_some(())?;
+                    entries.push(Ok(ordinal));
+                }
+            }
+        }
+        Some(())
+    }
+    if was.blocks == now.blocks {
+        return Some(());
+    }
+    let mut live = now.block_content.iter().peekable();
+    for old in &was.block_content {
+        let stories = child_stories(old)?;
+        let new = live.next_if(|new| {
+            new[0]["embed"] == old[0]["embed"]
+                && child_stories(new)
+                    .is_some_and(|live| live.iter().any(|story| stories.contains(story)))
+        });
+        if new == Some(old) {
+            continue;
+        }
+        if old[0]["embed"] != "table"
+            || new.is_none() && (stories.iter()).any(|story| after.contains_key(&story.to_string()))
+            || new.is_some_and(|new| old[1] != new[1])
+        {
+            return None;
+        }
+        let ordinal = stories.iter().find_map(|story| {
+            (before.get(&story.to_string())?.units.iter()).find_map(|unit| {
+                match source.view_of(unit.key.as_deref()?)? {
+                    ((part, ordinal), 0) if part == index => Some(ordinal),
+                    _ => None,
+                }
+            })
+        })?;
+        remove(old, before, after, &mut edits.removed)?;
+        edits
+            .stale
+            .extend(stories.iter().map(|story| (*story).to_owned()));
+        if let Some(new) = new {
+            let mut entries = Vec::new();
+            let origin = (source, index);
+            walk(
+                new,
+                origin,
+                before,
+                after,
+                &mut HashSet::new(),
+                &mut entries,
+            )?;
+            for (at, entry) in entries.iter().enumerate() {
+                let Err(story) = entry else {
+                    continue;
+                };
+                let previous = entries[..at].iter().rev().flatten().next();
+                let anchor = match previous {
+                    Some(ordinal) => SpliceAnchor::After(*ordinal),
+                    None => SpliceAnchor::Before(*entries[at..].iter().flatten().next()?),
+                };
+                edits.inserted.insert((*story).to_owned(), anchor);
+            }
+            edits
+                .stale
+                .extend(child_stories(new)?.into_iter().map(str::to_owned));
+            edits
+                .walks
+                .push(entries.into_iter().filter_map(Result::ok).collect());
+        }
+        edits.tables.push(S13TablePatch {
+            ordinal,
+            before: old[0]["payload"].clone(),
+            after: new.map_or(serde_json::Value::Null, |new| new[0]["payload"].clone()),
+            whole: false,
+            row_plan: false,
+        });
+    }
+    live.next().is_none().then_some(())
 }
 
 fn simple_table_payload(
@@ -6873,13 +7322,14 @@ fn shaped_table_payload(
 fn admit_row_splices(
     was: &UnitState,
     now: &UnitState,
-    origin: (&SourceIndex, usize, bool),
+    origin: (&SourceIndex, usize, TableEdit),
     before: &BTreeMap<&String, &StoryState>,
     after: &BTreeMap<&String, &StoryState>,
     edits: &mut RowSplices,
     simple_table: impl Fn(u32) -> bool,
 ) -> Option<()> {
-    let (source, index, patch_tables) = origin;
+    let (source, index, edit) = origin;
+    let patch_tables = edit == TableEdit::Patch;
     if was.blocks == now.blocks {
         return Some(());
     }
@@ -6903,12 +7353,8 @@ fn admit_row_splices(
         if was[0]["embed"] != "table" || now[0]["embed"] != "table" || was[1] != now[1] {
             return None;
         }
-        let mut old_payload = was[0]["payload"].as_object()?.clone();
-        let mut new_payload = now[0]["payload"].as_object()?.clone();
-        let old_rows = old_payload.remove("rows")?;
-        let new_rows = new_payload.remove("rows")?;
-        let old_rows = old_rows.as_array()?;
-        let new_rows = new_rows.as_array()?;
+        let (old_rows, old_payload) = table_rows(&was[0]["payload"])?;
+        let (new_rows, new_payload) = table_rows(&now[0]["payload"])?;
         let old_keys = old_rows.iter().map(cells).collect::<Option<Vec<_>>>()?;
         let new_keys = new_rows.iter().map(cells).collect::<Option<Vec<_>>>()?;
         edits.stale.extend(
@@ -6979,6 +7425,8 @@ fn admit_row_splices(
                 ordinal: *ordinals.first()?,
                 before: was[0]["payload"].clone(),
                 after: now[0]["payload"].clone(),
+                whole: false,
+                row_plan: false,
             });
             continue;
         }
@@ -7027,6 +7475,9 @@ fn admit_row_splices(
                     return None;
                 }
             } else {
+                if edit != TableEdit::NestedRows && reaches_below(old_rows[at]) {
+                    return None;
+                }
                 for story in stories {
                     if after.contains_key(&story.to_string())
                         || !edits.removed.insert((*story).to_owned())
@@ -7142,6 +7593,60 @@ fn spliced_part<'a>(
     by_key: &HashMap<&str, &Pilcrow>,
     load_xml: impl Fn() -> Option<&'a str>,
     isolated: Option<&EditingDoc>,
+    breaks_told: bool,
+) -> Option<(SplicedPart, HashSet<String>)> {
+    let plan = |edit| {
+        spliced_part_with(
+            edit,
+            source,
+            index,
+            seeded,
+            live,
+            by_key,
+            &load_xml,
+            isolated,
+            breaks_told,
+        )
+    };
+    let placed = [TableEdit::Patch, TableEdit::Rows]
+        .into_iter()
+        .find_map(plan);
+    placed.or_else(|| {
+        let mut rewritten = plan(TableEdit::Rewrite)?;
+        let tables = &mut rewritten.0.table_patches;
+        // Where nested tables only gain or lose rows, a save that cannot place them is refused: the
+        // whole part would drop section settings the model does not hold.
+        let row_plan = plan(TableEdit::NestedRows).is_some();
+        let refused = row_plan && tables.iter().any(is_nested);
+        for table in tables {
+            table.whole = !refused;
+            table.row_plan = row_plan;
+        }
+        Some(rewritten)
+    })
+}
+
+/// Whether the table stands in a cell of another one.
+fn is_nested(table: &S13TablePatch) -> bool {
+    use crate::structured::source::cell_table;
+    table.before["rows"][0]["cells"][0]["story"]
+        .as_str()
+        .and_then(cell_table)
+        .and_then(|table| table.rsplit_once(":t"))
+        .is_some_and(|(story, _)| cell_table(story).is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spliced_part_with<'a>(
+    edit: TableEdit,
+    source: &SourceIndex,
+    index: usize,
+    seeded: &HashMap<String, Arc<StoryState>>,
+    live: &HashMap<String, Arc<StoryState>>,
+    by_key: &HashMap<&str, &Pilcrow>,
+    load_xml: impl Fn() -> Option<&'a str>,
+    isolated: Option<&EditingDoc>,
+    breaks_told: bool,
 ) -> Option<(SplicedPart, HashSet<String>)> {
     let part = &source.parts[index];
     if part.kind == SourceStoryKind::Comment || part.backed.values().any(|views| views.len() != 1) {
@@ -7185,32 +7690,47 @@ fn spliced_part<'a>(
         }
         range.is_empty().then_some(removed)
     };
-    let admit = |patch_tables| {
-        let mut rows = RowSplices::default();
-        for (story, seed) in &before {
-            let Some(now) = after.get(story) else {
+    let mut rows = RowSplices::default();
+    for (story, seed) in &before {
+        let Some(now) = after.get(story) else {
+            continue;
+        };
+        for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
+            if is.single_leading_block && was.block_content.is_empty() && *story == "body" {
+                (seed.root == now.root && seed.comments == now.comments).then_some(())?;
+                rows.transfer = Some(transfer(&seed.units, &now.units, was, is)?);
                 continue;
-            };
-            for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
-                if is.single_leading_block && was.block_content.is_empty() && *story == "body" {
-                    (seed.root == now.root && seed.comments == now.comments).then_some(())?;
-                    rows.transfer = Some(transfer(&seed.units, &now.units, was, is)?);
-                    continue;
-                }
-                admit_row_splices(
-                    was,
-                    is,
-                    (source, index, patch_tables),
-                    &before,
-                    &after,
-                    &mut rows,
-                    simple_table,
-                )?;
             }
+            if edit == TableEdit::Rewrite {
+                admit_table_rewrites(was, is, (source, index), &before, &after, &mut rows)?;
+                continue;
+            }
+            // A row splice goes by the outermost row, so a nested table is written anew instead.
+            if edit == TableEdit::Rows
+                && was.blocks != is.blocks
+                && crate::structured::source::cell_table(story).is_some()
+            {
+                return None;
+            }
+            admit_row_splices(
+                was,
+                is,
+                (source, index, edit),
+                &before,
+                &after,
+                &mut rows,
+                simple_table,
+            )?;
         }
-        Some(rows)
-    };
-    let rows = admit(true).or_else(|| admit(false))?;
+    }
+    let rewrite = !rows.tables.is_empty() && edit == TableEdit::Rewrite;
+    if edit != TableEdit::Patch
+        && rows.tables.is_empty()
+        && rows.inserted.is_empty()
+        && rows.removed.is_empty()
+    {
+        return None;
+    }
     let seeded_by_key: HashMap<&str, &UnitState> = before
         .values()
         .flat_map(|state| state.units.iter())
@@ -7245,7 +7765,7 @@ fn spliced_part<'a>(
                 return None;
             }
             for unit in &seed.units {
-                if unit.has_blocks() {
+                if unit.has_blocks() && !rewrite {
                     return None;
                 }
                 let key = unit.key.as_deref()?;
@@ -7264,6 +7784,11 @@ fn spliced_part<'a>(
         };
         let (was_units, was_tail) = split_tail(&seed.units);
         let (is_units, is_tail) = split_tail(&now.units);
+        // Of a line in a table or a control nothing is told.
+        let breaks_told = breaks_told && *story == "body";
+        // Breaks that are told and nothing else behind the last line are of a line before.
+        let tail = |tail: &&UnitState| !(breaks_told && tail.holds_breaks_alone());
+        let (was_tail, is_tail) = (was_tail.filter(tail), is_tail.filter(tail));
         match (was_tail, is_tail) {
             (None, None) => {}
             (Some(was), Some(is))
@@ -7325,8 +7850,9 @@ fn spliced_part<'a>(
             let Some(was) = was_keys.get(key) else {
                 // Only a table patch moves a source paragraph between cells; a row splice
                 // would leave it in the row it came from.
-                if !is.has_blocks()
+                if (rewrite || !is.has_blocks())
                     && !rows.tables.is_empty()
+                    && rows.stale.contains(story.as_str())
                     && let Some(((part_index, ordinal), 0)) = source.view_of(key)
                     && part_index == index
                     && seeded_story_by_key
@@ -7362,7 +7888,11 @@ fn spliced_part<'a>(
                 }
                 continue;
             };
-            let same = was.content_digest == is.content_digest;
+            let same = if breaks_told {
+                was.line_digest == is.line_digest
+            } else {
+                was.content_digest == is.content_digest
+            };
             match source.view_of(key) {
                 Some(((part_index, ordinal), 0)) if part_index == index => {
                     paragraphs.push((ordinal, key.to_owned()));
@@ -7458,7 +7988,17 @@ fn spliced_part<'a>(
     changed.sort_unstable();
     removed.sort_unstable();
     replaced.sort_unstable();
-    crate::sort::sort_by_key(&mut inserted, &|anchor| anchor.position());
+    // The walk of an outer table covers those nested in it.
+    rows.walks.sort_by_key(Vec::len);
+    let mut order = HashMap::new();
+    for walk in &rows.walks {
+        let first = walk.iter().min().copied().unwrap_or_default();
+        order.extend(walk.iter().enumerate().map(|(at, o)| (*o, (first, at))));
+    }
+    crate::sort::sort_by_key(&mut inserted, &|anchor: &SpliceAnchor| {
+        let (ordinal, after) = anchor.position();
+        (order.get(&ordinal).copied().unwrap_or((ordinal, 0)), after)
+    });
     Some((
         SplicedPart {
             part: part.path().to_owned(),
@@ -7474,6 +8014,7 @@ fn spliced_part<'a>(
             table_patches: rows.tables,
             format_only: Vec::new(),
             stayed: Vec::new(),
+            breaks: None,
         },
         rows.stale,
     ))
@@ -7592,18 +8133,7 @@ fn last_block_paragraph(
         ordinals: &mut Vec<u32>,
     ) -> Option<()> {
         for block in &unit.block_content {
-            let payload = &block[0]["payload"];
-            let children = match block[0]["embed"].as_str()? {
-                "table" => payload["rows"]
-                    .as_array()?
-                    .iter()
-                    .flat_map(|row| row["cells"].as_array().into_iter().flatten())
-                    .map(|cell| cell["story"].as_str())
-                    .collect::<Option<Vec<_>>>()?,
-                "blockSdt" => vec![payload["story"].as_str()?],
-                _ => return None,
-            };
-            for story in children {
+            for story in child_stories(block)? {
                 if !visited.insert(story.to_owned()) {
                     return None;
                 }
@@ -8496,6 +9026,33 @@ mod tests {
             assert_eq!(part.paragraph_patches.len(), 3);
             assert!(part.legacy_paragraphs.is_empty());
         }
+    }
+
+    #[test]
+    fn a_save_walks_the_shared_document_once_for_all_edited_stories() {
+        let line = |id: u32, text: &str| {
+            format!(r#"<w:p w14:paraId="{id:08X}"><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+        };
+        let row = |id: u32| format!("<w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr>", line(id, "abc"));
+        let rows: String = (1..=3).map(row).collect();
+        let passage = r#"<w:p w14:paraId="00000009"><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>open</w:t></w:r><w:permEnd w:id="1"/></w:p>"#;
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>{rows}</w:tbl>{passage}"
+        );
+        let doc = EditingDoc::new(41);
+        crate::seed_from_docx(&doc, &save_seed_package(&body)).unwrap();
+        let walks = || crate::provenance::STORY_START_WALKS.with(|walks| walks.replace(0));
+        walks();
+        doc.paragraph_save_plan();
+        assert_eq!(walks(), 0);
+        for row in 0..3 {
+            let story = format!("body:t0:r{row}c0");
+            doc.insert_text(&ctx(), Position::new(story, 1), "x", FormatPolicy::Plain)
+                .unwrap();
+        }
+        let plan = doc.paragraph_save_plan();
+        assert_eq!(plan.spliced_parts[0].stayed.len(), 3);
+        assert_eq!(walks(), 1);
     }
 
     #[test]

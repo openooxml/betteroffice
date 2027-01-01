@@ -236,10 +236,10 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(session)).slice(1)).toEqual(['i(#)More i(Own)', 'Next']);
   });
 
-  it('is not put on one side of words typed between its letters', async () => {
+  it('is an ordinary break behind its own letter when words are typed between the two', async () => {
     const session = await opened(docx(t('Before ') + ins(t('new') + PAGE) + t(' after')));
     type(session, OWN, 'x', 10);
-    expect((await saved(session))[1]).toBe('Before i(new)x after');
+    expect((await saved(session))[1]).toBe('Before i(new)#x after');
   });
 
   it('is not struck again between letters whose deletion was rejected', async () => {
@@ -248,20 +248,20 @@ describe('a page break inside a tracked change', () => {
     expect((await saved(session)).slice(1)).toEqual(['A#Bd(C)', 'Next']);
   });
 
-  it('does not take the break of a paragraph joined to its own', async () => {
+  it('goes alone when its paragraph is joined to one that closes with a break', async () => {
     const session = await opened(docx(ins(t('One') + PAGE + t(' One One')), undefined,
       line(NEXT, t('OK') + PAGE) + line('1A2B3C04', t('Last'))));
     session.deleteRange({ story: 'body', start: { paraId: OWN, offset: 11 }, end: { paraId: NEXT, offset: 1 } });
     type(session, '1A2B3C04', 'x', 5);
-    expect((await saved(session)).slice(1)).toEqual(['i(One One One)OK', '#Lastx']);
+    expect((await saved(session)).slice(1)).toEqual(['i(One One One)OK#', 'Lastx']);
   });
 
-  it('does not take the break of the next line when its own is deleted in front of it', async () => {
+  it('stands in front of the next line, which keeps its own, when its own line is deleted', async () => {
     const session = await opened(docx(ins(t('Own') + PAGE), undefined,
       line(NEXT, ins(t('Own')) + PAGE) + line('1A2B3C04', t('Last'))));
     session.deleteRange({ story: 'body', start: { paraId: OWN, offset: 0 }, end: { paraId: NEXT, offset: 0 } });
     type(session, '1A2B3C04', 'x', 5);
-    expect((await saved(session)).slice(1)).toEqual(['#i(Own)', '#Lastx']);
+    expect((await saved(session)).slice(1)).toEqual(['#i(Own)#', 'Lastx']);
   });
 
   it('is not struck again behind a symbol when the deletion around it was rejected', async () => {
@@ -269,7 +269,7 @@ describe('a page break inside a tracked change', () => {
     const session = await opened(docx(symbol + del(dt('ABCD') + PAGE + dt('E'))));
     session.rejectChange({ story: 'body', start: { paraId: OWN, offset: 4 }, end: { paraId: OWN, offset: 6 } });
     type(session, NEXT, 'x', 5);
-    expect((await saved(session)).slice(1)).toEqual(['d(ABC)DE', '#Nextx']);
+    expect((await saved(session)).slice(1)).toEqual(['d(ABC)D#E', 'Nextx']);
   });
 
   it('does not leave a move without its text', async () => {

@@ -1093,7 +1093,7 @@ for (const peer of [false, true]) {
       expect(records).toHaveLength(3);
       const [prefix] = records[0].id.split(':');
       expect(prefix).toBeTruthy();
-      expect(proposal.id).toMatch(/^proposal\d+$/);
+      expect(proposal.id).toMatch(/^[0-9a-f]{8}:proposal\d+$/);
       expect(records).toEqual([0, 1, 2].map(index => ({ id: `${prefix}:${proposal.id}:${index}`, state: 'proposed' })));
       expect(doc.read(hit.ref).text).toBe(original);
 
@@ -1813,7 +1813,7 @@ for (const finish of ['withdraw', 'keep-one', 'reconcile'] as const) {
       await expect(doc.proposeAsync({ author: 'Agent', edits: [{ match: beta.match, newText: 'BETA' }, { match: forecast.match, newText: 'FORECAST' }] })).rejects.toMatchObject({ code: 'PROPOSAL_DECIDED_IN_EDITOR' });
       expect(staged).toHaveLength(2);
       expect(doc.listProposals()).toHaveLength(2);
-      await expect(doc.rejectAsync('proposal2')).rejects.toMatchObject({ code: 'PROPOSAL_DECIDED_IN_EDITOR' });
+      await expect(doc.rejectAsync(doc.listProposals()[1]!.id)).rejects.toMatchObject({ code: 'PROPOSAL_DECIDED_IN_EDITOR' });
       await expect(doc.proposeAsync({ author: 'Agent', edits: [{ match: appendix.match, newText: 'APPENDIX' }] })).rejects.toMatchObject({ code: 'STALE_TARGET' });
     } finally { doc.close(); owner.close(); }
   });
@@ -1882,7 +1882,7 @@ for (const peer of [false, true]) {
         expect([...doc['ownWithdrawals']].every(id => heldIds.has(id))).toBe(true);
       }
       expect(doc.listProposals()).toHaveLength(64);
-      expect(doc.listProposals()[0]!.id).toBe('proposal7');
+      expect(doc.listProposals()[0]!.id).toEndWith(':proposal7');
     } finally { doc.close(); owner.close(); }
   }, 30_000);
 }

@@ -6,7 +6,14 @@ pub mod chart;
 pub mod data_validation;
 pub mod date;
 mod fmath;
+mod model_text;
 pub mod numfmt;
+#[doc(hidden)]
+pub mod old_text;
+#[cfg(test)]
+mod old_text_beside_serde;
+#[cfg(test)]
+mod old_text_tests;
 #[cfg(feature = "test-counters")]
 #[doc(hidden)]
 pub mod open_timing;
@@ -39,7 +46,8 @@ pub use addr::{CellRange, CellRef, ColId, MAX_COLS, MAX_ROWS, RowId, SheetId};
 pub use chart::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, BoxPlot, BoxPlotSeries, ChartAnchor,
     ChartEdit, ChartMetadata, ChartRef, ChartRefKind, ChartSeriesInfo, ChartSeriesName,
-    PictureContent, PictureCrop, PictureHandle, SheetChart, SheetControl, SheetPicture,
+    PictureContent, PictureCrop, PictureHandle, PictureTurn, SheetChart, SheetControl,
+    SheetPicture,
 };
 pub use data_validation::{
     DataValidationEdit, DataValidationErrorStyle, DataValidationOperator, DataValidationRule,

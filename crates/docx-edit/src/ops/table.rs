@@ -2110,6 +2110,72 @@ fn only_empty_runs(value: &Out) -> bool {
     }))
 }
 
+/// The widths of the grid columns when each of them states one.
+fn stated_grid(data: &TableData, columns: usize) -> Option<Vec<f64>> {
+    let stated = |width| any_number(Some(width)).filter(|width| *width > 0.0);
+    let grid: Option<Vec<f64>> = data.grid.iter().map(stated).collect();
+    grid.filter(|grid| grid.len() == columns)
+}
+
+/// Whether a cell or the columns a row skips take a share of the table.
+fn takes_share(row: &RowData) -> bool {
+    let pct = Some(&Any::from("pct"));
+    let stated = |map: &HashMap<String, Any>, key: &str| match map.get("_originalFormatting") {
+        Some(Any::Map(original)) => original.get(key).cloned(),
+        _ => None,
+    };
+    let skipped = |key: &str| {
+        let width = row.tr_pr.get(key).cloned().or(stated(&row.tr_pr, key));
+        matches!(width, Some(Any::Map(width)) if width.get("type") == pct)
+    };
+    // Seeding gives a cell without a width its columns' share in whole percents. A share that a
+    // file states is kept beside it, and one that a command states is in fiftieths of a percent.
+    let share = |cell: &CellData| {
+        cell.tc_pr.get("widthType") == pct
+            && (stated(&cell.tc_pr, "width").is_some()
+                || any_number(cell.tc_pr.get("width")).is_some_and(|share| share > 100.0))
+    };
+    row.cells.iter().any(share) || ["widthBefore", "widthAfter"].into_iter().any(skipped)
+}
+
+/// The table's twip width over its grid's, or `None` when it has no twip width. Columns without a
+/// width and cells of a share of the table take theirs from that width, which then stays.
+fn width_over_grid(data: &TableData, columns: usize) -> Option<f64> {
+    let grid: f64 = stated_grid(data, columns)?.iter().sum();
+    if data.rows.iter().any(takes_share) {
+        return None;
+    }
+    let width = any_number(data.tbl_pr.get("width")).filter(|width| *width > 0.0)?;
+    let twips = data.tbl_pr.get("widthType") == Some(&Any::from("dxa"));
+    twips.then(|| width / grid)
+}
+
+/// Widens or narrows a cell in twips whose columns were `before` wide together and are `after` now.
+/// Only where the table follows its grid: in one that keeps its total the others would lose width.
+fn follow_columns(cell: &mut CellData, before: f64, after: f64) {
+    if cell.tc_pr.get("widthType") == Some(&Any::from("dxa"))
+        && let Some(width) = any_number(cell.tc_pr.get("width"))
+    {
+        let width = Any::Number((width * after / before).round());
+        cell.tc_pr.insert("width".to_owned(), width);
+    }
+}
+
+fn grid_width(data: &TableData) -> f64 {
+    data.grid
+        .iter()
+        .filter_map(|width| any_number(Some(width)))
+        .sum()
+}
+
+/// Widens or narrows the table with its grid, keeping the ratio [`width_over_grid`] found.
+fn follow_grid(data: &mut TableData, ratio: Option<f64>) {
+    if let Some(ratio) = ratio {
+        let width = (grid_width(data) * ratio).round();
+        data.tbl_pr.insert("width".to_owned(), Any::Number(width));
+    }
+}
+
 fn ensure_grid(data: &mut TableData, columns: usize) {
     if data.grid.len() == columns
         && data
@@ -2474,6 +2540,24 @@ pub(crate) fn resolve_table_row_revisions(
     Ok(removed_tables)
 }
 
+/// Refuses to delete the cells of `cells` that `gone` names when one of them holds a content control
+/// locked against deletion.
+fn refuse_undeletable_cells<T: ReadTxn>(
+    txn: &T,
+    cells: &[CellAnchor],
+    gone: impl Fn(&CellAnchor) -> bool,
+) -> OpResult<()> {
+    let stories = cells
+        .iter()
+        .filter(|anchor| gone(anchor))
+        .map(|anchor| anchor.cell.story.clone())
+        .collect();
+    if crate::policy::hold_undeletable(txn, stories) {
+        return Err(OpError::LockedSdt);
+    }
+    Ok(())
+}
+
 fn delete_table_in_txn(
     txn: &mut TransactionMut<'_>,
     locator: &TableLocator,
@@ -2500,15 +2584,8 @@ impl EditingDoc {
         locator: &TableLocator,
     ) -> OpResult<(TextRef, MapRef, u32)> {
         let found = table_at(txn, locator)?;
-        self.refuse_locked(txn, locator)?;
+        self.refuse_locked(txn, &locator.story)?;
         Ok(found)
-    }
-
-    fn refuse_locked<T: ReadTxn>(&self, txn: &T, locator: &TableLocator) -> OpResult<()> {
-        if crate::policy::content_locked_around(self, txn, &locator.story) {
-            return Err(OpError::LockedSdt);
-        }
-        Ok(())
     }
 
     /// The payload of `locator`'s table embed, as [`EditingDoc::story_segments`]
@@ -2702,6 +2779,7 @@ impl EditingDoc {
         if rows == 0 || columns == 0 {
             return Err(invalid("table dimensions must be positive"));
         }
+        self.refuse_content_write(&at.story)?;
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
@@ -2834,6 +2912,7 @@ impl EditingDoc {
     ) -> OpResult<TableFragmentReceipt> {
         let mut remaining = MAX_FRAGMENT_CELLS;
         let (valid, columns) = validate_fragment_table(fragment, 1, &mut remaining)?;
+        self.refuse_content_write(&at.story)?;
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
@@ -3212,8 +3291,15 @@ impl EditingDoc {
         let mut created = Vec::new();
         let mut new_para_ids = Vec::new();
 
+        let ratio = width_over_grid(&data, columns);
+        let grid = stated_grid(&data, columns).filter(|_| ratio.is_some());
         for anchor in &mut cell_anchors {
             if anchor.column < boundary && boundary < anchor.column + anchor.colspan {
+                if let Some(grid) = &grid {
+                    let covered = &grid[anchor.column..anchor.column + anchor.colspan];
+                    let width = covered.iter().sum();
+                    follow_columns(&mut anchor.cell, width, width + grid[boundary - 1]);
+                }
                 anchor.colspan += 1;
             } else if anchor.column >= boundary {
                 anchor.column += 1;
@@ -3264,6 +3350,7 @@ impl EditingDoc {
             data.grid[0].clone()
         };
         data.grid.insert(boundary, inserted_width);
+        follow_grid(&mut data, ratio);
         anchors(&data)?;
         for story_id in &created {
             new_para_ids.push(create_cell_story(self, &mut txn, &mut ids, story_id)?);
@@ -3312,8 +3399,15 @@ impl EditingDoc {
         let (parent_story, table, table_story_index) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
+        let rows = if ctx.is_suggesting() {
+            rows_without_deletion(&data, rect.top..rect.bottom)
+        } else {
+            (rect.top..rect.bottom).collect()
+        };
+        refuse_undeletable_cells(&txn, &anchors(&data)?.0, |anchor| {
+            rows.binary_search(&anchor.row).is_ok() && anchor.row + anchor.rowspan <= rect.bottom
+        })?;
         if ctx.is_suggesting() {
-            let rows = rows_without_deletion(&data, rect.top..rect.bottom);
             return self.suggest_row_deletion(ctx, &mut txn, locator, &table, data, rows);
         }
         if rect.top == 0 && rect.bottom == data.rows.len() {
@@ -3367,7 +3461,10 @@ impl EditingDoc {
         let (parent_story, table, table_story_index) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
-        let (_, columns) = anchors(&data)?;
+        let (cell_anchors, columns) = anchors(&data)?;
+        refuse_undeletable_cells(&txn, &cell_anchors, |anchor| {
+            anchor.column >= rect.left && anchor.column + anchor.colspan <= rect.right
+        })?;
         if rect.left == 0 && rect.right == columns {
             return delete_table_in_txn(
                 &mut txn,
@@ -3378,8 +3475,9 @@ impl EditingDoc {
             );
         }
         let removed_columns = rect.right - rect.left;
-        let (cell_anchors, _) = anchors(&data)?;
         let ends = row_cell_ends(data.rows.len(), &cell_anchors);
+        let ratio = width_over_grid(&data, columns);
+        let grid = stated_grid(&data, columns).filter(|_| ratio.is_some());
         let mut kept = Vec::new();
         let mut deleted = Vec::new();
         for mut anchor in cell_anchors {
@@ -3394,6 +3492,12 @@ impl EditingDoc {
             } else if overlap == anchor.colspan {
                 remove_story_tree(&mut txn, &anchor.cell.story, &mut deleted);
             } else {
+                if let Some(grid) = &grid {
+                    let width = grid[start..end].iter().sum::<f64>();
+                    let left = start.max(rect.left);
+                    let removed = grid[left..left + overlap].iter().sum::<f64>();
+                    follow_columns(&mut anchor.cell, width, width - removed);
+                }
                 anchor.colspan -= overlap;
                 if start >= rect.left {
                     anchor.column = rect.left;
@@ -3405,6 +3509,7 @@ impl EditingDoc {
         data.rows = reconstruct_rows(data.rows, kept)?;
         ensure_grid(&mut data, columns);
         data.grid.drain(rect.left..rect.right);
+        follow_grid(&mut data, ratio);
         for (i, end) in ends.into_iter().enumerate().rev() {
             let row = &mut data.rows[i];
             let skips = omitted_columns(row, "gridBefore")? + omitted_columns(row, "gridAfter")?;
@@ -3437,10 +3542,16 @@ impl EditingDoc {
             }
             read => read?,
         };
-        self.refuse_locked(&txn, locator)?;
+        self.refuse_locked(&txn, &locator.story)?;
         if ctx.is_suggesting() {
             let rows = rows_without_deletion(&data, 0..data.rows.len());
+            refuse_undeletable_cells(&txn, &anchors(&data)?.0, |anchor| {
+                rows.binary_search(&anchor.row).is_ok()
+            })?;
             return self.suggest_row_deletion(ctx, &mut txn, locator.clone(), &table, data, rows);
+        }
+        if crate::policy::undeletable(&txn, &table) {
+            return Err(OpError::LockedSdt);
         }
         delete_table_in_txn(&mut txn, locator, &parent_story, table_story_index, &data)
     }
@@ -5404,6 +5515,183 @@ mod tests {
         assert_ne!(state(), before);
         assert!(undo.undo());
         assert_eq!(state(), before);
+    }
+
+    #[test]
+    fn a_twip_table_width_follows_its_columns() {
+        let table = |width: &str| {
+            let doc = EditingDoc::new(74);
+            let body = format!(
+                r#"<w:tbl><w:tblPr>{width}</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}</w:tr></w:tbl>"#,
+                "<w:tc><w:p/></w:tc>".repeat(3)
+            );
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            doc
+        };
+        let width = |doc: &EditingDoc| table_value(doc).0["width"].as_f64();
+        for (total, inserted, deleted) in [(5000, 6000.0, 3000.0), (6000, 7200.0, 3600.0)] {
+            let xml = format!(r#"<w:tblW w:w="{total}" w:type="dxa"/>"#);
+            let doc = table(&xml);
+            doc.insert_column(&direct(), &cell(0, 1), true).unwrap();
+            assert_eq!(width(&doc), Some(inserted));
+            let doc = table(&xml);
+            doc.delete_column(&direct(), &TableRange::cell(cell(0, 2)))
+                .unwrap();
+            assert_eq!(width(&doc), Some(deleted));
+        }
+        for xml in [
+            r#"<w:tblW w:w="0" w:type="auto"/>"#,
+            r#"<w:tblW w:w="5000" w:type="pct"/>"#,
+        ] {
+            let doc = table(xml);
+            let before = table_value(&doc).0;
+            doc.insert_column(&direct(), &cell(0, 1), true).unwrap();
+            doc.delete_column(&direct(), &TableRange::cell(cell(0, 3)))
+                .unwrap();
+            assert_eq!(table_value(&doc).0, before);
+        }
+    }
+
+    #[test]
+    fn a_total_that_cells_or_columns_take_their_width_from_stays() {
+        let table = |grid: [u32; 2], cells: [&str; 2]| {
+            let doc = EditingDoc::new(74);
+            let body = format!(
+                r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="{}"/><w:gridCol w:w="{}"/></w:tblGrid><w:tr><w:tc>{}<w:p/></w:tc><w:tc>{}<w:p/></w:tc></w:tr></w:tbl>"#,
+                grid[0], grid[1], cells[0], cells[1]
+            );
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes())
+                .unwrap();
+            doc
+        };
+        let width = |doc: &EditingDoc| table_value(doc).0["width"].as_f64();
+        let half = r#"<w:tcPr><w:tcW w:w="2500" w:type="pct"/></w:tcPr>"#;
+        let twips = r#"<w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>"#;
+        let two = r#"<w:tcPr><w:tcW w:w="100" w:type="pct"/></w:tcPr>"#;
+        for (cells, inserted, deleted) in [
+            ([two, twips], 4000.0, 4000.0),
+            ([twips, twips], 6000.0, 2000.0),
+            (["", ""], 6000.0, 2000.0),
+            ([half, twips], 4000.0, 4000.0),
+            ([twips, half], 4000.0, 4000.0),
+        ] {
+            let doc = table([2000, 2000], cells);
+            doc.insert_column(&direct(), &cell(0, 0), true).unwrap();
+            assert_eq!(width(&doc), Some(inserted));
+            let doc = table([2000, 2000], cells);
+            doc.delete_column(&direct(), &TableRange::cell(cell(0, 1)))
+                .unwrap();
+            assert_eq!(width(&doc), Some(deleted));
+        }
+        for column in [0, 1] {
+            let doc = table([4000, 0], [""; 2]);
+            doc.delete_column(&direct(), &TableRange::cell(cell(0, column)))
+                .unwrap();
+            assert_eq!(width(&doc), Some(4000.0));
+        }
+    }
+
+    #[test]
+    fn a_heading_follows_the_columns_under_it() {
+        let twips = |width: u32, more: &str| {
+            format!(
+                r#"<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{more}</w:tcPr><w:p/></w:tc>"#
+            )
+        };
+        let heading = twips(5000, r#"<w:gridSpan w:val="2"/>"#);
+        let body = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="7000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{heading}{}</w:tr><w:tr>{}{}{}</w:tr></w:tbl>"#,
+            twips(2000, ""),
+            twips(2000, ""),
+            twips(3000, ""),
+            twips(2000, "")
+        );
+        let doc = EditingDoc::new(74);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let opened = table_value(&doc);
+        let widths = |doc: &EditingDoc| {
+            let (table, _, rows) = table_value(doc);
+            let heading = &rows[0]["cells"][0]["tcPr"];
+            (
+                table["width"].as_f64(),
+                heading["width"].as_f64(),
+                rows[0]["cells"][1]["tcPr"]["width"].as_f64(),
+            )
+        };
+        doc.insert_column(&direct(), &cell(1, 0), true).unwrap();
+        assert_eq!(widths(&doc), (Some(9000.0), Some(7000.0), Some(2000.0)));
+        doc.delete_column(&direct(), &TableRange::cell(cell(1, 1)))
+            .unwrap();
+        assert_eq!(table_value(&doc), opened);
+        doc.delete_column(&direct(), &TableRange::cell(cell(1, 0)))
+            .unwrap();
+        assert_eq!(widths(&doc), (Some(5000.0), Some(3000.0), Some(2000.0)));
+    }
+
+    #[test]
+    fn a_heading_keeps_its_width_where_the_total_stays() {
+        let body = concat!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/><w:gridCol w:w="3000"/></w:tblGrid>"#,
+            r#"<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p/></w:tc><w:tc><w:tcPr><w:tcW w:w="2500" w:type="pct"/></w:tcPr><w:p/></w:tc></w:tr>"#,
+            r#"<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"#
+        );
+        for delete in [false, true] {
+            let doc = EditingDoc::new(74);
+            crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(body).bytes()).unwrap();
+            if delete {
+                doc.delete_column(&direct(), &TableRange::cell(cell(1, 0)))
+                    .unwrap();
+            } else {
+                doc.insert_column(&direct(), &cell(1, 0), true).unwrap();
+            }
+            let (table, _, rows) = table_value(&doc);
+            assert_eq!(table["width"].as_f64(), Some(6000.0));
+            let heading = &rows[0]["cells"][0]["tcPr"]["width"];
+            assert_eq!(heading.as_f64(), Some(3000.0));
+        }
+    }
+
+    #[test]
+    fn a_total_that_skipped_columns_take_a_share_of_stays() {
+        let doc = EditingDoc::new(74);
+        let cells = "<w:tc><w:p/></w:tc>".repeat(2);
+        let body = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="8000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{cells}<w:tc><w:p/></w:tc></w:tr><w:tr><w:trPr><w:gridBefore w:val="1"/><w:wBefore w:w="1250" w:type="pct"/></w:trPr>{cells}</w:tr></w:tbl>"#
+        );
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        doc.delete_column(&direct(), &TableRange::cell(cell(0, 2)))
+            .unwrap();
+        assert_eq!(table_value(&doc).0["width"].as_f64(), Some(8000.0));
+    }
+
+    /// Word 16.118 writes the same widths for a table as wide as the text of a Letter page.
+    #[test]
+    fn a_column_past_the_margin_leaves_the_others_their_widths() {
+        let cell_xml =
+            r#"<w:tc><w:tcPr><w:tcW w:w="3120" w:type="dxa"/></w:tcPr><w:p/></w:tc>"#.repeat(3);
+        let column = r#"<w:gridCol w:w="3120"/>"#.repeat(3);
+        let body = format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/></w:tblPr><w:tblGrid>{column}</w:tblGrid><w:tr>{cell_xml}</w:tr></w:tbl>"#
+        );
+        let doc = EditingDoc::new(74);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(&body).bytes()).unwrap();
+        let opened = table_value(&doc);
+        let widths = |doc: &EditingDoc| {
+            let (table, grid, rows) = table_value(doc);
+            let grid = grid.as_array().unwrap().iter();
+            let grid: Vec<_> = grid.map(|width| width.as_f64().unwrap()).collect();
+            let cells = rows[0]["cells"].as_array().unwrap().iter();
+            let cells: Vec<_> = cells
+                .map(|cell| cell["tcPr"]["width"].as_f64().unwrap())
+                .collect();
+            (table["width"].as_f64().unwrap(), grid, cells)
+        };
+        doc.insert_column(&direct(), &cell(0, 1), true).unwrap();
+        assert_eq!(widths(&doc), (12480.0, vec![3120.0; 4], vec![3120.0; 4]));
+        doc.delete_column(&direct(), &TableRange::cell(cell(0, 2)))
+            .unwrap();
+        assert_eq!(table_value(&doc), opened);
     }
 
     #[test]

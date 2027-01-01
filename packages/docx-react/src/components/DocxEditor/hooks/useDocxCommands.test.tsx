@@ -665,6 +665,24 @@ describe('editor command binding', () => {
     expect(inserted).toHaveLength(2);
   });
 
+  test('a shape reports what the engine refuses', async () => {
+    const { session } = await newSession();
+    const editor = mount(session);
+    const commands: unknown[] = [];
+    editor.bridge.command = (command: unknown) => commands.push(command) > 0;
+    const shape = { preset: 'rect', width: 914400, height: 457200 } as const;
+    expect(code(await editor.store.execute('insertShape', shape))).toBe('executed');
+    expect(code(await editor.store.execute('setShape', { id: '4', width: 9525 }))).toBe('executed');
+    expect(commands).toEqual([{ type: 'insertShape', shape }, { type: 'setShape', id: '4', change: { width: 9525 } }]);
+    const message = 'invalid shape: wrap needs a position';
+    editor.bridge.command = () => { throw message; };
+    expect(await editor.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+    expect(await editor.store.execute('setShape', { wrap: 'square' })).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+    editor.bridge.command = () => { throw Object.assign(new Error('locked'), { code: 'locked-target' }); };
+    expect(code(await editor.store.execute('insertShape', shape))).toBe('noop');
+    expect(code(await editor.store.execute('setShape', { id: '4', width: 9525 }))).toBe('noop');
+  });
+
   test('replace finds its target again after preceding input and refuses a moved one', async () => {
     const { session, paraId } = await newSession('foo bar foo');
     const editor = mount(session);
@@ -851,6 +869,19 @@ describe('editor command binding', () => {
     expect(session.paragraphs('hf:rId8')[0].text).toBe('Footer');
     const gone = await editor.store.execute('reviewAccept', { revisionId: inHeader.revisionId });
     expect(code(gone)).toBe('revision-not-found');
+  });
+
+  test('accepting everything by id goes on with a change of the file that is listed once the one around it is accepted', async () => {
+    const { session } = await newSession();
+    const revision = (revisionId: string) => ({ revisionId, kind: 'pPrDel', story: 'body' }) as unknown as ReturnType<YrsSession['listRevisions']>[number];
+    let listed = [revision('7')];
+    spyOn(session, 'listRevisions').mockImplementation(() => listed);
+    const accept = spyOn(session, 'acceptChange').mockImplementation(((target: { revisionId: string }) => {
+      listed = (target.revisionId === '7' ? ['8', '77:1'] : ['77:1']).map(revision);
+      return { revisionIds: [target.revisionId] };
+    }) as never);
+    await mount(session).hook.result.current.commands.acceptReviewChanges([7]);
+    expect(accept.mock.calls.map(([target]) => target)).toEqual([{ revisionId: '7' }, { revisionId: '8' }]);
   });
 });
 

@@ -2,11 +2,12 @@ import type { CSSProperties } from 'react';
 import { browserTooOld } from '../../../../shared/office-session/engineSupport';
 import { useTranslation } from '../i18n';
 
-/** `open`: the file never opened; `stopped`: the editor failed after opening; `load`: the editor code did not load. */
-export type WorkbookFailureKind = 'open' | 'stopped' | 'load';
+/** `open`: the file never opened; `join`: it opened, but not with what the others changed; `stopped`: the editor failed after opening; `load`: the editor code did not load. */
+export type WorkbookFailureKind = 'open' | 'join' | 'stopped' | 'load';
 
 const COPY = {
   open: ['editor.openError', 'editor.openErrorDescription'],
+  join: ['editor.joinError', 'editor.joinErrorDescription'],
   stopped: ['editor.stoppedError', 'editor.stoppedErrorDescription'],
   load: ['editor.loadError', 'editor.loadErrorDescription'],
 } as const;

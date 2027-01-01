@@ -1,16 +1,21 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::io::Cursor;
+use std::sync::{Arc, OnceLock};
 
+use image::ImageDecoder as _;
+use image::codecs::jpeg::JpegDecoder;
 use ooxml_drawingml::camera::QuarterTurn;
+use ooxml_raster::downscale::within_pixels;
 use ooxml_text::FontStore;
 use pptx_render::pdf::{ImageSource, SlidePictures};
 use pptx_render::{ImageCrop, ImageEffect, Primitive};
 use tiny_skia::{IntSize, PathBuilder, Pixmap, Transform};
 
 use crate::{
-    ImageBudget, ImageCache, MAX_IMAGE_PIXELS, MAX_SHADOW_PIXELS, MAX_TILED_PIXELS, ShadowPainter,
-    decoded_image, frame_rect, geometry_path, is_connector, photo_fit, svg, tile_size, tiled_fill,
+    ImageBudget, ImageCache, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_SHADOW_PIXELS,
+    MAX_TILED_PIXELS, ShadowPainter, Silhouette, decoded_image, frame_rect, geometry_path,
+    is_connector, is_opaque, photo_fit, svg, tile_size, tiled_fill,
 };
 
 const SCALE: f32 = 2.0;
@@ -21,7 +26,7 @@ pub struct PdfPictures {
     images: ImageCache,
     budget: ImageBudget,
     shadows: ShadowPainter,
-    sources: HashMap<SourceKey, Arc<Pixmap>>,
+    sources: HashMap<SourceKey, Silhouette>,
 }
 
 #[derive(Eq)]
@@ -47,6 +52,15 @@ impl Hash for SourceKey {
     }
 }
 
+/// The decoder of a JPEG within [`MAX_IMAGE_PIXELS`], which has no alpha.
+fn photo(bytes: &[u8]) -> Option<JpegDecoder<Cursor<&[u8]>>> {
+    // The decoder takes a copy of whatever it is given.
+    bytes.starts_with(b"\xff\xd8").then_some(())?;
+    let decoder = JpegDecoder::new(Cursor::new(bytes)).ok()?;
+    let (width, height) = decoder.dimensions();
+    (u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS).then_some(decoder)
+}
+
 fn rgba(surface: Pixmap, bytes_left: u64) -> Option<ImageSource> {
     if surface.data().len() as u64 > bytes_left
         || surface.width().max(surface.height()) > MAX_DIMENSION
@@ -61,7 +75,8 @@ fn rgba(surface: Pixmap, bytes_left: u64) -> Option<ImageSource> {
 }
 
 impl PdfPictures {
-    fn shadow_source(&mut self, source: &ImageSource, opacity: f32) -> Option<Arc<Pixmap>> {
+    /// The silhouette of a picture, in the place of its own pixels.
+    fn shadow_source(&mut self, source: &ImageSource, opacity: f32) -> Option<Silhouette> {
         let (bytes, size) = match source {
             ImageSource::Encoded(bytes) => (bytes, None),
             ImageSource::Rgba8 {
@@ -76,22 +91,41 @@ impl PdfPictures {
             size,
             opacity: opacity.to_bits(),
         };
-        if let Some(surface) = self.sources.get(&key) {
-            return Some(Arc::clone(surface));
+        if let Some(source) = self.sources.get(&key) {
+            return Some(source.clone());
         }
         self.budget.output_limit = None;
+        let faded = opacity < 1.0;
         let alpha = [ImageEffect::Alpha { amount: opacity }];
-        let effects = if opacity < 1.0 { &alpha[..] } else { &[] };
-        let surface = if let Some([width, height]) = size {
+        let effects = if faded { &alpha[..] } else { &[] };
+        let (size, surface, opaque) = if let Some([width, height]) = size {
             let size = IntSize::from_wh(width, height)?;
             self.budget
                 .charge(u64::from(width) * u64::from(height), bytes.len() as u64)?;
-            decoded_image(bytes.to_vec(), size, (width as f32, height as f32), effects)?.pixmap
+            let transparent = if faded || !is_opaque(bytes) {
+                let intrinsic = (width as f32, height as f32);
+                Some(decoded_image(bytes.to_vec(), size, intrinsic, effects)?.pixmap)
+            } else {
+                None
+            };
+            let opaque = OnceLock::from(transparent.is_none());
+            ((width, height), transparent, opaque)
+        } else if let Some(mut photo) = (!faded).then(|| photo(bytes)).flatten() {
+            self.budget.admit(&mut photo)?;
+            (photo.dimensions(), None, OnceLock::from(true))
         } else {
-            self.budget.decode(bytes, effects)?.pixmap
+            let surface = self.budget.decode(bytes, effects)?.pixmap;
+            let size = (surface.width(), surface.height());
+            (size, Some(surface), OnceLock::new())
         };
-        self.sources.insert(key, Arc::clone(&surface));
-        Some(surface)
+        let source = Silhouette {
+            size,
+            surface,
+            opaque: Arc::new(opaque),
+            fit: Transform::identity(),
+        };
+        self.sources.insert(key, source.clone());
+        Some(source)
     }
 }
 
@@ -110,6 +144,11 @@ impl SlidePictures for PdfPictures {
 
     fn is_svg(&self, bytes: &[u8]) -> bool {
         svg::looks_like_svg(bytes)
+    }
+
+    fn encoded(&mut self, bytes: &[u8]) -> ImageSource {
+        let picture = within_pixels(bytes, MAX_IMAGE_PIXELS, MAX_IMAGE_BYTES);
+        ImageSource::Encoded(picture.into())
     }
 
     fn picture(
@@ -237,8 +276,8 @@ impl SlidePictures for PdfPictures {
                     Some(commands) => geometry_path(commands, *x, *y, *w, *h)?,
                     None => PathBuilder::from_rect(bounds),
                 };
-                let decoded = if let Some((source, opacity, quarter_turn)) = image {
-                    let surface = self.shadow_source(source, opacity)?;
+                let silhouette = if let Some((source, opacity, quarter_turn)) = image {
+                    let silhouette = self.shadow_source(source, opacity)?;
                     let rect = destination
                         .map_or(Some(bounds), |d| frame_rect(d.x, d.y, d.w, d.h).ok())?;
                     let crop = if tile.is_some() {
@@ -247,15 +286,17 @@ impl SlidePictures for PdfPictures {
                         *crop
                     };
                     let quarter_turn = quarter_turn.filter(|_| tile.is_none());
-                    let fit = photo_fit(&surface, quarter_turn, crop, rect);
-                    Some((surface, fit))
+                    Some(Silhouette {
+                        fit: photo_fit(silhouette.size, quarter_turn, crop, rect),
+                        ..silhouette
+                    })
                 } else {
                     None
                 };
                 self.shadows.paint_image_shadow(
                     [*x, *y, *w, *h],
                     &outline,
-                    decoded,
+                    silhouette.as_ref(),
                     !crop.is_whole() || path.is_some(),
                     stroke.as_ref(),
                     shadow,
@@ -278,6 +319,7 @@ impl SlidePictures for PdfPictures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MAX_SLIDE_IMAGE_PIXELS;
 
     #[test]
     fn the_shadow_of_a_photo_stands_as_the_photo_does() {
@@ -348,19 +390,102 @@ mod tests {
                 pixels: vec![255; 4].into(),
             },
         ] {
+            let decoded = |pictures: &mut PdfPictures, opacity| {
+                let silhouette = pictures.shadow_source(&source, opacity).unwrap();
+                silhouette.surface.unwrap()
+            };
             pictures.begin_slide(100.0, 100.0);
-            let first = pictures.shadow_source(&source, 1.0).unwrap();
+            let first = decoded(&mut pictures, 0.75);
             let pixels = pictures.budget.pixels;
-            let faded = pictures.shadow_source(&source, 0.5).unwrap();
+            let faded = decoded(&mut pictures, 0.5);
             assert_ne!(first.data(), faded.data());
             for _ in 0..40 {
-                let copy = pictures.shadow_source(&source, 1.0).unwrap();
+                let copy = decoded(&mut pictures, 0.75);
                 assert!(Arc::ptr_eq(&copy, &first));
             }
             assert_eq!(pictures.budget.pixels, 2 * pixels);
             pictures.begin_slide(100.0, 100.0);
-            pictures.shadow_source(&source, 1.0).unwrap();
+            decoded(&mut pictures, 0.75);
             assert_eq!(pictures.budget.pixels, pixels);
+        }
+    }
+
+    fn png(image: impl Into<image::DynamicImage>) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image
+            .into()
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    /// `png` with a `tRNS` chunk that makes the color black transparent.
+    fn black_transparent(png: &[u8]) -> Vec<u8> {
+        let chunk = [b"tRNS".as_slice(), &[0; 6]].concat();
+        let crc = !chunk.iter().fold(!0u32, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg())
+            })
+        });
+        let header = 33;
+        let chunk = [&6u32.to_be_bytes(), chunk.as_slice(), &crc.to_be_bytes()].concat();
+        [&png[..header], &chunk, &png[header..]].concat()
+    }
+
+    #[test]
+    fn a_shadow_costs_what_its_picture_decoded_costs() {
+        let jpeg = include_bytes!("../../ooxml-raster/tests/fixtures/progressive-444.jpg");
+        let (width, height) = image::load_from_memory(jpeg)
+            .unwrap()
+            .into_rgb8()
+            .dimensions();
+        let rgb = png(image::RgbImage::from_pixel(6, 4, image::Rgb([9, 9, 9])));
+        let mut rgba = image::RgbaImage::from_pixel(6, 4, image::Rgba([9, 9, 9, 255]));
+        let solid = png(rgba.clone());
+        let pixels = |image: &image::RgbaImage| ImageSource::Rgba8 {
+            width: 6,
+            height: 4,
+            pixels: image.as_raw().as_slice().into(),
+        };
+        let solid_pixels = pixels(&rgba);
+        rgba.put_pixel(5, 0, image::Rgba([9, 9, 9, 254]));
+        let mut keyed = image::RgbImage::from_pixel(6, 4, image::Rgb([9, 9, 9]));
+        keyed.put_pixel(5, 0, image::Rgb([0; 3]));
+        let keyed = black_transparent(&png(keyed));
+        let encoded = |bytes: Vec<u8>| ImageSource::Encoded(bytes.into());
+        // What is found: no pixels to keep, all of them opaque, or some that are not.
+        for (name, source, size, found) in [
+            ("a photo", encoded(jpeg.to_vec()), (width, height), None),
+            ("without alpha", encoded(rgb), (6, 4), Some(true)),
+            ("with full alpha", encoded(solid), (6, 4), Some(true)),
+            ("one pixel", encoded(png(rgba.clone())), (6, 4), Some(false)),
+            ("a transparent color", encoded(keyed), (6, 4), Some(false)),
+            ("opaque pixels", solid_pixels, (6, 4), None),
+            ("pixels but one", pixels(&rgba), (6, 4), Some(false)),
+        ] {
+            let mut judge = ImageBudget::default();
+            match &source {
+                ImageSource::Encoded(bytes) => drop(judge.decode(bytes, &[]).unwrap()),
+                _ => judge.charge(6 * 4, 6 * 4 * 4).unwrap(),
+            }
+            let mut pictures = PdfPictures::default();
+            pictures.begin_slide(100.0, 100.0);
+            let silhouette = pictures.shadow_source(&source, 1.0).unwrap();
+            assert_eq!(silhouette.size, size, "{name}");
+            let opaque = silhouette
+                .surface
+                .as_ref()
+                .map(|surface| is_opaque(surface.data()));
+            assert_eq!(opaque, found, "{name}");
+            let known = silhouette.opaque.get().copied();
+            let decoded = name != "a photo" && matches!(source, ImageSource::Encoded(_));
+            assert_eq!(known, (!decoded).then(|| found.is_none()), "{name}");
+            let spent = (pictures.budget.pixels, pictures.budget.bytes);
+            assert_eq!(spent, (judge.pixels, judge.bytes), "{name}");
+
+            pictures.begin_slide(100.0, 100.0);
+            pictures.budget.pixels = MAX_SLIDE_IMAGE_PIXELS - 1;
+            assert!(pictures.shadow_source(&source, 1.0).is_none(), "{name}");
         }
     }
 }

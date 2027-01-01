@@ -1856,6 +1856,40 @@
     "type": "object"
    }
   },
+  "list": {
+   "examples": [
+    {},
+    {
+     "limit": 50,
+     "offset": 0,
+     "story": "Budget"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "story": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
   "outline": {
    "examples": [
     {},
@@ -1941,11 +1975,13 @@
          "type": "string"
         },
         "sheet": {
-         "type": "string"
+         "type": [
+          "string",
+          "null"
+         ]
         }
        },
        "required": [
-        "sheet",
         "cell",
         "input"
        ],
@@ -1971,6 +2007,7 @@
    "examples": [
     {},
     {
+     "field": "formula",
      "length": 200,
      "start": 0
     }
@@ -1978,6 +2015,14 @@
    "schema": {
     "additionalProperties": false,
     "properties": {
+     "field": {
+      "enum": [
+       "displayText",
+       "formula",
+       "value"
+      ],
+      "type": "string"
+     },
      "length": {
       "minimum": 0,
       "type": [
@@ -2156,7 +2201,7 @@
        "sheet": "Budget"
       }
      },
-     "proposal": "proposal1"
+     "proposal": "8c3e51f0:proposal1"
     },
     {
      "around": {
@@ -2170,7 +2215,7 @@
       },
       "scale": 2
      },
-     "proposal": "proposal1",
+     "proposal": "8c3e51f0:proposal1",
      "view": "stacked"
     }
    ],
@@ -2313,5 +2358,5 @@
    }
   }
  },
- "version": "c4562075c1ae1ab7"
+ "version": "a0c592df8608f004"
 }

@@ -118,6 +118,7 @@ export const editsession_insert_line_break: (a: number, b: number, c: number, d:
 export const editsession_insert_page_break: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
 export const editsession_insert_row: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const editsession_insert_section_break: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+export const editsession_insert_shape: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
 export const editsession_insert_table: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
 export const editsession_insert_table_fragment: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
 export const editsession_insert_text: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
@@ -158,6 +159,7 @@ export const editsession_note_separators_state: (a: number) => [number, number, 
 export const editsession_open_docx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const editsession_open_docx_preview: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_open_docx_preview_with_budget: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+export const editsession_open_parts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const editsession_outline_glyph_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_page_texts_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_paragraph_id_count: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
@@ -245,6 +247,8 @@ export const editsession_set_row_formats: (a: number, b: number, c: number, d: n
 export const editsession_set_row_height: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const editsession_set_section_margins: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const editsession_set_selection: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
+export const editsession_set_shape: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+export const editsession_set_shape_at: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
 export const editsession_set_style_language: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
 export const editsession_set_table_header_rows: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_set_table_properties: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -254,6 +258,8 @@ export const editsession_set_undo_input_time: (a: number, b: number, c: number) 
 export const editsession_set_update_observer: (a: number, b: any) => [number, number];
 export const editsession_set_windowed_incremental_builds: (a: number, b: number) => void;
 export const editsession_settle_revisions_json: (a: number, b: number, c: number) => [number, number, number, number];
+export const editsession_shape_properties: (a: number, b: number, c: number) => [number, number, number, number];
+export const editsession_shape_properties_at: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const editsession_shown_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_split_cell: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_split_paragraph: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];

@@ -1,11 +1,13 @@
 import type { CollaborationPipeHost } from '../../../../shared/collaboration-pipe/worker';
-import type { PipeCommandPayload, PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { ownedBuffer, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import type { PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
 import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { deferReply, isHostMessage, transferable } from '../../../../shared/office-session/protocol';
 import { canvasUnavailable } from '../render/png';
+import { applySharedState } from '../../../../shared/office-session/sharedState';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPolicy } from '../../../../shared/office-session/types';
 import type { XlsxEditRefusal } from '../edits';
@@ -29,6 +31,7 @@ import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './command
 import {
   WORKBOOK_SESSION_POLICIES,
   type WorkbookPngOptions,
+  type WorkbookPngReply,
   type WorkbookCollaborationPipeReply,
   type WorkbookSessionEvents,
   type WorkbookSessionMethods,
@@ -183,7 +186,12 @@ export function createWorkbookSessionHost(
   function renderPng(target: XlsxPngTarget, pngOptions: WorkbookPngOptions) {
     const opened = workbook();
     if (!isPngExportAvailable()) throw canvasUnavailable();
-    return deferReply(opened.renderPng(target, pngOptions).then(transferBytes));
+    let diagnostic: PngPictureUnavailableDiagnostic | undefined;
+    const png = opened.renderPng(target, { ...pngOptions, onDiagnostic: (given) => { diagnostic = given; } });
+    return deferReply(png.then((bytes) => {
+      const buffer = ownedBuffer(bytes);
+      return transferable<WorkbookPngReply>(diagnostic ? { png: buffer, diagnostic } : buffer, [buffer]);
+    }));
   }
 
   function transferBytes(bytes: Uint8Array) {
@@ -491,7 +499,8 @@ export function createWorkbookSessionHost(
       try {
         if (input.initialUpdate) {
           if (!collaborative || retainPeerHydration) throw new Error('Initial updates require a collaborative worker replica');
-          opened.applyUpdate(input.initialUpdate);
+          const state = input.initialUpdate;
+          applySharedState(() => opened.applyUpdate(state));
         }
         if (input.recoveryVersion !== undefined) adoptWorkbookPeerVersion(opened, input.recoveryVersion);
         if (initial?.sheet !== undefined) {

@@ -245,6 +245,9 @@ impl EditSessionCore {
                         if !part.stayed.is_empty() {
                             entry["stayed"] = json!(part.stayed);
                         }
+                        if let Some(breaks) = &part.breaks {
+                            entry["breaks"] = json!(breaks);
+                        }
                         if !part.replaced.is_empty() {
                             entry["replaced"] = json!(part.replaced);
                         }
@@ -252,6 +255,7 @@ impl EditSessionCore {
                     })
                     .collect::<Vec<_>>(),
                 "fieldOrigins": plan.field_origins,
+                "breakPlaces": plan.break_places,
                 "touchedParts": plan.touched_parts.iter().map(|(part, touched)| {
                     let mut entry = json!({ "part": part, "touched": touched });
                     if let Some((_, lines)) =
@@ -287,6 +291,14 @@ impl EditSessionCore {
                     "removed": part.removed,
                 })).collect::<Vec<_>>(),
             });
+            let of_untouched =
+                |(part, _): &&(String, _)| plan.touched_parts.iter().all(|(path, _)| path != part);
+            let unedited: Vec<_> = plan.unedited_parts.iter().filter(of_untouched).collect();
+            if !unedited.is_empty() {
+                let entry =
+                    |(part, lines): &(String, _)| json!({ "part": part, "unedited": lines });
+                wire["uneditedParts"] = unedited.into_iter().map(entry).collect();
+            }
             if let Some(page_numbers) = page_numbers {
                 wire["pageNumbers"] = json!(page_numbers);
             }

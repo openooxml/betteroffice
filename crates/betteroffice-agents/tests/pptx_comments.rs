@@ -1,4 +1,6 @@
-use betteroffice_agents::pptx::{Anchor, CommentPlace};
+use std::collections::BTreeSet;
+
+use betteroffice_agents::pptx::{Anchor, CommentPlace, List, NewComment};
 use betteroffice_agents::{
     CommentBy, CommentOptions, CommentThread, DocumentToolError, PptxAgentPresentation, ReadFrom,
     attach_pptx, open_pptx,
@@ -560,7 +562,7 @@ fn a_reply_joins_its_thread_and_a_thread_is_resolved_and_opened() {
         deck.reply_comment("comment:9", "a", &cleo())
             .unwrap_err()
             .code,
-        "UNKNOWN_COMMENT"
+        "UNKNOWN_REF"
     );
     assert_eq!(
         deck.reply_comment(&first.id, " ", &cleo())
@@ -586,6 +588,39 @@ fn legacy() -> Vec<u8> {
     )
     .unwrap();
     deck.save().unwrap()
+}
+
+#[test]
+fn a_long_list_of_comments_goes_on_in_parts() {
+    let deck = open_pptx(&legacy()).unwrap();
+    let context = EditCtx::default();
+    for number in 1..100 {
+        let text = format!("{number} {}", "x".repeat(200));
+        let (author, date) = ("Ann Lee", "2026-01-01T09:00:00Z");
+        deck.presentation()
+            .add_comment(&context, "slide:0:256", author, "AL", &text, date, 0, 0)
+            .unwrap();
+    }
+    let (mut ids, mut pages, mut offset) = (BTreeSet::new(), 0, Some(0));
+    while let Some(at) = offset {
+        let options = json!({ "story": "comments", "offset": at, "limit": 100 });
+        let page = deck
+            .list(&serde_json::from_value(options).unwrap())
+            .unwrap();
+        let List::Comments(page) = page else {
+            panic!("not the comments")
+        };
+        assert_eq!(page.total, 100);
+        assert_eq!(
+            serde_json::to_string(&page.items[0].position).unwrap(),
+            r#"{"x":0,"y":0}"#
+        );
+        assert!(page.items.iter().all(|one| one.status.is_none()));
+        assert!(serde_json::to_string(&page.items).unwrap().len() < 24_200);
+        ids.extend(page.items.into_iter().map(|one| one.id));
+        (pages, offset) = (pages + 1, page.next_offset);
+    }
+    assert_eq!((ids.len(), pages > 1), (100, true));
 }
 
 #[test]
@@ -806,6 +841,140 @@ fn nor_under_one_of_an_older_deck() {
             assert_eq!(author_of(&again, "And again."), id, "{provider} {thread:?}");
         }
     }
+}
+
+fn new_comment(author: &str, initials: Option<&str>) -> NewComment {
+    let request = json!({
+        "slide": "slide:1:257", "author": author, "initials": initials, "text": "Brand new.",
+        "date": "2026-02-01T10:00:00+01:00", "position": { "x": 10.5, "y": 20 }
+    });
+    serde_json::from_value(request).unwrap()
+}
+
+#[test]
+fn a_new_comment_starts_a_thread_on_its_slide() {
+    for bytes in [deck(), deck_without_comments(), legacy()] {
+        let before = all(&open_pptx(&bytes).unwrap());
+        let mut deck = open_pptx(&bytes).unwrap();
+        let id = deck.add_comment(&new_comment("Cleo", None)).unwrap();
+        let reply = deck.reply_comment(&id, "And an answer.", &cleo()).unwrap();
+        assert_ne!(id, reply);
+        let places = [&deck, &open_pptx(&deck.export(None).unwrap()).unwrap()].map(|deck| {
+            let threads = all(deck);
+            assert_eq!(threads.len(), before.len() + 1);
+            for old in &before {
+                let words = (&old.text, &old.place.quote, old.replies.len());
+                let kept = |one: &Thread| (&one.text, &one.place.quote, one.replies.len()) == words;
+                assert!(threads.iter().any(kept), "{words:?}");
+            }
+            let new = threads.iter().find(|one| one.text == "Brand new.").unwrap();
+            assert_eq!((new.place.slide, on_shape(new)), (2, None));
+            assert_eq!((new.author.as_str(), new.resolved), ("Cleo", false));
+            assert_eq!(new.replies[0].text, "And an answer.");
+            let options = json!({ "story": "comments", "limit": 100 });
+            let listed = deck
+                .list(&serde_json::from_value(options).unwrap())
+                .unwrap();
+            let listed = json!(listed)["items"].as_array().unwrap().clone();
+            let listed = listed.into_iter().find(|one| one["id"] == new.id.as_str());
+            let listed = listed.unwrap();
+            assert_eq!(listed["initials"], "C");
+            (listed["position"].clone(), listed["date"].clone())
+        });
+        assert_eq!(places[0], places[1]);
+        assert_eq!(places[0].0, json!({ "x": 10.5, "y": 20 }));
+    }
+}
+
+#[test]
+fn a_new_comment_has_the_initials_asked_for_but_never_an_account() {
+    let ben = ("Ben Ode", "BO", false);
+    for (people, asked, own, initials) in [
+        ([("Ann Lee", "AL", false), ben], Some("mas"), true, "mas"),
+        ([("Mary Smith", "mas", false), ben], None, false, "mas"),
+        ([("Mary Smith", "MS", true), ben], Some("MS"), true, "MS2"),
+        ([("Mary Smith", "MS", true), ben], None, true, "MS2"),
+    ] {
+        let bytes = deck_by(people);
+        let mut deck = open_pptx(&bytes).unwrap();
+        deck.add_comment(&new_comment("Mary Smith", asked)).unwrap();
+        let saved = deck.export(None).unwrap();
+        let (id, listed) = (author_of(&saved, "Brand new."), authors(&saved));
+        assert_eq!(id != ANN, own, "{people:?} {asked:?}");
+        assert_eq!(listed.len(), 2 + usize::from(own), "{people:?} {asked:?}");
+        let mary = ("Mary Smith".to_owned(), initials.to_owned());
+        assert!(listed.contains(&mary), "{people:?} {asked:?} {listed:?}");
+    }
+}
+
+#[test]
+fn a_new_comment_takes_what_the_npm_package_takes() {
+    let mut deck = open_pptx(&deck()).unwrap();
+    let mut request = new_comment(&"A".repeat(200), Some(&"B".repeat(32)));
+    request.position = serde_json::from_value(json!({ "x": -0.005, "y": 0.005 })).unwrap();
+    deck.add_comment(&request).unwrap();
+    let saved = open_pptx(&deck.export(None).unwrap()).unwrap();
+    for deck in [&deck, &saved] {
+        let options = json!({ "story": "comments", "limit": 100 });
+        let listed = json!(
+            deck.list(&serde_json::from_value(options).unwrap())
+                .unwrap()
+        );
+        let items = listed["items"].as_array().unwrap();
+        let new = items
+            .iter()
+            .find(|one| one["text"] == "Brand new.")
+            .unwrap();
+        assert_eq!(new["position"]["x"], json!(-63.0 / 12_700.0));
+        assert_eq!(new["position"]["y"], json!(64.0 / 12_700.0));
+        assert_eq!(new["initials"], "B".repeat(32));
+    }
+}
+
+#[test]
+fn a_new_comment_that_no_deck_can_hold_changes_nothing() {
+    let mut deck = open_pptx(&deck()).unwrap();
+    let before = deck.export(None).unwrap();
+    let good = new_comment("Cleo", None);
+    for (change, code, pointer) in [
+        (
+            json!({ "slide": "slide:9:999" }),
+            "UNKNOWN_SLIDE",
+            Some("/slide"),
+        ),
+        (json!({ "slide": "2" }), "UNKNOWN_SLIDE", Some("/slide")),
+        (
+            json!({ "position": { "x": 0, "y": 100_001 } }),
+            "INVALID_ARGUMENT",
+            Some("/position"),
+        ),
+        (json!({ "text": " " }), "INVALID_ARGUMENT", None),
+        (json!({ "author": "" }), "INVALID_ARGUMENT", None),
+        (
+            json!({ "author": "A".repeat(201) }),
+            "INVALID_ARGUMENT",
+            None,
+        ),
+        (
+            json!({ "initials": "A".repeat(33) }),
+            "INVALID_ARGUMENT",
+            Some("/initials"),
+        ),
+        (json!({ "date": "yesterday" }), "INVALID_ARGUMENT", None),
+    ] {
+        let mut request = json!(good);
+        let fields = change.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(fields);
+        let request = serde_json::from_value(request).unwrap();
+        let error = deck.add_comment(&request).unwrap_err();
+        assert_eq!(error.code, code, "{change}");
+        let named = error
+            .details
+            .as_ref()
+            .and_then(|held| held["pointer"].as_str());
+        assert_eq!(named, pointer, "{change}");
+    }
+    assert_eq!(deck.export(None).unwrap(), before);
 }
 
 #[test]

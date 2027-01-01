@@ -175,7 +175,7 @@ pub(crate) fn paint_centered_label(
             glyph.glyph_id,
             size_px,
             pen + glyph.x_offset,
-            baseline + glyph.y_offset,
+            baseline - glyph.y_offset,
             &paint,
             transform,
             clip,

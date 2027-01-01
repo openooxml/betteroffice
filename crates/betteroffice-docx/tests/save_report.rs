@@ -334,7 +334,7 @@ fn a_whole_write_in_the_save_plan_reports_the_structure_it_drops() {
         paragraphs,
     } = &dropped[0];
     assert_eq!(part, MAIN);
-    assert_eq!(names, &["w:smartTag", "w:customXml"]);
+    assert_eq!(names, &["w:smartTag", "w:customXml", "#comment"]);
     let paragraphs: Vec<(u32, &str, &str, &[String])> = paragraphs
         .iter()
         .map(|paragraph| {

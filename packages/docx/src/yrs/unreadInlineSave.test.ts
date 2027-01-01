@@ -86,9 +86,6 @@ type Session = Pick<
 /** As the editor opens a document for one person, as a session by itself does, and as a guest. */
 const WAYS = ['in the editor', 'alone', 'in a shared document'] as const;
 const ways = WAYS.filter((way) => way !== 'in the editor' || readFieldsInChanges !== undefined);
-/** The ways a save puts something back into `line`: in the editor not where it has a tracked change. */
-const waysFor = (line: string) =>
-  ways.filter((way) => way !== 'in the editor' || !/<w:(?:ins|del) /.test(line));
 
 /** What a session shows of the body: letters, with a star for a bold one, and the kinds of objects. */
 const seen = (session: Session) =>
@@ -169,7 +166,7 @@ async function edited(
 describe('a line keeps what its text does not show', () => {
   const shown = (xml: string) => xml.replace(/<[^>]*>/g, '');
   for (const [name, line, mark] of cases)
-    for (const way of waysFor(line))
+    for (const way of ways)
       test(`${name}, ${way}`, async () => {
         const saved = await edited(line, way, (session, paraId) =>
           session.insertText({ story: 'body', paraId, offset: 1 }, 'X')
@@ -223,7 +220,7 @@ describe('a line keeps what its text does not show', () => {
   ];
   for (const [act, edit, expected] of acts)
     for (const [name, line, mark] of held)
-      for (const way of waysFor(line))
+      for (const way of ways)
         test(`${name}, after ${act}, ${way}`, async () => {
           const saved = await edited(line, way, edit);
           expect(heldIn(saved)).toContain(mark);

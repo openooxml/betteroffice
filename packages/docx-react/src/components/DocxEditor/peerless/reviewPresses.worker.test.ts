@@ -76,7 +76,8 @@ async function openPage(way: 'opened' | 'joined', body: string, meanwhile: Meanw
     behind = () => {};
     return answer;
   };
-  const present = (frame: DocxCommandFrame) => { discardCommandPresentation(frame); return true; };
+  let shown: DocxCommandFrame | undefined;
+  const present = (frame: DocxCommandFrame) => { shown = frame; discardCommandPresentation(frame); return true; };
   const echo = { paint() {}, drop() {}, present };
   const session = createDocxWorkerEditSession<Uint8Array, PeerlessEchoIntent>({ source, connection, echo,
     maxRecoveryAttempts: 0, recovery: { reopen: async () => { throw new Error('Unexpected reopen'); } } });
@@ -117,6 +118,19 @@ async function openPage(way: 'opened' | 'joined', body: string, meanwhile: Meanw
     caret: (paragraph: number, offset: number) => {
       const place = { story: 'body', paraId: other.paragraphs('body')[paragraph]!.paraId, offset };
       return controller.submit({ kind: 'select', payload: { selection: { anchor: place, focus: place } } });
+    },
+    /** Where the caret stands on the page, for a click there. */
+    place: () => shown!.payload.caret.caretRect!,
+    /** The person clicks there: the page shows the caret at once, the worker answers. */
+    click: (place: NonNullable<DocxCommandFrame['payload']['caret']['caretRect']>) => {
+      const { pageId, pageIndex, x, y, height } = place;
+      const pressed = admitIntent(admission, { kind: 'selectPoint', payload: { page: { pageId, pageIndex }, x, y: y + height / 2, clickCount: 1,
+        layoutRevision: shown!.payload.layoutRevision, frameEpoch: shown!.revision, modifiers: { shift: false, alt: false, ctrl: false, meta: false } } },
+      { source: 'selection', fence: true });
+      if (pressed.status !== 'submitted') throw new Error(pressed.status);
+      const { ticket } = pressed;
+      viewStore.setProvisionalCaret({ source: 'click', get throughSeq() { return ticket.seq; }, pageIndex, rect: { x, y, width: 0, height } });
+      return ticket.ack;
     },
     async close() {
       controller.dispose(); unsubscribe(); admission.dispose(); echoPainter.dispose(); viewStore.dispose();
@@ -327,6 +341,35 @@ describe.each(['opened', 'joined'] as const)('whoever decides %s the document', 
       }
     }
   }, 60_000);
+
+  test.each([['the toolbar stopped at', true], ['the caret stands in, where the click lands again', false]] as const)(
+    'once the change %s is accepted, the answer to a click into what is left gives Accept and Reject back', async (_which, walked) => {
+    const review = await openReview(line(`<w:ins ${by(1, 'Ada')}><w:r><w:rPr><w:b/><w:rPrChange ${by(2, 'Bob')}><w:rPr/></w:rPrChange></w:rPr><w:t>inserted</w:t></w:r></w:ins>`) +
+      line(added(3, 'other')), () => {});
+    const { store } = review.controller.commands;
+    const offered = () => (['reviewAccept', 'reviewReject'] as const).map(id => store.getState(id).enabled);
+    try {
+      await review.caret(1, 11);
+      const place = review.place();
+      walks(review);
+      for (let step = 0; walked && step < 3 && review.controller.markedRevision() !== '2'; step += 1) {
+        expect(await store.execute('reviewNext', null)).toEqual({ ok: true, status: 'executed' });
+      }
+      const accepted = review.controller.environment().currentRevisionId!;
+      expect(walked ? ['2'] : ['1', '2']).toContain(accepted);
+      expect(await store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+      const left = accepted === '1' ? '2' : '1';
+      expect(offered()).toEqual([false, false]);
+      const before = review.selected().workerSelection!;
+      expect(before.anchor.offset === 11 && before.focus.offset === 11).toBe(!walked);
+      expect((await review.click(place)).status).toBe('noop');
+      expect(review.selected().workerSelection!.focus.offset).toBe(11);
+      expect(review.controller.environment().currentRevisionId).toBe(left);
+      expect(offered()).toEqual([true, true]);
+      expect(await store.execute('reviewAccept', null)).toEqual({ ok: true, status: 'executed' });
+      expect(await names(review)).toEqual(['3']);
+    } finally { await review.close(); }
+  }, 20_000);
 
   /** The toolbar's way to a change as the page takes it. */
   const walks = (review: Awaited<ReturnType<typeof openPage>>) => review.reveal(async (_target, found) => {

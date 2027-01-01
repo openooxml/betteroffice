@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { createAsyncCollaborationReplica } from './asyncReplica';
 import { CollaborationProvider } from './provider';
-import { decodeMessages, encodeSyncStep1, encodeSyncStep2, encodeUpdate } from './protocol';
+import { DEFAULT_MAX_FRAME_BYTES, decodeMessages, encodeSyncStep1, encodeSyncStep2, encodeUpdate } from './protocol';
 import type { CollaborationError, CollaborationTransport, CollaborationTransportEvent } from './types';
 import type { WorkbookSession } from '../session/client';
 import { createTestWorkbookSession, loadWorkbookSessionFixtures } from '../session/testHelpers';
@@ -80,6 +80,38 @@ test('an oversized async answer keeps the replica code and diagnostic', async ()
     expect(errors[0]).toMatchObject({ code: 'replica', message: 'This document is too large to be edited together.' });
     expect((errors[0].cause as Error).message).toBe('Async replica operation failed: Frame exceeds 256 bytes');
     expect(provider.status).toBe('disconnected');
+  } finally { provider.destroy(); }
+});
+
+test('a joiner takes in a full room, which sends its updates as a replay and again as the sync answer', async () => {
+  const first = deferred<void>();
+  let receive!: (event: CollaborationTransportEvent) => void;
+  const applied: number[] = [];
+  const replica = createAsyncCollaborationReplica({ clientId: 101,
+    encodeStateVector: async () => Uint8Array.of(1),
+    encodeStateAsUpdate: async () => Uint8Array.of(2),
+    applyUpdate: (update) => { applied.push(update.byteLength); return first.promise; }, onUpdate: () => () => {},
+  });
+  const provider = new CollaborationProvider(replica, {
+    connect() { receive({ type: 'open' }); }, disconnect() {}, send: () => true,
+    onEvent(listener) { receive = listener; return () => {}; },
+  });
+  const errors: string[] = [];
+  provider.onError((error) => errors.push(error.message));
+  const settle = async () => { for (let turn = 0; turn < 24; turn++) await Promise.resolve(); };
+  try {
+    const room = new Uint8Array(DEFAULT_MAX_FRAME_BYTES - 16);
+    provider.connect();
+    await settle();
+    receive({ type: 'message', data: encodeUpdate(room) });
+    receive({ type: 'message', data: encodeSyncStep2(room) });
+    receive({ type: 'message', data: encodeUpdate(Uint8Array.of(3)) });
+    await settle();
+    first.resolve();
+    await settle();
+    expect(errors).toEqual([]);
+    expect(provider.synced).toBe(true);
+    expect(applied.reduce((sum, bytes) => sum + bytes, 0)).toBe(2 * room.byteLength + 1);
   } finally { provider.destroy(); }
 });
 

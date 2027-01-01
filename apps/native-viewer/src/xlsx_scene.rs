@@ -865,9 +865,16 @@ fn command_kind(command: &DrawCmd) -> &'static str {
 
 fn command_bounds(command: &DrawCmd) -> Option<Rect> {
     match command {
-        DrawCmd::FillRect { x, y, w, h, .. }
-        | DrawCmd::PatternFill { x, y, w, h, .. }
-        | DrawCmd::Image { x, y, w, h, .. } => loose_rectangle(*x, *y, *w, *h),
+        DrawCmd::FillRect { x, y, w, h, .. } | DrawCmd::PatternFill { x, y, w, h, .. } => {
+            loose_rectangle(*x, *y, *w, *h)
+        }
+        DrawCmd::Image {
+            x, y, w, h, turn, ..
+        } => {
+            let (x, y, w, h) = (*x, *y, *w, *h);
+            let around = turn.bounds(xlsx_render::Rect { x, y, w, h });
+            loose_rectangle(around.x, around.y, around.w, around.h)
+        }
         DrawCmd::Line { x1, y1, x2, y2, .. } => loose_extents(*x1, *y1, *x2, *y2),
         DrawCmd::Path { commands, .. } => path_bounds(commands),
         DrawCmd::Text { clip, .. } => loose_rectangle(clip.x, clip.y, clip.w, clip.h),

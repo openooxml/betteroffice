@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "No se pudo abrir este libro",
     "openErrorDescription": "Es posible que el archivo esté dañado o que use algo que este editor aún no puede leer.",
+    "joinError": "No se pudo entrar en el libro compartido",
+    "joinErrorDescription": "El archivo está bien, pero no se pudieron cargar los cambios de los demás. Pida a alguien que le envíe una copia.",
     "stoppedError": "El editor encontró un problema",
     "stoppedErrorDescription": "Vuelva a abrir el libro para seguir editando.",
     "recoveryDescription": "La edición no está disponible. Descargue el libro recuperado para conservar los cambios.",

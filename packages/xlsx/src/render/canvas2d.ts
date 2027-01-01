@@ -21,6 +21,7 @@ import type {
   TextCmd,
   TextWrap,
 } from '../display-list/types';
+import { drawnSize } from './drawnSize';
 import { fontSizePx, fontString } from './fontString';
 import { PATTERN_MASKS } from './patterns';
 import { paintNumberFormat } from './number-format';
@@ -56,9 +57,10 @@ export type PictureSource = ImageBitmap | HTMLImageElement | HTMLCanvasElement |
 export interface PaintOptions {
   /**
    * The decoded image for an `image` command's `assetId`. Without one, or when
-   * it returns nothing, the picture is skipped.
+   * it returns nothing, the picture is skipped. `drawn` is the size the whole
+   * picture is painted at, in the canvas's own pixels.
    */
-  resolveImage?: (assetId: string) => PictureSource | null | undefined;
+  resolveImage?: (assetId: string, drawn?: { width: number; height: number }) => PictureSource | null | undefined;
 }
 
 /**
@@ -101,7 +103,7 @@ function paintCommand(
 ): void {
   switch (cmd.op) {
     case 'image':
-      paintClipped(ctx, cmd.clip, () => paintImage(ctx, cmd, options));
+      paintClipped(ctx, cmd.clip, () => paintImage(ctx, cmd, dpr, options));
       return;
     case 'fillRect':
       paintClipped(ctx, cmd.clip, () => {
@@ -170,17 +172,26 @@ function paintPattern(ctx: CanvasRenderingContext2D, cmd: PatternFillCmd, dpr: n
   ctx.restore();
 }
 
-function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, options: PaintOptions): void {
-  const image = options.resolveImage?.(cmd.assetId);
+function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, dpr: number, options: PaintOptions): void {
+  const image = options.resolveImage?.(cmd.assetId, drawnSize(cmd, dpr));
   if (!image) return;
   const [width, height] = 'naturalWidth' in image ? [image.naturalWidth, image.naturalHeight] : [image.width, image.height];
-  drawStored(ctx, quarterTurnOf(image), cmd, cmd.crop, ({ x, y, w, h }, crop = {}) => {
+  const { turn } = cmd;
+  if (turn) {
+    ctx.save();
+    ctx.translate(cmd.x + cmd.w / 2, cmd.y + cmd.h / 2);
+    ctx.rotate(((turn.rotationDeg ?? 0) * Math.PI) / 180);
+    ctx.scale(turn.flipH ? -1 : 1, turn.flipV ? -1 : 1);
+  }
+  const box = turn ? { x: -cmd.w / 2, y: -cmd.h / 2, w: cmd.w, h: cmd.h } : cmd;
+  drawStored(ctx, turn ? undefined : quarterTurnOf(image), box, cmd.crop, ({ x, y, w, h }, crop = {}) => {
     const { left = 0, top = 0, right = 0, bottom = 0 } = crop;
     const sw = width * (1 - left - right);
     const sh = height * (1 - top - bottom);
     if (!(sw > 0 && sh > 0 && w > 0 && h > 0)) return;
     ctx.drawImage(image, width * left, height * top, sw, sh, x, y, w, h);
   });
+  if (turn) ctx.restore();
 }
 
 function paintClipped(

@@ -249,6 +249,19 @@ test('a_composition_step_is_refused_and_writes_nothing_when_a_collaborator_delet
   expect(snapshot(arm)).toEqual(before);
 }, TIMEOUT);
 
+test('a_composition_step_writes_nothing_after_a_refused_shape_when_a_collaborator_deleted_the_composed_text', async () => {
+  const { arm, peer, id, sync } = await collaborators(['하bc']);
+  execute(arm, command(arm, 'select', { selection: selection(id, 1) }));
+  expect(step(arm, '하').status).toBe('applied');
+  sync(peer, arm);
+  peer.engine.deleteRange({ story: 'body', start: { paraId: id, offset: 1 }, end: { paraId: id, offset: 2 } });
+  sync(arm, peer);
+  const shape = { preset: 'cloudy', width: 914400, height: 457200 } as never;
+  expect(execute(arm, command(arm, 'insertShape', { selection: selection(id, 0), shape })).status).toBe('refused');
+  expect(step(arm, '한', '하')).toMatchObject({ status: 'refused', reason: 'replaced-text-mismatch' });
+  expect(texts(arm)).toEqual(['하bc']);
+}, TIMEOUT);
+
 test('a_composition_step_types_over_its_own_text_and_keeps_what_a_collaborator_typed_inside_it', async () => {
   const { arm, peer, id, sync } = await collaborators(['abc']);
   execute(arm, command(arm, 'select', { selection: selection(id, 3) }));

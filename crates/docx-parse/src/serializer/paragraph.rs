@@ -219,17 +219,10 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
     marker.node_type == "commentRangeEnd"
         && !paragraph.content.iter().any(|content| match content {
             ParagraphContent::Inline(node) => has_comment_reference(node, marker.id),
-            ParagraphContent::Tracked(change) => change.content.iter().any(|node| {
-                (matches!(
-                    node,
-                    InlineNode::Run(_)
-                        | InlineNode::Hyperlink(_)
-                        | InlineNode::SimpleField(_)
-                        | InlineNode::ComplexField(_)
-                        | InlineNode::InlineSdt(_)
-                ) || node.has_tracked_control(false, true))
-                    && has_comment_reference(node, marker.id)
-            }),
+            ParagraphContent::Tracked(change) => {
+                let mut nodes = change.content.iter();
+                nodes.any(|node| has_comment_reference(node, marker.id))
+            }
             _ => false,
         })
 }
@@ -307,6 +300,9 @@ pub(super) struct Within {
     control: bool,
     revision: bool,
     spanning_result: bool,
+    /// In a part with passages only some may edit, where a formula in a link is not written: the
+    /// markers of a passage beside it have their places without it.
+    passages: bool,
 }
 
 impl Within {
@@ -314,7 +310,7 @@ impl Within {
         Self {
             control,
             revision,
-            spanning_result: false,
+            ..Self::default()
         }
     }
 
@@ -323,7 +319,14 @@ impl Within {
             control: context.in_control,
             revision: context.in_revision,
             spanning_result: context.in_spanning_result,
+            passages: context.holds_passages,
         }
+    }
+
+    /// Whether `child` is a formula a link writes, under the prefix the writer takes one with.
+    fn writes_formula(self, child: &InlineNode) -> bool {
+        !self.passages
+            && matches!(child, InlineNode::Math(math) if math.omml_xml.starts_with("<m:oMath"))
     }
 
     fn writes_structured_children(self, children: &[InlineNode]) -> bool {
@@ -331,6 +334,7 @@ impl Within {
             || (self.control && self.revision)
             || children.iter().any(|child| {
                 matches!(child, InlineNode::SimpleField(_))
+                    || self.writes_formula(child)
                     || child.has_tracked_control(false, self.revision)
             })
     }
@@ -353,7 +357,7 @@ pub(super) fn link_writes(child: &InlineNode, within: Within) -> bool {
         | InlineNode::BookmarkEnd(_)
         | InlineNode::RawXml(_) => true,
         InlineNode::InlineSdt(_) => child.has_tracked_control(false, within.revision),
-        _ => false,
+        _ => within.writes_formula(child),
     }
 }
 
@@ -1466,6 +1470,16 @@ fn serialize_tracked_change(
         "moveTo" => ("w:moveTo", false),
         _ => return Ok(String::new()),
     };
+    // A content control keeps the change around an equation, which is how it is read back there.
+    if matches!(element, "w:ins" | "w:del")
+        && !context.in_control
+        && change
+            .content
+            .iter()
+            .any(|item| matches!(item, InlineNode::Math(_)))
+    {
+        return serialize_change_beside_equations(change, context);
+    }
     let within = Within {
         revision: true,
         ..Within::of(context)
@@ -1519,10 +1533,7 @@ fn serialize_tracked_change(
                     context.deletion = false;
                     result?
                 }
-                InlineNode::Tracked(_) if item.has_tracked_control(false, true) => {
-                    serialize_inline_node(item, context)?
-                }
-                _ => return Ok(()),
+                _ => serialize_inline_node(item, context)?,
             };
             append_generated(&mut writer, &xml);
             Ok::<_, ParseError>(())
@@ -1536,6 +1547,50 @@ fn serialize_tracked_change(
     }
     writer.end_element();
     Ok(prefixed(before, writer.finish()))
+}
+
+/// `change` in parts: each equation with the change inside it, and what stands between them. An
+/// equation that cannot take the change stands in it whole.
+fn serialize_change_beside_equations(
+    change: &TrackedInline,
+    context: &mut SerializerContext,
+) -> Result<String, ParseError> {
+    let part = |content: &[InlineNode], context: &mut SerializerContext| {
+        let (node_type, info) = (change.node_type.clone(), change.info.clone());
+        let content = content.to_vec();
+        serialize_tracked_change(
+            &TrackedInline {
+                node_type,
+                info,
+                content,
+            },
+            context,
+        )
+    };
+    // No direction scope may be open where the tags of the change are taken.
+    let mut output = context.direction.unscoped(false);
+    let empty = part(&[], context)?;
+    let (open, close) = empty.split_at(empty.rfind("</").unwrap_or(empty.len()));
+    let mut from = 0;
+    for (at, item) in change.content.iter().enumerate() {
+        let InlineNode::Math(math) = item else {
+            continue;
+        };
+        if from < at {
+            output.push_str(&part(&change.content[from..at], context)?);
+        }
+        from = at + 1;
+        let equation = serialize_math(math)?;
+        match super::tracked_equation::tracked(&equation, open, close) {
+            Some(equation) => output.push_str(&equation),
+            None if equation.is_empty() => {}
+            None => output.extend([open, &equation, close]),
+        }
+    }
+    if from < change.content.len() {
+        output.push_str(&part(&change.content[from..], context)?);
+    }
+    Ok(output)
 }
 
 fn serialize_range_start(marker: &RangeStart) -> Result<String, ParseError> {

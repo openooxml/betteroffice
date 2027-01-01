@@ -50,8 +50,10 @@ shows `#NAME?` or what `IFERROR` answered, and is still listed.
 ```python
 png = wb.render_png({"sheet": 0, "range": "A1:H40"}, scale=2.0)
 png.write("preview.png")
-print(png.width, png.height)
+print(png.width, png.height, png.skipped_images)
 ```
+
+`png.skipped_images` counts the pictures that could not be drawn.
 
 PNG targets take a sheet name or zero-based index, with either a `viewport` or a `range`
 (the exact string `"used"`, an A1 string, or an address dictionary). `"used"` frames the

@@ -3506,6 +3506,42 @@ pub struct EngineSession {
     preview_refresh: Cell<bool>,
 }
 
+type PagesDisplayList = (
+    DisplayList,
+    Vec<docx_layout::display_list::UnreadableDisplayInput>,
+);
+
+/// A laid-out document without its session.
+#[doc(hidden)]
+pub struct LaidOutPages {
+    input: LayoutInput,
+    layout: Layout,
+    extras: String,
+}
+
+impl LaidOutPages {
+    /// [`EngineSession::retained_pages_display_list`] of this layout.
+    pub fn display_list(&self, build: &dyn Fn(usize) -> bool) -> Result<PagesDisplayList, String> {
+        pages_display_list(&self.input, &self.layout, &self.extras, build)
+    }
+}
+
+fn pages_display_list(
+    input: &LayoutInput,
+    layout: &Layout,
+    extras: &str,
+    build: &dyn Fn(usize) -> bool,
+) -> Result<PagesDisplayList, String> {
+    docx_layout::build_resident_display_list_partial_observed(
+        input,
+        layout,
+        extras,
+        build,
+        &mut || {},
+    )
+    .map(|(resident, list)| (list, resident.unreadable().to_vec()))
+}
+
 /// What the retained layout knows about a table.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LaidOutTable<T> {
@@ -3517,11 +3553,13 @@ pub enum LaidOutTable<T> {
 }
 
 /// Reads the measured table named `id` in `block`, at any depth of nesting. `read` also gets
-/// the width inside the cell the table is in, if any.
+/// the width inside the cell the table is in, if any. A turned cell without a stated height
+/// offers the one around it, which is `width` outside every cell.
 fn find_measured_table<T>(
     block: &LayoutBlock,
     extent: &BlockExtent,
     id: &BlockId,
+    width: f64,
     room: Option<f64>,
     read: &impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent, Option<f64>) -> T,
 ) -> Option<T> {
@@ -3535,18 +3573,25 @@ fn find_measured_table<T>(
         .rows
         .iter()
         .zip(&extent.rows)
-        .find_map(|(row, extent)| {
+        .enumerate()
+        .find_map(|(index, (row, extent))| {
             row.cells
                 .iter()
                 .zip(&extent.cells)
                 .find_map(|(cell, extent)| {
-                    let padding = cell.padding.as_ref();
-                    let room = extent.width - padding.map_or(0.0, |sides| sides.left + sides.right);
+                    let around = room.unwrap_or(width);
+                    let room = docx_layout::measure_blocks::cell_blocks_width(
+                        table,
+                        index,
+                        cell,
+                        extent.width,
+                        around,
+                    );
                     cell.blocks
                         .iter()
                         .zip(&extent.blocks)
                         .find_map(|(block, extent)| {
-                            find_measured_table(block, extent, id, Some(room), read)
+                            find_measured_table(block, extent, id, width, Some(room), read)
                         })
                 })
         })
@@ -9585,6 +9630,7 @@ impl EngineSession {
                     &entry.block,
                     &entry.measure,
                     &id,
+                    *width,
                     None,
                     &|table, extent, room| {
                         let settled = || {
@@ -9685,7 +9731,7 @@ impl EngineSession {
         let id = BlockId::Str(format!("{}:table:{story}", table.story));
         let measured = |blocks: &[MeasuredBlock]| {
             blocks.iter().find_map(|entry| {
-                find_measured_table(&entry.block, &entry.measure, &id, None, &read)
+                find_measured_table(&entry.block, &entry.measure, &id, 0.0, None, &read)
             })
         };
         let found = measured(&input.measured)
@@ -9704,7 +9750,7 @@ impl EngineSession {
                         .iter()
                         .zip(&note.measures)
                         .find_map(|(block, extent)| {
-                            find_measured_table(block, extent, &id, None, &read)
+                            find_measured_table(block, extent, &id, 0.0, None, &read)
                         })
                 })
             });
@@ -15601,35 +15647,39 @@ impl EngineSession {
         &self,
         font_chains: &BTreeMap<String, Vec<u32>>,
         build: &dyn Fn(usize) -> bool,
-    ) -> Result<
-        (
-            DisplayList,
-            Vec<docx_layout::display_list::UnreadableDisplayInput>,
-        ),
-        String,
-    > {
+    ) -> Result<PagesDisplayList, String> {
         let pagination = self.pagination.borrow();
-        let input = pagination
-            .input
-            .as_ref()
-            .ok_or_else(|| "resident pagination input is not built".to_owned())?;
-        let layout = pagination
-            .layout
-            .as_ref()
-            .ok_or_else(|| "resident layout is not built".to_owned())?;
+        let input = pagination.input.as_ref();
+        let input = input.ok_or("resident pagination input is not built")?;
+        let layout = pagination.layout.as_ref();
+        let layout = layout.ok_or("resident layout is not built")?;
+        pages_display_list(input, layout, &self.display_extras(font_chains), build)
+    }
+
+    /// The retained layout alone, to paint its pages once the session is gone.
+    #[doc(hidden)]
+    pub fn into_laid_out_pages(
+        self,
+        font_chains: &BTreeMap<String, Vec<u32>>,
+    ) -> Result<LaidOutPages, String> {
+        let extras = self.display_extras(font_chains);
+        let mut pagination = self.pagination.borrow_mut();
+        let input = pagination.input.take();
+        let layout = pagination.layout.take();
+        Ok(LaidOutPages {
+            input: input.ok_or("resident pagination input is not built")?,
+            layout: layout.ok_or("resident layout is not built")?,
+            extras,
+        })
+    }
+
+    fn display_extras(&self, font_chains: &BTreeMap<String, Vec<u32>>) -> String {
         let regions = self.regions.borrow();
-        let extras = serde_json::json!({
+        serde_json::json!({
             "headersFooters": regions.as_ref().and_then(|state| state.headers_footers.as_ref()),
             "fontChains": font_chains,
-        });
-        docx_layout::build_resident_display_list_partial_observed(
-            input,
-            layout,
-            &extras.to_string(),
-            build,
-            &mut || {},
-        )
-        .map(|(resident, list)| (list, resident.unreadable().to_vec()))
+        })
+        .to_string()
     }
 
     /// The faces the typing echo needs for the line from display position `line_start` to

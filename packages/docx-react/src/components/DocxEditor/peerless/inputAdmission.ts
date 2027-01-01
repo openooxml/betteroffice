@@ -5,7 +5,7 @@ import type {
   DocxCommandPayloads,
   DocxWorkerEditSession,
 } from '@betteroffice/docx/worker';
-import type { DocxClipboardFragment, YrsAuthor } from '@betteroffice/docx/yrs';
+import type { DocxClipboardFragment, DocxClipboardSlice, YrsAuthor } from '@betteroffice/docx/yrs';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
 import { hasImplicitVerticalGoal, type PeerlessInputIntent, type PeerlessProposalIntent, type PeerlessRevisionIntent, type PeerlessTextIntent } from './inputEvents';
 import type { PeerlessViewStore } from './viewStore';
@@ -41,7 +41,8 @@ export type PeerlessAdmissionTarget =
 /** @internal */
 export interface PeerlessQueuedCut {
   isCurrent(): boolean;
-  deleteSelection(selection: DocxCommandSelection): Promise<boolean>;
+  /** Deletes what the clipboard has taken: `slice`. */
+  deleteSelection(selection: DocxCommandSelection, slice?: DocxClipboardSlice): Promise<boolean>;
 }
 
 /** @internal A paste slot reserved in input order while async clipboard content is decoded. */
@@ -61,7 +62,8 @@ export interface PeerlessDeferredPasteOptions {
 export interface PeerlessAdmissionOptions extends Omit<SubmitOptions<PeerlessEchoIntent>, 'after' | 'echo'> {
   source?: 'typing' | 'paste' | 'formatting' | 'selection' | 'composition';
   tabDirection?: 'forward' | 'backward';
-  shiftDelete?: { isCurrent(): boolean; cut(queuedCut: PeerlessQueuedCut): Promise<void> };
+  /** A cut at its place in the input order. With nothing selected Shift+Delete deletes forward, and a cut that is `onlySelected` does nothing. */
+  shiftDelete?: { isCurrent(): boolean; cut(queuedCut: PeerlessQueuedCut): Promise<void>; onlySelected?: true };
   onSubmitted?(ticket: CommandTicket): void;
   hostProposal?: boolean;
 }
@@ -234,6 +236,15 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     const refused = (): TicketOutcome => ({ status: 'refused', reason });
     return { id: --nextTicket, seq: undefined, ack: after ? after.ack.then(refused, refused) : Promise.resolve(refused()), presented: Promise.resolve('dropped') };
   };
+  /** Cuts whose words the clipboard did not take, and what stood right behind them and left the words selected. */
+  const refusedCuts = new WeakSet<CommandTicket>();
+  /** Puts the caret behind words that are still chosen once `predecessor` is done. */
+  const closeBehindCut = async (predecessor: CommandTicket | undefined) => {
+    await predecessor?.ack.catch(() => undefined);
+    const selection = workerSelection();
+    return disposed || !selection || isCollapsed(selection) ? predecessor
+      : session.submit('navigate', { unit: 'character', direction: 'forward', extend: false }, { after: dependencyOf(predecessor), fence: true });
+  };
   const dependencyOf = (ticket: CommandTicket | undefined) => ticket && reviewDependencies.has(ticket) ? reviewDependencies.get(ticket) : ticket;
   const track = (ticket: CommandTicket, review = false, recover = false) => {
     const prefix = tail && !recover ? prefixes.get(tail) ?? Promise.resolve(true) : Promise.resolve(true);
@@ -391,7 +402,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const captured = target?.kind === 'worker-selection' ? target.snapshot.workerSelection
         : 'selection' in intent.payload ? intent.payload.selection : undefined;
       // A place in numbers holds for the version it was read at, and the decision changes that.
-      if (tail && waiting.has(tail) && captured && !(captured.anchor.sticky && captured.focus.sticky)) outdated = true;
+      if (tail && waiting.has(tail) && captured && !(captured.anchor?.sticky && captured.focus?.sticky) && !('found' in intent.payload && intent.payload.found)) outdated = true;
       if (compositionSlot !== null && !target) {
         let release!: (result: PeerlessAdmissionResult) => void;
         let drop!: (error: Error) => void;
@@ -448,7 +459,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         if (deletionExtension && !isCollapsed(selection)) return predecessor;
         if (cutSelection) {
           const suggesting = 'suggesting' in intent.payload ? intent.payload.suggesting : undefined;
-          intent = { kind: 'replaceSelection', payload: { text: '', selection: cutSelection, ...(suggesting ? { suggesting } : {}) } };
+          intent = { kind: 'replaceSelection', payload: { text: '', cut: true, selection: cutSelection, ...(suggesting ? { suggesting } : {}) } };
         }
         if (intent.kind === 'navigate' && 'goalX' in intent.payload) {
           verticalGoal = hasImplicitVerticalGoal(intent) ? goalX : intent.payload.goalX;
@@ -483,23 +494,36 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         }
         return ticket;
       };
+      // Words that the clipboard did not take stay: what would replace them goes behind them, and no deletion without a cut takes them.
+      const sendBehindRefusedCut = (predecessor: CommandTicket | undefined, goalX?: number) => {
+        if (REPLACES_SELECTION.has(intent.kind)) return closeBehindCut(predecessor).then((behind) => disposed ? undefined : send(behind, goalX));
+        const deletes = intent.kind === 'deleteBackward' || intent.kind === 'deleteForward';
+        if (deletes || KEEPS_SELECTION.has(intent.kind) || intent.kind === 'extendSelection' ||
+          ('extend' in intent.payload && intent.payload.extend)) refusedCuts.add(ticket);
+        return deletes ? predecessor : send(predecessor, goalX);
+      };
       const sendShiftDelete = shiftDelete && ((predecessor: CommandTicket | undefined) => {
         if (isGone(page)) return leftOut();
         const isCurrent = () => !disposed && !readOnly() && !isGone(page) && shiftDelete.isCurrent();
         if (!isCurrent()) return predecessor;
         const selection = workerSelection();
-        if (!latestEditState()?.tableContext?.hasMultiCellSelection && (!selection || isCollapsed(selection))) {
-          return selection ? send(predecessor) : predecessor;
+        const cells = latestEditState()?.tableContext?.hasMultiCellSelection;
+        if (!cells && (!selection || isCollapsed(selection))) {
+          return selection && !shiftDelete.onlySelected ? send(predecessor) : predecessor;
         }
-        let deletion = predecessor;
+        let deletion = predecessor, kept = !cells;
         return shiftDelete.cut({ isCurrent, async deleteSelection(selection) {
           if (!isCurrent()) return false;
           const ticket = send(predecessor, undefined, { cutSelection: selection });
           if (!ticket) return false;
+          kept = false;
           const outcome = await ticket.ack;
           if (outcome.status === 'applied' || outcome.status === 'noop') deletion = ticket;
           return outcome.status === 'applied' && outcome.committed !== false;
-        } }).then(() => deletion);
+        } }).then(() => {
+          if (kept) refusedCuts.add(ticket);
+          return deletion;
+        });
       });
       // Both halves of a replacement leave together, so nobody's edit comes between them.
       const before = after && decisions.get(after);
@@ -518,7 +542,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       if (refused) deferred.set(refused, refused.ack.then(() => ({ blocked: true })));
       const ticket = refused ?? (sendShiftDelete || deletionExtension || vertical || behindDecision || (after && (waitForSelection || deferred.has(after))) ||
         (intent.kind === 'formatRange' && !workerSelection())
-        ? defer(after, waitForSelection, sendShiftDelete ?? (behindDecision ? sendBehindDecision : send), vertical, false,
+        ? defer(after, waitForSelection, sendShiftDelete ?? (behindDecision ? sendBehindDecision
+          : (predecessor, goalX) => after && refusedCuts.has(after) ? sendBehindRefusedCut(predecessor, goalX) : send(predecessor, goalX)), vertical, false,
           tabDirection ? () => send(undefined, undefined, { recoverTab: true }) : undefined)
         : send(after) ?? defer(after, false, () => undefined));
       if (behindDecision) waiting.add(ticket);
@@ -590,6 +615,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       let ticket!: CommandTicket;
       ticket = defer(after, false, async (predecessor) => {
         const isCurrent = () => !disposed && !readOnly() && !isGone(page) && pasteOptions.isCurrent();
+        if (after && refusedCuts.has(after) && isCurrent()) predecessor = await closeBehindCut(predecessor);
         let submitted: CommandTicket | undefined;
         let used = false;
         const queuedPaste: PeerlessQueuedPaste = {
@@ -604,7 +630,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
               ...metadata, after: dependencyOf(predecessor), fence: true,
             });
             submitted = backing;
-            void backing.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(); }, () => {});
+            void backing.ack.then((outcome) => { if (isUntoldRefusal(outcome)) onRefused(); }, () => {});
             return { status: 'submitted', ticket, echoEnabled: false };
           },
         };
@@ -867,6 +893,11 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   return admission;
 }
 
+/** Whether a paste was refused for a reason that no notice tells. */
+function isUntoldRefusal({ status, reason }: TicketOutcome): boolean {
+  return status === 'refused' && reason !== 'locked-target';
+}
+
 /**
  * Submits a clipboard fragment paste, returns its submission and calls `onRefused` when the worker
  * refuses it, so a paste that does not land is never silent.
@@ -881,7 +912,7 @@ export function submitPasteFragment(
 ): PeerlessAdmissionResult {
   const watch = (result: PeerlessAdmissionResult): void => {
     if (result.status === 'submitted') {
-      void result.ticket.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(); }, () => {});
+      void result.ticket.ack.then((outcome) => { if (isUntoldRefusal(outcome)) onRefused(); }, () => {});
     } else if (result.status === 'held') {
       void result.released.then(watch, () => {});
     }
@@ -961,12 +992,17 @@ export function submitFormattingIntent(
 
 type AdmissionIntent = PeerlessInputIntent | PeerlessFormattingIntent;
 
+const REPLACES_SELECTION: ReadonlySet<AdmissionIntent['kind']> = new Set(['insertText', 'replaceSelection', 'paragraphBreak', 'lineBreak',
+  'pasteFragment', 'insertImage', 'insertShape', 'insertTable', 'insertPageBreak', 'insertSectionBreak'] as const);
+const KEEPS_SELECTION: ReadonlySet<AdmissionIntent['kind']> = new Set(['toggleMark', 'formatRange', 'clearFormatting', 'setParagraphAttrs',
+  'applyParagraphStyle', 'formatSelection', 'toggleStrike', 'toggleList', 'changeIndent'] as const);
+
 /** Kinds the worker records as suggestions; suggesting mode stamps its author on exactly these. */
 const SUGGESTED = {
   insertText: true, replaceSelection: true, deleteBackward: true, deleteForward: true, paragraphBreak: true, lineBreak: true,
   pasteFragment: true,
   replacePasteFragment: true,
-  applyEdits: true, replaceMatches: true, insertImage: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
+  applyEdits: true, replaceMatches: true, insertImage: true, insertShape: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
   toggleMark: true, formatRange: true, clearFormatting: true, setParagraphAttrs: true, applyParagraphStyle: true,
   formatSelection: true, toggleStrike: true, toggleList: true, changeIndent: true, navigateCell: true,
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
@@ -974,7 +1010,7 @@ const SUGGESTED = {
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true, setTableHeaderRows: true,
   selectTableCells: false,
   addComment: false, updateComment: false, removeComment: false, resizeObject: false, moveObject: false, moveEmbed: true,
-  setHyperlink: true, setObjectProperties: false, setSectionProperties: false, setNoteProperties: false, setWatermark: false,
+  setHyperlink: true, setShape: false, setObjectProperties: false, setSectionProperties: false, setNoteProperties: false, setWatermark: false,
   setSectionMargins: false, setTabStops: false, removeTabStop: false,
   setContentControlValue: false, addRepeatingItem: false, removeRepeatingItem: false,
   openPart: false, ensurePart: false, removePart: false,

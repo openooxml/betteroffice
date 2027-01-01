@@ -307,13 +307,11 @@ struct JsonWindow<'a> {
     limit: usize,
 }
 
+/// The window is full and the value goes on.
 #[derive(Debug)]
-enum JsonStop {
-    Pending,
-    Invalid,
-}
+struct Pending;
 
-type JsonResult = Result<(), JsonStop>;
+type JsonResult = Result<(), Pending>;
 
 impl JsonWindow<'_> {
     fn raw(&mut self, value: &[u8]) -> JsonResult {
@@ -328,7 +326,7 @@ impl JsonWindow<'_> {
         self.position.bytes += count;
         if start + count != value.len() {
             self.position.offset += count;
-            return Err(JsonStop::Pending);
+            return Err(Pending);
         }
         self.position.token += 1;
         self.position.offset = 0;
@@ -369,7 +367,7 @@ impl JsonWindow<'_> {
                 }
             };
             if bytes.len() > self.limit - self.bytes.len() {
-                return Err(JsonStop::Pending);
+                return Err(Pending);
             }
             self.bytes.extend_from_slice(bytes);
             self.position.bytes += bytes.len();
@@ -380,13 +378,12 @@ impl JsonWindow<'_> {
         Ok(())
     }
 
-    fn small(&mut self, value: &impl serde::Serialize) -> JsonResult {
+    fn small(&mut self, value: &impl OldText) -> JsonResult {
         if self.token < self.position.token {
             self.token += 1;
             return Ok(());
         }
-        let bytes = serde_json::to_vec(value).map_err(|_| JsonStop::Invalid)?;
-        self.raw(&bytes)
+        self.raw(to_text(value).as_bytes())
     }
 
     fn optional_string(&mut self, value: Option<&str>) -> JsonResult {
@@ -584,11 +581,7 @@ fn json_window(
         bytes: Vec::with_capacity(limit),
         limit,
     };
-    let done = match write(&mut window) {
-        Ok(()) => true,
-        Err(JsonStop::Pending) => false,
-        Err(JsonStop::Invalid) => return Err(invalid()),
-    };
+    let done = write(&mut window).is_ok();
     augment(640.max(512 + window.bytes.len() * 4), budget, meter)?;
     #[cfg(test)]
     crate::snapshot::step::allocate(512 + limit);

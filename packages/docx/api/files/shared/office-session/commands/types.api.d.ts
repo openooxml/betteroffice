@@ -37,6 +37,8 @@ export type CommandOutcome = {
     seq: number;
     status: 'applied' | 'noop' | 'refused' | 'cancelled' | 'duplicate';
     reason?: string;
+    /** With `noop`: the command could not be done where it stood. What was sent behind it goes on; who asked for it is told no. */
+    declined?: true;
     committed?: false;
     affectedSeqs?: number[];
 };
@@ -178,10 +180,13 @@ export type ApplyContext = {
 export type ApplyResult<S, E> = {
     status: 'applied';
     committed?: false;
+    reason?: string;
     selection?: S;
     editState?: E;
 } | {
     status: 'noop';
+    reason?: string;
+    declined?: true;
     selection?: S;
     editState?: E;
 } | {

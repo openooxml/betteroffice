@@ -11,8 +11,8 @@ use std::path::Path;
 use ask::{Asked, names_in, names_of, refusal};
 use betteroffice_agents::{
     CheckRequest, CommentOptions, CompareOptions, DryRunRequest, GrepOptions, ReadFrom,
-    ReadOptions, RenderAround, RenderChange, RenderLabeled, docx, docx_schemas, pptx, pptx_schemas,
-    xlsx, xlsx_schemas,
+    ReadOptions, RenderAround, RenderChange, RenderLabeled, VerifyOptions, docx, docx_schemas,
+    pptx, pptx_schemas, xlsx, xlsx_schemas,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -38,6 +38,14 @@ macro_rules! ask {
     };
 }
 
+/// The steps that a proposal takes, and beside them the edits that name their text.
+fn with_short_edits<const N: usize>(mut schema: Value, edits: [Asked<'_>; N]) -> Value {
+    let steps = &mut schema["properties"]["edits"]["items"]["oneOf"];
+    let steps = steps.as_array_mut().unwrap();
+    steps.extend(edits.map(|edit| edit.schema()));
+    schema
+}
+
 fn docx_requests() -> Requests {
     let text = [(
         "takes exactly one of \"text\"",
@@ -50,14 +58,27 @@ fn docx_requests() -> Requests {
         asked.schema()
     }
     vec![
-        ("propose", steps(ask!(docx::ProposeRequest), &text)),
+        (
+            "propose",
+            with_short_edits(
+                steps(ask!(docx::ProposeRequest), &text),
+                [
+                    ask!(docx::MatchEdit),
+                    ask!(docx::ExactTextEdit),
+                    ask!(docx::ParagraphTextEdit),
+                ],
+            ),
+        ),
         (
             "dryRun",
             steps(ask!(DryRunRequest<docx_edit::EditStep>), &text),
         ),
         ("accept", ask!(docx::AcceptOptions).schema()),
+        ("verify", ask!(VerifyOptions).schema()),
         ("comments", ask!(CommentOptions).schema()),
         ("outline", ask!(docx::OutlineOptions).schema()),
+        ("overview", ask!(docx::OverviewOptions).schema()),
+        ("list", ask!(docx::ListOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
         ("read", ask!(ReadOptions).schema()),
         ("readFrom", ask!(ReadFrom<docx::Anchor>).schema()),
@@ -87,8 +108,9 @@ fn xlsx_requests() -> Requests {
         ("comments", ask!(CommentOptions).schema()),
         ("compare", ask!(CompareOptions).schema()),
         ("outline", ask!(xlsx::OutlineOptions).schema()),
+        ("list", ask!(xlsx::ListOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
-        ("read", ask!(ReadOptions).schema()),
+        ("read", ask!(xlsx::ReadOptions).schema()),
         ("readFrom", ask!(xlsx::ReadFrom).schema()),
         ("check", ask!(CheckRequest<xlsx::Anchor>).schema()),
         ("renderAround", ask!(xlsx::RenderAround).schema()),
@@ -131,11 +153,16 @@ fn pptx_requests() -> Requests {
     );
     (proposals.loose, steps.loose) = (&loose, &loose);
     vec![
-        ("propose", proposals.schema()),
+        (
+            "propose",
+            with_short_edits(proposals.schema(), [ask!(pptx::MatchEdit)]),
+        ),
         ("dryRun", steps.schema()),
         ("comments", ask!(CommentOptions).schema()),
+        ("addComment", ask!(pptx::NewComment).schema()),
         ("compare", ask!(CompareOptions).schema()),
         ("outline", ask!(pptx::OutlineOptions).schema()),
+        ("list", ask!(pptx::ListOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
         ("read", ask!(ReadOptions).schema()),
         ("readFrom", ask!(ReadFrom<pptx::Anchor>).schema()),
@@ -308,7 +335,7 @@ fn no_reader_takes_another_field_by_its_name() {
     assert!(
         taken
             .iter()
-            .eq(["copyFrom", "expect", "op", "suggest", "type"]),
+            .eq(["copyFrom", "expect", "match", "op", "suggest", "type"]),
         "{taken:?}"
     );
 }

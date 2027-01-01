@@ -348,6 +348,7 @@ impl SheetPdfPainter {
                 h,
                 ref asset_id,
                 crop,
+                turn,
                 ..
             } => {
                 let kept_w = 1.0 - crop.left - crop.right;
@@ -361,42 +362,46 @@ impl SheetPdfPainter {
                 };
                 let width = w / kept_w;
                 let height = h / kept_h;
-                if !crop.is_whole() {
-                    ops.push(Op::PushState);
-                    ops.push(clip_rect(DlRect { x, y, w, h }));
-                }
-                let rect = Rect {
-                    x: x - crop.left * width,
-                    y: y - crop.top * height,
-                    width,
-                    height,
-                };
-                let upright = images
-                    .get(asset_id.as_ref())
-                    .and_then(|bytes| QuarterTurn::read(bytes))
-                    .and_then(|turn| {
-                        turn.upright([rect.x, rect.y, rect.width, rect.height], [0.0; 4])
-                    });
-                if let Some(photo) = upright {
-                    let [x, y, width, height] = photo.rect;
-                    ops.push(Op::PushState);
-                    ops.push(Op::Transform(Affine(photo.matrix)));
-                    ops.push(picture(
-                        image,
-                        Rect {
-                            x,
-                            y,
-                            width,
-                            height,
-                        },
-                    ));
-                    ops.push(Op::PopState);
-                } else {
-                    ops.push(picture(image, rect));
-                }
-                if !crop.is_whole() {
-                    ops.push(Op::PopState);
-                }
+                let (shown, placed) = crate::picture::turned(turn, DlRect { x, y, w, h });
+                transformed(ops, placed, |ops| {
+                    if !crop.is_whole() {
+                        ops.push(Op::PushState);
+                        ops.push(clip_rect(shown));
+                    }
+                    let rect = Rect {
+                        x: shown.x - crop.left * width,
+                        y: shown.y - crop.top * height,
+                        width,
+                        height,
+                    };
+                    let upright = images
+                        .get(asset_id.as_ref())
+                        .filter(|_| turn.is_none())
+                        .and_then(|bytes| QuarterTurn::read(bytes))
+                        .and_then(|turn| {
+                            turn.upright([rect.x, rect.y, rect.width, rect.height], [0.0; 4])
+                        });
+                    if let Some(photo) = upright {
+                        let [x, y, width, height] = photo.rect;
+                        ops.push(Op::PushState);
+                        ops.push(Op::Transform(Affine(photo.matrix)));
+                        ops.push(picture(
+                            image,
+                            Rect {
+                                x,
+                                y,
+                                width,
+                                height,
+                            },
+                        ));
+                        ops.push(Op::PopState);
+                    } else {
+                        ops.push(picture(image, rect));
+                    }
+                    if !crop.is_whole() {
+                        ops.push(Op::PopState);
+                    }
+                });
             }
             DrawCmd::PatternFill {
                 x,
@@ -475,12 +480,12 @@ impl SheetPdfPainter {
         };
         self.charge_picture((name.len() + size_of::<ImageData>()) as u64)?;
         let id = if !self.black_and_white && pass_through(bytes) {
-            self.charge_picture(bytes.len() as u64)?;
-            let repaired = ooxml_raster::png_with_end(bytes);
-            self.charge_picture((repaired.len() - bytes.len()) as u64)?;
-            Some(self.image(ImageSource::Encoded(repaired.as_ref().into())))
+            let closed = ooxml_raster::png_with_end(bytes);
+            let picture = crate::picture::for_writer(&closed);
+            self.charge_picture(picture.len() as u64)?;
+            Some(self.image(ImageSource::Encoded(picture.into())))
         } else {
-            match crate::picture::decode_rgba(bytes, &mut 0, &mut 0, 65_535) {
+            match crate::picture::decode_rgba(bytes, &mut 0, &mut 0, &mut 0, 65_535) {
                 Ok(mut rgba) => {
                     if self.black_and_white {
                         grayscale(&mut rgba);
@@ -491,9 +496,6 @@ impl SheetPdfPainter {
                         height: rgba.height(),
                         pixels: rgba.into_raw().into(),
                     }))
-                }
-                Err(image::ImageError::Limits(_)) => {
-                    return Err("PDF picture limit exceeded".into());
                 }
                 Err(_) => None,
             }

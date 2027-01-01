@@ -18,7 +18,7 @@ name = "docx_edit"
 crate-type = ["cdylib", "rlib"]
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-Oz"]
+wasm-opt = ["-O3"]
 
 [features]
 pdf = ["docx-layout/pdf"]

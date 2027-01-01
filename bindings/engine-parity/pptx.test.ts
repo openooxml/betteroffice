@@ -691,7 +691,7 @@ const notYetCovered: string[] = [
   'PptxDocument.rejectProposalJson', 'PptxDocument.resolveCaretAnchorJson', 'PptxDocument.sessionMetadataJson', 'PptxDocument.setCollaborative',
   'PptxDocument.setShapeAdjustJson', 'PptxDocument.startUpdateObservation', 'PptxDocument.validateProposalJson',
   'PptxRenderer.layoutProposalDiffSlideByIdJson', 'PptxRenderer.layoutProposalDiffSlideJson', 'PptxRenderer.layoutProposalSlideJson',
-  'compileSlideJson', 'decodeFontFace', 'decodeTiffPng',
+  'decodeFontFace', 'decodeTiffPng',
 ];
 
 const FONT_PACKS = 'native reads installed font pack directories; wasm has no filesystem and loads @betteroffice/fonts bytes in JS';
@@ -716,6 +716,7 @@ const oneEngineOnly: OneEngineOnly[] = [
     name: 'PptxRenderer.registerDefaultFonts', side: 'native', reason: 'BY_DESIGN',
     note: `${FONT_PACKS}: registerDefaults (packages/pptx/src/wasm/enginePngFonts.ts:139) feeds requestedFontFacesJson faces to registerFont/registerFallbackFont`,
   },
+  { name: 'compileSlideJson', side: 'native', reason: 'BY_DESIGN', note: 'Lays out one slide given as JSON; the browser packages lay out the slides of a deck.' },
   { name: 'configureFontPacks', side: 'native', reason: 'BY_DESIGN', note: `${FONT_PACKS} (packages/pptx/src/wasm/enginePngFonts.ts:139)` },
   { name: 'fontPackDiagnosticsJson', side: 'native', reason: 'BY_DESIGN', note: `${FONT_PACKS} (packages/pptx/src/wasm/enginePngFonts.ts:139)` },
   { name: 'engineVersion', side: 'native', reason: 'PARKED', note: 'engine build version; not exported by the wasm build yet' },
@@ -743,7 +744,7 @@ describe('pptx native and wasm parity table', () => {
   });
 
   test('the not yet covered list only shrinks', () => {
-    expect(notYetCovered.length).toBe(25);
+    expect(notYetCovered.length).toBe(24);
   });
 
   for (const row of rows) {

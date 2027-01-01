@@ -1,3 +1,4 @@
+import type { DocxShapeChange, ShapeDraft } from './shapeDraft';
 import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
 import type { DocxEditRequest, DocxEditResult, DocxTextRange } from './edits';
 import type { DisplayListRect } from '../layout/render/displayListQueries';
@@ -441,6 +442,9 @@ export interface DocxCommandPayloads {
   toggleList: DocxSelectionIntent & { kind: 'bullet' | 'numbered' };
   changeIndent: DocxSelectionIntent & { direction: 'increase' | 'decrease'; preserveNumbering?: boolean };
   insertImage: DocxSelectionIntent & { image: Readonly<Record<string, unknown>> };
+  insertShape: DocxSelectionIntent & { shape: ShapeDraft };
+  /** Changes the selected shape, or the one with a drawing ID. */
+  setShape: { selection?: DocxCommandSelection; id?: string; change: DocxShapeChange };
   /** Adds an empty footnote at the end of the selection and puts the caret in it. */
   insertFootnote: DocxSelectionIntent;
   /** Removes the footnote the caret is in, or whose reference it touches. */
@@ -500,7 +504,17 @@ export interface DocxCommandPayloads {
   /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
   selectTableCells: DocxSelectionIntent & { target: 'table' | 'row' | 'column'; cells?: { anchor: string; head: string } };
   /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
-  select: { selection: DocxCommandSelection; object?: undefined } | { selection?: undefined; object: { handle: string; expectVersion: string } };
+  select: {
+    selection: DocxCommandSelection;
+    object?: undefined;
+    /** @internal The words a search found at that version: selected where the anchor stands now; the caret stays when they are not whole there. */
+    found?: { text: string; version: string };
+  } | {
+    selection?: undefined;
+    /** @internal */
+    found?: undefined;
+    object: { handle: string; expectVersion: string };
+  };
   navigate: DocxNavigationIntent;
   selectPoint: DocxSelectionPointIntent;
   extendSelection: DocxSelectionPointIntent;
@@ -510,7 +524,8 @@ export interface DocxCommandPayloads {
    * text is there. An input method's composition is typed this way, a step at a time.
    */
   insertText: DocxSelectionIntent & { text: string; replaceBefore?: string };
-  replaceSelection: DocxSelectionIntent & { text: string };
+  /** With `cut`: the deletion of words that the clipboard has taken, an undo step of its own. */
+  replaceSelection: DocxSelectionIntent & { text: string; cut?: true };
   deleteBackward: DocxSelectionIntent & { count?: number };
   deleteForward: DocxSelectionIntent & { count?: number };
   paragraphBreak: DocxSelectionIntent;
@@ -666,6 +681,8 @@ export interface PreparedDocxCommand {
    * @internal
    */
   cellRanges?: YrsStoryRange[];
+  /** The command leaves out text that a content control locks. */
+  keepsLocked?: true;
   table?: DocxTableCommandTarget;
   paragraphChanges?: Array<{ range: YrsStoryRange; attrs: YrsParagraphAttrs }>;
   sectionBreakProperties?: SectionProperties;
@@ -678,8 +695,10 @@ export type DocxCommandPreflightResult =
   | Extract<DocxCommandApplyResult, { status: 'refused' }>;
 
 export interface DocxCommandHooks {
+  /** Answers `noop` for a command that did nothing and lets what was sent behind it go on. */
   preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext):
-    DocxCommandPreflightResult | Promise<DocxCommandPreflightResult>;
+    DocxCommandPreflightResult | Extract<DocxCommandApplyResult, { status: 'noop' }> |
+    Promise<DocxCommandPreflightResult | Extract<DocxCommandApplyResult, { status: 'noop' }>>;
   apply(command: PreparedDocxCommand, context: DocxCommandApplyContext):
     DocxCommandApplyResult | Promise<DocxCommandApplyResult>;
   selection(): DocxCommandSelection | null;
@@ -813,8 +832,11 @@ export interface DocxWorkerCommandState {
   remoteMerges?: { from: number; to: number };
   /** What the last local typing command wrote, until the next local command that edits or selects. */
   typed?: DocxTypedText;
-  /** The range the latest paste replaced and the document version right after it; any later edit makes it stale. */
-  lastPaste?: { range: YrsStoryRange; version: string; storedMarks: DocxStoredMarks | null } | null;
+  /**
+   * The range the latest paste replaced and the document version right after it; any later edit makes it stale. Where the range
+   * holds a control locked against deletion that was struck already, `only` a suggestion of that author can replace the paste.
+   */
+  lastPaste?: { range: YrsStoryRange; version: string; storedMarks: DocxStoredMarks | null; only?: string } | null;
   /** The version a lost worker gave out last, and the one this worker had when it had played all that one accepted. */
   lost?: { version: string; here?: string };
 }
@@ -833,7 +855,7 @@ export interface DocxTypedText {
 
 export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession,
   | 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload'
-  | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
+  | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph'
   | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle'
   | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable'
   | 'mergeCells' | 'splitCell' | 'setCellShading'

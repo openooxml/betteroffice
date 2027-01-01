@@ -1,3 +1,4 @@
+import type { PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
 import type { Viewport } from './loader';
 
 /** A sheet by zero-based index or by tab name. */
@@ -43,6 +44,8 @@ export interface XlsxPngOptions {
   /** Largest PNG height in pixels; a taller target is cut at its bottom edge. */
   maxHeight?: number;
   signal?: AbortSignal;
+  /** Told, once per export, about pictures left out because they could not be drawn. */
+  onDiagnostic?: (diagnostic: PngPictureUnavailableDiagnostic) => void;
   /**
    * Faces to paint the sheet's fonts with, matched by family and style. Each
    * export installs them under private names and drops them afterwards; one

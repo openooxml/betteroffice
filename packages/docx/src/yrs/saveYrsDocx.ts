@@ -15,7 +15,7 @@ import { newPictureIds, writeDocumentWithRustOrdinals } from '../docx/rustSaveWr
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
 import { preloadParseWasm } from '../docx/parseWasm';
 import type { Comment, Paragraph, Watermark } from '../types/content';
-import type { BlockContent, Document, SectionProperties } from '../types/document';
+import type { BlockContent, Document, ParagraphContent, SectionProperties } from '../types/document';
 import type { YrsCommentInfo, YrsSession } from './index';
 import { checkedProjection } from './commentRangeCheck';
 import { resolveCommentMedia } from './hostMedia';
@@ -28,6 +28,7 @@ import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
+import { breaksInTheirPlaces, breaksUntold, toldBreaks } from './breakPlaces';
 import { savedBreaks, type WrittenAnew } from './savedBreaks';
 import { fileDigest, sameBytes, writtenFiles } from './writtenFiles';
 import { sessionMaterializedSource, sessionPartMetadata, sessionSourceNoteSeparators, sessionSourcePackage, workerSavedSessions } from './sessionInternals';
@@ -57,7 +58,7 @@ const KEPT_UNCHANGED = 'DOCX_KEPT_UNCHANGED structure ';
 const KEPT_PARAGRAPHS = 'DOCX_KEPT_PARAGRAPHS ';
 const STRUCTURE_DROPPED = 'DOCX_STRUCTURE_DROPPED ';
 
-/** A story part written whole with fewer structural elements than its source, see {@link DocxSavedDocument.structureDropped}. */
+/** A story part written with fewer structural elements than its source, see {@link DocxSavedDocument.structureDropped}. */
 export interface DocxDroppedStructure {
   part: string;
   dropped: string[];
@@ -104,7 +105,9 @@ export interface DocxSavedDocument {
   /**
    * Story parts this save had to write whole, which hold fewer structural elements than their
    * source, such as after an edit to a table's rows that no paragraph splice can record. The edits
-   * may account for them, as a deleted row does; absent when no part lost any.
+   * may account for them, as a deleted row does. Any part that holds fewer foreign
+   * elements, XML comments or processing instructions than its source is listed too, the last
+   * two as `#comment` and `#processing-instruction` in `dropped`. Absent when no part lost any.
    */
   structureDropped?: DocxDroppedStructure[];
 }
@@ -404,36 +407,75 @@ function withoutSyntheticParagraphs(
 }
 
 /**
- * `document` with each paragraph of a spliced part marked with the source occurrence it was seeded from, and without
- * the breaks at the front of one that stand in the one before it: `twice` says how many.
+ * `document` with each paragraph of a spliced part marked with the source occurrence it was seeded from, and with the
+ * content `breaksPlaced` has for those whose breaks the document holds elsewhere, or without as many breaks at its front.
  */
 function withSourceOrdinals(
   document: Document,
   parts: NonNullable<DocxParagraphSavePlan['splicedParts']>,
   origins: ReadonlyMap<string, FieldOrigins>,
-  twice: ReadonlyMap<string, number> = new Map()
+  breaksPlaced: ReadonlyMap<string, ParagraphContent[] | number>
 ): Document {
   const ordinals = new Map(
     parts.flatMap(({ paragraphs }) => paragraphs.map(([ordinal, key]) => [key, ordinal] as const))
   );
-  if (ordinals.size === 0 && origins.size === 0) return document;
+  if (ordinals.size === 0 && origins.size === 0 && breaksPlaced.size === 0) return document;
   return mapStoryParagraphs(document, (paragraph) => {
     const key = projectedSessionKey(paragraph) ?? '';
     const sourceOrdinal = ordinals.get(key) ?? paragraph.sourceOrdinal;
     const fieldOrigins = origins.get(key);
-    const surplus = twice.get(key) ?? 0;
-    return fieldOrigins === undefined && paragraph.sourceOrdinal === sourceOrdinal && surplus === 0
+    const placed = breaksPlaced.get(key);
+    const content = typeof placed === 'number' ? paragraph.content.slice(placed) : placed;
+    return fieldOrigins === undefined && paragraph.sourceOrdinal === sourceOrdinal && content === undefined
       ? paragraph
       : {
           ...paragraph,
-          ...(surplus === 0 ? {} : { content: paragraph.content.slice(surplus) }),
+          ...(content && { content }),
           ...(sourceOrdinal === undefined ? {} : { sourceOrdinal }),
           ...(fieldOrigins && { fieldOrigins }),
         };
   });
 }
 
-type TouchedParts = NonNullable<RustParagraphIds['touchedParts']>;
+type TouchedParts = Array<NonNullable<RustParagraphIds['touchedParts']>[number] & { opened?: string; names?: LineNames }>;
+/** What the plan calls the lines written without an ID, in the order they are written, by the note they stand in. */
+type LineNames = Array<[note: string | null, names: Array<string | null>]>;
+
+/** `touched` with the names of the lines `document` is written with, for a part where the plan goes by them. */
+function withLineNames(touched: TouchedParts, document: Document, bodyPart: string | undefined): TouchedParts {
+  const pkg = document.package;
+  let boxed = false;
+  // A block kept as XML is written with the lines it holds, and a cell without one gets one.
+  const names = (content: BlockContent[]): Array<string | null> => content.flatMap((block): Array<string | null> => {
+    if (block.type === 'table') return block.rows.flatMap(({ cells }) => cells.flatMap((cell) =>
+      cell.content.every((inner) => inner.type === 'rawXml' && /^\s*<w:bookmark(?:Start|End)\b/.test(inner.xml)) ? [null] : names(cell.content)));
+    if (block.type === 'blockSdt') return names(block.content);
+    boxed ||= block.type === 'rawXml' && block.xml.includes('txbxContent');
+    if (block.type === 'rawXml') return Array.from(block.xml.matchAll(/<w:p[\s/>]/g), () => null);
+    const key = projectedSessionKey(block);
+    return [block.paraId || key === undefined ? null : `#${key}`];
+  });
+  // Lines in a text box are no lines of the story: with one in such a block none has a name.
+  const named = (note: string | null, content: BlockContent[]): LineNames => {
+    boxed = false;
+    const lines = names(content);
+    return boxed ? [] : [[note, lines]];
+  };
+  const written = (part: string): LineNames => {
+    if (part === bodyPart) return named(null, pkg.document.content);
+    const related = [...pkg.relationships ?? []].filter(([, { target }]) => partPath(target) === part.toLowerCase());
+    const [story] = related.flatMap(([id]) => pkg.headers?.get(id) ?? pkg.footers?.get(id) ?? []);
+    if (story) return named(null, story.content);
+    const relation = related[0]?.[1];
+    const notes = relation?.type.endsWith('/footnotes') ? pkg.footnotes : relation?.type.endsWith('/endnotes') ? pkg.endnotes : undefined;
+    return (notes ?? []).flatMap(({ id, content }) => named(String(id), content));
+  };
+  return touched.map((entry) => {
+    const { unedited = [], lines } = entry;
+    const called = [...unedited, ...lines?.edited ?? []].map(([, name]) => name).concat(lines?.made ?? []);
+    return called.some((name) => name.startsWith('#')) ? { ...entry, names: written(entry.part) } : entry;
+  });
+}
 
 /** The text of one part of `file`, whose pictures stay as they are packed. */
 function partText(file: ArrayBuffer, part: string): string | null {
@@ -457,15 +499,17 @@ type SavePlan = RustParagraphIds & {
 /**
  * `touched`, which names paragraphs by their place in the source, for `written`, a file of the
  * same session, where they may stand elsewhere: every paragraph whose ID is not known as one
- * nobody touched. One without an ID keeps its place.
+ * nobody touched. One without an ID keeps its place. What nobody is shown comes back from the
+ * `opened` file, whose paragraphs the rest of each entry names.
  */
 function touchedInWritten(
-  touched: TouchedParts, written: ArrayBuffer, { paragraphs }: DocxParagraphIdentitySnapshot
+  touched: TouchedParts, written: ArrayBuffer, { paragraphs }: DocxParagraphIdentitySnapshot, opened?: ArrayBuffer
 ): TouchedParts {
   const files = unzipContainer(new Uint8Array(written));
   // What was edited since the opening says nothing of what was edited since that file.
-  return touched.map(({ part, touched }) => {
-    const entry = { part, touched };
+  return touched.map(({ part, touched, ...shown }) => {
+    const source = opened && Object.keys(shown).length ? partText(opened, part) : null;
+    const entry = { part, touched, ...(source === null ? {} : { ...shown, opened: source }) };
     if (entry.touched.length === 0) return entry;
     const edited = new Set(entry.touched), same = new Set<string>();
     for (const { source, ooxmlParaId } of paragraphs) {
@@ -675,7 +719,7 @@ async function sectionSavePlan(
   const onlySections = capture.identities.paragraphs.every(identity => !identity.session || identity.source !== null || identity.origin === 'synthetic') && sectionSaveMetadata(source) === sectionSaveMetadata(output) && capture.plan.assignments.length === 0 && capture.plan.patchedParts.every(part => part.paraIds.length === 0) && [...knownParts].every(path => {
     if (capture.plan.patchedParts.some(part => part.part === path)) return true;
     const splice = plannedSplices.find(part => part.part === path);
-    return splice !== undefined && path === part && !splice.inserted?.length && !splice.removed?.length && !splice.tablePatches?.length && splice.changed.every(ordinal => splice.sectionOnly?.includes(ordinal));
+    return splice !== undefined && path === part && !splice.inserted?.length && !splice.removed?.length && !splice.tablePatches?.length && splice.changed.every(ordinal => splice.sectionOnly?.includes(ordinal)) && !toldBreaks(splice).breaks?.lines.length;
   });
   const placed = onlySections ? edits.map(edit => {
     const paragraph = sourcePositions.get(edit);
@@ -758,9 +802,14 @@ async function writeSessionSaveInternal(
   if (unspliced.length) {
     console.debug('DOCX_MINIMAL_PATCH unspliced paragraphs', unspliced);
   }
+  // A table that cannot be written alone has its part written from the model, as one without a plan.
+  const plannedSplices = [...(capture.plan.splicedParts ?? []), ...(capture.plan.sectionSplicedParts ?? [])];
+  const rewritesTable = ({ tablePatches }: (typeof plannedSplices)[number]) => tablePatches?.some(({ whole }) => whole) ?? false;
+  let tablesAlone = true;
   const splicesFor = (edits: RustParagraphIds['sectionEdits']) =>
-    [...(capture.plan.splicedParts ?? []), ...(edits ? capture.plan.sectionSplicedParts ?? [] : [])].filter(({ part, sha256 }) =>
-      (splices(part) && !rewritten(part)) || (edits && part === bodyPart && sha256 === edits.sha256)
+    [...(capture.plan.splicedParts ?? []), ...(edits ? capture.plan.sectionSplicedParts ?? [] : [])].filter((entry) =>
+      ((splices(entry.part) && !rewritten(entry.part)) || (edits && entry.part === bodyPart && entry.sha256 === edits.sha256)) &&
+      (tablesAlone || !rewritesTable(entry))
     );
   const sectionPlan = options.commentDeletion ? undefined : await (
     sectionSavePlanTestSeam.hook?.check(session, output, capture, sourceBuffer)
@@ -779,22 +828,25 @@ async function writeSessionSaveInternal(
   // The file of an earlier save no longer holds the comments deleted before it, the text of the model can still hold their marks.
   const left = output.package.document.comments && new Set(output.package.document.comments.map(comment => comment.id));
   const deletedCommentIds = left ? (sessionSourcePackage(session)?.keys.commentIds ?? []).filter(id => !left.has(id)).map(String) : [];
-  const write = async (sectionEdits: RustParagraphIds['sectionEdits'], { paragraphs: rewrite, twice }: WrittenAnew = { paragraphs: [], twice: new Map() }) => {
+  const write = async (sectionEdits: RustParagraphIds['sectionEdits'], anew?: WrittenAnew) => {
+    const rewrite = anew?.paragraphs ?? [];
     const modelBody = (part: string) => sectionPlan !== undefined && !sectionEdits && part === bodyPart;
     const spliced = splicesFor(sectionEdits).filter(({ part }) => !modelBody(part));
     const whole = (capture.plan.wholeParts ?? []).filter(({ part }) => splices(part) && !rewritten(part) && !(part === bodyPart && (modelBody(part) || sectionEdits)));
     const { pageNumbers } = capture.plan;
     const patched = capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart));
     // A part nobody edited is named too when it is written from the model all the same.
+    const { uneditedParts = [] } = capture.plan as { uneditedParts?: Array<Pick<TouchedParts[number], 'part' | 'unedited'>> };
     const inSource = [
       ...(capture.plan.touchedParts ?? []),
-      ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry)).map(({ part }) => ({ part, touched: [] })),
+      ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry))
+        .map(({ part }) => ({ part, touched: [], ...uneditedParts.find((entry) => entry.part === part) })),
     ];
     let touched: TouchedParts = [];
     if (own || (sectionEdits && openedBuffer)) touched = inSource;
     else if (files.size && files.has((await fileDigest(originalBuffer)) ?? '')) {
       await preloadOpcWasm();
-      touched = touchedInWritten(inSource, originalBuffer, capture.identities);
+      touched = touchedInWritten(inSource, originalBuffer, capture.identities, openedBuffer);
     }
     const plan: SavePlan = {
       ...(options.commentBaseline ? {
@@ -812,7 +864,8 @@ async function writeSessionSaveInternal(
       ...(spliced.length === 0
         ? {}
         : {
-            splicedParts: spliced.map(({ part, sha256, paragraphs, changed, sectionOnly, inserted, removed, replaced, paragraphPatches, legacyParagraphs, tablePatches, formatOnly, stayed }) => {
+            splicedParts: spliced.map((entry) => {
+              const { part, sha256, paragraphs, changed, sectionOnly, inserted, removed, replaced, paragraphPatches, legacyParagraphs, tablePatches, formatOnly, stayed } = entry;
               const kept = <T>(entries: T[], ordinal: (entry: T) => number) =>
                 sectionEdits && part === bodyPart ? entries.filter(entry => !sectionOnly?.includes(ordinal(entry))) : entries;
               return {
@@ -827,6 +880,7 @@ async function writeSessionSaveInternal(
                 ...(legacyParagraphs === undefined ? {} : { legacyParagraphs: kept(legacyParagraphs, legacy => legacy.ordinal) }),
                 ...(tablePatches === undefined ? {} : { tablePatches }),
                 ...(stayed?.length ? { stayed } : {}),
+                ...toldBreaks(entry),
                 ...(formatOnly?.length ? { formatOnly: kept(formatOnly, ordinal => ordinal).filter(ordinal => !rewrite.includes(ordinal) || part.replace(/^\//, '') !== bodyPart) } : {}),
               };
             }),
@@ -856,7 +910,8 @@ async function writeSessionSaveInternal(
       if (opened) await preloadOpcWasm();
       plan.openedFields = [...new Set(fieldOrigins.map(([, { part }]) => part))].map((part) => [part, opened ? partText(opened, part) : null]);
     }
-    const modelled = withSourceOrdinals(written, spliced, new Map(fieldOrigins), twice);
+    const modelled = withSourceOrdinals(written, spliced, new Map(fieldOrigins), anew?.twice ?? breaksInTheirPlaces(written, capture.plan));
+    if (plan.touchedParts) plan.touchedParts = withLineNames(plan.touchedParts, written, bodyPart);
     const bodyOrdinals = planned
       ? undefined
       : wholeBodySourceOrdinals(written, capture.identities);
@@ -886,26 +941,32 @@ async function writeSessionSaveInternal(
     }
     return { buffer, plan, structure, keptParagraphs, structureDropped, lists, listPlan };
   };
-  let sectionEdits = sectionPlan?.plan;
-  if (sectionEdits && !sectionEdits.onlySections && !splicesFor(sectionEdits).some(({ part }) => part === bodyPart)) {
-    if (sectionPlan?.lossy) throw refuse('Cannot safely compose sections with this document edit');
-    sectionEdits = undefined;
-  }
-  // A save of changed sections starts from the opened file, which has no id an earlier save gave.
-  const pictureIds = sectionEdits && sourceBuffer !== originalBuffer && workerSavedSessions.has(session) ? newPictureIds(output) : undefined;
-  pictureIds?.withdraw();
-  let result: Awaited<ReturnType<typeof write>>;
-  try {
-    result = await write(sectionEdits);
-  } catch (error) {
-    pictureIds?.restore();
-    if (!sectionEdits || error instanceof RelationshipTargetError) throw error;
-    if (sectionPlan?.lossy) throw refuse(error instanceof Error ? error.message : String(error));
-    if (sectionPlan?.strict) throw refuse('Cannot safely locate section boundaries after this structural edit');
-    result = await write(undefined);
-  }
-  // A paragraph with the text it was opened with keeps its source, also when a break went from it or came to it.
-  const breaks = sectionPlan || !splicesFor(undefined).some(({ part }) => part === bodyPart)
+  const attempt = async () => {
+    let sectionEdits = sectionPlan?.plan;
+    if (sectionEdits && !sectionEdits.onlySections && !splicesFor(sectionEdits).some(({ part }) => part === bodyPart)) {
+      if (sectionPlan?.lossy) throw refuse('Cannot safely compose sections with this document edit');
+      sectionEdits = undefined;
+    }
+    // A save of changed sections starts from the opened file, which has no id an earlier save gave.
+    const pictureIds = sectionEdits && sourceBuffer !== originalBuffer && workerSavedSessions.has(session) ? newPictureIds(output) : undefined;
+    pictureIds?.withdraw();
+    try {
+      return await write(sectionEdits);
+    } catch (error) {
+      pictureIds?.restore();
+      if (!sectionEdits || error instanceof RelationshipTargetError) throw error;
+      if (sectionPlan?.lossy) throw refuse(error instanceof Error ? error.message : String(error));
+      if (sectionPlan?.strict) throw refuse('Cannot safely locate section boundaries after this structural edit');
+      return await write(undefined);
+    }
+  };
+  let result = await attempt().catch((error: unknown) => {
+    if (!plannedSplices.some(rewritesTable)) throw error;
+    tablesAlone = false;
+    return attempt();
+  });
+  // Where the plan does not tell the breaks, a paragraph with the text it was opened with keeps its source, also when a break went from it or came to it.
+  const breaks = sectionPlan || !breaksUntold(capture.plan) || !splicesFor(undefined).some(({ part }) => part === bodyPart)
     ? undefined
     : savedBreaks(session, document, materialized(), capture.plan, bodyPart, originalBuffer);
   if (breaks && !breaks.holds(result.buffer)) {
