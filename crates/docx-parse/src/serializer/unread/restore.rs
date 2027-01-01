@@ -1438,7 +1438,7 @@ mod tests {
             runs: runs.collect(),
             joined_ahead,
             joined_behind,
-            went: false,
+            ..Default::default()
         };
         let find = |at| lines.iter().find(|line| line.0 == at);
         let source = paragraph(source);

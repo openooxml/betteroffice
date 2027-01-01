@@ -19,7 +19,7 @@
 
 mod unit_matches;
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::size_of;
@@ -5533,7 +5533,7 @@ impl EditingDoc {
         // whoever saves writes the same.
         let (fills, starts) = (OnceCell::new(), OnceCell::new());
         // Whether the part `root` was read from holds passages only some may edit: what is put back
-        // there can come to lie on the other side of a marker.
+        // there can come to lie on the other side of a marker, so only the markers are told by it.
         let beside_passages = |root: &str| {
             let mut parts = source.parts.iter().filter(|part| part.holds_root(root));
             parts.any(|part| {
@@ -5564,7 +5564,9 @@ impl EditingDoc {
                             let pilcrow = by_key.get(unit.key.as_deref()?)?;
                             Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
                         });
+                        let asked = Cell::new(false);
                         let begins = |first| {
+                            asked.set(true);
                             let positions = positions
                                 .get_or_init(|| crate::provenance::UnitPositions::new(&txn));
                             let marks = last.map(|mark| (end, mark));
@@ -5572,7 +5574,6 @@ impl EditingDoc {
                             let kept = kept.map(|(place, _, mark)| (place, mark));
                             let marks: Vec<_> = marks.into_iter().chain(kept).collect();
                             positions.first_unit(story, &places, &marks) == Some(first)
-                                && !beside_passages(&state.root)
                         };
                         let first = crate::provenance::story_fill(
                             &txn,
@@ -5583,13 +5584,15 @@ impl EditingDoc {
                             &ends,
                             begins,
                         )?;
-                        Some((story.as_str(), first))
+                        let markers_only =
+                            first.is_some() && asked.get() && beside_passages(&state.root);
+                        Some((story.as_str(), first.map(|first| (first, markers_only))))
                     })
                     .collect()
             });
-            let first = fills.as_ref()?.get(story).copied().flatten()?;
+            let (first, markers_only) = fills.as_ref()?.get(story).copied().flatten()?;
             let starts = starts.get_or_init(|| crate::provenance::story_starts(&txn));
-            (starts.get(story) == Some(&first)).then_some(first)
+            (starts.get(story) == Some(&first)).then_some((first, markers_only))
         };
         let (first_units, lasts) = (RefCell::new(HashMap::new()), OnceCell::new());
         let living = OnceCell::new();
@@ -5701,7 +5704,7 @@ impl EditingDoc {
                 };
                 let &(story, was) = seeded_units.get(key.as_str())?;
                 stands(story).then_some(())?;
-                let first = fill(story)?;
+                let (first, markers_only) = fill(story)?;
                 let width = inline_width(was.segments.as_deref()?);
                 let mark = yrs::ID::new(first.client, first.clock.checked_add(was.end)?);
                 let start = mark.clock.checked_sub(width)?;
@@ -5742,6 +5745,7 @@ impl EditingDoc {
                         .is_some_and(|mark| !positions.holds(yrs::ID::new(first.client, mark))),
                     joined_behind: !positions.holds(mark),
                     went: width == 0 && gone_at(key.as_str(), was),
+                    markers_only,
                 })
             };
             if let Some((mut spliced, stale)) =
@@ -6173,7 +6177,7 @@ impl EditingDoc {
                                     }
                                 };
                                 let proof = || {
-                                    let first = fill(story)?;
+                                    let (first, _) = fill(story).filter(|(_, only)| !only)?;
                                     let mark = first.clock.checked_add(was.end)?;
                                     crate::provenance::positioned_edits(
                                         positions.get_or_init(|| {
