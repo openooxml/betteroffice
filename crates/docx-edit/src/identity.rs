@@ -6129,7 +6129,7 @@ impl EditingDoc {
                                 edited.iter().any(|all| all.binary_search(&before).is_ok());
                             Some(of == index && !edited)
                         };
-                        let same = seeded == live && front.as_ref().and_then(stays) == Some(true);
+                        let same = front.as_ref().and_then(stays) == Some(true) && seeded == live;
                         let breaks = seeded.iter().take_while(|_| same);
                         let breaks =
                             breaks.take_while(|unit| shows_break(std::slice::from_ref(unit)));
