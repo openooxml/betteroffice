@@ -2948,6 +2948,11 @@ impl EditSession {
         self.core.has_story(story)
     }
 
+    /// Whether the nearest content control around the contents of `story` locks them. @internal
+    pub fn content_locked(&self, story: &str) -> bool {
+        self.core.content_locked(story)
+    }
+
     /// `{"revision","stories":[…]}`: the current story revision and the sorted
     /// ids of the stories created, edited, or deleted after revision `since`.
     pub fn stories_changed_since(&self, since: f64) -> String {

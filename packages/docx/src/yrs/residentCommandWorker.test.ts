@@ -4221,6 +4221,22 @@ test('worker refuses to drag the borders of a table in a locked content control 
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('worker drags the borders of a table in an open field of a locked content control', async () => {
+  const control = (properties: string, content: string) => `<w:sdt><w:sdtPr>${properties}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const [seed, held] = [THREE_COLUMNS.slice(0, THREE_COLUMNS.indexOf('<w:tbl>')), THREE_COLUMNS.slice(THREE_COLUMNS.indexOf('<w:tbl>'))];
+  const end = '<w:p><w:r><w:t>End</w:t></w:r></w:p>';
+  const { client, engine, initial } = await openWorker({ bodyXml: seed +
+    control('<w:id w:val="9"/><w:lock w:val="contentLocked"/>', control('<w:id w:val="10"/>', held + end) + end) + end });
+  try {
+    const cell = initial.frame.payload.geometry!.objects.find(object => object.kind === 'cell')!;
+    const dragged = await client.edit(intent(1, 0, 'resizeObject', {
+      handle: cell.handle, expectVersion: initial.frame.payload.documentVersion!, columnEdge: 1, deltaTwips: 600,
+    }));
+    expect(dragged.outcomes[0]?.status).toBe('applied');
+    expect(engine.tablePayload('body:sdt0:sdt0', 0)).toHaveProperty('grid', [2040, 840, 1440]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker row border drags set an at-least height in one undo step and never start below the stored height', async () => {
   const { client, engine, initial } = await openWorker({ bodyXml: THREE_COLUMNS });
   try {
