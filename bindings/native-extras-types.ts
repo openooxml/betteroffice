@@ -75,6 +75,7 @@ export interface PptxPdfOptions {
 
 export interface PptxNativeExtras {
   functions: {
+    compileSlideJson(slideJson: string): string;
     configureFontPacks(latin?: string, intl?: string, cjk?: string): boolean;
     fontPackDiagnosticsJson(): string;
     engineVersion(): string;

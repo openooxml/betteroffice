@@ -323,6 +323,13 @@ fn a_shape_without_text_is_read_with_the_text_before_it() {
 #[test]
 fn slides_without_text_are_units_of_their_own() {
     let deck = deck(&blank(2), &(blank(2) + &blank(3)));
+    let overview = deck.overview().unwrap();
+    assert_eq!((overview.slides, overview.paragraphs), (2, 0));
+    let listed = json!(deck.list(&Default::default()).unwrap());
+    assert_eq!(
+        (&listed["items"], &listed["total"]),
+        (&json!([]), &json!(0))
+    );
     for format in [ReadFormat::Text, ReadFormat::Markdown] {
         let mut request = ReadFrom {
             max_chars: Some(1),

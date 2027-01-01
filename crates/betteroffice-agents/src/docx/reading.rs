@@ -246,6 +246,8 @@ pub(super) struct Index {
     pub(super) paragraphs: Vec<ParagraphText>,
     stories: HashMap<String, Range<usize>>,
     refs: HashMap<String, usize>,
+    /// Of the paragraphs that are items of a list.
+    pub(super) list_levels: HashMap<usize, u8>,
     /// Stories the engine does not read: cells of a tracked row, a tracked control.
     skipped: HashSet<String>,
 }
@@ -288,8 +290,10 @@ impl Index {
             for mut p in paragraphs {
                 p.para_id = ids(&story, &p.para_id);
                 p.atoms = Vec::new();
-                p.list = None;
                 let at = index.paragraphs.len();
+                if let Some(list) = p.list.take() {
+                    index.list_levels.insert(at, list.level);
+                }
                 index.refs.entry(p.para_id.clone()).or_insert(at);
                 index.paragraphs.push(p);
             }
@@ -299,8 +303,13 @@ impl Index {
     }
 
     fn story(&self, story: &str) -> Result<&[ParagraphText]> {
+        Ok(&self.paragraphs[self.span(story)?])
+    }
+
+    /// The places of a story's paragraphs.
+    pub(super) fn span(&self, story: &str) -> Result<Range<usize>> {
         match self.stories.get(story) {
-            Some(span) => Ok(&self.paragraphs[span.clone()]),
+            Some(span) => Ok(span.clone()),
             None if self.skipped.contains(story) => Err(Error::new(
                 "UNSUPPORTED",
                 "The story lies in a tracked table row or control. Use read_from.",
@@ -310,7 +319,7 @@ impl Index {
     }
 
     /// The place of a paragraph in its story, counted from 1.
-    fn number(&self, at: usize) -> usize {
+    pub(super) fn number(&self, at: usize) -> usize {
         let story = self.stories.get(&self.paragraphs[at].story);
         at + 1 - story.map_or(0, |span| span.start)
     }

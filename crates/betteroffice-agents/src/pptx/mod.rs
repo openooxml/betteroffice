@@ -17,6 +17,7 @@ mod compare;
 mod dry_run;
 #[cfg(feature = "raster")]
 mod labels;
+mod list;
 mod proposals;
 mod reading;
 #[cfg(feature = "raster")]
@@ -30,6 +31,7 @@ pub use compare::Comparison;
 pub use dry_run::DryRun;
 #[cfg(feature = "raster")]
 pub use labels::*;
+pub use list::*;
 pub use proposals::*;
 pub use reading::*;
 

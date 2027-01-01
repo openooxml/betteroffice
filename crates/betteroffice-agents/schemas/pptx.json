@@ -2230,6 +2230,41 @@
     "type": "object"
    }
   },
+  "list": {
+   "examples": [
+    {
+     "story": "comments"
+    },
+    {
+     "limit": 20,
+     "offset": 0
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "story": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
   "outline": {
    "examples": [
     {},
@@ -5253,5 +5288,5 @@
    }
   }
  },
- "version": "18b5b41624ad4148"
+ "version": "932f919e99fe7923"
 }
