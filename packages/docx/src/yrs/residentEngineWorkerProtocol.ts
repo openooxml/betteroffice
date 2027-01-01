@@ -14,6 +14,7 @@ import type { DocxSavedDocument } from './saveYrsDocx';
 import type { Checkpoint } from '../../../../shared/office-session/commands/types';
 import type { ReplyError } from '../../../../shared/office-session/protocol';
 import type { SessionFailureCode } from '../../../../shared/office-session/types';
+import type { DocxShapeProperties } from './shapeDraft';
 import type {
   DocxCommandAck,
   DocxCommandEnvelope,
@@ -138,6 +139,8 @@ export type DocxDocumentRead =
   | { kind: 'sectionProperties'; paragraphs?: { story: string; paraId: string }[] }
   | { kind: 'exportStructuredWithPages'; options: DocxPageExportOptions; currentRequest: string; workerFonts?: boolean }
   | { kind: 'listContentControls'; options: DocxContentControlsOptions }
+  /** The shape with a drawing ID, or the selected one. */
+  | { kind: 'shape'; id?: string; selection?: DocxCommandSelection | null }
   | { kind: 'findContentControls'; query: DocxContentControlQuery; options: DocxContentControlsOptions }
   | { kind: 'rangeHighlights'; ranges: YrsStoryRange[]; expectVersion: string; expectFrameEpoch?: number; expectLayoutRevision?: number }
   | { kind: 'reviewSnapshot'; expectPreviewVersion?: number }
@@ -206,6 +209,7 @@ export interface DocxDocumentReadValues {
   exportStructuredWithPages: string;
   listContentControls: DocxContentControlsResult;
   findContentControls: DocxContentControlsResult;
+  shape: DocxShapeProperties | null;
   rangeHighlights: DocxRangeHighlights | null;
   reviewSnapshot: DocxReviewSnapshot | null;
   commentInsertionRange: ResidentCommentInsertionRange;

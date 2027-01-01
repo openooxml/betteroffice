@@ -82,6 +82,7 @@ import type { WrapType } from '@betteroffice/docx/docx/wrapTypes';
 import {
   breakRefusedWhileSuggesting,
   isLockedContentRefusal,
+  selectedShape,
   yrsLocToProjectedDisplayPosition,
   type YrsInlineFormatDelta,
   type YrsLoc,
@@ -1256,7 +1257,32 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     const executeYrsCommand = useCallback(
       (command: YrsEditorCommand): boolean => {
         const session = yrsCore.session;
-        if (!session || activeYrsRootStory !== 'body') return false;
+        if (!session) return false;
+        if (command.type === 'insertShape') {
+          const map = yrsCore.inputPositionMap(session.selection()?.head.story ?? activeYrsRootStory);
+          const range = map && currentYrsToolbarSelection(session, map)?.range;
+          if (!range) return false;
+          const landed = session.insertShape(
+            range,
+            command.shape,
+            isSuggesting ? { name: author, date: new Date().toISOString() } : undefined
+          ).range;
+          if (landed) session.setSelection({ story: landed.story, ...landed.end });
+          return syncYrsInputState(true);
+        }
+        if (command.type === 'setShape') {
+          const selection = session.selection();
+          const target = command.id === undefined ? selectedShape(selection?.anchor, selection?.head) : { id: command.id };
+          if (collaboration && session.shapeProperties(target).id !== null) {
+            throw new Error('invalid shape: one that came with the file can be changed in a document you edit alone');
+          }
+          const before = session.version();
+          const { revision } = session.storiesChangedSince(Number.MAX_SAFE_INTEGER);
+          session.setShape(target, command.change);
+          // A shape given by its id can stand in another story than the caret.
+          return session.version() !== before && syncYrsInputState(true, 'local', session.storiesChangedSince(revision).stories);
+        }
+        if (activeYrsRootStory !== 'body') return false;
         const displaySelection = yrsInputRef.current?.displaySelection() ?? { anchor: 0, head: 0 };
         const positionProjection = getYrsPositionProjectionRef.current('body');
         if (!positionProjection) return false;
@@ -1564,8 +1590,10 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       [
         activeYrsRootStory,
         author,
+        collaboration,
         handleYrsStateChange,
         isSuggesting,
+        syncYrsInputState,
         yrsCore.inputPositionMap,
         yrsCore.publishDirectInput,
         yrsCore.session,
