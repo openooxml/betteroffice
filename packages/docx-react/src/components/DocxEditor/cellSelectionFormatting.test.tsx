@@ -54,6 +54,7 @@ function fixture(): Uint8Array {
     `<w:tr>${cell(run('Alpha', 20))}${cell(run('Beta', 28))}</w:tr>` +
     `<w:tr>${cell(run('Gamma'))}${cell(run('Del', 28) + run('ta'))}</w:tr></w:tbl>`;
   const secondTable = `<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(run('Other table'))}</w:tr></w:tbl>`;
+  const lateTable = `<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>${cell(run('Late'))}</w:tr></w:tbl>`;
   const parts = new Map<string, Uint8Array>();
   parts.set(
     '[Content_Types].xml',
@@ -69,7 +70,7 @@ function fixture(): Uint8Array {
   );
   parts.set(
     'word/document.xml',
-    toBytes(`<w:document xmlns:w="${W}"><w:body><w:p>${run('Body text')}</w:p>${table}<w:p>${run('After')}</w:p>${secondTable}<w:sectPr/></w:body></w:document>`)
+    toBytes(`<w:document xmlns:w="${W}"><w:body><w:p>${run('Body text')}</w:p>${table}<w:p>${run('After')}</w:p>${secondTable}<w:p/>${lateTable}<w:sectPr/></w:body></w:document>`)
   );
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
@@ -233,6 +234,47 @@ test('a dragged range of cells takes the toolbar formatting on each of its cells
   });
   expect(marks('italic')).toEqual([false, true, false, true]);
   expect(sizes()).toEqual([20, 18, null, 18]);
+});
+
+test('an equation in selected cells leaves the caret behind it and no cell selected', async () => {
+  const { session, bridge, table, cells, caretIn, marks } = await opened();
+  caretIn(cells[0]!, 5);
+  act(() => {
+    session.setCellSelection({ anchor: { ...table, row: 0, column: 0 }, head: { ...table, row: 0, column: 1 } });
+    expect(bridge.command({ type: 'insertEquation', omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' })).toBe(true);
+  });
+  const cell = { row: 0, column: 0 };
+  expect(session.cellSelection()).toMatchObject({ anchor: cell, head: cell });
+  expect(session.selection()?.head).toMatchObject({ story: cells[0]!, offset: 6 });
+  act(() => {
+    expect(bridge.format('bold')).toBe(true);
+  });
+  expect(marks('bold')).toEqual([false, false, false, false]);
+  expect(bridge.toolbarSelection(false)?.context.bold).toBe(true);
+});
+
+test('an equation at a caret selects no cell, also in a row that starts behind the first column', async () => {
+  const { session, bridge, table, cells, caretIn } = await opened();
+  const late = yrsCellStory(session, { ...table, tableIndex: 2, row: 0, column: 1 })!;
+  for (const story of [cells[0]!, late]) {
+    caretIn(story, 2);
+    act(() => {
+      expect(bridge.command({ type: 'insertEquation', omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' })).toBe(true);
+    });
+    expect(session.storySegments(story).filter((segment) => segment.kind === 'embed' && segment.embedKind === 'math')).toHaveLength(1);
+    expect(session.cellSelection()).toBeNull();
+  }
+});
+
+test('an equation in another table leaves the selected cells as they are', async () => {
+  const { session, bridge, table, caretIn } = await opened();
+  const selected = { anchor: { ...table, row: 0, column: 0 }, head: { ...table, row: 0, column: 1 } };
+  act(() => { session.setCellSelection(selected); });
+  caretIn(yrsCellStory(session, { ...table, tableIndex: 1, row: 0, column: 0 })!, 1);
+  act(() => {
+    expect(bridge.command({ type: 'insertEquation', omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' })).toBe(true);
+  });
+  expect(session.cellSelection()).toMatchObject(selected);
 });
 
 test('a caret without a cell range still stores the formatting for the next typed text', async () => {
