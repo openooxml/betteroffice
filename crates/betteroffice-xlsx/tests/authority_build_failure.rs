@@ -331,9 +331,9 @@ fn non_finite_theme_tint_matches_authority_build() {
     );
     let payload = serde_json::to_string(&entry).unwrap();
     let key = Sha256::digest(payload.as_bytes());
-    let error = serde_json::from_str::<PreservedCellFormat>(&payload).unwrap_err();
-    let expected =
-        format!("invalid collaborative workbook state: invalid cell format {key:x}: {error}");
+    let expected = format!(
+        "invalid collaborative workbook state: invalid cell format {key:x}: expected a number at byte 135"
+    );
     assert_open_matches_build(&bytes, Some(&expected));
 }
 

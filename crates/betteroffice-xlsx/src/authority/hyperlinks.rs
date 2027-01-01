@@ -86,9 +86,7 @@ pub(super) fn sync_hyperlinks(
     collaborative: bool,
 ) -> Result<(), String> {
     if !collaborative {
-        let json = serde_json::to_string(&model.hyperlinks)
-            .map_err(|error| format!("cannot encode sheet hyperlinks: {error}"))?;
-        sheet.try_update(txn, HYPERLINKS, json);
+        sheet.try_update(txn, HYPERLINKS, to_text(&model.hyperlinks));
         clear_hyperlink_edits(sheet, txn);
         return Ok(());
     }
@@ -126,9 +124,7 @@ pub(super) fn sync_hyperlinks(
                 sheet.remove(txn, &edit_key);
             }
             (_, Some(link)) => {
-                let json = serde_json::to_string(link)
-                    .map_err(|error| format!("cannot encode hyperlink: {error}"))?;
-                sheet.try_update(txn, edit_key, json);
+                sheet.try_update(txn, edit_key, to_text(link));
             }
             (Some(_), None) => {
                 sheet.try_update(txn, edit_key, false);
@@ -252,8 +248,7 @@ impl HyperlinkJson {
                 .windows(b",\"external_target\":".len())
                 .position(|bytes| bytes == b",\"external_target\":")
                 .ok_or_else(invalid)?;
-            let range: CellRange =
-                serde_json::from_str(&remaining[..end]).map_err(|_| invalid())?;
+            let range: CellRange = from_text(&remaining[..end]).map_err(|_| invalid())?;
             if range.start.row > range.end.row
                 || range.start.col > range.end.col
                 || range.end.row >= MAX_ROWS
@@ -263,7 +258,7 @@ impl HyperlinkJson {
                         || range.start.abs_col
                         || range.end.abs_row
                         || range.end.abs_col)
-                || serde_json::to_string(&range).map_err(|_| invalid())? != remaining[..end]
+                || to_text(&range) != remaining[..end]
             {
                 return Err(invalid());
             }
