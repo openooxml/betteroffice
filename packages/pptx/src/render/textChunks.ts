@@ -75,10 +75,9 @@ function positionedTextChunks(laidOut: PositionedTextRun): { chunks: TextChunk[]
   const run = singlePrecision(laidOut);
   if (run.glyphs.length === 0) return { chunks: [{ text: run.text, x: laidOut.x, start: 0 }], fitted: false };
   // A right-to-left run's clusters step leftward: the canvas orders each tab-free
-  // piece itself, drawn from that piece's leftmost glyph. A cluster can open
-  // with a mark or dots glyph at its right edge, where the cluster before it
-  // ends, so it is the clusters' leftmost glyphs that tell the direction, from
-  // the first one that a zero-width cluster does not leave in place.
+  // piece itself, drawn from that piece's leftmost glyph. The clusters' leftmost
+  // glyphs tell the direction, from the first one that a zero-width cluster does
+  // not leave in place.
   const lefts = new Map<number, number>();
   for (const glyph of run.glyphs) {
     lefts.set(glyph.cluster, Math.min(lefts.get(glyph.cluster) ?? Infinity, glyph.x));
@@ -108,7 +107,7 @@ function positionedTextChunks(laidOut: PositionedTextRun): { chunks: TextChunk[]
     const starts = texts.map((_, index) => (index ? ends[index - 1] + 1 : 0));
     return {
       chunks: texts.flatMap((text, index) =>
-        text.length > 0 && lefts[index] < Infinity ? [{ text, x: lefts[index], start: starts[index] }] : [],
+        text.length > 0 && lefts[index] < Infinity ? [{ text: rightToLeft(text), x: lefts[index], start: starts[index] }] : [],
       ),
       fitted: false,
     };
@@ -202,10 +201,20 @@ function positionedTextChunks(laidOut: PositionedTextRun): { chunks: TextChunk[]
     }
   }
   pushChunk(run.text.length, run.glyphs.length, run.x + run.width);
+  // The right-to-left part of a chart's label lists its glyphs from the left.
+  if (chunks.length === 1 && run.glyphs[run.glyphs.length - 1].cluster < run.glyphs[0].cluster) {
+    chunks[0].text = rightToLeft(run.text);
+  }
   return { chunks, fitted };
 }
 
 const RTL_TEXT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/u;
+const RTL_ENDS = /^(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc](?:[^]*(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc])?$/u;
+
+/** The text for a canvas whose lines read from left to right: a right-to-left mark at each end keeps signs and blanks there on their side. */
+function rightToLeft(text: string): string {
+  return RTL_ENDS.test(text) ? text : `\u200f${text}\u200f`;
+}
 
 function codePointBefore(text: string, offset: number): number | undefined {
   return text.codePointAt(offset - (/[\ud800-\udbff][\udc00-\udfff]$/.test(text.slice(0, offset)) ? 2 : 1));
