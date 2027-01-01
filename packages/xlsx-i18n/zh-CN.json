@@ -240,6 +240,7 @@
     "recoveryFailed": "无法下载恢复的工作簿。请重试。",
     "loadError": "编辑器无法加载",
     "loadErrorDescription": "请检查网络连接，然后重新加载页面。",
+    "browserTooOld": "此浏览器版本过旧，无法使用编辑器。",
     "failedToSave": "无法保存工作簿。您的更改还在。",
     "slowSave": "保存所需的时间比平时要长。",
     "reloadPage": "重新加载页面",

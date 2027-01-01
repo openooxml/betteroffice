@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, expect, mock, spyOn, test } from 'bun:test';
 import { de } from '@betteroffice/docx-i18n';
 import { LocaleProvider } from '../i18n';
 import { DefaultLoadingIndicator, ParseError } from './DocxEditorHelpers';
@@ -9,7 +9,10 @@ if (ownsDom) GlobalRegistrator.register();
 
 const { cleanup, render } = await import('@testing-library/react');
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  mock.restore();
+});
 afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister();
 });
@@ -23,6 +26,14 @@ test('a document that cannot open shows a short explanation and keeps the techni
   expect(details.open).toBe(false);
   expect(details.querySelector('summary')!.textContent).toBe('Show details');
   expect(details.textContent).toContain('zip: central directory not found');
+});
+
+test('a browser too old for the engine is not taken for a damaged file, nor for a failure after opening', () => {
+  spyOn(WebAssembly, 'validate').mockReturnValue(false);
+  const opening = render(<ParseError message="engine" />);
+  expect(opening.container.textContent).toContain("The editor couldn't loadThis browser is too old for the editor.");
+  const opened = render(<ParseError message="engine" opening={false} />);
+  expect(opened.container.textContent).not.toContain('too old');
 });
 
 test('the open failure follows the editor locale', () => {

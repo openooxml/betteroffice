@@ -629,6 +629,7 @@
     "failedToLoadUnsupported": "Ten dokument zawiera element, którego ten edytor nie potrafi jeszcze odczytać.",
     "editorUnavailable": "Nie udało się załadować edytora",
     "editorUnavailableDescription": "Sprawdź połączenie, a następnie odśwież stronę.",
+    "browserTooOld": "Ta przeglądarka jest zbyt stara dla edytora.",
     "reloadPage": "Odśwież stronę",
     "unableToParse": "Nie można przetworzyć dokumentu",
     "somethingWentWrong": "Coś poszło nie tak",

@@ -8,6 +8,8 @@ import { resolve } from 'node:path';
 import JSZip from 'jszip';
 import type { XlsxTextMatch, XlsxTextSearchOptions } from '../index';
 import { engineKind } from './engine';
+import { testPicture } from '../testPicture';
+import { numbersWorkbook } from '../session/testHelpers';
 
 import {
   StaleProposalError,
@@ -493,6 +495,119 @@ describe('wasm loader', () => {
   }
 
   const RESIZE = { left: 0, top: 0, right: 40, bottom: 30 };
+
+  for (const empty of [false, true]) {
+    it(`edits pictures on an ${empty ? 'empty' : 'existing'} worksheet across history and save`, async () => {
+      const handle = openWorkbook(empty ? await numbersWorkbook(0) : chartBytes());
+      const image = () => handle.displayList({ x: 0, y: 0, width: 800, height: 800 })
+        .commands.find((cmd) => cmd.op === 'image');
+      try {
+        const draft = testPicture();
+        const { applied, pictureId } = handle.addPicture(0, 'B2', draft);
+        expect(applied).toBe(true);
+        expect(draft.bytes).toEqual(testPicture().bytes);
+        expect(handle.pictures(0)).toEqual([{ id: pictureId, altText: 'Pixel', anchorRange: 'B2', editable: true }]);
+        const before = image()!;
+        expect(before).toMatchObject({ w: 48, h: 48 });
+        expect(handle.movePicture(0, pictureId, 120, 60).applied).toBe(true);
+        const moved = image()!;
+        expect(moved.x).toBeCloseTo(before.x + 120);
+        expect(moved.y).toBeCloseTo(before.y + 60);
+        expect(handle.resizePicture(0, pictureId, RESIZE).applied).toBe(true);
+        expect(image()).toMatchObject({ w: 88, h: 78 });
+        expect(handle.removePicture(0, pictureId).applied).toBe(true);
+        expect(handle.pictures(0)).toEqual([]);
+        for (let i = 0; i < 4; i++) expect(handle.undo().applied).toBe(true);
+        expect(handle.pictures(0)).toEqual([]);
+        for (let i = 0; i < 3; i++) expect(handle.redo().applied).toBe(true);
+        expect(handle.pictures(0)[0].id).toBe(pictureId);
+        const reopened = openWorkbook(handle.save());
+        try {
+          const [picture] = reopened.pictures(0);
+          expect(picture).toMatchObject({ altText: 'Pixel', editable: true });
+          const saved = reopened.displayList({ x: 0, y: 0, width: 800, height: 800 }).commands
+            .find((cmd) => cmd.op === 'image')!;
+          expect(reopened.mediaBytes(saved.assetId)).toEqual(draft.bytes);
+          expect(saved.x).toBeCloseTo(moved.x);
+          expect(saved.y).toBeCloseTo(moved.y);
+          expect(saved).toMatchObject({ w: 88, h: 78 });
+          expect(reopened.removePicture(0, picture.id).applied).toBe(true);
+          const removed = openWorkbook(reopened.save());
+          try { expect(removed.pictures(0)).toEqual([]); } finally { removed.dispose(); }
+        } finally { reopened.dispose(); }
+      } finally { handle.dispose(); }
+    });
+  }
+
+  it('refuses sizes and bytes of the wrong kind and leaves the sheet alone', () => {
+    const handle = openWorkbook(chartBytes());
+    try {
+      for (const size of [{ width: NaN }, { height: NaN }, { width: Infinity }, { height: -Infinity }]) {
+        expect(() => handle.addPicture(0, 'B2', { ...testPicture(), ...size })).toThrow(/finite/);
+      }
+      const bytes = Uint16Array.from(testPicture().bytes) as unknown as Uint8Array;
+      expect(() => handle.addPicture(0, 'B2', { ...testPicture(), bytes })).toThrow(/Uint8Array/);
+      expect(handle.pictures(0)).toEqual([]);
+      expect(handle.undo().applied).toBe(false);
+    } finally { handle.dispose(); }
+  });
+
+  it('removes a picture the file pins to the sheet, and brings it back', async () => {
+    const source = openWorkbook(await numbersWorkbook(0));
+    source.addPicture(0, 'B2', testPicture());
+    const zip = await JSZip.loadAsync(source.save());
+    source.dispose();
+    const path = Object.keys(zip.files).find((name) => /^xl\/drawings\/drawing\d+\.xml$/.test(name))!;
+    const pinned = (await zip.file(path)!.async('string'))
+      .replace('<xdr:twoCellAnchor editAs="oneCell"', '<xdr:absoluteAnchor')
+      .replace(/<xdr:from>.*<\/xdr:to>/s, '<xdr:pos x="609600" y="190500"/><xdr:ext cx="457200" cy="457200"/>')
+      .replace('</xdr:twoCellAnchor>', '</xdr:absoluteAnchor>');
+    expect(pinned).toMatch(/<xdr:absoluteAnchor .*<xdr:pos .*<\/xdr:absoluteAnchor>/s);
+    zip.file(path, pinned);
+    const handle = openWorkbook(await zip.generateAsync({ type: 'uint8array' }));
+    try {
+      const [picture] = handle.pictures(0);
+      expect(picture).toMatchObject({ altText: 'Pixel', anchorRange: null, editable: false });
+      expect(() => handle.movePicture(0, picture.id, 20, 10)).toThrow(/pinned/);
+      expect(handle.pictures(0)).toEqual([picture]);
+      expect(handle.removePicture(0, picture.id).applied).toBe(true);
+      expect(handle.pictures(0)).toEqual([]);
+      const removed = openWorkbook(handle.save());
+      try { expect(removed.pictures(0)).toEqual([]); } finally { removed.dispose(); }
+      expect(handle.undo().applied).toBe(true);
+      expect(handle.pictures(0)).toEqual([picture]);
+    } finally { handle.dispose(); }
+  });
+
+  it('uses the intrinsic size or scales from the height', () => {
+    const handle = openWorkbook(chartBytes());
+    try {
+      const { contentType, bytes } = testPicture();
+      handle.addPicture(0, 'A1', { contentType, bytes });
+      handle.addPicture(0, 'C3', { contentType, bytes, height: 36 });
+      expect(handle.displayList({ x: 0, y: 0, width: 800, height: 800 }).commands
+        .filter((cmd) => cmd.op === 'image').map(({ w, h }) => [w, h])).toEqual([[1, 1], [36, 36]]);
+      expect(handle.pictures(0)[0].altText).toBeNull();
+    } finally { handle.dispose(); }
+  });
+
+  it('requires explicit permission for each picture edit on a protected sheet', async () => {
+    const handle = openWorkbook(await protectedChartBytes());
+    const allow = { protectedSheets: 'allow' as const };
+    try {
+      expect(() => handle.addPicture(0, 'B2', testPicture())).toThrow(/protected/);
+      const { pictureId } = handle.addPicture(0, 'B2', testPicture(), allow);
+      expect(handle.pictures(0)[0].editable).toBe(false);
+      for (const write of [
+        (options?: typeof allow) => handle.movePicture(0, pictureId, 20, 10, options),
+        (options?: typeof allow) => handle.resizePicture(0, pictureId, RESIZE, options),
+        (options?: typeof allow) => handle.removePicture(0, pictureId, options),
+      ]) {
+        expect(() => write()).toThrow(/protected/);
+        expect(write(allow).applied).toBe(true);
+      }
+    } finally { handle.dispose(); }
+  });
 
   it('refuses a chart resize on a protected sheet unless protectedSheets allows it', async () => {
     const viewport = { x: 0, y: 0, width: 800, height: 800 };

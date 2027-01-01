@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
+import { runInNewContext } from 'node:vm';
+import { testPicture } from '../testPicture';
 import { SessionFailure } from '../../../../shared/office-session';
 import { isTransferResult } from '../../../../shared/office-session/protocol';
 import * as wasm from '../wasm/loader';
@@ -2926,7 +2928,181 @@ describe('workbook commands', () => {
     } finally { contexts.mockRestore(); await session.dispose(); }
   });
 
-  for (const kind of ['applyOps', 'moveChart'] as const) {
+  test('picture commands are refused in a shared workbook, which goes on', async () => {
+    const source = wasm.openWorkbook(plainBytes);
+    source.addPicture(0, 'B2', testPicture());
+    const file = source.save();
+    source.dispose();
+    const reader = wasm.openWorkbook(file);
+    const [{ id }] = reader.pictures(0);
+    reader.dispose();
+    const session = await createTestWorkbookSession(file, undefined, { collaborative: true, clientId: 9311 });
+    try {
+      const edges = { left: 0, top: 0, right: 12, bottom: 8 };
+      const before = await session.save();
+      const refused = async (seq: number, kind: WorkbookCommand['kind'], args: unknown[]) => {
+        expect(await session.submit(command(session, seq, kind, { args })))
+          .toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
+        expect(await session.save()).toEqual(before);
+        expect(session.failure).toBeUndefined();
+      };
+      await refused(1, 'addPicture', [0, 'C4', testPicture()]);
+      await refused(2, 'movePicture', [0, id, 4, 4]);
+      await refused(3, 'resizePicture', [0, id, edges]);
+      await refused(4, 'removePicture', [0, id]);
+      expect(await session.submit(command(session, 5, 'editCell', { args: [0, 0, 0, 'goes on'] }))).toMatchObject({ status: 'applied' });
+    } finally { await session.dispose(); }
+  });
+
+  test('picture commands match direct edits and undo one at a time', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    const handle = wasm.openWorkbook(plainBytes);
+    try {
+      const draft = testPicture();
+      const { pictureId: local, ...result } = handle.addPicture(0, 'B2', draft);
+      const added = await session.submit(command(session, 1, 'addPicture', { args: [0, 'B2', draft] }));
+      const { pictureId, ...worker } = added.result as typeof result & { pictureId: string };
+      expect(worker).toEqual(result);
+      expect(pictureId).not.toBe(local);
+      const edges = { left: 0, top: 0, right: 12, bottom: 8 };
+      let seq = 1;
+      const check = async (kind: WorkbookReplayMethod, args: unknown[], expected: wasm.EditResult) => {
+        const status = await session.submit(command(session, ++seq, kind, { args }));
+        expect(status.result).toEqual(expected);
+        expect(await session.save()).toEqual(handle.save());
+      };
+      await check('movePicture', [0, pictureId, 20, 10], handle.movePicture(0, local, 20, 10));
+      await check('resizePicture', [0, pictureId, edges], handle.resizePicture(0, local, edges));
+      await check('removePicture', [0, pictureId], handle.removePicture(0, local));
+      for (let i = 0; i < 4; i++) await check('undo', [], handle.undo());
+      expect(session.editState.canUndo).toBe(false);
+      await check('redo', [], handle.redo());
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
+  test('takes a picture whose bytes come from another frame', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    const bytes = runInNewContext('Uint8Array.from(bytes)', { bytes: [...testPicture().bytes] }) as Uint8Array;
+    try {
+      expect(bytes instanceof Uint8Array).toBe(false);
+      expect(await session.submit(command(session, 1, 'addPicture', { args: [0, 'B2', { ...testPicture(), bytes }] })))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect(bytes).toHaveLength(testPicture().bytes.length);
+    } finally { await session.dispose(); }
+  });
+
+  test('invalid pictures and stale IDs leave the worker and workbook intact', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    const draft = testPicture();
+    const pixels = draft.bytes.slice();
+    new DataView(pixels.buffer).setUint32(16, 16_777_217);
+    try {
+      const before = await session.save();
+      const version = session.confirmedBasis.version;
+      let seq = 0;
+      const refuse = async (reason: string, payload: unknown, kind: WorkbookCommand['kind'] = 'addPicture') => {
+        expect(await session.submit(command(session, ++seq, kind, payload)))
+          .toMatchObject({ status: 'refused', reason, committed: false });
+        expect(session.confirmedBasis.version).toBe(version);
+        expect(await session.save()).toEqual(before);
+        expect(session.failure).toBeUndefined();
+      };
+      for (const pictureId of ['bad#id', '', 1, null]) {
+        await refuse('invalid-command', { args: [0, 'A1', draft], pictureId });
+      }
+      for (const size of [{ width: NaN }, { height: Infinity }]) {
+        await refuse('invalid-command', { args: [0, 'A1', { ...draft, ...size }] });
+      }
+      await refuse('invalid-command', { args: [0, 'A1', { ...draft, bytes: Uint16Array.from(draft.bytes) }] });
+      await refuse('missing-target', { args: [99, 'A1', draft] });
+      await refuse('invalid-step', { args: [0, 'XFE1', draft] });
+      await refuse('stale-target', { args: [0, 'missing', 1, 0] }, 'movePicture');
+      await refuse('invalid-command', { args: [0, 'A1', draft, { protectedSheets: 'allow' }] });
+      for (const patch of [{ width: -1 }, { altText: '\u0001' }, { bytes: Uint8Array.of(0) }, { contentType: 'image/jpeg' }]) {
+        await refuse('invalid-step', { args: [0, 'A1', { ...draft, ...patch }] });
+      }
+      for (const data of [pixels, new Uint8Array(8 * 1024 * 1024 + 1)]) {
+        await refuse('limit-exceeded', { args: [0, 'A1', { ...draft, bytes: data }] });
+      }
+      await session.submit(command(session, ++seq, 'setReadOnly', { readOnly: true }));
+      await refuse('read-only', { args: [0, 'A1', draft] });
+    } finally { await session.dispose(); }
+  });
+
+  test('a remote sheet change invalidates a numeric picture target', async () => {
+    const peer = wasm.openWorkbook(plainBytes, { collaborative: true, clientId: 850 });
+    const session = await createTestWorkbookSession(plainBytes, undefined, { collaborative: true, clientId: 851 });
+    try {
+      const insert = command(session, 2, 'addPicture', { args: [0, 'B2', testPicture()] });
+      peer.applyOps([{ type: 'addSheet', index: 2, name: 'New' }]);
+      expect(await session.submit(command(session, 1, 'applyUpdate', { update: peer.encodeStateAsUpdate() })))
+        .toMatchObject({ status: 'applied' });
+      const before = await session.save();
+      expect(await session.submit(insert)).toMatchObject({ status: 'refused', reason: 'stale-target', committed: false });
+      expect(await session.save()).toEqual(before);
+      expect(session.failure).toBeUndefined();
+    } finally { peer.dispose(); await session.dispose(); }
+  });
+
+  test('protected sheets refuse picture commands without changing the file', async () => {
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      const before = await session.save();
+      expect(await session.submit(command(session, 1, 'addPicture', { args: [0, 'A1', testPicture()] })))
+        .toMatchObject({ status: 'refused', reason: 'locked-target', committed: false });
+      expect(await session.save()).toEqual(before);
+      expect(session.failure).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+
+  test('raw inserts refuse bad IDs, positions and anchor kinds', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    const from = { row: 1, col: 1, rowOff: 0, colOff: 0 };
+    const extent = { cx: 457200, cy: 457200 };
+    const add = { type: 'addPicture', sheet: 0, picture: 'pixel', contentType: 'image/png',
+      data: btoa(String.fromCharCode(...testPicture().bytes)), anchor: { kind: 'oneCell', from, extent } };
+    try {
+      const before = await session.save();
+      let seq = 0;
+      for (const [patch, reason] of [
+        [{ picture: 'bad#id' }, 'invalid-command'],
+        [{ index: 1 }, 'invalid-step'],
+        [{ anchor: { kind: 'absolute', pos: { x: 0, y: 0 }, extent } }, 'invalid-step'],
+      ] as const) {
+        expect(await session.submit(command(session, ++seq, 'applyOps', { args: [[{ ...add, ...patch }]] })))
+          .toMatchObject({ status: 'refused', reason, committed: false });
+        expect(await session.save()).toEqual(before);
+        expect(session.failure).toBeUndefined();
+      }
+    } finally { await session.dispose(); }
+  });
+
+  for (const condition of ['full workbook', 'full drawing', 'unreadable drawing']) {
+    test(`an insert into a ${condition} leaves the document and worker intact`, async () => {
+      const zip = await JSZip.loadAsync(condition === 'full workbook' ? plainBytes : bytes);
+      const path = 'xl/drawings/drawing1.xml';
+      if (condition === 'full workbook') {
+        for (let i = 0; i < 4980; i++) zip.file(`part${i}.xml`, '<part/>');
+      } else if (condition === 'full drawing') {
+        const anchor = '<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="9525" cy="9525"/><xdr:clientData/></xdr:absoluteAnchor>';
+        const drawing = await zip.file(path)!.async('string');
+        zip.file(path, drawing.replace('</xdr:wsDr>', anchor.repeat(4095) + '</xdr:wsDr>'));
+      } else {
+        zip.file(path, '<unsupported/>');
+      }
+      const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }));
+      try {
+        const before = await session.save();
+        const reason = condition === 'unreadable drawing' ? 'unsupported' : 'limit-exceeded';
+        expect(await session.submit(command(session, 1, 'addPicture', { args: [0, 'A1', testPicture()] })))
+          .toMatchObject({ status: 'refused', reason, committed: false });
+        expect(await session.save()).toEqual(before);
+        expect(session.failure).toBeUndefined();
+      } finally { await session.dispose(); }
+    });
+  }
+
+  for (const kind of ['applyOps', 'moveChart', 'addPicture'] as const) {
     test(`native shared drawing ${kind} refusal leaves both sheets and the worker unchanged`, async () => {
       const zip = await JSZip.loadAsync(bytes);
       const columns = kind === 'moveChart' ? '<cols><col min="1" max="6" width="0" customWidth="1"/></cols>' : '';
@@ -2938,9 +3114,10 @@ describe('workbook commands', () => {
         const version = session.confirmedBasis.version;
         const intent = kind === 'applyOps'
           ? command(session, 1, 'applyOps', { args: [[{ type: 'insertRows', sheet: 0, at: 4, count: 1 }]] })
+          : kind === 'addPicture' ? command(session, 1, kind, { args: [0, 'A1', testPicture()] })
           : command(session, 1, 'moveChart', { args: [0, 'xl/drawings/drawing1.xml#0', 24, 12] });
         expect(await session.submit(intent))
-          .toMatchObject({ status: 'refused', reason: kind === 'applyOps' ? 'unsupported' : 'invalid-step', committed: false });
+          .toMatchObject({ status: 'refused', reason: kind === 'moveChart' ? 'invalid-step' : 'unsupported', committed: false });
         expect(await session.save()).toEqual(saved);
         expect(session.confirmedBasis.version).toBe(version);
         expect(await session.call.version()).toBe(version);
@@ -3737,6 +3914,17 @@ describe('workbook commands', () => {
             main.patchRangeStyle(0, 'B1', { bold: true });
             payload = { args: [0, 'A1', main.captureFormat(0, 'B1')] };
             break;
+          case 'addPicture': payload = { args: [0, 'B2', testPicture()] }; break;
+          case 'movePicture':
+          case 'resizePicture':
+          case 'removePicture': {
+            const added = await send(command(session, ++seq, 'addPicture', { args: [0, 'B2', testPicture()] }));
+            const { pictureId } = added.result as { pictureId: string };
+            payload = kind === 'movePicture' ? { args: [0, pictureId, 24, 12] }
+              : kind === 'resizePicture' ? { args: [0, pictureId, { left: 0, top: 0, right: 24, bottom: 12 }] }
+              : { args: [0, pictureId] };
+            break;
+          }
           case 'moveChart': {
             const chart = main.displayList({ x: 0, y: 0, width: 800, height: 800 }).charts?.find((item) => item.movable);
             if (!chart) throw new Error('Missing synthetic movable chart');

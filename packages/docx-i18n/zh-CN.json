@@ -629,6 +629,7 @@
     "failedToLoadUnsupported": "此文档使用了此编辑器尚无法读取的内容。",
     "editorUnavailable": "编辑器无法加载",
     "editorUnavailableDescription": "请检查网络连接，然后重新加载页面。",
+    "browserTooOld": "此浏览器版本过旧，无法使用编辑器。",
     "reloadPage": "重新加载页面",
     "unableToParse": "无法解析文档",
     "somethingWentWrong": "发生错误",

@@ -240,6 +240,7 @@
     "recoveryFailed": "Nie można pobrać odzyskanego skoroszytu. Spróbuj ponownie.",
     "loadError": "Nie udało się załadować edytora",
     "loadErrorDescription": "Sprawdź połączenie, a następnie odśwież stronę.",
+    "browserTooOld": "Ta przeglądarka jest zbyt stara dla edytora.",
     "failedToSave": "Nie udało się zapisać skoroszytu. Zmiany nadal tu są.",
     "slowSave": "Zapisywanie trwa dłużej niż zwykle.",
     "reloadPage": "Odśwież stronę",

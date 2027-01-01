@@ -629,6 +629,7 @@
     "failedToLoadUnsupported": "Este documento usa algo que este editor aún no puede leer.",
     "editorUnavailable": "No se pudo cargar el editor",
     "editorUnavailableDescription": "Compruebe la conexión y vuelva a cargar la página.",
+    "browserTooOld": "Este navegador es demasiado antiguo para el editor.",
     "reloadPage": "Volver a cargar la página",
     "unableToParse": "No se puede analizar el documento",
     "somethingWentWrong": "Algo salió mal",

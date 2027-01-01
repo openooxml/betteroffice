@@ -134,6 +134,7 @@
     "stoppedErrorDescription": "Không thể chỉnh sửa. Hãy tải xuống bản trình bày đã khôi phục để giữ thay đổi của bạn.",
     "loadError": "Trình chỉnh sửa không thể tải",
     "loadErrorDescription": "Kiểm tra kết nối, rồi tải lại trang.",
+    "browserTooOld": "Trình duyệt này quá cũ để dùng trình chỉnh sửa.",
     "failedToSave": "Không thể lưu bản trình bày. Các thay đổi của bạn vẫn còn ở đây.",
     "reloadPage": "Tải lại trang",
     "showDetails": "Hiển thị chi tiết",

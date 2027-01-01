@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'bun:test';
+import { testPicture } from '../testPicture';
 import * as session from '../../../../shared/office-session/commands/session';
 import { isClientMessage, type ClientMessage } from '../../../../shared/office-session/protocol';
 import { detachedBuffers, freezingEdits, type FrozenEnvelope } from '../../../../shared/office-session/testing/frozen';
@@ -63,13 +64,21 @@ test('workbook edit connections leave frozen envelopes and their buffers untouch
       payload: { update: Uint8Array.of(4, 5, 6) } });
     worker.ack(2);
     expect(await remote).toMatchObject({ seq: 3, status: 'applied' });
+    const insert = workbook.editSession!.submit('addPicture', { payload: { args: [0, 'B2', testPicture()] } });
+    worker.ack(3);
+    await insert.ack;
+    const compatible = workbook.submit({ ...identity, seq: 5, basis, kind: 'addPicture',
+      payload: { args: [0, 'B2', testPicture()] } });
+    worker.ack(4);
+    await compatible;
     expect(received.map(({ envelope }) => [envelope.seq, envelope.kind, Object.isFrozen(envelope)])).toEqual([
       [1, 'applyUpdate', true], [2, 'editCell', true], [3, 'applyUpdate', true],
+      [4, 'addPicture', true], [5, 'addPicture', true],
     ]);
-    expect(received.map(({ buffers }) => buffers.length > 0)).toEqual([true, false, true]);
+    expect(received.map(({ buffers }) => buffers.length > 0)).toEqual([true, false, true, true, true]);
     for (const { buffers } of received) expect(detachedBuffers(buffers)).toEqual([]);
     expect(worker.calls.map(({ message, transfer }) => [message.method, transfer.length])).toEqual([
-      ['edit', 0], ['command', 0], ['edit', 0],
+      ['edit', 0], ['command', 0], ['edit', 0], ['edit', 1], ['command', 1],
     ]);
     expect(worker.calls[1]!.message.args[0]).toMatchObject({ seq: 2, afterSeq: 1, kind: 'editCell' });
     expect(worker.calls[2]!.message.args[0]).toMatchObject({ seq: 3,

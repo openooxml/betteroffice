@@ -629,6 +629,7 @@
     "failedToLoadUnsupported": "Tài liệu này dùng nội dung mà trình soạn thảo này chưa đọc được.",
     "editorUnavailable": "Trình chỉnh sửa không thể tải",
     "editorUnavailableDescription": "Kiểm tra kết nối, rồi tải lại trang.",
+    "browserTooOld": "Trình duyệt này quá cũ để dùng trình chỉnh sửa.",
     "reloadPage": "Tải lại trang",
     "unableToParse": "Không thể phân tích tài liệu",
     "somethingWentWrong": "Đã xảy ra sự cố",

@@ -29,8 +29,6 @@ pub(crate) struct SheetDrawing {
 pub(crate) struct UnclaimedAnchor {
     geometry: ChartAnchor,
     needs_area: bool,
-    /// Whether the object shows cells, which a save does not name anew.
-    shows_cells: bool,
 }
 
 /// What a row or column edit does to a sheet's drawings.
@@ -162,7 +160,6 @@ pub(crate) fn unclaimed_except(
         };
         anchors.push(UnclaimedAnchor {
             geometry: anchor_geometry(anchor)?,
-            shows_cells: shows_cells(child),
             needs_area: anchor.child_elements().any(|object| {
                 object.is(NS_SPREADSHEET_DRAWING, "pic")
                     || object.is(NS_SPREADSHEET_DRAWING, "grpSp")
@@ -171,18 +168,6 @@ pub(crate) fn unclaimed_except(
         });
     }
     Ok(anchors)
-}
-
-/// A shape whose text is a cell's, or a picture of a range.
-fn shows_cells(element: &Element) -> bool {
-    let named = |name| {
-        element
-            .attribute_local(name)
-            .is_some_and(|cells| !cells.is_empty())
-    };
-    named("textlink")
-        || (element.local_name() == "cameraTool" && named("cellRange"))
-        || element.child_elements().any(shows_cells)
 }
 
 const NS_DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -382,7 +367,6 @@ fn shifted(anchor: &ChartAnchor, shift: GridShift) -> Option<ChartAnchor> {
 
 /// What `shift` does to `drawing` on a sheet whose source rows and columns sit where `axes` says.
 /// Refused: a part that cannot be read, or that another sheet shares; a sheet without axes; an
-/// edit at or before the end of an object that shows cells and leaves cells alone; an
 /// object wholly inside deleted rows or columns, unless it leaves cells alone as a chart does
 /// then, or a one-cell anchor whose cell is deleted; a two-cell picture,
 /// shape or group with positive width and height losing either dimension; a corner pushed off
@@ -413,7 +397,7 @@ pub(crate) fn verdict(
         let Some(current) = followed(&anchor.geometry, axes) else {
             return Verdict::Refused;
         };
-        if refused(&current, shift) || (anchor.shows_cells && reaches_pinned(&current, shift)) {
+        if refused(&current, shift) {
             return Verdict::Refused;
         }
         let Some(moved) = shifted(&current, shift) else {
@@ -445,37 +429,6 @@ fn has_area(anchor: ChartAnchor) -> bool {
 pub(crate) fn loses_edited(current: &ChartAnchor, shift: GridShift) -> bool {
     refused(current, shift)
         || shifted(current, shift).is_none_or(|moved| has_area(*current) && !has_area(moved))
-}
-
-/// Whether `shift` happens at or before the end of an object that leaves cells alone.
-fn reaches_pinned(current: &ChartAnchor, shift: GridShift) -> bool {
-    let index = |cell: AnchorCell| if shift.rows { cell.row } else { cell.col };
-    matches!(*current, ChartAnchor::TwoCell {
-        from,
-        to,
-        edit_as: AnchorEditAs::Absolute,
-    } if index(from).max(index(to)) >= shift.at)
-}
-
-/// Whether `shift` reaches the picture at the direct anchor `index` of the drawing `bytes`, which
-/// shows cells and leaves cells alone, where an edit has put it.
-pub(crate) fn strands_cells(
-    bytes: &[u8],
-    index: usize,
-    current: &ChartAnchor,
-    shift: GridShift,
-) -> bool {
-    if !reaches_pinned(current, shift) {
-        return false;
-    }
-    let Ok(part) = Part::decode(bytes) else {
-        return true;
-    };
-    let Ok(root) = part.tree() else {
-        return true;
-    };
-    let mut anchors = root.child_elements().filter(is_anchor);
-    anchors.nth(index).is_none_or(shows_cells)
 }
 
 fn refused(current: &ChartAnchor, shift: GridShift) -> bool {
@@ -519,7 +472,6 @@ mod tests {
         let anchors = anchors
             .into_iter()
             .map(|geometry| UnclaimedAnchor {
-                shows_cells: false,
                 geometry,
                 needs_area: true,
             })

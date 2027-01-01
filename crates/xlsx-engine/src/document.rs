@@ -353,6 +353,38 @@ impl Document {
             .map_err(message)
     }
 
+    pub fn pictures_json(&self, sheet: u32) -> Result<String, EngineError> {
+        self.session.pictures_json(sheet).map_err(message)
+    }
+
+    pub fn add_picture_json(&mut self, args: &str, bytes: &[u8]) -> Result<String, EngineError> {
+        let now_serial = (self.host.now_serial)()?;
+        self.session
+            .add_picture_json(args, bytes, now_serial)
+            .map_err(message)
+    }
+
+    pub fn move_picture_json(&mut self, args: &str) -> Result<String, EngineError> {
+        let now_serial = (self.host.now_serial)()?;
+        self.session
+            .move_picture_json(args, now_serial)
+            .map_err(message)
+    }
+
+    pub fn resize_picture_json(&mut self, args: &str) -> Result<String, EngineError> {
+        let now_serial = (self.host.now_serial)()?;
+        self.session
+            .resize_picture_json(args, now_serial)
+            .map_err(message)
+    }
+
+    pub fn remove_picture_json(&mut self, args: &str) -> Result<String, EngineError> {
+        let now_serial = (self.host.now_serial)()?;
+        self.session
+            .remove_picture_json(args, now_serial)
+            .map_err(message)
+    }
+
     pub fn png_display_list_json(&self, viewport_json: &str) -> Result<String, EngineError> {
         self.session
             .png_display_list_json(viewport_json)
