@@ -1,7 +1,7 @@
 //! What a paragraph of the source holds and the model leaves out, such as a field or a link with
 //! changes of its own, kept in what a save writes for that paragraph.
 
-mod restore;
+pub(super) mod restore;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -98,6 +98,7 @@ pub(super) fn keep(
     let lines: Vec<_> = stayed
         .filter(|stayed| !kept.contains_key(&stayed.ordinal))
         .filter_map(|stayed| Some((paragraph(stayed.ordinal)?, stayed)))
+        .filter(|(line, _)| holds_change(line))
         .collect();
     let known = recorded.inserted.len() == part.inserted.len();
     let written = |at| match at {

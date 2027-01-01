@@ -1393,6 +1393,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.paragraph_segments', call: ({ session: s }) => [s.paragraph_segments('body', paraId(s, 'First body')), s.paragraph_segments('body', 'missing')] },
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
+  { method: 'EditSession.content_locked', call: ({ session: s }) => [s.content_locked('body'), s.content_locked('missing')] },
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
   { method: 'EditSession.story_ids', call: ({ session: s }) => s.story_ids() },
   { method: 'EditSession.list_stories_json', call: ({ session: s }) => s.list_stories_json() },
@@ -1540,6 +1541,16 @@ const rows: Row<Docx>[] = [
       const heights = s.equal_row_heights(TABLE_LOC, 0, 1);
       expect(JSON.parse(heights!)).toHaveLength(2);
       return heights;
+    },
+  }),
+  { method: 'EditSession.fit_table_columns', mutates: true, call: ({ session: s }) => s.fit_table_columns(TABLE_LOC, Float64Array.of(3000, 1500)) },
+  defineRow({
+    method: 'EditSession.fitted_column_widths',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const widths = s.fitted_column_widths(TABLE_LOC);
+      expect(widths?.length).toBeGreaterThan(0);
+      return [...widths!];
     },
   }),
   {

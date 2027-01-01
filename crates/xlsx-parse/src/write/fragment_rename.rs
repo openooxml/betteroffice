@@ -262,7 +262,7 @@ fn rename_fragment(
     Ok(Some(out.into_bytes()))
 }
 
-fn xml_writable(name: &str) -> bool {
+pub(super) fn xml_writable(name: &str) -> bool {
     name.chars().all(|ch| {
         matches!(ch, '\t' | '\n' | '\r') || (ch >= ' ' && ch != '\u{fffe}' && ch != '\u{ffff}')
     })

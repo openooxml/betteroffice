@@ -63,7 +63,7 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
-export { storyInsideLockedBlockControl } from './lockedControls';
+export { isLockedContentRefusal } from './lockedControls';
 export { selectedShape, shapeRefusal } from './shapeDraft';
 export type { DocxShapeChange, DocxShapeOutlineChange, DocxShapeProperties, DocxShapeTarget, ShapeDraft, ShapeDraftArrow, ShapeDraftOutline, ShapeDraftPosition, } from './shapeDraft';
 export * from './clipboardFragment';
@@ -1323,6 +1323,8 @@ export interface YrsSession extends CollaborationReplica {
     storyIds(): string[];
     /** Whether the document has a story with this id, without listing them all. */
     hasStory(story: string): boolean;
+    /** Whether the nearest content control around the contents of `story` locks them. @internal */
+    contentLocked(story: string): boolean;
     /** Story length in UTF-16 units (every embed, pilcrows included, counts 1). */
     storyLength(story: string): number;
     /** Returns the story's canonical-stream checksum. */

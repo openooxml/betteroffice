@@ -3065,3 +3065,21 @@ test('identity change, recovery, read-only transition, or unmount discards a dec
     globalThis.Image = original;
   }
 });
+
+test('a paragraph break the worker refuses at the end of a section says so, every other refusal stays silent', async () => {
+  const onPasteRefused = mock(() => {});
+  const input = mount(false, { onPasteRefused });
+  try {
+    for (const [index, [reason, notices]] of ([['read-only', 0], ['unsupported-section-end', 1]] as const).entries()) {
+      beforeinput(input.textarea, 'insertParagraph');
+      const { ticket, settle } = input.entries[index]!;
+      await act(async () => { settle({ status: 'refused', seq: ticket.seq, reason }); await ticket.ack; });
+      expect(onPasteRefused).toHaveBeenCalledTimes(notices);
+    }
+    expect(input.submitted).toEqual(['paragraphBreak', 'paragraphBreak']);
+    expect(onPasteRefused).toHaveBeenCalledWith('This action is not supported yet.');
+  } finally {
+    input.unmount();
+    input.admission.dispose();
+  }
+});

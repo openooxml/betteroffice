@@ -13,19 +13,22 @@ use ooxml_drawingml::{
 
 use crate::PptxError;
 use crate::comments::{CommentFlavor, CommentSlide, CommentsWrite, authors_xml, comments_xml};
-use crate::drawing::{MAX_SAFE_EMU, numeric_attribute, parse_run_properties};
+use crate::drawing::{
+    MAX_SAFE_EMU, numeric_attribute, parse_paragraph_properties, parse_run_properties,
+};
 use crate::model::{
-    Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TableProperties, TextAutofit,
+    Bullet, PptxPackage, RunProperties, ShapeElements, SlideReference, TableProperties,
+    TextAutofit, changed_marker_font,
 };
 use crate::regroup::{MovedShape, MovedShapes, group_element, take_moved_shapes};
 use crate::timing::{drawing_ids, remove_animations};
+use crate::transition::SlideTransition;
 use crate::xml::{
-    DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
-    alternate_content_branch_index, local_name, parse_xml, serialize_xml, serialize_xml_fragment,
+    DRAWINGML_NS, OFFICE_RELATIONSHIPS_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits,
+    PlacedEvents, XmlElement, XmlNode, alternate_content_branch_index, local_name, parse_xml,
+    serialize_xml, serialize_xml_fragment,
 };
 
-const OFFICE_RELATIONSHIPS_NS: &str =
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const SLIDE_RELATIONSHIP_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
 const SLIDE_LAYOUT_RELATIONSHIP_TYPE: &str =
@@ -68,6 +71,7 @@ pub enum SlideWrite {
         layout_part_path: Option<String>,
         /// `None` keeps the source `show` attribute.
         hidden: Option<bool>,
+        transition: Option<TransitionWrite>,
     },
     Clone {
         part_path: String,
@@ -76,6 +80,7 @@ pub enum SlideWrite {
         layout_part_path: Option<String>,
         /// `None` keeps the source `show` attribute.
         hidden: Option<bool>,
+        transition: Option<TransitionWrite>,
     },
     /// Mint a new slide part.
     Add {
@@ -85,6 +90,7 @@ pub enum SlideWrite {
         shapes: Vec<ShapeWrite>,
         background: Option<Box<ShapeFill>>,
         hidden: bool,
+        transition: Option<Box<SlideTransition>>,
     },
 }
 
@@ -94,6 +100,40 @@ pub enum SlideWrite {
 pub enum BackgroundWrite {
     Set(Box<ShapeFill>),
     Clear,
+}
+
+/// A slide transition write: `Set` replaces the slide's transition, `Clear` removes it. An effect
+/// that is not modeled can only be set where the slide has it already, and stays as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransitionWrite {
+    Set(Box<SlideTransition>),
+    Clear,
+}
+
+impl TransitionWrite {
+    fn apply(&self, root: &mut XmlElement, part_path: &str) -> Result<(), PptxError> {
+        let transition = match self {
+            Self::Set(transition) => Some(transition.as_ref()),
+            Self::Clear => None,
+        };
+        if transition.is_some() && crate::transition::parse_transition(root).as_ref() == transition
+        {
+            return Ok(());
+        }
+        known_effect(transition, part_path)?;
+        crate::transition::write_transition(root, transition);
+        Ok(())
+    }
+}
+
+fn known_effect(transition: Option<&SlideTransition>, part_path: &str) -> Result<(), PptxError> {
+    match transition.map(|transition| &transition.effect) {
+        Some(crate::TransitionEffect::Other { name }) => Err(write_error(
+            part_path,
+            format!("the transition effect {name:?} can only be kept, not written"),
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub enum ShapeWrite {
@@ -257,6 +297,10 @@ pub struct ParagraphWrite {
     pub alignment: Option<String>,
     pub level: u32,
     pub bullet: Option<Bullet>,
+    /// Replaces the paragraph's `marL`, in EMU.
+    pub margin_left: Option<i64>,
+    /// Replaces the paragraph's `indent`, in EMU.
+    pub indent: Option<i64>,
     pub runs: Vec<RunWrite>,
 }
 
@@ -380,6 +424,7 @@ fn write_deck(
                 background,
                 layout_part_path,
                 hidden,
+                transition,
             } = slide
             {
                 let bytes = package
@@ -399,7 +444,10 @@ fn write_deck(
                     &mut sink,
                     &mut budget,
                 )?;
-                if (layout_part_path.is_some() || hidden.is_some() || has_placeholder_patch(shapes))
+                if (layout_part_path.is_some()
+                    || hidden.is_some()
+                    || has_placeholder_patch(shapes)
+                    || transition.is_some())
                     && background.is_none()
                     && only_placeholder_edits(shapes)
                 {
@@ -407,6 +455,9 @@ fn write_deck(
                 }
                 if let Some(hidden) = hidden {
                     set_slide_hidden(&mut root, *hidden);
+                }
+                if let Some(transition) = transition {
+                    transition.apply(&mut root, part_path)?;
                 }
                 if root != original_root {
                     let xml = if layout_part_path.is_some() || has_placeholder_patch(shapes) {
@@ -464,6 +515,7 @@ fn write_deck(
                             background,
                             layout_part_path,
                             hidden,
+                            transition,
                         } => {
                             let bytes = package
                                 .part_bytes(source)
@@ -533,6 +585,9 @@ fn write_deck(
                             if let Some(hidden) = hidden {
                                 set_slide_hidden(&mut root, *hidden);
                             }
+                            if let Some(transition) = transition {
+                                transition.apply(&mut root, &part_path)?;
+                            }
                             sink.store(&part_path, serialize_xml(&root));
                         }
                         SlideWrite::Add {
@@ -541,6 +596,7 @@ fn write_deck(
                             shapes,
                             background,
                             hidden,
+                            transition,
                         } => {
                             let layout = layout_part_path
                                 .clone()
@@ -567,6 +623,7 @@ fn write_deck(
                                 shapes,
                                 background.as_deref(),
                                 *hidden,
+                                transition.as_deref(),
                                 &part_path,
                                 &mut sink,
                                 &mut budget,
@@ -999,6 +1056,17 @@ fn patch_comment_parts(
         replacements,
         new_parts,
     };
+    let mut shown: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+    for slide in &package.presentation.slides {
+        if removed_paths.contains(&slide.part_path) {
+            continue;
+        }
+        if let Some(part_path) = existing_comment_part(package, &slide.part_path, write) {
+            let slides = shown.entry(part_path).or_default();
+            slides.insert(slide.part_path.clone());
+        }
+    }
+    shown.retain(|_, slides| slides.len() > 1);
     for (slide, comments) in &write.per_slide {
         let (slide_part_path, slide_id) = match slide {
             CommentSlide::Existing(part_path) => {
@@ -1018,13 +1086,24 @@ fn patch_comment_parts(
             }
         };
         let relationships_path = slide_relationships_path(&slide_part_path);
-        let existing = existing_comment_part(package, &slide_part_path, write);
+        let mut existing = existing_comment_part(package, &slide_part_path, write);
+        // A part that other slides show too stays as it was: this slide gets one of its own.
+        let shared = existing.take_if(|part_path| {
+            let slides = shown.get_mut(part_path);
+            slides
+                .map(|slides| slides.remove(&slide_part_path))
+                .is_some()
+        });
 
         if comments.is_empty() {
+            let slide_had_comments = existing.is_some() || shared.is_some();
             if let Some(part_path) = existing {
+                removed_paths.insert(slide_relationships_path(&part_path));
                 removed_paths.insert(part_path.clone());
                 sink.forget(&part_path);
                 remove_content_type_override(&mut sink, &part_path, budget)?;
+            }
+            if slide_had_comments {
                 remove_relationship(
                     &mut sink,
                     &relationships_path,
@@ -1041,20 +1120,50 @@ fn patch_comment_parts(
             None => mint_comment_part_path(write, &slide_part_path, &mut taken),
         };
         removed_paths.remove(&part_path);
-        let template = comments
+        let sources = comments
             .iter()
             .filter_map(|comment| comment.source.as_ref())
-            .find_map(|(slide, _)| {
+            .map(|(slide, _)| slide.as_str());
+        let template = shared
+            .iter()
+            .map(|_| slide_part_path.as_str())
+            .chain(sources)
+            .find_map(|slide| {
                 let path = existing_comment_part(package, slide, write)?;
-                package.part_bytes(&path)
+                Some((package.part_bytes(&path)?, slide, path))
             });
         let bytes = match (sink.current(&part_path), template) {
             (Some(bytes), _) => crate::comment_patch::patch_comments_xml(
-                &bytes, &part_path, write, comments, slide_id, false, budget,
+                &bytes,
+                &part_path,
+                write,
+                comments,
+                slide_id,
+                crate::comment_patch::Origin {
+                    slide: &slide_part_path,
+                    own: true,
+                    copying: false,
+                    place: 0,
+                },
+                budget,
             )?,
-            (None, Some(bytes)) => crate::comment_patch::patch_comments_xml(
-                bytes, &part_path, write, comments, slide_id, true, budget,
-            )?,
+            (None, Some((bytes, slide, source))) => {
+                copy_relationships(&mut sink, &source, &part_path, removed_paths, budget)?;
+                crate::comment_patch::patch_comments_xml(
+                    bytes,
+                    &part_path,
+                    write,
+                    comments,
+                    slide_id,
+                    crate::comment_patch::Origin {
+                        slide,
+                        own: slide == slide_part_path,
+                        copying: true,
+                        place: 0,
+                    },
+                    budget,
+                )?
+            }
             (None, None) => comments_xml(write, comments, slide_id),
         };
         sink.store(&part_path, bytes);
@@ -1073,6 +1182,12 @@ fn patch_comment_parts(
                 budget,
             )?;
         }
+    }
+
+    for (part_path, _) in shown.into_iter().filter(|(_, slides)| slides.is_empty()) {
+        remove_content_type_override(&mut sink, &part_path, budget)?;
+        removed_paths.insert(slide_relationships_path(&part_path));
+        removed_paths.insert(part_path);
     }
 
     let presentation_relationships = slide_relationships_path(&package.presentation.part_path);
@@ -1118,6 +1233,36 @@ fn patch_comment_parts(
     if package.comment_flavor != Some(write.flavor) {
         drop_other_flavor(package, write, &mut sink, removed_paths, budget)?;
     }
+    Ok(())
+}
+
+/// Gives the part `copy` the relationships of the part `source`, except those to removed parts.
+fn copy_relationships(
+    sink: &mut PartSink<'_>,
+    source: &str,
+    copy: &str,
+    removed_paths: &HashSet<String>,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(), PptxError> {
+    let source_path = slide_relationships_path(source);
+    let Some(bytes) = sink.package.part_bytes(&source_path) else {
+        return Ok(());
+    };
+    let mut root = parse_xml(bytes, &source_path, budget)?;
+    for mut child in std::mem::take(&mut root.children) {
+        if let XmlNode::Element(element) = &mut child
+            && element.attribute("TargetMode") != Some("External")
+            && let Some(target) = element.attribute("Target")
+        {
+            let target = crate::relationships::resolve_target(source, target)?;
+            if removed_paths.contains(&target) {
+                continue;
+            }
+            element.set_attribute("Target", relative_target(copy, &target));
+        }
+        root.children.push(child);
+    }
+    sink.store(&slide_relationships_path(copy), serialize_xml(&root));
     Ok(())
 }
 
@@ -1468,18 +1613,18 @@ fn append_relationships(bytes: Vec<u8>, children: &[XmlNode]) -> Option<Vec<u8>>
         };
         additions.extend(serialize_xml_fragment(child));
     }
-    let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
+    let mut events = PlacedEvents::new(&bytes);
     let mut depth = 0;
     loop {
-        let start = reader.buffer_position() as usize;
-        match reader.read_event().ok()? {
+        let (event, place) = events.read().ok()?;
+        match event {
             quick_xml::events::Event::Start(_) => depth += 1,
             quick_xml::events::Event::End(_) => {
                 depth -= 1;
                 if depth == 0 {
-                    let mut output = bytes[..start].to_vec();
+                    let mut output = bytes[..place.start].to_vec();
                     output.extend(additions);
-                    output.extend_from_slice(&bytes[start..]);
+                    output.extend_from_slice(&bytes[place.start..]);
                     return Some(output);
                 }
             }
@@ -4942,7 +5087,11 @@ fn apply_paragraph_properties(
     write: &ParagraphWrite,
     prefixes: &Prefixes,
 ) {
-    let needs_properties = write.alignment.is_some() || write.level > 0 || write.bullet.is_some();
+    let needs_properties = write.alignment.is_some()
+        || write.level > 0
+        || write.bullet.is_some()
+        || write.margin_left.is_some()
+        || write.indent.is_some();
     if paragraph.child_mut("pPr").is_none() {
         if !needs_properties {
             return;
@@ -4963,6 +5112,29 @@ fn apply_paragraph_properties(
         properties.set_attribute("lvl", write.level.to_string());
     } else {
         properties.attributes.remove("lvl");
+    }
+    for (name, value) in [("marL", write.margin_left), ("indent", write.indent)] {
+        if let Some(value) = value {
+            properties.set_attribute(name, value.to_string());
+        }
+    }
+    let own = parse_paragraph_properties(Some(&*properties)).bullet;
+    let font = write
+        .bullet
+        .as_ref()
+        .and_then(|bullet| changed_marker_font(own.as_ref(), bullet));
+    let taken_back = write.bullet.is_none() && own.is_some();
+    if font.is_some() || taken_back {
+        properties.children.retain(|child| {
+            let XmlNode::Element(element) = child else {
+                return true;
+            };
+            match element.local_name() {
+                "buFont" | "buFontTx" => false,
+                "buClr" | "buClrTx" | "buSzPct" | "buSzPts" | "buSzTx" => !taken_back,
+                _ => true,
+            }
+        });
     }
     properties.children.retain(|child| {
         !matches!(
@@ -4991,7 +5163,9 @@ fn apply_paragraph_properties(
         Some(Bullet::None) => Some(XmlElement::new(prefixes.drawing("buNone"))),
         None => None,
     };
-    if let Some(bullet) = bullet {
+    let font = font
+        .map(|font| XmlElement::new(prefixes.drawing("buFont")).with_attribute("typeface", font));
+    for bullet in font.into_iter().chain(bullet) {
         let position = properties
             .children
             .iter()
@@ -5610,11 +5784,13 @@ fn table_shape_element(
     Ok(frame)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn slide_xml(
     name: Option<&str>,
     shapes: &[ShapeWrite],
     background: Option<&ShapeFill>,
     hidden: bool,
+    transition: Option<&SlideTransition>,
     part: &str,
     sink: &mut PartSink<'_>,
     budget: &mut ParseBudget<'_>,
@@ -5685,6 +5861,10 @@ fn slide_xml(
         XmlElement::new(prefixes.presentation("clrMapOvr"))
             .with_child(XmlElement::new(prefixes.drawing("masterClrMapping"))),
     );
+    if transition.is_some() {
+        known_effect(transition, part)?;
+        crate::transition::write_transition(&mut root, transition);
+    }
     Ok(serialize_xml(&root))
 }
 
@@ -5831,6 +6011,8 @@ mod tests {
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: vec![RunWrite {
                     text: "Ellipse label".to_owned(),
                     properties: RunProperties::default(),
@@ -6246,6 +6428,7 @@ mod tests {
             &[],
             Some(&fill),
             false,
+            None,
             "ppt/slides/slide9.xml",
             &mut sink,
             &mut budget,
@@ -6555,6 +6738,8 @@ mod tests {
                     alignment: None,
                     level: 0,
                     bullet: bullet.clone(),
+                    margin_left: None,
+                    indent: None,
                     runs: Vec::new(),
                 };
                 apply_paragraph_properties(&mut root, &write, &prefixes);
@@ -6610,6 +6795,8 @@ mod tests {
             alignment: None,
             level: 0,
             bullet: None,
+            margin_left: None,
+            indent: None,
             runs: runs
                 .iter()
                 .map(|(text, properties)| RunWrite {
@@ -7197,6 +7384,8 @@ mod tests {
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: vec![RunWrite {
                     text: "Centered".to_owned(),
                     properties: RunProperties::default(),

@@ -483,6 +483,27 @@ mod navigation {
     }
 
     #[test]
+    fn a_heading_with_a_mixed_label_is_listed_with_the_label_of_the_file() {
+        let body = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>
+            <w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Root</w:t></w:r></w:p>"#;
+        for (label, title) in [("אב%1", "אב1 Root"), ("אב\u{200e}%1", "אב\u{200e}1 Root")] {
+            let numbering = format!(
+                r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>
+                <w:numFmt w:val="decimal"/><w:lvlText w:val="{label}"/></w:lvl></w:abstractNum>
+                <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+            );
+            let document = document_with_parts(body, "", &[("numbering", &numbering)]);
+            let hex: String = title
+                .encode_utf16()
+                .map(|unit| format!("{unit:04X}"))
+                .collect();
+            let output = pdf(&document).to_uppercase();
+            assert!(output.contains(&format!("/TITLE <FEFF{hex}>")), "{title:?}");
+        }
+    }
+
+    #[test]
     fn numbered_levels_skip_blanks_and_promote_children_on_selected_pages() {
         let numbering = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
             <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>

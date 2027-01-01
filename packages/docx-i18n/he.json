@@ -610,6 +610,7 @@
     "failedToLoadUnsupported": "מסמך זה משתמש במשהו שהעורך הזה עדיין לא יודע לקרוא.",
     "editorUnavailable": "טעינת העורך נכשלה",
     "editorUnavailableDescription": "בדוק את החיבור, ולאחר מכן טען מחדש את העמוד.",
+    "browserTooOld": "הדפדפן הזה ישן מדי עבור העורך.",
     "reloadPage": "טען מחדש את העמוד",
     "unableToParse": "לא ניתן לעבד את המסמך",
     "somethingWentWrong": "משהו השתבש",

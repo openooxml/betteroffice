@@ -44,7 +44,7 @@ pub(super) fn sheet_axes_by_name<'a>(
 }
 
 /// A span of a part's text and what replaces it.
-type Edit = (Range<usize>, String);
+pub(super) type Edit = (Range<usize>, String);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Refusal {
@@ -56,7 +56,7 @@ pub(super) enum Refusal {
 }
 
 impl Refusal {
-    fn in_part(self, part: &str) -> ParseError {
+    pub(super) fn in_part(self, part: &str) -> ParseError {
         let message = match self {
             Self::Deleted => format!("{part} holds a data validation on cells this edit deletes"),
             Self::PushedOffSheet => {
@@ -194,9 +194,9 @@ fn cannot_follow(part: &str) -> ParseError {
 }
 
 /// Moves validation ranges and rebases their formulas.
-struct Follower<'a> {
-    axes: Option<&'a SheetAxes>,
-    sheets: &'a SheetAxesByName<'a>,
+pub(super) struct Follower<'a> {
+    pub(super) axes: Option<&'a SheetAxes>,
+    pub(super) sheets: &'a SheetAxesByName<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -206,9 +206,9 @@ enum Content {
 }
 
 #[derive(Clone, Copy)]
-struct Anchors {
-    before: CellRef,
-    after: CellRef,
+pub(super) struct Anchors {
+    pub(super) before: CellRef,
+    pub(super) after: CellRef,
 }
 
 /// A `dataValidations` element being read: where it starts, its `count`, the edits before it, and
@@ -475,7 +475,7 @@ impl Follower<'_> {
     }
 
     /// The rebased formula text, if any reference moved.
-    fn formula(&self, value: &str, anchors: Anchors) -> Result<Option<String>, Refusal> {
+    pub(super) fn formula(&self, value: &str, anchors: Anchors) -> Result<Option<String>, Refusal> {
         let expr = parse_formula_for_rewrite(value).map_err(|_| Refusal::Unreadable)?;
         let mut changed = false;
         let moved = self.follow(&expr, anchors, &mut changed)?;

@@ -706,6 +706,12 @@ fn map_error(env: Env, error: EngineError) -> Error {
                 exception.set_named_property("code", "cell-has-no-story")?;
                 env.throw(exception)
             }
+            EngineErrorKind::LockedContent => {
+                let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
+                exception.set_named_property("name", "LockedContentError")?;
+                exception.set_named_property("code", "locked-target")?;
+                env.throw(exception)
+            }
         }
     })();
     match result {
@@ -2582,6 +2588,32 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "fit_table_columns")]
+    pub fn fit_table_columns(
+        &self,
+        env: Env,
+        table_json: String,
+        widths: Float64Array,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .fit_table_columns(&table_json, &widths)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "fitted_column_widths")]
+    pub fn fitted_column_widths(
+        &self,
+        env: Env,
+        table_json: String,
+    ) -> Result<Either<Float64Array, Undefined>> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .fitted_column_widths(&table_json)
+            .map(|widths| optional_result(widths.map(Float64Array::new)))
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "format_range")]
     pub fn format_range(
         &self,
@@ -2650,6 +2682,12 @@ impl EditSession {
     pub fn has_story(&self, env: Env, story: String) -> Result<bool> {
         let _call = EngineCall::new(env);
         Ok(self.document(env)?.has_story(&story))
+    }
+
+    #[napi(catch_unwind, js_name = "content_locked")]
+    pub fn content_locked(&self, env: Env, story: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.content_locked(&story))
     }
 
     #[napi(catch_unwind, js_name = "header_footer_aliases_json")]

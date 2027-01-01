@@ -354,14 +354,15 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
 }
 
 fn refuses(case: Case, op: &Op) -> bool {
-    let reaches = match op {
-        Op::InsertRows { at, .. } | Op::DeleteRows { at, .. } => *at <= 8,
-        Op::InsertCols { at, .. } | Op::DeleteCols { at, .. } => *at <= 4,
-        _ => return false,
-    };
-    // Shared drawings and editAs="absolute" pictures refuse these edits: a limit of today, not a goal.
-    if case.layout == SharedDrawing || (case.anchor == TwoAsAbsolute && reaches) {
-        return true;
+    // Shared drawings refuse these edits: a limit of today, not a goal.
+    if case.layout == SharedDrawing {
+        return matches!(
+            op,
+            Op::InsertRows { .. }
+                | Op::DeleteRows { .. }
+                | Op::InsertCols { .. }
+                | Op::DeleteCols { .. }
+        );
     }
     let (deleted, from, to) = match op {
         Op::DeleteRows { at, count, .. } => (*at..at.saturating_add(*count), 4, 8),
@@ -369,7 +370,7 @@ fn refuses(case: Case, op: &Op) -> bool {
         _ => return false,
     };
     match case.anchor {
-        Absolute => false,
+        Absolute | TwoAsAbsolute => false,
         OneCell => deleted.contains(&from),
         // Both corners would land on one cell, which leaves no height or width.
         TwoImplicit | TwoAsTwo => deleted.contains(&from) && deleted.contains(&(to - 1)),

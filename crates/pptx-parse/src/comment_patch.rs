@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use quick_xml::{Reader, events::Event};
+use quick_xml::events::Event;
 
 use crate::PptxError;
 use crate::comments::{
@@ -9,7 +9,7 @@ use crate::comments::{
     authors_xml, emu_to_master, legacy_comment_element, modern_body_element,
     modern_comment_element, text_body,
 };
-use crate::xml::{ParseBudget, XmlElement, parse_xml, serialize_xml_fragment};
+use crate::xml::{ParseBudget, PlacedEvents, XmlElement, parse_xml, serialize_xml_fragment};
 
 pub(crate) struct Span {
     pub(crate) range: Range<usize>,
@@ -105,15 +105,14 @@ impl Source<'_> {
 }
 
 pub(crate) fn spans(bytes: &[u8], part: &str) -> Result<Span, PptxError> {
-    let mut reader = Reader::from_reader(bytes);
+    let mut events = PlacedEvents::new(bytes);
     let mut stack: Vec<Span> = Vec::new();
     loop {
-        let start = reader.buffer_position() as usize;
-        let event = reader.read_event().map_err(|error| PptxError::Write {
+        let (event, place) = events.read().map_err(|error| PptxError::Write {
             part: part.to_owned(),
             message: error.to_string(),
         })?;
-        let end = reader.buffer_position() as usize;
+        let (start, end) = (place.start, place.end);
         let complete = match event {
             Event::Start(_) => {
                 stack.push(Span {
@@ -153,13 +152,23 @@ pub(crate) fn spans(bytes: &[u8], part: &str) -> Result<Span, PptxError> {
     }
 }
 
+/// The comments of slide part `slide` that are patched, read from the first to the last.
+pub(crate) struct Origin<'a> {
+    pub(crate) slide: &'a str,
+    /// The slide that gets them showed them before: a comment without a source is known by its ID.
+    pub(crate) own: bool,
+    /// They go to another part.
+    pub(crate) copying: bool,
+    pub(crate) place: usize,
+}
+
 pub(crate) fn patch_comments_xml(
     bytes: &[u8],
     part: &str,
     write: &CommentsWrite,
     comments: &[CommentWrite],
     slide_id: u32,
-    copying: bool,
+    mut origin: Origin<'_>,
     budget: &mut ParseBudget<'_>,
 ) -> Result<Vec<u8>, PptxError> {
     let root = parse_xml(bytes, part, budget)?;
@@ -175,7 +184,7 @@ pub(crate) fn patch_comments_xml(
         write.flavor,
         comments,
         Some(slide_id),
-        copying,
+        &mut origin,
     );
     Ok(source.finish())
 }
@@ -187,8 +196,9 @@ fn patch_list(
     flavor: CommentFlavor,
     comments: &[CommentWrite],
     slide_id: Option<u32>,
-    copying: bool,
+    origin: &mut Origin<'_>,
 ) {
+    let copying = origin.copying;
     let entries: Vec<_> = comments
         .iter()
         .flat_map(|comment| {
@@ -201,12 +211,27 @@ fn patch_list(
             )
         })
         .collect();
+    let place_of = |comment: &CommentWrite| {
+        let (slide, place) = comment.source.as_ref()?;
+        (slide == origin.slide).then_some(*place)
+    };
+    let mut by_place = HashMap::new();
+    let mut by_id = HashMap::new();
+    for (at, (comment, _)) in entries.iter().enumerate() {
+        if let Some(place) = place_of(comment) {
+            by_place.entry(place).or_insert(at);
+        } else if comment.source.is_none() && origin.own {
+            by_id.entry(comment.id.as_str()).or_insert(at);
+        }
+    }
     let mut existing = HashSet::new();
     let name = if slide_id.is_some() { "cm" } else { "reply" };
     for (element, child_span) in root.child_elements().zip(&span.children) {
         if element.local_name() != name {
             continue;
         }
+        let place = origin.place;
+        origin.place += 1;
         let id = match flavor {
             CommentFlavor::Legacy => format!(
                 "{}:{}",
@@ -215,20 +240,21 @@ fn patch_list(
             ),
             CommentFlavor::Modern => element.attribute("id").unwrap_or_default().to_owned(),
         };
-        let Some((comment, parent)) = entries.iter().find(|(comment, _)| {
-            if copying {
-                comment
-                    .source
-                    .as_ref()
-                    .is_some_and(|(_, source_id)| source_id == &id)
-            } else {
-                comment.id == id
-            }
-        }) else {
+        let found = by_place.get(&place).or_else(|| by_id.get(id.as_str()));
+        let Some(&at) = found else {
             source.replace(child_span.range.clone(), Vec::new());
+            if flavor == CommentFlavor::Modern && slide_id.is_some() {
+                origin.place += element
+                    .child("replyLst")
+                    .map_or(0, |list| list.children_named("reply").count());
+            }
             continue;
         };
-        existing.insert(comment.id.clone());
+        existing.insert(at);
+        let (comment, parent) = &entries[at];
+        if flavor == CommentFlavor::Modern && id != comment.id {
+            source.attribute(element, child_span, "id", &comment.id);
+        }
         if copying {
             match flavor {
                 CommentFlavor::Legacy => {
@@ -239,7 +265,6 @@ fn patch_list(
                     }
                 }
                 CommentFlavor::Modern => {
-                    source.attribute(element, child_span, "id", &comment.id);
                     source.attribute(element, child_span, "authorId", &comment.author_id);
                     if let Some(slide_id) = slide_id {
                         patch_slide_marker(source, element, child_span, slide_id);
@@ -311,7 +336,7 @@ fn patch_list(
                     flavor,
                     &comment.replies,
                     None,
-                    copying,
+                    origin,
                 );
             } else if !comment.replies.is_empty() {
                 let mut replies =
@@ -333,9 +358,10 @@ fn patch_list(
         }
     }
     let mut added = Vec::new();
-    for (comment, parent) in entries
+    for (_, (comment, parent)) in entries
         .into_iter()
-        .filter(|(comment, _)| !existing.contains(&comment.id))
+        .enumerate()
+        .filter(|(at, _)| !existing.contains(at))
     {
         added.extend(serialize_xml_fragment(&new_comment(
             comment, flavor, slide_id, parent,

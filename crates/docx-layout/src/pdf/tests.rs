@@ -565,7 +565,6 @@ fn glyph_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
 #[cfg(feature = "base-latin")]
 const BASE_LATIN: &str = "12px BetterOffice Base Latin";
 
-#[cfg(feature = "base-latin")]
 fn text_run(text: &str, font: &str) -> serde_json::Value {
     json!({
         "kind": "text", "text": text, "font": font, "width": 60,
@@ -604,10 +603,98 @@ fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
     })
 }
 
+#[cfg(feature = "base-latin")]
+#[test]
+fn an_undirected_run_keeps_the_override_level() {
+    let run = text_run("x\u{202e}AZ\u{202c}", BASE_LATIN);
+    let (page, _) = written_page(&display_page(vec![run]));
+    let written: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(
+        (written[0].text.chars().next(), written[0].level),
+        (Some('x'), 0)
+    );
+    assert!(written[1].text.contains("AZ"));
+    assert_eq!(written[1].level, 1);
+}
+
+#[test]
+fn an_undirected_run_is_written_in_source_order() {
+    let mut fonts = ooxml_text::FontStore::new();
+    let bytes = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    let face = fonts.register_slice(bytes).unwrap();
+    let chains = std::collections::HashMap::from([("face|0|0".to_owned(), vec![face])]);
+    let page = display_page(vec![text_run("xאyאב 12", "12px Face")]);
+    let mut res = Resources::new(None, None, None);
+    let page = paint_page(&page, 0, &fonts, &chains, &mut res).unwrap();
+    let written: Vec<_> = runs(&page.ops).collect();
+    let pieces: Vec<_> = written
+        .iter()
+        .map(|run| (run.text.as_str(), run.level))
+        .collect();
+    assert_eq!(
+        pieces,
+        [("x", 0), ("א", 1), ("y", 0), ("אב ", 1), ("12", 2)]
+    );
+    assert!(written[4].origin.x < written[3].origin.x);
+    res.document.pages.push(page);
+    ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+}
+
 #[allow(dead_code)]
 mod measured {
     use crate as docx_layout;
     include!("../../tests/fixtures/base_latin.rs");
+
+    #[test]
+    fn a_marked_list_label_shows_its_number_on_the_right_and_copies_without_the_mark() {
+        use super::{Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let latin = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let unmarked = include_bytes!("../../../../packages/fonts/assets/OpenSans-Regular.ttf");
+        let latin = fonts.register_slice(latin).unwrap();
+        let unmarked = fonts.register_slice(unmarked).unwrap();
+        assert!(!fonts.covers(unmarked, '\u{200e}').unwrap());
+        assert!(!fonts.covers(latin, '\u{2011}').unwrap());
+        let spaced = ("אבג 1.2)", "אבג \u{200e}1.2)");
+        let hyphen = ("א\u{2011}1", "א\u{2011}\u{200e}1");
+        for (faces, hanging, (label, drawn)) in [
+            (vec![latin], 0, spaced),
+            (vec![latin], 72, spaced),
+            (vec![latin], 0, hyphen),
+            (vec![latin], 72, hyphen),
+            (vec![unmarked, latin], 0, spaced),
+            (vec![unmarked, latin], 72, spaced),
+        ] {
+            let ids: Vec<_> = faces.iter().map(|face| face.to_u32()).collect();
+            let block = json!({
+                "kind": "paragraph", "id": 0,
+                "attrs": {"listMarker": label, "listMarkerDrawn": drawn,
+                          "listMarkerFontFamily": "Face",
+                          "listMarkerFontSize": 12, "indent": {"left": hanging, "hanging": hanging}},
+                "runs": [{"kind": "text", "text": "Item", "fontFamily": "Face",
+                          "fontSize": 12, "pmStart": 1, "pmEnd": 5}]
+            });
+            let scene = measured_block(&fonts, block, json!({"face|0|0": ids}), 200);
+            let chains = std::collections::HashMap::from([("face|0|0".to_owned(), faces)]);
+            let mut res = Resources::new(None, None, None);
+            let page = paint_page(&scene.pages[0], 0, &fonts, &chains, &mut res).unwrap();
+            let mut ordered: Vec<_> = runs(&page.ops).collect();
+            ordered.sort_by_key(|run| run.reading_index);
+            let source: String = ordered.iter().map(|run| run.text.as_str()).collect();
+            let source = source.replace(['\u{2010}', '-'], "\u{2011}");
+            assert_eq!(source, format!("{label}Item"));
+            let x = |text: &str| {
+                let run = ordered.iter().find(|run| run.text.contains(text));
+                run.unwrap().origin.x
+            };
+            assert!(x("א") < x("1"), "{label} {hanging} {ordered:?}");
+            assert!(x("1") < x("Item"), "{label} {hanging} {ordered:?}");
+            res.document.pages.push(page);
+            let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+            assert!(output.bytes.starts_with(b"%PDF-"));
+        }
+    }
 
     #[test]
     fn rtl_fields_copy_in_source_order_with_left_to_right_numbers() {

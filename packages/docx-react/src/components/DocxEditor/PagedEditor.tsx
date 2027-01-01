@@ -81,6 +81,7 @@ import type {
 import type { WrapType } from '@betteroffice/docx/docx/wrapTypes';
 import {
   breakRefusedWhileSuggesting,
+  isLockedContentRefusal,
   selectedShape,
   yrsLocToProjectedDisplayPosition,
   type YrsInlineFormatDelta,
@@ -1525,14 +1526,16 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             const table = { story: target.focused.story, tableIndex: target.focused.tableIndex };
             const nearTable = yrsSelectionNearTable(session, table);
 
-            if (command.type === 'tableInsertRow') {
+            if (command.type === 'tableInsertRow' || command.type === 'tableInsertColumn') {
               const at = command.at ?? target.focused;
               session.setCellSelection({ anchor: at, head: at });
-              session.insertRow(at, command.side, structuralAuthor);
-            } else if (command.type === 'tableInsertColumn') {
-              const at = command.at ?? target.focused;
-              session.setCellSelection({ anchor: at, head: at });
-              session.insertColumn(at, command.side);
+              try {
+                if (command.type === 'tableInsertRow') session.insertRow(at, command.side, structuralAuthor);
+                else session.insertColumn(at, command.side);
+              } catch (error) {
+                if (isLockedContentRefusal(error)) session.setCellSelection(target.range);
+                throw error;
+              }
             } else if (command.type === 'tableDeleteRow') {
               const receipt = session.deleteRow(target.range, structuralAuthor);
               if (receipt.deletedTable) {
@@ -1585,6 +1588,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           );
           return true;
         } catch (error) {
+          if (isLockedContentRefusal(error)) return false;
           yrsCore.publishDirectInput();
           handleYrsStateChange(yrsInputRef.current?.displaySelection() ?? displaySelection, true);
           throw error;

@@ -206,7 +206,7 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
 ];
 
 /** Available only where the shell names them in `tableActions`. */
-const TABLE_SIZE_ACTIONS: readonly string[] = ['rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns'];
+const TABLE_SIZE_ACTIONS: readonly string[] = ['rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents'];
 
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   ...TABLE_SIZE_ACTIONS,

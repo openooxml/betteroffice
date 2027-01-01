@@ -58,6 +58,8 @@ const COMMAND_ICONS: Partial<Record<XlsxCommandId, ToolbarIconName>> = {
   merge: 'merge',
   save: 'save',
   exportPng: 'image',
+  insertImage: 'insertImage',
+  removeImage: 'removeImage',
   proposalsPanel: 'proposals',
 };
 
@@ -67,6 +69,8 @@ const TEST_IDS: Partial<Record<XlsxCommandId, string>> = {
   redo: 'xlsx-redo',
   save: 'xlsx-save',
   exportPng: 'xlsx-export-png',
+  insertImage: 'xlsx-insert-image',
+  removeImage: 'xlsx-remove-image',
   proposalsPanel: 'xlsx-proposals-button',
 };
 

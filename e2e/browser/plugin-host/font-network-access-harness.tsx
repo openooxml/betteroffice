@@ -1,8 +1,14 @@
 import { createRoot } from 'react-dom/client';
 import JSZip from 'jszip';
-import { configureFontCdn } from '@betteroffice/fonts';
+import { configureFontCdn, configureFonts, type FontDefinition } from '@betteroffice/fonts';
 import '@betteroffice/docx-react/styles.css';
 
+const query = new URLSearchParams(location.search);
+const format = query.get('format');
+const setting = query.get('setting') ?? 'switch';
+const route = query.get('route');
+const inPage = route === 'page' ? { experimentalWorkerOpen: false as const } : {};
+const missingPacks = setting === 'app-preload' ? { fontSource: { bundled: { baseUrl: '/__font_network_missing_packs/' } }, fontLoading: 'preload' as const } : {};
 const family = 'Tahoma';
 const sample = `${family} sample`;
 const office = 'application/vnd.openxmlformats-officedocument';
@@ -48,7 +54,10 @@ function presentation() {
 
 function workbook() {
   const family = 'Franklin Gothic';
-  const sample = `${family} sample`;
+  const sample = `${family} sample${route === 'legacy' ? ' \u3042' : ''}`;
+  const cell = setting === 'app-preload'
+    ? `<c r="A1" s="0" t="inlineStr"><is><r><t xml:space="preserve">Franklin </t></r><r><rPr><b/><sz val="16"/><rFont val="${family}"/></rPr><t>Gothic sample</t></r></is></c>`
+    : `<c r="A1" s="1" t="inlineStr"><is><t>${sample}</t></is></c>`;
   const main = 'xl/workbook.xml';
   const sheet = 'xl/worksheets/sheet1.xml';
   const s = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
@@ -56,36 +65,41 @@ function workbook() {
     .file(main, `<workbook xmlns="${s}" xmlns:r="${r}"><sheets><sheet name="Sheet" sheetId="1" r:id="sheet"/></sheets></workbook>`)
     .file('xl/_rels/workbook.xml.rels', rels(rel('sheet', 'worksheet', 'worksheets/sheet1.xml'), rel('styles', 'styles', 'styles.xml')))
     .file('xl/styles.xml', `<styleSheet xmlns="${s}">
-      <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="16"/><name val="${family}"/></font></fonts>
+      <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font>${setting === 'app-bold' ? '<b/>' : ''}<sz val="16"/><name val="${family}"/></font></fonts>
       <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
       <borders count="1"><border/></borders>
       <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
       <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>
     </styleSheet>`)
     .file(sheet, `<worksheet xmlns="${s}"><dimension ref="A1:A2"/><cols><col min="1" max="1" width="25" customWidth="1"/></cols>
-      <sheetData><row r="1"><c r="A1" s="1" t="inlineStr"><is><t>${sample}</t></is></c></row>
+      <sheetData><row r="1">${cell}</row>
         <row r="2"><c r="A2" s="0" t="inlineStr"><is><t>Calibri sample</t></is></c></row></sheetData></worksheet>`);
 }
 
-configureFontCdn({ baseUrl: false, remote: 'off' });
+if (setting === 'switch') configureFontCdn({ baseUrl: false, remote: 'off' });
+if (setting === 'configured-backstop') configureFonts({ fontSource: 'backstop' });
+const fontSource = setting === 'backstop' ? { fontSource: 'backstop' as const }
+  : setting === 'damaged-backstop' ? { fontSource: 'backstop' as const, fontLoading: 'preload' as const } : {};
 const container = document.getElementById('root')!;
 const root = createRoot(container);
-const onReady = () => { container.dataset.opened = 'true'; };
+const onReady = (api: unknown) => {
+  Object.assign(window, { fontNetworkApi: api });
+  container.dataset.opened = 'true';
+};
 const onFontsLoaded = () => { container.dataset.fontsSettled = 'true'; };
 const zip = { docx: wordDocument, pptx: presentation, xlsx: workbook };
-const format = new URLSearchParams(location.search).get('format');
 
 if (format === 'docx' || format === 'pptx' || format === 'xlsx') {
   const file = await zip[format]().generateAsync({ type: 'uint8array' });
   switch (format) {
     case 'docx': {
       const { DocxEditor } = await import('@betteroffice/docx-react');
-      root.render(<DocxEditor file={file} showToolbar={false} onReady={onReady} onFontsLoaded={onFontsLoaded} />);
+      root.render(<DocxEditor file={file} showToolbar={false} {...inPage} {...fontSource} onReady={onReady} onFontsLoaded={onFontsLoaded} />);
       break;
     }
     case 'pptx': {
       const { PptxEditor } = await import('@betteroffice/pptx-react');
-      root.render(<PptxEditor file={file} fonts={[]} showToolbar={false} onReady={onReady} />);
+      root.render(<PptxEditor file={file} fonts={[]} showToolbar={false} {...inPage} {...fontSource} onReady={onReady} />);
       break;
     }
     case 'xlsx': {
@@ -100,8 +114,12 @@ if (format === 'docx' || format === 'pptx' || format === 'xlsx') {
         const urls = assets && Object.fromEntries(Object.entries(assets).map(([file, url]) => [file, () => new URL(url)]));
         return { urls, cdn: fonts.fontCdnConfiguration() };
       });
-      xlsxDefaultFontManager.load = async () => ({ ...fonts, createFontProvider });
-      root.render(<XlsxEditor file={file} showToolbar={false} onReady={onReady} />);
+      if (setting === 'switch') xlsxDefaultFontManager.load = async () => ({ ...fonts, createFontProvider });
+      const appFonts: FontDefinition[] | undefined = /^app|^damaged/.test(setting)
+        ? [{ family: 'Franklin Gothic', data: setting.includes('damaged') ? new TextEncoder().encode('not a font')
+          : await (await fetch('/__font_network_app_face.ttf')).arrayBuffer() }] : undefined;
+      const legacy = (route === 'legacy' ? { legacySyncApi: true } : {}) as Record<never, never>;
+      root.render(<XlsxEditor file={file} showToolbar={false} {...inPage} {...fontSource} {...missingPacks} {...legacy} fonts={appFonts} onReady={onReady} />);
       break;
     }
   }

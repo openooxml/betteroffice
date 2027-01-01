@@ -2,7 +2,7 @@ use betteroffice_pptx::{EditHistory, EditReceipt, EditRequest, EditSource, EditS
 
 use super::changes::{Snapshot, deck_changes};
 use super::{PptxAgentPresentation, ProposalChange};
-use crate::Result;
+use crate::{DocumentToolError as Error, Result};
 
 pub type DryRun = crate::dry_run::DryRun<ProposalChange, EditReceipt>;
 
@@ -21,7 +21,8 @@ impl PptxAgentPresentation {
         };
         let application = copy
             .apply_edits(&request)
-            .map_err(betteroffice_pptx::Error::from)??;
+            .map_err(betteroffice_pptx::Error::from)?
+            .map_err(|refusal| Error::from(refusal).placed())?;
         let changes = if application.applied {
             deck_changes(&before, &Snapshot::read(&copy)?)
         } else {

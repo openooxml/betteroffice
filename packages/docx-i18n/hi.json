@@ -610,6 +610,7 @@
     "failedToLoadUnsupported": "यह दस्तावेज़ कुछ ऐसा उपयोग करता है जिसे यह संपादक अभी नहीं पढ़ सकता।",
     "editorUnavailable": "संपादक लोड नहीं हो सका",
     "editorUnavailableDescription": "अपना कनेक्शन जांचें, फिर पेज को फिर से लोड करें।",
+    "browserTooOld": "यह ब्राउज़र संपादक के लिए बहुत पुराना है।",
     "reloadPage": "पेज फिर से लोड करें",
     "unableToParse": "दस्तावेज़ का विश्लेषण करने में असमर्थ",
     "somethingWentWrong": "कुछ गलत हो गया",

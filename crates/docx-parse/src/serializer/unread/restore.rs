@@ -15,29 +15,29 @@ struct Element<'t, 'a> {
     parent: usize,
 }
 
-struct Paragraph<'t, 'a> {
+pub(in crate::serializer) struct Paragraph<'t, 'a> {
     xml: &'a str,
     elements: Vec<Element<'t, 'a>>,
 }
 
 /// One character or object of a line.
-struct Piece {
-    span: Range<usize>,
+pub(in crate::serializer) struct Piece {
+    pub(in crate::serializer) span: Range<usize>,
     /// The element that holds it: a `w:t`, or the object itself.
     element: usize,
     /// The run it stands in, for all but an object beside the runs.
-    run: Option<usize>,
+    pub(in crate::serializer) run: Option<usize>,
     /// How many units of the shared document it is; none for a page break, which stands elsewhere.
-    width: u32,
+    pub(in crate::serializer) width: u32,
 }
 
 /// A paragraph with the characters and objects the model reads of it.
-struct Line<'t, 'a> {
+pub(in crate::serializer) struct Line<'t, 'a> {
     paragraph: Paragraph<'t, 'a>,
-    pieces: Vec<Piece>,
+    pub(in crate::serializer) pieces: Vec<Piece>,
     /// The first unit of each piece.
-    starts: Vec<u32>,
-    width: u32,
+    pub(in crate::serializer) starts: Vec<u32>,
+    pub(in crate::serializer) width: u32,
 }
 
 /// A part of a paragraph the model leaves out.
@@ -443,7 +443,11 @@ impl Piece {
 }
 
 impl<'t, 'a> Line<'t, 'a> {
-    fn new(xml: &'a str, tags: &'t [Tag<'a>], left_out: &[Range<usize>]) -> Option<Self> {
+    pub(in crate::serializer) fn new(
+        xml: &'a str,
+        tags: &'t [Tag<'a>],
+        left_out: &[Range<usize>],
+    ) -> Option<Self> {
         let paragraph = Paragraph::new(xml, tags)?;
         let pieces = paragraph.pieces(left_out)?;
         let mut width = 0u32;
@@ -467,8 +471,30 @@ impl<'t, 'a> Line<'t, 'a> {
             .find(|&at| self.pieces[at].width > 0)
     }
 
+    /// The place behind everything the paragraph holds.
+    pub(in crate::serializer) fn content_end(&self) -> Cut {
+        Cut::whole(self.paragraph.elements[0].span.end - "</w:p>".len())
+    }
+
+    /// The place as [`Self::cut`] gives it, beside the links and changes that begin or end there.
+    pub(in crate::serializer) fn cut_beside(&self, index: usize, behind: bool) -> Cut {
+        let mut cut = self.cut(index, behind);
+        let hosts = self.paragraph.around(self.pieces[index].anchor());
+        for host in hosts.into_iter().rev().filter(|_| !cut.splits) {
+            let host = &self.paragraph.elements[host];
+            if cut.at == host.tag.range.end {
+                cut.at = host.span.start;
+            } else if cut.at == host.span.end - "</>".len() - host.tag.name.len() {
+                cut.at = host.span.end;
+            } else {
+                break;
+            }
+        }
+        cut
+    }
+
     /// The place right behind the piece at `index`, or right ahead of it.
-    fn cut(&self, index: usize, behind: bool) -> Cut {
+    pub(in crate::serializer) fn cut(&self, index: usize, behind: bool) -> Cut {
         let piece = &self.pieces[index];
         let beside = if behind {
             self.pieces.get(index + 1)
@@ -601,7 +627,7 @@ impl<'t, 'a> Line<'t, 'a> {
 }
 
 impl<'t, 'a> Paragraph<'t, 'a> {
-    fn new(xml: &'a str, tags: &'t [Tag<'a>]) -> Option<Self> {
+    pub(in crate::serializer) fn new(xml: &'a str, tags: &'t [Tag<'a>]) -> Option<Self> {
         let mut elements: Vec<Element<'t, 'a>> = Vec::new();
         let mut open = Vec::new();
         for tag in tags {
@@ -736,6 +762,11 @@ impl<'t, 'a> Paragraph<'t, 'a> {
             start += length;
         }
         Some(())
+    }
+
+    pub(in crate::serializer) fn left_out_spans(&self) -> Option<Vec<Range<usize>>> {
+        let left_out = self.left_out()?;
+        Some(left_out.into_iter().map(|gone| gone.span).collect())
     }
 
     /// The parts of this paragraph a document that others can have open leaves out: a field, a
@@ -948,13 +979,13 @@ fn no_longer_deleted(inner: &str) -> Option<String> {
 }
 
 /// A place in a paragraph, and the tags that end and begin again the run it lies in.
-struct Cut {
-    at: usize,
-    close: String,
-    open: String,
+pub(in crate::serializer) struct Cut {
+    pub(in crate::serializer) at: usize,
+    pub(in crate::serializer) close: String,
+    pub(in crate::serializer) open: String,
     /// The end of the start tag of a text that has to keep its spaces now.
-    space: Option<usize>,
-    splits: bool,
+    pub(in crate::serializer) space: Option<usize>,
+    pub(in crate::serializer) splits: bool,
 }
 
 /// What goes into the written paragraph, and where; see [`Cut::space`].

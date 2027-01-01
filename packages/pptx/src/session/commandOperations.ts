@@ -115,6 +115,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['replaceText', ['storyId', 'start', 'end', 'text', 'style']],
       ['formatText', ['storyId', 'start', 'end', 'patch']],
       ['setParagraphAlignment', ['storyId', 'start', 'end', 'alignment']],
+      ['setParagraphBullet', ['storyId', 'start', 'end', 'bullet']],
       ['setStoryParagraphs', ['storyId', 'paragraphs']],
       ['setShapeRect', ['slideId', 'shapeId', 'rect']],
       ['setShapeFill', ['slideId', 'shapeId', 'color']],
@@ -125,6 +126,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
       ['setSlideBackground', ['slideId', 'background']],
       ['setSlideNotes', ['slideId', 'text']],
       ['setSlideHidden', ['slideId', 'hidden']],
+      ['setSlideTransition', ['slideId', 'transition']],
     ]);
     const onlyKeys = (value: unknown, keys: readonly string[]) => Boolean(value && typeof value === 'object' &&
       !Array.isArray(value) && Object.keys(value).every((key) => keys.includes(key)));
@@ -168,7 +170,7 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
     const validStrokeProp = (value: unknown) => onlyKeys(value, ['color', 'widthPt', 'dash', 'headEnd', 'tailEnd']) &&
       validLineEndProp((value as Record<string, unknown>).headEnd) &&
       validLineEndProp((value as Record<string, unknown>).tailEnd);
-    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'removeShape', 'groupShapes', 'ungroupShapes', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'setSlideHidden', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
+    const staged = edits.some(edit => ['insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'removeShape', 'groupShapes', 'ungroupShapes', 'reorderShape', 'setStoryParagraphs', 'setSlideLayout', 'setSlideBackground', 'setSlideHidden', 'setSlideTransition', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(edit?.type));
     for (const candidate of edits) {
       if (!candidate || typeof candidate !== 'object') return null;
       const keys = fields.get(candidate.type);
@@ -194,11 +196,12 @@ function prepareOperation(handle: PresentationHandle, mutation: Exclude<Presenta
           edit.patch = patch;
           steps.push({ op: 'formatText', target, patch });
         } else if (edit.type === 'setParagraphAlignment') steps.push({ op: 'setParagraphAlignment', target, alignment: edit.alignment as 'l' | 'ctr' | 'r' | 'just' | null });
+        else if (edit.type === 'setParagraphBullet') steps.push({ op: 'setParagraphBullet', target, bullet: edit.bullet });
         else return null;
       } else {
         if (!['setShapeRect', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setShapeRotation', 'setSlideNotes'].includes(edit.type)) return null;
         if (edit.type === 'addTextBox' || edit.type === 'addShape' || edit.type === 'addLine' || edit.type === 'addPicture' || edit.type === 'addTable' || edit.type === 'removeShape' || edit.type === 'groupShapes' || edit.type === 'ungroupShapes' || edit.type === 'reorderShape') return null;
-        if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground' || edit.type === 'setSlideHidden') return null;
+        if (edit.type === 'setSlideLayout' || edit.type === 'setSlideBackground' || edit.type === 'setSlideHidden' || edit.type === 'setSlideTransition') return null;
         if (edit.type === 'insertTableRow' || edit.type === 'deleteTableRow' || edit.type === 'insertTableColumn' || edit.type === 'deleteTableColumn') return null;
         if (edit.type === 'insertSlide' || edit.type === 'duplicateSlide' || edit.type === 'deleteSlide' || edit.type === 'moveSlide') return null;
         const { type, ...fields } = edit;

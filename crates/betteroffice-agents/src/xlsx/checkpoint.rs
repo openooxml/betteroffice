@@ -63,6 +63,7 @@ impl XlsxAgentWorkbook {
         self.workbook.replace_state(&earlier.workbook)?;
         self.proposals.revert(&earlier.proposals);
         self.notes.clone_from(&earlier.notes);
+        self.comments = Default::default();
         let catalog = self.catalog.get_mut();
         catalog.unwrap_or_else(PoisonError::into_inner).entries = earlier.sheets.clone();
         Ok(Restored {

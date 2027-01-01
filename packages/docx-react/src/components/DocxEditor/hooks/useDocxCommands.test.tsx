@@ -24,6 +24,7 @@ import {
   type DocxImageInsert,
 } from './useDocxCommands';
 import { useFindReplaceBridge } from './useFindReplaceBridge';
+import { useTableDialogs } from './useTableDialogs';
 import type { DocxPrintJob } from './useFileIO';
 import { usePagedEditorCommandBridge, type PagedEditorCommandBridge } from './usePagedEditorRefApi';
 
@@ -264,6 +265,23 @@ describe('editor command binding', () => {
       if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
+  });
+
+  test('fitting a table to its contents is refused where no table command does it', async () => {
+    const { session } = await newSession();
+    const apply = mock(() => true);
+    const tables = renderHook(() => useTableDialogs({ pagedEditorRef: { current: null },
+      borderSpecRef: { current: { style: 'single', size: 4, color: { rgb: '000000' } } }, apply, complete: () => {} }));
+    const editor = mount(session, { tableAction: (action) => tables.result.current.handleTableAction(action) });
+    const read = editor.bridge.toolbarSelection;
+    spyOn(editor.bridge, 'toolbarSelection').mockImplementation((map) => ({
+      ...read(map)!, tableContext: { isInTable: true, rowCount: 2, columnCount: 2 },
+    }));
+    expect(await editor.store.execute('tableAction', 'addRowBelow')).toEqual({ ok: true, status: 'executed' });
+    expect(editor.store.getState('tableAction', { type: 'autoFitContents' }))
+      .toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
+    expect(code(await editor.store.execute('tableAction', { type: 'autoFitContents' }))).toBe('unsupported-command');
+    expect(apply).toHaveBeenCalledTimes(1);
   });
 
   test('paragraph spacing dialog refuses completion after the target changes', async () => {

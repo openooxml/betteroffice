@@ -11,18 +11,17 @@ use super::args::{
 use super::{EditSessionCore, EngineError, EngineResult};
 use crate::batch::outcome_json;
 use crate::content_controls::{ContentControlQuery, ContentControlsOptions};
-use crate::policy::Ownership;
+use crate::policy::{Ownership, content_locked_around};
 use crate::presence::encode_sticky;
 use crate::{EditCtx, EditingDoc, Position, StoryRange};
 
-/// Refuses a shape in a content control whose content is locked.
+/// Refuses a shape where the nearest content control locks its contents.
 fn unlocked_story(doc: &EditingDoc, story: &str) -> EngineResult<()> {
-    let ownership = Ownership::build(doc, &doc.yrs_doc().transact());
-    let locked = match ownership.chain(story) {
-        Ok(chain) => chain.iter().any(|owner| owner.content_locked()),
-        Err((_, reason)) => return Err(EngineError::message(format!("invalid shape: {reason}"))),
-    };
-    if locked {
+    let txn = doc.yrs_doc().transact();
+    if let Err((_, reason)) = Ownership::build(doc, &txn).chain(story) {
+        return Err(EngineError::message(format!("invalid shape: {reason}")));
+    }
+    if content_locked_around(doc, &txn, story) {
         return Err(EngineError::message(
             "invalid shape: the content control around it is locked",
         ));
