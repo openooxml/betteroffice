@@ -67,6 +67,9 @@ pub struct S13StayedUnits {
     /// Whether the paragraph that stood behind it goes on in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined_behind: bool,
+    /// Whether somebody decided on its mark that it goes, where the mark had to stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
 }
 
 /// The units `from..to` of a source paragraph, side by side at `at` in a paragraph this save
