@@ -406,7 +406,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const captured = target?.kind === 'worker-selection' ? target.snapshot.workerSelection
         : 'selection' in intent.payload ? intent.payload.selection : undefined;
       // A place in numbers holds for the version it was read at, and the decision changes that.
-      if (tail && (waiting.has(tail) || movedByEquation(tail)) && captured && !(captured.anchor?.sticky && captured.focus?.sticky) && !('found' in intent.payload && intent.payload.found)) outdated = true;
+      const inNumbers = !!captured && !(captured.anchor?.sticky && captured.focus?.sticky) && !('found' in intent.payload && intent.payload.found);
+      if (tail && (waiting.has(tail) || movedByEquation(tail)) && inNumbers) outdated = true;
       if (compositionSlot !== null && !target) {
         let release!: (result: PeerlessAdmissionResult) => void;
         let drop!: (error: Error) => void;
@@ -526,7 +527,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const waitForSelection = shiftDelete !== undefined || tabDirection !== undefined || intent.kind === 'formatRange' ||
         (isRevision(intent) && !otherHalf) || deletionExtension || vertical !== undefined ||
         // Everything behind an equation waits for its answer; only a place in numbers goes at once, with the version it was read at.
-        (after !== undefined && equations.has(after) && !(captured && !(captured.anchor.sticky && captured.focus.sticky)));
+        (after !== undefined && equations.has(after) && !inNumbers);
       // The worker drops what works at the caret of an older version, and a refused decision would take what hangs on it along.
       const behindDecision = after !== undefined && decisions.has(after) && !waitForSelection && !captured && worksAtCaret(intent);
       const sendBehindDecision = async (decision: CommandTicket | undefined) => {
