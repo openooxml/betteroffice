@@ -1862,6 +1862,7 @@ record!(docx_parse::serializer::S13SplicedPart {
 record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,
     unedited,
+    opened,
 } skip { touched, lines });
 
 record!(docx_parse::serializer::paragraph_ids::S13WholePart {

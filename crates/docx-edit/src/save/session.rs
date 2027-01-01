@@ -279,6 +279,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                         lines: lines.map(|(_, lines)| lines.clone()),
                         part,
                         touched,
+                        opened: None,
                     }
                 })
                 .collect(),

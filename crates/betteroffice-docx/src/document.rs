@@ -1490,6 +1490,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                     lines: lines.map(|(_, lines)| lines.clone()),
                     part,
                     touched,
+                    opened: None,
                 }
             })
             .collect(),

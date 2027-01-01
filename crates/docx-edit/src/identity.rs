@@ -386,8 +386,8 @@ pub struct ParagraphSavePlan {
     /// (`header10` before `header2`) and each part's ordinals ascend, so the list is the same in
     /// every session.
     pub touched_parts: Vec<(String, Vec<u32>)>,
-    /// `(part path, [(ordinal, ID)])`: the paragraphs with a tracked change nobody edited in those
-    /// parts, not even their formatting.
+    /// `(part path, [(ordinal, ID)])`: the paragraphs with a tracked change nobody edited, not even
+    /// their formatting, in those parts and in the ones nobody edited at all.
     #[doc(hidden)]
     pub unedited_parts: Vec<(String, Vec<(u32, String)>)>,
     /// What the document says of the units of the edited paragraphs in those parts.
@@ -509,6 +509,8 @@ struct SourcePart {
     #[serde(skip)]
     holds_change: OnceLock<bool>,
     #[serde(skip)]
+    unwritten: OnceLock<Vec<u32>>,
+    #[serde(skip)]
     field_data: OnceLock<bool>,
     #[serde(skip)]
     holds_permission: OnceLock<bool>,
@@ -524,6 +526,24 @@ impl SourcePart {
     fn holds_change<'x>(&self, xml: impl FnOnce() -> Option<&'x str>) -> bool {
         let holds = || xml().is_none_or(docx_parse::serializer::may_hold_unwritten);
         *self.holds_change.get_or_init(holds)
+    }
+
+    /// The ordinals of the paragraphs that hold something a save may have to put back; `source` reads
+    /// the part where they are not known. `None` while nobody has it.
+    fn unwritten<'x>(
+        &self,
+        source: impl FnOnce() -> Option<&'x ParagraphPatchSource>,
+    ) -> Option<&[u32]> {
+        if let Some(known) = self.unwritten.get() {
+            return Some(known);
+        }
+        let source = source()?;
+        let held = self.occurrences.iter().filter(|occurrence| {
+            let xml = source.paragraph_xml(occurrence.tag.start);
+            xml.is_some_and(docx_parse::serializer::holds_unwritten)
+        });
+        let held = held.map(|occurrence| occurrence.ordinal).collect();
+        Some(self.unwritten.get_or_init(|| held))
     }
 
     /// Whether the part holds a passage only some may edit; `xml` as in [`Self::holds_change`].
@@ -672,6 +692,7 @@ impl SourceIndex {
                 let same = |own: &&SourcePart| own.uri == part.uri && own.sha256 == part.sha256;
                 if let Some(own) = local.parts.iter().find(same) {
                     part.holds_change = own.holds_change.clone();
+                    part.unwritten = own.unwritten.clone();
                     part.holds_permission = own.holds_permission.clone();
                 }
             }
@@ -1162,6 +1183,7 @@ impl SourceIndex {
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
                 holds_change: docx_parse::serializer::may_hold_unwritten(&input.xml).into(),
+                unwritten: OnceLock::new(),
                 field_data: input.xml.contains(FIELD_DATA).into(),
                 holds_permission: holds_permission(&input.xml).into(),
             };
@@ -6615,6 +6637,25 @@ impl EditingDoc {
             }
             // One written for a field it holds is touched, even if it reads as it was opened.
             patched_equal.extend(anew);
+            let patched: HashSet<u32> = patched_equal.iter().copied().collect();
+            let holds = part.holds_change(load_xml);
+            let held = holds.then(|| part.unwritten(load_source)).flatten();
+            let unedited = held.into_iter().flatten().filter_map(|&ordinal| {
+                let keys = part.backed.get(&ordinal)?;
+                let key = keys.first().filter(|_| keys.len() == 1)?;
+                let (story, was) = seeded_units.get(key.as_str())?;
+                let (now_story, now) = live_units.get(key.as_str())?;
+                // The tables ahead of a line belong to its unit, not to the line.
+                let same = story == now_story && was.content_digest == now.content_digest;
+                (same && !patched.contains(&ordinal) && stands(story)).then_some(())?;
+                let (id, _) = by_key.get(key.as_str())?.saved_id(Some(&source))?;
+                Some((ordinal, id))
+            });
+            let mut unedited: Vec<(u32, String)> = unedited.collect();
+            crate::sort::sort(&mut unedited);
+            if !unedited.is_empty() {
+                plan.unedited_parts.push((part.path().to_owned(), unedited));
+            }
             if !patched_equal.is_empty() || stories_of(seeded, part) != stories_of(&live, part) {
                 let mut touched: Vec<u32> = part
                     .backed
@@ -6632,33 +6673,9 @@ impl EditingDoc {
                     })
                     .map(|(ordinal, _)| *ordinal)
                     .collect();
-                let patched: HashSet<u32> = patched_equal.iter().copied().collect();
                 touched.extend(patched_equal);
                 crate::sort::sort(&mut touched);
                 touched.dedup();
-                let holds_change = |ordinal: u32| {
-                    let start = part.occurrence(ordinal)?.tag.start;
-                    let xml = load_source()?.paragraph_xml(start)?;
-                    docx_parse::serializer::holds_unwritten(xml).then_some(())
-                };
-                let holds = part.holds_change(load_xml);
-                let backed = part.backed.iter().filter(|_| holds);
-                let unedited = backed.filter_map(|(&ordinal, keys)| {
-                    let key = keys.first().filter(|_| keys.len() == 1)?;
-                    let (story, was) = seeded_units.get(key.as_str())?;
-                    let (now_story, now) = live_units.get(key.as_str())?;
-                    // The tables ahead of a line belong to its unit, not to the line.
-                    let same = story == now_story && was.content_digest == now.content_digest;
-                    (same && !patched.contains(&ordinal) && stands(story)).then_some(())?;
-                    holds_change(ordinal)?;
-                    let (id, _) = by_key.get(key.as_str())?.saved_id(Some(&source))?;
-                    Some((ordinal, id))
-                });
-                let mut unedited: Vec<(u32, String)> = unedited.collect();
-                crate::sort::sort(&mut unedited);
-                if !unedited.is_empty() {
-                    plan.unedited_parts.push((part.path().to_owned(), unedited));
-                }
                 let lines = RefCell::new(S13EditedLines::default());
                 let name = |units: &[UnitState], at: usize| {
                     let key = units.get(at)?.key.as_deref()?;
@@ -6681,7 +6698,15 @@ impl EditingDoc {
                 let mut stayed: Vec<S13StayedUnits> = Vec::new();
                 // A line with a passage says which others stand in a paragraph with it.
                 let every = holds && part.holds_permission(load_xml);
-                for &ordinal in &touched {
+                // One of which only the formatting changed is written anew here too.
+                let reformatted = part.backed.iter().filter(|_| holds);
+                let reformatted = reformatted.filter_map(|(ordinal, keys)| {
+                    let key = keys.first()?.as_str();
+                    let ((_, was), (_, now)) = (seeded_units.get(key)?, live_units.get(key)?);
+                    (was.digest != now.digest && formatting_alone(was, now)).then_some(*ordinal)
+                });
+                let written: BTreeSet<u32> = touched.iter().copied().chain(reformatted).collect();
+                for ordinal in written {
                     let Some(units) = stayed_in(ordinal, &name, every) else {
                         continue;
                     };
