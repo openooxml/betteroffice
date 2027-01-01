@@ -17,11 +17,12 @@ const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r
 const words = `<w:p>${run('See here.')}</w:p>`;
 const beside = `<w:p>${run('See ')}${inline(r('old'))}${run(' here.')}</w:p>`;
 
+/** Opens a file as the editor does, for several people or for one. */
 async function opened(bytes: Uint8Array, shared: boolean, from?: ResidentEngineSession) {
   const clientId = from ? 78 : 77, initialUpdate = from?.encodeState();
   const session = await createResidentEngineSession(undefined, shared ? clientId : undefined);
   sessions.push(session);
-  const host = session.openSourceDocx(bytes.slice(), (shared ? { collaboration: { clientId, initialUpdate }, initialUpdate } : {}) as Parameters<ResidentEngineSession['openSourceDocx']>[1]);
+  const host = session.openSourceDocx(bytes.slice(), (shared ? { collaboration: { clientId, initialUpdate }, initialUpdate } : { fieldsInChanges: true }) as Parameters<ResidentEngineSession['openSourceDocx']>[1]);
   const save = async (full: boolean) => new Uint8Array(await session.save(bytes.slice(), host, undefined, [], { full }));
   return { session, save };
 }
