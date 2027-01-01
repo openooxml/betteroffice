@@ -776,6 +776,28 @@ describe('saving table row header and cant-split flags', () => {
     }
   });
 
+  for (const [name, total, grid, heading] of [
+    ['added', 8000, [2000, 2000, 2000, 2000], 6000], ['deleted', 4000, [2000, 2000], 2000]] as const) {
+    it(`saves the widths of a table with a column ${name} under a heading`, async () => {
+      const wide = (width: number, span = '') => `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${span}</w:tcPr><w:p/></w:tc>`;
+      const session = await opened(docx('<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>' +
+        `<w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid><w:tr>${wide(4000, '<w:gridSpan w:val="2"/>')}${wide(2000)}</w:tr>` +
+        `<w:tr>${wide(2000).repeat(3)}</w:tr></w:tbl>${paragraph('Tail')}`));
+      try {
+        const at = { story: 'body', tableIndex: 0, row: 1, column: 0 };
+        if (name === 'added') session.insertColumn(at, 'right');
+        else session.deleteColumn({ anchor: at, head: at });
+        const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+        const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+        const widths = (pattern: RegExp) => [...xml.matchAll(pattern)].map((match) => Number(match[1]));
+        expect([widths(/<w:tblW [^>]*w:w="(\d+)"/g), widths(/<w:gridCol w:w="(\d+)"/g), widths(/<w:tcW [^>]*w:w="(\d+)"/g).slice(0, 2)])
+          .toEqual([[total], [...grid], [heading, 2000]]);
+      } finally {
+        session.destroy();
+      }
+    });
+  }
+
   it('saves and reopens turned cell text', async () => {
     const rows = [row('', 'Turned'), row('', 'Untouched')];
     const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };

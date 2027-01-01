@@ -1301,6 +1301,7 @@ fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
     context.set_group_drawings(groups);
     context.set_text_box_wrappers(text_boxes);
     context.svg_blips = svg_blips_in_part(xml);
+    context.holds_passages = super::permissions::has_markers(xml);
 }
 
 /// The SVG relationship of each PNG relationship whose every use in the part carries that SVG.
@@ -2747,6 +2748,14 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
+        for told in part.breaks.iter().flat_map(|told| &told.lines) {
+            // One whose breaks the patch moved is written from the model.
+            if let Some(line) = patched.remove(&told.0)
+                && let Some(line) = super::splice::line_with_told_breaks(&line, told)
+            {
+                patched.insert(told.0, line);
+            }
+        }
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
             let mut part = part.clone();
@@ -2761,11 +2770,16 @@ impl StoryParts<'_> {
             part
         });
         let part = extended.as_ref().unwrap_or(part);
+        let counted = |ordinal| {
+            let told = part.breaks.as_ref();
+            told.is_none_or(|told| told.counted.contains(&ordinal))
+        };
         let model_only = part.table_patches.is_empty()
             && part.legacy_paragraphs.iter().any(|legacy| {
                 legacy.detail.starts_with("marker:")
-                    || legacy.detail.starts_with("key:pageBreak")
-                    || legacy.detail.starts_with("key:columnBreak")
+                    || counted(legacy.ordinal)
+                        && (legacy.detail.starts_with("key:pageBreak")
+                            || legacy.detail.starts_with("key:columnBreak"))
             });
         let token_prefix = source
             .filter(|source| super::permissions::has_markers(source))
@@ -2922,6 +2936,9 @@ impl StoryParts<'_> {
             })
         };
         let part = original;
+        let joined = |xml: String| {
+            super::permissions::marks_at_joints(source, part, &written, &xml).unwrap_or(xml)
+        };
         let kept = KeptSource::new(source);
         if let Some(spliced) = spliced {
             for paragraph in unplaced.into_iter().filter(|_| !model_only) {
@@ -2949,7 +2966,7 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: spliced,
+                xml: joined(spliced),
                 spliced: true,
                 whole: false,
                 modeled: false,
@@ -3013,7 +3030,7 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: replaced,
+                xml: joined(replaced),
                 spliced: false,
                 whole: false,
                 modeled: false,
@@ -3076,7 +3093,7 @@ impl StoryParts<'_> {
             );
             if let Some(xml) = short.filter(|_| reasons.is_empty()) {
                 return Ok(StoryWrite {
-                    xml,
+                    xml: joined(xml),
                     spliced: true,
                     whole: false,
                     modeled: true,

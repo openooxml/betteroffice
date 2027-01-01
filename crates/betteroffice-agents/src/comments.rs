@@ -52,7 +52,7 @@ impl CommentBy {
 
 pub(crate) fn unknown(id: &str) -> DocumentToolError {
     let message = format!("No comment has the ID {id}. List them with comments.");
-    DocumentToolError::new("UNKNOWN_COMMENT", message)
+    DocumentToolError::new("UNKNOWN_REF", message)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

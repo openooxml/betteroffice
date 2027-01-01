@@ -282,12 +282,11 @@ pub(super) fn grow_viewport(
         let added = picture.drawing.is_empty() && picture_id(sheet, picture).is_some();
         added || changed(sheet, picture)
     }) {
-        let Ok(resolved) = resolve_chart_anchor(picture.anchor, geometry, 0, 0) else {
+        let Ok(rect) = xlsx_render::picture_reach(picture, geometry) else {
             continue;
         };
-        let rect = resolved.rect;
-        let x = viewport.x.min(rect.x as f32);
-        let y = viewport.y.min(rect.y as f32);
+        let x = viewport.x.min(rect.x.max(0.0) as f32);
+        let y = viewport.y.min(rect.y.max(0.0) as f32);
         let grown = Viewport {
             x,
             y,
@@ -319,7 +318,7 @@ fn is_pinned(anchor: &ChartAnchor) -> bool {
 }
 
 fn is_turned(picture: &SheetPicture) -> bool {
-    matches!(picture.content, PictureContent::Image { turned: true, .. })
+    matches!(picture.content, PictureContent::Image { turn, .. } if !turn.is_none())
 }
 
 type PictureInfo = (String, Option<String>, Option<String>, bool);
@@ -348,7 +347,7 @@ pub(super) fn added_pictures(sheet: &Sheet) -> impl Iterator<Item = SheetPicture
             media: added.media.clone(),
             crop: Default::default(),
             alt_text: added.alt_text.clone(),
-            turned: false,
+            turn: Default::default(),
             wrapped: false,
         },
         drawing: String::new(),

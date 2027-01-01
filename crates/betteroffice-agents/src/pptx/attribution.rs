@@ -9,8 +9,8 @@ use pptx_parse::{PptxPackage, relationship_types};
 
 use super::PptxAgentPresentation;
 use super::compare::rect;
+use super::proposals::AcceptResult;
 use crate::attribution::{changed, cut};
-use crate::proposals::AcceptResult;
 use crate::{DocumentToolError, Result};
 
 impl PptxAgentPresentation {
@@ -25,10 +25,10 @@ impl PptxAgentPresentation {
         let initials = self.initials(&author, "")?;
         self.accept_by(id, |deck, engine| {
             let before = deck.snapshot()?;
-            deck.accept_proposal_commented(engine, |changes, after| {
+            let accepted = deck.accept_proposal_commented(engine, |changes, after| {
                 comments(changes, (&before, after), (&author, &initials), &date)
             })?;
-            Ok(())
+            Ok(accepted.applied)
         })
     }
 

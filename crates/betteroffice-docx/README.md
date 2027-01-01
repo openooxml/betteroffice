@@ -57,7 +57,10 @@ controls needs an `EditingDoc` session.
 PNG rendering is enabled by default. Set `default-features = false` to omit
 raster support, and enable font features separately if needed.
 
-`render_png` lays out the current document and renders a zero-based page.
+`render_png` renders a zero-based page of the current document. From the second
+picture on, the layout is kept for the next page, until the document, its fonts
+or `RenderOptions::fonts` change. With a `FontSource::Provider` every picture is
+laid out anew.
 `RenderOptions::default()` uses scale 1.0. Call `render_display_list_png` to
 render a display list returned by `layout` with unchanged dimensions.
 

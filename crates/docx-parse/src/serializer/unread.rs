@@ -100,17 +100,23 @@ pub fn holds_unwritten(xml: &str) -> bool {
     holds_change(xml) || !holds_passage(xml) && may_hold_unwritten(xml)
 }
 
-/// Whether the text of the paragraph `xml` lacks a part that a save can put back; `fields` as in
-/// [`given_back_in`].
+/// Whether the text of the paragraph `xml` lacks a part that a save can put back; `fields` and
+/// `passages` as in [`given_back_in`].
 #[doc(hidden)]
-pub fn leaves_out(xml: &str, fields: bool) -> bool {
-    (holds_change(xml) || link_holds_more(xml)) && given_back_in(xml, fields)
+pub fn leaves_out(xml: &str, fields: bool, passages: bool) -> bool {
+    let changed = holds_change(xml);
+    let lacks = || match fields && changed {
+        true => restore::leaves_out(xml),
+        false => changed || link_holds_more(xml),
+    };
+    given_back_in(xml, fields, passages) && lacks()
 }
 
 /// Whether a save puts something back into the edited paragraph `xml`. In a document one person has
-/// open, which reads `fields` inside changes, not where the paragraph has a tracked change.
-fn given_back_in(xml: &str, fields: bool) -> bool {
-    holds_unwritten(xml) && !(fields && holds_change(xml))
+/// open, which reads `fields` inside changes, not where the paragraph has a tracked change and its
+/// part holds `passages` only some may edit.
+fn given_back_in(xml: &str, fields: bool, passages: bool) -> bool {
+    holds_unwritten(xml) && !(fields && passages && holds_change(xml))
 }
 
 /// The written paragraphs that hold something of a line of `source` with a mark of a passage. Lines
@@ -210,11 +216,13 @@ pub(super) fn keep(
         })
         .collect();
     let fields = crate::xml::reads_fields_in_changes();
+    let holds_passages = holds_passage(source);
     let passages = beside_passages(source, &occurrences, &part.stayed);
     let lines: Vec<_> = (part.stayed.iter())
+        .filter(|stayed| !stayed.markers_only)
         .filter(|stayed| !kept.contains_key(&stayed.ordinal))
         .filter_map(|stayed| Some((paragraph(stayed.ordinal)?, stayed)))
-        .filter(|(line, _)| given_back_in(line, fields))
+        .filter(|(line, _)| given_back_in(line, fields, holds_passages))
         .collect();
     let known = recorded.inserted.len() == part.inserted.len();
     let written = |at| match at {
@@ -232,7 +240,7 @@ pub(super) fn keep(
         .collect();
     let beside = |from: u32, to: u32| parted.range(from..to).next().is_none();
     let count = occurrences.len() as u32;
-    let saved = fewer(lines).into_iter().find_map(|lines| {
+    let saved = fewer(lines, fields).into_iter().find_map(|lines| {
         let (mut kept, mut inserted) = (kept.clone(), HashMap::new());
         let bound = |xml: &str| bound(xml) == Some(true);
         drop_parted_fields(count, paragraph, beside, &mut kept);
@@ -311,6 +319,7 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
             kept.insert(*ordinal, line);
         }
     }
+    let fields = crate::xml::reads_fields_in_changes();
     let mut stands: HashMap<S13WrittenParagraph, Range<usize>> = HashMap::new();
     let (mut stayed, mut passages) = (Vec::new(), HashSet::new());
     if let Some(edited) = edited {
@@ -324,10 +333,11 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
         let free = |span: &Range<usize>| !spans.contains_key(&span.start);
         let own = own.chain(made);
         stands.extend(own.filter_map(|(at, id)| Some((at, span_of(id).filter(free)?))));
-        let fields = crate::xml::reads_fields_in_changes();
+        let holds_passages = holds_passage(source);
         let lines = (edited.stayed.iter())
+            .filter(|stayed| !stayed.markers_only)
             .filter_map(|stayed| Some((paragraph(stayed.ordinal)?, stayed)))
-            .filter(|(line, _)| given_back_in(line, fields));
+            .filter(|(line, _)| given_back_in(line, fields, holds_passages));
         stayed.extend(lines);
         passages = beside_passages(source, &occurrences, &edited.stayed);
     }
@@ -337,7 +347,7 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
         places.is_some_and(|(at, end)| end.checked_sub(*at) == Some((to - from) as usize))
     };
     let count = occurrences.len() as u32;
-    fewer(stayed).into_iter().find_map(|stayed| {
+    fewer(stayed, fields).into_iter().find_map(|stayed| {
         let mut kept = kept.clone();
         let bound = |line: &str| bound(line) == Some(true);
         drop_parted_fields(count, paragraph, beside, &mut kept);
@@ -369,14 +379,23 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
 
 type EditedLine<'x> = (&'x str, &'x S13StayedUnits);
 
-/// The `edited` lines to put something back into, fewer each time: all of them, those whose source
-/// holds no part of a field, and none.
-fn fewer(edited: Vec<EditedLine<'_>>) -> Vec<Vec<EditedLine<'_>>> {
-    let plain = edited.iter().copied();
-    let plain = plain.filter(|(source, _)| !source.contains("w:fldChar"));
-    let mut tries = vec![plain.collect(), Vec::new()];
+/// The `edited` lines to put something back into, fewer each time: all of them; those without a
+/// tracked change, in a document one person has open, which reads `fields` inside changes; those
+/// whose source holds no part of a field; none.
+fn fewer(edited: Vec<EditedLine<'_>>, fields: bool) -> Vec<Vec<EditedLine<'_>>> {
+    let of = |keep: &dyn Fn(&str) -> bool| {
+        let lines = edited.iter().copied();
+        lines.filter(|(source, _)| keep(source)).collect()
+    };
+    let mut tries = vec![of(&|source| !source.contains("w:fldChar")), Vec::new()];
+    if fields {
+        tries.insert(0, of(&|source| !holds_change(source)));
+    }
     tries.insert(0, edited);
-    tries.dedup_by_key(|lines| lines.len());
+    tries.dedup_by_key(|lines| {
+        let ordinals = lines.iter().map(|(_, stayed)| stayed.ordinal);
+        ordinals.collect::<Vec<_>>()
+    });
     tries
 }
 
@@ -1045,6 +1064,26 @@ mod tests {
     }
 
     #[test]
+    fn lines_without_a_change_are_tried_by_themselves_where_one_person_has_the_document_open() {
+        let sources = [change("ins", RUN), FIELD.to_owned()];
+        let stayed = [0, 1].map(|ordinal| S13StayedUnits {
+            ordinal,
+            ..Default::default()
+        });
+        for (fields, expected) in [
+            (true, &[&[0, 1][..], &[1], &[0], &[]][..]),
+            (false, &[&[0, 1], &[0], &[]]),
+        ] {
+            let lines = sources.iter().map(String::as_str).zip(&stayed).collect();
+            let tries = fewer(lines, fields).into_iter().map(|lines| {
+                let ordinals = lines.iter().map(|(_, stayed)| stayed.ordinal);
+                ordinals.collect::<Vec<_>>()
+            });
+            assert_eq!(tries.collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
     fn the_fields_of_random_lines_go_as_when_each_is_looked_for_anew() {
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut next = |below: u64| {
@@ -1423,7 +1462,7 @@ mod tests {
                 holds_unwritten(held) && may_hold_unwritten(&beside),
                 "{held}"
             );
-            assert!(!holds_unwritten(&beside) && !leaves_out(&beside, false));
+            assert!(!holds_unwritten(&beside) && !leaves_out(&beside, false, true));
         }
         for (held, more) in [("<w:ins w:id=\"1\"/>", true), ("<w:instrText/>", false)] {
             let field = format!("<w:fldSimple>{held}</w:fldSimple>");

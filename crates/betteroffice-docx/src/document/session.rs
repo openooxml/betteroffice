@@ -995,7 +995,7 @@ impl Document {
             self.session_checkpoint = Some(Arc::new((checkpoint, replica.base)));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
-            self.generation += 1;
+            self.changed();
             Ok(outcome)
         })
     }

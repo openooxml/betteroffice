@@ -70,6 +70,15 @@ for (const method of ['renderPng', 'exportStructured', 'exportMarkdown', 'printD
   });
 }
 
+test('fallback renderPng hands on the function that is told what it leaves out', async () => {
+  const renderPng = mock(async (_target: unknown, _options: unknown) => new Uint8Array());
+  const sync = { commands: createXlsxCommandController().store, flushPendingInput: async () => {},
+    handle: { renderPng, renderPngFonts: () => [] } } as unknown as XlsxEditorApi;
+  const onDiagnostic = () => {};
+  await createInThreadAsyncEditorApi(sync, false, () => {}).renderPng({ sheet: 0, range: 'A1' }, { scale: 2, onDiagnostic });
+  expect(renderPng.mock.calls[0]![1]).toEqual({ scale: 2, fonts: undefined, signal: undefined, onDiagnostic });
+});
+
 for (const method of ['encodeStateAsUpdate', 'applyUpdate'] as const) {
   test(`fallback collaboration ${method} captures bytes before delayed input`, async () => {
     let release!: () => void;

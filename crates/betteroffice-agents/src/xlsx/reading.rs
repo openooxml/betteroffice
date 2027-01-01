@@ -7,11 +7,11 @@ use betteroffice_xlsx::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::proposals::HeldCell;
 use super::{Anchor, XlsxAgentWorkbook, corners};
 use crate::reading::{Search, bounded, invalid, json_length, portion, utf16, window};
 use crate::{
-    DocumentToolError as Error, GrepOptions, GrepResult, Part, Portion, ReadOptions, Result,
-    TextWindow,
+    DocumentToolError as Error, GrepOptions, GrepResult, Part, Portion, Result, TextWindow,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +53,8 @@ pub struct SheetOutline {
 pub struct GrepMatch {
     #[serde(rename = "ref")]
     pub reference: String,
+    /// For an edit of `propose_cells`, until the workbook changes.
+    pub cell: String,
     pub sheet: String,
     pub a1: String,
     pub text: String,
@@ -70,12 +72,24 @@ pub enum ReadField {
     Value,
 }
 
+/// A window of one text of a cell, in UTF-16 units.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadOptions {
+    pub start: usize,
+    /// 4,000 when absent, at most 16,000.
+    pub length: Option<usize>,
+    pub field: ReadField,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadResult {
     pub version: String,
     #[serde(rename = "ref")]
     pub reference: String,
+    /// For an edit of `propose_cells`, until the workbook changes.
+    pub cell: String,
     pub sheet: String,
     pub a1: String,
     pub anchor: Anchor,
@@ -139,6 +153,14 @@ fn raw(value: &CellValue) -> Cow<'_, str> {
 }
 
 impl XlsxAgentWorkbook {
+    fn hold(&self, sheet: SheetId, cell: CellRef) -> String {
+        self.cells.hold(HeldCell {
+            version: self.workbook.version().to_string(),
+            sheet,
+            cell,
+        })
+    }
+
     pub(super) fn entries(&self) -> Result<Vec<SheetEntry>> {
         Ok(self.workbook.read_cells(&ReadRequest::default())??.sheets)
     }
@@ -238,12 +260,7 @@ impl XlsxAgentWorkbook {
             .ok_or_else(|| Error::new("LIMIT_EXCEEDED", "Cell was omitted from the read."))
     }
 
-    pub fn read(
-        &self,
-        reference: &str,
-        options: &ReadOptions,
-        field: ReadField,
-    ) -> Result<ReadResult> {
+    pub fn read(&self, reference: &str, options: &ReadOptions) -> Result<ReadResult> {
         let unknown = || Error::new("UNKNOWN_REF", "Use a cell ref from grep.");
         let (key, address) = reference.split_once('!').ok_or_else(unknown)?;
         let (id, sheet) = self.catalog().resolve(key).map_err(|_| unknown())?;
@@ -255,11 +272,17 @@ impl XlsxAgentWorkbook {
         let entry = &entries[id.0 as usize];
         worksheet(entry).map_err(|_| unknown())?;
         let cell = self.read_cell(entry, at)?;
+        let field = options.field;
         let text = match field {
-            ReadField::DisplayText => window(&cell.display_text, options)?,
-            ReadField::Formula => window(cell.formula.as_deref().unwrap_or_default(), options)?,
-            ReadField::Value => window(&raw(&cell.value), options)?,
+            ReadField::DisplayText => cell.display_text.as_str().into(),
+            ReadField::Formula => cell.formula.as_deref().unwrap_or_default().into(),
+            ReadField::Value => raw(&cell.value),
         };
+        let options = crate::ReadOptions {
+            start: options.start,
+            length: options.length,
+        };
+        let text = window(&text, &options)?;
         let format = self
             .workbook
             .selection_formatting(id, CellRange::new(at, at))?;
@@ -279,6 +302,7 @@ impl XlsxAgentWorkbook {
         Ok(ReadResult {
             version: self.workbook.version().to_string(),
             reference: reference.into(),
+            cell: self.hold(id, at),
             anchor: Anchor {
                 sheet: sheet.clone(),
                 range: cell.a1.clone(),
@@ -357,6 +381,7 @@ impl XlsxAgentWorkbook {
                 let a1 = at.to_a1();
                 Ok(GrepMatch {
                     reference: format!("{sheet}!{a1}"),
+                    cell: self.hold(SheetId(*i as u32), *at),
                     anchor: Anchor {
                         sheet: sheet.clone(),
                         range: a1.clone(),

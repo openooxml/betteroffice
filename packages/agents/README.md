@@ -201,7 +201,8 @@ beside a tracked run retains its existing behavior.
 ## Edits and references
 
 - References (`ref`, `match`, `revision`, `version`) belong to the open session. Reopening a file
-  creates new ones. Page, slide and paragraph numbers are one-based; text offsets are zero-based.
+  creates new ones. IDs of matches, cells, proposals and search cursors also name their document, and
+  another open document refuses them. Page, slide and paragraph numbers are one-based; text offsets are zero-based.
 - DOCX and PPTX search is literal and case-insensitive by default. XLSX `office_grep` searches
   displayed values case-sensitively.
 - A proposal holds up to `maxEdits` separate replacements (default 32) and is validated on a temporary copy before one

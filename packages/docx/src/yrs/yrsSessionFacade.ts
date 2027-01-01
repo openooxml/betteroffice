@@ -65,6 +65,7 @@ import type {
 import { decodeS9Envelope, decodeS9EnvelopeValue } from '../docx/rustParseFacade';
 import { decodeEncodedSelection } from './encodedSelection';
 import type { CollaborationTextInsertion, CollaborationUpdateOrigin } from '../collaboration/types';
+import { shapeJson, type DocxShapeProperties } from './shapeDraft';
 import type { DocxListStoriesResult } from './stories';
 import type {
   DocxEditRefusal,
@@ -1288,6 +1289,14 @@ export function wrapSession(
         at.story, at.paraId, at.offset, suggesting?.name, suggesting?.date
       )) as YrsReplaceReceipt);
     },
+    insertShape: (range, shape, suggesting) => {
+      const json = shapeJson(shape);
+      ensureUndo(range.story);
+      return mutate(() => JSON.parse(session.insert_shape(
+        range.story, range.start.paraId, range.start.offset, range.end.paraId, range.end.offset,
+        json, suggesting?.name, suggesting?.date
+      )) as YrsReplaceReceipt);
+    },
     deleteRange: (range, suggesting) => {
       ensureUndo(range.story);
       return mutate(
@@ -1489,6 +1498,23 @@ export function wrapSession(
         session.set_image_geometry_at(at.story, at.paraId, at.offset, JSON.stringify(geometry))
       );
     },
+    setShape: (target, change) => {
+      const json = shapeJson(change);
+      if ('id' in target) {
+        ensureUndo();
+        markDirty('all');
+        mutate(() => session.set_shape(target.id, json));
+        return;
+      }
+      ensureUndo(target.story);
+      mutate(() => session.set_shape_at(target.story, target.paraId, target.offset, json));
+    },
+    shapeProperties: (target) =>
+      JSON.parse(
+        'id' in target
+          ? session.shape_properties(target.id)
+          : session.shape_properties_at(target.story, target.paraId, target.offset)
+      ) as DocxShapeProperties,
     insertPageBreak: (at) => {
       ensureUndo(at.story);
       return mutate(() => {
@@ -1622,6 +1648,8 @@ export function wrapSession(
     storyIds: () => session.story_ids(),
     hasStory: (story) => !LONE_SURROGATE.test(story) && session.has_story(story),
     contentLocked: (story) => !LONE_SURROGATE.test(story) && session.content_locked(story),
+    openParts: ({ story, start, end }) =>
+      JSON.parse(session.open_parts(story, start.paraId, start.offset, end.paraId, end.offset)) as YrsStoryRange[],
     storyLength: (story) => session.story_len(story),
     storyChecksum: (story) => BigInt(session.story_checksum(story)),
     yrsBlocksForStory: (story, env = {}) => {

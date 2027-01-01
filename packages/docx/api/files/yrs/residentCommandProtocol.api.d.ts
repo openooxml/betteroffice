@@ -1,5 +1,6 @@
 // @betteroffice/docx declaration yrs/residentCommandProtocol.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
+import type { DocxShapeChange, ShapeDraft } from './shapeDraft';
 import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/protocol';
 import type { DocxEditRequest, DocxEditResult, DocxTextRange } from './edits';
 import type { DisplayListRect } from '../layout/render/displayListQueries';
@@ -498,6 +499,15 @@ export interface DocxCommandPayloads {
     insertImage: DocxSelectionIntent & {
         image: Readonly<Record<string, unknown>>;
     };
+    insertShape: DocxSelectionIntent & {
+        shape: ShapeDraft;
+    };
+    /** Changes the selected shape, or the one with a drawing ID. */
+    setShape: {
+        selection?: DocxCommandSelection;
+        id?: string;
+        change: DocxShapeChange;
+    };
     /** Adds an empty footnote at the end of the selection and puts the caret in it. */
     insertFootnote: DocxSelectionIntent;
     /** Removes the footnote the caret is in, or whose reference it touches. */
@@ -663,8 +673,15 @@ export interface DocxCommandPayloads {
     select: {
         selection: DocxCommandSelection;
         object?: undefined;
+        /** @internal The words a search found at that version: selected where the anchor stands now; the caret stays when they are not whole there. */
+        found?: {
+            text: string;
+            version: string;
+        };
     } | {
         selection?: undefined;
+        /** @internal */
+        found?: undefined;
         object: {
             handle: string;
             expectVersion: string;
@@ -853,6 +870,8 @@ export interface PreparedDocxCommand {
      * @internal
      */
     cellRanges?: YrsStoryRange[];
+    /** The command leaves out text that a content control locks. */
+    keepsLocked?: true;
     table?: DocxTableCommandTarget;
     paragraphChanges?: Array<{
         range: YrsStoryRange;
@@ -1004,7 +1023,7 @@ export interface DocxTypedText {
     /** The input time of every step since the text replaced a selection as its own undo step; emptying it undoes that step. */
     undoes?: number;
 }
-export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
+export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
 export type ResolvedDocxCommandSelection = {
     ok: true;
     selection: DocxCommandSelection;

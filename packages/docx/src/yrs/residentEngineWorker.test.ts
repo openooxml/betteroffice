@@ -6085,7 +6085,7 @@ describe('worker proposals during sliced completion', () => {
       const expected = main.searchText('paragraph').filter((hit) =>
         hit.story === 'body' || hit.story.startsWith('body:')
       ).map((hit) => ({
-        story: hit.story, paraId: hit.paraId, start: hit.start,
+        story: hit.story, paraId: hit.paraId, start: hit.start, text: hit.text,
         displayFrom: yrsLocToProjectedDisplayPosition(main, () => projection, {
           story: hit.story, paraId: hit.paraId, offset: hit.start,
         })!,

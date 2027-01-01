@@ -257,6 +257,19 @@ const suggesting = { name: 'Ben', date: '2026-02-01T00:00:00Z' };
 const edits = (editor: Editor, steps: unknown[]) => editor.send('applyEdits', { request: { expectVersion: editor.version(), steps } });
 const span = (editor: Editor, text: string) => ({ kind: 'range', view: 'accepted', ...editor.range(text) });
 
+/** What closing Find sends for the words it shows, read when they were found: the numbers alone where a unit is no letter. */
+async function shownByFind(editor: Editor, query: string) {
+  const version = editor.version();
+  const [hit] = editor.engine().searchText(query, { caseSensitive: true });
+  if (!hit) throw new Error(`${query} is not found`);
+  const { story, paraId, start, text } = hit;
+  const anchor = { story, paraId, offset: start }, focus = { story, paraId, offset: start + query.length };
+  const read = await editor.client().documentReadAt({ kind: 'stickyAnchors', locs: [anchor], words: [text], version } as never, version);
+  const [place] = (read as unknown as { value: ({ encoded: Uint8Array } | null)[] }).value;
+  if (!place) return { selection: { anchor, focus } };
+  return { selection: { anchor: { ...anchor, sticky: place.encoded }, focus }, found: { text, version } };
+}
+
 /** What a person or a program does between two typed words. The first group names what the file holds, the second what was made since it was opened. */
 const COMMANDS: Record<string, (editor: Editor) => Promise<unknown>> = {
   'a program sets the page': editor => edits(editor, [{ op: 'setSectionProperties', section: 'final', properties: { pageWidth: 11000 } }]),
@@ -368,6 +381,22 @@ const COMMANDS: Record<string, (editor: Editor) => Promise<unknown>> = {
     const [first, second] = editor.cells();
     await editor.send('selectTableCells', { target: 'row', cells: { anchor: first!.handle, head: second!.handle } });
     await editor.send('deleteBackward'); },
+  'the words Find showed typed over': async editor => {
+    await editor.send('select', await shownByFind(editor, 'cats'));
+    await editor.send('insertText', { text: 'dogs', selection: editor.selection() }); },
+  'the words Find showed typed over, moved meanwhile': async editor => {
+    const shown = await shownByFind(editor, 'cats');
+    await editor.caret('Second'); await editor.send('insertText', { text: 'ly', selection: editor.selection() });
+    await editor.send('select', shown); await editor.send('insertText', { text: 'dogs', selection: editor.selection() }); },
+  'typing on where the words Find showed are no longer whole': async editor => {
+    const shown = await shownByFind(editor, 'cats');
+    await editor.caret('about ca'); await editor.send('insertText', { text: 'r', selection: editor.selection() });
+    await editor.send('select', shown); await editor.send('insertText', { text: 'e', selection: editor.selection() }); },
+  'typing on beside what was selected, where the words Find showed are gone': async editor => {
+    await editor.select('First');
+    const shown = await shownByFind(editor, 'cats');
+    await edits(editor, [{ op: 'replaceText', target: span(editor, 'cats'), text: 'dogs' }]);
+    await editor.send('select', shown); await editor.send('insertText', { text: 'X', selection: editor.selection() }); },
   'an undo': editor => editor.send('undo'),
   'undo and redo': async editor => { await editor.send('undo'); await editor.send('redo'); },
 };
@@ -434,6 +463,103 @@ for (const checkpointed of [false, true]) {
     }, 30_000);
   }
 }
+
+/**
+ * The document with a page reference in a link: 'See page 1 again'. With `hiddenWords` the line is a table of contents that still
+ * shows 9, and what it names stands behind so many hidden words, on another page once they are shown.
+ */
+async function withPageReference(hiddenWords = 0): Promise<Uint8Array> {
+  const zip = await JSZip.loadAsync(sample);
+  const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const field = (code: string, shown: string) => `${mark('begin')}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>${mark('separate')}${shown}${mark('end')}`;
+  const line = (shown: string) => `${run('See ')}<w:hyperlink w:anchor="top">${run('page ')}${field('PAGEREF top \\h', run(shown))}${run(' again')}</w:hyperlink>`;
+  const body = (await zip.file('word/document.xml')!.async('string'))
+    .replace(run('First line'), `${run('First line')}${hiddenWords ? hidden('words '.repeat(hiddenWords)) : ''}`)
+    .replace(run('Second line about cats'), hiddenWords ? field('TOC \\h', line('9')) : line('1'))
+    .replace(run('Kept '), `<w:bookmarkStart w:id="20" w:name="top"/>${run('Kept ')}<w:bookmarkEnd w:id="20"/>`);
+  zip.file('word/document.xml', body);
+  return zip.generateAsync({ type: 'uint8array' });
+}
+
+test('a page number in a link that Find showed is where it was for the new worker, and what was typed behind it stays', async () => {
+  const editor = await openEditor(await withPageReference());
+  await editor.send('insertText', { text: 'BEFORE ' });
+  await editor.send('select', await shownByFind(editor, 'page 1'));
+  expect([editor.selection().anchor.offset, editor.selection().focus.offset]).toEqual([4, 10]);
+  await editor.send('formatSelection', { selection: editor.selection(), delta: { bold: true } });
+  await editor.caret('Last line');
+  await editor.send('insertText', { text: ' AFTER' });
+  const before = await contents(editor);
+  expect(await editor.kill()).toBe('recovered');
+  expect([editor.leftOut, sameAs(before, await contents(editor))]).toEqual([[], 'same']);
+}, 30_000);
+
+test('what was typed over a page number in a link stays when the next worker shows another number there', async () => {
+  const editor = await openEditor(await withPageReference(4_000));
+  await editor.send('refreshPageNumbers');
+  expect(editor.engine().searchText('page 1', { caseSensitive: true })).toHaveLength(1);
+  await editor.send('select', await shownByFind(editor, 'page 1'));
+  await editor.send('insertText', { text: 'X', selection: editor.selection() });
+  await editor.send('setRenderEnvironment', { themeColors: {}, showHiddenText: true });
+  const typed = editor.text();
+  expect(typed).toContain('\nX again\n');
+  expect(await editor.kill()).toBe('recovered');
+  expect(editor.text() === typed).toBe(true);
+  expect([editor.leftOut, editor.failures]).toEqual([[], []]);
+}, 30_000);
+
+/** Closes Find and types, and loses the worker before it answers either. */
+async function closedUnanswered(editor: Editor, shown: Awaited<ReturnType<typeof shownByFind>>) {
+  editor.faults.ends = { at: 'select', times: 1 };
+  act(() => { editor.press('select', shown); editor.press('insertText', { text: 'X' }); });
+  await waitFor(() => expect(editor.phases.at(-1)).toBe('recovered'), { timeout: 10_000 });
+  await editor.session.flush();
+}
+
+test('a page number in a link that Find showed is typed over, and not what was selected before, when the worker is lost before it answers', async () => {
+  const editor = await openEditor(await withPageReference());
+  await editor.select('First');
+  await closedUnanswered(editor, await shownByFind(editor, 'page 1'));
+  expect(editor.text()).toContain('First line\nSee X again\n');
+  expect([editor.leftOut, editor.failures]).toEqual([[], []]);
+}, 30_000);
+
+test('what was typed on words of Find that are gone when the worker is lost is told, and goes to no other place', async () => {
+  const editor = await openEditor(sample);
+  await editor.select('First');
+  const shown = await shownByFind(editor, 'cats');
+  await edits(editor, [{ op: 'replaceText', target: span(editor, 'cats'), text: 'dogs' }]);
+  await closedUnanswered(editor, shown);
+  await waitFor(() => expect(editor.leftOut).toEqual([['X', false]]), { timeout: 5_000 });
+  expect(editor.text()).toContain('First line\nSecond line about dogs\n');
+  expect(editor.failures).toEqual([]);
+}, 30_000);
+
+test('words of Find that are gone leave what was selected before untouched', async () => {
+  const editor = await openEditor(sample);
+  await COMMANDS['typing on beside what was selected, where the words Find showed are gone']!(editor);
+  expect(editor.text()).toContain('FirstX line\nSecond line about dogs\n');
+}, 30_000);
+
+/** When the worker is lost: with the letter answered, before the letter is sent, and with Find's words on their way. */
+const closings: Record<string, (editor: Editor, letter: () => unknown, close: () => unknown) => Promise<unknown>> = {
+  'while the worker restarts': async (editor, letter, close) => { letter(); await editor.session.flush(); await editor.killAnd(close); },
+  'behind a letter typed while the worker restarts': (editor, letter, close) => editor.killAnd(() => { letter(); close(); }),
+  'right before the worker is lost': async (editor, letter, close) => {
+    letter(); await editor.session.flush();
+    editor.faults.ends = { at: 'select', times: 1 };
+    act(() => { close(); });
+    await waitFor(() => expect(editor.phases.at(-1)).toBe('recovered'), { timeout: 10_000 });
+    await editor.session.flush(); },
+};
+for (const [name, course] of Object.entries(closings)) test(`the words Find showed are typed over when it is closed ${name}`, async () => {
+  const editor = await openEditor(sample);
+  const shown = await shownByFind(editor, 'cats');
+  await editor.caret('Second');
+  await course(editor, () => editor.press('insertText', { text: 's' }), () => { editor.press('select', shown); editor.press('insertText', { text: 'dogs' }); });
+  expect(editor.text()).toContain('Seconds line about dogs\n');
+  expect([editor.leftOut, editor.failures, editor.phases]).toEqual([[], [], ['recovering', 'recovered']]);
+}, 30_000);
 
 const firstCells = (editor: Editor) => editor.tables()[0]!.rows.map(({ cells }) => editor.engine().paragraphs(cells[0]!.story).map(({ text }) => text).join());
 const indent = (editor: Editor) => {
@@ -582,6 +708,32 @@ test('undo steps are the same again for commands without a time of their own', a
   expect(editor.leftOut).toEqual([]);
   await editor.send('undo');
   expect(editor.text()).not.toContain(' one');
+}, 30_000);
+
+for (const checkpointed of [false, true]) for (const undone of [0, 1, 2]) test(`Delete held over two line ends and ${undone} undone: the next worker has the same steps${checkpointed ? ', after a checkpoint' : ''}`, async () => {
+  const editor = await openEditor(sample);
+  if (checkpointed) {
+    await reachCheckpoint(editor);
+    await new Promise(resolve => setTimeout(resolve, 600));
+  }
+  await editor.caret('First line');
+  const texts = [editor.text()];
+  for (let press = 0; press < 'Second line about cats'.length + 2; press += 1) {
+    await editor.send('deleteForward', {}, 300_000 + press * 33);
+    if (press === 'Second line about cats'.length) texts.unshift(editor.text());
+  }
+  texts.unshift(editor.text());
+  expect(texts.map(text => text.split('\n').slice(0, 2))).toEqual([['First lineNoted', 'Kept added'], ['First line', 'Noted'], ['First line', 'Second line about cats']]);
+  const undo = async (step: number) => {
+    await editor.send('undo');
+    expect(editor.text()).toBe(texts[step]!);
+  };
+  for (let step = 1; step <= undone; step += 1) await undo(step);
+  const before = await contents(editor);
+  expect(await editor.kill()).toBe('recovered');
+  expect(sameAs(before, await contents(editor))).toBe('same');
+  expect(editor.leftOut).toEqual([]);
+  for (let step = undone + 1; step <= 2; step += 1) await undo(step);
 }, 30_000);
 
 test('a click that lands elsewhere is put where it was, and one that cannot be is told', async () => {

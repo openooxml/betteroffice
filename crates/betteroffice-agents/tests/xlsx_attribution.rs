@@ -97,7 +97,7 @@ fn parts(bytes: &[u8]) -> Parts {
 
 fn propose(book: &mut XlsxAgentWorkbook, author: &str, edits: &[(&str, &str, &str)]) -> String {
     let edits = edits.iter().map(|(sheet, cell, input)| CellEdit {
-        sheet: sheet.to_string(),
+        sheet: Some(sheet.to_string()),
         cell: cell.to_string(),
         input: input.to_string(),
     });

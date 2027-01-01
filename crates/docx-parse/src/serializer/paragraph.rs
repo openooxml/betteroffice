@@ -307,6 +307,9 @@ pub(super) struct Within {
     control: bool,
     revision: bool,
     spanning_result: bool,
+    /// In a part with passages only some may edit, where a formula in a link is not written: the
+    /// markers of a passage beside it have their places without it.
+    passages: bool,
 }
 
 impl Within {
@@ -314,7 +317,7 @@ impl Within {
         Self {
             control,
             revision,
-            spanning_result: false,
+            ..Self::default()
         }
     }
 
@@ -323,7 +326,14 @@ impl Within {
             control: context.in_control,
             revision: context.in_revision,
             spanning_result: context.in_spanning_result,
+            passages: context.holds_passages,
         }
+    }
+
+    /// Whether `child` is a formula a link writes, under the prefix the writer takes one with.
+    fn writes_formula(self, child: &InlineNode) -> bool {
+        !self.passages
+            && matches!(child, InlineNode::Math(math) if math.omml_xml.starts_with("<m:oMath"))
     }
 
     fn writes_structured_children(self, children: &[InlineNode]) -> bool {
@@ -331,6 +341,7 @@ impl Within {
             || (self.control && self.revision)
             || children.iter().any(|child| {
                 matches!(child, InlineNode::SimpleField(_))
+                    || self.writes_formula(child)
                     || child.has_tracked_control(false, self.revision)
             })
     }
@@ -353,7 +364,7 @@ pub(super) fn link_writes(child: &InlineNode, within: Within) -> bool {
         | InlineNode::BookmarkEnd(_)
         | InlineNode::RawXml(_) => true,
         InlineNode::InlineSdt(_) => child.has_tracked_control(false, within.revision),
-        _ => false,
+        _ => within.writes_formula(child),
     }
 }
 

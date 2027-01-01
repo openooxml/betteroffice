@@ -536,6 +536,43 @@ fn accepts_the_changes_in_a_range() {
 }
 
 #[test]
+fn accepts_words_and_an_equation_in_a_range() {
+    let by = r#"w:author="Ada" w:date="2026-01-01T00:00:00Z""#;
+    let equation = format!(
+        r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><w:ins w:id="42" {by}><m:t>x</m:t></w:ins></m:r></m:oMath>"#
+    );
+    let text = |words: &str| format!(r#"<w:r><w:t xml:space="preserve">{words}</w:t></w:r>"#);
+    let line = |id: u32, content: &str| format!(r#"<w:p w14:paraId="1A00004{id}">{content}</w:p>"#);
+    let words = format!(
+        r#"{}<w:ins w:id="41" {by}>{}</w:ins>"#,
+        text("One "),
+        text("two")
+    );
+    let range = ChangeTarget::Range(StoryRange::new("body", 0, 17));
+    let both = [text("See "), equation.clone(), text(" too")].concat();
+    let mut document =
+        Document::open(&package_with(&[line(1, &words), line(2, &both)].concat())).unwrap();
+    let receipt = document.accept_change(&range).unwrap();
+    assert_eq!(receipt.revision_ids.len(), 2, "{receipt:?}");
+    let xml = document_xml(&document.save().unwrap());
+    assert!(!xml.contains("<w:ins"), "{xml}");
+    assert!(xml.contains("<m:r><m:t>x</m:t></m:r></m:oMath>"), "{xml}");
+    assert!(xml.contains("See ") && xml.contains(" too"), "{xml}");
+
+    let link = [
+        text("See "),
+        format!(r#"<w:hyperlink w:anchor="a">{equation}</w:hyperlink>"#),
+        text(" too"),
+    ]
+    .concat();
+    let mut document =
+        Document::open(&package_with(&[line(1, &words), line(2, &link)].concat())).unwrap();
+    let _ = document.accept_change(&range);
+    let xml = document_xml(&document.save().unwrap());
+    assert!(xml.contains("<m:t>x</m:t>"), "{xml}");
+}
+
+#[test]
 fn a_batch_the_save_cannot_write_changes_nothing() {
     let source = package_with(&body().replace(TRACKED, ""));
     let mut document = Document::open(&source).unwrap();

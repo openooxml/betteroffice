@@ -1,0 +1,188 @@
+{
+  "file": "crates/betteroffice-xlsx/tests/fixtures/every-part.xlsx",
+  "calls": [
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Total"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!E1",
+            "sheet": "sheet:0",
+            "a1": "E1",
+            "text": "Total",
+            "length": 5,
+            "cell": "…1"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…2",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "15",
+          "story": "Lists"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:1!B2",
+            "sheet": "sheet:1",
+            "a1": "B2",
+            "text": "15",
+            "length": 2,
+            "cell": "…3"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…2",
+        "truncated": false
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/1/matches/0/ref"
+        },
+        {
+          "field": "formula"
+        }
+      ],
+      "answer": {
+        "ref": "sheet:1!B2",
+        "cell": "…4",
+        "sheet": "sheet:1",
+        "a1": "B2",
+        "version": "…2",
+        "value": {
+          "kind": "number",
+          "value": 15
+        },
+        "formula": "SUM(Sales[Total])",
+        "displayText": "15",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 15
+        },
+        "truncated": false,
+        "field": "formula",
+        "text": "SUM(Sales[Total])",
+        "start": 0,
+        "end": 17,
+        "length": 17,
+        "nextStart": null
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": {
+                "$": "/0/matches/0/cell"
+              },
+              "input": "Sum"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…5",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…2",
+        "changes": [
+          {
+            "ref": "sheet:0!E1",
+            "sheet": "sheet:0",
+            "a1": "E1",
+            "before": {
+              "a1": "E1",
+              "displayText": "Total",
+              "formula": null,
+              "value": {
+                "kind": "text",
+                "value": "Total"
+              }
+            },
+            "input": "Sum"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/3/id"
+        }
+      ],
+      "answer": {
+        "id": "…5",
+        "status": "accepted",
+        "receipt": {
+          "applied": true,
+          "version": "…6",
+          "changedSheets": 2,
+          "calculation": {
+            "changedCells": 0,
+            "cycleCells": 0,
+            "limitedCells": 0,
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/1/matches/0/ref"
+        },
+        {
+          "field": "formula"
+        }
+      ],
+      "answer": {
+        "ref": "sheet:1!B2",
+        "cell": "…7",
+        "sheet": "sheet:1",
+        "a1": "B2",
+        "version": "…6",
+        "value": {
+          "kind": "number",
+          "value": 15
+        },
+        "formula": "SUM(Sales[Sum])",
+        "displayText": "15",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 15
+        },
+        "truncated": false,
+        "field": "formula",
+        "text": "SUM(Sales[Sum])",
+        "start": 0,
+        "end": 15,
+        "length": 15,
+        "nextStart": null
+      }
+    }
+  ]
+}

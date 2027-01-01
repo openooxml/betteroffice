@@ -4,6 +4,7 @@ use betteroffice_pptx::Presentation;
 
 use crate::Result;
 use crate::checkpoint::Checkpoints;
+use crate::handles::Handles;
 
 mod anchor;
 mod attribution;
@@ -35,6 +36,7 @@ pub use reading::*;
 pub struct PptxAgentPresentation {
     checkpoints: Checkpoints<checkpoint::State>,
     marks: Mutex<comments::Marks>,
+    matches: Handles<proposals::Found>,
     presentation: Presentation,
     proposals: crate::proposals::Store<ProposalChange>,
     reading: Mutex<reading::Cache>,
@@ -53,6 +55,7 @@ pub fn attach_pptx(presentation: Presentation) -> PptxAgentPresentation {
     PptxAgentPresentation {
         checkpoints: Default::default(),
         marks: Default::default(),
+        matches: Handles::of_one_document("match"),
         presentation,
         proposals: Default::default(),
         reading: Default::default(),

@@ -1,0 +1,1048 @@
+{
+  "file": "packages/xlsx/test-fixtures/sample.xlsx",
+  "calls": [
+    {
+      "method": "outline",
+      "with": [
+        {}
+      ],
+      "answer": {
+        "version": "…1",
+        "items": [
+          {
+            "sheetId": "sheet:0",
+            "autoFilter": null,
+            "name": "Budget",
+            "index": 0,
+            "kind": "worksheet",
+            "editable": true,
+            "visibility": "visible",
+            "usedRange": "A1:D62",
+            "dimensions": {
+              "rows": 62,
+              "columns": 4,
+              "width": 494,
+              "height": 1260
+            },
+            "tables": [],
+            "tableCount": 0,
+            "metadataTruncated": false,
+            "nextTableOffset": null
+          },
+          {
+            "sheetId": "sheet:1",
+            "autoFilter": null,
+            "name": "Summary",
+            "index": 1,
+            "kind": "worksheet",
+            "editable": true,
+            "visibility": "visible",
+            "usedRange": "A1:B2",
+            "dimensions": {
+              "rows": 2,
+              "columns": 2,
+              "width": 192,
+              "height": 60
+            },
+            "tables": [],
+            "tableCount": 0,
+            "metadataTruncated": false,
+            "nextTableOffset": null
+          },
+          {
+            "sheetId": "sheet:2",
+            "autoFilter": null,
+            "name": "Styled",
+            "index": 2,
+            "kind": "worksheet",
+            "editable": true,
+            "visibility": "visible",
+            "usedRange": "A1:D4",
+            "dimensions": {
+              "rows": 4,
+              "columns": 4,
+              "width": 354,
+              "height": 100
+            },
+            "tables": [],
+            "tableCount": 0,
+            "metadataTruncated": false,
+            "nextTableOffset": null
+          }
+        ],
+        "total": 3,
+        "nextOffset": null,
+        "definedNames": [],
+        "definedNameCount": 0,
+        "nextNameOffset": null,
+        "metadataTruncated": false
+      }
+    },
+    {
+      "method": "outline",
+      "with": [
+        {
+          "offset": 1,
+          "limit": 1
+        }
+      ],
+      "answer": {
+        "version": "…1",
+        "items": [
+          {
+            "sheetId": "sheet:1",
+            "autoFilter": null,
+            "name": "Summary",
+            "index": 1,
+            "kind": "worksheet",
+            "editable": true,
+            "visibility": "visible",
+            "usedRange": "A1:B2",
+            "dimensions": {
+              "rows": 2,
+              "columns": 2,
+              "width": 192,
+              "height": 60
+            },
+            "tables": [],
+            "tableCount": 0,
+            "metadataTruncated": false,
+            "nextTableOffset": null
+          }
+        ],
+        "total": 3,
+        "nextOffset": 2,
+        "definedNames": [],
+        "definedNameCount": 0,
+        "nextNameOffset": null,
+        "metadataTruncated": false
+      }
+    },
+    {
+      "method": "outline",
+      "with": [
+        {
+          "sheet": "Summary"
+        }
+      ],
+      "answer": {
+        "version": "…1",
+        "items": [
+          {
+            "sheetId": "sheet:1",
+            "autoFilter": null,
+            "name": "Summary",
+            "index": 1,
+            "kind": "worksheet",
+            "editable": true,
+            "visibility": "visible",
+            "usedRange": "A1:B2",
+            "dimensions": {
+              "rows": 2,
+              "columns": 2,
+              "width": 192,
+              "height": 60
+            },
+            "tables": [],
+            "tableCount": 0,
+            "metadataTruncated": false,
+            "nextTableOffset": null
+          }
+        ],
+        "total": 1,
+        "nextOffset": null,
+        "definedNames": [],
+        "definedNameCount": 0,
+        "nextNameOffset": null,
+        "metadataTruncated": false
+      }
+    },
+    {
+      "method": "outline",
+      "with": [
+        {
+          "sheet": "Nowhere"
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_SHEET",
+        "details": {
+          "sheets": [
+            {
+              "sheetId": "sheet:0",
+              "name": "Budget"
+            },
+            {
+              "sheetId": "sheet:1",
+              "name": "Summary"
+            },
+            {
+              "sheetId": "sheet:2",
+              "name": "Styled"
+            }
+          ],
+          "total": 3
+        }
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Line item 1",
+          "limit": 4
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!A3",
+            "sheet": "sheet:0",
+            "a1": "A3",
+            "text": "Line item 1",
+            "length": 11,
+            "cell": "…2"
+          },
+          {
+            "ref": "sheet:0!A12",
+            "sheet": "sheet:0",
+            "a1": "A12",
+            "text": "Line item 10",
+            "length": 12,
+            "cell": "…3"
+          },
+          {
+            "ref": "sheet:0!A13",
+            "sheet": "sheet:0",
+            "a1": "A13",
+            "text": "Line item 11",
+            "length": 12,
+            "cell": "…4"
+          },
+          {
+            "ref": "sheet:0!A14",
+            "sheet": "sheet:0",
+            "a1": "A14",
+            "text": "Line item 12",
+            "length": 12,
+            "cell": "…5"
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Line item 1",
+          "limit": 4,
+          "cursor": {
+            "$": "/4/nextCursor"
+          }
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!A15",
+            "sheet": "sheet:0",
+            "a1": "A15",
+            "text": "Line item 13",
+            "length": 12,
+            "cell": "…6"
+          },
+          {
+            "ref": "sheet:0!A16",
+            "sheet": "sheet:0",
+            "a1": "A16",
+            "text": "Line item 14",
+            "length": 12,
+            "cell": "…7"
+          },
+          {
+            "ref": "sheet:0!A17",
+            "sheet": "sheet:0",
+            "a1": "A17",
+            "text": "Line item 15",
+            "length": 12,
+            "cell": "…8"
+          },
+          {
+            "ref": "sheet:0!A18",
+            "sheet": "sheet:0",
+            "a1": "A18",
+            "text": "Line item 16",
+            "length": 12,
+            "cell": "…9"
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "157",
+          "story": "sheet:0"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!D3",
+            "sheet": "sheet:0",
+            "a1": "D3",
+            "text": "157",
+            "length": 3,
+            "cell": "…10"
+          },
+          {
+            "ref": "sheet:0!C5",
+            "sheet": "sheet:0",
+            "a1": "C5",
+            "text": "157",
+            "length": 3,
+            "cell": "…11"
+          },
+          {
+            "ref": "sheet:0!D23",
+            "sheet": "sheet:0",
+            "a1": "D23",
+            "text": "3157",
+            "length": 4,
+            "cell": "…12"
+          },
+          {
+            "ref": "sheet:0!C25",
+            "sheet": "sheet:0",
+            "a1": "C25",
+            "text": "1157",
+            "length": 4,
+            "cell": "…13"
+          },
+          {
+            "ref": "sheet:0!D43",
+            "sheet": "sheet:0",
+            "a1": "D43",
+            "text": "6157",
+            "length": 4,
+            "cell": "…14"
+          },
+          {
+            "ref": "sheet:0!C45",
+            "sheet": "sheet:0",
+            "a1": "C45",
+            "text": "2157",
+            "length": 4,
+            "cell": "…15"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "line item 1"
+        }
+      ],
+      "answer": {
+        "matches": [],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Budget",
+          "story": "nowhere"
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_SHEET",
+        "details": {
+          "sheets": [
+            {
+              "sheetId": "sheet:0",
+              "name": "Budget"
+            },
+            {
+              "sheetId": "sheet:1",
+              "name": "Summary"
+            },
+            {
+              "sheetId": "sheet:2",
+              "name": "Styled"
+            }
+          ],
+          "total": 3
+        }
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/6/matches/0/ref"
+        },
+        {}
+      ],
+      "answer": {
+        "ref": "sheet:0!D3",
+        "cell": "…16",
+        "sheet": "sheet:0",
+        "a1": "D3",
+        "version": "…1",
+        "value": {
+          "kind": "number",
+          "value": 157
+        },
+        "formula": "B3+C3",
+        "displayText": "157",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 157
+        },
+        "truncated": false,
+        "field": "displayText",
+        "text": "157",
+        "start": 0,
+        "end": 3,
+        "length": 3,
+        "nextStart": null
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/6/matches/0/ref"
+        },
+        {
+          "field": "formula"
+        }
+      ],
+      "answer": {
+        "ref": "sheet:0!D3",
+        "cell": "…17",
+        "sheet": "sheet:0",
+        "a1": "D3",
+        "version": "…1",
+        "value": {
+          "kind": "number",
+          "value": 157
+        },
+        "formula": "B3+C3",
+        "displayText": "157",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 157
+        },
+        "truncated": false,
+        "field": "formula",
+        "text": "B3+C3",
+        "start": 0,
+        "end": 5,
+        "length": 5,
+        "nextStart": null
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/6/matches/0/ref"
+        },
+        {
+          "field": "value",
+          "start": 1,
+          "length": 1
+        }
+      ],
+      "answer": {
+        "ref": "sheet:0!D3",
+        "cell": "…18",
+        "sheet": "sheet:0",
+        "a1": "D3",
+        "version": "…1",
+        "value": {
+          "kind": "number",
+          "value": 157
+        },
+        "formula": "B3+C3",
+        "displayText": "157",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 157
+        },
+        "truncated": false,
+        "field": "value",
+        "text": "5",
+        "start": 1,
+        "end": 2,
+        "length": 3,
+        "nextStart": 2
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_REF"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "100",
+          "story": "sheet:0",
+          "limit": 1
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!B3",
+            "sheet": "sheet:0",
+            "a1": "B3",
+            "text": "100",
+            "length": 3,
+            "cell": "…19"
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "note": "Dearer",
+          "edits": [
+            {
+              "cell": {
+                "$": "/13/matches/0/cell"
+              },
+              "input": "150"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…20",
+        "author": "Ann Lee",
+        "note": "Dearer",
+        "status": "pending",
+        "version": "…1",
+        "changes": [
+          {
+            "ref": "sheet:0!B3",
+            "sheet": "sheet:0",
+            "a1": "B3",
+            "before": {
+              "a1": "B3",
+              "displayText": "100",
+              "formula": null,
+              "value": {
+                "kind": "number",
+                "value": 100
+              }
+            },
+            "input": "150"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…20",
+          "author": "Ann Lee",
+          "note": "Dearer",
+          "status": "pending",
+          "changes": 1,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "method": "review",
+      "with": [
+        {
+          "$": "/14/id"
+        }
+      ],
+      "answer": {
+        "id": "…20",
+        "author": "Ann Lee",
+        "note": "Dearer",
+        "status": "pending",
+        "version": "…1",
+        "changes": [
+          {
+            "ref": "sheet:0!B3",
+            "sheet": "sheet:0",
+            "a1": "B3",
+            "before": {
+              "a1": "B3",
+              "displayText": "100",
+              "formula": null,
+              "value": {
+                "kind": "number",
+                "value": 100
+              }
+            },
+            "input": "150"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/14/id"
+        }
+      ],
+      "answer": {
+        "id": "…20",
+        "status": "accepted",
+        "receipt": {
+          "applied": true,
+          "version": "…21",
+          "changedSheets": 1,
+          "calculation": {
+            "changedCells": 1,
+            "cycleCells": 0,
+            "limitedCells": 0,
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…20",
+          "author": "Ann Lee",
+          "note": "Dearer",
+          "status": "accepted",
+          "changes": 1,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "method": "reject",
+      "with": [
+        {
+          "$": "/14/id"
+        }
+      ],
+      "answer": {
+        "refused": "PROPOSAL_CLOSED"
+      }
+    },
+    {
+      "method": "review",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_PROPOSAL"
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/6/matches/0/ref"
+        },
+        {}
+      ],
+      "answer": {
+        "ref": "sheet:0!D3",
+        "cell": "…22",
+        "sheet": "sheet:0",
+        "a1": "D3",
+        "version": "…21",
+        "value": {
+          "kind": "number",
+          "value": 207
+        },
+        "formula": "B3+C3",
+        "displayText": "207",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 207
+        },
+        "truncated": false,
+        "field": "displayText",
+        "text": "207",
+        "start": 0,
+        "end": 3,
+        "length": 3,
+        "nextStart": null
+      }
+    },
+    {
+      "method": "discard",
+      "with": [
+        {
+          "$": "/14/id"
+        }
+      ],
+      "answer": null
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": []
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": {
+                "$": "/21/cell"
+              },
+              "input": "=B3*2"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…23",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…21",
+        "changes": [
+          {
+            "ref": "sheet:0!D3",
+            "sheet": "sheet:0",
+            "a1": "D3",
+            "before": {
+              "a1": "D3",
+              "displayText": "207",
+              "formula": "B3+C3",
+              "value": {
+                "kind": "number",
+                "value": 207
+              }
+            },
+            "input": "=B3*2"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "reject",
+      "with": [
+        {
+          "$": "/24/id"
+        }
+      ],
+      "answer": {
+        "id": "…23",
+        "status": "rejected"
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": {
+                "$": "/13/matches/0/cell"
+              },
+              "input": "1"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "STALE_TARGET"
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": "nowhere",
+              "input": "1"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_CELL"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Line item 3",
+          "limit": 1
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!A5",
+            "sheet": "sheet:0",
+            "a1": "A5",
+            "text": "Line item 3",
+            "length": 11,
+            "cell": "…24"
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…21",
+        "truncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "300",
+          "story": "sheet:0",
+          "limit": 1
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!B5",
+            "sheet": "sheet:0",
+            "a1": "B5",
+            "text": "300",
+            "length": 3,
+            "cell": "…25"
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…21",
+        "truncated": false
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": {
+                "$": "/28/matches/0/cell"
+              },
+              "input": "=B5*2"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…26",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…21",
+        "changes": [
+          {
+            "ref": "sheet:0!A5",
+            "sheet": "sheet:0",
+            "a1": "A5",
+            "before": {
+              "a1": "A5",
+              "displayText": "Line item 3",
+              "formula": null,
+              "value": {
+                "kind": "text",
+                "value": "Line item 3"
+              }
+            },
+            "input": "=B5*2"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": {
+                "$": "/29/matches/0/cell"
+              },
+              "input": "310"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…27",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…21",
+        "changes": [
+          {
+            "ref": "sheet:0!B5",
+            "sheet": "sheet:0",
+            "a1": "B5",
+            "before": {
+              "a1": "B5",
+              "displayText": "300",
+              "formula": null,
+              "value": {
+                "kind": "number",
+                "value": 300
+              }
+            },
+            "input": "310"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/31/id"
+        }
+      ],
+      "answer": {
+        "id": "…27",
+        "status": "accepted",
+        "receipt": {
+          "applied": true,
+          "version": "…28",
+          "changedSheets": 1,
+          "calculation": {
+            "changedCells": 1,
+            "cycleCells": 0,
+            "limitedCells": 0,
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…23",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "rejected",
+          "changes": 1,
+          "stale": false
+        },
+        {
+          "id": "…26",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "pending",
+          "changes": 1,
+          "stale": true
+        },
+        {
+          "id": "…27",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "accepted",
+          "changes": 1,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "method": "review",
+      "with": [
+        {
+          "$": "/30/id"
+        }
+      ],
+      "answer": {
+        "id": "…26",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…21",
+        "changes": [
+          {
+            "ref": "sheet:0!A5",
+            "sheet": "sheet:0",
+            "a1": "A5",
+            "before": {
+              "a1": "A5",
+              "displayText": "Line item 3",
+              "formula": null,
+              "value": {
+                "kind": "text",
+                "value": "Line item 3"
+              }
+            },
+            "input": "=B5*2"
+          }
+        ],
+        "stale": true
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/30/id"
+        }
+      ],
+      "answer": {
+        "refused": "STALE_TARGET"
+      }
+    }
+  ]
+}

@@ -19,9 +19,9 @@ use docx_edit::structured::{
     export_package_markdown, export_package_structured,
 };
 use docx_edit::{
-    EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
+    EditCtx, EditingDoc, OpError, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
     SegmentContent, SessionCheckpoint, SpliceAnchor, StoryRange, StorySegment,
-    seed_from_docx_with_generation_and_limits,
+    control_locks_contents, seed_from_docx_with_generation_and_limits,
 };
 use docx_layout::types::Input as LayoutInput;
 use docx_parse::block::BlockContent;
@@ -107,6 +107,8 @@ pub struct Document {
     pub(crate) font_manager: Arc<FontManager>,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
+    #[cfg(feature = "raster")]
+    pub(crate) kept_layouts: Mutex<crate::kept_layout::KeptLayouts>,
 }
 
 #[derive(Clone)]
@@ -252,6 +254,8 @@ impl Document {
                 font_manager: Arc::new(font_manager),
                 #[cfg(feature = "raster")]
                 images: crate::render::ImageRegistry::default(),
+                #[cfg(feature = "raster")]
+                kept_layouts: Mutex::default(),
             };
             let mut document = document;
             document.version_nonce = session::version_nonce(&document.seed);
@@ -281,7 +285,7 @@ impl Document {
         }
         self.dirty = Dirty::ModelChanged;
         self.client_id = None;
-        self.generation += 1;
+        self.changed();
         self.nesting_depth = self
             .nesting_depth
             .max(docx_parse::nesting::MAX_NESTING_CEILING);
@@ -327,6 +331,8 @@ impl Document {
             font_manager: Arc::clone(&self.font_manager),
             #[cfg(feature = "raster")]
             images: self.images.fork(),
+            #[cfg(feature = "raster")]
+            kept_layouts: Mutex::default(),
         })
     }
 
@@ -347,6 +353,15 @@ impl Document {
 
     pub fn into_model(mut self) -> DocumentModel {
         self.model.0.take().unwrap()
+    }
+
+    /// Moves the document on to its next version and lets go of what was laid out before.
+    pub(crate) fn changed(&mut self) {
+        self.generation += 1;
+        #[cfg(feature = "raster")]
+        {
+            self.kept_layouts = Mutex::default();
+        }
     }
 
     /// Whether the model is unchanged since an open under the default limits.
@@ -521,6 +536,9 @@ impl Document {
                 }
                 (Err(error), _) => return Err(error),
                 (Ok(paragraph), _) => {
+                    if content_locked(&self.model.body.content, locator, false) == Some(true) {
+                        return Err(OpError::LockedSdt.into());
+                    }
                     if let Some(ordinal) = paragraph.source_ordinal
                         && get_paragraph_text(paragraph) != text
                         && self.tracked_mark_ordinals()?.contains(&ordinal)
@@ -539,7 +557,7 @@ impl Document {
             if self.dirty == Dirty::Clean {
                 self.dirty = Dirty::LoggedEdits;
             }
-            self.generation += 1;
+            self.changed();
             self.authored_ids
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
             let mirrored = match (&mut self.session_baseline, replacement.source_ordinal) {
@@ -1445,6 +1463,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                 table_patches: part.table_patches,
                 format_only: part.format_only,
                 stayed: part.stayed,
+                breaks: part.breaks,
             })
             .collect(),
         whole_parts: plan
@@ -1728,6 +1747,25 @@ fn collect_paragraphs<'a>(blocks: &'a [BlockContent], output: &mut Vec<&'a Parag
             BlockContent::RawXml(_) => {}
         }
     }
+}
+
+/// Whether the nearest content control around the paragraph at `locator` locks its contents,
+/// `around` for one that lies in none of these.
+fn content_locked(blocks: &[BlockContent], locator: Locator<'_>, around: bool) -> Option<bool> {
+    blocks.iter().find_map(|block| match block {
+        BlockContent::Paragraph(paragraph) => locator.matches(paragraph).then_some(around),
+        BlockContent::Table(table) => table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .find_map(|cell| content_locked(&cell.content, locator, around)),
+        BlockContent::BlockSdt(control) => {
+            let item = control.properties.repeating_section_item == Some(true);
+            let locked = control_locks_contents(control.properties.lock.as_deref(), item);
+            content_locked(&control.content, locator, locked.unwrap_or(around))
+        }
+        BlockContent::RawXml(_) => None,
+    })
 }
 
 fn collect_tables<'a>(blocks: &'a [BlockContent], output: &mut Vec<&'a Table>) {

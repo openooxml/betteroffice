@@ -1,6 +1,7 @@
 import { metafileImageBytes } from '../render/browserImage';
 import { transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
+import { mixedLetters } from '../../../../shared/pptxLineLetters';
 import { graphemeBoundaries } from '../../../../shared/textSelection';
 import type { ShapeRect, SlideDisplayList, SlidePrimitive } from '../types';
 import {
@@ -38,6 +39,7 @@ function normalizeCaretStops(primitives: SlidePrimitive[]): void {
         const stops = [...line.caretStops].sort((left, right) => left.position - right.position);
         while (boundaryIndex < boundaries.length && boundaries[boundaryIndex]! < line.start) boundaryIndex++;
         const normalized: typeof stops = [];
+        const letters = mixedLetters(line);
         let stopIndex = 0;
         for (let index = boundaryIndex; index < boundaries.length && boundaries[index]! <= line.end; index++) {
           const position = boundaries[index]!;
@@ -45,8 +47,11 @@ function normalizeCaretStops(primitives: SlidePrimitive[]): void {
           const after = stops[stopIndex];
           const before = stops[stopIndex - 1];
           if (after?.position === position) normalized.push(after);
-          else if (before && after) normalized.push({ position,
-            x: before.x + (after.x - before.x) * (position - before.position) / (after.position - before.position) });
+          else if (before && after) {
+            const letter = letters?.find(({ start }) => start === before.position);
+            const [from, to] = letter ? (letter.rtl ? [letter.right, letter.left] : [letter.left, letter.right]) : [before.x, after.x];
+            normalized.push({ position, x: from + (to - from) * (position - before.position) / (after.position - before.position) });
+          }
         }
         line.caretStops = normalized;
       }
