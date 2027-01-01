@@ -3934,15 +3934,9 @@ fn check_first_line_after_clear(deltas: &[ParaAttrDelta]) {
             let attrs = &reopened[0].properties;
             assert!(!attrs.contains_key("numPr"));
             assert_eq!(number(attrs.get("indentLeft")), Some(720.0));
-            if retain_original {
-                assert!(!xml.contains("<w:ind "), "{writer} {xml}");
-                assert_eq!(number(attrs.get("indentFirstLine")), Some(-360.0));
-                assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(true)));
-            } else {
-                assert!(xml.contains(r#"w:firstLine="180""#), "{writer} {xml}");
-                assert_eq!(number(attrs.get("indentFirstLine")), Some(180.0));
-                assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(false)));
-            }
+            assert!(xml.contains(r#"w:firstLine="180""#), "{writer} {xml}");
+            assert_eq!(number(attrs.get("indentFirstLine")), Some(180.0));
+            assert_eq!(attrs.get("hangingIndent"), Some(&Any::Bool(false)));
         }
     }
 }
