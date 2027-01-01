@@ -339,6 +339,35 @@ impl BoundedReader<'_> {
         self.position = end;
         Ok(value)
     }
+
+    fn stored_bytes(&mut self) -> SnapshotResult<StoredBytes> {
+        let key = (self.position, std::any::TypeId::of::<StoredBytes>());
+        let (offset, end, mut value) = if let Some(value) = self.state.pending.remove(&key) {
+            *value
+                .downcast::<(usize, usize, Vec<u8>)>()
+                .map_err(|_| SnapshotError::new("authority base bytes cursor has the wrong type"))?
+        } else {
+            let length = self.atomic::<usize>()?;
+            if length > self.payload.len() - self.position {
+                return Err(SnapshotError::new("authority base bytes are truncated"));
+            }
+            let end = self.position + length;
+            (self.position, end, Vec::with_capacity(length))
+        };
+        let limit = end.min(offset.saturating_add(self.remaining));
+        value.extend_from_slice(&self.payload[offset..limit]);
+        self.remaining -= limit - offset;
+        #[cfg(test)]
+        crate::snapshot::step::allocate(limit - offset);
+        if limit != end {
+            self.state
+                .pending
+                .insert(key, Box::new((limit, end, value)));
+            return Self::pending();
+        }
+        self.position = end;
+        Ok(StoredBytes(value))
+    }
 }
 
 macro_rules! primitive_codec {
@@ -431,6 +460,23 @@ impl Codec for String {
 
     fn read_bounded(r: &mut BoundedReader<'_>) -> SnapshotResult<Self> {
         r.string()
+    }
+}
+
+/// Bytes with a form of their own, read in as many steps as they need.
+pub(crate) struct StoredBytes(pub(crate) Vec<u8>);
+
+impl Codec for StoredBytes {
+    fn write(&self, w: &mut Writer) {
+        w.bytes(&self.0);
+    }
+
+    fn read(r: &mut Reader<'_>) -> SnapshotResult<Self> {
+        Ok(Self(r.bytes()?.to_vec()))
+    }
+
+    fn read_bounded(r: &mut BoundedReader<'_>) -> SnapshotResult<Self> {
+        r.stored_bytes()
     }
 }
 
