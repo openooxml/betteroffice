@@ -35,7 +35,6 @@ export const pptxExtras = {
   members: {
     PptxRenderer: {
       registerDefaultFonts: { reason: 'registers the bundled faces the native rasterizer needs for a slide', backs: 'renderPng' },
-      exportPdf: { reason: 'writes slide layouts with the native PDF painter', backs: 'exportPdf' },
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
     },
   },
@@ -57,7 +56,6 @@ export const docxExtras = {
     EditSession: {
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
       renderPngTargetReport: { reason: 'renderPngTarget plus the pictures it drew as placeholders, for the native PNG diagnostics', backs: 'renderPng' },
-      exportPdf: { reason: 'paints pages to PDF in the native PdfPainter instead of the wasm canvas path', backs: 'exportPdf' },
     },
   },
 } satisfies ExtraReasons<DocxNativeExtras>;

@@ -531,6 +531,43 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Display-list JSON in, vector PDF report out: `{ bytes, warnings }`.
+    #[wasm_bindgen(js_name = exportPdf)]
+    pub fn export_pdf(
+        &self,
+        display_list_json: &str,
+        options_json: &str,
+    ) -> Result<JsValue, JsValue> {
+        let export = self
+            .core
+            .export_pdf(display_list_json, options_json)
+            .map_err(|message| JsValue::from_str(&message))?;
+        let warnings = js_sys::Array::new();
+        for warning in &export.warnings {
+            let page = match warning.page {
+                Some(page) => JsValue::from_f64(page as f64),
+                None => JsValue::NULL,
+            };
+            let name = match &warning.name {
+                Some(name) => JsValue::from_str(name),
+                None => JsValue::NULL,
+            };
+            let entry = js_sys::Object::new();
+            js_sys::Reflect::set(&entry, &"page".into(), &page)?;
+            js_sys::Reflect::set(&entry, &"kind".into(), &JsValue::from_str(warning.kind))?;
+            js_sys::Reflect::set(&entry, &"name".into(), &name)?;
+            warnings.push(&entry);
+        }
+        let object = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &object,
+            &"bytes".into(),
+            &js_sys::Uint8Array::from(export.bytes.as_slice()),
+        )?;
+        js_sys::Reflect::set(&object, &"warnings".into(), &warnings)?;
+        Ok(object.into())
+    }
+
     /// Display-only input JSON in, one binary `FrameDelta` v1 out (exposed as
     /// a transferable `Uint8Array`). `expected_frame_epoch` is the epoch of the
     /// frame the caller currently holds; pass `0` for the first frame. A

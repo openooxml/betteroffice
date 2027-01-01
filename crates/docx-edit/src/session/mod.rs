@@ -29,6 +29,8 @@ mod json;
 mod layout;
 mod metadata;
 mod open;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod raw;
 mod reads;
 mod review;

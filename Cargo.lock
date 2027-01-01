@@ -157,6 +157,7 @@ dependencies = [
  "betteroffice-ooxml-diff",
  "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-font-preflight",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "foldhash",
@@ -1754,7 +1755,9 @@ dependencies = [
  "betteroffice-fonts",
  "betteroffice-pptx-edit",
  "betteroffice-pptx-engine",
+ "betteroffice-pptx-render",
  "js-sys",
+ "serde_json",
  "wasm-bindgen",
 ]
 

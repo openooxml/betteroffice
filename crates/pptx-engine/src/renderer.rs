@@ -235,7 +235,6 @@ impl Renderer {
         result
     }
 
-    #[cfg(feature = "raster")]
     pub fn layout_for_export(
         &mut self,
         session: &pptx_edit::DeckSession,

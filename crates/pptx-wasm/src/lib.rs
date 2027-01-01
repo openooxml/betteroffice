@@ -1,5 +1,9 @@
 //! PPTX display-list wasm boundary.
 
+use pptx_render::RenderError;
+use pptx_render::pdf::{
+    PdfExportError, PdfOptions, PdfWarningKind, export_session_pdf, pdf_warning_kind_name,
+};
 use wasm_bindgen::prelude::*;
 
 pub use pptx_edit::wasm::PptxDocument;
@@ -287,6 +291,57 @@ impl PptxRenderer {
             .preview_shape_rect_json(document.session(), &slide_id, &shape_id, rect)
             .map_err(js_error)
     }
+
+    /// Writes the deck as vector PDF pages: `{ bytes, warnings }`.
+    #[wasm_bindgen(js_name = exportPdf)]
+    pub fn export_pdf(
+        &mut self,
+        document: &PptxDocument,
+        options_json: &str,
+    ) -> Result<JsValue, JsValue> {
+        let options = pdf_request(options_json)
+            .map_err(|message| JsValue::from_str(&format!("pdf-invalid: {message}")))?;
+        let session = document.session();
+        let renderer = &mut self.inner;
+        let output = export_session_pdf(session, &options, None, |index, paint| {
+            let (rendered, faces) = renderer
+                .layout_for_export(session, index as u32)
+                .map_err(|error| pdf_engine_error(error, RenderError::Font))?;
+            if rendered.display_list.has_glyphs() && faces.fonts().font_count() == 0 {
+                return Err(RenderError::NoFont.into());
+            }
+            paint(rendered, faces)
+        })
+        .map_err(map_pdf_error)?;
+        let warnings = js_sys::Array::new();
+        for warning in &output.warnings {
+            let page = match warning.page {
+                Some(page) => JsValue::from_f64(page as f64),
+                None => JsValue::NULL,
+            };
+            let name = match &warning.kind {
+                PdfWarningKind::DestinationMissing { name } => JsValue::from_str(name),
+                _ => JsValue::NULL,
+            };
+            let entry = js_sys::Object::new();
+            js_sys::Reflect::set(&entry, &"page".into(), &page)?;
+            js_sys::Reflect::set(
+                &entry,
+                &"kind".into(),
+                &JsValue::from_str(pdf_warning_kind_name(&warning.kind)),
+            )?;
+            js_sys::Reflect::set(&entry, &"name".into(), &name)?;
+            warnings.push(&entry);
+        }
+        let object = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &object,
+            &"bytes".into(),
+            &js_sys::Uint8Array::from(output.bytes.as_slice()),
+        )?;
+        js_sys::Reflect::set(&object, &"warnings".into(), &warnings)?;
+        Ok(object.into())
+    }
 }
 
 impl Default for PptxRenderer {
@@ -366,4 +421,57 @@ const EDITOR_CORE_UNAVAILABLE: &str = "not available in the editor core";
 
 fn js_error(error: pptx_engine::EngineError) -> JsValue {
     pptx_edit::wasm::to_js(error)
+}
+
+fn pdf_request(options_json: &str) -> Result<PdfOptions, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(options_json).map_err(|error| error.to_string())?;
+    let serde_json::Value::Object(fields) = value else {
+        return Err("options must be an object".into());
+    };
+    let mut options = PdfOptions::default();
+    for (field, value) in fields {
+        let invalid = |error: serde_json::Error| format!("{field}: {error}");
+        options = match field.as_str() {
+            "slides" => options.slides(serde_json::from_value::<Vec<u32>>(value).map_err(invalid)?),
+            "includeHidden" => {
+                options.include_hidden(serde_json::from_value(value).map_err(invalid)?)
+            }
+            "title" => options.title(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "author" => options.author(serde_json::from_value::<String>(value).map_err(invalid)?),
+            "maxBytes" => options.max_bytes(serde_json::from_value(value).map_err(invalid)?),
+            _ => return Err(format!("unknown option {field}")),
+        };
+    }
+    Ok(options)
+}
+
+/// The engine hands on the limits of layout as text.
+fn pdf_engine_error(
+    error: pptx_engine::EngineError,
+    fallback: impl FnOnce(String) -> RenderError,
+) -> RenderError {
+    let limit = RenderError::ResourceLimit(String::new()).to_string();
+    match error.message.strip_prefix(&limit) {
+        Some(message) => RenderError::ResourceLimit(message.to_owned()),
+        None if error.kind == pptx_engine::ErrorKind::ResourceLimit => {
+            RenderError::ResourceLimit(error.message)
+        }
+        None => fallback(error.message),
+    }
+}
+
+fn map_pdf_error(error: PdfExportError) -> JsValue {
+    let prefix = match &error {
+        PdfExportError::InvalidOptions(_) => "pdf-invalid",
+        PdfExportError::Render(RenderError::ResourceLimit(_)) => "pdf-resource-limit",
+        PdfExportError::Render(RenderError::Font(_) | RenderError::NoFont) => "pdf-font",
+        _ => "pdf-render",
+    };
+    let name = match &error {
+        PdfExportError::InvalidOptions(message) | PdfExportError::Pdf(message) => message.clone(),
+        PdfExportError::Edit(error) => error.to_string(),
+        PdfExportError::Render(error) => error.to_string(),
+    };
+    JsValue::from_str(&format!("{prefix}: {name}"))
 }
