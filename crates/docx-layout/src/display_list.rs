@@ -106,6 +106,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// A compiled document: one entry per laid-out page, in document order.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +115,21 @@ pub struct DisplayList {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        page_index,
+        width,
+        height,
+        content_bounds,
+        column_bounds,
+        primitives,
+        header,
+        footer,
+        note_areas
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayPage {
     pub page_index: u64,
@@ -204,6 +220,7 @@ pub struct HfParts {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayBounds {
     pub x: Number,
@@ -213,6 +230,21 @@ pub struct DisplayBounds {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        kind,
+        y,
+        height,
+        x,
+        width,
+        separator_primitives,
+        primitives,
+        note_ids,
+        notes
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRegion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,6 +281,11 @@ pub struct NoteRegion {
 
 /// Backlink metadata for one note region entry.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(id, anchor_doc_start, anchor_doc_end))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRegionNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -265,6 +302,7 @@ pub struct NoteRegionNote {
 
 /// Header or footer band in page coordinates.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct HfRegion {
     pub r_id: String,
@@ -276,6 +314,7 @@ pub struct HfRegion {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub enum HfKind {
     #[serde(rename = "header")]
     Header,
@@ -286,6 +325,7 @@ pub enum HfKind {
 /// One paint operation. A renderer walks these in order and needs no knowledge
 /// of DOCX to draw them.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(tag = "kind")]
 pub enum Primitive {
     #[serde(rename = "text")]
@@ -306,6 +346,7 @@ pub enum Primitive {
 
 /// One browser text cluster at an offset from its run's pen origin.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub struct CanvasTextCluster {
     pub text: String,
     pub offset: Number,
@@ -323,6 +364,36 @@ pub struct CanvasTextCluster {
 /// paint metadata flattened alongside. This is the only channel through which
 /// a painted primitive can be mapped back to the document.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        doc_start,
+        doc_end,
+        block_id,
+        block_key,
+        fragment_doc_start,
+        fragment_doc_end,
+        para_id,
+        line_index,
+        cell,
+        field,
+        bidi_level,
+        group_id,
+        clip_group,
+        primitive_opacity,
+        image_shape_type,
+        content_frame,
+        fill_paint,
+        stroke_paint,
+        drawing_scene,
+        modern_effects,
+        canvas_clusters,
+        table,
+        inline_shape_atom,
+        inline_sdt_widget
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct DocAttrs {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -561,6 +632,11 @@ pub fn docx_paint_features(
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(table_id, row_start, row_end, parent_table_id))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TableMetadata {
     pub table_id: String,
@@ -625,6 +701,11 @@ pub struct CommentReplyMetadata {
 
 /// Inert field identity carried by a primitive.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only())
+)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldMetadata {
     /// resolved category: PAGE, NUMPAGES, DATE, TIME or OTHER
@@ -649,6 +730,11 @@ pub struct NoteRefMetadata {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(clip, opacity))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipGroupMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -660,6 +746,7 @@ pub struct ClipGroupMetadata {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub struct ClipRect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<Number>,
@@ -734,6 +821,11 @@ pub struct ChartA11yAttrs {
 /// document positions stripped. A repeated header row is a literal re-paint and
 /// is deliberately not flagged.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(row, col, row_span, col_span, continuation, cell_id))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCellRef {
     pub row: u64,
@@ -790,6 +882,11 @@ pub struct SdtAttrs {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(pos))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineSdtWidgetAttrs {
     pub kind: String,
@@ -890,6 +987,24 @@ pub enum StructuralRevisionKind {
 /// A run of text painted from a font shorthand and a measured advance, used
 /// wherever shaping is unavailable for the run.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        text,
+        x,
+        baseline_y,
+        width,
+        paint_clip,
+        font,
+        rtl,
+        opacity,
+        rotation_deg,
+        horizontal_scale,
+        substitute_scale,
+        attrs
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TextRunPrimitive {
     pub text: String,
@@ -957,6 +1072,21 @@ pub struct TextRunPrimitive {
 /// resolves; otherwise the builder emits a [`TextRunPrimitive`]. A run spanning
 /// several fallback fonts becomes one glyph run per maximal same-font subrange.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        size,
+        text,
+        glyphs,
+        paint_clip,
+        rtl,
+        opacity,
+        rotation_deg,
+        horizontal_scale,
+        attrs
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct GlyphRunPrimitive {
     /// id in the measurement `FontStore` (the same registry `fontChains`
@@ -1087,6 +1217,11 @@ fn echo_default_scale(value: &f64) -> bool {
 
 /// One positioned glyph inside a [`GlyphRunPrimitive`].
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(x, y, cluster, advance, bidi_level))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct PlacedGlyph {
     /// glyph id within the run's `font_id`.
@@ -1113,6 +1248,11 @@ pub struct PlacedGlyph {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(attrs))
+)]
 pub struct RectPrimitive {
     pub x: Number,
     pub y: Number,
@@ -1124,6 +1264,11 @@ pub struct RectPrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(attrs))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct LinePrimitive {
     pub x1: Number,
@@ -1268,6 +1413,11 @@ pub struct PageBorderSide {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(x, y, w, h, rotation_deg, opacity, crop, attrs))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ImagePrimitive {
     pub rel_id: String,
@@ -1299,6 +1449,7 @@ pub struct ImagePrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub struct ContentFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<Number>,
@@ -1311,6 +1462,11 @@ pub struct ContentFrame {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(x, y, w, h, geometry_path, fill, stroke, transform, attrs))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapePrimitive {
     pub x: Number,
@@ -1331,6 +1487,7 @@ pub struct ShapePrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(tag = "type")]
 pub enum ShapePathCommand {
     #[serde(rename = "move")]
@@ -1358,6 +1515,7 @@ pub enum ShapePathCommand {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokePrimitive {
     pub color: String,
@@ -1367,6 +1525,7 @@ pub struct ShapeStrokePrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeTransformPrimitive {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1378,6 +1537,7 @@ pub struct ShapeTransformPrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub struct Crop {
     pub top: Number,
     pub right: Number,
@@ -1386,6 +1546,11 @@ pub struct Crop {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(attrs))
+)]
 pub struct DecorationPrimitive {
     pub deco: DecoKind,
     pub x: Number,
@@ -1410,6 +1575,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub enum DecoKind {
     #[serde(rename = "underline")]
     Underline,

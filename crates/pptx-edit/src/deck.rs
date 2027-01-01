@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine as _;
 use ooxml_drawingml::{
@@ -19,8 +20,9 @@ use yrs::types::AsPrelim;
 use yrs::types::text::YChange;
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, ClientID, Doc, IdSet, In, Map, MapPrelim, MapRef, Out,
-    ReadTxn, StateVector, Text, TextRef, Transact, TransactionMut, Update, WriteTxn,
+    Any, Array, ArrayPrelim, ArrayRef, ClientID, Doc, IdSet, In, Map, MapPrelim, MapRef,
+    Observable, Out, ReadTxn, StateVector, Subscription, Text, TextRef, Transact, TransactionMut,
+    Update, WriteTxn,
 };
 
 use crate::comments::{
@@ -2293,10 +2295,15 @@ impl<'a> SourceImport<'a> {
         Ok(self.source_json.clone().unwrap())
     }
 
-    /// Writes the accumulated package back iff an import changed it.
-    pub(crate) fn sync_package_json(self, doc: &Doc, baseline: &PptxPackage) -> EditResult<()> {
+    /// Stores the imported package if it differs from `baseline`, and returns what the document
+    /// then reads, if it can.
+    pub(crate) fn sync_package_json(
+        self,
+        doc: &Doc,
+        baseline: &PptxPackage,
+    ) -> EditResult<Option<PptxPackage>> {
         if &self.package == baseline {
-            return Ok(());
+            return Ok(None);
         }
         let package = package_for_seed(&self.package);
         let bytes = serde_json::to_vec(package.as_ref())
@@ -2304,7 +2311,7 @@ impl<'a> SourceImport<'a> {
         let mut txn = doc.transact_mut_with(MIGRATE_ORIGIN);
         let meta = required_map(&txn, META)?;
         meta.insert(&mut txn, "packageJson", Any::Buffer(Arc::from(bytes)));
-        Ok(())
+        Ok(package_from_meta(&meta, &txn).ok())
     }
 }
 
@@ -3213,7 +3220,66 @@ pub(crate) fn reread_package(package: serde_json::Value) -> EditResult<PptxPacka
         .map_err(|error| EditError::Json(crate::model::message_without_place(&error)))
 }
 
+/// The package a document stores, read, for as long as no transaction writes or removes it.
+pub(crate) struct StoredPackage {
+    package: Arc<PptxPackage>,
+    current: Arc<AtomicBool>,
+    _subscription: Subscription,
+}
+
+impl StoredPackage {
+    /// Watches `doc`, which stores `package` now.
+    pub(crate) fn new(doc: &Doc, package: Arc<PptxPackage>) -> Self {
+        let current = Arc::new(AtomicBool::new(true));
+        let state = Arc::clone(&current);
+        let subscription = doc.get_or_insert_map(META).observe(move |txn, event| {
+            if event.keys(txn).contains_key("packageJson") {
+                state.store(false, Ordering::Relaxed);
+            }
+        });
+        Self {
+            package,
+            current,
+            _subscription: subscription,
+        }
+    }
+
+    /// `None` once the document stores something else.
+    pub(crate) fn get(&self) -> Option<&Arc<PptxPackage>> {
+        self.current
+            .load(Ordering::Relaxed)
+            .then_some(&self.package)
+    }
+
+    /// Takes over from `other`, whose document this one's is a copy of.
+    pub(crate) fn copy(&mut self, other: &Self) {
+        self.package = Arc::clone(&other.package);
+        let current = other.get().is_some();
+        self.current.store(current, Ordering::Relaxed);
+    }
+
+    /// The document was given `package` to store.
+    pub(crate) fn set(&mut self, package: Arc<PptxPackage>) {
+        self.package = package;
+        self.current.store(true, Ordering::Relaxed);
+    }
+
+    /// Lets go of the media, which no check of a document reads, where nobody else holds them.
+    pub(crate) fn drop_media(&mut self) {
+        if let Some(package) = Arc::get_mut(&mut self.package) {
+            package.media = Vec::new();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        self.current.store(false, Ordering::Relaxed);
+    }
+}
+
 fn package_from_meta<T: ReadTxn>(meta: &MapRef, txn: &T) -> EditResult<PptxPackage> {
+    #[cfg(feature = "test-counters")]
+    crate::test_counters::note_package_read();
     let Some(Out::Any(Any::Buffer(bytes))) = meta.get(txn, "packageJson") else {
         return Err(EditError::InvalidState("missing package data".to_owned()));
     };

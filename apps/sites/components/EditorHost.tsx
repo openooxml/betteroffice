@@ -3,8 +3,8 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import type { ComponentType } from "react";
 import type { FontSource } from "@betteroffice/fonts/options";
-import type { DemoStageProps, SaveFile } from "../../shared/editor-demo/types";
-import { useDemoFile } from "../../shared/editor-demo/useDemoFile";
+import type { DemoStageProps, SaveFile } from "../../../shared/editor-demo/types";
+import { useDemoFile } from "../../../shared/editor-demo/useDemoFile";
 import { mayStartAlone } from "@/components/live/useAutoStart";
 import { fileProblem } from "@/lib/file-problem";
 import type { SiteKey } from "@/lib/sites";
@@ -24,18 +24,18 @@ const withLocalFonts = (load: () => Promise<ComponentType<StageProps>>) =>
 
 const STAGES: Record<SiteKey, ComponentType<StageProps>> = {
   pptx: withLocalFonts(async () => {
-    const { default: Stage } = await import("../../shared/editor-demo/PptxStage");
+    const { default: Stage } = await import("../../../shared/editor-demo/PptxStage");
     const editor = { fontSource: FONTS, style: { height: "100%" } };
     return (props) => <Stage {...props} editor={editor} />;
   }),
   xlsx: withLocalFonts(async () => {
-    const { default: Stage } = await import("../../shared/editor-demo/XlsxStage");
+    const { default: Stage } = await import("../../../shared/editor-demo/XlsxStage");
     const editor = { fontSource: FONTS, style: { height: "100%" }, showSheetHeaders: true, initialZoom: small() ? 0.7 : 1 };
     return (props) => <Stage {...props} editor={editor} />;
   }),
   docx: withLocalFonts(async () => {
     const [{ default: Stage }] = await Promise.all([
-      import("../../shared/editor-demo/DocxStage"),
+      import("../../../shared/editor-demo/DocxStage"),
       import("@betteroffice/docx-react/styles.css"),
     ]);
     const editor = {

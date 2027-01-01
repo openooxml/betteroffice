@@ -3971,6 +3971,31 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "table_has_header_row")]
+    pub fn table_has_header_row(&self, env: Env, table_json: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .table_has_header_row(&table_json)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "table_rows_sharing_ranges")]
+    pub fn table_rows_sharing_ranges(&self, env: Env, table_json: String) -> Result<Uint32Array> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .table_rows_sharing_ranges(&table_json)
+            .map(Uint32Array::new)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind, js_name = "reorder_rows")]
+    pub fn reorder_rows(&self, env: Env, table_json: String, order: Uint32Array) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .reorder_rows(&table_json, &order)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "set_table_width")]
     pub fn set_table_width(
         &self,
@@ -4260,6 +4285,12 @@ impl EditSession {
     pub fn undo_capture_mode(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);
         Ok(self.document(env)?.undo_capture_mode())
+    }
+
+    #[napi(catch_unwind, js_name = "undo_steps")]
+    pub fn undo_steps(&self, env: Env) -> Result<u32> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.undo_steps())
     }
 
     #[napi(catch_unwind, js_name = "undo")]

@@ -877,9 +877,8 @@ impl Document {
                     whole_model_write: false,
                 });
             }
-            let (paragraph_ids, origins) = self
-                .parse_as_opened(|| self.session_save_plan())?
-                .unzip();
+            let (paragraph_ids, origins) =
+                self.parse_as_opened(|| self.session_save_plan())?.unzip();
             let whole_model_write = paragraph_ids.is_none();
             let mut body = Self::with_authored_ids(self.model.body.clone(), &self.authored_ids);
             for (ordinal, origins) in origins.into_iter().flatten() {

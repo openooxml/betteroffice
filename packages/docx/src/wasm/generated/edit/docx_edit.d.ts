@@ -1065,6 +1065,13 @@ export class EditSession {
      * Release display pages; an empty result means the request was superseded.
      */
     release_display_pages_frame(pages: Uint32Array, expected_frame_epoch: number): Uint8Array;
+    /**
+     * Puts the rows of the table `table_json` ([`TableLocator`]) names in `order`, the
+     * current row indexes in their new order. Always a plain local edit. Errors unless
+     * `order` holds every row once and keeps repeating header rows first, and when the
+     * table has merged cells or suggested rows.
+     */
+    reorder_rows(table_json: string, order: Uint32Array): string;
     repeat_content_control_at(story: string, index: number, remove: boolean): boolean;
     /**
      * Replaces `[start, end)` with `text` in one transaction. The inserted
@@ -1531,11 +1538,21 @@ export class EditSession {
      */
     style_languages_json(): string;
     /**
+     * Whether the table `table_json` ([`TableLocator`]) names formats its first row as a
+     * header, by its own look or else that of its style.
+     */
+    table_has_header_row(table_json: string): boolean;
+    /**
      * The `payload` of the story's `table_index`-th table embed, as
      * `story_segments` gives it, or `None` when the story has no such
      * table. Errors on an unknown story.
      */
     table_payload(story: string, table_index: number): string | undefined;
+    /**
+     * The rows of the table `table_json` ([`TableLocator`]) names that a range with an end
+     * in one of them covers beyond that row, so sorting must not move them.
+     */
+    table_rows_sharing_ranges(table_json: string): Uint32Array;
     take_base_latin_miss(): boolean;
     /**
      * Applies one run mark over `[start, end)`. `mark_json`:
@@ -1570,6 +1587,10 @@ export class EditSession {
      * tracked-origin policy; `false` before tracking starts.
      */
     undo(): boolean;
+    /**
+     * How many steps [`EditSession::undo`] would revert, one after the other.
+     */
+    undo_steps(): number;
     update_comment_metadata_json(comment_id: string, patch_json: string): void;
     /**
      * Replaces the outlines of measurement font `font_id` with `bytes`, a face
@@ -2129,6 +2150,7 @@ export interface InitOutput {
     readonly editsession_register_substitute_measure_font: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly editsession_reject_change: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_release_display_pages_frame: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly editsession_reorder_rows: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_repeat_content_control_at: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly editsession_replace_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_reset_frame_base: (a: number) => void;
@@ -2210,13 +2232,16 @@ export interface InitOutput {
     readonly editsession_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_style_cant_split: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_style_languages_json: (a: number) => [number, number];
+    readonly editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
     readonly editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_take_base_latin_miss: (a: number) => number;
     readonly editsession_toggle_mark: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_track_undo: (a: number) => void;
     readonly editsession_unavailable_tables_from: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_undo: (a: number) => number;
     readonly editsession_undo_capture_mode: (a: number) => [number, number];
+    readonly editsession_undo_steps: (a: number) => number;
     readonly editsession_update_comment_metadata_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_update_measure_font_outlines: (a: number, b: number, c: number, d: number) => [number, number];
     readonly editsession_validate_edits_json: (a: number, b: number, c: number) => [number, number, number, number];

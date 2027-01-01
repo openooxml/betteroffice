@@ -587,6 +587,8 @@ pub(crate) struct SourceIndex {
     render_theme: OnceLock<docx_parse::Theme>,
     #[serde(skip)]
     mirror_margins: OnceLock<bool>,
+    #[serde(skip)]
+    mark_changes: OnceLock<MarkChanges>,
     /// `(root story, part)` of every header and footer a Strict package names.
     #[serde(skip)]
     headers: OnceLock<Vec<(String, String)>>,
@@ -601,6 +603,8 @@ pub(crate) struct SourceIndex {
     #[serde(skip)]
     run_size_unchanged: Mutex<BTreeMap<String, (String, [u8; 32])>>,
 }
+
+type MarkChanges = HashMap<(usize, u32), docx_parse::serializer::MarkChange>;
 
 type SeededUnitDigests = BTreeMap<String, Option<(String, [u8; 32])>>;
 
@@ -702,6 +706,7 @@ impl SourceIndex {
         self.bytes = bytes;
         self.render_theme = OnceLock::new();
         self.mirror_margins = OnceLock::new();
+        self.mark_changes = OnceLock::new();
         self.headers = OnceLock::new();
         Ok(())
     }
@@ -875,6 +880,58 @@ impl SourceIndex {
         #[cfg(test)]
         PART_XML_READS.with(|count| count.set(count.get() + 1));
         String::from_utf8(xml).ok()
+    }
+
+    /// The change on the mark of each paragraph, by part and ordinal, that holds more of that
+    /// change under numbers no other change has in all of the file, parts the document never reads
+    /// included; none where one of the parts cannot be read for certain.
+    fn mark_changes(&self) -> &MarkChanges {
+        self.mark_changes.get_or_init(|| {
+            let read = || {
+                let package = ooxml_opc::RetainedPackage::from_bytes(self.bytes()).ok()?;
+                let list = |path: &str| path.eq_ignore_ascii_case("[Content_Types].xml");
+                let list = package.parts().position(|(path, _)| list(path))?;
+                let list = [("[Content_Types].xml".to_owned(), package.read(list).ok()?)];
+                let types = ooxml_opc::parse_content_types(&list).ok()?;
+                let (mut numbers, mut marks) = (HashMap::new(), HashMap::new());
+                for (position, (path, _)) in package.parts().enumerate() {
+                    let part = self.parts.iter().position(|part| part.path() == path);
+                    let name = path.to_ascii_lowercase();
+                    let kind = types.content_type_for(path).map(str::to_ascii_lowercase);
+                    let kind = kind.as_deref().and_then(|kind| kind.split(';').next());
+                    // No change stands in a list of relationships or in a picture, of any encoding.
+                    let reads = match kind.map(str::trim) {
+                        _ if part.is_some() => true,
+                        _ if name.ends_with(".rels") => false,
+                        Some(kind) if kind.starts_with("image/") => false,
+                        Some(kind) if kind.ends_with("xml") => true,
+                        Some(_) => name.ends_with(".xml"),
+                        None => name.ends_with(".xml").then_some(true)?,
+                    };
+                    if !reads {
+                        continue;
+                    }
+                    let xml = String::from_utf8(package.read(position).ok()?).ok()?;
+                    for number in docx_parse::serializer::change_numbers(&xml)? {
+                        *numbers.entry(number).or_insert(0) += 1;
+                    }
+                    let holds_change = || docx_parse::serializer::holds_change(&xml);
+                    let Some(part) = part.filter(|_| holds_change()) else {
+                        continue;
+                    };
+                    for occurrence in &self.parts[part].occurrences {
+                        let change = docx_parse::serializer::change_of_mark(&xml, occurrence);
+                        marks.extend(change.map(|change| ((part, occurrence.ordinal), change)));
+                    }
+                }
+                let once = |number: &i64| numbers.get(number) == Some(&1);
+                marks.retain(|_, change: &mut docx_parse::serializer::MarkChange| {
+                    change.numbers.iter().all(once)
+                });
+                Some(marks)
+            };
+            read().unwrap_or_default()
+        })
     }
 
     pub(crate) fn run_size_source(&self, key: &str, story: &str) -> Option<Arc<ParagraphSizes>> {
@@ -1068,6 +1125,7 @@ impl SourceIndex {
             group_pictures: OnceLock::new(),
             render_theme: OnceLock::new(),
             mirror_margins: OnceLock::new(),
+            mark_changes: OnceLock::new(),
             headers: OnceLock::new(),
             run_size_sources: Mutex::new(BTreeMap::new()),
             run_size_paragraphs: Mutex::new(BTreeMap::new()),
@@ -1304,6 +1362,15 @@ struct StoryState {
     /// Where each comment anchored in the story starts and ends, carets and
     /// ranges over embeds included: the projection's comment markers.
     comments: BTreeMap<String, Vec<(u32, u32)>>,
+}
+
+impl StoryState {
+    fn ordinals<'a>(&'a self, source: &'a SourceIndex) -> impl Iterator<Item = u32> + 'a {
+        (self.units.iter()).filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
+            ((_, ordinal), 0) => Some(ordinal),
+            _ => None,
+        })
+    }
 }
 
 impl StoryState {
@@ -3517,6 +3584,31 @@ pub(crate) fn promote(doc: &EditingDoc, txn: &mut TransactionMut<'_>, pilcrow: &
     IdAllocator::new(doc, txn).bind(txn, pilcrow, &key, ParagraphIdOrigin::Authored);
 }
 
+/// Takes the source ID off the mark of a story's last line that shows nothing, where the decision
+/// on `change` took the line away. The mark has to stay and keeps its name, and accepted it reads
+/// the same, so a save tells by this that what it does not show went with it; see [`has_gone`].
+/// `change` has to be the one the file has on that mark, and nobody can have decided the rest of it
+/// by itself: its numbers stand nowhere else in the file.
+pub(crate) fn went(
+    doc: &EditingDoc,
+    txn: &mut TransactionMut<'_>,
+    pilcrow: &MapRef,
+    (deletion, change): (bool, Option<&Any>),
+) {
+    let taken = change.and_then(crate::queries::revision_parts);
+    let source = doc.source_index();
+    let source = source.filter(|source| !source.fields_in_changes);
+    let key = map_string(pilcrow, txn, PARA_ID);
+    let goes = source.zip(key).is_some_and(|(source, key)| {
+        let own = source.view_of(&key);
+        own.and_then(|(at, _)| source.mark_changes().get(&at))
+            .is_some_and(|own| own.deletion == deletion && taken.as_ref() == Some(&own.stamp))
+    });
+    if goes {
+        pilcrow.remove(txn, SOURCE_PARA_ID);
+    }
+}
+
 /// [`promote`] for an edit at story unit `index`. Editor-only paragraphs are
 /// empty and end their story, so only an edit at a story's final unit can
 /// author into one; whether a seeded one still is editor-only is read from
@@ -5208,16 +5300,45 @@ impl EditingDoc {
         source
             .seed_states()
             .get(story)
-            .map_or_else(BTreeSet::new, |state| {
-                state
-                    .units
-                    .iter()
-                    .filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
-                        ((_, ordinal), 0) => Some(ordinal),
-                        _ => None,
-                    })
-                    .collect()
-            })
+            .map_or_else(BTreeSet::new, |state| state.ordinals(&source).collect())
+    }
+
+    /// [`Self::seeded_ordinals`] of every story.
+    pub(crate) fn seeded_ordinals_by_story(&self) -> HashMap<String, BTreeSet<u32>> {
+        let Some(source) = self.source_index() else {
+            return HashMap::new();
+        };
+        (source.seed_states().iter())
+            .map(|(story, state)| (story.clone(), state.ordinals(&source).collect()))
+            .collect()
+    }
+
+    /// Source ordinals of the paragraphs of `part` that stand in the cells of each of `rows` rows
+    /// now, at any depth. `cells` names the row of each cell's story.
+    pub(crate) fn ordinals_in_rows<T: ReadTxn>(
+        &self,
+        txn: &T,
+        part: &str,
+        cells: &HashMap<&str, usize>,
+        rows: usize,
+    ) -> Vec<BTreeSet<u32>> {
+        let mut held = vec![BTreeSet::new(); rows];
+        let Some(source) = self.source_index() else {
+            return held;
+        };
+        let scan = Scan::new(txn);
+        for pilcrow in &scan.pilcrows {
+            let mut around = std::iter::successors(Some(&pilcrow.story), |story| {
+                scan.parents.get(story.as_str())
+            });
+            if let Some(((index, ordinal), 0)) = source.view_of(&pilcrow.key)
+                && source.parts[index].path() == part
+                && let Some(row) = around.find_map(|story| cells.get(story.as_str()))
+            {
+                held[*row].insert(ordinal);
+            }
+        }
+        held
     }
 
     pub(crate) fn first_unseeded_story(&self) -> Option<String> {
@@ -5506,6 +5627,18 @@ impl EditingDoc {
                 reached().contains_key(&story.to_owned())
                     && !set().iter().any(|control| lies_in(story, control))
             };
+            // Whether the line `key` that shows nothing went with a decision on its own mark.
+            let gone_at = |key: &str, was: &UnitState, mark: yrs::ID| {
+                let Some(&(story, now)) = live_units.get(key) else {
+                    return false;
+                };
+                let positions =
+                    positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn));
+                let ends = crate::provenance::stayed_units(positions, story, mark, 1);
+                let ends = ends.is_some_and(|ends| ends.first().is_some_and(|at| at.2 == now.end));
+                ends && has_gone(&source, by_key.get(key), was, now)
+                    && by_key.values().any(|line| line.source.is_some())
+            };
             // Which units of the source paragraph are left, and where, by the names `name` gives
             // the paragraphs of a story.
             let stayed_in = |ordinal: u32, name: &NameParagraph<'_>, every: bool| {
@@ -5558,6 +5691,7 @@ impl EditingDoc {
                     joined_ahead: ahead
                         .is_some_and(|mark| !positions.holds(yrs::ID::new(first.client, mark))),
                     joined_behind: !positions.holds(mark),
+                    went: width == 0 && gone_at(key.as_str(), was, mark),
                 })
             };
             if let Some((mut spliced, stale)) =
@@ -7310,6 +7444,30 @@ fn inline_width(segments: &[crate::StorySegment]) -> u32 {
             if matches!(kind.as_str(), "table" | "blockSdt" | "pageBreak" | "columnBreak"))
     });
     units_width(&segments[ahead.count()..])
+}
+
+/// Whether `line`, opened as `was` and still ended by its own mark, lost its source ID with the
+/// change of that mark, as only [`went`] leaves it: a repair gives another ID with it.
+fn has_gone(
+    source: &SourceIndex,
+    line: Option<&&Pilcrow>,
+    was: &UnitState,
+    now: &UnitState,
+) -> bool {
+    let seed = line.and_then(|line| source.seeded.get(&line.key));
+    seed.is_some_and(|seed| seed.source_para_id.is_some())
+        && line.is_some_and(|line| line.source.is_none() && line.allocated.is_none())
+        && in_change(was) == Some(true)
+        && in_change(now) == Some(false)
+}
+
+/// Whether the mark of `unit` stands in an insertion or a deletion; `None` where it was not read.
+fn in_change(unit: &UnitState) -> Option<bool> {
+    let crate::SegmentContent::Pilcrow(line) = &unit.segments.as_ref()?.last()?.content else {
+        return None;
+    };
+    let mut changes = [crate::PPR_INS, crate::PPR_DEL].into_iter();
+    Some(changes.any(|change| line.values.contains_key(change)))
 }
 
 /// Names the paragraph of `units` at an index as the writer finds it.

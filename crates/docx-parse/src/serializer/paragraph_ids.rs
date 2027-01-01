@@ -67,6 +67,19 @@ pub struct S13StayedUnits {
     /// Whether the paragraph that stood behind it goes on in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined_behind: bool,
+    /// Whether somebody decided on its mark that it goes, where the mark had to stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
+}
+
+impl S13StayedUnits {
+    /// Whether nothing of the paragraph went to another one and none was joined to it.
+    pub(crate) fn alone(&self) -> bool {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        !self.joined_ahead
+            && !self.joined_behind
+            && self.runs.iter().all(|run| run.paragraph == own)
+    }
 }
 
 /// The units `from..to` of a source paragraph, side by side at `at` in a paragraph this save

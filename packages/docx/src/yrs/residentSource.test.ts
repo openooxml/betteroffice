@@ -7,6 +7,7 @@ import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { preloadEditWasm } from './wasm/index';
 import { createYrsSession } from './index';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
+import { validateResidentSource } from './residentSource';
 import { DocxSourceWorkerClient as ResidentEngineWorkerClient } from './residentSourceWorkerClient';
 import { ResidentEngineWorkerClient as DefaultWorkerClient } from './residentEngineWorkerClient';
 import type { DocxCommandPayloads, DocxCommandInitRequest } from './residentCommandProtocol';
@@ -286,6 +287,14 @@ test('a source state needs whole source bytes', async () => {
     }
   } finally { client.destroy(); }
 }, TIMEOUT);
+
+test('a client id is taken over only for a document that is not shared', () => {
+  const bytes = Uint8Array.of(0);
+  expect(() => validateResidentSource({ bytes, clientId: 7 })).not.toThrow();
+  for (const source of [{ bytes, clientId: 7, collaboration: { clientId: 8 } }, { bytes, clientId: -1 }, { bytes, clientId: 1.5 }]) {
+    expect(() => validateResidentSource(source)).toThrow('Invalid DOCX source client id');
+  }
+});
 
 test('source opening adopts a warmed client and retains its worker and memory subscription', async () => {
   const worker = startWorker();

@@ -189,3 +189,65 @@ fn array_formulas_and_names_that_hold_a_constant_stay_as_they_are() {
     let (_, named) = calculated(&[("C1", "INDEX(Table,2,2)")], None);
     assert_eq!(named, [e(ErrorValue::Value)]);
 }
+
+/// `INDEX` picks from a list in braces inside any other call too.
+#[test]
+fn index_picks_from_a_list_inside_another_call() {
+    let t = |value: &str| CellValue::Text {
+        value: value.into(),
+    };
+    for (formula, expected) in [
+        ("100*INDEX({0.1,0.2,0.3},2)", n(20.0)),
+        ("ROUND(INDEX({1.26,2.34},B1),1)", n(2.3)),
+        ("IF(INDEX({1,2},2)=2,\"two\",\"other\")", t("two")),
+        ("INDEX({\"Sun\",\"Mon\",\"Tue\"},A2)&\"day\"", t("Tueday")),
+        ("TEXT(INDEX({1,2;3,4},B1,A1),\"0.0\")", t("3.0")),
+        ("COUNTIF(A1:B2,INDEX({4;9},1))", n(1.0)),
+        ("VLOOKUP(INDEX({9,3},1+1),A1:B2,2,FALSE)", n(4.0)),
+        ("IFERROR(INDEX({1,2},5),\"none\")", t("none")),
+        ("10*INDEX({1,2},1.9)", n(10.0)),
+        ("10*INDEX({1,2},4294967297)", e(ErrorValue::Ref)),
+        // as before: an index of 0, a text, a list without a second index, a
+        // calculated one
+        ("10*INDEX({1,2;3,4},0,2)", e(ErrorValue::Value)),
+        ("10*INDEX({1,2},A3)", e(ErrorValue::Value)),
+        ("10*INDEX({1,2;3,4},2)", e(ErrorValue::Value)),
+        ("10*INDEX({1,2},MATCH(1,A1:B1,0))", e(ErrorValue::Value)),
+        ("SUM(INDEX({1,2;3,4},0,2))", n(6.0)),
+        ("SUM(A1:INDEX(A1:B2,2,2))", n(10.0)),
+    ] {
+        assert_eq!(entered(formula), expected, "{formula}");
+    }
+}
+
+thread_local! {
+    static WORK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// an index with a call in it is refused before its cells are read: here 500,000, and
+/// 700,000 more than one formula may read.
+#[test]
+fn index_over_a_list_reads_no_cells_for_an_index_it_refuses() {
+    let mut sheet = Sheet::new("Data");
+    for address in ["A500000", "B700000"] {
+        let cell = Cell {
+            value: n(1.0),
+            ..Cell::default()
+        };
+        sheet.set_cell(CellRef::parse_a1(address).unwrap(), cell);
+    }
+    let mut workbook = Workbook::default();
+    workbook.sheets.push(sheet);
+    let context = EvalContext::new(&workbook, SheetId(0));
+    let calculated = |formula: &str| {
+        WORK.with(|work| work.set(0));
+        xlsx_model::progress::set_hook(Some(|| WORK.with(|work| work.set(work.get() + 1))));
+        let value = evaluate_entered_formula(&parse_formula(formula).unwrap(), &context, formula);
+        xlsx_model::progress::set_hook(None);
+        (value, WORK.with(std::cell::Cell::get))
+    };
+    let dear = "IFERROR(INDEX({1},SUM(A1:A500000)+SUM(B1:B700000)),0)";
+    assert_eq!(calculated(dear), (n(0.0), 0));
+    let (_, read) = calculated("SUM(A1:A500000)");
+    assert!(read > 100, "{read}");
+}

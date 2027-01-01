@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Range, RangeInclusive};
 
 use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
-use crate::serializer::paragraph_ids::{S13StayedUnits, S13WrittenParagraph};
+use crate::serializer::paragraph_ids::S13StayedUnits;
 use crate::serializer::unread::restore::{Cut, Line, Paragraph};
 
 use super::MARKERS;
@@ -31,33 +31,30 @@ struct Marker<'x> {
 }
 
 /// The markers of the paragraph `source` in `carried`, the same one as the model writes it with them
-/// as [`super::carry`] places them, and in `patch`, its source with the edits in it. `None` where
-/// text came from another paragraph or went to one, or where the place of a marker is not known.
+/// as [`super::carry`] places them, and in `patch`, its source with the edits in it. `None` where text
+/// came from another paragraph or went to one, or where the place of a marker is not known.
 pub(super) fn marked(
     source: &str,
     carried: &str,
     patch: Option<&str>,
     stayed: &S13StayedUnits,
 ) -> Option<Marked> {
-    let own = S13WrittenParagraph::Source(stayed.ordinal);
-    let alone = !stayed.joined_ahead
-        && !stayed.joined_behind
-        && stayed.runs.iter().all(|run| run.paragraph == own);
-    alone.then_some(())?;
+    stayed.alone().then_some(())?;
     let source_tags = tags(source)?;
     let (opened, left_out) = opened_line(source, &source_tags)?;
     (opened.width == stayed.width).then_some(())?;
-    let stood = markers(source, &source_tags, &opened, &left_out)?;
+    let stood = markers(source, &source_tags, &opened)?;
+    let opened = (!left_out.is_empty()).then_some(&opened);
     let carried = expanded(carried);
     let carried_tags = tags(&carried)?;
     let line = Line::new(&carried, &carried_tags, &[])?;
-    let written = put_right(&carried, &line, &[], &stood, stayed)?;
+    let written = put_right(&carried, &line, &[], opened, &stood, stayed)?;
     let patch = match patch {
         Some(patch) => {
             let patch = expanded(patch);
             let patch_tags = tags(&patch)?;
             let (line, left_out) = opened_line(&patch, &patch_tags)?;
-            put_right(&patch, &line, &left_out, &stood, stayed)?
+            put_right(&patch, &line, &left_out, opened, &stood, stayed)?
         }
         None => None,
     };
@@ -65,18 +62,20 @@ pub(super) fn marked(
 }
 
 /// `xml`, the paragraph `line` with markers, with each of them between the characters left of those it
-/// `stood` between, or nothing when they are there. `None` where that cannot be told.
+/// `stood` between, or nothing when they are there. `opened` is the paragraph as the file has it, where
+/// the model leaves something out of it. `None` where that cannot be told.
 fn put_right(
     xml: &str,
     line: &Line<'_, '_>,
     left_out: &[Range<usize>],
+    opened: Option<&Line<'_, '_>>,
     stood: &[Marker<'_>],
     stayed: &S13StayedUnits,
 ) -> Option<Option<String>> {
     let whole = stayed.runs.iter().all(|run| run.width == line.width);
     whole.then_some(())?;
     let xml_tags = tags(xml)?;
-    let own = markers(xml, &xml_tags, line, left_out)?;
+    let own = markers(xml, &xml_tags, line)?;
     (own.len() == stood.len()).then_some(())?;
     let mut wanted: Vec<Marker<'_>> = Vec::with_capacity(own.len());
     let mut starts: BTreeMap<&str, (usize, RangeInclusive<u32>)> = BTreeMap::new();
@@ -89,7 +88,7 @@ fn put_right(
         };
         at(marker.start)?;
         let range = at(true).unwrap_or(0)..at(false).unwrap_or(line.width);
-        let (mut unit, between) = place(line, stayed, marker, &range)?;
+        let (mut unit, between) = place(line, opened, stayed, marker, &range)?;
         if marker.start {
             // An end ahead of its start, or two ranges with one ID.
             (!ended.contains(marker.id.as_str())).then_some(())?;
@@ -150,9 +149,11 @@ fn opened_line<'t, 'a>(
     xml: &'a str,
     tags: &'t [Tag<'a>],
 ) -> Option<(Line<'t, 'a>, Vec<Range<usize>>)> {
+    let paragraph = Paragraph::new(xml, tags)?;
     let left_out = match crate::xml::reads_fields_in_changes() {
-        true => Vec::new(),
-        false => Paragraph::new(xml, tags)?.left_out_spans()?,
+        // Where that cannot be told it may be nothing: the width of the line says so.
+        true => paragraph.left_out_spans(true).unwrap_or_default(),
+        false => paragraph.left_out_spans(false)?,
     };
     Some((Line::new(xml, tags, &left_out)?, left_out))
 }
@@ -165,16 +166,12 @@ fn expanded(xml: &str) -> Cow<'_, str> {
     }
 }
 
-/// The markers of `xml`. `None` where one stands in something the model does not read.
-fn markers<'x>(
-    xml: &'x str,
-    tags: &[Tag<'_>],
-    line: &Line<'_, '_>,
-    left_out: &[Range<usize>],
-) -> Option<Vec<Marker<'x>>> {
+/// The markers of `xml`, one in a part the model leaves out at the unit that part stands ahead of.
+/// `None` where one stands in something the model reads as one object.
+fn markers<'x>(xml: &'x str, tags: &[Tag<'_>], line: &Line<'_, '_>) -> Option<Vec<Marker<'x>>> {
     let inside = |at: usize| {
         let holds = |span: &Range<usize>| span.start < at && at < span.end;
-        left_out.iter().any(holds) || line.pieces.iter().any(|piece| holds(&piece.span))
+        line.pieces.iter().any(|piece| holds(&piece.span))
     };
     let mut markers = Vec::new();
     for (index, tag) in tags.iter().enumerate() {
@@ -207,9 +204,11 @@ fn markers<'x>(
 /// those between the nearest character left ahead of it and the nearest one left behind it. What is new
 /// there is in the range where `range`, the one the line has, holds it. Where that is not next to the
 /// characters left, it goes to the side of the text that went from there, and where none did, what is
-/// typed at the edge of the range goes into it, up to the end of its run.
+/// typed at the edge of the range goes into it, up to the end of its run. Where the characters there
+/// are the ones of `opened`, deleted and brought back, it goes between the two it stood between.
 fn place(
     line: &Line<'_, '_>,
+    opened: Option<&Line<'_, '_>>,
     stayed: &S13StayedUnits,
     marker: &Marker<'_>,
     range: &Range<u32>,
@@ -232,7 +231,10 @@ fn place(
         false => (range.end, held.end, low),
     };
     let between = (low..=high).contains(&own);
+    let same = |opened: &Line<'_, '_>| opened.shown(left..right).eq(line.shown(low..high));
+    let back = || opened.is_some_and(same);
     let place = match (left < unit, unit < right) {
+        _ if !between && left < right && back() => low + unit - left,
         _ if own == outer || between && !held.is_empty() => own,
         (true, true) if held.is_empty() => outer,
         (true, true) => inner,

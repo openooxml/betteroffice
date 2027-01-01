@@ -35,13 +35,14 @@ import {
   type NoteEdit,
   type PartEdit,
 } from '../partEdit';
-import type { YrsEditorCommand } from '../yrsCommands';
+import { selectedYrsCells, type YrsEditorCommand } from '../yrsCommands';
 
 interface TableInsertButtonState {
   type: 'row' | 'column';
   x: number;
   y: number;
-  cellPmPos: number;
+  /** The cell beside the button by its contents: an edit in front of it moves its position. */
+  cellStory: string;
 }
 
 interface ImageInfo {
@@ -182,6 +183,15 @@ function createCellPmPosResolver(
     cache.set(key, out);
     return out;
   };
+}
+
+/** Where the table cell with the contents `story` starts now, null when it is gone. */
+function cellStartOf(projection: YrsPositionProjection, story: string): number | null {
+  for (const table of projection.allTables()) {
+    const cell = table.cells.find((candidate) => candidate.story === story);
+    if (cell) return cell.start;
+  }
+  return null;
 }
 
 function projectPageLocalRectToClient(
@@ -998,7 +1008,9 @@ export function usePagesPointer(opts: UsePagesPointerOptions): UsePagesPointerRe
         region,
         buttonZoom: targetZoom,
       });
-      if (!hit) {
+      const cellStory = hit && projection.tableAtPosition(hit.cellPmPos)?.cells
+        .find((cell) => cell.start === hit.cellPmPos)?.story;
+      if (!cellStory) {
         scheduleHide();
         return;
       }
@@ -1007,7 +1019,7 @@ export function usePagesPointer(opts: UsePagesPointerOptions): UsePagesPointerRe
         type: hit.type,
         x: (hit.clientX - targetRect.left) / targetZoom,
         y: (hit.clientY - targetRect.top) / targetZoom,
-        cellPmPos: hit.cellPmPos,
+        cellStory,
       });
       clearTableInsertTimer();
     },
@@ -1038,25 +1050,41 @@ export function usePagesPointer(opts: UsePagesPointerOptions): UsePagesPointerRe
       e.preventDefault();
       e.stopPropagation();
       if (readOnly || !tableInsertButton) return;
-      const at = resolveTarget(tableInsertButton.cellPmPos + 1)?.cell;
-      if (!at) return;
+      const projection = getYrsPositionProjection(yrsRootStory);
+      const start = projection && cellStartOf(projection, tableInsertButton.cellStory);
+      const at = start == null ? undefined : resolveTarget(start + 1)?.cell;
+      if (start == null || !at) return;
+      const input = yrsInputRef.current;
+      const shown = input?.displaySelection();
+      const cells = yrsSession && selectedYrsCells(yrsSession);
       yrsSession?.setCellSelection({ anchor: at, head: at });
-      setTextSelection(tableInsertButton.cellPmPos + 1);
-      applyYrsCommand(
+      setTextSelection(start + 1);
+      const added = applyYrsCommand(
         tableInsertButton.type === 'row'
           ? { type: 'tableInsertRow', side: 'below', at }
           : { type: 'tableInsertColumn', side: 'right', at }
       );
+      const anchor = !added && shown ? resolveTarget(shown.anchor) : null;
+      const head = !added && shown ? resolveTarget(shown.head) : null;
+      if (input && anchor && head) {
+        if (cells) yrsSession?.setCellSelection(cells);
+        else yrsSession?.clearCellSelection();
+        input.setSelectionFromDisplay(anchor.displayPosition, head.displayPosition, anchor.story);
+        input.keepSelectionInPlace();
+      }
       setTableInsertButton(null);
       focusInput();
     },
     [
       applyYrsCommand,
       focusInput,
+      getYrsPositionProjection,
       readOnly,
       resolveTarget,
       setTextSelection,
       tableInsertButton,
+      yrsInputRef,
+      yrsRootStory,
       yrsSession,
     ]
   );
