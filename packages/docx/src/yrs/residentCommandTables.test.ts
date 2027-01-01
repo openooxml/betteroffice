@@ -1217,6 +1217,11 @@ test('a_sort_that_cannot_be_made_says_why_and_changes_nothing', async () => {
   expect(firstColumn(arm)).toEqual(unsorted);
   expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below', suggesting: { name: 'W', date: '2026-01-01' } })).status).toBe('applied');
   expect(sortBy(arm, { keys })).toMatchObject({ status: 'refused', reason: 'pending-revisions' });
+  expect(undo(arm).status).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'deleteTable', { suggesting: { name: 'W', date: '2026-01-01' } })).status).toBe('applied');
+  expect(sortBy(arm, { keys })).toMatchObject({ status: 'refused', reason: 'pending-revisions' });
+  expect(() => arm.engine.reorderTableRows({ story: 'body', tableIndex: 0 }, [0, 2, 1, 3, 4])).toThrow('suggested rows');
+  expect(firstColumn(arm)).toEqual(unsorted);
 
   const merged = await inCell('C', table([cell('A', '<w:gridSpan w:val="2"/>'), cell('B') + cell('C'), cell('D') + cell('E')]) + paragraph('After'));
   expect(sortBy(merged, { keys })).toMatchObject({ status: 'refused', reason: 'merged-cells' });
@@ -1303,9 +1308,9 @@ test('rows_set_to_repeat_stay_first_until_they_repeat_no_longer', async () => {
   expect(sorted(arm)).toEqual([['a', 'b', 'c', 'd'], [false, false, false, false]]);
 }, TIMEOUT);
 
-test('a_row_takes_its_height_and_its_page_setting_along_when_sorted', async () => {
+test('a_row_takes_its_height_its_page_setting_and_its_turned_text_along_when_sorted', async () => {
   const arm = await inCell('b', table([cell('c'), cell('b'), cell('a')], 1) + paragraph('After'));
-  const format = { op: 'format', patch: { rows: { height: { exact: 567 }, cantSplit: true }, columns: { width: 2600 } } };
+  const format = { op: 'format', patch: { rows: { height: { exact: 567 }, cantSplit: true }, columns: { width: 2600 }, cells: { textDirection: 'btLr' } } };
   expect(execute(arm, tableCommand(arm, 'setTableProperties', format)).status).toBe('applied');
   expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
   await inCellOn(arm, 'c');
@@ -1314,8 +1319,8 @@ test('a_row_takes_its_height_and_its_page_setting_along_when_sorted', async () =
     const { grid, rows } = payload(from)!;
     expect(grid).toEqual([2600]);
     expect(rows.map((row) => [cellText(from, row.cells[0]!.story), row.trPr?.height ?? null, row.trPr?.heightRule ?? null,
-      (row.trPr?._originalFormatting as { cantSplit?: boolean } | null)?.cantSplit ?? false]))
-      .toEqual([['a', null, null, false], ['c', null, null, false], ['b', 567, 'exact', true]]);
+      (row.trPr?._originalFormatting as { cantSplit?: boolean } | null)?.cantSplit ?? false, row.cells[0]!.tcPr?.textDirection ?? null]))
+      .toEqual([['a', null, null, false, null], ['c', null, null, false, null], ['b', 567, 'exact', true, 'btLr']]);
   }
 }, TIMEOUT);
 
@@ -1508,6 +1513,7 @@ test('suggesting_refuses_table_commands_that_record_no_revision', async () => {
     const before = arm.engine.encodeState();
     for (const [kind, extra] of [
       ['insertTableColumn', { side: 'right' }], ['deleteTableColumn', {}], ['mergeTableCells', {}], ['splitTableCell', { rows: 1, columns: 2 }],
+      ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
     ] as const) {
       for (const last of [first, first + 1]) {
         selectCells(arm, [0, first], [1, last]);
