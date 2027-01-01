@@ -173,7 +173,7 @@ for (const arm of ARMS) {
       await input.focus();
       await input.press('ControlOrMeta+z');
       await expect.poll(async () => (await centers(page, COLUMN_HANDLE))[0]?.x ?? 0).toBeLessThan(before[0]!.x + 2);
-      expect((await savedTable(page, info, 'column-undo')).grid).toEqual([COLUMN, COLUMN, COLUMN]);
+      expect(await savedTable(page, info, 'column-undo')).toMatchObject({ grid: [COLUMN, COLUMN, COLUMN], layout: null });
     });
 
     if (arm.name === 'worker') {

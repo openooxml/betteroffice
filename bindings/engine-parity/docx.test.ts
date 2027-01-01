@@ -13,6 +13,7 @@ import { decodeEncodedSelection } from '../../packages/docx/src/yrs/encodedSelec
 import type { YrsStorySegment } from '../../packages/docx/src/yrs/index';
 import { deobfuscateFont } from '../../packages/docx/src/utils/fontDeobfuscation';
 import { chunkEntries, parseSkeleton } from '../../packages/fonts/src/slices';
+import { docxQueryWasmOnly } from '../native-extras';
 import { FORMATS, parseSurface } from '../../scripts/check-engine-surface';
 import { expectFontFace, fontCases, type FontCase } from '../font-fixtures';
 import {
@@ -1373,6 +1374,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.paragraph_segments', call: ({ session: s }) => [s.paragraph_segments('body', paraId(s, 'First body')), s.paragraph_segments('body', 'missing')] },
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
+  { method: 'EditSession.content_locked', call: ({ session: s }) => [s.content_locked('body'), s.content_locked('missing')] },
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
   { method: 'EditSession.story_ids', call: ({ session: s }) => s.story_ids() },
   { method: 'EditSession.list_stories_json', call: ({ session: s }) => s.list_stories_json() },
@@ -1449,6 +1451,19 @@ const rows: Row<Docx>[] = [
       return { result, after: s.undo() };
     },
   },
+  {
+    method: 'EditSession.undo_steps',
+    mutates: true,
+    call: ({ session: s }) => {
+      undoableEdit(s);
+      const result = s.undo_steps();
+      s.add_undo_boundary();
+      s.insert_text('body', paraId(s, 'Final'), 0, 'Later ');
+      const later = s.undo_steps();
+      s.undo();
+      return { result, after: [later, s.undo_steps()] };
+    },
+  },
   { method: 'EditSession.undo_capture_mode', call: ({ session: s }) => s.undo_capture_mode() },
   {
     method: 'EditSession.set_undo_capture_mode',
@@ -1488,6 +1503,9 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.set_column_width', mutates: true, call: ({ session: s }) => s.set_column_width(cellLoc(0, 1), 3000) },
   { method: 'EditSession.set_row_height', mutates: true, call: ({ session: s }) => s.set_row_height(cellLoc(1, 0), 400, 'atLeast') },
   { method: 'EditSession.set_table_header_rows', mutates: true, call: ({ session: s }) => s.set_table_header_rows(TABLE_LOC, 1) },
+  { method: 'EditSession.table_has_header_row', call: ({ session: s }) => s.table_has_header_row(TABLE_LOC) },
+  { method: 'EditSession.table_rows_sharing_ranges', call: ({ session: s }) => s.table_rows_sharing_ranges(TABLE_LOC) },
+  { method: 'EditSession.reorder_rows', mutates: true, call: ({ session: s }) => s.reorder_rows(TABLE_LOC, Uint32Array.of(1, 0)) },
   { method: 'EditSession.set_table_width', mutates: true, call: ({ session: s }) => s.set_table_width(TABLE_LOC, 5000) },
   { method: 'EditSession.set_column_widths', mutates: true, call: ({ session: s }) => s.set_column_widths(TABLE_LOC, '[3000,1500]') },
   { method: 'EditSession.set_row_formats', mutates: true, call: ({ session: s }) => s.set_row_formats(TABLE_LOC, JSON.stringify([[0, 1, { height: { exact: 400 }, cantSplit: true }]])) },
@@ -3816,6 +3834,7 @@ const oneEngineOnly: OneEngineOnly[] = [
   { name: 'EditSession.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'the wasm build carries no PDF painter; PDF export paints through the native PdfPainter' },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
+  ...Object.keys(docxQueryWasmOnly).map((name): OneEngineOnly => ({ name, side: 'wasm', reason: 'BY_DESIGN', note: docxQueryWasmOnly[name]!.reason })),
   { name: 'compare_docx_native', side: 'wasm', reason: 'PARKED', note: 'standalone WASM diagnostic bridge that returns the native compare result with its saved redline, for the native compare parity test' },
 ];
 

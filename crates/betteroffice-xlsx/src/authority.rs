@@ -1122,8 +1122,11 @@ impl WorkbookAuthority {
         writer.var_usize(update.len());
         let mut tail = Writer::new();
         base.row_styles.write(&mut tail);
-        let write_tables =
-            pictures.is_some() || base.tables.iter().any(|table| table.created.is_some());
+        let write_tables = pictures.is_some()
+            || base
+                .tables
+                .iter()
+                .any(|table| table.created.is_some() || !table.style.is_empty());
         let write_gridlines =
             write_tables || base.formats.iter().any(|format| format.hide_gridlines);
         let sized = write_gridlines
@@ -4011,6 +4014,19 @@ impl WorkbookAuthority {
                     .ok_or_else(|| format!("sheet {key} has no stored name"))
             })
             .collect()
+    }
+
+    /// How many merge edits the sheet `key` holds. No replica reads more than
+    /// [`merges::MAX_MERGE_EDITS_PER_SHEET`] of them, whoever wrote them.
+    pub(crate) fn merge_edits(&self, key: &str) -> usize {
+        let txn = self.doc.transact();
+        txn.get_map(SHEETS)
+            .and_then(|sheets| sheets.get(&txn, key))
+            .and_then(|sheet| sheet.cast::<MapRef>().ok())
+            .map_or(0, |sheet| {
+                let edits = sheet.keys(&txn);
+                edits.filter(|key| key.starts_with(MERGE_PREFIX)).count()
+            })
     }
 
     fn current_sheet_keys(&self) -> Result<Vec<String>, String> {

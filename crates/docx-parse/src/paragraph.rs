@@ -167,6 +167,11 @@ pub struct Paragraph {
     /// source ordinals.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_ordinal: Option<u32>,
+    /// Which fields of the opened file its fields are, set by a session's save for a line it writes
+    /// anew.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_origins: Option<crate::serializer::FieldOrigins>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_id: Option<String>,
     /// Attributes the model does not type, kept in authored form so a save
@@ -344,6 +349,7 @@ pub(crate) fn parse_paragraph_with_story_context(
         source_ordinal: element
             .paragraph_ordinal
             .filter(|_| budget.records_source_ordinals()),
+        field_origins: None,
         text_id: paragraph_text_id(element, ids),
         formatting: None,
         property_changes: None,

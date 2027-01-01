@@ -1,14 +1,16 @@
 use std::collections::{BTreeSet, HashMap};
 
-use betteroffice_pptx::{ShapeSnapshot, ShapeTarget, SlideSnapshot};
+use betteroffice_pptx::{CommentFlavor, EditCtx, ShapeSnapshot, ShapeTarget, SlideSnapshot};
 use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
 use pptx_parse::{PptxPackage, relationship_types};
 use serde::Serialize;
 
 use super::reading::shapes;
 use super::{Anchor, PptxAgentPresentation};
-use crate::comments::{Written, list, quote, threads};
-use crate::{CommentList, CommentOptions, CommentReply, CommentThread, Result};
+use crate::comments::{Written, list, quote, threads, unknown};
+use crate::{
+    CommentBy, CommentList, CommentOptions, CommentReply, CommentThread, DocumentToolError, Result,
+};
 
 /// What a comment is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -192,6 +194,44 @@ impl PptxAgentPresentation {
             found.len(),
             placed,
         )
+    }
+
+    /// The first comment of the thread that has the comment `id`.
+    fn thread_of(&self, id: &str) -> Result<String> {
+        let comments = self.presentation.comments()?;
+        let found = comments.iter().find(|comment| comment.id == id);
+        let parent = found.ok_or_else(|| unknown(id))?.parent_id.as_deref();
+        let live = parent.filter(|id| comments.iter().any(|comment| comment.id == *id));
+        Ok(live.unwrap_or(id).to_owned())
+    }
+
+    /// Replies in the thread of the comment `id`, and gives the ID of the reply. IDs hold for this
+    /// handle: one that opens the exported file lists them anew. Beside an account with the name
+    /// of the author the reply has an author entry of its own, with other initials.
+    pub fn reply_comment(&mut self, id: &str, text: &str, by: &CommentBy) -> Result<String> {
+        by.check(text)?;
+        let first = self.thread_of(id)?;
+        let (initials, date) = (self.initials(&by.author, &first)?, by.date()?);
+        let deck = &self.presentation;
+        let context = EditCtx::local(&*by.author);
+        let reply = deck.reply_to_comment(&context, &first, &by.author, &initials, text, &date)?;
+        Ok(reply.comment_id)
+    }
+
+    /// Resolves the thread of the comment `id` or opens it again. PowerPoint does not say who did
+    /// it. A deck with legacy comments has no way to say it and is refused.
+    pub fn resolve_comment(&mut self, id: &str, resolved: bool, by: &CommentBy) -> Result<()> {
+        by.check("resolved")?;
+        let first = self.thread_of(id)?;
+        let deck = &self.presentation;
+        if deck.comment_flavor()? == CommentFlavor::Legacy {
+            return Err(DocumentToolError::new(
+                "UNSUPPORTED",
+                "This deck has legacy comments, which cannot be resolved.",
+            ));
+        }
+        deck.set_comment_status(&EditCtx::local(&*by.author), &first, resolved)?;
+        Ok(())
     }
 
     /// The shape in the file that each comment is on.

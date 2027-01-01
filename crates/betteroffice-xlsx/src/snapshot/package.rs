@@ -160,18 +160,21 @@ impl PackageSlot {
                 .map(|path| path.trim_start_matches('/').to_ascii_lowercase())
                 .collect::<HashSet<_>>();
             let Ok(parts) = ooxml_opc::unzip_parts_where(source.as_bytes(), u64::MAX, |name| {
-                wanted.contains(&name.trim_start_matches('/').to_ascii_lowercase())
+                let name = name.trim_start_matches('/').to_ascii_lowercase();
+                wanted.contains(&name) || name.contains("drawing") && name.ends_with(".xml")
             }) else {
                 return true;
             };
             let holds = |bytes: &[u8], needle: &[u8]| {
                 bytes.windows(needle.len()).any(|window| window == needle)
             };
-            parts.iter().any(|(_, bytes)| {
+            parts.iter().any(|(name, bytes)| {
                 holds(bytes, b"dataValidation")
                     || holds(bytes, b"comments")
                     || holds(bytes, b"threadedComment")
                     || holds(bytes, b"vmlDrawing")
+                    || name.to_ascii_lowercase().contains("drawing")
+                        && xlsx_parse::names_cells(bytes)
             })
         })
     }

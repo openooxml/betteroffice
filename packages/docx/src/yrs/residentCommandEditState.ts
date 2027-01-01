@@ -2,6 +2,7 @@ import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from
 import { readCommandSelection } from './residentCommandAnchors';
 import { wholeCellRange } from './residentCommandTables';
 import { positionSegments } from './residentPositionSegments';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type {
@@ -121,7 +122,8 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
   const selected = readCellSelection(engine);
   const sameTable = !!selected && selected.anchor.story === focused.story &&
     selected.anchor.tableIndex === focused.tableIndex &&
-    selected.head.story === focused.story && selected.head.tableIndex === focused.tableIndex;
+    selected.head.story === focused.story && selected.head.tableIndex === focused.tableIndex &&
+    cellSelectionContainsCaret(engine, selected, story);
   const head = sameTable && selected ? selected.head : focused;
   const payload = engine.tablePayload(focused.story, focused.tableIndex);
   if (!validTablePayload(payload)) return null;
@@ -145,6 +147,14 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
+  const table = payload.tblPr;
+  const original = table?._originalFormatting as Record<string, unknown> | null | undefined;
+  const own = (key: string) => table?.[key] ?? original?.[key];
+  const indent = own('indent') as { value?: unknown; type?: unknown } | null | undefined;
+  const text = (key: string) => {
+    const value = own(key);
+    return typeof value === 'string' ? value : '';
+  };
   const { anchor: first, head: last } = wholeCellRange(anchors, sameTable && selected ? selected : { anchor: head, head });
   const rows = payload.rows.slice(first.row, last.row + 1);
   const height = common(rows.map(rowHeight));
@@ -163,10 +173,13 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     hasMultiCellSelection: multiCell,
     ...(multiCell && selected ? { cells: { anchor: { ...selected.anchor }, head: { ...selected.head } } } : {}),
     canSplitCell: true,
+    headerRow: engine.tableHasHeaderRow({ story: focused.story, tableIndex: focused.tableIndex }),
     ...(headerRows ? { headerRows } : {}),
     selectedRows: selectedTableRows(anchors, sameTable && selected ? selected : { anchor: focused, head: focused }),
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
+    tableIndent: indent?.type === 'dxa' && typeof indent.value === 'number' ? indent.value : 0,
+    tableCaption: text('caption'), tableDescription: text('description'),
     ...(height === undefined ? {} : { rowHeight: height }),
     ...(cantSplit === undefined ? {} : { rowCantSplit: cantSplit }),
     ...(typeof columnWidth === 'number' && columnWidth > 0 ? { columnWidth } : {}),

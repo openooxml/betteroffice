@@ -43,7 +43,7 @@
  * wasm module resolves. In practice it is already loaded by the time a facade
  * exists, because building the display list went through the same module.
  */
-import type { DisplayList } from './displayList';
+import type { DisplayList, DisplayPage } from './displayList';
 import { type DisplayListImageRegion, type LocatedImagePrimitive } from './displayListImages';
 import { type RustDisplayListQueryEngine } from './rustDisplayList';
 /**
@@ -253,6 +253,19 @@ type DisplayListQuerySource = RustDisplayListQueryEngine | ResidentDisplayListQu
 export declare function isDisplayListQuerySourceDead(engine: DisplayListQuerySource | null | undefined): boolean;
 /** Subscribe to wasm traps so the host can rebuild the dead session. */
 export declare function onDisplayListQuerySourceFailure(listener: (error: Error) => void): () => void;
+/** A trap (panic) rather than a returned `Err`, which arrives as a string. */
+type StoreShiftRun = [start: number, count: number, mask: number, delta: number];
+type StoreNoteAnchor = [area: number, note: number, start: number | null, end: number | null];
+/** @internal The next pages of a stored list: `total` slots, each kept (`reuse`), replaced or moved, or with `keep` only the replaced ones. */
+export interface DisplayListPagesUpdate {
+    total: number;
+    contractVersion?: number;
+    keep?: boolean;
+    reuse?: [index: number, from: number][];
+    replace: [index: number, page: DisplayPage | ReturnType<typeof placeholderPage>][];
+    shift?: [index: number, from: number, runs: StoreShiftRun[][], anchors?: StoreNoteAnchor[][]][];
+}
+declare function placeholderPage(page: DisplayPage): Pick<DisplayPage, 'pageIndex' | 'width' | 'height' | 'primitives'>;
 /**
  * @internal Pages whose body positions can answer a query over `[from, to]`, plus
  * `spread` pages on either side of each (a vertical move reads neighbours).

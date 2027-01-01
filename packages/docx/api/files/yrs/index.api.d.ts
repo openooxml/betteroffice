@@ -62,7 +62,7 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
-export { isLockedContentRefusal, storyInsideLockedBlockControl } from './lockedControls';
+export { isLockedContentRefusal } from './lockedControls';
 export * from './clipboardFragment';
 export * from './stories';
 export type { DocxResolvedPointPosition } from './pointPosition';
@@ -842,6 +842,11 @@ export interface YrsTablePropertiesPatch {
     widthType?: string | null;
     justification?: 'left' | 'center' | 'right' | null;
     tableLayout?: 'fixed' | 'autofit' | null;
+    /** Whole twips from the left margin; negative to the left of it. */
+    indent?: number | null;
+    /** Title and description for screen readers. */
+    caption?: string | null;
+    description?: string | null;
 }
 /** Undo grouping for tracked local transactions. */
 export type YrsUndoCaptureMode = 'auto' | 'manual';
@@ -1307,6 +1312,8 @@ export interface YrsSession extends CollaborationReplica {
     storyIds(): string[];
     /** Whether the document has a story with this id, without listing them all. */
     hasStory(story: string): boolean;
+    /** Whether the nearest content control around the contents of `story` locks them. @internal */
+    contentLocked(story: string): boolean;
     /** Story length in UTF-16 units (every embed, pilcrows included, counts 1). */
     storyLength(story: string): number;
     /** Returns the story's canonical-stream checksum. */

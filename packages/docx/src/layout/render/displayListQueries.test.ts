@@ -9,7 +9,7 @@ import {
   type DisplayListRegionHit,
   type ResidentDisplayListQueryEngine,
 } from './displayListQueries';
-import type { DisplayPage } from './displayList';
+import type { DisplayList, DisplayPage } from './displayList';
 import type { RustDisplayListQueryEngine } from './rustDisplayList';
 
 const facades: WeakRef<DisplayListQueries>[] = [];
@@ -89,6 +89,28 @@ describe('createDisplayListQueries handle lifecycle', () => {
     queries.rangeRects(0, 1);
     expect(calls.open).toBe(1);
     expect(calls.rangeByHandle).toBe(1);
+  });
+
+  test('hands data to a function that takes it and JSON text to one put in its place', () => {
+    const { engine } = fakeEngine();
+    const list = { pages: [page(0)] };
+    const rect = { pageIndex: 0, x: 1, y: 2, width: 3, height: 4 };
+    const seen: unknown[] = [];
+    const opened = Object.assign((json: string) => (seen.push(json), 7), {
+      data: (sizes: DisplayList) => (seen.push(sizes), 7),
+    });
+    const updated = Object.assign((_handle: number, json: string) => void seen.push(json), {
+      data: (_handle: number, update: unknown) => void seen.push(update),
+    });
+    const ranges = Object.assign(() => JSON.stringify([rect]), { data: () => [rect] });
+    Object.assign(engine, { openDisplayList: opened, updateDisplayList: updated, rangeRectsByHandle: ranges });
+    expect(createDisplayListQueries(list, engine).rangeRects(0, 1)).toEqual([rect]);
+    expect(seen).toEqual([{ pages: [page(0)] }]);
+
+    seen.length = 0;
+    Object.assign(engine, { openDisplayList: (json: string) => opened(json), rangeRectsByHandle: () => ranges() });
+    expect(createDisplayListQueries(list, engine).rangeRects(0, 1)).toEqual([rect]);
+    expect(seen).toEqual([JSON.stringify({ pages: [page(0)] })]);
   });
 
   test('prime() acquires the handle without a query', () => {

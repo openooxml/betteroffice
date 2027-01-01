@@ -4,6 +4,8 @@ In-development VSDX parsing, editing, and rendering through a Rust/WebAssembly e
 A VSDX document uses the ShapeSheet model. A cell can hold a formula, a cached value,
 or both. Lengths are in inches.
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 ## Usage
 
 Render the first page of a diagram onto a browser canvas:

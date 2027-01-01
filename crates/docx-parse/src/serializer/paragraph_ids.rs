@@ -45,6 +45,11 @@ pub struct S13ParagraphIds {
     /// the file of an earlier one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opened_watermarks: Vec<(String, Option<crate::vml::Watermark>)>,
+    /// The parts that the [`super::FieldOrigins`] of the paragraphs name, as they were opened, for a
+    /// save over the file of an earlier one. Without its text a part is the one of the source.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_fields: Vec<(String, Option<String>)>,
 }
 
 /// Which units of a source paragraph the story still holds, and where they stand now.
@@ -62,6 +67,19 @@ pub struct S13StayedUnits {
     /// Whether the paragraph that stood behind it goes on in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined_behind: bool,
+    /// Whether somebody decided on its mark that it goes, where the mark had to stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
+}
+
+impl S13StayedUnits {
+    /// Whether nothing of the paragraph went to another one and none was joined to it.
+    pub(crate) fn alone(&self) -> bool {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        !self.joined_ahead
+            && !self.joined_behind
+            && self.runs.iter().all(|run| run.paragraph == own)
+    }
 }
 
 /// The units `from..to` of a source paragraph, side by side at `at` in a paragraph this save

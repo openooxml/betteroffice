@@ -206,6 +206,7 @@
         "@betteroffice/pptx-react": "workspace:*",
         "@betteroffice/xlsx": "workspace:*",
         "@betteroffice/xlsx-react": "workspace:*",
+        "hyperfly": "1.1.0",
         "jszip": "3.10.1",
         "react": "^19.2.7",
         "react-dom": "^19.2.7",
@@ -342,6 +343,7 @@
       "devDependencies": {
         "@types/bun": "^1.0.0",
         "@types/node": "^26.0.0",
+        "hyperfly": "1.1.0",
         "tsup": "^8.0.1",
         "typescript": "^6.0.3",
       },
@@ -2014,6 +2016,8 @@
     "human-signals": ["human-signals@8.0.1", "", {}, "sha512-eKCa6bwnJhvxj14kZk5NCPc6Hb6BdsU9DZcOnmQKSnO1VKrfV0zCvtttPZUsBvjmNDn8rpcJfpwSYnHBjc95MQ=="],
 
     "humanize-ms": ["humanize-ms@1.2.1", "", { "dependencies": { "ms": "^2.0.0" } }, "sha512-Fl70vYtsAFb/C06PTS9dZBo7ihau+Tu/DNCk/OyHhea07S+aeMWpFFkUaXRa8fI+ScZbEI8dfSxwY7gxZ9SAVQ=="],
+
+    "hyperfly": ["hyperfly@1.1.0", "", { "peerDependencies": { "zod": "^4.0.0" }, "optionalPeers": ["zod"] }, "sha512-7Jw5/NyEnSYDbjyJo9fJBx2qvKmbfG+W/ee+DrfZH1t+O3PmM5cRk2bPc50oFsgG6lGgr+Cv82bLA9t6bUZbsQ=="],
 
     "iconv-lite": ["iconv-lite@0.7.3", "", { "dependencies": { "safer-buffer": ">= 2.1.2 < 3.0.0" } }, "sha512-IKXpvIzjnC9XTAUbVBcMfGS0EPaIXtW6v+zr+RRp+hqULEpo0owZax6wyRwPOJbWbzjYspQwusTsfVr0ifh4uQ=="],
 

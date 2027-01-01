@@ -624,7 +624,7 @@ describe('worker edit recovery', () => {
     }
   });
 
-  it('retries crash during replay, queues new submissions, and terminates after attempts exhaust', async () => {
+  it('leaves out a command that ends two connections and goes on with the ones behind it', async () => {
     const h = harness();
     const pending = h.session.submit('insert', 'a');
     h.pump();
@@ -635,11 +635,40 @@ describe('worker edit recovery', () => {
     await turns();
     next.fail();
     await turns();
+    expect(h.reopens[1]!.input.refusedSeqs).toEqual([1]);
+    const final = h.reopen(1);
+    await turns();
+    expect(await pending.ack).toMatchObject({ status: 'refused', reason: 'unknown-outcome' });
+    expect(await pending.presented).toBe('dropped');
+    expect(h.events[h.events.length - 1]).toMatchObject({ phase: 'recovered', diverged: [1] });
+    h.pump();
+    await turns();
+    final.ack(0, { version: 1, outcomes: [{ seq: 2, status: 'applied' }] });
+    expect(await queued.ack).toMatchObject({ seq: 2, status: 'applied' });
+    await h.session.dispose();
+  });
+
+  it('retries crash during replay, queues new submissions, and terminates after attempts exhaust', async () => {
+    const h = harness();
+    const first = h.session.submit('insert', 'a');
+    const pending = h.session.submit('insert', 'b');
+    h.pump();
+    h.first.fail();
+    await turns();
+    const next = h.reopen(0);
+    const queued = h.session.submit('insert', 'c');
+    await turns();
+    next.ack(0, { version: 1 });
+    await turns();
+    next.fail();
+    await turns();
     expect(h.reopens).toHaveLength(2);
+    expect(h.reopens[1]!.input.refusedSeqs).toEqual([]);
     const final = h.reopen(1);
     await turns();
     const failure = final.fail('trap');
     await turns();
+    expect(await first.ack).toMatchObject({ seq: 1, status: 'applied' });
     expect(await pending.ack.catch((error) => error)).toBe(failure);
     expect(await queued.ack.catch((error) => error)).toBe(failure);
     expect(await pending.presented).toBe('dropped');

@@ -260,10 +260,11 @@ fn draw_text(
     fonts: &FontRegistry,
     opacity: f32,
 ) -> Result<(), String> {
+    let text = run.paint_text.as_deref().unwrap_or(&run.text);
     let text = if run.all_caps {
-        run.text.to_uppercase()
+        text.to_uppercase()
     } else {
-        run.text.clone()
+        text.clone()
     };
     if text.is_empty() {
         return Ok(());
@@ -1117,6 +1118,24 @@ mod tests {
             [1.0, 0.0, ooxml_text::SYNTHETIC_ITALIC_SHEAR, 1.0]
         );
         assert_eq!(skew.translation, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_text_run_is_painted_as_its_paint_override_says() {
+        let fonts = FontRegistry::load(&serde_json::json!([])).unwrap();
+        let painted = |text: &str, paint_text: Option<&str>| -> Vec<u32> {
+            let run: TextRunPrimitive = serde_json::from_value(serde_json::json!({
+                "text": text, "paintText": paint_text, "x": 10, "baselineY": 20, "width": 40,
+                "font": "16px 'Liberation Sans'", "color": "#000000"
+            }))
+            .unwrap();
+            let mut scene = Scene::new();
+            draw_text(&mut scene, &run, &fonts, 1.0).unwrap();
+            let glyphs = &scene.encoding().resources.glyphs;
+            glyphs.iter().map(|glyph| glyph.id).collect()
+        };
+        assert_ne!(painted("ab", None), painted("cd", None));
+        assert_eq!(painted("ab", Some("cd")), painted("cd", None));
     }
 
     #[test]

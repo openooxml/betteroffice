@@ -134,6 +134,7 @@
     "stoppedErrorDescription": "Pengeditan tidak tersedia. Unduh presentasi yang dipulihkan untuk menyimpan perubahan Anda.",
     "loadError": "Editor tidak dapat dimuat",
     "loadErrorDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
+    "browserTooOld": "Versi browser ini terlalu lama untuk editor.",
     "failedToSave": "Presentasi tidak dapat disimpan. Perubahan Anda masih ada di sini.",
     "reloadPage": "Muat ulang halaman",
     "showDetails": "Tampilkan detail",

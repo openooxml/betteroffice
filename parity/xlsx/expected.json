@@ -7325,5 +7325,57 @@
       "sha256": "628d0b608d41a5156d079a84c7181819c7299e10fd192212a6fd5cbaaac533cc",
       "warnings": []
     }
+  },
+  {
+    "op": "open",
+    "result": null
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "save",
+    "result": {
+      "byteLength": 12268,
+      "sha256": "578e9e0d4152629a76d37827297acab216d4b6445775589c17511c9e0c443925",
+      "warnings": []
+    }
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "save",
+    "result": {
+      "byteLength": 17614,
+      "sha256": "26fbc7378bbd086cbc1ec1395b4ee5f53762303683130602870a9630d5f34d85",
+      "warnings": []
+    }
   }
 ]

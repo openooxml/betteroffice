@@ -724,6 +724,8 @@ jobs:
 
       - name: Build packages
         if: steps.published.outputs.build == 'true'
+        env:
+          BETTEROFFICE_LARGE_WASM: warn
         run: bun run build:packages
 
       - name: Pin and pack the canary

@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { browserTooOld } from '../../../../shared/office-session/engineSupport';
 import { useTranslation } from '../i18n';
 
 /** `open`: the file never opened; `stopped`: the editor failed after opening; `load`: the editor code did not load. */
@@ -54,7 +55,8 @@ export function PresentationFailure({ kind, details, onReload, children, classNa
   style?: CSSProperties;
 }) {
   const { t } = useTranslation();
-  const [title, description] = COPY[kind];
+  const tooOld = kind !== 'stopped' && browserTooOld();
+  const [title, description] = COPY[tooOld ? 'load' : kind];
   return (
     <div
       data-testid="pptx-error"
@@ -75,8 +77,8 @@ export function PresentationFailure({ kind, details, onReload, children, classNa
       }}
     >
       <strong style={{ fontSize: kind === 'stopped' ? 14 : 16, fontWeight: 600 }}>{t(title)}</strong>
-      <span style={{ maxWidth: 420, color: '#5f6368' }}>{t(description)}</span>
-      {onReload && <button type="button" onClick={onReload} style={action}>{t('editor.reloadPage')}</button>}
+      <span style={{ maxWidth: 420, color: '#5f6368' }}>{t(tooOld ? 'editor.browserTooOld' : description)}</span>
+      {onReload && !tooOld && <button type="button" onClick={onReload} style={action}>{t('editor.reloadPage')}</button>}
       {children}
       {details && (
         <details style={{ maxWidth: 480, color: '#5f6368', fontSize: 12 }}>

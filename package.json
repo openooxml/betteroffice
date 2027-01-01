@@ -4,7 +4,15 @@
   "version": "0.0.1",
   "type": "module",
   "workspaces": [
-    "apps/*",
+    "apps/demo",
+    "apps/desktop",
+    "apps/docs",
+    "apps/evals",
+    "apps/fidelity",
+    "apps/redact-worker",
+    "apps/relay",
+    "apps/web",
+    "apps/wopi",
     "bindings/*",
     "packages/*",
     "crates"

@@ -1,15 +1,19 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use betteroffice_xlsx::{CellRef, ReadRequest, SheetId, Workbook};
 use docx_parse::xml::XmlElement;
 use serde::Serialize;
 
-use super::attribution::{Package, commented, inside, unreadable};
+use super::attribution::{
+    Note, Package, Place, Places, Says, commented, identifier, inside, unreadable,
+};
 use super::proposals::target;
 use super::{Anchor, XlsxAgentWorkbook};
-use crate::comments::{Written, list, quote, threads};
-use crate::{CommentList, CommentOptions, CommentReply, CommentThread, DocumentToolError, Result};
+use crate::comments::{Written, list, quote, threads, unknown};
+use crate::{
+    CommentBy, CommentList, CommentOptions, CommentReply, CommentThread, DocumentToolError, Result,
+};
 
 /// What a comment is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -167,6 +171,21 @@ fn read(book: &Workbook, bytes: &[u8]) -> Result<Vec<CommentThread<Cell>>> {
     Ok(all)
 }
 
+pub(super) fn ambiguous<'a>(
+    id: &str,
+    cells: impl Iterator<Item = (&'a str, CellRef)>,
+) -> DocumentToolError {
+    let cells: Vec<_> = cells
+        .map(|(sheet, cell)| format!("{sheet}!{}", cell.to_a1()))
+        .collect();
+    let message = format!(
+        "The file has the comment ID {id} more than once, on {}. Try the ID of another comment of \
+         the thread.",
+        cells.join(" and ")
+    );
+    DocumentToolError::new("AMBIGUOUS_COMMENT", message)
+}
+
 impl XlsxAgentWorkbook {
     fn commented(&self) -> Result<MutexGuard<'_, Option<Held>>> {
         let mut held = self.comments.lock().unwrap_or_else(PoisonError::into_inner);
@@ -177,6 +196,131 @@ impl XlsxAgentWorkbook {
             *held = Some(Held { version, threads });
         }
         Ok(held)
+    }
+
+    /// An ID that no other comment has. `file` stands for the workbook as it is written with the
+    /// comment in its place and without an ID, and `says` for what is not in there yet, and for
+    /// which of the comments without an ID it is: two copies of one file give two comments
+    /// different ones. The number is not used again, also after going back to a checkpoint.
+    pub(super) fn new_id(&mut self, file: &str, says: &str) -> String {
+        self.made += 1;
+        identifier(&[self.source.as_str(), file, &self.made.to_string(), says])
+    }
+
+    /// The thread that has the comment `id`: the index of its sheet in the opened file, and the ID
+    /// of its first comment.
+    fn thread_of(&self, id: &str) -> Result<(usize, String)> {
+        let unsupported = |message: &str| DocumentToolError::new("UNSUPPORTED", message);
+        let held = self.commented()?;
+        let threads = held.as_ref().map_or(&[][..], |held| &held.threads);
+        let mut found: Vec<_> = (threads.iter())
+            .filter(|thread| thread.id == id || thread.replies.iter().any(|one| one.id == id))
+            .collect();
+        if let [thread] = found[..] {
+            // An answer names its thread by the sheet and the first comment.
+            let same =
+                |one: &&CommentThread<Cell>| one.id == thread.id && one.place.0 == thread.place.0;
+            found = threads.iter().filter(same).collect();
+        }
+        let thread = match found[..] {
+            [] => return Err(unknown(id)),
+            [thread] => thread,
+            _ => {
+                let sheets = &self.workbook.model().sheets;
+                let cells = found.iter().map(|thread| {
+                    let (sheet, cell, _) = thread.place;
+                    (sheets[sheet.0 as usize].name.as_str(), cell)
+                });
+                let first = found[0].id.as_str();
+                let twice = match found.iter().all(|one| one.id == first) {
+                    true => first,
+                    false => id,
+                };
+                return Err(ambiguous(twice, cells));
+            }
+        };
+        let (sheet, _, note) = thread.place;
+        if note {
+            return Err(unsupported(
+                "This is a plain note, which takes no reply and is never resolved.",
+            ));
+        }
+        if self.notes.iter().any(|note| note.id == thread.id) {
+            return Err(unsupported(
+                "This thread is not in the opened file yet. Export the workbook and open it again \
+                 to answer.",
+            ));
+        }
+        let origin = Places::of(&self.workbook)?.origin(sheet);
+        Ok((origin.ok_or_else(|| unknown(id))?, thread.id.clone()))
+    }
+
+    /// Takes an answer if the file that holds it can be written and gives it back when it is read.
+    fn answer(&mut self, id: &str, says: Says, text: &str, by: &CommentBy) -> Result<String> {
+        if self.workbook.is_collaborative() {
+            return Err(DocumentToolError::new(
+                "SHARED_FILE",
+                "Comments are not available while other people edit the file: only this copy \
+                 would get them.",
+            ));
+        }
+        let (origin, first) = self.thread_of(id)?;
+        let done = match says {
+            Says::Resolved(done) => Some(done),
+            _ => None,
+        };
+        let note = Note {
+            id: String::new(),
+            place: Place::Thread(origin, first.clone()),
+            says,
+            structure: Places::of(&self.workbook)?.structure,
+            author: by.author.clone(),
+            date: by.date()?,
+            text: text.to_owned(),
+        };
+        let mut notes = [&self.notes[..], &[note]].concat();
+        let mut file = commented(&self.workbook, &notes)?;
+        let mut id = String::new();
+        if let (None, Some(note)) = (done, notes.last_mut()) {
+            id = self.new_id(&identifier(&[&file]), "");
+            note.id.clone_from(&id);
+            file = commented(&self.workbook, &notes)?;
+        }
+        let threads = read(&self.workbook, &file)?;
+        let there = threads.iter().any(|thread| {
+            thread.id == first
+                && match done {
+                    Some(done) => thread.resolved == done,
+                    None => thread.replies.iter().any(|reply| reply.id == id),
+                }
+        });
+        if !there {
+            return Err(DocumentToolError::new(
+                "UNSUPPORTED",
+                "The file does not hold the first comment of this thread, so nothing can be added \
+                 to it.",
+            ));
+        }
+        let version = self.workbook.version().to_string();
+        self.notes = notes;
+        self.comments = Mutex::new(Some(Held { version, threads }));
+        Ok(id)
+    }
+
+    /// Replies in the thread of the comment `id`, in the files [`Self::export`] writes, and gives
+    /// the ID of the reply. It goes where its thread goes. A thread that
+    /// [`Self::accept_attributed`] starts takes answers once the exported file is opened.
+    pub fn reply_comment(&mut self, id: &str, text: &str, by: &CommentBy) -> Result<String> {
+        by.check(text)?;
+        self.answer(id, Says::Reply, text, by)
+    }
+
+    /// Resolves the thread of the comment `id` or opens it again, as [`Self::reply_comment`]
+    /// replies. Excel does not say who did it.
+    pub fn resolve_comment(&mut self, id: &str, resolved: bool, by: &CommentBy) -> Result<()> {
+        by.check("resolved")?;
+        self.answer(id, Says::Resolved(resolved), "", by)?;
+        Ok(())
     }
 
     /// The comments and notes of the workbook as [`Self::export`] writes them, sheet by sheet and

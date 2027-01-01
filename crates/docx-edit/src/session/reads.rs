@@ -230,6 +230,13 @@ impl EditSessionCore {
         )
     }
 
+    /// Whether the nearest content control around the contents of `story` locks them.
+    #[doc(hidden)]
+    pub fn content_locked(&self, story: &str) -> bool {
+        let doc = self.engine.doc();
+        crate::policy::content_locked_around(doc, &doc.yrs_doc().transact(), story)
+    }
+
     /// `{"revision","stories":[…]}`: the current story revision and the sorted
     /// ids of the stories created, edited, or deleted after revision `since`.
     pub fn stories_changed_since(&self, since: f64) -> String {
