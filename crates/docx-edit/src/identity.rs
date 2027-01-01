@@ -5531,7 +5531,7 @@ impl EditingDoc {
         let positions = OnceCell::new();
         // The shared document and the source decide this, never what this session knows, so that
         // whoever saves writes the same.
-        let (fills, written) = (OnceCell::new(), RefCell::new(HashMap::new()));
+        let (fills, starts) = (OnceCell::new(), OnceCell::new());
         // Whether the part `root` was read from holds passages only some may edit: what is put back
         // there can come to lie on the other side of a marker.
         let beside_passages = |root: &str| {
@@ -5587,12 +5587,9 @@ impl EditingDoc {
                     })
                     .collect()
             });
-            let (first, last) = fills.as_ref()?.get(story).copied().flatten()?;
-            let mut written = written.borrow_mut();
-            let written = written
-                .entry(last)
-                .or_insert_with(|| crate::provenance::ends_its_story(&txn, last));
-            written.then_some(first)
+            let first = fills.as_ref()?.get(story).copied().flatten()?;
+            let starts = starts.get_or_init(|| crate::provenance::story_starts(&txn));
+            (starts.get(story) == Some(&first)).then_some(first)
         };
         let (first_units, lasts) = (RefCell::new(HashMap::new()), OnceCell::new());
         let living = OnceCell::new();
@@ -8496,6 +8493,33 @@ mod tests {
             assert_eq!(part.paragraph_patches.len(), 3);
             assert!(part.legacy_paragraphs.is_empty());
         }
+    }
+
+    #[test]
+    fn a_save_walks_the_shared_document_once_for_all_edited_stories() {
+        let line = |id: u32, text: &str| {
+            format!(r#"<w:p w14:paraId="{id:08X}"><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+        };
+        let row = |id: u32| format!("<w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr>", line(id, "abc"));
+        let rows: String = (1..=3).map(row).collect();
+        let passage = r#"<w:p w14:paraId="00000009"><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>open</w:t></w:r><w:permEnd w:id="1"/></w:p>"#;
+        let body = format!(
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid>{rows}</w:tbl>{passage}"
+        );
+        let doc = EditingDoc::new(41);
+        crate::seed_from_docx(&doc, &save_seed_package(&body)).unwrap();
+        let walks = || crate::provenance::STORY_START_WALKS.with(|walks| walks.replace(0));
+        walks();
+        doc.paragraph_save_plan();
+        assert_eq!(walks(), 0);
+        for row in 0..3 {
+            let story = format!("body:t0:r{row}c0");
+            doc.insert_text(&ctx(), Position::new(story, 1), "x", FormatPolicy::Plain)
+                .unwrap();
+        }
+        let plan = doc.paragraph_save_plan();
+        assert_eq!(plan.spliced_parts[0].stayed.len(), 3);
+        assert_eq!(walks(), 1);
     }
 
     #[test]
