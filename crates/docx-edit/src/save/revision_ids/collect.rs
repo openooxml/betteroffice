@@ -1127,8 +1127,12 @@ impl Visit for docx_parse::serializer::S13TablePatch {
             ordinal,
             before,
             after,
+            whole,
+            row_plan,
         } = self;
         scalar(ordinal);
+        scalar(whole);
+        scalar(row_plan);
         collector.at("before", |collector| collector.model(before));
         collector.at("after", |collector| collector.model(after));
     }

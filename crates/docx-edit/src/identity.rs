@@ -6115,7 +6115,7 @@ impl EditingDoc {
                 }
                 let anchors = spliced.inserted.iter().map(|anchor| anchor.position().0);
                 let moved: Vec<u32> = anchors.chain(spliced.removed.iter().copied()).collect();
-                let tables = !spliced.table_patches.is_empty();
+                let tables = spliced.table_patches.iter().any(|table| !table.row_plan);
                 if part.as_written
                     && (moved.is_empty() && !tables
                         || spots().is_some_and(|spots| spots.admits(moved, tables)))
@@ -7051,6 +7051,9 @@ enum TableEdit {
     Patch,
     /// Inserts and removes whole rows.
     Rows,
+    /// As `Rows`, in nested tables too, and with rows a merge goes on below. It is only asked,
+    /// never written.
+    NestedRows,
     /// Writes each changed table anew and removes the deleted ones.
     Rewrite,
 }
@@ -7068,6 +7071,15 @@ fn child_stories(block: &serde_json::Value) -> Option<Vec<&str>> {
         "blockSdt" => Some(vec![payload["story"].as_str()?]),
         _ => None,
     }
+}
+
+/// The rows of a table's payload, and all else it holds.
+fn table_rows(
+    payload: &serde_json::Value,
+) -> Option<(&[serde_json::Value], BTreeMap<&String, &serde_json::Value>)> {
+    let payload = payload.as_object()?;
+    let rest = payload.iter().filter(|(key, _)| *key != "rows").collect();
+    Some((payload.get("rows")?.as_array()?, rest))
 }
 
 /// Whether a cell of the first of `rows` covers cells below the last one. Only a rewrite of the
@@ -7203,6 +7215,8 @@ fn admit_table_rewrites(
             ordinal,
             before: old[0]["payload"].clone(),
             after: new.map_or(serde_json::Value::Null, |new| new[0]["payload"].clone()),
+            whole: false,
+            row_plan: false,
         });
     }
     live.next().is_none().then_some(())
@@ -7276,13 +7290,14 @@ fn shaped_table_payload(
 fn admit_row_splices(
     was: &UnitState,
     now: &UnitState,
-    origin: (&SourceIndex, usize, bool),
+    origin: (&SourceIndex, usize, TableEdit),
     before: &BTreeMap<&String, &StoryState>,
     after: &BTreeMap<&String, &StoryState>,
     edits: &mut RowSplices,
     simple_table: impl Fn(u32) -> bool,
 ) -> Option<()> {
-    let (source, index, patch_tables) = origin;
+    let (source, index, edit) = origin;
+    let patch_tables = edit == TableEdit::Patch;
     if was.blocks == now.blocks {
         return Some(());
     }
@@ -7306,12 +7321,8 @@ fn admit_row_splices(
         if was[0]["embed"] != "table" || now[0]["embed"] != "table" || was[1] != now[1] {
             return None;
         }
-        let mut old_payload = was[0]["payload"].as_object()?.clone();
-        let mut new_payload = now[0]["payload"].as_object()?.clone();
-        let old_rows = old_payload.remove("rows")?;
-        let new_rows = new_payload.remove("rows")?;
-        let old_rows = old_rows.as_array()?;
-        let new_rows = new_rows.as_array()?;
+        let (old_rows, old_payload) = table_rows(&was[0]["payload"])?;
+        let (new_rows, new_payload) = table_rows(&now[0]["payload"])?;
         let old_keys = old_rows.iter().map(cells).collect::<Option<Vec<_>>>()?;
         let new_keys = new_rows.iter().map(cells).collect::<Option<Vec<_>>>()?;
         edits.stale.extend(
@@ -7382,6 +7393,8 @@ fn admit_row_splices(
                 ordinal: *ordinals.first()?,
                 before: was[0]["payload"].clone(),
                 after: now[0]["payload"].clone(),
+                whole: false,
+                row_plan: false,
             });
             continue;
         }
@@ -7430,7 +7443,7 @@ fn admit_row_splices(
                     return None;
                 }
             } else {
-                if reaches_below(old_rows[at]) {
+                if edit != TableEdit::NestedRows && reaches_below(old_rows[at]) {
                     return None;
                 }
                 for story in stories {
@@ -7550,21 +7563,45 @@ fn spliced_part<'a>(
     isolated: Option<&EditingDoc>,
     breaks_told: bool,
 ) -> Option<(SplicedPart, HashSet<String>)> {
-    [TableEdit::Patch, TableEdit::Rows, TableEdit::Rewrite]
+    let plan = |edit| {
+        spliced_part_with(
+            edit,
+            source,
+            index,
+            seeded,
+            live,
+            by_key,
+            &load_xml,
+            isolated,
+            breaks_told,
+        )
+    };
+    let placed = [TableEdit::Patch, TableEdit::Rows]
         .into_iter()
-        .find_map(|edit| {
-            spliced_part_with(
-                edit,
-                source,
-                index,
-                seeded,
-                live,
-                by_key,
-                &load_xml,
-                isolated,
-                breaks_told,
-            )
-        })
+        .find_map(plan);
+    placed.or_else(|| {
+        let mut rewritten = plan(TableEdit::Rewrite)?;
+        let tables = &mut rewritten.0.table_patches;
+        // Where nested tables only gain or lose rows, a save that cannot place them is refused: the
+        // whole part would drop section settings the model does not hold.
+        let row_plan = plan(TableEdit::NestedRows).is_some();
+        let refused = row_plan && tables.iter().any(is_nested);
+        for table in tables {
+            table.whole = !refused;
+            table.row_plan = row_plan;
+        }
+        Some(rewritten)
+    })
+}
+
+/// Whether the table stands in a cell of another one.
+fn is_nested(table: &S13TablePatch) -> bool {
+    use crate::structured::source::cell_table;
+    table.before["rows"][0]["cells"][0]["story"]
+        .as_str()
+        .and_then(cell_table)
+        .and_then(|table| table.rsplit_once(":t"))
+        .is_some_and(|(story, _)| cell_table(story).is_some())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7646,7 +7683,7 @@ fn spliced_part_with<'a>(
             admit_row_splices(
                 was,
                 is,
-                (source, index, edit == TableEdit::Patch),
+                (source, index, edit),
                 &before,
                 &after,
                 &mut rows,

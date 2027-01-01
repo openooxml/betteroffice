@@ -13,8 +13,10 @@ use super::splice::{POSITIONED, holds_whole_permissions, paragraph_span};
 
 mod by_letter;
 mod joint;
+mod reach;
 
 pub(crate) use joint::marks_at_joints;
+pub(crate) use reach::{beside_lines, for_columns, opened, outside, without};
 
 const MARKERS: [&str; 2] = ["w:permStart", "w:permEnd"];
 
