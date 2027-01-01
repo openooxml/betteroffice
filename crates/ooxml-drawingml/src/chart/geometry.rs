@@ -80,6 +80,8 @@ pub const MAX_PLOT_COORD: f64 = 1e9;
 const MAX_LABEL_CHARS: usize = 120;
 const MAX_LEGEND_ENTRIES: usize = 8;
 const AXIS_HEADER: f64 = 18.0;
+/// The widest outline of a key, in parts of its edge: PowerPoint leaves a hole in it under any outline.
+const LEGEND_KEY_LINE: f64 = 0.75;
 /// A side legend's swatch edge, the gap after it, and its row pitch, in ems
 /// of the legend text, as PowerPoint draws them.
 const LEGEND_KEY_EM: f64 = 0.53;
@@ -1998,18 +2000,20 @@ impl<'a> SeriesView<'a> {
 
     /// The key beside the point's name or label.
     fn point_key(&self, point_index: usize, series_index: usize) -> LegendKey {
-        let point = self.point(point_index).and_then(|point| point.color);
-        if point.or(self.series.color) == Some(NO_FILL) {
+        if self.is_hollow(point_index) {
             return LegendKey::Hollow(self.point_stroke(point_index));
         }
         LegendKey::Filled(self.point_color(point_index, series_index))
     }
 
+    fn is_hollow(&self, index: usize) -> bool {
+        let point = self.point(index).and_then(|point| point.color);
+        point.or(self.series.color) == Some(NO_FILL)
+    }
+
     fn point_stroke(&self, index: usize) -> Option<PlotStroke> {
-        shape_stroke(
-            self.series.line,
-            self.point(index).and_then(|point| point.line),
-        )
+        let point = self.point(index).and_then(|point| point.line);
+        shape_stroke(self.series.line, point, self.is_hollow(index))
     }
 
     /// `c:marker/c:size` in pixels. The schema counts points, 2 to 72.
@@ -2648,8 +2652,15 @@ fn hex(color: &str) -> String {
     }
 }
 
-/// The outline of a slice or bubble.
-fn shape_stroke(series: Option<PlotLine<'_>>, point: Option<PlotLine<'_>>) -> Option<PlotStroke> {
+/// The outline of a slice or bubble. A hollow one that names none has none.
+fn shape_stroke(
+    series: Option<PlotLine<'_>>,
+    point: Option<PlotLine<'_>>,
+    hollow: bool,
+) -> Option<PlotStroke> {
+    if hollow && series.is_none() && point.is_none() {
+        return None;
+    }
     let (series, point) = (series.unwrap_or_default(), point.unwrap_or_default());
     if point.none || (point.color.is_none() && series.none) {
         return None;
@@ -2672,7 +2683,7 @@ enum LegendKey {
 /// The key of a series.
 fn series_key(series: &PlotSeries<'_>, index: usize) -> LegendKey {
     if series.color == Some(NO_FILL) {
-        return LegendKey::Hollow(shape_stroke(series.line, None));
+        return LegendKey::Hollow(shape_stroke(series.line, None, true));
     }
     LegendKey::Filled(series_color(Some(series), index))
 }
@@ -2705,7 +2716,10 @@ fn push_key<S: PlotSink + ?Sized>(
                     GeometryPathCommand::Close,
                 ],
                 fill: NO_FILL.to_owned(),
-                stroke: Some(stroke.clone()),
+                stroke: Some(PlotStroke {
+                    color: stroke.color.clone(),
+                    width: stroke.width.min(edge * LEGEND_KEY_LINE),
+                }),
             });
         }
         LegendKey::Hollow(_) => {}
@@ -6681,59 +6695,76 @@ mod tests {
     #[test]
     fn a_hollow_shape_has_its_outline_as_its_key_and_none_without_one() {
         let data = source(&[1.0, 2.0]);
-        let red = PlotLine {
+        let named = ["North".to_owned(), "South".to_owned()];
+        let line = |width| PlotLine {
             color: Some("#FF0000"),
-            width_emu: Some(3.0 * EMU_PER_PIXEL),
+            width_emu: Some(width * EMU_PER_PIXEL),
             ..PlotLine::default()
         };
         let none = PlotLine {
             none: true,
             ..PlotLine::default()
         };
-        let outline = Some(PlotStroke {
-            color: "#FF0000".to_owned(),
-            width: 3.0,
-        });
-        for (kind, line, key) in [
-            ("pie", red, outline.clone()),
-            ("pie", none, None),
-            ("bubble", red, outline),
-            ("bubble", none, None),
-        ] {
-            let mut values = series("Share", &data);
-            values.x_values = &[1.0, 2.0];
-            values.bubble_sizes = &[3.0, 1.0];
-            values.color = Some(NO_FILL);
-            values.line = Some(line);
-            values.labels = Some(PlotDataLabels {
-                show_value: true,
-                show_legend_key: true,
-                ..PlotDataLabels::default()
-            });
-            let mut chart = grouped(kind, group(kind, vec![values]));
-            chart.legend = Some(PlotLegend::default());
-            chart.fill = Some(PlotFill::None);
-            let (mut shapes, mut keys) = (0, Vec::new());
-            for op in plot_chart(&chart, rect()) {
-                match op {
-                    PlotOp::Path {
-                        fill, stroke, w, ..
-                    } => {
-                        assert_eq!(fill, NO_FILL, "{kind}");
-                        if w < 12.0 {
-                            keys.push(stroke);
-                        } else {
-                            shapes += 1;
+        for kind in ["pie", "bubble"] {
+            for position in ["right", "bottom"] {
+                for (line, width) in [
+                    (Some(line(1.0)), Some(1.0_f64)),
+                    (Some(line(16.0)), Some(16.0)),
+                    (Some(none), None),
+                    (None, None),
+                ] {
+                    let mut values = series("Share", &data);
+                    values.categories = &named;
+                    values.x_values = &[1.0, 2.0];
+                    values.bubble_sizes = &[3.0, 1.0];
+                    values.color = Some(NO_FILL);
+                    values.line = line;
+                    values.labels = Some(PlotDataLabels {
+                        show_value: true,
+                        show_legend_key: true,
+                        ..PlotDataLabels::default()
+                    });
+                    let mut chart = grouped(kind, group(kind, vec![values]));
+                    chart.legend = Some(PlotLegend {
+                        position: Some(position),
+                        ..PlotLegend::default()
+                    });
+                    chart.fill = Some(PlotFill::None);
+                    let (mut shapes, mut keys, mut texts) = (Vec::new(), 0, Vec::new());
+                    for op in plot_chart(&chart, rect()) {
+                        match op {
+                            PlotOp::Path {
+                                fill, stroke, w, ..
+                            } => {
+                                assert_eq!(fill, NO_FILL, "{kind} {position}");
+                                if w >= 12.0 {
+                                    shapes.push(stroke.map(|stroke| stroke.width));
+                                    continue;
+                                }
+                                let stroke = stroke.expect("a key is its outline");
+                                assert_eq!(stroke.color, "#FF0000", "{kind} {position}");
+                                let widest = w * LEGEND_KEY_LINE;
+                                assert_eq!(stroke.width, width.unwrap().min(widest), "{kind}");
+                                keys += 1;
+                            }
+                            PlotOp::Rect { w, h, .. } => assert!(w != h, "{kind}: a filled key"),
+                            PlotOp::Text { text, .. } => texts.push(text),
+                            _ => {}
                         }
                     }
-                    PlotOp::Rect { w, h, .. } => assert!(w != h, "{kind}: a filled key"),
-                    _ => {}
+                    assert_eq!(shapes, [width; 2], "{kind} {position}");
+                    let names: &[&str] = if kind == "pie" {
+                        &["North", "South"]
+                    } else {
+                        &["Share"]
+                    };
+                    let all = width.map_or(0, |_| 2 + names.len());
+                    assert_eq!(keys, all, "{kind} {position}");
+                    for name in names {
+                        assert!(texts.iter().any(|text| text == name), "{kind} {name}");
+                    }
                 }
             }
-            assert_eq!(shapes, 2, "{kind}");
-            let names = if kind == "pie" { 2 } else { 1 };
-            let all = key.is_some().then(|| vec![key; 2 + names]);
-            assert_eq!(keys, all.unwrap_or_default(), "{kind}");
         }
     }
 

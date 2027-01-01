@@ -21378,7 +21378,9 @@ mod tests {
                 })
                 .skip_while(|(_, stroke)| stroke.is_none())
                 .collect();
-            assert_eq!(slices.len(), 3);
+            // The last one is the key of the slice without a fill.
+            assert_eq!(slices.len(), 4);
+            assert_eq!(slices[3], slices[2]);
             assert_eq!(slices[0].1, Some("#FF0000"));
             assert_eq!(slices[1], (Some("#00FF00"), None));
             assert_eq!(slices[2], (Some("#FEFFFF00"), Some("#FF0000")));
