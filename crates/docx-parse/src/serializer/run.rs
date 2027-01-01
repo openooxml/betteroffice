@@ -863,8 +863,16 @@ pub fn serialize_shape_content(
             "uri",
             "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
         )
-        .start_element("wps:wsp")
-        .start_element("wps:cNvSpPr");
+        .start_element("wps:wsp");
+    // A shape that no file has held yet can go into a part that declares neither prefix.
+    let new = shape.id.is_none() && shape.name.is_none();
+    if new {
+        graphic.attribute(
+            "xmlns:wps",
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        );
+    }
+    graphic.start_element("wps:cNvSpPr");
     if is_text_box {
         graphic.attribute("txBox", "1");
     }
@@ -944,10 +952,17 @@ pub fn serialize_shape_content(
     let graphic = graphic.finish();
 
     let mut writer = XmlWriter::with_capacity(graphic.len() + 512);
-    writer.start_element("w:drawing");
+    writer
+        .start_element("w:drawing")
+        .start_element(if floating { "wp:anchor" } else { "wp:inline" });
+    if new {
+        writer.attribute(
+            "xmlns:wp",
+            "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+        );
+    }
     if floating {
         let wrap = wrap.expect("floating shapes always have wrap properties");
-        writer.start_element("wp:anchor");
         write_distances(&mut writer, Some(wrap));
         writer
             .attribute("simplePos", "0")
@@ -972,7 +987,6 @@ pub fn serialize_shape_content(
         write_effect_extent(&mut writer, shape.effect_extent.as_ref());
         write_wrap(&mut writer, wrap);
     } else {
-        writer.start_element("wp:inline");
         match wrap {
             Some(wrap) => write_distances(&mut writer, Some(wrap)),
             None => {

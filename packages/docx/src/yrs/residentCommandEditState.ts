@@ -1,6 +1,6 @@
 import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
-import { wholeCellRange } from './residentCommandTables';
+import { lastStartingRow, wholeCellRange } from './residentCommandTables';
 import { positionSegments } from './residentPositionSegments';
 import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
@@ -157,8 +157,9 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     const value = own(key);
     return typeof value === 'string' ? value : '';
   };
-  const { anchor: first, head: last } = wholeCellRange(anchors, sameTable && selected ? selected : { anchor: head, head });
-  const rows = payload.rows.slice(first.row, last.row + 1);
+  const sized = wholeCellRange(anchors, sameTable && selected ? selected : { anchor: head, head });
+  const { anchor: first, head: last } = sized;
+  const rows = payload.rows.slice(first.row, lastStartingRow(anchors, sized) + 1);
   const height = common(rows.map(rowHeight));
   const cantSplit = rowsCantSplit(engine, focused, rows, first.row);
   const columnWidth = common(payload.grid?.slice(first.column, last.column + 1) ?? []);

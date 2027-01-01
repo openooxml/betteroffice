@@ -2430,13 +2430,14 @@ impl Workbook {
             return Vec::new();
         }
         let limit = limit.unwrap_or(DEFAULT_TEXT_SEARCH_LIMIT);
-        let folded_query = (!case_sensitive).then(|| query.to_lowercase());
+        let folded_query: Option<String> =
+            (!case_sensitive).then(|| query.chars().flat_map(caseless).collect());
         let mut matches = Vec::new();
         for (sheet_index, sheet) in self.model.sheets.iter().enumerate() {
             for (cell_ref, cell) in sheet.iter_cells() {
                 let text = display_text(&self.model.styles, self.model.date_system, cell);
                 let found = match &folded_query {
-                    Some(needle) => contains_lowercased(&text, needle),
+                    Some(needle) => contains_caseless(&text, needle),
                     None => text.contains(query),
                 };
                 if !found {
@@ -9118,9 +9119,16 @@ fn display_text_at(workbook: &WorkbookModel, sheet: SheetId, cell: CellRef) -> R
     })
 }
 
-/// `text.to_lowercase().contains(needle)` without allocating.
-/// `needle` must already be lowercase.
-fn contains_lowercased(text: &str, needle: &str) -> bool {
+/// a character in small letters, wherever in a word it stands: a word written in small
+/// letters ends in `ς`, where its capitals and its middle have the same sigma.
+fn caseless(character: char) -> impl Iterator<Item = char> + Clone {
+    let lower = character.to_lowercase();
+    lower.map(|lower| if lower == 'ς' { 'σ' } else { lower })
+}
+
+/// Whether `needle` occurs in `text` without regard to case, without allocating.
+/// `needle` must already be [`caseless`].
+fn contains_caseless(text: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
@@ -9131,22 +9139,11 @@ fn contains_lowercased(text: &str, needle: &str) -> bool {
                 .windows(needle.len())
                 .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()));
     }
-    // 'Σ' is the only char whose lowercase is context-sensitive (final sigma);
-    // that rule needs std internals, so keep the allocating path for it.
-    if text.contains('Σ') {
-        return text.to_lowercase().contains(needle);
-    }
-    lowered_contains(text, needle)
-}
-
-/// Whether `needle` occurs in `text.chars().flat_map(char::to_lowercase)`.
-/// Matches `text.to_lowercase().contains(needle)` when `text` has no 'Σ'.
-fn lowered_contains(text: &str, needle: &str) -> bool {
     let mut needle_chars = needle.chars();
     let Some(first) = needle_chars.next() else {
         return true;
     };
-    let mut stream = text.chars().flat_map(char::to_lowercase);
+    let mut stream = text.chars().flat_map(caseless);
     while let Some(c) = stream.next() {
         if c != first {
             continue;
@@ -11279,7 +11276,7 @@ mod tests {
     }
 
     #[test]
-    fn contains_lowercased_matches_std_lowercase_semantics() {
+    fn contains_caseless_matches_folded_texts() {
         let texts = [
             "Hello World",
             "ALPHA",
@@ -11346,23 +11343,24 @@ mod tests {
         ];
         for text in texts {
             for query in queries {
-                let needle = query.to_lowercase();
-                let expected = text.to_lowercase().contains(&needle);
-                let actual = contains_lowercased(text, &needle);
+                let folded = |text: &str| text.to_lowercase().replace('ς', "σ");
+                let needle = folded(query);
+                let expected = folded(text).contains(&needle);
+                let actual = contains_caseless(text, &needle);
                 assert_eq!(actual, expected, "text={text:?} query={query:?}");
             }
         }
     }
 
     #[test]
-    fn contains_lowercased_handles_edge_cases() {
+    fn contains_caseless_handles_edge_cases() {
         // ASCII haystack vs non-ASCII needle can never match.
-        assert!(!contains_lowercased("Hello World", "wörld"));
+        assert!(!contains_caseless("Hello World", "wörld"));
         // Kelvin sign 'K' (U+212A) lowercases to ASCII 'k'.
-        assert!(contains_lowercased("10\u{212a} run", "10k"));
-        // Word-final 'Σ' lowercases to 'ς' (U+03C2), not 'σ' (U+03C3).
-        assert!(contains_lowercased("ΟΔΟΣ", "ο\u{3c2}"));
-        assert!(!contains_lowercased("ΟΔΟΣ", "ο\u{3c3}"));
+        assert!(contains_caseless("10\u{212a} run", "10k"));
+        // A sigma is found at the end of a word as inside it.
+        assert!(contains_caseless("ΟΔΟΣ", "ο\u{3c3}"));
+        assert!(contains_caseless("οδο\u{3c2}", "ο\u{3c3}"));
     }
 }
 

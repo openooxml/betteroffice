@@ -10,7 +10,7 @@ use crate::format::run_font_slot_flags;
 use crate::inline_content::{field_words, node_words, revision_text};
 use crate::op::{OpError, OpResult};
 use crate::ops::{Chunk, ChunkKind, capture_pilcrow};
-use crate::queries::TextView;
+use crate::queries::{OMML, TextView};
 use crate::{
     ChangeInfo, EditingDoc, KIND_KEY, ParagraphId, StoryId, StoryRange, map_string, story_ref,
 };
@@ -21,6 +21,7 @@ const PREVIEW_MAX_CHARS: usize = 80;
 /// What a list of changes says for a chunk in other words than those of the text.
 enum Words {
     Control(Any),
+    Equation(String),
     Field,
     /// A field whose links and simple fields stand before it.
     Whole,
@@ -48,6 +49,7 @@ fn worded<'a, T: ReadTxn>(chunks: &'a [Chunk], txn: &T) -> Vec<(&'a Chunk, Words
                     Some(Out::Any(content)) => Some(Words::Control(content)),
                     _ => None,
                 },
+                Some("math") => map_string(map, txn, OMML).map(Words::Equation),
                 Some("field") => match projection_id(map, txn) {
                     Some(id) => {
                         field = Some(id);
@@ -840,6 +842,14 @@ impl EditingDoc {
                         start = to.min(chunk.end());
                         let content = match words {
                             Words::Control(content) => content,
+                            Words::Equation(omml) => {
+                                let changes = docx_parse::equation_changes::listed(omml);
+                                let mut changes = changes.into_iter();
+                                let own = changes.find(|own| own.ids.contains(&change.revision_id));
+                                let words = own.map(|own| own.words).unwrap_or_default();
+                                full.push_str(field_words(Some(&Any::from(words))));
+                                continue;
+                            }
                             Words::Field => {
                                 full.push_str(field_words(field_display(chunk, &txn).as_ref()));
                                 continue;

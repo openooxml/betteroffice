@@ -99,8 +99,10 @@ const FILES = {
     zip.file('xl/worksheets/_rels/sheet1.xml.rels', relationships(['rIdDrawing', 'drawing', '../drawings/drawing1.xml']));
     zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheets}" xmlns:r="${office}"><sheetData/><drawing r:id="rIdDrawing"/></worksheet>`);
     zip.file('xl/drawings/_rels/drawing1.xml.rels', relationships(...photoParts(photos)));
+    // An anchor has the sides of the turned picture.
     zip.file('xl/drawings/drawing1.xml', `<xdr:wsDr xmlns:xdr="${drawing}/spreadsheetDrawing" xmlns:a="${drawing}/main" xmlns:r="${office}">${photos.map((entry, index) => {
-      const [, [w, h]] = entry;
+      const [, box, rotation] = entry;
+      const [w, h] = rotation % 180 ? [box[1], box[0]] : box;
       return `<xdr:oneCellAnchor><xdr:from><xdr:col>${index * 2 + 1}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>3</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
       <xdr:ext cx="${w * EMU}" cy="${h * EMU}"/>${picture('xdr', index, entry, 0)}<xdr:clientData/></xdr:oneCellAnchor>`;
     }).join('')}</xdr:wsDr>`);

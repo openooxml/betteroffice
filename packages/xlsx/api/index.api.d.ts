@@ -547,9 +547,15 @@ export interface ImageCrop {
     right?: number;
     bottom?: number;
 }
+/** A picture mirrored, then turned clockwise, about the middle of its rect; absent members are `0` and `false`. */
+export interface ImageTurn {
+    rotationDeg?: number;
+    flipH?: boolean;
+    flipV?: boolean;
+}
 /**
  * A worksheet picture: the image part `assetId` names, its `crop` discarded and
- * the rest stretched over the rect. The host supplies the image, for example
+ * the rest stretched over the rect, then turned. The host supplies the image, for example
  * from `XlsxDocument.mediaBytes(assetId)`.
  */
 export interface ImageCmd {
@@ -560,6 +566,7 @@ export interface ImageCmd {
     h: number;
     assetId: string;
     crop?: ImageCrop;
+    turn?: ImageTurn;
     clip?: Rect;
 }
 /**
@@ -659,6 +666,8 @@ export interface PictureRegion {
     movable: boolean;
     /** Whether an edit can resize it. */
     resizable: boolean;
+    /** The corners of a turned picture in order around it, where they are not those of `rect`, which then lies around them. */
+    corners?: [number, number][];
     /** Where it lies among the frame's charts and pictures, the topmost highest. */
     order?: number;
 }
@@ -1444,7 +1453,7 @@ export * from './workerSession';
 export { WorkbookPeerHydrationError } from './session/peerHydrationError';
 /** @experimental */
 export { WorkbookEditPeerFailedError } from './session/editPeer';
-export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, TextWrap, TextRun, ImageCmd, ImageCrop, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, PictureRegion, } from './display-list/types';
+export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, TextWrap, TextRun, ImageCmd, ImageCrop, ImageTurn, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, PictureRegion, } from './display-list/types';
 export type { TrackOffsets, ViewportState, VisibleRange, VisibleCells } from './viewport/index';
 export { trackCount, totalExtent, visibleRange, visibleCells, clampScroll, uniformOffsets, } from './viewport/index';
 export type { CellAddr, Selection, CellRange, Direction, SelectionLimits, SelectionData, SelectionHidden, SelectionMerges, MoveOpts, KeyInput, SelectionAction, } from './selection/index';

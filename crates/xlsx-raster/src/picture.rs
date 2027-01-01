@@ -5,7 +5,7 @@ use ooxml_drawingml::camera::QuarterTurn;
 use tiny_skia::{
     FilterQuality, IntRect, IntSize, Paint, Pattern, Pixmap, Rect, SpreadMode, Transform,
 };
-use xlsx_render::DrawCmd;
+use xlsx_render::{DrawCmd, ImageTurn};
 
 use crate::{ClipSurface, reach};
 
@@ -20,6 +20,25 @@ pub const MAX_FRAME_IMAGE_PIXELS: u64 = 67_108_864;
 const MAX_IMAGE_BYTES: u64 = 268_435_456;
 /// The same, summed across one frame.
 const MAX_FRAME_IMAGE_BYTES: u64 = 536_870_912;
+
+/// The rect to paint a picture of `rect` in and the transform that turns it; an unturned one stays
+/// where it is.
+pub(crate) fn turned(turn: ImageTurn, rect: xlsx_render::Rect) -> (xlsx_render::Rect, Transform) {
+    if turn.is_none() {
+        return (rect, Transform::identity());
+    }
+    let (x, y) = (rect.w / 2.0, rect.h / 2.0);
+    let [a, b, c, d] = turn.matrix();
+    let middle = Transform::from_row(a, b, c, d, rect.x + x, rect.y + y);
+    (
+        xlsx_render::Rect {
+            x: -x,
+            y: -y,
+            ..rect
+        },
+        middle,
+    )
+}
 
 /// The images one frame paints, each decoded once within the frame's budget.
 pub(crate) struct Pictures<'a> {
@@ -55,6 +74,7 @@ impl<'a> Pictures<'a> {
             h,
             asset_id,
             crop,
+            turn,
             clip,
         } = command
         else {
@@ -70,12 +90,19 @@ impl<'a> Pictures<'a> {
         let Some(Some(image)) = self.decoded.get(key) else {
             return Ok(());
         };
+        let around = xlsx_render::Rect {
+            x: *x,
+            y: *y,
+            w: *w,
+            h: *h,
+        };
+        let (rect, placed) = turned(*turn, around);
+        let sides = [rect.x, rect.y, rect.w, rect.h];
         let crop = [crop.left, crop.top, crop.right, crop.bottom];
-        let upright =
-            QuarterTurn::read(bytes).and_then(|turn| turn.upright([*x, *y, *w, *h], crop));
+        let upright = QuarterTurn::read(bytes).and_then(|photo| photo.upright(sides, crop));
         let ([a, b, c, d, e, f], [left, top, shown_w, shown_h], crop) = match upright {
             Some(photo) => (photo.matrix, photo.rect, photo.crop),
-            None => ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [*x, *y, *w, *h], crop),
+            None => ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], sides, crop),
         };
         let (width, height) = (image.width() as f32, image.height() as f32);
         let kept = IntRect::from_ltrb(
@@ -84,7 +111,8 @@ impl<'a> Pictures<'a> {
             ((1.0 - crop[2]) * width).round() as i32,
             ((1.0 - crop[3]) * height).round() as i32,
         );
-        let (Some(rect), Some(kept)) = (Rect::from_xywh(*x, *y, *w, *h), kept) else {
+        let (Some(rect), Some(kept)) = (Rect::from_xywh(rect.x, rect.y, rect.w, rect.h), kept)
+        else {
             return Ok(());
         };
         let source = if kept.width() == image.width() && kept.height() == image.height() {
@@ -126,14 +154,16 @@ impl<'a> Pictures<'a> {
         };
         match clip {
             Some(clip) => {
-                let bounds = reach(rect.left(), rect.top(), rect.right(), rect.bottom(), 1.0);
+                let bounds = turn.bounds(around);
+                let (right, bottom) = (bounds.x + bounds.w, bounds.y + bounds.h);
+                let bounds = reach(bounds.x, bounds.y, right, bottom, 1.0);
                 clip_surface.paint(target, *clip, bounds, |surface, transform, mask| {
-                    surface.fill_rect(rect, &paint, transform, mask);
+                    surface.fill_rect(rect, &paint, transform.pre_concat(placed), mask);
                     Ok(())
                 })
             }
             None => {
-                target.fill_rect(rect, &paint, Transform::identity(), None);
+                target.fill_rect(rect, &paint, placed, None);
                 Ok(())
             }
         }
@@ -242,6 +272,7 @@ mod tests {
             h: 20.0,
             asset_id: "xl/media/image1.png".into(),
             crop,
+            turn: ImageTurn::default(),
             clip: None,
         }
     }
@@ -291,6 +322,7 @@ mod tests {
                 h: 20.0,
                 asset_id: "xl/media/image1.png".into(),
                 crop,
+                turn: ImageTurn::default(),
                 clip,
             }],
             grid: xlsx_render::GridMeta::default(),
@@ -304,6 +336,116 @@ mod tests {
     fn rgb(pixmap: &Pixmap, x: u32) -> (u8, u8, u8) {
         let pixel = pixmap.pixel(x, 10).unwrap();
         (pixel.red(), pixel.green(), pixel.blue())
+    }
+
+    /// The colors at `points` of a picture of 40 by 20 with a color in each quarter, red and green
+    /// above blue and yellow, turned about the middle of a white frame of 60 by 60.
+    fn colors_at(
+        turn: ImageTurn,
+        clip: Option<xlsx_render::Rect>,
+        points: [(u32, u32); 4],
+    ) -> String {
+        let image = image::RgbaImage::from_fn(40, 20, |x, y| {
+            image::Rgba(match (x < 20, y < 10) {
+                (true, true) => [255, 0, 0, 255],
+                (false, true) => [0, 255, 0, 255],
+                (true, false) => [0, 0, 255, 255],
+                (false, false) => [255, 255, 0, 255],
+            })
+        });
+        let mut png = Vec::new();
+        image
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let list = DisplayList {
+            truncated: false,
+            width: 60.0,
+            height: 60.0,
+            commands: vec![DrawCmd::Image {
+                x: 10.0,
+                y: 20.0,
+                w: 40.0,
+                h: 20.0,
+                asset_id: "four".into(),
+                crop: ImageCrop::default(),
+                turn,
+                clip,
+            }],
+            grid: xlsx_render::GridMeta::default(),
+            hyperlinks: Vec::new(),
+            charts: Vec::new(),
+            pictures: Vec::new(),
+        };
+        let images = ImageMap::from([("four", png.as_slice())]);
+        let painted = crate::render_png_with_images(&list, &images).unwrap();
+        let painted = Pixmap::decode_png(&painted).unwrap();
+        points
+            .map(|(x, y)| {
+                let pixel = painted.pixel(x, y).unwrap();
+                match (pixel.red(), pixel.green(), pixel.blue()) {
+                    (255, 0, 0) => 'r',
+                    (0, 255, 0) => 'g',
+                    (0, 0, 255) => 'b',
+                    (255, 255, 0) => 'y',
+                    (255, 255, 255) => ' ',
+                    other => panic!("{other:?} at {x}, {y}"),
+                }
+            })
+            .iter()
+            .collect()
+    }
+
+    /// The colors are those of the same pictures drawn by Excel 16.118.
+    #[test]
+    fn a_picture_is_mirrored_and_then_turned_as_excel_does_it() {
+        let lying = [(20, 25), (40, 25), (20, 35), (40, 35)];
+        let standing = [(25, 20), (35, 20), (25, 40), (35, 40)];
+        let slanting = [(24, 21), (41, 31), (19, 29), (36, 39)];
+        let whole = xlsx_render::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 60.0,
+            h: 60.0,
+        };
+        for (rotation_deg, flip_h, flip_v, points, colors) in [
+            (0.0, false, false, lying, "rgby"),
+            (0.0, true, false, lying, "gryb"),
+            (180.0, false, false, lying, "ybgr"),
+            (90.0, false, false, standing, "bryg"),
+            (270.0, false, false, standing, "gyrb"),
+            (90.0, true, false, standing, "ygbr"),
+            (90.0, false, true, standing, "rbgy"),
+            (30.0, false, false, slanting, "rgby"),
+            (30.0, true, true, slanting, "ybgr"),
+        ] {
+            let turn = ImageTurn {
+                rotation_deg,
+                flip_h,
+                flip_v,
+            };
+            let lower = xlsx_render::Rect {
+                x: 15.0,
+                y: 30.0,
+                w: 45.0,
+                h: 30.0,
+            };
+            for clip in [None, Some(whole)] {
+                assert_eq!(colors_at(turn, clip, points), colors, "{turn:?}");
+            }
+            let below = points.map(|(_, y)| y >= 30);
+            let expected: String = colors
+                .chars()
+                .zip(below)
+                .map(|(color, below)| if below { color } else { ' ' })
+                .collect();
+            assert_eq!(colors_at(turn, Some(lower), points), expected, "{turn:?}");
+        }
+        let quarter = ImageTurn {
+            rotation_deg: 90.0,
+            ..ImageTurn::default()
+        };
+        let beside = [(12, 30), (48, 30), (30, 8), (30, 52)];
+        assert_eq!(colors_at(quarter, None, beside), "    ");
     }
 
     #[test]
@@ -457,6 +599,14 @@ mod tests {
     }
 
     fn photo_sheet(orientation: u8, w: u32, h: u32, crop: ImageCrop) -> String {
+        turned_photo(orientation, w, h, crop, 0.0)
+    }
+
+    fn turned_photo(orientation: u8, w: u32, h: u32, crop: ImageCrop, rotation_deg: f32) -> String {
+        let turn = ImageTurn {
+            rotation_deg,
+            ..ImageTurn::default()
+        };
         let bytes = photo(orientation);
         let images = ImageMap::from([("xl/media/photo.jpeg", bytes.as_slice())]);
         let list = DisplayList {
@@ -469,6 +619,7 @@ mod tests {
                 h: h as f32,
                 asset_id: "xl/media/photo.jpeg".into(),
                 crop,
+                turn,
                 clip: None,
             }],
             grid: Default::default(),
@@ -477,11 +628,13 @@ mod tests {
             pictures: Vec::new(),
             truncated: false,
         };
-        quarters(
-            &crate::render_png_with_images(&list, &images).unwrap(),
-            w,
-            h,
-        )
+        let page = crate::render_png_with_images(&list, &images).unwrap();
+        let (w, h) = if rotation_deg % 180.0 == 0.0 {
+            (w, h)
+        } else {
+            (h, w)
+        };
+        quarters(&page, w, h)
     }
 
     #[test]
@@ -506,5 +659,15 @@ mod tests {
             ..ImageCrop::default()
         };
         assert_eq!(photo_sheet(6, 60, 60, crop), "YGYG");
+    }
+
+    #[test]
+    fn the_rotation_of_a_box_turns_a_photo_from_where_it_shows() {
+        let turned = |orientation, w, h, rotation| {
+            turned_photo(orientation, w, h, ImageCrop::default(), rotation)
+        };
+        assert_eq!(turned(6, 120, 60, 90.0), "BRYG");
+        assert_eq!(turned(3, 120, 60, 180.0), "YBGR");
+        assert_eq!(turned(6, 60, 120, 90.0), "YBGR");
     }
 }

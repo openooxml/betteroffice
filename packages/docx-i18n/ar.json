@@ -888,6 +888,8 @@
     "deleteFootnote": "إزالة الحاشية السفلية",
     "paragraphStyle": "نمط الفقرة",
     "fontFamily": "الخط",
+    "insertShape": "إدراج شكل",
+    "setShape": "تغيير الشكل",
     "imageWrap": "التفاف النص",
     "editingMode": "وضع التحرير",
     "review": "مراجعة",

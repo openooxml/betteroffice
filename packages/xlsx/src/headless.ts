@@ -18,6 +18,7 @@ export type {
   TextCmd,
   ImageCmd,
   ImageCrop,
+  ImageTurn,
   DrawCmd,
   DisplayList,
   GridMeta,

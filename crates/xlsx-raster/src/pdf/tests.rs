@@ -2,7 +2,7 @@ use super::*;
 use skrifa::MetadataProvider;
 use skrifa::instance::{LocationRef, Size};
 use xlsx_render::{
-    GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, PathStroke, PatternType,
+    GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, ImageTurn, PathStroke, PatternType,
 };
 
 const PAGE: PageGeometry = PageGeometry {
@@ -318,6 +318,7 @@ fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
             h,
             asset_id: "photo".into(),
             crop: ImageCrop::default(),
+            turn: ImageTurn::default(),
             clip: None,
         }]);
         let images = ImageMap::from([("photo", photo.as_slice())]);
@@ -363,6 +364,7 @@ fn picture_crop_clips_the_same_encoded_asset_across_pages() {
             right: 0.25,
             ..Default::default()
         },
+        turn: ImageTurn::default(),
         clip: None,
     }]);
     let fonts = RasterFonts::default();
@@ -598,6 +600,52 @@ fn clipped_curve_fills_before_stroking() {
 }
 
 #[test]
+fn a_turned_picture_is_cropped_before_its_turn() {
+    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let frame = frame(vec![DrawCmd::Image {
+        x: 20.0,
+        y: 5.0,
+        w: 40.0,
+        h: 20.0,
+        asset_id: "logo".into(),
+        crop: ImageCrop {
+            left: 0.5,
+            ..Default::default()
+        },
+        turn: ImageTurn {
+            rotation_deg: 90.0,
+            ..ImageTurn::default()
+        },
+        clip: None,
+    }]);
+    let images = ImageMap::from([("logo", png.as_slice())]);
+    let mut painter = SheetPdfPainter::default();
+    painter
+        .paint_print_page(&frame, PAGE, &[], 0, &RasterFonts::default(), &images)
+        .unwrap();
+    let (doc, _) = painter.finish();
+    let ops = &doc.pages[0].ops;
+    let at = ops
+        .iter()
+        .position(|op| *op == Op::Transform(Affine([0.0, 1.0, -1.0, 0.0, 40.0, 15.0])))
+        .unwrap();
+    let upright = DlRect {
+        x: -20.0,
+        y: -10.0,
+        w: 40.0,
+        h: 20.0,
+    };
+    assert_eq!(ops[at + 2], clip_rect(upright));
+    let Op::Image { rect, .. } = &ops[at + 3] else {
+        panic!("{:?}", ops[at + 3]);
+    };
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height),
+        (-60.0, -10.0, 80.0, 20.0)
+    );
+}
+
+#[test]
 fn undecodable_picture_has_no_placeholder() {
     let frame = frame(vec![DrawCmd::Image {
         x: 0.0,
@@ -606,6 +654,7 @@ fn undecodable_picture_has_no_placeholder() {
         h: 20.0,
         asset_id: "logo".into(),
         crop: ImageCrop::default(),
+        turn: ImageTurn::default(),
         clip: None,
     }]);
     let images = ImageMap::from([("logo", b"broken".as_slice())]);

@@ -12,9 +12,8 @@ use xlsx_parse::SheetAxes;
 
 use super::XlsxAgentWorkbook;
 use super::comments::ambiguous;
-use super::proposals::target;
+use super::proposals::{AcceptResult, target};
 use crate::attribution::{changed, cut};
-use crate::proposals::AcceptResult;
 use crate::{DocumentToolError, Result};
 
 /// What the saved file says about a cell.

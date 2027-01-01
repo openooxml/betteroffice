@@ -2577,10 +2577,16 @@ function restoreOriginalRuns(
   return paragraphBreaksAreLive(restored, liveBreaks) ? restored : content;
 }
 
+/** The character a symbol seeds as. */
+function symbolText(char: string): string {
+  const codePoint = Number.parseInt(char, 16);
+  return codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : '';
+}
+
 /** The story units a run entry projects from: one per UTF-16 unit of text, one per inline embed. */
 function runContentLength(content: RunContent): number {
   if (content.type === 'text') return content.text.length;
-  if (content.type === 'symbol') return content.char.length;
+  if (content.type === 'symbol') return symbolText(content.char).length;
   if (
     content.type === 'tab' ||
     content.type === 'softHyphen' ||
@@ -2836,6 +2842,79 @@ function insertBoundaries(
   }
   emit(Number.POSITIVE_INFINITY);
   return result;
+}
+
+/** What `item` holds of its own, and whether a place in it is one between its story units. */
+function innerContent(item: ParagraphContent): { inner: readonly ParagraphContent[]; splits: boolean } {
+  if (item.type === 'hyperlink') return { inner: (item.structuredChildren ?? item.children) as ParagraphContent[], splits: true };
+  if (isTrackedWrapper(item)) return { inner: item.content as ParagraphContent[], splits: true };
+  if (item.type === 'simpleField' || item.type === 'inlineSdt') return { inner: item.content as ParagraphContent[], splits: false };
+  return { inner: item.type === 'complexField' ? [...item.fieldCode, ...item.fieldResult] : [], splits: false };
+}
+
+type FlowBreak = Extract<RunContent, { type: 'break' }>;
+
+/** The page and column breaks of `content` in order, each with how many story units stand before it. @internal */
+export function flowBreaks(content: readonly ParagraphContent[]): Array<{ entry: FlowBreak; at: number }> {
+  const found: Array<{ entry: FlowBreak; at: number }> = [];
+  let units = 0;
+  for (const item of content) {
+    if (item.type === 'run') {
+      for (const entry of item.content) {
+        if (isFlowBreak(entry)) found.push({ entry, at: units });
+        units += runContentLength(entry);
+      }
+      continue;
+    }
+    const { inner, splits } = innerContent(item);
+    for (const { entry, at } of flowBreaks(inner)) found.push({ entry, at: units + (splits ? at : 0) });
+    units += paragraphContentLength(item);
+  }
+  return found;
+}
+
+type PlacedBreak = { kind: FlowBreak['breakType']; at: number };
+
+/** `content` with `breaks` behind that many of its story units, inside the link or tracked change that holds both sides. */
+function putFlowBreaks(content: readonly ParagraphContent[], breaks: readonly PlacedBreak[]): ParagraphContent[] {
+  const around = new Set(breaks);
+  let units = 0;
+  const filled = content.map((item): ParagraphContent => {
+    const from = units;
+    units += paragraphContentLength(item);
+    const { inner, splits } = innerContent(item);
+    const inside = splits ? breaks.filter(({ at }) => at > from && at < units) : [];
+    if (inside.length === 0) return item;
+    for (const entry of inside) around.delete(entry);
+    const held = putFlowBreaks(inner, inside.map(({ kind, at }) => ({ kind, at: at - from })));
+    return item.type === 'hyperlink' ? linkPart(item, held as HyperlinkContent[])! : { ...item, content: held } as ParagraphContent;
+  });
+  const left = [...around];
+  return insertBoundaries(
+    filled,
+    left.map(({ at }, id) => ({ id, kind: 'start', offset: at })),
+    ({ id }) => ({ type: 'run', content: [{ type: 'break', breakType: left[id]!.kind }] })
+  );
+}
+
+/** `content` without the breaks in `goes`, and with those of `comes` in their places. @internal */
+export function withFlowBreaks(
+  content: ParagraphContent[], goes: ReadonlySet<FlowBreak>, comes: readonly PlacedBreak[]
+): ParagraphContent[] {
+  const less = <T extends ParagraphContent>(items: readonly T[]) => items.flatMap((item): T[] => {
+    if (!flowBreaks([item]).some(({ entry }) => goes.has(entry))) return [item];
+    if (item.type === 'run') {
+      const left = item.content.filter((entry) => !isFlowBreak(entry) || !goes.has(entry));
+      return left.length > 0 ? [{ ...item, content: left }] : [];
+    }
+    if (item.type === 'hyperlink') {
+      const link = linkPart(item, less((item.structuredChildren ?? item.children) as ParagraphContent[]) as HyperlinkContent[]);
+      return link ? [link as T] : [];
+    }
+    if (item.type === 'complexField') return [{ ...item, fieldCode: less(item.fieldCode), fieldResult: less(item.fieldResult) }];
+    return [{ ...item, content: less(innerContent(item).inner) } as T];
+  });
+  return putFlowBreaks(goes.size > 0 ? less(content) : content, comes);
 }
 
 function bookmarkBoundaries(properties: Attrs): BookmarkBoundary[] {
@@ -5066,7 +5145,7 @@ function runFlowTokens(run: Run, tokens: FlowToken[]): void {
 }
 
 /** The page and column breaks of `content` and what stands between them, in order. @internal */
-export function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = []): FlowToken[] {
+function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = []): FlowToken[] {
   for (const item of content) {
     if (item.type === 'run') runFlowTokens(item, tokens);
     else if (resolvedFields.has(item)) tokens.push('visible');

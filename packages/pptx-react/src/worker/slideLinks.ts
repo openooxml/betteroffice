@@ -1,6 +1,7 @@
 import type { MouseEvent } from 'react';
 import type { SlideDisplayList, SlidePrimitive, TextBoxPrimitive, TextLinkTarget } from '@betteroffice/pptx';
 import { hitGeometry } from '@betteroffice/pptx/worker';
+import { lineLetters, mixedLetters, RIGHT_TO_LEFT } from '../../../../shared/pptxLineLetters';
 import { sanitizeHref } from '../../../../shared/safeHref';
 import { localPoint, type SlidePoint } from '../interactions';
 import { pluginGeometryIndex } from '../plugins/geometry';
@@ -20,6 +21,12 @@ function boxLinkAt(box: TextBoxPrimitive, point: SlidePoint): TextLinkTarget | n
       const end = Math.min(run.end, paragraphStart + link.end);
       if (start >= end || point.x < run.x || point.x > run.x + run.width) continue;
       if (start === run.start && end === run.end) return link.target;
+      const letters = run.glyphs.length === 0 ? null
+        : mixedLetters(line) ?? (RIGHT_TO_LEFT.test(run.text) ? lineLetters(line) : null);
+      if (letters) {
+        if (letters.some((letter) => letter.start < end && letter.end > start && point.x >= letter.left && point.x <= letter.right)) return link.target;
+        continue;
+      }
       const stops = line.caretStops.filter(({ position }) => position >= run.start && position <= run.end)
         .sort((a, b) => a.position - b.position);
       if (stops.some((stop, i) => i > 0 && (stop.position === stops[i - 1].position || stop.x <= stops[i - 1].x))) continue;

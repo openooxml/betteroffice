@@ -2741,6 +2741,14 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
+        for told in part.breaks.iter().flat_map(|told| &told.lines) {
+            // One whose breaks the patch moved is written from the model.
+            if let Some(line) = patched.remove(&told.0)
+                && let Some(line) = super::splice::line_with_told_breaks(&line, told)
+            {
+                patched.insert(told.0, line);
+            }
+        }
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
             let mut part = part.clone();
@@ -2755,11 +2763,16 @@ impl StoryParts<'_> {
             part
         });
         let part = extended.as_ref().unwrap_or(part);
+        let counted = |ordinal| {
+            let told = part.breaks.as_ref();
+            told.is_none_or(|told| told.counted.contains(&ordinal))
+        };
         let model_only = part.table_patches.is_empty()
             && part.legacy_paragraphs.iter().any(|legacy| {
                 legacy.detail.starts_with("marker:")
-                    || legacy.detail.starts_with("key:pageBreak")
-                    || legacy.detail.starts_with("key:columnBreak")
+                    || counted(legacy.ordinal)
+                        && (legacy.detail.starts_with("key:pageBreak")
+                            || legacy.detail.starts_with("key:columnBreak"))
             });
         let token_prefix = source
             .filter(|source| super::permissions::has_markers(source))

@@ -922,6 +922,19 @@ impl EditingDoc {
         self.delete_range_in_observed(&mut txn, ctx, range, observe)
     }
 
+    /// Whether a deletion from `start` to `end` leaves a content control in place.
+    pub(crate) fn keeps_control_in(&self, story: &str, start: u32, end: u32) -> bool {
+        let txn = self.yrs_doc().transact();
+        let Ok(story) = story_ref(&txn, story) else {
+            return false;
+        };
+        start < end
+            && snapshot_range_through_embeds(&story, &txn, start, end)
+                .iter()
+                .filter(|chunk| chunk.start >= start && chunk.start < end)
+                .any(|chunk| undeletable_control(chunk, &txn))
+    }
+
     pub(crate) fn delete_range_in(
         &self,
         txn: &mut TransactionMut<'_>,

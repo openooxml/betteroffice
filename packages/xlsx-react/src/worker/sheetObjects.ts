@@ -19,10 +19,18 @@ function pictureAtPoint(pictures: readonly PictureRegion[] | undefined, x: numbe
   let top: PictureRegion | null = null;
   for (const picture of pictures ?? []) {
     const { clip } = picture;
-    if (x >= clip.x && x < clip.x + clip.w && y >= clip.y && y < clip.y + clip.h &&
+    if (x >= clip.x && x < clip.x + clip.w && y >= clip.y && y < clip.y + clip.h && isInside(picture.corners, x, y) &&
       (!top || (picture.order ?? 0) >= (top.order ?? 0))) top = picture;
   }
   return top;
+}
+
+/** Whether a point lies within the corners of a turned picture; they go around it clockwise. */
+function isInside(corners: PictureRegion['corners'], x: number, y: number): boolean {
+  return !corners || corners.every(([fromX, fromY], index) => {
+    const [toX, toY] = corners[(index + 1) % corners.length]!;
+    return (toX - fromX) * (y - fromY) >= (toY - fromY) * (x - fromX);
+  });
 }
 
 /** The sheet around a region of the painted frame, up to the far edge of its last cell. */

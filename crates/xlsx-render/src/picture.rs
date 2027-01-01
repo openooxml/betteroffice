@@ -8,16 +8,18 @@ use ooxml_drawingml::chart::{
     ChartFill, ChartLine, ChartUserShape, ChartUserShapeAnchor, PlotRect, plot_shapes_into,
 };
 use xlsx_model::{
-    CellRef, ChartAnchor, PictureContent, PictureCrop, SheetChart, SheetControl, SheetPicture,
+    CellRef, ChartAnchor, PictureContent, PictureCrop, PictureTurn, SheetChart, SheetControl,
+    SheetPicture,
 };
 
 use crate::Viewport;
 use crate::box_plot::plot_box_plot;
 use crate::chart::{
-    MAX_CHART_OPS_PER_FRAME, intersect_f64, plot_clipped, plot_rect_to_rect, resolve_chart_anchor,
-    resolve_object_anchor, viewport_geometry, viewport_pane,
+    AnchorError, MAX_CHART_OPS_PER_FRAME, ResolvedChartAnchor, intersect_f64, plot_clipped,
+    plot_rect_to_rect, resolve_chart_anchor, resolve_object_anchor, viewport_geometry,
+    viewport_pane,
 };
-use crate::display_list::{ChartRegion, DrawCmd, ImageCrop, PictureRegion, Rect};
+use crate::display_list::{ChartRegion, DrawCmd, ImageCrop, ImageTurn, PictureRegion, Rect};
 use crate::geometry::GridGeometry;
 
 /// The side of the box a check box draws.
@@ -36,6 +38,73 @@ pub fn cell_of(picture: &SheetPicture) -> Option<CellRef> {
             Some(CellRef::new(from.row, from.col))
         }
         _ => None,
+    }
+}
+
+/// The anchor of an object and the turn of the picture in it.
+pub(crate) type TurnedAnchor = (ChartAnchor, PictureTurn);
+
+pub(crate) fn turned_anchor(picture: &SheetPicture) -> TurnedAnchor {
+    let turn = match &picture.content {
+        PictureContent::Image { turn, .. } => *turn,
+        _ => PictureTurn::default(),
+    };
+    (picture.anchor, turn)
+}
+
+/// Where `picture` lies with all its corners: a turn by other than quarters reaches out of the
+/// anchor's box.
+pub fn picture_reach(
+    picture: &SheetPicture,
+    geometry: &GridGeometry,
+) -> Result<PlotRect, AnchorError> {
+    resolve_reach(turned_anchor(picture), geometry, (0, 0)).map(|resolved| resolved.rect)
+}
+
+pub(crate) fn resolve_reach(
+    (anchor, turn): TurnedAnchor,
+    geometry: &GridGeometry,
+    (rows, cols): (u32, u32),
+) -> Result<ResolvedChartAnchor, AnchorError> {
+    let mut resolved = resolve_chart_anchor(anchor, geometry, rows, cols)?;
+    let rect = resolved.rect;
+    if let Some(corners) = corners(turn, rect) {
+        let [x, y] = [0, 1].map(|axis| corners.map(|corner| corner[axis]));
+        let least = |of: [f64; 4]| of.into_iter().fold(f64::INFINITY, f64::min);
+        let most = |of: [f64; 4]| of.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        resolved.rect = PlotRect {
+            x: least(x),
+            y: least(y),
+            w: most(x) - least(x),
+            h: most(y) - least(y),
+        };
+    }
+    Ok(resolved)
+}
+
+/// The corners of a picture turned in the box `frame` of its anchor, around it in order; `None`
+/// where they are those of the box.
+fn corners(turn: PictureTurn, frame: PlotRect) -> Option<[[f64; 2]; 4]> {
+    if turn.rotation.is_multiple_of(90 * 60_000) {
+        return None;
+    }
+    let (w, h) = upright_sides(turn, frame);
+    let (x, y) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+    let (sin, cos) = (f64::from(turn.rotation) / 60_000.0).to_radians().sin_cos();
+    Some(
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(right, down)| {
+            let (right, down) = (right * w / 2.0, down * h / 2.0);
+            [x + cos * right - sin * down, y + sin * right + cos * down]
+        }),
+    )
+}
+
+/// The width and height of a picture before it is turned in the box `frame` of its anchor.
+fn upright_sides(turn: PictureTurn, frame: PlotRect) -> (f64, f64) {
+    if turn.swaps_sides() {
+        (frame.h, frame.w)
+    } else {
+        (frame.w, frame.h)
     }
 }
 
@@ -153,11 +222,13 @@ fn region(
     (rows, cols): (u32, u32),
 ) -> Option<PictureRegion> {
     let handle = picture.handle.as_ref()?;
-    let resolved = resolve_chart_anchor(picture.anchor, geometry, rows, cols).ok()?;
-    let (rect, clip) = viewport_geometry(resolved, geometry, viewport, rows, cols)?;
-    let PictureContent::Image { alt_text, .. } = &picture.content else {
+    let PictureContent::Image { alt_text, turn, .. } = &picture.content else {
         return None;
     };
+    let reach = resolve_reach((picture.anchor, *turn), geometry, (rows, cols)).ok()?;
+    let (rect, clip) = viewport_geometry(reach, geometry, viewport, rows, cols)?;
+    let anchor = resolve_chart_anchor(picture.anchor, geometry, rows, cols).ok()?;
+    let (frame, _) = viewport_pane(anchor, geometry, viewport, rows, cols);
     Some(PictureRegion {
         id: handle.id.clone(),
         label: alt_text.clone().unwrap_or_default(),
@@ -165,6 +236,8 @@ fn region(
         clip,
         movable: handle.movable,
         resizable: handle.resizable,
+        corners: corners(*turn, frame)
+            .map(|corners| corners.map(|corner| corner.map(|at| at as f32))),
         order: None,
     })
 }
@@ -197,6 +270,14 @@ fn picture_commands(
         }));
     }
     let resolved = resolve_chart_anchor(picture.anchor, geometry, frozen_rows, frozen_cols).ok()?;
+    if let PictureContent::Image {
+        media, crop, turn, ..
+    } = &picture.content
+        && !turn.is_none()
+    {
+        let (frame, pane) = viewport_pane(resolved, geometry, viewport, frozen_rows, frozen_cols);
+        return Some(vec![turned_image(media, *crop, *turn, frame, pane)?]);
+    }
     let (frame, clip) = viewport_geometry(resolved, geometry, viewport, frozen_rows, frozen_cols)?;
     let image = |media: &str, crop: ImageCrop, rect: Rect| {
         vec![DrawCmd::Image {
@@ -206,6 +287,7 @@ fn picture_commands(
             h: rect.h,
             asset_id: media.into(),
             crop,
+            turn: ImageTurn::default(),
             clip: Some(clip),
         }]
     };
@@ -227,6 +309,56 @@ fn picture_commands(
             plot_clipped(clip, ops, |sink| plot_box_plot(plot, frame, sink))
         }
         _ => return None,
+    })
+}
+
+/// An image in the box `frame` of its anchor, turned about the middle of it.
+fn turned_image(
+    media: &str,
+    crop: PictureCrop,
+    turn: PictureTurn,
+    frame: PlotRect,
+    pane: PlotRect,
+) -> Option<DrawCmd> {
+    let (w, h) = upright_sides(turn, frame);
+    let upright = PlotRect {
+        x: -w / 2.0,
+        y: -h / 2.0,
+        w,
+        h,
+    };
+    let (crop, rect) = placement(crop, plot_rect_to_rect(upright)?)?;
+    let turn = ImageTurn {
+        rotation_deg: (f64::from(turn.rotation) / 60_000.0) as f32,
+        flip_h: turn.flip_h,
+        flip_v: turn.flip_v,
+    };
+    // A crop leaves a rect whose middle is not the frame's: the turn carries it along.
+    let [a, b, c, d] = turn.matrix().map(f64::from);
+    let (w, h) = (f64::from(rect.w), f64::from(rect.h));
+    let (x, y) = (f64::from(rect.x) + w / 2.0, f64::from(rect.y) + h / 2.0);
+    let rect = plot_rect_to_rect(PlotRect {
+        x: frame.x + frame.w / 2.0 + a * x + c * y - w / 2.0,
+        y: frame.y + frame.h / 2.0 + b * x + d * y - h / 2.0,
+        w,
+        h,
+    })?;
+    let bounds = turn.bounds(rect);
+    let bounds = PlotRect {
+        x: f64::from(bounds.x),
+        y: f64::from(bounds.y),
+        w: f64::from(bounds.w),
+        h: f64::from(bounds.h),
+    };
+    Some(DrawCmd::Image {
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        asset_id: media.into(),
+        crop,
+        turn,
+        clip: Some(plot_rect_to_rect(intersect_f64(bounds, pane)?)?),
     })
 }
 
@@ -368,7 +500,7 @@ mod tests {
                 media: media.into(),
                 crop: PictureCrop::default(),
                 alt_text: None,
-                turned: false,
+                turn: PictureTurn::default(),
                 wrapped: false,
             },
             anchor_index,
@@ -384,6 +516,173 @@ mod tests {
             anchor,
             handle: None,
         }
+    }
+
+    /// The one image of a frame with a picture of 120 by 60 pixels on the cell one column and two
+    /// rows in, with that cell's corner.
+    fn turned(turn: PictureTurn, crop: PictureCrop) -> (Rect, ImageTurn, Rect) {
+        let extent = AnchorExtent {
+            cx: 120 * 9_525,
+            cy: 60 * 9_525,
+        };
+        let from = cell(1, 0, 2, 0);
+        let mut picture = picture("one", 0, ChartAnchor::OneCell { from, extent });
+        let PictureContent::Image {
+            turn: own,
+            crop: cut,
+            ..
+        } = &mut picture.content
+        else {
+            unreachable!()
+        };
+        (*own, *cut) = (turn, crop);
+        let commands = frame(sized_sheet(), &[picture], view(0.0, 0.0));
+        let mut images = commands.iter().filter_map(|command| match command {
+            DrawCmd::Image {
+                x,
+                y,
+                w,
+                h,
+                turn,
+                clip,
+                ..
+            } => Some((
+                Rect {
+                    x: *x,
+                    y: *y,
+                    w: *w,
+                    h: *h,
+                },
+                *turn,
+                clip.unwrap(),
+            )),
+            _ => None,
+        });
+        images.next_back().unwrap()
+    }
+
+    fn degrees(degrees: f64) -> PictureTurn {
+        PictureTurn {
+            rotation: (degrees * 60_000.0).round() as u32,
+            ..PictureTurn::default()
+        }
+    }
+
+    /// The angles at which Excel 16.118 takes the sides of the anchor for those of the turned
+    /// picture.
+    #[test]
+    fn a_turned_picture_has_the_sides_excel_gives_it() {
+        let (flat, ..) = turned(PictureTurn::default(), PictureCrop::default());
+        assert_eq!((flat.w, flat.h), (120.0, 60.0));
+        for (angle, swapped) in [
+            (30.0, false),
+            (44.99, false),
+            (45.0, true),
+            (90.0, true),
+            (134.99, true),
+            (135.0, false),
+            (180.0, false),
+            (224.99, false),
+            (225.0, true),
+            (314.99, true),
+            (315.0, false),
+            (330.0, false),
+        ] {
+            let (rect, turn, clip) = turned(degrees(angle), PictureCrop::default());
+            let sides = if swapped {
+                (60.0, 120.0)
+            } else {
+                (120.0, 60.0)
+            };
+            assert_eq!((rect.w, rect.h), sides, "{angle}");
+            assert_eq!(turn.rotation_deg, angle as f32);
+            let middle = |rect: Rect| (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+            assert_eq!(middle(rect), middle(flat), "{angle}");
+            if angle % 90.0 == 0.0 {
+                assert_eq!(clip, flat, "{angle}");
+            } else {
+                assert!(clip.w < 140.0 && clip.h > 60.0, "{angle} {clip:?}");
+            }
+        }
+    }
+
+    /// Excel 16.118 prints nine rows of a sheet with a picture on the fifth to seventh turned by 30
+    /// degrees, and as many as without a turn for one turned by 90.
+    #[test]
+    fn a_turned_picture_reaches_as_far_as_its_corners() {
+        let geometry = GridGeometry::new(&Sheet::new("Data"), &Default::default());
+        let anchor = ChartAnchor::TwoCell {
+            from: cell(2, 0, 4, 0),
+            to: cell(4, 0, 7, 0),
+            edit_as: AnchorEditAs::TwoCell,
+        };
+        let last_row = |turn| {
+            let rect = resolve_reach((anchor, turn), &geometry, (0, 0))
+                .unwrap()
+                .rect;
+            geometry.row_at_y(((rect.y + rect.h) as f32).next_down())
+        };
+        let angles = [0.0, 30.0, 90.0, 180.0, 330.0];
+        assert_eq!(
+            angles.map(|angle| last_row(degrees(angle))),
+            [6, 8, 6, 6, 8]
+        );
+    }
+
+    #[test]
+    fn a_turned_picture_is_found_by_a_corner_outside_its_anchor() {
+        let handled = |turn| {
+            let from = cell(1, 0, 4, 0);
+            let to = cell(3, 0, 7, 0);
+            let edit_as = AnchorEditAs::TwoCell;
+            let mut picture = picture("one", 0, ChartAnchor::TwoCell { from, to, edit_as });
+            if let PictureContent::Image { turn: own, .. } = &mut picture.content {
+                *own = turn;
+            }
+            picture.handle = Some(xlsx_model::PictureHandle {
+                id: "one".into(),
+                movable: true,
+                resizable: false,
+            });
+            picture
+        };
+        let sheet = Sheet::new("Data");
+        let geometry = GridGeometry::new(&sheet, &Default::default());
+        let at = |turn, y| {
+            let viewport = Viewport {
+                y,
+                ..view(0.0, 0.0)
+            };
+            region(&handled(turn), &geometry, &viewport, (0, 0))
+        };
+        let below = geometry.row_y(7) + 5.0;
+        assert!(at(degrees(90.0), below).is_none());
+        let found = at(degrees(45.0), below).unwrap();
+        assert!(found.clip.h < found.rect.h);
+        let corners = found.corners.unwrap();
+        for [x, y] in corners {
+            let inside =
+                |at: f32, from: f32, size: f32| at > from - 0.01 && at < from + size + 0.01;
+            assert!(inside(x, found.rect.x, found.rect.w) && inside(y, found.rect.y, found.rect.h));
+        }
+        assert!(at(degrees(90.0), 0.0).unwrap().corners.is_none());
+    }
+
+    #[test]
+    fn a_picture_padded_on_its_left_lies_right_after_half_a_turn() {
+        let padded = PictureCrop {
+            left: -100_000,
+            ..PictureCrop::default()
+        };
+        let (flat, ..) = turned(PictureTurn::default(), padded);
+        let (around, ..) = turned(degrees(180.0), padded);
+        assert_eq!((flat.w, around.w), (60.0, 60.0));
+        assert_eq!(flat.x - around.x, 60.0);
+        let mirrored = PictureTurn {
+            flip_h: true,
+            ..PictureTurn::default()
+        };
+        assert_eq!(turned(mirrored, padded).0, around);
     }
 
     #[test]

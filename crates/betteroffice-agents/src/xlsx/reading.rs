@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{Anchor, XlsxAgentWorkbook, corners};
 use crate::reading::{Search, bounded, invalid, json_length, portion, utf16, window};
 use crate::{
-    DocumentToolError as Error, GrepOptions, GrepResult, Part, Portion, ReadOptions, Result,
-    TextWindow,
+    DocumentToolError as Error, GrepOptions, GrepResult, Part, Portion, Result, TextWindow,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +67,16 @@ pub enum ReadField {
     DisplayText,
     Formula,
     Value,
+}
+
+/// A window of one text of a cell, in UTF-16 units.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadOptions {
+    pub start: usize,
+    /// 4,000 when absent, at most 16,000.
+    pub length: Option<usize>,
+    pub field: ReadField,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -238,12 +247,7 @@ impl XlsxAgentWorkbook {
             .ok_or_else(|| Error::new("LIMIT_EXCEEDED", "Cell was omitted from the read."))
     }
 
-    pub fn read(
-        &self,
-        reference: &str,
-        options: &ReadOptions,
-        field: ReadField,
-    ) -> Result<ReadResult> {
+    pub fn read(&self, reference: &str, options: &ReadOptions) -> Result<ReadResult> {
         let unknown = || Error::new("UNKNOWN_REF", "Use a cell ref from grep.");
         let (key, address) = reference.split_once('!').ok_or_else(unknown)?;
         let (id, sheet) = self.catalog().resolve(key).map_err(|_| unknown())?;
@@ -255,11 +259,17 @@ impl XlsxAgentWorkbook {
         let entry = &entries[id.0 as usize];
         worksheet(entry).map_err(|_| unknown())?;
         let cell = self.read_cell(entry, at)?;
+        let field = options.field;
         let text = match field {
-            ReadField::DisplayText => window(&cell.display_text, options)?,
-            ReadField::Formula => window(cell.formula.as_deref().unwrap_or_default(), options)?,
-            ReadField::Value => window(&raw(&cell.value), options)?,
+            ReadField::DisplayText => cell.display_text.as_str().into(),
+            ReadField::Formula => cell.formula.as_deref().unwrap_or_default().into(),
+            ReadField::Value => raw(&cell.value),
         };
+        let options = crate::ReadOptions {
+            start: options.start,
+            length: options.length,
+        };
+        let text = window(&text, &options)?;
         let format = self
             .workbook
             .selection_formatting(id, CellRange::new(at, at))?;
