@@ -23,7 +23,7 @@ import { editorSaveKeys, noteSeparatorKeys } from './editorSaveKeys';
 import { fieldsInChangesSessions } from './fieldsInChanges';
 import { withAddedFootnotes, withoutUnusedFootnotes } from './addedFootnotes';
 import { modelReferences } from './noteSave';
-import { withoutMissingHeadersFooters } from './headerFooterSave';
+import { mainDocument, withoutMissingHeadersFooters } from './headerFooterSave';
 import { withoutInheritedReferences } from './inheritedReferences';
 import { savedCommentIds } from './residentCommentProjection';
 import type { ResidentPartMetadata } from './residentParts';
@@ -477,9 +477,10 @@ function withLineNames(touched: TouchedParts, document: Document, bodyPart: stri
   });
 }
 
-/** The text of one part of `file`, whose pictures stay as they are packed. */
+/** The text of one part of `file`, whose pictures stay as they are packed. Notes are in the part the main document links. */
 function partText(file: ArrayBuffer, part: string): string | null {
-  const member = readModelSaveDirectory(file)?.get(part);
+  const notes = /^word\/((?:foot|end)notes)\.xml$/.exec(part)?.[1];
+  const member = readModelSaveDirectory(file)?.get((notes && mainDocument(file).partOf(notes)) ?? part);
   const bytes = (member && readModelSaveMember(new DataView(file), member)) ?? unzipContainer(new Uint8Array(file))[part];
   return bytes ? new TextDecoder().decode(bytes) : null;
 }
