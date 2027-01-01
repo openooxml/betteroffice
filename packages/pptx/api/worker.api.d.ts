@@ -4673,8 +4673,6 @@ export class PptxRenderer {
     snapshotWithLayoutKeysJson(document: PptxDocument): string;
 }
 
-export function compileSlideJson(slide_json: string): string;
-
 /**
  * Decodes one font pack face (codec "zstd" or "woff2t+zstd") with this engine's linked decoder.
  * Returns owned bytes and an optional transformed payload. Non-zstd input passes through.
@@ -4720,7 +4718,6 @@ export interface InitOutput {
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_start: () => void;
-    readonly compileSlideJson: (a: number, b: number) => [number, number, number, number];
     readonly decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
     readonly decodeTiffPng: (a: number, b: number) => [number, number, number, number];
     readonly exportPptxMarkdownJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
