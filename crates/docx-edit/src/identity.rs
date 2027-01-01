@@ -6107,9 +6107,20 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
-                        // One that reads as the line in front did keeps its source, which does not
-                        // hold a break that the line before that one ends with.
-                        let same = front.is_some() && seeded == live;
+                        // One that reads as the line in front did keeps its source. That does not
+                        // hold a break which the line before that one ends with, and which stays
+                        // with it where nobody edited it.
+                        let stays = |front: &JoinedFront| {
+                            let units = &opened.get(story)?.units;
+                            let at = units.iter().position(|unit| unit.key == front.unit.key)?;
+                            let before = units.get(at.checked_sub(1)?)?.key.as_deref()?;
+                            let ((of, before), _) = source.view_of(before)?;
+                            let edited = [&spliced.changed, &spliced.removed];
+                            let edited =
+                                edited.iter().any(|all| all.binary_search(&before).is_ok());
+                            Some(of == index && !edited)
+                        };
+                        let same = seeded == live && front.as_ref().and_then(stays) == Some(true);
                         let breaks = seeded.iter().take_while(|_| same);
                         let breaks =
                             breaks.take_while(|unit| shows_break(std::slice::from_ref(unit)));

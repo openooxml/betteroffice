@@ -548,3 +548,21 @@ for (const ahead of ['', text('Ahead')]) for (const one of [true, false]) {
     } finally { session.destroy(); }
   }, 30_000);
 }
+
+for (const act of ['typed in', 'joined with the one in front of it']) for (const one of [true, false]) {
+  (one ? test : shared)(`a page break stays when the line that ends in it is ${act} and the line behind it is joined with a section's last line, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`${line(7, 'Ahead')}${line(8, 'Words').replace('</w:p>', '<w:r><w:br w:type="page"/></w:r></w:p>')}<w:p w14:paraId="10000005">${SET}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), ''));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      if (act === 'typed in') session.insertText(at(2, '10000008'), 'x');
+      else session.mergeParagraphs('body', '10000007');
+      session.mergeParagraphs('body', '10000005');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      expect(saved.split('w:type="page"')).toHaveLength(2);
+      expect(saved.slice(0, saved.indexOf('>Front<'))).toContain('w:type="page"');
+      expect(saved).toContain(section(1300, 'rId7', 3));
+    } finally { session.destroy(); }
+  }, 30_000);
+}
