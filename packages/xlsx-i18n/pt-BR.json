@@ -240,6 +240,7 @@
     "recoveryFailed": "Não foi possível baixar a pasta de trabalho recuperada. Tente novamente.",
     "loadError": "O editor não pôde ser carregado",
     "loadErrorDescription": "Verifique sua conexão e recarregue a página.",
+    "browserTooOld": "Este navegador é antigo demais para o editor.",
     "failedToSave": "Não foi possível salvar a pasta de trabalho. Suas alterações ainda estão aqui.",
     "slowSave": "O salvamento está demorando mais do que o normal.",
     "reloadPage": "Recarregar página",

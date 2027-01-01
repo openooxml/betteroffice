@@ -240,6 +240,7 @@
     "recoveryFailed": "無法下載復原的活頁簿。請再試一次。",
     "loadError": "編輯器無法載入",
     "loadErrorDescription": "請檢查連線，然後重新載入頁面。",
+    "browserTooOld": "此瀏覽器版本過舊，無法使用編輯器。",
     "failedToSave": "無法儲存活頁簿。您的變更還在。",
     "slowSave": "儲存所需的時間比平常更長。",
     "reloadPage": "重新載入頁面",

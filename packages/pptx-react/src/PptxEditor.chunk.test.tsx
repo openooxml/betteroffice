@@ -2,6 +2,7 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { Profiler, StrictMode } from 'react';
 import * as React from 'react';
+import { PresentationFailure } from './components/PresentationFailure';
 import { PptxEditor, PptxWorkerEditorChunkLoadError, pptxLegacyEditorLoader, pptxPeerlessEditorLoader } from './PptxEditor';
 import { LEGACY_SYNC_API } from './runtimeOptions';
 
@@ -220,6 +221,24 @@ test('a failed chunk reports its error and retries the same loader on remount', 
   await waitFor(() => expect(retry.queryByTestId('loaded-worker-surface')?.textContent).toBe('Retry opened'));
   expect(load).toHaveBeenCalledTimes(2);
   expect(onError).toHaveBeenCalledTimes(1);
+});
+
+test('a browser too old for the engine is named as the reason, with no reload', async () => {
+  spyOn(WebAssembly, 'validate').mockReturnValue(false);
+  spyOn(pptxPeerlessEditorLoader, 'load').mockRejectedValue(new TypeError('Load failed'));
+  spyOn(console, 'error').mockImplementation(() => {});
+  const view = render(<PptxEditor {...props} />);
+  await waitFor(() => expect(view.queryByTestId('pptx-error') !== null).toBe(true));
+  expect(view.getByTestId('pptx-error').textContent).toContain('This browser is too old for the editor.');
+  expect(view.queryByRole('button', { name: 'Reload page' })).toBeNull();
+});
+
+test('a browser too old for the engine is not taken for a damaged file, nor for a failure after opening', () => {
+  spyOn(WebAssembly, 'validate').mockReturnValue(false);
+  const opening = render(<PresentationFailure kind="open" details="engine" />);
+  expect(opening.container.textContent).toContain("The editor couldn't loadThis browser is too old for the editor.");
+  const stopped = render(<PresentationFailure kind="stopped" details="engine" />);
+  expect(stopped.container.textContent).not.toContain('too old');
 });
 
 test('a failed chunk offers a page reload, since the browser keeps failing the same chunk URL', async () => {

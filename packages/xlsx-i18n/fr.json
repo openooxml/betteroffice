@@ -240,6 +240,7 @@
     "recoveryFailed": "Impossible de télécharger le classeur récupéré. Réessayez.",
     "loadError": "L’éditeur n’a pas pu se charger",
     "loadErrorDescription": "Vérifiez votre connexion, puis rechargez la page.",
+    "browserTooOld": "Ce navigateur est trop ancien pour l’éditeur.",
     "failedToSave": "Le classeur n’a pas pu être enregistré. Vos modifications sont toujours là.",
     "slowSave": "L’enregistrement prend plus de temps que d’habitude.",
     "reloadPage": "Recharger la page",

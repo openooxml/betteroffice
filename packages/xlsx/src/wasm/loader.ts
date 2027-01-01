@@ -36,6 +36,7 @@ export const decodeFontFace: FontDecoder = async (bytes, { codec, dict, maxOutpu
 };
 import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
+import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { pngFontReaders, workbookPngFonts } from './pngDisplayList';
 import { renderPng as renderEnginePng, type XlsxPngEngine } from './enginePng';
 import { pngDisplayList, resolvePngTarget } from './pngResolve';
@@ -905,6 +906,8 @@ export function initWasm(
     },
     (error: unknown) => {
       initialization = undefined;
+      const failure = engineStartError(error);
+      if (failure !== error) throw failure;
       throw asset && engineKind !== 'native' ? packagedWasmError(asset, error) : toError(error);
     }
   );

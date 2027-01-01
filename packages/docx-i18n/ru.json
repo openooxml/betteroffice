@@ -610,6 +610,7 @@
     "failedToLoadUnsupported": "В этом документе есть то, что этот редактор пока не умеет читать.",
     "editorUnavailable": "Не удалось загрузить редактор",
     "editorUnavailableDescription": "Проверьте подключение и перезагрузите страницу.",
+    "browserTooOld": "Этот браузер слишком старый для редактора.",
     "reloadPage": "Перезагрузить страницу",
     "unableToParse": "Не удалось обработать документ",
     "somethingWentWrong": "Что-то пошло не так",
