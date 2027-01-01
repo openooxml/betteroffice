@@ -95,7 +95,7 @@ for (const [side, value, cell, next] of [
 
 const bordersOf = (xml: string, element: string) => [...firstTable(xml).matchAll(new RegExp(`<w:${element}>(.*?)</w:${element}>`, 'g'))]
   .map(([, lines]) => [...lines!.matchAll(/<w:(\w+) w:val="single"[^>]*w:color="(\w+)"/g)].map(([, side, color]) => `${side} ${color}`));
-const anew = (bytes: Uint8Array) => saved(bytes, (session) => { session.insertColumn(at(1), 'right'); });
+const anew = (bytes: Uint8Array) => saved(bytes, (session) => { session.insertTable({ story: 'body', paraId: '10000014', offset: 0 }, 1, 1); });
 
 for (const [place, element, lines] of [
   ['table', 'tblBorders', [[`start ${RED}`, `end ${BLUE}`]]], ['cell', 'tcBorders', [[`start ${RED}`], [`end ${BLUE}`]]],

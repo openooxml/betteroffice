@@ -6115,7 +6115,7 @@ impl EditingDoc {
                 }
                 let anchors = spliced.inserted.iter().map(|anchor| anchor.position().0);
                 let moved: Vec<u32> = anchors.chain(spliced.removed.iter().copied()).collect();
-                let tables = !spliced.table_patches.is_empty();
+                let tables = spliced.table_patches.iter().any(|table| !table.row_plan);
                 if part.as_written
                     && (moved.is_empty() && !tables
                         || spots().is_some_and(|spots| spots.admits(moved, tables)))
@@ -7037,9 +7037,189 @@ struct RowSplices {
     inserted: HashMap<String, SpliceAnchor>,
     removed: HashSet<String>,
     tables: Vec<S13TablePatch>,
+    /// The source paragraphs of each table written anew, in writing order.
+    walks: Vec<Vec<u32>>,
     /// The cell stories of every table whose rows, cells or table properties changed: their
     /// recorded style inheritance may no longer match the table.
     stale: HashSet<String>,
+}
+
+/// How a save writes the tables whose rows or cells changed.
+#[derive(Clone, Copy, PartialEq)]
+enum TableEdit {
+    /// Patches the rows of simple tables that hold the same cells or lost some to a merge.
+    Patch,
+    /// Inserts and removes whole rows.
+    Rows,
+    /// As `Rows`, in nested tables too, and with rows a merge goes on below. It is only asked,
+    /// never written.
+    NestedRows,
+    /// Writes each changed table anew and removes the deleted ones.
+    Rewrite,
+}
+
+/// The stories a table or block content control embed holds, in order.
+fn child_stories(block: &serde_json::Value) -> Option<Vec<&str>> {
+    let payload = &block[0]["payload"];
+    match block[0]["embed"].as_str()? {
+        "table" => payload["rows"]
+            .as_array()?
+            .iter()
+            .flat_map(|row| row["cells"].as_array().into_iter().flatten())
+            .map(|cell| cell["story"].as_str())
+            .collect(),
+        "blockSdt" => Some(vec![payload["story"].as_str()?]),
+        _ => None,
+    }
+}
+
+/// The rows of a table's payload, and all else it holds.
+fn table_rows(
+    payload: &serde_json::Value,
+) -> Option<(&[serde_json::Value], BTreeMap<&String, &serde_json::Value>)> {
+    let payload = payload.as_object()?;
+    let rest = payload.iter().filter(|(key, _)| *key != "rows").collect();
+    Some((payload.get("rows")?.as_array()?, rest))
+}
+
+/// Whether a cell of the first of `rows` covers cells below the last one. Only a rewrite of the
+/// table can remove those rows then, as the model does not hold the covered cells.
+fn reaches_below(rows: &[serde_json::Value]) -> bool {
+    let mut cells = rows[0]["cells"].as_array().into_iter().flatten();
+    cells.any(|cell| {
+        let span = cell["tcPr"]["rowspan"].as_f64();
+        span.is_some_and(|span| span > rows.len() as f64)
+    })
+}
+
+/// Collects the tables that were deleted from the unit `was` or changed in it.
+fn admit_table_rewrites(
+    was: &UnitState,
+    now: &UnitState,
+    (source, index): (&SourceIndex, usize),
+    before: &BTreeMap<&String, &StoryState>,
+    after: &BTreeMap<&String, &StoryState>,
+    edits: &mut RowSplices,
+) -> Option<()> {
+    fn remove(
+        block: &serde_json::Value,
+        before: &BTreeMap<&String, &StoryState>,
+        after: &BTreeMap<&String, &StoryState>,
+        removed: &mut HashSet<String>,
+    ) -> Option<()> {
+        for story in child_stories(block)? {
+            let story = story.to_owned();
+            if after.contains_key(&story) {
+                continue;
+            }
+            let state = before.get(&story)?;
+            removed.insert(story).then_some(())?;
+            for block in state.units.iter().flat_map(|unit| &unit.block_content) {
+                remove(block, before, after, removed)?;
+            }
+        }
+        Some(())
+    }
+    /// Lists the source paragraphs under `block` and the stories the source lacks.
+    fn walk<'a>(
+        block: &'a serde_json::Value,
+        (source, index): (&SourceIndex, usize),
+        before: &BTreeMap<&String, &StoryState>,
+        after: &BTreeMap<&String, &'a StoryState>,
+        visited: &mut HashSet<&'a str>,
+        entries: &mut Vec<Result<u32, &'a str>>,
+    ) -> Option<()> {
+        for story in child_stories(block)? {
+            visited.insert(story).then_some(())?;
+            let key = story.to_owned();
+            if !before.contains_key(&key) {
+                entries.push(Err(story));
+                continue;
+            }
+            for unit in &after.get(&key)?.units {
+                for block in &unit.block_content {
+                    walk(block, (source, index), before, after, visited, entries)?;
+                }
+                if let Some(((part, ordinal), 0)) =
+                    unit.key.as_deref().and_then(|key| source.view_of(key))
+                {
+                    (part == index).then_some(())?;
+                    entries.push(Ok(ordinal));
+                }
+            }
+        }
+        Some(())
+    }
+    if was.blocks == now.blocks {
+        return Some(());
+    }
+    let mut live = now.block_content.iter().peekable();
+    for old in &was.block_content {
+        let stories = child_stories(old)?;
+        let new = live.next_if(|new| {
+            new[0]["embed"] == old[0]["embed"]
+                && child_stories(new)
+                    .is_some_and(|live| live.iter().any(|story| stories.contains(story)))
+        });
+        if new == Some(old) {
+            continue;
+        }
+        if old[0]["embed"] != "table"
+            || new.is_none() && (stories.iter()).any(|story| after.contains_key(&story.to_string()))
+            || new.is_some_and(|new| old[1] != new[1])
+        {
+            return None;
+        }
+        let ordinal = stories.iter().find_map(|story| {
+            (before.get(&story.to_string())?.units.iter()).find_map(|unit| {
+                match source.view_of(unit.key.as_deref()?)? {
+                    ((part, ordinal), 0) if part == index => Some(ordinal),
+                    _ => None,
+                }
+            })
+        })?;
+        remove(old, before, after, &mut edits.removed)?;
+        edits
+            .stale
+            .extend(stories.iter().map(|story| (*story).to_owned()));
+        if let Some(new) = new {
+            let mut entries = Vec::new();
+            let origin = (source, index);
+            walk(
+                new,
+                origin,
+                before,
+                after,
+                &mut HashSet::new(),
+                &mut entries,
+            )?;
+            for (at, entry) in entries.iter().enumerate() {
+                let Err(story) = entry else {
+                    continue;
+                };
+                let previous = entries[..at].iter().rev().flatten().next();
+                let anchor = match previous {
+                    Some(ordinal) => SpliceAnchor::After(*ordinal),
+                    None => SpliceAnchor::Before(*entries[at..].iter().flatten().next()?),
+                };
+                edits.inserted.insert((*story).to_owned(), anchor);
+            }
+            edits
+                .stale
+                .extend(child_stories(new)?.into_iter().map(str::to_owned));
+            edits
+                .walks
+                .push(entries.into_iter().filter_map(Result::ok).collect());
+        }
+        edits.tables.push(S13TablePatch {
+            ordinal,
+            before: old[0]["payload"].clone(),
+            after: new.map_or(serde_json::Value::Null, |new| new[0]["payload"].clone()),
+            whole: false,
+            row_plan: false,
+        });
+    }
+    live.next().is_none().then_some(())
 }
 
 fn simple_table_payload(
@@ -7110,13 +7290,14 @@ fn shaped_table_payload(
 fn admit_row_splices(
     was: &UnitState,
     now: &UnitState,
-    origin: (&SourceIndex, usize, bool),
+    origin: (&SourceIndex, usize, TableEdit),
     before: &BTreeMap<&String, &StoryState>,
     after: &BTreeMap<&String, &StoryState>,
     edits: &mut RowSplices,
     simple_table: impl Fn(u32) -> bool,
 ) -> Option<()> {
-    let (source, index, patch_tables) = origin;
+    let (source, index, edit) = origin;
+    let patch_tables = edit == TableEdit::Patch;
     if was.blocks == now.blocks {
         return Some(());
     }
@@ -7140,12 +7321,8 @@ fn admit_row_splices(
         if was[0]["embed"] != "table" || now[0]["embed"] != "table" || was[1] != now[1] {
             return None;
         }
-        let mut old_payload = was[0]["payload"].as_object()?.clone();
-        let mut new_payload = now[0]["payload"].as_object()?.clone();
-        let old_rows = old_payload.remove("rows")?;
-        let new_rows = new_payload.remove("rows")?;
-        let old_rows = old_rows.as_array()?;
-        let new_rows = new_rows.as_array()?;
+        let (old_rows, old_payload) = table_rows(&was[0]["payload"])?;
+        let (new_rows, new_payload) = table_rows(&now[0]["payload"])?;
         let old_keys = old_rows.iter().map(cells).collect::<Option<Vec<_>>>()?;
         let new_keys = new_rows.iter().map(cells).collect::<Option<Vec<_>>>()?;
         edits.stale.extend(
@@ -7216,6 +7393,8 @@ fn admit_row_splices(
                 ordinal: *ordinals.first()?,
                 before: was[0]["payload"].clone(),
                 after: now[0]["payload"].clone(),
+                whole: false,
+                row_plan: false,
             });
             continue;
         }
@@ -7264,6 +7443,9 @@ fn admit_row_splices(
                     return None;
                 }
             } else {
+                if edit != TableEdit::NestedRows && reaches_below(old_rows[at]) {
+                    return None;
+                }
                 for story in stories {
                     if after.contains_key(&story.to_string())
                         || !edits.removed.insert((*story).to_owned())
@@ -7381,6 +7563,59 @@ fn spliced_part<'a>(
     isolated: Option<&EditingDoc>,
     breaks_told: bool,
 ) -> Option<(SplicedPart, HashSet<String>)> {
+    let plan = |edit| {
+        spliced_part_with(
+            edit,
+            source,
+            index,
+            seeded,
+            live,
+            by_key,
+            &load_xml,
+            isolated,
+            breaks_told,
+        )
+    };
+    let placed = [TableEdit::Patch, TableEdit::Rows]
+        .into_iter()
+        .find_map(plan);
+    placed.or_else(|| {
+        let mut rewritten = plan(TableEdit::Rewrite)?;
+        let tables = &mut rewritten.0.table_patches;
+        // Where nested tables only gain or lose rows, a save that cannot place them is refused: the
+        // whole part would drop section settings the model does not hold.
+        let row_plan = plan(TableEdit::NestedRows).is_some();
+        let refused = row_plan && tables.iter().any(is_nested);
+        for table in tables {
+            table.whole = !refused;
+            table.row_plan = row_plan;
+        }
+        Some(rewritten)
+    })
+}
+
+/// Whether the table stands in a cell of another one.
+fn is_nested(table: &S13TablePatch) -> bool {
+    use crate::structured::source::cell_table;
+    table.before["rows"][0]["cells"][0]["story"]
+        .as_str()
+        .and_then(cell_table)
+        .and_then(|table| table.rsplit_once(":t"))
+        .is_some_and(|(story, _)| cell_table(story).is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spliced_part_with<'a>(
+    edit: TableEdit,
+    source: &SourceIndex,
+    index: usize,
+    seeded: &HashMap<String, Arc<StoryState>>,
+    live: &HashMap<String, Arc<StoryState>>,
+    by_key: &HashMap<&str, &Pilcrow>,
+    load_xml: impl Fn() -> Option<&'a str>,
+    isolated: Option<&EditingDoc>,
+    breaks_told: bool,
+) -> Option<(SplicedPart, HashSet<String>)> {
     let part = &source.parts[index];
     if part.kind == SourceStoryKind::Comment || part.backed.values().any(|views| views.len() != 1) {
         return None;
@@ -7423,32 +7658,47 @@ fn spliced_part<'a>(
         }
         range.is_empty().then_some(removed)
     };
-    let admit = |patch_tables| {
-        let mut rows = RowSplices::default();
-        for (story, seed) in &before {
-            let Some(now) = after.get(story) else {
+    let mut rows = RowSplices::default();
+    for (story, seed) in &before {
+        let Some(now) = after.get(story) else {
+            continue;
+        };
+        for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
+            if is.single_leading_block && was.block_content.is_empty() && *story == "body" {
+                (seed.root == now.root && seed.comments == now.comments).then_some(())?;
+                rows.transfer = Some(transfer(&seed.units, &now.units, was, is)?);
                 continue;
-            };
-            for (was, is) in unit_matches::row_splice_units(&seed.units, &now.units) {
-                if is.single_leading_block && was.block_content.is_empty() && *story == "body" {
-                    (seed.root == now.root && seed.comments == now.comments).then_some(())?;
-                    rows.transfer = Some(transfer(&seed.units, &now.units, was, is)?);
-                    continue;
-                }
-                admit_row_splices(
-                    was,
-                    is,
-                    (source, index, patch_tables),
-                    &before,
-                    &after,
-                    &mut rows,
-                    simple_table,
-                )?;
             }
+            if edit == TableEdit::Rewrite {
+                admit_table_rewrites(was, is, (source, index), &before, &after, &mut rows)?;
+                continue;
+            }
+            // A row splice goes by the outermost row, so a nested table is written anew instead.
+            if edit == TableEdit::Rows
+                && was.blocks != is.blocks
+                && crate::structured::source::cell_table(story).is_some()
+            {
+                return None;
+            }
+            admit_row_splices(
+                was,
+                is,
+                (source, index, edit),
+                &before,
+                &after,
+                &mut rows,
+                simple_table,
+            )?;
         }
-        Some(rows)
-    };
-    let rows = admit(true).or_else(|| admit(false))?;
+    }
+    let rewrite = !rows.tables.is_empty() && edit == TableEdit::Rewrite;
+    if edit != TableEdit::Patch
+        && rows.tables.is_empty()
+        && rows.inserted.is_empty()
+        && rows.removed.is_empty()
+    {
+        return None;
+    }
     let seeded_by_key: HashMap<&str, &UnitState> = before
         .values()
         .flat_map(|state| state.units.iter())
@@ -7483,7 +7733,7 @@ fn spliced_part<'a>(
                 return None;
             }
             for unit in &seed.units {
-                if unit.has_blocks() {
+                if unit.has_blocks() && !rewrite {
                     return None;
                 }
                 let key = unit.key.as_deref()?;
@@ -7568,8 +7818,9 @@ fn spliced_part<'a>(
             let Some(was) = was_keys.get(key) else {
                 // Only a table patch moves a source paragraph between cells; a row splice
                 // would leave it in the row it came from.
-                if !is.has_blocks()
+                if (rewrite || !is.has_blocks())
                     && !rows.tables.is_empty()
+                    && rows.stale.contains(story.as_str())
                     && let Some(((part_index, ordinal), 0)) = source.view_of(key)
                     && part_index == index
                     && seeded_story_by_key
@@ -7705,7 +7956,17 @@ fn spliced_part<'a>(
     changed.sort_unstable();
     removed.sort_unstable();
     replaced.sort_unstable();
-    crate::sort::sort_by_key(&mut inserted, &|anchor| anchor.position());
+    // The walk of an outer table covers those nested in it.
+    rows.walks.sort_by_key(Vec::len);
+    let mut order = HashMap::new();
+    for walk in &rows.walks {
+        let first = walk.iter().min().copied().unwrap_or_default();
+        order.extend(walk.iter().enumerate().map(|(at, o)| (*o, (first, at))));
+    }
+    crate::sort::sort_by_key(&mut inserted, &|anchor: &SpliceAnchor| {
+        let (ordinal, after) = anchor.position();
+        (order.get(&ordinal).copied().unwrap_or((ordinal, 0)), after)
+    });
     Some((
         SplicedPart {
             part: part.path().to_owned(),
@@ -7840,18 +8101,7 @@ fn last_block_paragraph(
         ordinals: &mut Vec<u32>,
     ) -> Option<()> {
         for block in &unit.block_content {
-            let payload = &block[0]["payload"];
-            let children = match block[0]["embed"].as_str()? {
-                "table" => payload["rows"]
-                    .as_array()?
-                    .iter()
-                    .flat_map(|row| row["cells"].as_array().into_iter().flatten())
-                    .map(|cell| cell["story"].as_str())
-                    .collect::<Option<Vec<_>>>()?,
-                "blockSdt" => vec![payload["story"].as_str()?],
-                _ => return None,
-            };
-            for story in children {
+            for story in child_stories(block)? {
                 if !visited.insert(story.to_owned()) {
                     return None;
                 }

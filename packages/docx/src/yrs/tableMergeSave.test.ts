@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { beforeAll, describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -8,8 +8,6 @@ import { preloadEditWasm } from '../wasm/edit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
 import { createYrsSession, saveYrsDocx, type YrsSession, type YrsTableRange } from './index';
 import { documentToYrs } from './documentToYrs';
-import { captureSessionSave, writeSessionSave } from './saveYrsDocx';
-import { yrsToDocument } from './yrsToDocument';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
 
@@ -59,39 +57,17 @@ async function opened(bytes: Uint8Array): Promise<YrsSession> {
   return session;
 }
 
-async function saveLegacyTable(session: YrsSession, fallback = true) {
-  const diagnostic = spyOn(console, 'debug').mockImplementation(() => {});
-  try {
-    expect(session.paragraphSavePlan().splicedParts?.flatMap(
-      ({ tablePatches }) => tablePatches ?? []
-    ) ?? []).toHaveLength(0);
-    let baseline: (() => Promise<Uint8Array>) | undefined;
-    if (fallback) {
-      const base = session.materializeDocx()!;
-      expect(session.paragraphSavePlan().splicedParts?.find(
-        ({ part }) => part === 'word/document.xml'
-      )).toBeUndefined();
-      const capture = captureSessionSave(session);
-      const document = yrsToDocument(session, base);
-      baseline = async () => (await writeSessionSave(
-        session, document, capture, base.originalBuffer!, { updateModifiedDate: false },
-        () => false, true
-      )).bytes;
-    }
-    const saved = await saveYrsDocx(session, { updateModifiedDate: false });
-    if (baseline) {
-      const expected = await baseline();
-      expect(unzipContainer(saved.bytes)['word/document.xml']).toEqual(
-        unzipContainer(expected)['word/document.xml']
-      );
-    }
-    expect(diagnostic.mock.calls.filter(([warning]) =>
-      typeof warning === 'string' && warning.startsWith('DOCX_MINIMAL_PATCH replace counts')
-    )).toEqual([]);
-    return saved;
-  } finally {
-    diagnostic.mockRestore();
-  }
+const tablePatches = (session: YrsSession) =>
+  session.paragraphSavePlan().splicedParts?.flatMap(({ tablePatches }) => tablePatches ?? []) ?? [];
+
+/** Saves an edit of the first table, which must leave `after`, the rest of the body, as it was. */
+async function saveOneTable(session: YrsSession, after = '') {
+  expect(tablePatches(session)).toHaveLength(1);
+  const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+  expect(new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml'])).toContain(
+    `</w:tbl>${after}<w:sectPr>`
+  );
+  return saved;
 }
 
 async function reopenedStoryTexts(bytes: Uint8Array): Promise<Record<string, string[]>> {
@@ -321,10 +297,7 @@ describe('saving merged table cells after an earlier save', () => {
       expect(session.paragraphs(nested).map((p) => p.text)).toEqual(['Inner']);
       await saveYrsDocx(session);
       session.mergeCells(FIRST_ROW);
-      expect(session.paragraphSavePlan().splicedParts?.find(
-        ({ part }) => part === 'word/document.xml'
-      )?.tablePatches ?? []).toHaveLength(0);
-      await saveLegacyTable(session);
+      await saveOneTable(session);
       const [inner] = session.paragraphs(nested);
       session.insertText({ story: nested, paraId: inner!.paraId, offset: 5 }, ' edited');
       const saved = await saveYrsDocx(session);
@@ -365,7 +338,7 @@ describe('saving untouched vertical merges after reseeding', () => {
         anchor: { story: 'body', tableIndex: 0, row: 0, column: 1 },
         head: { story: 'body', tableIndex: 0, row: 1, column: 2 },
       });
-      const saved = await saveLegacyTable(session);
+      const saved = await saveOneTable(session, unrelated + tail);
       const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
       expect(xml).toContain('<w:tblCaption w:val="caption"/>');
       expect(xml).toContain('<w:tblDescription w:val="description"/>');
@@ -384,7 +357,7 @@ describe('saving untouched vertical merges after reseeding', () => {
     }
   });
 
-  it('uses the base fallback for vertical cell merges', async () => {
+  it('keeps the paragraphs of another continuation when merging vertically', async () => {
     const owner = (text: string) => '<w:tc><w:tcPr><w:vMerge w:val="restart"/>' +
       `</w:tcPr>${paragraph(text)}</w:tc>`;
     const hidden = '<w:tc><w:tcPr><w:vMerge/><w:shd w:fill="778899"/></w:tcPr>' +
@@ -407,7 +380,7 @@ describe('saving untouched vertical merges after reseeding', () => {
         anchor: { story: 'body', tableIndex: 0, row: 0, column: 0 },
         head: { story: 'body', tableIndex: 0, row: 1, column: 1 },
       });
-      const saved = await saveLegacyTable(session);
+      const saved = await saveOneTable(session, unrelated + tail);
       const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
       expect(xml).toContain('Unrelated');
       expect(xml).toContain('Tail');
@@ -436,7 +409,8 @@ describe('saving untouched vertical merges after reseeding', () => {
     ));
     try {
       session.insertRow({ story: 'body', tableIndex: 0, row: 2, column: 0 }, 'below');
-      const saved = await saveLegacyTable(session, false);
+      expect(tablePatches(session)).toHaveLength(0);
+      const saved = await saveYrsDocx(session);
       const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
       expect(xml).toContain(hidden);
       expect(xml).toContain('Unrelated');
@@ -549,7 +523,7 @@ describe('saving untouched vertical merges after reseeding', () => {
         anchor: { story: 'body', tableIndex: 0, row: 1, column: 2 },
         head: { story: 'body', tableIndex: 0, row: 1, column: 3 },
       }, '112233');
-      const saved = await saveLegacyTable(session);
+      const saved = await saveOneTable(session, table(paragraph('Unrelated')) + paragraph('Tail'));
       const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
       const rows = xml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g)!;
       expect(rows[0]).toContain('<w:gridBefore w:val="1"/>');
