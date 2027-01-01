@@ -508,6 +508,9 @@ export interface DocxCommandPayloads {
         id?: string;
         change: DocxShapeChange;
     };
+    insertEquation: DocxSelectionIntent & {
+        omml: string;
+    };
     /** Adds an empty footnote at the end of the selection and puts the caret in it. */
     insertFootnote: DocxSelectionIntent;
     /** Removes the footnote the caret is in, or whose reference it touches. */
@@ -1023,7 +1026,7 @@ export interface DocxTypedText {
     /** The input time of every step since the text replaced a selection as its own undo step; emptying it undoes that step. */
     undoes?: number;
 }
-export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
+export type DocxWorkerCommandEngine = ResidentEngineSession & Pick<YrsSession, 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'tablePayload' | 'insertText' | 'insertLineBreak' | 'insertEquation' | 'insertShape' | 'setShape' | 'shapeProperties' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'beginUndoCapture' | 'canUndo' | 'canRedo'>;
 export type ResolvedDocxCommandSelection = {
     ok: true;
     selection: DocxCommandSelection;

@@ -63,6 +63,7 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
+export { equationRefusal } from './equationRefusal';
 export { isLockedContentRefusal } from './lockedControls';
 export { selectedShape, shapeRefusal } from './shapeDraft';
 export type { DocxShapeChange, DocxShapeOutlineChange, DocxShapeProperties, DocxShapeTarget, ShapeDraft, ShapeDraftArrow, ShapeDraftOutline, ShapeDraftPosition, } from './shapeDraft';
@@ -1207,6 +1208,12 @@ export interface YrsSession extends CollaborationReplica {
      * endnote, throws before anything changes.
      */
     insertShape(range: YrsStoryRange, shape: ShapeDraft, suggesting?: YrsAuthor): YrsReplaceReceipt;
+    /**
+     * Puts an equation in place of a range: inline from `m:oMath`, or as a display equation from
+     * `m:oMathPara`. Word shows a display equation on a line of its own, the editor in the line.
+     * Invalid OMML throws before anything changes.
+     */
+    insertEquation(range: YrsStoryRange, omml: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
     /**
      * Deletes a range (plain) or marks it as a suggested deletion (suggesting).
      * A range spanning paragraphs also merges them (pilcrow-as-character).
