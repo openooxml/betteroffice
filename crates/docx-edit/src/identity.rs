@@ -518,6 +518,17 @@ impl SourcePart {
         *self.holds_permission.get_or_init(holds)
     }
 
+    /// Whether the story `root` was read from the part.
+    fn holds_root(&self, root: &str) -> bool {
+        let prefix = match self.kind {
+            SourceStoryKind::Footnote => Some("fn:"),
+            SourceStoryKind::Endnote => Some("en:"),
+            _ => None,
+        };
+        self.roots.iter().any(|own| own == root)
+            || prefix.is_some_and(|prefix| root.starts_with(prefix))
+    }
+
     fn story(&self, item_id: Option<&str>) -> SourceStory {
         let itemized = matches!(
             self.kind,
@@ -5521,6 +5532,15 @@ impl EditingDoc {
         // The shared document and the source decide this, never what this session knows, so that
         // whoever saves writes the same.
         let (fills, written) = (OnceCell::new(), RefCell::new(HashMap::new()));
+        // Whether the part `root` was read from holds passages only some may edit: what is put back
+        // there can come to lie on the other side of a marker.
+        let beside_passages = |root: &str| {
+            let mut parts = source.parts.iter().filter(|part| part.holds_root(root));
+            parts.any(|part| {
+                let xml = OnceCell::new();
+                part.holds_permission(|| xml.get_or_init(|| source.part_xml(part)).as_deref())
+            })
+        };
         let fill = |story: &str| {
             let fills: &Option<HashMap<_, _>> = fills.get_or_init(|| {
                 if by_key.len() != scan.pilcrows.len() {
@@ -5536,19 +5556,32 @@ impl EditingDoc {
                     .iter()
                     .map(|(story, state)| {
                         let marks = state.units.iter().filter(|unit| unit.key.is_some());
-                        let ends: HashSet<u32> = marks.map(|unit| unit.end).collect();
-                        let end = ends.iter().copied().max().unwrap_or_default();
+                        let places: Vec<u32> = marks.map(|unit| unit.end).collect();
+                        let ends = places.iter().copied().collect();
+                        let end = places.last().copied().unwrap_or_default();
+                        let last = lasts.get(story.as_str()).copied();
                         let kept = state.units.iter().filter_map(|unit| {
                             let pilcrow = by_key.get(unit.key.as_deref()?)?;
                             Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
                         });
+                        let begins = |first| {
+                            let positions = positions
+                                .get_or_init(|| crate::provenance::UnitPositions::new(&txn));
+                            let marks = last.map(|mark| (end, mark));
+                            let kept = kept.clone().filter(|(_, held_in, _)| held_in == story);
+                            let kept = kept.map(|(place, _, mark)| (place, mark));
+                            let marks: Vec<_> = marks.into_iter().chain(kept).collect();
+                            positions.first_unit(story, &places, &marks) == Some(first)
+                                && !beside_passages(&state.root)
+                        };
                         let first = crate::provenance::story_fill(
                             &txn,
                             story,
-                            (end, lasts.get(story.as_str()).copied()),
+                            (end, last),
                             made.at_most(story),
-                            kept,
+                            kept.clone(),
                             &ends,
+                            begins,
                         )?;
                         Some((story.as_str(), first))
                     })
@@ -6645,17 +6678,9 @@ fn part_stories<'a>(
     states: &'a HashMap<String, Arc<StoryState>>,
     part: &SourcePart,
 ) -> BTreeMap<&'a String, &'a StoryState> {
-    let prefix = match part.kind {
-        SourceStoryKind::Footnote => Some("fn:"),
-        SourceStoryKind::Endnote => Some("en:"),
-        _ => None,
-    };
     states
         .iter()
-        .filter(|(_, state)| {
-            part.roots.contains(&state.root)
-                || prefix.is_some_and(|prefix| state.root.starts_with(prefix))
-        })
+        .filter(|(_, state)| part.holds_root(&state.root))
         .map(|(story, state)| (story, state.as_ref()))
         .collect()
 }

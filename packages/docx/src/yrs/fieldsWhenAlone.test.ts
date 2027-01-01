@@ -9,6 +9,7 @@ import * as editEngine from '../wasm/engineEdit';
 import type { Comment } from '../types/content';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
+import { applyClipboardFragment } from './clipboardFragment';
 import { documentToYrs } from './documentToYrs';
 import { readFieldsInChanges } from './fieldsInChanges.support';
 import { createYrsSession, type YrsChangeTarget } from './index';
@@ -402,6 +403,66 @@ alone('a field in a link that one person deletes alone comes back for those who 
   expect(xml).toContain('Look at ');
   expect(xml).toContain('Chapter');
   expect(xml).not.toContain('<w:del');
+});
+
+const LINES: Record<string, (session: ResidentEngineSession) => void> = {
+  ...Object.fromEntries([0, 1, 8, 20].map(count => [`${count} lines are added`, (session: ResidentEngineSession) => {
+    for (let at = 0; at < count; at += 1) session.splitParagraph(endOf(session));
+  }])),
+  '20 lines are pasted': session => {
+    const at = endOf(session);
+    applyClipboardFragment(session, { story: 'body', start: at, end: at }, { paragraphs: Array.from({ length: 20 }, () => ({ text: 'Pasted' })) });
+  },
+  'the other lines are removed and 8 added': session => {
+    const lines = session.paragraphs('body'), { paraId, text } = lines[0]!;
+    if (lines.length > 1) session.deleteRange({ story: 'body', start: { paraId, offset: text.length }, end: endOf(session) });
+    for (let at = 0; at < 8; at += 1) session.splitParagraph(endOf(session));
+  },
+};
+const endOf = (session: ResidentEngineSession) => {
+  const { paraId, text } = session.paragraphs('body').at(-1)!;
+  return { story: 'body', paraId, offset: text.length };
+};
+for (const lines of [1, 2, 6]) for (const [name, edit] of Object.entries(LINES)) test(`a deletion in an insertion stays when its line is typed in and cut after ${name}, in a shared document of ${lines}`, async () => {
+  const content = change('ins', 7, 'Ada', `${run('new ')}${change('del', 8, 'Bob', run('kept'))}${run(' words')}`);
+  const more = Array.from({ length: lines - 1 }, (_, at) => `<w:p>${run(`Line ${at}`)}</w:p>`).join('');
+  const { session, paragraph, body } = await opened({ collaboration: { clientId: 77 } }, makeDocx(`<w:p>${run('See ')}${content}${run(' first.')}</w:p>${more}`));
+  edit(session);
+
+  session.insertText({ ...paragraph(0), offset: 2 }, 'X');
+  expect((await body()).match(/kept/g)).toHaveLength(1);
+  session.splitParagraph({ ...paragraph(0), offset: 3 });
+  const xml = await body();
+  expect(xml.match(/kept/g)).toHaveLength(1);
+  expect(xml).toMatch(/<w:del [^>]*>(?:(?!<\/w:del>).)*kept/);
+});
+
+/** The words between the markers of passages only some may edit. */
+const editable = (xml: string) => {
+  let [open, words] = [false, ''];
+  for (const [tag, text] of xml.matchAll(/<w:perm(?:Start|End)\b[^>]*>|<[wm]:t(?: [^>]*)?>([^<]*)/g)) {
+    if (text === undefined) open = tag.startsWith('<w:permStart');
+    else if (open) words += text;
+  }
+  return words;
+};
+const PASSAGE = (words: string) => `<w:permStart w:id="5" w:edGrp="everyone"/>${words}<w:permEnd w:id="5"/>`;
+const UNREAD = `<w:hyperlink w:anchor="a">${change('ins', 7, 'Ada', `<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>${run('jkl')}`)}</w:hyperlink>`;
+for (const [place, line] of [['ahead of', `${UNREAD}${PASSAGE(run('bcdefgh'))}${run('i')}`], ['behind', `${run('a')}${PASSAGE(run('bcdefgh'))}${UNREAD}`]] as const) test(`words nobody is shown ${place} a passage only some may edit stay out of it when it is split after 8 lines are added, in a shared document`, async () => {
+  const { session, paragraph, body } = await opened({ collaboration: { clientId: 77 } }, makeDocx(`<w:p>${run('First')}</w:p><w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
+  LINES['8 lines are added']!(session);
+  session.splitParagraph({ ...paragraph(1), offset: 4 });
+  const words = editable(await body());
+  expect(words).toContain('bcdefgh');
+  expect(words).not.toMatch(/[jkl]/);
+});
+
+test('a passage only some may edit in a comment leaves the text of a shared document as it is', async () => {
+  const content = change('ins', 7, 'Ada', `${run('new ')}${change('del', 8, 'Bob', run('kept'))}${run(' words')}`);
+  const { session, paragraph, body } = await opened({ collaboration: { clientId: 77 } }, makeDocx(`<w:p>${anchor(0, 'See ')}${content}</w:p>`, comment(0, `<w:p>${PASSAGE(run('Note'))}</w:p>`)));
+  LINES['8 lines are added']!(session);
+  session.insertText({ ...paragraph(0), offset: 2 }, 'X');
+  expect((await body()).match(/kept/g)).toHaveLength(1);
 });
 
 alone('a page break in front of a link that holds an insertion stays when its line is edited', async () => {
