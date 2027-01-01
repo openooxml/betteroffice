@@ -75,6 +75,11 @@ export type DocxTableAction =
         width?: number | null;
         widthType?: string | null;
         justification?: 'left' | 'center' | 'right' | null;
+        /** Whole twips from the left margin; negative to the left of it. */
+        indent?: number | null;
+        /** Title and description for screen readers. */
+        caption?: string | null;
+        description?: string | null;
       };
     }
   | { type: 'openTableProperties' }
@@ -107,6 +112,11 @@ export type DocxTableValue = {
   /** RGB hex without `#`. */
   fillColor: string | null;
   justification: string | null;
+  /** Distance in twips of the table from the left margin; negative to the left of it. */
+  tableIndent?: number;
+  /** Title and description of the table for screen readers. */
+  tableCaption?: string;
+  tableDescription?: string;
   /** Height in twips of the selected rows; `auto` follows their content. Left out when it differs among them. */
   rowHeight?: 'auto' | { atLeast: number } | { exact: number };
   /** Whether the selected rows stay on one page. Left out when it differs among them. */

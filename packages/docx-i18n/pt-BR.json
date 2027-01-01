@@ -354,6 +354,12 @@
         "center": "Centro",
         "right": "Direita"
       },
+      "indentFromLeft": "Recuo à esquerda",
+      "indentRange": "Insira um recuo de {min} a {max} twips.",
+      "altText": {
+        "title": "Título",
+        "description": "Descrição"
+      },
       "rowHeight": "Altura da linha",
       "heightRules": {
         "atLeast": "Pelo menos",

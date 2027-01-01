@@ -354,6 +354,12 @@
         "center": "Zentriert",
         "right": "Rechts"
       },
+      "indentFromLeft": "Einzug von links",
+      "indentRange": "Geben Sie einen Einzug von {min} bis {max} Twips ein.",
+      "altText": {
+        "title": "Titel",
+        "description": "Beschreibung"
+      },
       "rowHeight": "Zeilenhöhe",
       "heightRules": {
         "atLeast": "Mindestens",

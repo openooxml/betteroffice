@@ -267,6 +267,9 @@ function validTablePatch(value: unknown): boolean {
     width: nullable((entry) => number(entry) && (entry as number) >= 0 && Number.isInteger(entry as number)),
     widthType: nullable(oneOf('auto', 'dxa', 'pct', 'nil')),
     justification: nullable(oneOf('left', 'center', 'right')),
+    indent: nullable((entry) => Number.isSafeInteger(entry) && Math.abs(entry as number) <= MAX_TABLE_TWIPS),
+    caption: nullable(string),
+    description: nullable(string),
   });
 }
 

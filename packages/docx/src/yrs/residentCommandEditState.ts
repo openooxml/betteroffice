@@ -145,6 +145,14 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
+  const table = payload.tblPr;
+  const original = table?._originalFormatting as Record<string, unknown> | null | undefined;
+  const own = (key: string) => table?.[key] ?? original?.[key];
+  const indent = own('indent') as { value?: unknown; type?: unknown } | null | undefined;
+  const text = (key: string) => {
+    const value = own(key);
+    return typeof value === 'string' ? value : '';
+  };
   const { anchor: first, head: last } = wholeCellRange(anchors, sameTable && selected ? selected : { anchor: head, head });
   const rows = payload.rows.slice(first.row, last.row + 1);
   const height = common(rows.map(rowHeight));
@@ -167,6 +175,8 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     selectedRows: selectedTableRows(anchors, sameTable && selected ? selected : { anchor: focused, head: focused }),
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
+    tableIndent: indent?.type === 'dxa' && typeof indent.value === 'number' ? indent.value : 0,
+    tableCaption: text('caption'), tableDescription: text('description'),
     ...(height === undefined ? {} : { rowHeight: height }),
     ...(cantSplit === undefined ? {} : { rowCantSplit: cantSplit }),
     ...(typeof columnWidth === 'number' && columnWidth > 0 ? { columnWidth } : {}),

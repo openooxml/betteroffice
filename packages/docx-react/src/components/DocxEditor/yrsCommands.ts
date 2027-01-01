@@ -71,6 +71,9 @@ export type YrsEditorCommand =
         width?: number | null;
         widthType?: string | null;
         justification?: 'left' | 'center' | 'right' | null;
+        indent?: number | null;
+        caption?: string | null;
+        description?: string | null;
       };
     }
   | { type: 'tableToggleHeaderRow' }

@@ -354,6 +354,12 @@
         "center": "מרכז",
         "right": "ימין"
       },
+      "indentFromLeft": "כניסה משמאל",
+      "indentRange": "יש להזין כניסה בין {min} ל־{max} twips.",
+      "altText": {
+        "title": "כותרת",
+        "description": "תיאור"
+      },
       "rowHeight": "גובה שורה",
       "heightRules": {
         "atLeast": "לפחות",

@@ -354,6 +354,12 @@
         "center": "Centreren",
         "right": "Rechts"
       },
+      "indentFromLeft": "Inspringing van links",
+      "indentRange": "Voer een inspringing in van {min} tot en met {max} twips.",
+      "altText": {
+        "title": "Titel",
+        "description": "Beschrijving"
+      },
       "rowHeight": "Rijhoogte",
       "heightRules": {
         "atLeast": "Ten minste",

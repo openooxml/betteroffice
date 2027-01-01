@@ -72,9 +72,11 @@ export interface DocxStoredMarks {
 export type DocxRowHeight = 'auto' | { atLeast: number } | { exact: number };
 
 export interface DocxTablePatch {
-  width?: number | null;
-  widthType?: string | null;
-  justification?: 'left' | 'center' | 'right' | null;
+  width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null;
+  /** Whole twips from the left margin (the right one in a right-to-left table); negative reaches into the margin. */
+  indent?: number | null;
+  /** Title and description for screen readers. */
+  caption?: string | null; description?: string | null;
 }
 
 /** @internal Rows `first` to `last` of a table and what to set on them. */
@@ -110,6 +112,11 @@ export interface DocxCommandTableContext {
   rowSpan?: number;
   columnSpan?: number;
   justification?: string;
+  /** Distance in twips of the table from the left margin (the right one in a right-to-left table). */
+  tableIndent?: number;
+  /** Title and description of the table for screen readers. */
+  tableCaption?: string;
+  tableDescription?: string;
   /** Height of the selected rows; left out when it differs among them. */
   rowHeight?: DocxRowHeight;
   /** Whether the selected rows stay on one page; left out when it differs among them. */

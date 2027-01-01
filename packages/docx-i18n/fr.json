@@ -354,6 +354,12 @@
         "center": "Centre",
         "right": "Droite"
       },
+      "indentFromLeft": "Retrait à gauche",
+      "indentRange": "Saisissez un retrait compris entre {min} et {max} twips.",
+      "altText": {
+        "title": "Titre",
+        "description": "Description"
+      },
       "rowHeight": "Hauteur de ligne",
       "heightRules": {
         "atLeast": "Au moins",
