@@ -1724,23 +1724,18 @@ impl EditingDoc {
         from: u32,
         to: u32,
     ) {
-        for bounds in crate::op::para_bounds(story, txn) {
-            if (from..to).contains(&bounds.pilcrow) {
-                self.mark_deleted_mark(txn, story, bounds.pilcrow, bounds.para_id);
+        for chunk in crate::ops::snapshot_range(story, txn, from, to) {
+            if let crate::ops::ChunkKind::Pilcrow(mark) = &chunk.kind {
+                self.mark_deleted_mark(txn, mark);
             }
         }
     }
 
-    /// Keeps that the pilcrow at `at`, which closes the paragraph `key`, goes without the next one
-    /// taking its settings.
-    pub(crate) fn mark_deleted_mark(
-        &self,
-        txn: &impl ReadTxn,
-        story: &TextRef,
-        at: u32,
-        key: String,
-    ) {
-        if let Some(UnitId(client, clock)) = unit_id(story, txn, at) {
+    /// Keeps that the pilcrow `mark` goes without the next one taking its settings.
+    pub(crate) fn mark_deleted_mark(&self, txn: &impl ReadTxn, mark: &MapRef) {
+        if let BranchID::Nested(id) = AsRef::<Branch>::as_ref(mark).id() {
+            let UnitId(client, clock) = id.into();
+            let key = crate::map_string(mark, txn, PARA_ID).unwrap_or_default();
             let mut proof = lock_provenance(&self.provenance);
             proof.deleted.insert((client, clock), key);
         }

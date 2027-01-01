@@ -746,8 +746,7 @@ fn resolve_story(
                             record(resolved, attr_ins.as_ref());
                         }
                     }
-                    let key = crate::map_string(map, txn, crate::PARA_ID).unwrap_or_default();
-                    doc.mark_deleted_mark(txn, story, chunk.start, key);
+                    doc.mark_deleted_mark(txn, map);
                     remove_units(txn, story, chunk.start, 1, &chunks, After::Changed);
                     changes.push(Change::Remove {
                         from: chunk.start,
