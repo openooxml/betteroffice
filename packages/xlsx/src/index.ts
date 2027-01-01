@@ -32,6 +32,7 @@ export type {
   HyperlinkRegion,
   ChartRegion,
   ChartA11yAttrs,
+  PictureRegion,
 } from './display-list/types';
 
 export type { TrackOffsets, ViewportState, VisibleRange, VisibleCells } from './viewport/index';

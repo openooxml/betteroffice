@@ -550,6 +550,9 @@ pub struct AttrsIn {
     /// exactly zero.
     #[serde(default)]
     pub list_marker: Option<String>,
+    /// `list_marker` as it is shaped, where the two differ.
+    #[serde(default)]
+    pub list_marker_drawn: Option<String>,
     #[serde(default)]
     pub list_marker_hidden: bool,
     /// Marker face from the numbering level rPr; falls back to the first

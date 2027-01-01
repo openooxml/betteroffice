@@ -10,6 +10,7 @@ import type {
   DocxWorkerCommandState,
 } from './residentCommandProtocol';
 import { readCellSelection, resolveLiveCell, rootOf } from './residentCommandTableSelection';
+import { isLockedContentRefusal } from './lockedControls';
 import { isTableUnavailableRefusal, isUnavailableTablePayload } from './tableUnavailable';
 
 export type TableCommandKind =
@@ -361,13 +362,15 @@ export function applyTableCommand(
   };
   switch (command.kind) {
     case 'insertTableRow':
-      engine.setCellSelection({ anchor: target.focused, head: target.focused });
-      engine.insertRow(target.focused, command.payload.side, command.payload.suggesting);
-      place(caretInCellStory(engine, keep.story, keep));
-      break;
     case 'insertTableColumn':
       engine.setCellSelection({ anchor: target.focused, head: target.focused });
-      engine.insertColumn(target.focused, command.payload.side);
+      try {
+        if (command.kind === 'insertTableRow') engine.insertRow(target.focused, command.payload.side, command.payload.suggesting);
+        else engine.insertColumn(target.focused, command.payload.side);
+      } catch (error) {
+        if (isLockedContentRefusal(error)) engine.setCellSelection(target.range);
+        throw error;
+      }
       place(caretInCellStory(engine, keep.story, keep));
       break;
     case 'deleteTableRow':

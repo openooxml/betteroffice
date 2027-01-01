@@ -1,0 +1,3004 @@
+{
+ "requests": {
+  "accept": {
+   "examples": [
+    {
+     "tracked": false
+    },
+    {
+     "date": "2026-01-31T09:30:00Z",
+     "tracked": true
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "date": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "tracked": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "check": {
+   "examples": [
+    {},
+    {
+     "anchors": [
+      {
+       "kind": "paragraph",
+       "paraId": "1A000002",
+       "story": "body"
+      }
+     ],
+     "options": {
+      "boundsTolerancePt": 1,
+      "minFontPt": 8,
+      "titleOverlapPt": 2
+     }
+    }
+   ],
+   "schema": {
+    "$defs": {
+     "anchors": {
+      "items": {
+       "oneOf": [
+        {
+         "additionalProperties": false,
+         "properties": {
+          "kind": {
+           "const": "paragraph"
+          },
+          "paraId": {
+           "type": "string"
+          },
+          "story": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "kind",
+          "story",
+          "paraId"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "end": {
+           "$ref": "#/$defs/end"
+          },
+          "kind": {
+           "const": "range"
+          },
+          "start": {
+           "$ref": "#/$defs/end"
+          },
+          "story": {
+           "type": "string"
+          },
+          "view": {
+           "enum": [
+            "accepted",
+            "original"
+           ],
+           "type": "string"
+          }
+         },
+         "required": [
+          "kind",
+          "story",
+          "start",
+          "end",
+          "view"
+         ],
+         "type": "object"
+        }
+       ]
+      },
+      "type": [
+       "array",
+       "null"
+      ]
+     },
+     "end": {
+      "additionalProperties": false,
+      "properties": {
+       "offset": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "paraId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "paraId",
+       "offset"
+      ],
+      "type": "object"
+     },
+     "options": {
+      "additionalProperties": false,
+      "properties": {
+       "boundsTolerancePt": {
+        "type": "number"
+       },
+       "minFontPt": {
+        "type": "number"
+       },
+       "titleOverlapPt": {
+        "type": "number"
+       }
+      },
+      "required": [],
+      "type": "object"
+     }
+    },
+    "additionalProperties": false,
+    "properties": {
+     "anchors": {
+      "$ref": "#/$defs/anchors"
+     },
+     "options": {
+      "$ref": "#/$defs/options"
+     },
+     "since": {
+      "additionalProperties": false,
+      "properties": {
+       "anchors": {
+        "$ref": "#/$defs/anchors"
+       },
+       "complete": {
+        "type": "boolean"
+       },
+       "options": {
+        "$ref": "#/$defs/options"
+       },
+       "pages": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "seen": {
+        "additionalProperties": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "type": "object"
+       }
+      },
+      "required": [
+       "options",
+       "complete",
+       "seen"
+      ],
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "comments": {
+   "examples": [
+    {},
+    {
+     "author": "Ann Lee",
+     "limit": 50,
+     "offset": 0,
+     "resolved": false
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "author": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "resolved": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "dryRun": {
+   "examples": [
+    {
+     "edits": [
+      {
+       "op": "deleteText",
+       "target": {
+        "kind": "search",
+        "text": " by 4 percent",
+        "view": "accepted",
+        "within": {
+         "kind": "paragraph",
+         "paraId": "1A000002",
+         "story": "body"
+        }
+       }
+      }
+     ]
+    },
+    {
+     "edits": [
+      {
+       "op": "replaceText",
+       "suggest": {
+        "author": "Ann Lee",
+        "date": "2026-01-31T09:30:00Z"
+       },
+       "target": {
+        "end": {
+         "offset": 7,
+         "paraId": "1A000002"
+        },
+        "kind": "range",
+        "start": {
+         "offset": 0,
+         "paraId": "1A000002"
+        },
+        "story": "body",
+        "view": "accepted"
+       },
+       "text": "Income"
+      },
+      {
+       "at": "end",
+       "op": "insertParagraphs",
+       "paragraphs": [
+        {
+         "runs": [
+          {
+           "text": "Draft of "
+          },
+          {
+           "marks": {
+            "bold": true
+           },
+           "text": "31 January"
+          }
+         ]
+        }
+       ],
+       "target": {
+        "paraId": "1A000003",
+        "story": "body"
+       }
+      }
+     ]
+    }
+   ],
+   "schema": {
+    "$defs": {
+     "end": {
+      "additionalProperties": false,
+      "properties": {
+       "offset": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "paraId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "paraId",
+       "offset"
+      ],
+      "type": "object"
+     },
+     "runs": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "marks": {
+         "additionalProperties": {},
+         "type": [
+          "object",
+          "null"
+         ]
+        },
+        "text": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "text"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "target": {
+      "additionalProperties": false,
+      "properties": {
+       "kind": {
+        "const": "paragraph"
+       },
+       "paraId": {
+        "type": "string"
+       },
+       "story": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind",
+       "story",
+       "paraId"
+      ],
+      "type": "object"
+     },
+     "target2": {
+      "oneOf": [
+       {
+        "additionalProperties": false,
+        "properties": {
+         "controlId": {
+          "type": "string"
+         },
+         "kind": {
+          "const": "id"
+         }
+        },
+        "required": [
+         "kind",
+         "controlId"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "tag"
+         },
+         "tag": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "tag"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "ooxmlId"
+         },
+         "ooxmlId": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "ooxmlId"
+        ],
+        "type": "object"
+       }
+      ]
+     },
+     "target3": {
+      "oneOf": [
+       {
+        "$ref": "#/$defs/target"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "end": {
+          "$ref": "#/$defs/end"
+         },
+         "kind": {
+          "const": "range"
+         },
+         "start": {
+          "$ref": "#/$defs/end"
+         },
+         "story": {
+          "type": "string"
+         },
+         "view": {
+          "enum": [
+           "accepted",
+           "original"
+          ],
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "story",
+         "start",
+         "end",
+         "view"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "search"
+         },
+         "text": {
+          "type": "string"
+         },
+         "view": {
+          "enum": [
+           "accepted",
+           "original"
+          ],
+          "type": "string"
+         },
+         "within": {
+          "oneOf": [
+           {
+            "additionalProperties": false,
+            "properties": {
+             "kind": {
+              "const": "story"
+             },
+             "story": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "kind",
+             "story"
+            ],
+            "type": "object"
+           },
+           {
+            "$ref": "#/$defs/target"
+           }
+          ]
+         }
+        },
+        "required": [
+         "kind",
+         "text",
+         "within",
+         "view"
+        ],
+        "type": "object"
+       }
+      ]
+     }
+    },
+    "additionalProperties": false,
+    "properties": {
+     "edits": {
+      "items": {
+       "oneOf": [
+        {
+         "additionalProperties": false,
+         "oneOf": [
+          {
+           "required": [
+            "text"
+           ]
+          },
+          {
+           "required": [
+            "runs"
+           ]
+          }
+         ],
+         "properties": {
+          "at": {
+           "enum": [
+            "start",
+            "end"
+           ],
+           "type": "string"
+          },
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "insertText"
+          },
+          "runs": {
+           "$ref": "#/$defs/runs"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target3"
+          },
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "at"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "oneOf": [
+          {
+           "required": [
+            "text"
+           ]
+          },
+          {
+           "required": [
+            "runs"
+           ]
+          }
+         ],
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "replaceText"
+          },
+          "runs": {
+           "$ref": "#/$defs/runs"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target3"
+          },
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "deleteText"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target3"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "at": {
+           "enum": [
+            "start",
+            "end"
+           ],
+           "type": "string"
+          },
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "insertParagraphs"
+          },
+          "paragraphs": {
+           "items": {
+            "additionalProperties": false,
+            "oneOf": [
+             {
+              "required": [
+               "text"
+              ]
+             },
+             {
+              "required": [
+               "runs"
+              ]
+             }
+            ],
+            "properties": {
+             "runs": {
+              "$ref": "#/$defs/runs"
+             },
+             "styleId": {
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "text": {
+              "type": "string"
+             }
+            },
+            "required": [],
+            "type": "object"
+           },
+           "type": "array"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "additionalProperties": false,
+           "properties": {
+            "paraId": {
+             "type": "string"
+            },
+            "story": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "story",
+            "paraId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "at",
+          "paragraphs"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "firstParaId": {
+           "type": "string"
+          },
+          "lastParaId": {
+           "type": "string"
+          },
+          "op": {
+           "const": "deleteParagraphs"
+          },
+          "story": {
+           "type": "string"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "op",
+          "story",
+          "firstParaId",
+          "lastParaId"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setParagraphStyle"
+          },
+          "styleId": {
+           "type": "string"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "additionalProperties": false,
+           "properties": {
+            "paraId": {
+             "type": "string"
+            },
+            "story": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "story",
+            "paraId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "styleId"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "insertPageBreakAfter"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "additionalProperties": false,
+           "properties": {
+            "paraId": {
+             "type": "string"
+            },
+            "story": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "story",
+            "paraId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "kind": {
+           "type": "string"
+          },
+          "op": {
+           "const": "insertSectionBreakAfter"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "additionalProperties": false,
+           "properties": {
+            "paraId": {
+             "type": "string"
+            },
+            "story": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "story",
+            "paraId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "kind"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setSectionProperties"
+          },
+          "properties": {},
+          "section": {
+           "type": "string"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "op",
+          "section",
+          "properties"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setContentControlText"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target2"
+          },
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "text"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "checked": {
+           "type": "boolean"
+          },
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setCheckbox"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target2"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "checked"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "clear": {},
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "onUnsupported": {
+           "enum": [
+            "refuse",
+            "skip"
+           ],
+           "type": "string"
+          },
+          "op": {
+           "const": "formatText"
+          },
+          "set": {
+           "additionalProperties": {},
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target3"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        }
+       ]
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "edits"
+    ],
+    "type": "object"
+   }
+  },
+  "grep": {
+   "examples": [
+    {
+     "query": "percent"
+    },
+    {
+     "caseSensitive": true,
+     "limit": 10,
+     "query": "Revenue",
+     "story": "body",
+     "wholeWord": true
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "caseSensitive": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     },
+     "cursor": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "limit": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "query": {
+      "type": "string"
+     },
+     "story": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "wholeWord": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "outline": {
+   "examples": [
+    {},
+    {
+     "limit": 20,
+     "maxLevel": 2,
+     "offset": 0,
+     "story": "body"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "maxLevel": {
+      "maximum": 255,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "story": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "propose": {
+   "examples": [
+    {
+     "author": "Ann Lee",
+     "edits": [
+      {
+       "op": "replaceText",
+       "target": {
+        "kind": "search",
+        "text": "4 percent",
+        "view": "accepted",
+        "within": {
+         "kind": "story",
+         "story": "body"
+        }
+       },
+       "text": "5 percent"
+      }
+     ]
+    },
+    {
+     "author": "Ann Lee",
+     "edits": [
+      {
+       "expect": {
+        "text": "Quarterly report"
+       },
+       "op": "replaceText",
+       "target": {
+        "kind": "paragraph",
+        "paraId": "1A000001",
+        "story": "body"
+       },
+       "text": "Quarterly report, final"
+      },
+      {
+       "at": "end",
+       "op": "insertText",
+       "target": {
+        "kind": "paragraph",
+        "paraId": "1A000003",
+        "story": "body"
+       },
+       "text": " They fall next year."
+      },
+      {
+       "op": "deleteText",
+       "target": {
+        "kind": "search",
+        "text": " by 4 percent",
+        "view": "accepted",
+        "within": {
+         "kind": "paragraph",
+         "paraId": "1A000002",
+         "story": "body"
+        }
+       }
+      }
+     ],
+     "note": "Figures of the last quarter, and what comes next"
+    }
+   ],
+   "schema": {
+    "$defs": {
+     "end": {
+      "additionalProperties": false,
+      "properties": {
+       "offset": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "paraId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "paraId",
+       "offset"
+      ],
+      "type": "object"
+     },
+     "runs": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "marks": {
+         "additionalProperties": {},
+         "type": [
+          "object",
+          "null"
+         ]
+        },
+        "text": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "text"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     },
+     "target": {
+      "additionalProperties": false,
+      "properties": {
+       "kind": {
+        "const": "paragraph"
+       },
+       "paraId": {
+        "type": "string"
+       },
+       "story": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "kind",
+       "story",
+       "paraId"
+      ],
+      "type": "object"
+     },
+     "target2": {
+      "oneOf": [
+       {
+        "additionalProperties": false,
+        "properties": {
+         "controlId": {
+          "type": "string"
+         },
+         "kind": {
+          "const": "id"
+         }
+        },
+        "required": [
+         "kind",
+         "controlId"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "tag"
+         },
+         "tag": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "tag"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "ooxmlId"
+         },
+         "ooxmlId": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "ooxmlId"
+        ],
+        "type": "object"
+       }
+      ]
+     },
+     "target3": {
+      "oneOf": [
+       {
+        "$ref": "#/$defs/target"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "end": {
+          "$ref": "#/$defs/end"
+         },
+         "kind": {
+          "const": "range"
+         },
+         "start": {
+          "$ref": "#/$defs/end"
+         },
+         "story": {
+          "type": "string"
+         },
+         "view": {
+          "enum": [
+           "accepted",
+           "original"
+          ],
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "story",
+         "start",
+         "end",
+         "view"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "search"
+         },
+         "text": {
+          "type": "string"
+         },
+         "view": {
+          "enum": [
+           "accepted",
+           "original"
+          ],
+          "type": "string"
+         },
+         "within": {
+          "oneOf": [
+           {
+            "additionalProperties": false,
+            "properties": {
+             "kind": {
+              "const": "story"
+             },
+             "story": {
+              "type": "string"
+             }
+            },
+            "required": [
+             "kind",
+             "story"
+            ],
+            "type": "object"
+           },
+           {
+            "$ref": "#/$defs/target"
+           }
+          ]
+         }
+        },
+        "required": [
+         "kind",
+         "text",
+         "within",
+         "view"
+        ],
+        "type": "object"
+       }
+      ]
+     }
+    },
+    "additionalProperties": false,
+    "properties": {
+     "author": {
+      "type": "string"
+     },
+     "edits": {
+      "items": {
+       "oneOf": [
+        {
+         "additionalProperties": false,
+         "oneOf": [
+          {
+           "required": [
+            "text"
+           ]
+          },
+          {
+           "required": [
+            "runs"
+           ]
+          }
+         ],
+         "properties": {
+          "at": {
+           "enum": [
+            "start",
+            "end"
+           ],
+           "type": "string"
+          },
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "insertText"
+          },
+          "runs": {
+           "$ref": "#/$defs/runs"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target3"
+          },
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "at"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "oneOf": [
+          {
+           "required": [
+            "text"
+           ]
+          },
+          {
+           "required": [
+            "runs"
+           ]
+          }
+         ],
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "replaceText"
+          },
+          "runs": {
+           "$ref": "#/$defs/runs"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target3"
+          },
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "deleteText"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target3"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "at": {
+           "enum": [
+            "start",
+            "end"
+           ],
+           "type": "string"
+          },
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "insertParagraphs"
+          },
+          "paragraphs": {
+           "items": {
+            "additionalProperties": false,
+            "oneOf": [
+             {
+              "required": [
+               "text"
+              ]
+             },
+             {
+              "required": [
+               "runs"
+              ]
+             }
+            ],
+            "properties": {
+             "runs": {
+              "$ref": "#/$defs/runs"
+             },
+             "styleId": {
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "text": {
+              "type": "string"
+             }
+            },
+            "required": [],
+            "type": "object"
+           },
+           "type": "array"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "additionalProperties": false,
+           "properties": {
+            "paraId": {
+             "type": "string"
+            },
+            "story": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "story",
+            "paraId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "at",
+          "paragraphs"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "firstParaId": {
+           "type": "string"
+          },
+          "lastParaId": {
+           "type": "string"
+          },
+          "op": {
+           "const": "deleteParagraphs"
+          },
+          "story": {
+           "type": "string"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "op",
+          "story",
+          "firstParaId",
+          "lastParaId"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setParagraphStyle"
+          },
+          "styleId": {
+           "type": "string"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "additionalProperties": false,
+           "properties": {
+            "paraId": {
+             "type": "string"
+            },
+            "story": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "story",
+            "paraId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "styleId"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "insertPageBreakAfter"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "additionalProperties": false,
+           "properties": {
+            "paraId": {
+             "type": "string"
+            },
+            "story": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "story",
+            "paraId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "kind": {
+           "type": "string"
+          },
+          "op": {
+           "const": "insertSectionBreakAfter"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "additionalProperties": false,
+           "properties": {
+            "paraId": {
+             "type": "string"
+            },
+            "story": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "story",
+            "paraId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "kind"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setSectionProperties"
+          },
+          "properties": {},
+          "section": {
+           "type": "string"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "op",
+          "section",
+          "properties"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setContentControlText"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target2"
+          },
+          "text": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "text"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "checked": {
+           "type": "boolean"
+          },
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "op": {
+           "const": "setCheckbox"
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target2"
+          }
+         },
+         "required": [
+          "op",
+          "target",
+          "checked"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "clear": {},
+          "expect": {
+           "additionalProperties": false,
+           "properties": {
+            "text": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "text"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "onUnsupported": {
+           "enum": [
+            "refuse",
+            "skip"
+           ],
+           "type": "string"
+          },
+          "op": {
+           "const": "formatText"
+          },
+          "set": {
+           "additionalProperties": {},
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "suggest": {
+           "additionalProperties": false,
+           "properties": {
+            "author": {
+             "type": "string"
+            },
+            "date": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "author",
+            "date"
+           ],
+           "type": [
+            "object",
+            "null"
+           ]
+          },
+          "target": {
+           "$ref": "#/$defs/target3"
+          }
+         },
+         "required": [
+          "op",
+          "target"
+         ],
+         "type": "object"
+        }
+       ]
+      },
+      "type": "array"
+     },
+     "note": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "author",
+     "edits"
+    ],
+    "type": "object"
+   }
+  },
+  "read": {
+   "examples": [
+    {},
+    {
+     "length": 200,
+     "start": 0
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "length": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "start": {
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "readFrom": {
+   "examples": [
+    {
+     "maxChars": 2000
+    },
+    {
+     "format": "markdown",
+     "from": {
+      "kind": "paragraph",
+      "paraId": "1A000002",
+      "story": "body"
+     },
+     "maxChars": 2000
+    }
+   ],
+   "schema": {
+    "$defs": {
+     "end": {
+      "additionalProperties": false,
+      "properties": {
+       "offset": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "paraId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "paraId",
+       "offset"
+      ],
+      "type": "object"
+     },
+     "from": {
+      "oneOf": [
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "paragraph"
+         },
+         "paraId": {
+          "type": "string"
+         },
+         "story": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "story",
+         "paraId"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "end": {
+          "$ref": "#/$defs/end"
+         },
+         "kind": {
+          "const": "range"
+         },
+         "start": {
+          "$ref": "#/$defs/end"
+         },
+         "story": {
+          "type": "string"
+         },
+         "view": {
+          "enum": [
+           "accepted",
+           "original"
+          ],
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "story",
+         "start",
+         "end",
+         "view"
+        ],
+        "type": "object"
+       }
+      ]
+     }
+    },
+    "additionalProperties": false,
+    "properties": {
+     "format": {
+      "enum": [
+       "text",
+       "markdown"
+      ],
+      "type": "string"
+     },
+     "from": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/from"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "maxChars": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "to": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/from"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
+  "renderAround": {
+   "examples": [
+    {
+     "anchor": {
+      "kind": "paragraph",
+      "paraId": "1A000002",
+      "story": "body"
+     }
+    },
+    {
+     "anchor": {
+      "kind": "paragraph",
+      "paraId": "1A000002",
+      "story": "body"
+     },
+     "margin": {
+      "amount": 2,
+      "unit": "lines"
+     },
+     "maxWidth": 1200,
+     "scale": 2
+    }
+   ],
+   "schema": {
+    "$defs": {
+     "end": {
+      "additionalProperties": false,
+      "properties": {
+       "offset": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "paraId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "paraId",
+       "offset"
+      ],
+      "type": "object"
+     }
+    },
+    "additionalProperties": false,
+    "properties": {
+     "anchor": {
+      "oneOf": [
+       {
+        "additionalProperties": false,
+        "properties": {
+         "kind": {
+          "const": "paragraph"
+         },
+         "paraId": {
+          "type": "string"
+         },
+         "story": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "story",
+         "paraId"
+        ],
+        "type": "object"
+       },
+       {
+        "additionalProperties": false,
+        "properties": {
+         "end": {
+          "$ref": "#/$defs/end"
+         },
+         "kind": {
+          "const": "range"
+         },
+         "start": {
+          "$ref": "#/$defs/end"
+         },
+         "story": {
+          "type": "string"
+         },
+         "view": {
+          "enum": [
+           "accepted",
+           "original"
+          ],
+          "type": "string"
+         }
+        },
+        "required": [
+         "kind",
+         "story",
+         "start",
+         "end",
+         "view"
+        ],
+        "type": "object"
+       }
+      ]
+     },
+     "margin": {
+      "additionalProperties": false,
+      "properties": {
+       "amount": {
+        "type": "number"
+       },
+       "unit": {
+        "enum": [
+         "px",
+         "lines"
+        ],
+        "type": "string"
+       }
+      },
+      "required": [
+       "unit",
+       "amount"
+      ],
+      "type": "object"
+     },
+     "maxHeight": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "maxWidth": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "scale": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "anchor"
+    ],
+    "type": "object"
+   }
+  },
+  "renderChange": {
+   "examples": [
+    {
+     "around": {
+      "anchor": {
+       "kind": "paragraph",
+       "paraId": "1A000002",
+       "story": "body"
+      }
+     },
+     "proposal": "proposal1"
+    },
+    {
+     "around": {
+      "anchor": {
+       "kind": "paragraph",
+       "paraId": "1A000002",
+       "story": "body"
+      },
+      "margin": {
+       "amount": 2,
+       "unit": "lines"
+      },
+      "scale": 2
+     },
+     "proposal": "proposal1",
+     "view": "stacked"
+    }
+   ],
+   "schema": {
+    "$defs": {
+     "end": {
+      "additionalProperties": false,
+      "properties": {
+       "offset": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+       },
+       "paraId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "paraId",
+       "offset"
+      ],
+      "type": "object"
+     }
+    },
+    "additionalProperties": false,
+    "properties": {
+     "around": {
+      "additionalProperties": false,
+      "properties": {
+       "anchor": {
+        "oneOf": [
+         {
+          "additionalProperties": false,
+          "properties": {
+           "kind": {
+            "const": "paragraph"
+           },
+           "paraId": {
+            "type": "string"
+           },
+           "story": {
+            "type": "string"
+           }
+          },
+          "required": [
+           "kind",
+           "story",
+           "paraId"
+          ],
+          "type": "object"
+         },
+         {
+          "additionalProperties": false,
+          "properties": {
+           "end": {
+            "$ref": "#/$defs/end"
+           },
+           "kind": {
+            "const": "range"
+           },
+           "start": {
+            "$ref": "#/$defs/end"
+           },
+           "story": {
+            "type": "string"
+           },
+           "view": {
+            "enum": [
+             "accepted",
+             "original"
+            ],
+            "type": "string"
+           }
+          },
+          "required": [
+           "kind",
+           "story",
+           "start",
+           "end",
+           "view"
+          ],
+          "type": "object"
+         }
+        ]
+       },
+       "margin": {
+        "additionalProperties": false,
+        "properties": {
+         "amount": {
+          "type": "number"
+         },
+         "unit": {
+          "enum": [
+           "px",
+           "lines"
+          ],
+          "type": "string"
+         }
+        },
+        "required": [
+         "unit",
+         "amount"
+        ],
+        "type": "object"
+       },
+       "maxHeight": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "maxWidth": {
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "scale": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "anchor"
+      ],
+      "type": "object"
+     },
+     "proposal": {
+      "type": "string"
+     },
+     "view": {
+      "enum": [
+       "sideBySide",
+       "stacked",
+       "highlight"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "proposal",
+     "around"
+    ],
+    "type": "object"
+   }
+  },
+  "renderLabeled": {
+   "examples": [
+    {
+     "page": 1
+    },
+    {
+     "level": "paragraph",
+     "page": 1,
+     "scale": 2,
+     "style": "tag"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "level": {
+      "enum": [
+       "paragraph",
+       "image"
+      ],
+      "type": "string"
+     },
+     "page": {
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "scale": {
+      "type": "number"
+     },
+     "style": {
+      "enum": [
+       "both",
+       "tag",
+       "outline",
+       "none"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "page"
+    ],
+    "type": "object"
+   }
+  }
+ },
+ "version": "5d14e5be575e89af"
+}

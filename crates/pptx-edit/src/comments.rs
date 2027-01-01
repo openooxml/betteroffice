@@ -588,6 +588,13 @@ impl DeckSession {
         Ok(flavor)
     }
 
+    /// The comment that each copied one was made from, by their IDs. For betteroffice-agents, no
+    /// promise.
+    #[doc(hidden)]
+    pub fn comment_origins(&self) -> EditResult<std::collections::HashMap<String, String>> {
+        comment_copy_origins(&self.doc.transact())
+    }
+
     pub fn comments(&self) -> EditResult<Vec<CommentSnapshot>> {
         snapshot_comments(&self.doc.transact())
     }

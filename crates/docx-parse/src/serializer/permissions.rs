@@ -8,8 +8,10 @@ use std::ops::Range;
 use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescaped};
 
 use super::context::RecordedParagraphs;
-use super::paragraph_ids::S13SplicedPart;
+use super::paragraph_ids::{S13SplicedPart, S13StayedUnits};
 use super::splice::{POSITIONED, paragraph_span};
+
+mod by_letter;
 
 const MARKERS: [&str; 2] = ["w:permStart", "w:permEnd"];
 
@@ -47,17 +49,19 @@ pub(crate) fn token(prefix: &str, position: usize) -> String {
 
 /// Carries the permission markers and tracked mark formatting of the paragraphs of `source`
 /// into those `recorded` holds for `part` (see [`placements`]), and into `serialized`, which
-/// holds each right after its [`token`] when `source` holds either, and drops the tokens.
+/// holds each right after its [`token`] when `source` holds either, and drops the tokens. A
+/// paragraph of `patched` keeps its own markers, or has them where [`by_letter`] tells their place.
 pub(crate) fn keep(
     source: &str,
     part: &S13SplicedPart,
     recorded: &mut RecordedParagraphs,
     serialized: &mut String,
+    patched: &mut BTreeMap<u32, String>,
 ) {
     let Some(prefix) = recorded.token_prefix.as_deref() else {
         return;
     };
-    let mut replacements = placements(source, part, recorded).unwrap_or_default();
+    let mut replacements = placements(source, part, recorded, patched).unwrap_or_default();
     let _ = super::mark_changes::carry(source, serialized, recorded, &mut replacements);
     let mut output = String::with_capacity(serialized.len() + 256);
     let mut cursor = 0;
@@ -110,6 +114,7 @@ fn placements(
     source: &str,
     part: &S13SplicedPart,
     recorded: &RecordedParagraphs,
+    patched: &mut BTreeMap<u32, String>,
 ) -> Option<BTreeMap<usize, String>> {
     let occurrences = paragraph_occurrences(source)?;
     let xml = |ordinal: u32| {
@@ -179,6 +184,9 @@ fn placements(
         Slot::Written(ordinal) => recorded.written.get(&ordinal).map(String::as_str),
         Slot::Inserted(index) => recorded.inserted.get(index).map(String::as_str),
     };
+    let stayed: HashMap<u32, &S13StayedUnits> = (part.stayed.iter())
+        .map(|stayed| (stayed.ordinal, stayed))
+        .collect();
     let mut replacements: BTreeMap<usize, String> = BTreeMap::new();
     for (ordinal, positions) in &groups {
         let Some(written) = positions
@@ -188,7 +196,19 @@ fn placements(
         else {
             continue;
         };
-        for (position, carried) in positions.iter().zip(carry(&sources[ordinal], &written)) {
+        let mut carried = carry(&sources[ordinal], &written);
+        if let ([source], [Some(carried)], Some(stayed)) =
+            (&sources[ordinal][..], &mut carried[..], stayed.get(ordinal))
+        {
+            let patch = patched.get(ordinal).map(String::as_str);
+            if let Some(marked) = by_letter::marked(source, carried, patch, stayed) {
+                if let Some(written) = marked.written {
+                    *carried = written;
+                }
+                patched.extend(marked.patch.map(|xml| (*ordinal, xml)));
+            }
+        }
+        for (position, carried) in positions.iter().zip(carried) {
             if let Some(carried) = carried {
                 replacements.insert(*position, carried);
             }

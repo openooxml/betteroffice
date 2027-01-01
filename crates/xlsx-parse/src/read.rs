@@ -5,7 +5,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
-use quick_xml::Decoder;
 use quick_xml::events::{BytesStart, Event};
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS};
 use xlsx_model::workbook::ColumnRuns;
@@ -196,6 +195,7 @@ pub(crate) fn parse_workbook_indexed_subset(
             sheets,
             date_system: meta.date_system,
             full_precision: meta.full_precision,
+            picture_media: Default::default(),
             iterate: meta.iterate,
             defined_names: meta.defined_names,
             shared_strings,
@@ -1037,7 +1037,7 @@ impl SheetData<'_> {
         ordinary_rows::consume(input, |row| {
             self.start_row(row, 3)?;
             for source in row.drain_cells() {
-                let mut cell = self.start_cell(&source, 4)?;
+                let mut cell = self.start_cell(&source.attrs, 4)?;
                 if let Some((tag, text)) = source.formula {
                     let element = BytesStart::from_content(tag, 1);
                     self.formula(&mut cell, &element, text.into_owned())?;
@@ -1050,12 +1050,6 @@ impl SheetData<'_> {
             Ok(())
         })
     }
-}
-
-/// Whether the XML reader takes text for UTF-8. It decodes by the first bytes of a part and by
-/// any declaration it passes; every other encoding gives these two bytes another meaning.
-fn reads_utf8(decoder: Decoder) -> bool {
-    decoder.decode("é".as_bytes()).is_ok_and(|text| text == "é")
 }
 
 /// parse one worksheet into a `Sheet`: cells (values, cached formulas, types),
@@ -1097,12 +1091,10 @@ fn parse_worksheet(
     let mut has_pane = false;
     let mut cells_from = None;
     let mut cells = None;
-    let mut skipped = 0;
-    let mut refused = 0;
-    let mut pause = 0u32;
+    let mut runs = ordinary_rows::RowRuns::default();
 
     loop {
-        let before = reader.buffer_position() as usize + skipped;
+        let before = reader.buffer_position() as usize;
         let mut try_rows = false;
         match next_event(&mut reader, &mut depth)? {
             Event::Start(e) if cur.is_some() => {
@@ -1149,7 +1141,7 @@ fn parse_worksheet(
                 b"sheetData" => {
                     state.rows.enter_data(depth);
                     if depth == 2 {
-                        cells_from = Some(reader.buffer_position() as usize + skipped);
+                        cells_from = Some(reader.buffer_position() as usize);
                         let end = data.len() - reader.get_ref().len();
                         try_rows = !data[..end].ends_with(b"/>");
                     }
@@ -1252,22 +1244,9 @@ fn parse_worksheet(
             Event::Eof => break,
             _ => {}
         }
-        if try_rows && state.alternate_depth == 0 && reads_utf8(reader.decoder()) {
-            if pause > 0 {
-                pause -= 1;
-                continue;
-            }
-            let input = *reader.get_ref();
-            let consumed = state.ordinary_rows(input)?;
-            *reader.get_mut() = &input[consumed..];
-            skipped += consumed;
-            // Each refusal in a row doubles the rows that the XML reader gets before the next try.
-            refused = if consumed == 0 {
-                (refused + 1).min(6)
-            } else {
-                0
-            };
-            pause = (1 << refused) - 1;
+        if try_rows && state.alternate_depth == 0 && runs.ready(reader.decoder()) {
+            let consumed = state.ordinary_rows(reader.get_ref())?;
+            runs.advance(&mut reader, consumed);
         }
     }
     if has_pane {

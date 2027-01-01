@@ -158,13 +158,14 @@ async function exportWholeBody(doc: DocxAgentDocument) {
   const plan = doc.session.paragraphSavePlanWithLocalProvenance();
   const parts = [...(plan.splicedParts ?? []), ...(plan.sectionSplicedParts ?? [])];
   expect(parts.map(part => part.part)).not.toContain('word/document.xml');
-  const reopened = await openDocx(await doc.export());
+  const bytes = await doc.export();
+  const reopened = await openDocx(bytes);
   try {
     const { items, sections } = reopened.list();
     const text = items.map(item => item.text).join('\n');
     expect(text).not.toContain('Notes.');
     expect(text).toContain('End of form.');
-    return { text, sections: sections.items };
+    return { text, sections: sections.items, xml: await exportedXml(bytes) };
   } finally { reopened.close(); }
 }
 
@@ -176,7 +177,9 @@ test.each([false, true])('deleting a paragraph after a table exports the remaini
   try {
     await deleteNotes(doc, editFirst);
     if (editFirst) {
-      expect((await exportWholeBody(doc)).text).toContain('Final copy.');
+      const { text, xml } = await exportWholeBody(doc);
+      expect(text).toContain('Final copy.');
+      expect(xml).toContain(caption.match(/<mc:AlternateContent>.*<\/mc:AlternateContent>/s)![0]);
       return;
     }
     const part = doc.session.paragraphSavePlanWithLocalProvenance().splicedParts!.find(part => part.part === 'word/document.xml')!;
@@ -271,6 +274,43 @@ test.each([
     } finally { reopened.close(); }
   } finally { doc.close(); }
 });
+
+// What stands elsewhere makes the save write the body from the model.
+const elsewhere = (id: string, content: string) => `<w:p w14:paraId="${id}">${content}</w:p>`;
+const words = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`;
+const PART = (kind: string, id: number) => `<Relationship Id="p${id}" Type="${R}/${kind}" Target="${kind}.xml"/>`;
+const ELSEWHERE: Array<{ what: string; last?: string; link?: true; extra?: Record<string, string>; rels?: string; also?: true }> = [
+  { what: 'another paragraph is added', also: true },
+  { what: 'a tracked insertion stands elsewhere', last: elsewhere('40000020', `<w:ins w:id="5" w:author="A" w:date="2026-01-01T00:00:00Z">${words('new')}</w:ins>`) },
+  { what: 'a comment stands elsewhere', last: elsewhere('40000020', `<w:commentRangeStart w:id="1"/>${words('said')}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>`), extra: { 'word/comments.xml': `<w:comments xmlns:w="${W}"><w:comment w:id="1" w:author="A"><w:p>${words('Note')}</w:p></w:comment></w:comments>` }, rels: PART('comments', 1) },
+  { what: 'a footnote stands elsewhere', last: elsewhere('40000020', `${words('noted')}<w:r><w:footnoteReference w:id="2"/></w:r>`), extra: { 'word/footnotes.xml': `<w:footnotes xmlns:w="${W}"><w:footnote w:id="2"><w:p>${words('Foot')}</w:p></w:footnote></w:footnotes>` }, rels: PART('footnotes', 1) },
+  { what: 'a content control stands elsewhere', last: `<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent>${elsewhere('40000020', words('In a control'))}</w:sdtContent></w:sdt>` },
+  { what: 'a table in a table stands elsewhere', last: `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:p>${words('Outer')}</w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>${words('Inner')}</w:p></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>${elsewhere('40000020', '')}` },
+  { what: 'an equation stands elsewhere', last: elsewhere('40000020', '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>') },
+  { what: 'the next paragraph holds a link', link: true },
+];
+for (const [batch, edit] of [['a paragraph after a table is deleted', (doc: DocxAgentDocument) => deleteNotes(doc, false)], ["a cell's only paragraph is replaced", replaceCell]] as const) {
+  test.each(ELSEWHERE)(`a text box keeps both its copies when ${batch} and $what`, async ({ last = '', link, extra, rels, also }) => {
+    const { caption, table, notes, end } = tableWithFloatingTextBox();
+    const next = link ? end.replace('</w:p>', `<w:hyperlink w:anchor="a">${words('link')}</w:hyperlink></w:p>`) : end;
+    const source = await docx([caption, table, notes, next, last].join('\n'), extra, rels);
+    const doc = await openDocx(source.bytes);
+    try {
+      await edit(doc);
+      if (also) {
+        const { items, version } = doc.list();
+        await doc.edit({ version, edits: [{ op: 'insert_paragraphs', after: items.find(item => item.text.endsWith('End of form.'))!.ref, paragraphs: [{ text: 'More' }] }] });
+      }
+      const xml = await exportedXml(await doc.export());
+      expect(xml).toContain(caption.match(/<mc:AlternateContent>.*<\/mc:AlternateContent>/s)![0]);
+      expect((await doc.verify()).structure).toMatchObject({ ok: true });
+      for (const id of [/<wp:docPr [^>]*?\bid="([^"]*)"/g, /<w:p [^>]*?w14:paraId="([^"]*)"/g]) {
+        const ids = [...xml.replace(/<mc:Fallback>.*?<\/mc:Fallback>/gs, '').matchAll(id)].map(match => match[1]);
+        expect(new Set(ids).size).toBe(ids.length);
+      }
+    } finally { doc.close(); }
+  });
+}
 
 test('replacing a cell inside a spanning field exports the whole-write XML', async () => {
   const { table } = tableWithFloatingTextBox();
