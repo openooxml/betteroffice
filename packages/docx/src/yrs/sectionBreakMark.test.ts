@@ -575,13 +575,16 @@ for (const closing of ['', 'Second']) for (const one of [true, false]) {
     const session = one ? await alone() : await createYrsSession();
     try {
       session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
-      session.deleteRange({ story: 'body', start: at(0), end: at(1) });
+      // A column break in a line of its own belongs to that line, every other one to the next.
+      const holds = kind === 'column' && !front ? '10000005' : '10000002';
+      session.deleteRange({ story: 'body', start: at(0, holds), end: at(1, holds) });
       session.mergeParagraphs('body', '10000005');
       const shown = () => session.storySegments('body').filter(segment => segment.kind === 'embed' && segment.embedKind === `${kind}Break`);
       expect(shown()).toEqual([]);
       const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
       expect(saved).not.toContain(`w:type="${kind}"`);
       expect(saved).toContain(section(1300, 'rId7', 3));
+      expect(saved).toContain(UNKNOWN);
       expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front && 'Front'}${closing}ThirdFourth`);
     } finally { session.destroy(); }
   }, 30_000);
@@ -626,7 +629,8 @@ shared("the end of a table of contents goes to the entry before it when its line
     session.openDocx(await source(`${ENTRY}${line(7, 'Two')}<w:p w14:paraId="10000005">${text('Three')}${mark('end')}</w:p>`), true);
     const gone = session.deleteRange({ story: 'body', start: at(0, '10000005'), end: at(0) }, author);
     session.setParagraphAttrs({ story: 'body', start: at(0), end: at(0) }, { alignment: 'center' });
-    for (const revisionId of gone.revisionIds) session.acceptChange({ revisionId });
+    session.acceptChange({ revisionId: gone.revisionId! });
+    expect(session.listRevisions()).toEqual([]);
     const saved = (await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string')).split('</w:p>');
     expect(saved.find(line => line.includes('>Two<'))).toContain('"end"');
     expect(saved.find(line => line.includes('>Second<'))).not.toContain('fldChar');
