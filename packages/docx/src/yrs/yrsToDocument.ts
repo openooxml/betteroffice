@@ -3547,6 +3547,18 @@ function tableFromPayload(context: SaveContext, payload: TablePayload): Table {
   return table;
 }
 
+/** Baseline cells whose source turns `w:noWrap` off, which the shared document does not say. */
+const noWrapOffCells = new WeakSet<YrsTableInheritance['rows'][number][number]>();
+
+function noteNoWrapOff(table: Table, baseline: YrsTableInheritance): void {
+  if (!table.rows.some((row) => row.cells.some((cell) => cell.formatting?.noWrap === false))) return;
+  const seeded = seededCellIndices(table);
+  baseline.rows.forEach((row, rowIndex) => row.forEach((cell, ordinal) => {
+    const index = seeded[rowIndex]?.[ordinal];
+    if (index !== undefined && table.rows[rowIndex]?.cells[index]?.formatting?.noWrap === false) noWrapOffCells.add(cell);
+  }));
+}
+
 /** The source cell's borders without the diagonals that a cell added beside it does not have. */
 function withoutLostDiagonals(
   source: TableCellSaveAttrs['borders'],
@@ -4801,6 +4813,8 @@ function withKeptBlockCounts(
 interface ProjectedBlockMemo {
   tableBaseline?: YrsTableInheritance;
   tableSourcePrefix?: string;
+  /** Whether the table is one of the opened file, which `tableSourcePrefix` then names. */
+  isOpenedTable?: boolean;
   /** The table in the opened file, also after saves whose projection became the base. */
   openedTable?: Table;
   /** Bucket key for locating same-container candidates (first cell story / child story). */
@@ -4894,6 +4908,7 @@ export function ownProjectedParagraphs(blocks: readonly BlockContent[]): BlockCo
       projectedBlocks.set(own, {
         tableBaseline: prior.tableBaseline,
         tableSourcePrefix: prior.tableSourcePrefix,
+        isOpenedTable: prior.isOpenedTable,
         openedTable: prior.openedTable,
       });
     }
@@ -5195,6 +5210,8 @@ class SaveContext {
   }
   private readonly tableBaselines = new Map<Table, YrsTableInheritance>();
   private readonly payloadBaselines = new WeakMap<TablePayload, YrsTableInheritance>();
+  /** The prefix that the cell stories of a table of the opened file have. */
+  private readonly openedPrefixes = new WeakMap<TablePayload, string>();
   /** The opened table of each payload with merged rows. */
   readonly openedTables = new WeakMap<TablePayload, Table>();
   private readonly sourceCells = new Map<string, YrsTableInheritance['rows'][number][number]>();
@@ -5210,12 +5227,16 @@ class SaveContext {
   ) {
     this.storyIds = new Set(session.storyIds());
     this.baseStories = collectBaseStories(session, base);
+    const heldPrefixes = new Set<string>();
     for (const [storyId, blocks] of this.baseStories) {
       let tableIndex = 0;
       for (const block of blocks) {
         if (block.type !== 'table') continue;
-        const prefix = projectedBlocks.get(block)?.tableSourcePrefix ?? `${storyId}:t${tableIndex}`;
-        this.sourceTables.set(prefix, block);
+        const prior = projectedBlocks.get(block);
+        const prefix = prior?.tableSourcePrefix ?? `${storyId}:t${tableIndex}`;
+        // A table told by its place may have the prefix of an opened one, which keeps it.
+        if (prior?.isOpenedTable) heldPrefixes.add(prefix);
+        if (prior?.isOpenedTable || !heldPrefixes.has(prefix)) this.sourceTables.set(prefix, block);
         tableIndex += 1;
       }
       const scoped = new Map<string, string>();
@@ -5525,6 +5546,9 @@ class SaveContext {
   private prepareTable(payload: TablePayload, parent: string): void {
     const cells = (Array.isArray(payload.rows) ? payload.rows : [])
       .flatMap((row) => Array.isArray(row.cells) ? row.cells : []);
+    // The story of a cell that an edit added ends in `~` and the client.
+    const opened = cells.map((cell) => asString(cell.story)?.match(/^(.*:t\d+):r\d+c\d+$/)?.[1]).find((prefix) => prefix !== undefined);
+    if (opened !== undefined) this.openedPrefixes.set(payload, opened);
     let source: { prefix: string; table: Table } | undefined;
     const candidates = payload.tblPr?._originalFormatting ? cells : [];
     for (const cell of candidates) {
@@ -5539,8 +5563,11 @@ class SaveContext {
     if (source) {
       let baseline = this.tableBaselines.get(source.table);
       if (!baseline) {
-        baseline = projectedBlocks.get(source.table)?.tableBaseline ??
-          this.inheritance().tableAttributes(source.table);
+        baseline = projectedBlocks.get(source.table)?.tableBaseline;
+        if (!baseline) {
+          baseline = this.inheritance().tableAttributes(source.table);
+          noteNoWrapOff(source.table, baseline);
+        }
         this.tableBaselines.set(source.table, baseline);
       }
       this.payloadBaselines.set(payload, baseline);
@@ -5563,8 +5590,8 @@ class SaveContext {
       }
     }
     // A new grid has a style but no look and no source cells: its paragraphs inherit from the style.
-    const { _originalFormatting: opened, look, styleId } = payload.tblPr ?? {};
-    const grid = opened || look || !asString(styleId) ? [] : this.inheritance().tableAttributes({
+    const { _originalFormatting: original, look, styleId } = payload.tblPr ?? {};
+    const grid = original || look || !asString(styleId) ? [] : this.inheritance().tableAttributes({
       type: 'table', formatting: { styleId: asString(styleId) },
       columnWidths: payload.grid?.filter((width): width is number => typeof width === 'number'),
       rows: (payload.rows ?? []).map((row) => ({
@@ -5578,6 +5605,13 @@ class SaveContext {
       this.cellParagraphs.set(cell.story, this.sourceCells.get(source)?.paragraphFormatting ?? grid[index]?.paragraphFormatting ?? undefined);
       this.cellRuns.set(cell.story, this.sourceCells.get(source)?.runFormatting ?? undefined);
     }
+  }
+
+  /** Which opened table `payload` is. One added since is told by its place, as its first cell has it. */
+  tableOrigin(payload: TablePayload, firstStory: string | undefined): Pick<ProjectedBlockMemo, 'tableSourcePrefix' | 'isOpenedTable'> {
+    const opened = this.openedPrefixes.get(payload);
+    return opened !== undefined ? { tableSourcePrefix: opened, isOpenedTable: true }
+      : { tableSourcePrefix: firstStory?.match(/^(.*:t\d+):r\d+c\d+(?:~\d+)?$/)?.[1] };
   }
 
   applyTableBaseline(payload: TablePayload, attrs: TableSaveAttrs): void {
@@ -5613,11 +5647,17 @@ class SaveContext {
       attrs._originalResolvedBorders = baseline.attributes.borders as TableCellSaveAttrs['borders'];
       attrs._originalResolvedMargins = baseline.attributes.margins as TableCellSaveAttrs['margins'];
       const original = asObject(baseline.attributes._originalFormatting);
-      if (origin && original && !attrs._originalFormatting) {
-        const formatting = { ...original };
+      const stored = asObject(attrs._originalFormatting);
+      // A cell added beside a source cell stores no more than its own no-wrap.
+      if (origin && original && Object.keys(stored ?? {}).every((key) => key === 'noWrap')) {
+        const formatting = { ...original, ...stored };
         delete formatting.gridSpan;
         delete formatting.vMerge;
         attrs._originalFormatting = formatting as TableCellSaveAttrs['_originalFormatting'];
+      }
+      // Opening a file stores a no-wrap in every cell, so a cell without one was cleared since.
+      if (noWrapOffCells.has(baseline) && payload.tcPr?.noWrap === false) {
+        attrs._originalFormatting = { ...attrs._originalFormatting, noWrap: false };
       }
       if (origin) {
         attrs._originalResolvedBorders = withoutLostDiagonals(attrs._originalResolvedBorders, attrs.borders);
@@ -6207,7 +6247,7 @@ class SaveContext {
             inputs,
             tableBaseline: this.payloadBaselines.get(payload),
             openedTable: this.openedTables.get(payload),
-            tableSourcePrefix: asString(firstCell?.story)?.match(/^(.*:t\d+):r\d+c\d+(?:~\d+)?$/)?.[1],
+            ...this.tableOrigin(payload, asString(firstCell?.story)),
             children: contents ?? this.cellContents(payload, storyId),
           });
         }

@@ -680,6 +680,7 @@ test('the_same_table_settings_again_make_no_undo_step', async () => {
   for (const values of [{ op: 'patch', patch: { justification: 'center' } }, { op: 'patch', patch: { width: null, widthType: 'auto' } },
     { op: 'patch', patch: { indent: 300, caption: 'Title', description: 'Text' } },
     { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
+    { op: 'format', patch: { cells: { margins: { top: 100 }, noWrap: true, verticalAlign: 'center' } } },
     { op: 'format', patch: { table: { justification: 'center', indent: -200 }, rows: { height: { exact: 567 } }, columns: { width: 1500 } } }]) {
     const arm = await inCell('A', sizedTable([2000, 2000], [cell('A') + cell('B')], '<w:tblW w:w="4000" w:type="dxa"/>'));
     const before = payload(arm);
@@ -1051,6 +1052,7 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
     ['setTableProperties', { op: 'format', patch: { cells: { textDirection: 'btLr' } } }],
     ['setTableHeaderRows', { count: 1 }],
+    ['setTableProperties', { op: 'format', patch: { cells: { noWrap: true } } }],
   ];
   for (const [kind, extra] of kinds) {
     const version = arm.engine.proposalEngine.version();
@@ -1087,6 +1089,265 @@ test('table_commands_refuse_outside_cells_readonly_and_bad_payloads_without_muta
     .toMatchObject({ status: 'refused', reason: 'invalid-selection' });
   expect(execute(arm, tableCommand(arm, 'insertTableColumn', { side: 'right', suggesting: { name: 'W', date: '2026-01-01' } })))
     .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+}, TIMEOUT);
+
+const formatCells = (arm: Arm, cells: Record<string, unknown>, extra: Record<string, unknown> = {}, others: Record<string, unknown> = {}) =>
+  execute(arm, tableCommand(arm, 'setTableProperties', { op: 'format', patch: { ...others, cells }, ...extra }));
+const cellProperties = (arm: Arm) => payload(arm)!.rows.flatMap((row) => row.cells.map(({ tcPr }) => tcPr));
+const tableContext = (arm: Arm) => projectDocxEditState(arm.engine, arm.state).tableContext;
+
+test('cell_format_applies_to_the_selected_cells_and_keeps_the_other_margins', async () => {
+  const arm = await inCell();
+  expect(tableContext(arm)).toMatchObject({ cellMargins: {}, cellNoWrap: false });
+  expect(tableContext(arm)).not.toHaveProperty('cellVerticalAlign');
+  expect(formatCells(arm, { margins: { left: 300 } }).status).toBe('applied');
+  selectCells(arm, [0, 0], [0, 1]);
+  const before = JSON.stringify(payload(arm));
+  expect(formatCells(arm, { margins: { top: 200 }, noWrap: true, verticalAlign: 'center' }).status).toBe('applied');
+  expect(cellProperties(arm).map((tcPr) => tcPr?.margins ?? null)).toEqual([{ left: 300, top: 200 }, { top: 200 }, null, null]);
+  expect(cellProperties(arm).map((tcPr) => [tcPr?.noWrap === true, tcPr?.verticalAlign ?? null]))
+    .toEqual([[true, 'center'], [true, 'center'], [false, null], [false, null]]);
+  expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 1 } });
+  expect(tableContext(arm)).toMatchObject({ cellMargins: { top: 200, left: 300 }, cellNoWrap: true, cellVerticalAlign: 'center' });
+  const after = JSON.stringify(payload(arm));
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  expect(redo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(after);
+}, TIMEOUT);
+
+test('turning_off_no_wrap_that_is_off_makes_no_undo_step', async () => {
+  const arm = await inCell();
+  const before = arm.engine.encodeState();
+  expect(formatCells(arm, { noWrap: false }).status).toBe('noop');
+  expect(arm.engine.encodeState()).toEqual(before);
+  expect(projectDocxEditState(arm.engine, arm.state).canUndo).toBe(false);
+}, TIMEOUT);
+
+test('text_direction_and_margins_in_one_format_are_one_undo_step', async () => {
+  const arm = await inCell();
+  selectCells(arm, [0, 0], [0, 1]);
+  const before = JSON.stringify(payload(arm));
+  expect(formatCells(arm, { textDirection: 'btLr', margins: { top: 57 }, verticalAlign: 'center' }).status).toBe('applied');
+  const after = JSON.stringify(payload(arm));
+  expect(cellProperties(arm).map((tcPr) => [tcPr?.textDirection ?? null, tcPr?.margins ?? null]))
+    .toEqual([['btLr', { top: 57 }], ['btLr', { top: 57 }], [null, null], [null, null]]);
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+  expect(projectDocxEditState(arm.engine, arm.state).canUndo).toBe(false);
+  expect(redo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(after);
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const cells = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+  for (const xml of cells.slice(0, 2)) {
+    expect(xml).toMatch(/<w:tcMar>.*<\/w:tcMar><w:textDirection w:val="btLr"\/>.*<w:vAlign w:val="center"\/>/);
+  }
+}, TIMEOUT);
+
+test('cell_format_reaches_every_merged_cell_the_selection_touches', async () => {
+  const xml = paragraph('Before') + table([
+    cell('Wide', '<w:gridSpan w:val="2"/>') + cell('B'),
+    cell('C') + cell('D') + cell('E'),
+  ], 3);
+  const arm = await inCell('C', xml);
+  expect(formatCells(arm, { margins: { left: 40 } }).status).toBe('applied');
+  selectCells(arm, [0, 0], [1, 0]);
+  expect(formatCells(arm, { margins: { top: 80 } }).status).toBe('applied');
+  expect(cellProperties(arm).map((tcPr) => tcPr?.margins ?? null))
+    .toEqual([{ top: 80 }, null, { top: 80, left: 40 }, { top: 80 }, null]);
+}, TIMEOUT);
+
+test('cell_format_changes_the_table_its_rows_and_its_columns_in_the_same_undo_step', async () => {
+  const arm = await inCell('B');
+  const [first] = shownColumns(arm);
+  const before = JSON.stringify(payload(arm));
+  const { story, paraId } = arm.state.selection!.focus;
+  selectCells(arm, [0, 1], [1, 1]);
+  expect(formatCells(arm, { margins: { bottom: 60 } }, {
+    selection: selection(paraId, 0, 0, story), expectVersion: arm.engine.proposalEngine.version(),
+  }, { table: { justification: 'center' }, rows: { height: { exact: 567 }, cantSplit: true }, columns: { width: 1500 } }).status).toBe('applied');
+  expect(payload(arm)).toMatchObject({ tblPr: { justification: 'center' }, grid: [first, 1500] });
+  expect(payload(arm)!.rows.map(({ trPr }) => trPr?.height ?? null)).toEqual([567, 567]);
+  expect(cellProperties(arm).map((tcPr) => tcPr?.margins ?? null)).toEqual([null, { bottom: 60 }, null, { bottom: 60 }]);
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+}, TIMEOUT);
+
+test('cell_format_refusals_leave_the_table_unchanged', async () => {
+  const arm = await inCell();
+  const before = JSON.stringify(payload(arm));
+  const noWrap = { noWrap: true };
+  for (const [patch, others] of [[{}], [{ margins: {} }], [{ margins: { top: -1 } }], [{ margins: { top: 1.5 } }],
+    [{ margins: { top: 31681 } }], [{ margins: { start: 1 } }], [{ noWrap: 1 }], [{ verticalAlign: 'both' }], [{ width: 5 }],
+    [noWrap, { table: { width: -5 } }], [noWrap, { rows: {} }]] as const) {
+    expect(formatCells(arm, patch, {}, others), JSON.stringify([patch, others])).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+  expect(formatCells(arm, noWrap, { expectVersion: 'stale' })).toMatchObject({ status: 'refused', reason: 'stale-version' });
+  expect(formatCells(arm, noWrap, { suggesting: { name: 'W', date: '2026-01-01T00:00:00Z' } }))
+    .toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+  expect(JSON.stringify(payload(arm))).toBe(before);
+}, TIMEOUT);
+
+test('the_margins_of_a_cell_come_from_the_cell_its_row_and_its_table', async () => {
+  const margins = (tag: string, sides: string) => `<w:${tag}>${sides}</w:${tag}>`;
+  const side = (name: string, width: number) => `<w:${name} w:w="${width}" w:type="dxa"/>`;
+  const xml = `<w:tbl><w:tblPr>${margins('tblCellMar', side('top', 10) + side('left', 20) + side('right', 30))}</w:tblPr>` +
+    '<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
+    `<w:tr><w:tblPrEx>${margins('tblCellMar', side('left', 25))}</w:tblPrEx>` +
+    `${cell('A', margins('tcMar', side('top', 15)))}${cell('B')}</w:tr></w:tbl>${paragraph('After')}`;
+  const arm = await inCell('A', xml);
+  expect(tableContext(arm)?.cellMargins).toEqual({ top: 15, left: 25, right: 30 });
+  await inCellOn(arm, 'B');
+  expect(tableContext(arm)?.cellMargins).toEqual({ top: 10, left: 25, right: 30 });
+  for (const [bidi, sides] of [['', { left: 25, right: 35 }], ['<w:bidiVisual/>', { left: 35, right: 25 }]] as const) {
+    const logical = await inCell('A', '<w:tbl><w:tblPr>' + bidi + '</w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' +
+      `<w:tr><w:tblPrEx>${margins('tblCellMar', side('start', 25) + side('end', 35))}</w:tblPrEx>${cell('A')}</w:tr></w:tbl>${paragraph('After')}`);
+    expect([bidi, tableContext(logical)?.cellMargins]).toEqual([bidi, sides]);
+  }
+}, TIMEOUT);
+
+test('cell_format_survives_a_save', async () => {
+  const arm = await inCell();
+  const save = async () => {
+    const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+    return new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+  };
+  expect(formatCells(arm, { margins: { top: 57, right: 113, bottom: 170, left: 0 }, noWrap: true, verticalAlign: 'bottom' }).status).toBe('applied');
+  const [first, second] = await save();
+  for (const part of ['<w:noWrap/>', '<w:vAlign w:val="bottom"/>']) expect(first).toContain(part);
+  expect(first).toMatch(/<w:tcMar>(?=.*<w:top w:w="57")(?=.*<w:(right|end) w:w="113")(?=.*<w:bottom w:w="170")(?=.*<w:(left|start) w:w="0").*<\/w:tcMar>/);
+  expect(second).not.toMatch(/noWrap|vAlign|tcMar/);
+  expect(formatCells(arm, { noWrap: false }).status).toBe('applied');
+  expect((await save())[0]).not.toContain('noWrap');
+}, TIMEOUT);
+
+const noWraps = async (arm: Arm) => {
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const xml = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']);
+  return { saved, flags: xml.match(/<w:tc>.*?<\/w:tc>/gs)!.map((entry) => entry.match(/<w:noWrap[^>]*>/)?.[0] ?? null) };
+};
+
+test('no_wrap_from_the_table_style_is_shown_and_can_be_turned_off', async () => {
+  const bodyXml = styled(table([
+    cell('A') + cell('B', '<w:noWrap/>') + cell('C', '<w:noWrap w:val="0"/>') + cell('D'),
+  ], 4)) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml: stylesXml('<w:tcPr><w:noWrap/></w:tcPr>') });
+  for (const [text, before] of [['A', true], ['B', true], ['C', false]] as const) {
+    await inCellOn(arm, text);
+    expect([text, tableContext(arm)?.cellNoWrap]).toEqual([text, before]);
+    expect(formatCells(arm, { noWrap: false }).status).toBe(before ? 'applied' : 'noop');
+    expect(formatCells(arm, { noWrap: false }).status).toBe('noop');
+    expect(tableContext(arm)?.cellNoWrap).toBe(false);
+  }
+  const off = '<w:noWrap w:val="0"/>';
+  const { saved, flags } = await noWraps(arm);
+  expect(flags).toEqual([off, off, off, null]);
+  const again = await openCommandEngine([], { bytes: saved });
+  await inCellOn(again, 'A');
+  expect(tableContext(again)?.cellNoWrap).toBe(false);
+  expect(formatCells(again, { noWrap: true }).status).toBe('applied');
+  expect((await noWraps(again)).flags).toEqual(['<w:noWrap/>', off, off, null]);
+}, TIMEOUT);
+
+test('an_own_no_wrap_setting_survives_other_changes_of_its_cell_and_new_rows', async () => {
+  const bodyXml = styled(table([cell('A', '<w:noWrap w:val="0"/>') + cell('B')])) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml, stylesXml: stylesXml('<w:tcPr><w:noWrap/></w:tcPr>') });
+  await inCellOn(arm, 'A');
+  expect(formatCells(arm, { verticalAlign: 'center' }).status).toBe('applied');
+  const off = '<w:noWrap w:val="0"/>';
+  expect((await noWraps(arm)).flags).toEqual([off, null]);
+  expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
+  expect((await noWraps(arm)).flags).toEqual([off, null, off, null]);
+  expect(execute(arm, tableCommand(arm, 'splitTableCell', { rows: 1, columns: 2 })).status).toBe('applied');
+  expect((await noWraps(arm)).flags).toEqual([off, off, null, off, null]);
+}, TIMEOUT);
+
+test('cell_format_shading_and_diagonal_borders_keep_each_other_in_schema_order', async () => {
+  const line = { style: 'single', size: 4, color: { rgb: '000000' } };
+  const settings = { margins: { top: 57, left: 113 }, noWrap: true, verticalAlign: 'center' };
+  const arm = await inCell();
+  expect(formatCells(arm, settings).status).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'setTableCellShading', { color: 'FFFF00' })).status).toBe('applied');
+  expect(setBorders(arm, { tl2br: line, tr2bl: line })).toBe('applied');
+  await inCellOn(arm, 'B');
+  expect(setBorders(arm, { tl2br: line, tr2bl: line })).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'setTableCellShading', { color: 'FFFF00' })).status).toBe('applied');
+  expect(formatCells(arm, settings).status).toBe('applied');
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const cells = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+  for (const xml of cells.slice(0, 2)) {
+    expect(xml).toMatch(/<w:tcBorders>.*<w:tl2br .*<w:tr2bl .*<\/w:tcBorders><w:shd [^>]*FFFF00[^>]*\/><w:noWrap\/><w:tcMar>.*<\/w:tcMar><w:vAlign w:val="center"\/>/);
+  }
+  const again = await openCommandEngine([], { bytes: saved });
+  for (const text of ['A', 'B']) {
+    await inCellOn(again, text);
+    expect(tableContext(again)).toMatchObject({ cellDiagonals: { down: true, up: true }, cellBackgroundColor: 'FFFF00',
+      cellMargins: { top: 57, left: 113 }, cellNoWrap: true, cellVerticalAlign: 'center' });
+  }
+}, TIMEOUT);
+
+test('cell_format_of_a_merged_cell_reaches_the_cells_it_covers_and_survives_a_reopen', async () => {
+  const start = '<w:vMerge w:val="restart"/>';
+  const covered = (properties = '') => `<w:tc><w:tcPr><w:vMerge/>${properties}</w:tcPr><w:p/></w:tc>`;
+  const own = '<w:noWrap/><w:tcMar><w:left w:w="500" w:type="dxa"/></w:tcMar>';
+  const off = '<w:noWrap w:val="0"/>';
+  const styleOn = '<w:tcPr><w:noWrap/></w:tcPr>';
+  const layouts: [string, string, string | null][] = [
+    [styled(table([cell('A', start) + cell('B'), covered(own) + cell('C')])), styleOn, off],
+    [styled(table([cell('A', start) + cell('B', start), covered() + covered(), cell('C') + cell('D')])), styleOn, off],
+    [styled(table([cell('A') + cell('B'), cell('C') + cell('D')])), styleOn, off],
+    [table([cell('A', `${start}<w:noWrap/>`) + cell('B'), covered(own) + cell('C')]), '', null],
+  ];
+  for (const [index, [xml, style, expected]] of layouts.entries()) {
+    const arm = await openCommandEngine([], { bodyXml: xml + paragraph('After'), stylesXml: stylesXml(style) });
+    await inCellOn(arm, 'A');
+    if (index === 2) {
+      selectCells(arm, [0, 0], [1, 0]);
+      expect(execute(arm, tableCommand(arm, 'mergeTableCells', {})).status).toBe('applied');
+    }
+    expect([index, payload(arm)!.rows[0]!.cells[0]!.tcPr?.rowspan, tableContext(arm)?.cellNoWrap]).toEqual([index, 2, true]);
+    const before = JSON.stringify(payload(arm));
+    expect(formatCells(arm, { noWrap: false, margins: { left: 300 } }).status).toBe('applied');
+    expect(undo(arm).status).toBe('applied');
+    expect(JSON.stringify(payload(arm))).toBe(before);
+    expect(redo(arm).status).toBe('applied');
+    const { saved, flags } = await noWraps(arm);
+    expect([index, ...flags.slice(0, 4)]).toEqual([index, expected, null, expected, null]);
+    const cells = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+    for (const at of [0, 2]) expect(cells[at]!).toMatch(/<w:tcMar><w:(left|start) w:w="300" w:type="dxa"\/><\/w:tcMar>/);
+    const again = await openCommandEngine([], { bytes: saved });
+    await inCellOn(again, 'A');
+    expect([index, payload(again)!.rows[0]!.cells[0]!.tcPr?.rowspan]).toEqual([index, 2]);
+    expect(tableContext(again)).toMatchObject({ cellNoWrap: false, cellMargins: { left: 300 } });
+    expect(formatCells(again, { noWrap: true }).status).toBe('applied');
+    expect((await noWraps(again)).flags.slice(0, 4)).toEqual(['<w:noWrap/>', null, '<w:noWrap/>', null]);
+  }
+}, TIMEOUT * 2);
+
+test('a_split_cell_and_a_new_row_keep_the_own_margin_and_no_wrap_of_the_source_cell', async () => {
+  const own = '<w:noWrap w:val="0"/><w:tcMar><w:left w:w="240" w:type="dxa"/></w:tcMar>';
+  for (const turnedOff of [false, true]) {
+    const bodyXml = styled(table([cell('A', turnedOff ? own.replace(/<w:noWrap[^>]*>/, '') : own) + cell('B')])) + paragraph('After');
+    const arm = await openCommandEngine([], { bodyXml, stylesXml: stylesXml('<w:tcPr><w:noWrap/></w:tcPr>') });
+    await inCellOn(arm, 'A');
+    if (turnedOff) expect(formatCells(arm, { noWrap: false }).status).toBe('applied');
+    expect(execute(arm, tableCommand(arm, 'splitTableCell', { rows: 1, columns: 2 })).status).toBe('applied');
+    expect(execute(arm, tableCommand(arm, 'insertTableRow', { side: 'below' })).status).toBe('applied');
+    const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+    const cells = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']).match(/<w:tc>.*?<\/w:tc>/gs)!;
+    const states = cells.map((entry) => [/<w:noWrap w:val="0"\/>/.test(entry), /<w:tcMar><w:left w:w="240" w:type="dxa"\/><\/w:tcMar>/.test(entry)]);
+    expect(states).toEqual([[true, true], [true, true], [false, false], [true, true], [true, true], [false, false]]);
+  }
+}, TIMEOUT);
+
+test('no_wrap_from_a_part_of_the_table_style_is_read_from_the_place_of_the_cell', async () => {
+  const bodyXml = styled(table([cell('A') + cell('B'), cell('C') + cell('D')])) + paragraph('After');
+  const arm = await openCommandEngine([], { bodyXml,
+    stylesXml: stylesXml('<w:tblStylePr w:type="firstRow"><w:tcPr><w:noWrap/></w:tcPr></w:tblStylePr>') });
+  for (const [text, noWrap] of [['A', true], ['B', true], ['C', false]] as const) {
+    await inCellOn(arm, text);
+    expect([text, tableContext(arm)?.cellNoWrap]).toEqual([text, noWrap]);
+  }
 }, TIMEOUT);
 
 test('deleting_the_last_row_removes_the_table_beside_it', async () => {
@@ -1563,6 +1824,19 @@ test.each([
   for (const from of [arm, saved]) for (const index of [0, 1]) expect(shown(from, index)).toEqual(expected as unknown as string[][]);
 }, TIMEOUT);
 
+test('a_sort_moves_the_no_wrap_and_the_margins_of_a_cell_with_its_row', async () => {
+  const margin = (side: string, width: number) => `<w:tcMar><w:${side} w:w="${width}" w:type="dxa"/></w:tcMar>`;
+  const own = [['d', ''], ['c', '<w:noWrap/>'], ['b', margin('left', 200)], ['a', '<w:noWrap w:val="0"/>']] as const;
+  const arm = await inCell('d', table(own.map(([text, properties]) => cell(text, properties)), 1) + paragraph('After'));
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'format', patch: { cells: { margins: { top: 100 } } } })).status).toBe('applied');
+  expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+  const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const xml = new TextDecoder().decode(unzipContainer(saved)['word/document.xml']);
+  const cells = xml.split('<w:tc>').slice(1).map((each) =>
+    [/<w:t>(\w)</.exec(each)?.[1], (each.match(/<w:noWrap[^>]*>|<w:tcMar>.*?<\/w:tcMar>/g) ?? []).join('')]);
+  expect(cells).toEqual([...own].reverse().map(([text, properties]) => [text, text === 'd' ? margin('top', 100) : properties]));
+}, TIMEOUT);
+
 test('the_edit_state_tells_whether_the_first_row_is_formatted_as_a_header', async () => {
   for (const [look, headerRow] of [
     ['', true], ['<w:tblLook w:val="0400"/>', false], ['<w:tblLook w:val="0020"/>', true], ['<w:tblLook w:firstRow="0" w:noVBand="1"/>', false],
@@ -1683,6 +1957,8 @@ const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unk
   mergeTableCells: [{}], splitTableCell: [{ rows: 2, columns: 2 }], setTableCellShading: [{ color: 'FF0000' }],
   setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
   setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }, { op: 'format', patch: { rows: { height: { exact: 567 } } } },
+    { op: 'format', patch: { table: { justification: 'center' }, cells: { noWrap: true } } },
+    { op: 'format', patch: { cells: { margins: { top: 100 } } } }, { op: 'format', patch: { cells: { verticalAlign: 'center' } } },
     { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
     { op: 'patch', patch: { indent: 200, caption: 'Title', description: 'Text' } },
     { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
@@ -1760,7 +2036,8 @@ test('an open field in a locked area can be edited, and what stands beside it ca
 /** What the saved file says after a command, by its payloads in `EVERY_TABLE_COMMAND`. */
 const WRITTEN: Partial<Record<TableCommandIntent['kind'], string[]>> = {
   mergeTableCells: ['<w:gridSpan w:val="2"'], setTableCellShading: ['w:fill="FF0000"'], setTableBorders: ['w:color="FF0000"'],
-  setTableProperties: ['<w:jc w:val="center"', 'w:val="567"', '<w:textDirection w:val="btLr"'], setTableHeaderRows: ['<w:tblHeader'],
+  setTableProperties: ['<w:jc w:val="center"', 'w:val="567"', '<w:noWrap/>', '<w:tcMar><w:top w:w="100"', '<w:vAlign w:val="center"', '<w:textDirection w:val="btLr"'],
+  setTableHeaderRows: ['<w:tblHeader'],
 };
 
 test('a table changed in an open field of a locked area is saved and opens again the same', async () => {

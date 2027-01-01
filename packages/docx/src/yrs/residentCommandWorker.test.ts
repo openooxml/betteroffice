@@ -6363,6 +6363,44 @@ describe('autoFitTable', () => {
     } finally { client.destroy(); }
   }, TIMEOUT);
 
+  test('keeps the margins and no-wrap of the cells and makes room for them', async () => {
+    const off = '<w:noWrap w:val="0"/>';
+    const bodyXml = body(table([text('A'), text('Word')]).replace(/(<w:tcW [^>]*>)(<\/w:tcPr><w:p><w:r><w:t>Word)/, `$1${off}$2`));
+    const { client, engine } = await openWorker({ bodyXml });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      const set = await client.edit(intent(2, 0, 'setTableProperties', {
+        op: 'format', patch: { cells: { margins: { left: 600 }, noWrap: true, verticalAlign: 'center' } } }));
+      expect(set.outcomes[0]?.status).toBe('applied');
+      const fitted = await client.edit(intent(3, set.version, 'autoFitTable', {}));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const { xml } = await savedXml(client);
+      const settings = /<w:noWrap\/><w:tcMar><w:(left|start) w:w="600" w:type="dxa"\/><\/w:tcMar><w:vAlign w:val="center"\/>/;
+      expect(xml).toMatch(settings);
+      expect(xml).toContain(`${AUTO_CELL}${off}`);
+      expect(grid(xml)[0]!).toBeGreaterThan(600);
+      await client.edit(intent(4, fitted.version, 'undo', {}));
+      const undone = (await savedXml(client)).xml;
+      expect(grid(undone)).toEqual([1440, 1440]);
+      expect(undone).toMatch(settings);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('fits a column to the margin of its cell', async () => {
+    const fitted = async (left: number) => {
+      const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('Word')])) });
+      try {
+        await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+        const set = await client.edit(intent(2, 0, 'setTableProperties', { op: 'format', patch: { cells: { margins: { left } } } }));
+        expect((await client.edit(intent(3, set.version, 'autoFitTable', {}))).outcomes[0]?.status).toBe('applied');
+        return grid((await savedXml(client)).xml)[0]!;
+      } finally { client.destroy(); }
+    };
+    const [narrow, wide] = [await fitted(200), await fitted(700)];
+    expect([narrow, wide]).not.toContain(1440);
+    expect(Math.abs(wide - narrow - 500)).toBeLessThan(20);
+  }, TIMEOUT);
+
   const hanging = '<w:p><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>';
   const nested = table([text('Alpha beta gamma delta'), text('Beta')], '<w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>')
     .replace('w:w="2880" w:type="dxa"', 'w:w="0" w:type="auto"').replaceAll('w:w="1440" w:type="dxa"', 'w:w="0" w:type="auto"');

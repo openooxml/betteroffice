@@ -519,6 +519,17 @@ impl SourcePart {
         *self.holds_permission.get_or_init(holds)
     }
 
+    /// Whether the story `root` was read from the part.
+    fn holds_root(&self, root: &str) -> bool {
+        let prefix = match self.kind {
+            SourceStoryKind::Footnote => Some("fn:"),
+            SourceStoryKind::Endnote => Some("en:"),
+            _ => None,
+        };
+        self.roots.iter().any(|own| own == root)
+            || prefix.is_some_and(|prefix| root.starts_with(prefix))
+    }
+
     fn story(&self, item_id: Option<&str>) -> SourceStory {
         let itemized = matches!(
             self.kind,
@@ -3630,7 +3641,7 @@ pub(crate) fn promote(doc: &EditingDoc, txn: &mut TransactionMut<'_>, pilcrow: &
 
 /// Takes the source ID off the mark of a story's last line that shows nothing, where the decision
 /// on `change` took the line away. The mark has to stay and keeps its name, and accepted it reads
-/// the same, so a save tells by this that what it does not show went with it; see [`has_gone`].
+/// the same, so a save tells by this that what it does not show went with it; see [`LivingMarks`].
 /// `change` has to be the one the file has on that mark, and nobody can have decided the rest of it
 /// by itself: its numbers stand nowhere else in the file.
 pub(crate) fn went(
@@ -3642,9 +3653,15 @@ pub(crate) fn went(
     let taken = change.and_then(crate::queries::revision_parts);
     let source = doc.source_index();
     let source = source.filter(|source| !source.fields_in_changes);
-    let key = map_string(pilcrow, txn, PARA_ID);
-    let goes = source.zip(key).is_some_and(|(source, key)| {
-        let own = source.view_of(&key);
+    let id = map_string(pilcrow, txn, SOURCE_PARA_ID);
+    let goes = source.zip(id).is_some_and(|(source, id)| {
+        // After a split the mark carries the ID under the name of another line.
+        let has = |seed: &Seeded| seed.source_para_id.as_ref() == Some(&id);
+        let key = map_string(pilcrow, txn, PARA_ID);
+        let key = key.filter(|key| source.seeded.get(key).is_some_and(has));
+        let found = || source.seeded.iter().find(|(_, seed)| has(seed));
+        let key = key.or_else(|| found().map(|(key, _)| key.clone()));
+        let own = key.and_then(|key| source.view_of(&key));
         own.and_then(|(at, _)| source.mark_changes().get(&at))
             .is_some_and(|own| own.deletion == deletion && taken.as_ref() == Some(&own.stamp))
     });
@@ -5558,6 +5575,15 @@ impl EditingDoc {
         // The shared document and the source decide this, never what this session knows, so that
         // whoever saves writes the same.
         let (fills, written) = (OnceCell::new(), RefCell::new(HashMap::new()));
+        // Whether the part `root` was read from holds passages only some may edit: what is put back
+        // there can come to lie on the other side of a marker.
+        let beside_passages = |root: &str| {
+            let mut parts = source.parts.iter().filter(|part| part.holds_root(root));
+            parts.any(|part| {
+                let xml = OnceCell::new();
+                part.holds_permission(|| xml.get_or_init(|| source.part_xml(part)).as_deref())
+            })
+        };
         let fill = |story: &str| {
             let fills: &Option<HashMap<_, _>> = fills.get_or_init(|| {
                 if by_key.len() != scan.pilcrows.len() {
@@ -5573,19 +5599,32 @@ impl EditingDoc {
                     .iter()
                     .map(|(story, state)| {
                         let marks = state.units.iter().filter(|unit| unit.key.is_some());
-                        let ends: HashSet<u32> = marks.map(|unit| unit.end).collect();
-                        let end = ends.iter().copied().max().unwrap_or_default();
+                        let places: Vec<u32> = marks.map(|unit| unit.end).collect();
+                        let ends = places.iter().copied().collect();
+                        let end = places.last().copied().unwrap_or_default();
+                        let last = lasts.get(story.as_str()).copied();
                         let kept = state.units.iter().filter_map(|unit| {
                             let pilcrow = by_key.get(unit.key.as_deref()?)?;
                             Some((unit.end, pilcrow.story.as_str(), &pilcrow.map))
                         });
+                        let begins = |first| {
+                            let positions = positions
+                                .get_or_init(|| crate::provenance::UnitPositions::new(&txn));
+                            let marks = last.map(|mark| (end, mark));
+                            let kept = kept.clone().filter(|(_, held_in, _)| held_in == story);
+                            let kept = kept.map(|(place, _, mark)| (place, mark));
+                            let marks: Vec<_> = marks.into_iter().chain(kept).collect();
+                            positions.first_unit(story, &places, &marks) == Some(first)
+                                && !beside_passages(&state.root)
+                        };
                         let first = crate::provenance::story_fill(
                             &txn,
                             story,
-                            (end, lasts.get(story.as_str()).copied()),
+                            (end, last),
                             made.at_most(story),
-                            kept,
+                            kept.clone(),
                             &ends,
+                            begins,
                         )?;
                         Some((story.as_str(), first))
                     })
@@ -5626,6 +5665,7 @@ impl EditingDoc {
             first_units.borrow_mut().insert(name.to_owned(), first);
             first
         };
+        let living = OnceCell::new();
         // What this session wrote into a story when it opened the file. It alone keeps that, and
         // nothing else tells it: a guest, a restored state and a copy of the document do without.
         let nested = |branch: &Branch| match branch.id() {
@@ -5698,17 +5738,29 @@ impl EditingDoc {
                 reached().contains_key(&story.to_owned())
                     && !set().iter().any(|control| lies_in(story, control))
             };
-            // Whether the line `key` that shows nothing went with a decision on its own mark.
-            let gone_at = |key: &str, was: &UnitState, mark: yrs::ID| {
-                let Some(&(story, now)) = live_units.get(key) else {
+            // Whether the line `key` that shows nothing went with a decision on its mark: no line
+            // carries the source ID it was opened with, and none ends in the change it stood in. An
+            // ID that more lines were opened with tells of this one only on its own mark.
+            let gone_at = |key: &str, was: &UnitState| {
+                let living =
+                    living.get_or_init(|| LivingMarks::read(&txn, by_key.values().copied()));
+                let Some(line) = by_key.get(key).filter(|line| line.allocated.is_none()) else {
                     return false;
                 };
-                let positions =
-                    positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn));
-                let ends = crate::provenance::stayed_units(positions, story, mark, 1);
-                let ends = ends.is_some_and(|ends| ends.first().is_some_and(|at| at.2 == now.end));
-                ends && has_gone(&source, by_key.get(key), was, now)
-                    && by_key.values().any(|line| line.source.is_some())
+                let own = source.seeded.get(key);
+                let own = own.and_then(|seed| seed.source_para_id.as_deref());
+                let opened = |own: &str| {
+                    let seeds = source.seeded.values();
+                    let ids = seeds.filter_map(|seed| seed.source_para_id.as_deref());
+                    ids.filter(|id| *id == own).count()
+                };
+                let carried = |own: &str| {
+                    line.source.is_some() || living.sources.contains(own) && opened(own) == 1
+                };
+                own.is_some_and(|own| !living.sources.is_empty() && !carried(own))
+                    && changes_of_mark(was).is_some_and(|changes| {
+                        !changes.is_empty() && changes.is_disjoint(&living.changes)
+                    })
             };
             // Which units of the source paragraph are left, and where, by the names `name` gives
             // the paragraphs of a story.
@@ -5762,7 +5814,7 @@ impl EditingDoc {
                     joined_ahead: ahead
                         .is_some_and(|mark| !positions.holds(yrs::ID::new(first.client, mark))),
                     joined_behind: !positions.holds(mark),
-                    went: width == 0 && gone_at(key.as_str(), was, mark),
+                    went: width == 0 && gone_at(key.as_str(), was),
                 })
             };
             if let Some((mut spliced, stale)) =
@@ -6843,17 +6895,9 @@ fn part_stories<'a>(
     states: &'a HashMap<String, Arc<StoryState>>,
     part: &SourcePart,
 ) -> BTreeMap<&'a String, &'a StoryState> {
-    let prefix = match part.kind {
-        SourceStoryKind::Footnote => Some("fn:"),
-        SourceStoryKind::Endnote => Some("en:"),
-        _ => None,
-    };
     states
         .iter()
-        .filter(|(_, state)| {
-            part.roots.contains(&state.root)
-                || prefix.is_some_and(|prefix| state.root.starts_with(prefix))
-        })
+        .filter(|(_, state)| part.holds_root(&state.root))
         .map(|(story, state)| (story, state.as_ref()))
         .collect()
 }
@@ -7880,28 +7924,43 @@ fn inline_width(segments: &[crate::StorySegment]) -> u32 {
     units_width(&segments[ahead.count()..])
 }
 
-/// Whether `line`, opened as `was` and still ended by its own mark, lost its source ID with the
-/// change of that mark, as only [`went`] leaves it: a repair gives another ID with it.
-fn has_gone(
-    source: &SourceIndex,
-    line: Option<&&Pilcrow>,
-    was: &UnitState,
-    now: &UnitState,
-) -> bool {
-    let seed = line.and_then(|line| source.seeded.get(&line.key));
-    seed.is_some_and(|seed| seed.source_para_id.is_some())
-        && line.is_some_and(|line| line.source.is_none() && line.allocated.is_none())
-        && in_change(was) == Some(true)
-        && in_change(now) == Some(false)
+/// What the marks of a document's lines carry.
+struct LivingMarks<'a> {
+    /// The source IDs.
+    sources: HashSet<&'a str>,
+    /// The changes they stand in, read as the list of changes reads them.
+    changes: HashSet<(String, String, String)>,
 }
 
-/// Whether the mark of `unit` stands in an insertion or a deletion; `None` where it was not read.
-fn in_change(unit: &UnitState) -> Option<bool> {
+impl<'a> LivingMarks<'a> {
+    fn read<T: ReadTxn>(txn: &T, lines: impl Iterator<Item = &'a Pilcrow>) -> Self {
+        let mut living = Self {
+            sources: HashSet::new(),
+            changes: HashSet::new(),
+        };
+        for line in lines {
+            living.sources.extend(line.source.as_deref());
+            let changes = [crate::PPR_INS, crate::PPR_DEL].map(|kind| line.map.get(txn, kind));
+            living
+                .changes
+                .extend(changes.iter().filter_map(|change| match change {
+                    Some(Out::Any(change)) => crate::queries::revision_parts(change),
+                    _ => None,
+                }));
+        }
+        living
+    }
+}
+
+/// The number, author and date of each change the mark of `unit` stands in; `None` where one was
+/// not read.
+fn changes_of_mark(unit: &UnitState) -> Option<HashSet<(String, String, String)>> {
     let crate::SegmentContent::Pilcrow(line) = &unit.segments.as_ref()?.last()?.content else {
         return None;
     };
-    let mut changes = [crate::PPR_INS, crate::PPR_DEL].into_iter();
-    Some(changes.any(|change| line.values.contains_key(change)))
+    let changes = [crate::PPR_INS, crate::PPR_DEL].into_iter();
+    let changes = changes.filter_map(|kind| line.values.get(kind));
+    changes.map(crate::queries::revision_parts).collect()
 }
 
 /// Names the paragraph of `units` at an index as the writer finds it.
