@@ -143,7 +143,10 @@ fn followed_comment_parts(
             continue;
         };
         let patched = if element == b"ClientData" {
-            follow_notes(bytes, axes)
+            follow_notes(bytes, axes).and_then(|notes| {
+                let controls = super::controls::follow_vml(notes.as_deref().unwrap_or(bytes), axes);
+                Ok(controls?.or(notes))
+            })
         } else {
             follow_comment_refs(bytes, element, axes)
         }
@@ -972,7 +975,7 @@ impl Note {
 }
 
 /// The `N` comma-separated whole numbers in `source[span]`, each with where it sits.
-fn numbers<const N: usize>(
+pub(super) fn numbers<const N: usize>(
     source: &str,
     span: Range<usize>,
 ) -> Result<[(Range<usize>, u32); N], Refusal> {
