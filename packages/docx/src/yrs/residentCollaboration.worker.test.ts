@@ -907,25 +907,28 @@ test('a merged section insert lays out and saves like the local edit with a head
   } finally { toA.off(); a.session.dispose(); b.session.dispose(); }
 }, TIMEOUT);
 
-test('a merged section delete lays out and saves like the local edit after joining', async () => {
-  const bytes = documentBytes('HeaderSeed');
-  const a = await open(9201, undefined, undefined, bytes);
-  let b: Replica | undefined;
-  try {
-    const at = { story: 'body', paraId: a.engine.paragraphs('body')[1]!.paraId, offset: 3 };
-    expect((await a.session.submit('insertSectionBreak', { type: 'nextPage', selection: { anchor: at, focus: at } }).ack).status).toBe('applied');
-    b = await open(9202, a.engine.encodeState(), undefined, bytes);
-    const before = await sectionView(a);
-    const [seed, closing] = a.engine.paragraphs('body');
-    const selection = { anchor: { story: 'body', paraId: seed!.paraId, offset: 2 }, focus: { story: 'body', paraId: closing!.paraId, offset: 1 } };
-    expect((await a.session.submit('deleteBackward', { selection }).ack).status).toBe('applied');
-    expect((await b.session.submit('applyRemoteUpdate', { update: remoteUpdate(b, a.engine) }, merge).ack).status).toBe('applied');
-    const deleted = await sectionView(a);
-    expect(deleted.sections).toHaveLength(before.sections.length - 1);
-    expect(await sectionView(b)).toEqual(deleted);
-    expect(projectedSections(b)).toEqual(projectedSections(a));
-  } finally { a.session.dispose(); b?.session.dispose(); }
-}, TIMEOUT);
+for (const [name, from, kept] of [['a merged section delete', 1, false], ["a merged delete into a section's last line", 0, true]] as const) {
+  test(`${name} lays out and saves like the local edit after joining`, async () => {
+    const bytes = documentBytes('HeaderSeed');
+    const a = await open(9201, undefined, undefined, bytes);
+    let b: Replica | undefined;
+    try {
+      const at = { story: 'body', paraId: a.engine.paragraphs('body')[1]!.paraId, offset: 3 };
+      expect((await a.session.submit('insertSectionBreak', { type: 'nextPage', selection: { anchor: at, focus: at } }).ack).status).toBe('applied');
+      b = await open(9202, a.engine.encodeState(), undefined, bytes);
+      const before = await sectionView(a);
+      const [first, last] = a.engine.paragraphs('body').slice(from);
+      const selection = { anchor: { story: 'body', paraId: first!.paraId, offset: 2 }, focus: { story: 'body', paraId: last!.paraId, offset: 1 } };
+      expect((await a.session.submit('deleteBackward', { selection }).ack).status).toBe('applied');
+      expect((await b.session.submit('applyRemoteUpdate', { update: remoteUpdate(b, a.engine) }, merge).ack).status).toBe('applied');
+      const deleted = await sectionView(a);
+      expect(deleted.sections).toHaveLength(before.sections.length - (kept ? 0 : 1));
+      expect(deleted.body).not.toBe(before.body);
+      expect(await sectionView(b)).toEqual(deleted);
+      expect(projectedSections(b)).toEqual(projectedSections(a));
+    } finally { a.session.dispose(); b?.session.dispose(); }
+  }, TIMEOUT);
+}
 
 test.todo('a local delete across a seeded section boundary must mark sectionsTouched for save parity with a merge', async () => {
   const bytes = documentBytes(undefined, `<w:p><w:r><w:t>Seed</w:t></w:r></w:p><w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/>${SMALL_PAGE}</w:sectPr></w:pPr>` +
