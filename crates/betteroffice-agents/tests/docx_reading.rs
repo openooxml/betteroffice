@@ -1,4 +1,4 @@
-use betteroffice_agents::docx::{Anchor, OutlineKind, OutlineOptions};
+use betteroffice_agents::docx::{Anchor, List, OutlineKind, OutlineOptions, ParagraphList};
 use betteroffice_agents::{
     DocxAgentDocument, GrepOptions, ReadFormat, ReadFrom, ReadOptions, open_docx,
 };
@@ -191,6 +191,71 @@ fn paragraphs_are_counted_in_their_own_story() {
     }
 }
 
+fn listed(doc: &DocxAgentDocument, options: serde_json::Value) -> ParagraphList {
+    match doc.list(&serde_json::from_value(options).unwrap()).unwrap() {
+        List::Paragraphs(list) => list,
+        List::Comments(_) => panic!("not the paragraphs"),
+    }
+}
+
+#[test]
+fn the_list_names_headings_sections_and_long_paragraphs() {
+    let long = format!("x{}", "😀".repeat(100));
+    let body = format!(
+        r#"<w:p w14:paraId="00000001"><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Costs</w:t></w:r></w:p>
+        <w:p w14:paraId="00000002"><w:pPr><w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="720" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:pPr><w:r><w:t>{long}</w:t></w:r></w:p>
+        <w:p w14:paraId="00000003"><w:r><w:t>After</w:t></w:r></w:p>"#
+    );
+    let doc = open(&body, &[]);
+    let list = listed(&doc, json!({ "limit": 2 }));
+    assert_eq!((list.total, list.next_offset), (3, Some(2)));
+    assert_eq!(list.items[0].heading_level, Some(2));
+    let second = &list.items[1];
+    assert_eq!((second.heading_level, second.length), (None, 201));
+    assert_eq!(second.text, format!("x{}", "😀".repeat(59)));
+    let ends = list.sections.items.iter().map(|one| {
+        let page = (one.orientation.as_str(), one.page_width, one.margins.top);
+        (
+            one.first_paragraph.as_deref(),
+            one.last_paragraph.as_deref(),
+            page,
+        )
+    });
+    assert_eq!(
+        ends.collect::<Vec<_>>(),
+        [
+            (
+                Some("00000001"),
+                Some("00000002"),
+                ("landscape", 15_840, 720)
+            ),
+            (
+                Some("00000003"),
+                Some("00000003"),
+                ("portrait", 12_240, 1440)
+            )
+        ]
+    );
+    let headings = listed(&doc, json!({ "headingsOnly": true, "sectionOffset": 1 }));
+    assert_eq!(
+        (headings.total, headings.items[0].reference.as_str()),
+        (1, "00000001")
+    );
+    assert_eq!(
+        (
+            headings.sections.items[0].number,
+            headings.sections.next_offset
+        ),
+        (2, None)
+    );
+    for (at, next) in [(0, Some(1)), (1, None)] {
+        let list = listed(&doc, json!({ "sectionOffset": at, "sectionLimit": 1 }));
+        let page = list.sections;
+        assert_eq!((page.items[0].number, page.items.len()), (at + 1, 1));
+        assert_eq!((page.total, page.next_offset), (2, next));
+    }
+}
+
 #[test]
 fn cells_are_found_as_they_stand_in_their_table() {
     let names = (1..=12).map(|row| (1..=12).map(move |column| format!("cell {row}.{column}")));
@@ -222,6 +287,38 @@ fn cells_are_found_as_they_stand_in_their_table() {
         .chain(names.flatten())
         .collect();
     assert_eq!(found, all);
+    let listed = [0, 100].map(|offset| listed(&doc, json!({ "offset": offset, "limit": 100 })));
+    let listed = listed.into_iter().flat_map(|page| page.items);
+    let listed = listed.map(|one| one.text).filter(|text| !text.is_empty());
+    assert_eq!(listed.collect::<Vec<_>>(), all);
+}
+
+#[test]
+fn a_line_joined_to_the_next_is_named_by_the_paragraph_it_reads_in() {
+    let gone = r#"<w:pPr><w:rPr><w:del w:id="7" w:author="Ann" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>"#;
+    let body = format!(
+        r#"<w:p w14:paraId="00000001">{gone}<w:commentRangeStart w:id="0"/><w:r><w:t>A</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p><w:p w14:paraId="00000002"><w:r><w:t>B</w:t></w:r></w:p>"#
+    );
+    let comments = format!(
+        r#"<w:comments {NS}><w:comment w:id="0" w:author="Ann"><w:p><w:r><w:t>Why?</w:t></w:r></w:p></w:comment></w:comments>"#
+    );
+    let doc = open(&body, &[("comments", &comments)]);
+    let list = listed(&doc, json!({}));
+    let joined = Some("00000002");
+    assert_eq!((list.total, list.items[0].text.as_str()), (1, "A\u{fffc}B"));
+    let section = &list.sections.items[0];
+    assert_eq!(
+        (
+            section.first_paragraph.as_deref(),
+            section.last_paragraph.as_deref()
+        ),
+        (joined, joined)
+    );
+    let comments = doc.list(&serde_json::from_value(json!({ "story": "comments" })).unwrap());
+    let List::Comments(comments) = comments.unwrap() else {
+        panic!("not the comments")
+    };
+    assert_eq!(comments.items[0].anchor.as_deref(), joined);
 }
 
 #[test]
@@ -618,6 +715,8 @@ fn markdown_keeps_a_lone_indented_item_and_a_body_without_paragraphs() {
         "1. Only\n"
     );
     assert_eq!(markdown(&doc), 1);
+    let item = &listed(&doc, json!({})).items[0];
+    assert_eq!(json!(item.list), json!({ "level": 1 }));
     let opaque = open(
         r#"<bofx:block xmlns:bofx="urn:fidelity" bofx:value="opaque"/>"#,
         &[],

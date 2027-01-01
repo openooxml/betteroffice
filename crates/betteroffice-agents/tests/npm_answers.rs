@@ -105,9 +105,17 @@ impl Beside {
 type Alone = (&'static [&'static str], &'static [&'static str]);
 
 const TABLE_IN_WORD: Alone = (
-    &["read.runs", "read.table"],
+    &[
+        "list.items.table",
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
+        "read.runs",
+        "read.table",
+    ],
     &[
         "grep.matches.anchor",
+        "list.items.anchor",
         "propose.changes.kind",
         "propose.stale",
         "propose.version",
@@ -117,9 +125,17 @@ const TABLE_IN_WORD: Alone = (
 );
 
 const WORD: Alone = (
-    &["read.runs", "read.table?"],
+    &[
+        "list.items.table?",
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
+        "read.runs",
+        "read.table?",
+    ],
     &[
         "grep.matches.anchor",
+        "list.items.anchor",
         "listProposals.stale",
         "listProposals.staleRefs",
         "propose refused.details?",
@@ -147,6 +163,9 @@ const EXCEL: Alone = (
         "outline.items.tables",
         "outline.metadataTruncated",
         "outline.nextNameOffset",
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
     ],
     &[
         "accept refused.details",
@@ -177,6 +196,9 @@ const POWERPOINT: Alone = (
         "outline.size",
         "outline.slides.nextShapeOffset",
         "outline.slides.shapes",
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
         "propose.changes.kind?",
         "review.changes.kind?",
     ],
@@ -185,6 +207,7 @@ const POWERPOINT: Alone = (
         "grep.matches.anchor",
         "grep.matches.contextStart",
         "grep.matches.end",
+        "list.items.anchor",
         "listProposals.staleRefs",
         "outline.slides.hasNotes",
         "outline.slides.hidden",
@@ -237,6 +260,17 @@ const WITHOUT_RESULTS_IN_EXCEL: Alone = (
     ],
 );
 
+const COMMENTS_IN_WORD: Alone = (&[], &[]);
+
+const COMMENTS_IN_POWERPOINT: Alone = (
+    &[
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
+    ],
+    &["list.items.anchor?"],
+);
+
 fn compare(format: &str, (only_npm, only_here): Alone, open: fn(&[u8]) -> Asked) {
     let own = Path::new(env!("CARGO_MANIFEST_DIR"));
     let held = std::fs::read(own.join(format!("tests/npm/{format}.json"))).unwrap();
@@ -276,6 +310,8 @@ fn word_file(file: &[u8]) -> Asked {
     Box::new(move |method, given| {
         let id = || given[0].as_str().unwrap();
         Ok(match method {
+            "overview" => json!(file.overview(&read(given, 0))?),
+            "list" => json!(file.list(&read(given, 0))?),
             "grep" => json!(file.grep(&read(given, 0))?),
             "read" => json!(file.read(id(), &read(given, 1))?),
             "propose" => json!(file.propose(read(given, 0))?),
@@ -294,7 +330,9 @@ fn excel_file(file: &[u8]) -> Asked {
     Box::new(move |method, given| {
         let id = || given[0].as_str().unwrap();
         Ok(match method {
+            "overview" => json!(file.overview()),
             "outline" => json!(file.outline(&read(given, 0))?),
+            "list" => json!(file.list(&read(given, 0))?),
             "grep" => json!(file.grep(&read(given, 0))?),
             "read" => json!(file.read(id(), &read(given, 1))?),
             "proposeCells" => json!(file.propose_cells(read(given, 0))?),
@@ -313,7 +351,9 @@ fn powerpoint_file(file: &[u8]) -> Asked {
     Box::new(move |method, given| {
         let id = || given[0].as_str().unwrap();
         Ok(match method {
+            "overview" => json!(file.overview()?),
             "outline" => json!(file.outline(&read(given, 0))?),
+            "list" => json!(file.list(&read(given, 0))?),
             "grep" => json!(file.grep(&read(given, 0))?),
             "read" => json!(file.read(id(), &read(given, 1))?),
             "propose" => json!(file.propose(read(given, 0))?),
@@ -338,6 +378,11 @@ fn word() {
 }
 
 #[test]
+fn comments_in_word() {
+    compare("docx-comments", COMMENTS_IN_WORD, word_file);
+}
+
+#[test]
 fn excel() {
     compare("xlsx", EXCEL, excel_file);
 }
@@ -355,4 +400,9 @@ fn a_workbook_without_results() {
 #[test]
 fn powerpoint() {
     compare("pptx", POWERPOINT, powerpoint_file);
+}
+
+#[test]
+fn comments_in_powerpoint() {
+    compare("pptx-comments", COMMENTS_IN_POWERPOINT, powerpoint_file);
 }

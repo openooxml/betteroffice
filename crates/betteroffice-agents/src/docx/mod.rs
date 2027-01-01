@@ -14,6 +14,7 @@ mod dry_run;
 mod edits;
 #[cfg(feature = "raster")]
 mod labels;
+mod list;
 #[cfg(feature = "raster")]
 mod names;
 mod proposals;
@@ -29,6 +30,7 @@ pub use dry_run::DryRun;
 pub use edits::*;
 #[cfg(feature = "raster")]
 pub use labels::*;
+pub use list::*;
 pub use proposals::*;
 pub use reading::*;
 

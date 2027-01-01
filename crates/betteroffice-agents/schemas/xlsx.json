@@ -1856,6 +1856,40 @@
     "type": "object"
    }
   },
+  "list": {
+   "examples": [
+    {},
+    {
+     "limit": 50,
+     "offset": 0,
+     "story": "Budget"
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "story": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
   "outline": {
    "examples": [
     {},
@@ -2324,5 +2358,5 @@
    }
   }
  },
- "version": "ad5afc0a3a95bd3f"
+ "version": "a0c592df8608f004"
 }
