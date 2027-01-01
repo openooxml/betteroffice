@@ -156,6 +156,17 @@ function locate(draft: YrsSession, parent: string, story: string): TableCell {
   return tableCells(parent, draft.storySegments(parent)).get(story) ?? notInTable();
 }
 
+/** Runs `change`, naming the lock when the table is in a content control whose content is locked. */
+function changeTable<T>(draft: YrsSession, change: () => T): T {
+  const { module } = boundEngine(draft, 'docx') ?? engines.get('docx');
+  try {
+    return change();
+  } catch (error) {
+    if (!module.yrs.isLockedContentRefusal(error)) throw error;
+    throw new DocumentToolError('PROTECTED_CONTENT', 'This table is in a content control whose content is locked.');
+  }
+}
+
 function covering(anchors: readonly TableCellAnchor[], row: number, column: number) {
   return anchors.find(anchor => anchor.row <= row && row < anchor.row + anchor.rowspan && anchor.column <= column && column < anchor.column + anchor.colspan);
 }
@@ -171,7 +182,7 @@ export function insertTableRow(draft: YrsSession, target: DocxParagraphTarget, p
   requireUnmergedRow(cell);
   const { story, tableIndex, columns, anchors, anchor } = cell;
   const templates = Array.from({ length: columns }, (_, column) => covering(anchors, anchor.row, column)?.story);
-  const receipt = draft.insertRow({ story, tableIndex, row: anchor.row, column: anchor.column }, position === 'before' ? 'above' : 'below');
+  const receipt = changeTable(draft, () => draft.insertRow({ story, tableIndex, row: anchor.row, column: anchor.column }, position === 'before' ? 'above' : 'below'));
   if (receipt.createdStoryIds.length !== texts.length) {
     throw new DocumentToolError('UNSUPPORTED_TARGET', 'A vertically merged cell crosses this row boundary. Insert next to another row.');
   }
@@ -246,7 +257,7 @@ export function deleteTableRow(draft: YrsSession, target: DocxParagraphTarget, p
   }
   const { story, tableIndex, anchor } = cell;
   const at = { story, tableIndex, row: anchor.row, column: anchor.column };
-  return draft.deleteRow({ anchor: at, head: at }).deletedTable;
+  return changeTable(draft, () => draft.deleteRow({ anchor: at, head: at })).deletedTable;
 }
 
 export function mergeCells(draft: YrsSession, from: DocxParagraphTarget, to: DocxParagraphTarget, parent: string) {
@@ -262,7 +273,7 @@ export function mergeCells(draft: YrsSession, from: DocxParagraphTarget, to: Doc
     throw new DocumentToolError('UNSUPPORTED_TARGET', 'This range cuts through a merged cell or a gap in the table. Choose corners that enclose whole cells.');
   }
   const at = (anchor: TableCellAnchor) => ({ story: first.story, tableIndex: first.tableIndex, row: anchor.row, column: anchor.column });
-  draft.mergeCells({ anchor: at(a), head: at(b) });
+  changeTable(draft, () => draft.mergeCells({ anchor: at(a), head: at(b) }));
   const story = inside[0].story;
   const paragraphs = draft.storySegments(story).filter((segment): segment is Pilcrow => segment.kind === 'pilcrow').map(({ paraId }) => ({ story, paraId }));
   return { rowSpan: bottom - top, colSpan: right - left, paragraphs };
