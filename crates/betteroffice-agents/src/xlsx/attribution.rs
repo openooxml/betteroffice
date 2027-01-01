@@ -548,9 +548,9 @@ impl Package {
             .collect())
     }
 
-    /// The id of `author` among the people of the workbook, who are added to them.
+    /// The id of `author` among the people of the workbook, who is added to them if nobody has
+    /// that name. A name alone does not make somebody the owner of an account.
     fn person(&mut self, main: &str, author: &str) -> Result<String> {
-        let id = identifier(&["person", author]);
         let relations = self.relations(main)?;
         let people = (relations.values()).find(|one| one.relationship_type.ends_with("/person"));
         let path = match people.and_then(|people| inside(main, people)) {
@@ -566,14 +566,27 @@ impl Package {
                 path
             }
         };
-        if !self.text(&path)?.unwrap_or_default().contains(&id) {
-            let name = escaped(author);
-            self.append(&path, "personList", |prefix| {
-                format!(
-                    r#"<{prefix}person displayName="{name}" id="{id}" userId="{name}" providerId="None"/>"#
-                )
-            })?;
+        let root = self.root(&path)?;
+        let people = || root.children_by_local_name("person");
+        let known = people().find(|person| {
+            let named = person.attribute(None, "displayName") == Some(author);
+            named && person.attribute(None, "providerId").unwrap_or("None") == "None"
+        });
+        let known = known.and_then(|person| person.attribute(None, "id").map(str::to_owned));
+        if let Some(known) = known {
+            return Ok(known);
         }
+        let others = (2..).map(|number: u32| identifier(&["person", author, &number.to_string()]));
+        let mut free = std::iter::once(identifier(&["person", author])).chain(others);
+        let taken =
+            |id: &String| people().any(|one| one.attribute(None, "id") == Some(id.as_str()));
+        let id = free.find(|id| !taken(id)).unwrap_or_default();
+        let name = escaped(author);
+        self.append(&path, "personList", |prefix| {
+            format!(
+                r#"<{prefix}person displayName="{name}" id="{id}" userId="{name}" providerId="None"/>"#
+            )
+        })?;
         Ok(id)
     }
 
