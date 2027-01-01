@@ -143,6 +143,7 @@ fn assert_stale(document: &mut DocxAgentDocument, id: &str, reference: &str) {
     let list = document.list_proposals().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].stale_refs, [reference]);
+    assert!(review.stale && list[0].stale);
     for error in [
         document.export(Some(id)).unwrap_err(),
         document.accept(id, &AcceptOptions::default()).unwrap_err(),
@@ -174,6 +175,7 @@ fn proposing_and_previewing_leave_the_document_unchanged() {
         serde_json::to_value(&proposed).unwrap(),
         json!({
             "id": "proposal1", "author": AUTHOR, "note": "", "status": "pending",
+            "version": version.to_string(), "stale": false,
             "changes": [{
                 "kind": "changed", "story": "body", "paragraph": 2, "ref": "1A000005",
                 "start": 13, "oldText": "", "newText": " more"

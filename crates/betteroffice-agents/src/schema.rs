@@ -240,7 +240,7 @@ mod tests {
             (excel, "compare", read::<CompareOptions>),
             (excel, "outline", read::<xlsx::OutlineOptions>),
             (excel, "grep", read::<GrepOptions>),
-            (excel, "read", read::<ReadOptions>),
+            (excel, "read", read::<xlsx::ReadOptions>),
             (excel, "readFrom", read::<xlsx::ReadFrom>),
             (excel, "check", read::<CheckRequest<xlsx::Anchor>>),
             (excel, "renderAround", read::<xlsx::RenderAround>),

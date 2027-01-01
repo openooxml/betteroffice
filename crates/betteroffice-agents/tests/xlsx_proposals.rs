@@ -1,9 +1,10 @@
 use betteroffice_agents::xlsx::{CellEdit, Proposal, ProposalStatus, ProposeCellsRequest};
 use betteroffice_agents::{XlsxAgentWorkbook, attach_xlsx, open_xlsx};
 use betteroffice_xlsx::{
-    CellRange, CellRef, CellValue, DefinedName, Op, Sheet, SheetId, Workbook, WorkbookModel,
+    Cell, CellRange, CellRef, CellValue, DefinedName, Op, Sheet, SheetId, Workbook, WorkbookModel,
 };
 use serde_json::json;
+use xlsx_model::Table;
 
 fn book() -> XlsxAgentWorkbook {
     let model = WorkbookModel {
@@ -38,6 +39,7 @@ fn export_preserves_history_and_proposals_and_matches_accept_with_recalculation(
     put(&mut book, "A1", "3");
     put(&mut book, "B1", "=A1*2");
     let before = book.export(None).unwrap();
+    let version = book.workbook().version().to_string();
     let wire = json!({
         "author": "Agent", "note": "Budget",
         "edits": [{ "sheet": "Data", "cell": "$a$1", "input": "5" }]
@@ -50,7 +52,7 @@ fn export_preserves_history_and_proposals_and_matches_accept_with_recalculation(
     assert_eq!(book.export(None).unwrap(), before);
     let wire = json!({
         "id": "proposal1", "author": "Agent", "note": "Budget", "status": "pending",
-        "staleRefs": [], "changes": [{
+        "version": version, "stale": false, "staleRefs": [], "changes": [{
             "ref": "sheet:0!A1", "sheet": "sheet:0", "a1": "A1",
             "before": {
                 "a1": "A1", "value": { "kind": "number", "value": 3.0 },
@@ -80,6 +82,163 @@ fn export_preserves_history_and_proposals_and_matches_accept_with_recalculation(
 }
 
 #[test]
+fn the_receipt_counts_the_sheets_and_cells_that_changed() {
+    let sheets = ["Data", "Sums", "Notes"].map(Sheet::new).to_vec();
+    let model = WorkbookModel {
+        sheets,
+        ..Default::default()
+    };
+    let mut book = attach_xlsx(Workbook::from_model(model).unwrap());
+    let inputs = [(0, "B1", "=A1*2"), (1, "A1", "=Data!A1+1"), (2, "A1", "7")];
+    for (sheet, at, input) in inputs {
+        let at = CellRef::parse_a1(at).unwrap();
+        book.workbook_mut()
+            .edit_cell(SheetId(sheet), at, input, Default::default())
+            .unwrap();
+    }
+    let mut edit = request("A1", "5");
+    edit.edits.extend(request("A1", "7").edits);
+    edit.edits[1].sheet = "Notes".into();
+    let id = book.propose_cells(edit.clone()).unwrap().id;
+    let accepted = book.accept(&id).unwrap();
+    let version = book.workbook().version().to_string();
+    assert_ne!(version, book.review(&id).unwrap().version);
+    assert_eq!(
+        serde_json::to_value(&accepted).unwrap(),
+        json!({
+            "id": id, "status": "accepted", "changes": 2, "receipt": {
+                "applied": true, "version": version, "changedSheets": 2,
+                "calculation": {
+                    "changedCells": 2, "cycleCells": 0, "limitedCells": 0, "truncated": false
+                }
+            }
+        })
+    );
+    let id = book.propose_cells(edit).unwrap().id;
+    let receipt = book.accept(&id).unwrap().receipt;
+    assert_eq!((receipt.applied, receipt.changed_sheets), (false, 0));
+    assert_eq!(receipt.version, version);
+}
+
+#[test]
+fn listing_follows_the_sheets_through_their_names() {
+    let sheets = ["Data", "Other"].map(Sheet::new).to_vec();
+    let model = WorkbookModel {
+        sheets,
+        ..Default::default()
+    };
+    let mut book = attach_xlsx(Workbook::from_model(model).unwrap());
+    let rename = |book: &mut XlsxAgentWorkbook, sheet, name: &str| {
+        let op = Op::RenameSheet {
+            sheet: SheetId(sheet),
+            name: name.into(),
+        };
+        book.workbook_mut()
+            .apply_ops(vec![op], Default::default())
+            .unwrap();
+    };
+    rename(&mut book, 0, "Archive");
+    assert!(book.list_proposals().unwrap().is_empty());
+    rename(&mut book, 1, "Data");
+    let mut edit = request("A1", "1");
+    edit.edits[0].sheet = "sheet:0".into();
+    assert_eq!(book.propose_cells(edit).unwrap_err().code, "UNKNOWN_SHEET");
+}
+
+#[test]
+fn the_list_finds_what_the_review_finds() {
+    let mut book = book();
+    put(&mut book, "A1", "1");
+    let moved = book.propose_cells(request("C1", "=A1*2")).unwrap().id;
+    let other = book.propose_cells(request("D1", "7")).unwrap().id;
+    let stale = |book: &XlsxAgentWorkbook| {
+        let listed = book.list_proposals().unwrap();
+        for one in &listed {
+            let review = book.review(&one.id).unwrap();
+            assert_eq!(
+                (one.stale, &one.stale_refs),
+                (review.stale, &review.stale_refs)
+            );
+        }
+        listed.iter().map(|one| one.stale).collect::<Vec<_>>()
+    };
+    assert_eq!(stale(&book), [false, false]);
+    put(&mut book, "A1", "3");
+    assert_eq!(stale(&book), [true, false]);
+    assert_eq!(book.accept(&moved).unwrap_err().code, "STALE_TARGET");
+    book.accept(&other).unwrap();
+    assert_eq!(stale(&book), [true, false]);
+}
+
+#[test]
+fn a_new_name_of_a_column_changes_the_sheets_whose_formulas_name_it() {
+    let sheets = ["Data", "Sums", "Notes"].map(Sheet::new).to_vec();
+    let table = Table {
+        name: "Table1".into(),
+        sheet: SheetId(0),
+        range: CellRange::new(CellRef::new(0, 0), CellRef::new(2, 0)),
+        header_rows: 1,
+        totals_rows: 0,
+        columns: vec!["Status".into()],
+        style: Vec::new(),
+        created: Some(Default::default()),
+    };
+    let model = WorkbookModel {
+        sheets,
+        tables: vec![table],
+        ..Default::default()
+    };
+    let mut book = attach_xlsx(Workbook::from_model(model).unwrap());
+    let inputs = [
+        (0, "A1", "Status"),
+        (0, "A2", "open"),
+        (1, "A1", "=COUNTA(Table1[Status])"),
+        (2, "A1", "=LEN(\"[Status]\")"),
+    ];
+    for (sheet, at, input) in inputs {
+        let at = CellRef::parse_a1(at).unwrap();
+        book.workbook_mut()
+            .edit_cell(SheetId(sheet), at, input, Default::default())
+            .unwrap();
+    }
+    let id = book.propose_cells(request("A1", "State")).unwrap().id;
+    let receipt = book.accept(&id).unwrap().receipt;
+    let formula = book.workbook().sheet(SheetId(1)).unwrap();
+    let formula = formula.cell(CellRef::new(0, 0)).unwrap().formula.clone();
+    assert_eq!(formula.as_deref(), Some("COUNTA(Table1[State])"));
+    assert_eq!(
+        (receipt.changed_sheets, receipt.calculation.changed_cells),
+        (2, 0)
+    );
+}
+
+#[test]
+fn the_receipt_stops_counting_cells_where_the_npm_package_does() {
+    for (rows, counted, truncated) in [(10_000, 10_000, false), (10_001, 10_000, true)] {
+        let mut sheet = Sheet::new("Data");
+        for row in 0..rows {
+            let cell = Cell {
+                formula: Some("$A$1".into()),
+                ..Default::default()
+            };
+            sheet.set_cell(CellRef::new(row, 1), cell);
+        }
+        let model = WorkbookModel {
+            sheets: vec![sheet],
+            ..Default::default()
+        };
+        let mut book = attach_xlsx(Workbook::from_model(model).unwrap());
+        put(&mut book, "A1", "1");
+        let id = book.propose_cells(request("A1", "2")).unwrap().id;
+        let calculation = book.accept(&id).unwrap().receipt.calculation;
+        assert_eq!(
+            (calculation.changed_cells, calculation.truncated),
+            (counted, truncated)
+        );
+    }
+}
+
+#[test]
 fn renamed_sheets_use_the_current_catalog_and_stale_cells_keep_their_refs() {
     let mut book = book();
     let id = book.propose_cells(request("A1", "1")).unwrap().id;
@@ -103,6 +262,8 @@ fn renamed_sheets_use_the_current_catalog_and_stale_cells_keep_their_refs() {
     let refs = ["sheet:1!A1"];
     assert_eq!(book.review(&id).unwrap().stale_refs, refs);
     assert_eq!(book.list_proposals().unwrap()[0].stale_refs, refs);
+    assert!(book.review(&id).unwrap().stale);
+    assert!(book.list_proposals().unwrap()[0].stale);
     for failure in [
         book.export(Some(&id)).unwrap_err(),
         book.accept(&id).unwrap_err(),
