@@ -6349,17 +6349,24 @@ impl EditingDoc {
                         let (_, now) = live_units.get(key)?;
                         Some(now.segments.is_some() && breaks::opens(was) && !breaks::opens(now))
                     };
-                    let lost_its_breaks = |ordinal: u32| {
-                        let gone = spliced.breaks.as_ref().map_or_else(
-                            || usize::from(opens_no_more(ordinal) == Some(true)),
-                            |told| {
-                                let gone = told.lines.iter().filter(|(at, ..)| *at == ordinal);
-                                gone.map(|(_, gone, _)| gone.len()).sum()
-                            },
-                        );
-                        source_paragraph(ordinal)
-                            .and_then(docx_parse::serializer::breaks_of_line)
-                            .is_some_and(|(breaks, _)| gone > 0 && breaks.len() == gone)
+                    // Whether each break of a line that a join left in it closes the joined line too.
+                    let breaks_close = |ordinal: u32| {
+                        let breaks_of_line = docx_parse::serializer::breaks_of_line;
+                        let (breaks, _) = source_paragraph(ordinal).and_then(breaks_of_line)?;
+                        let Some(told) = &spliced.breaks else {
+                            return Some(breaks.len() == 1 && opens_no_more(ordinal)?);
+                        };
+                        let gone = told.lines.iter().filter(|(at, ..)| *at == ordinal);
+                        let gone: Vec<u32> = gone.flat_map(|(_, gone, _)| gone.clone()).collect();
+                        let left = (0u32..).zip(breaks).filter(|(at, _)| !gone.contains(at));
+                        let left: Vec<bool> = left.map(|(_, of)| of.closes).collect();
+                        let key = part.backed.get(&ordinal)?.first()?;
+                        let (_, now) = live_units.get(key.as_str())?;
+                        let width = inline_width(now.segments.as_deref()?);
+                        let stand = plan.break_places.iter().flatten();
+                        let stand = stand.filter(|(kind, line, _)| *kind != "opens" && line == key);
+                        let stand: Vec<bool> = stand.map(|(.., [at, ..])| *at == width).collect();
+                        Some(left.len() == stand.len() && left.iter().chain(&stand).all(|at| *at))
                     };
                     // Why each such line cannot be written from the source of the one in front.
                     let mut refused = HashMap::new();
@@ -6368,12 +6375,12 @@ impl EditingDoc {
                         .iter()
                         .flat_map(|&ordinal| {
                             // Nothing is told of the breaks in the source of the one in front, and
-                            // that source has none of this one.
+                            // of this one it gets those that close it.
                             let front = front_of(ordinal).filter(|front| {
                                 let holds = |at| source_paragraph(at).is_none_or(holds_break);
                                 !written_anew.contains(&ordinal)
                                     && !holds(front.ordinal)
-                                    && (!holds(ordinal) || lost_its_breaks(ordinal))
+                                    && (!holds(ordinal) || breaks_close(ordinal) == Some(true))
                                     && took_hidden(ordinal, Some(front.ordinal)) != Some(true)
                             });
                             let front = front.map(|front| (ordinal, None, Some(front)));

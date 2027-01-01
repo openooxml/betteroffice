@@ -2757,6 +2757,9 @@ impl StoryParts<'_> {
                 patched.insert(*at, line);
             }
         }
+        if let (Some(source), Some(told), false) = (source, &part.breaks, fronts.is_empty()) {
+            super::splice::close_with_own_breaks(source, &told.lines, &fronts, &mut patched);
+        }
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
             let mut part = part.clone();

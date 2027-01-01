@@ -324,6 +324,42 @@ pub(super) fn line_with_told_breaks(line: &str, (_, gone, ahead): &ToldBreaks) -
     source_with_told_breaks(line, &[(0, gone.clone(), ahead.clone())])
 }
 
+/// Gives each of the `patched` paragraphs that is written from the one in front of it, as `fronts`
+/// says, the breaks that close it in `source`, but for those `told` names as gone. One that has
+/// another break there too is written from the model.
+pub(super) fn close_with_own_breaks(
+    source: &str,
+    told: &[ToldBreaks],
+    fronts: &BTreeMap<u32, u32>,
+    patched: &mut BTreeMap<u32, String>,
+) {
+    let occurrences = paragraph_occurrences(source).unwrap_or_default();
+    for joined in fronts.keys() {
+        let Some(line) = patched.remove(joined) else {
+            continue;
+        };
+        let gone = told.iter().filter(|(at, ..)| at == joined);
+        let gone: Vec<u32> = gone.flat_map(|(_, gone, _)| gone.clone()).collect();
+        let closed = || {
+            let span = paragraph_span(source, occurrences.get(*joined as usize)?)?;
+            let (breaks, _) = breaks_of_line(&source[span])?;
+            let left = (0u32..).zip(breaks).filter(|(at, _)| !gone.contains(at));
+            let runs = left.map(|(_, of)| of.closes.then(|| break_run(of.page)));
+            let runs = runs.collect::<Option<String>>()?;
+            Some(format!("{}{runs}</w:p>", line.strip_suffix("</w:p>")?))
+        };
+        if let Some(line) = closed() {
+            patched.insert(*joined, line);
+        }
+    }
+}
+
+/// A run that holds nothing but a page break, or a column break.
+fn break_run(page: bool) -> String {
+    let kind = if page { "page" } else { "column" };
+    format!("<w:r><w:br w:type=\"{kind}\"/></w:r>")
+}
+
 /// `source` without the breaks that `told` names as gone from a paragraph, by their number in it,
 /// and with new ones in front of its content, each a page break or not. Nothing else of the
 /// paragraph changes. `None` when one does not stand where it is said to.
@@ -348,11 +384,7 @@ fn source_with_told_breaks(source: &str, told: &[ToldBreaks]) -> Option<String> 
             continue;
         }
         let at = content_start(paragraph)?;
-        let runs = ahead.iter().map(|page| {
-            let kind = if *page { "page" } else { "column" };
-            format!("<w:r><w:br w:type=\"{kind}\"/></w:r>")
-        });
-        let runs: String = runs.collect();
+        let runs: String = ahead.iter().map(|page| break_run(*page)).collect();
         let content = if at.is_empty() {
             runs
         } else {

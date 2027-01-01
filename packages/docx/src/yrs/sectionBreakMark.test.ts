@@ -590,6 +590,38 @@ for (const closing of ['', 'Second']) for (const one of [true, false]) {
   }, 30_000);
 }
 
+/** What a line can hold that only its source tells. */
+const ONLY_SOURCE = {
+  'a text effect': [`<w:r><w:rPr><w14:glow w14:rad="63500"><w14:srgbClr w14:val="FF0000"/></w14:glow></w:rPr><w:t>Front</w:t></w:r>`, '<w14:glow '],
+  'words the editor does not show': [`<w14:conflictIns w:id="5" w:author="Ada"><w:r><w:t>Hid</w:t></w:r></w14:conflictIns>${text('Front')}`, '>Hid<'],
+  'custom XML': [`<w:customXml w:uri="urn:x" w:element="name">${text('Front')}</w:customXml>`, '<w:customXml '],
+} as const;
+const BREAK = (kind: string) => `<w:r><w:br w:type="${kind}"/></w:r>`;
+for (const [name, [front, kept]] of Object.entries(ONLY_SOURCE))
+for (const [end, closing, breaks] of [['words and a page break', text('Second') + BREAK('page'), ['page']], ['a page break alone', BREAK('page'), ['page']], ['words and a column break', text('Second') + BREAK('column'), ['column']], ['words and two breaks', text('Second') + BREAK('page') + BREAK('column'), ['page', 'column']]] as const)
+for (const act of ['', 'a letter typed in front', 'a letter typed behind', 'the first break deleted'] as const) for (const one of [true, false]) {
+  (one ? test : shared)(`${name} stays in a line joined with a section's last line that ends in ${end}${act && `, ${act}`}, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), closing));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.mergeParagraphs('body', '10000005');
+      const words = `Front${closing.includes('Second') ? 'Second' : ''}`;
+      if (act === 'a letter typed in front') session.insertText(at(0), 'x');
+      if (act === 'a letter typed behind') session.insertText(at(words.length), 'x');
+      if (act === 'the first break deleted') session.deleteRange({ story: 'body', start: at(0, '10000003'), end: at(1, '10000003') });
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      const line = saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!;
+      expect(line).toContain(kept);
+      expect(line.replaceAll(/<[^>]*>/g, '').replace('Hid', '')).toBe(act === 'a letter typed in front' ? `x${words}` : act === 'a letter typed behind' ? `${words}x` : words);
+      const left = act === 'the first break deleted' ? breaks.slice(1) : breaks;
+      expect([...saved.matchAll(/w:type="(page|column)"/g)].map(([, kind]) => kind!)).toEqual([...left]);
+      expect([...line.slice(line.lastIndexOf('</w:t>')).matchAll(/w:type="(page|column)"/g)].map(([, kind]) => kind!)).toEqual([...left]);
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
 const INSERTED = (inner: string) => `<w:ins w:id="71" w:author="Ada" w:date="2026-01-01T00:00:00Z">${inner}</w:ins>`;
 /** Suggestions that a document with others does not show. */
 const SUGGESTED = {
