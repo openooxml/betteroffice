@@ -307,6 +307,10 @@ export type ResidentEngineSession = Pick<
   revisionIdsAt(at: YrsLoc): string[];
   /** @internal */
   paragraphIdentities(): DocxParagraphIdentitySnapshot;
+  /** @internal Marks Word paragraph ids as saved, as a save does. */
+  recordSavedParagraphIds(saved: readonly (readonly [owner: string, paraId: string])[]): void;
+  /** @internal How many steps can be undone, one after the other. */
+  undoSteps(): number;
   /** @internal */
   exportStructuredWithPagesJson(options: DocxPageExportOptions, currentRequest: string): string;
   /** The region layout of only as much of the body as fills `pages` pages. */
@@ -1141,6 +1145,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       return changed;
     },
     canUndo: () => session.can_undo(),
+    undoSteps: () => session.undo_steps(),
     canRedo: () => session.can_redo(),
     insertText: (at, text, author) => applyCommandMutation(at.story, () => JSON.parse(author
       ? session.insert_text(at.story, at.paraId, at.offset, text, author.name, author.date)
@@ -1247,6 +1252,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     paragraphIdentities: () =>
       JSON.parse(session.paragraph_identities()) as DocxParagraphIdentitySnapshot,
+    recordSavedParagraphIds: (saved) => { session.record_saved_paragraph_ids(JSON.stringify(saved)); },
     readStories: (request) =>
       JSON.parse(session.read_stories_json(JSON.stringify(request))) as DocxReadStoriesResult,
     listStories: () => JSON.parse(session.list_stories_json()) as DocxListStoriesResult,

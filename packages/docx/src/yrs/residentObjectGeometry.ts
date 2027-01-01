@@ -150,33 +150,24 @@ interface ObjectTarget {
   story: string;
 }
 
-interface ObjectRegistry { targets: Map<string, ObjectTarget>; identities: Map<string, string> }
-const registries = new WeakMap<ResidentEngineSession, ObjectRegistry>();
-
-export function resetResidentObjectHandles(engine: ResidentEngineSession): void {
-  registries.set(engine, { targets: new Map(), identities: new Map() });
-}
-
-function registry(engine: ResidentEngineSession): ObjectRegistry {
-  let value = registries.get(engine);
-  if (!value) { value = { targets: new Map(), identities: new Map() }; registries.set(engine, value); }
-  return value;
-}
-
 function identity(position: YrsStickyPosition): string {
   return JSON.stringify([position.story, Array.from(position.encoded)]);
 }
 
-function issue(engine: ResidentEngineSession, kind: ObjectTarget['kind'], at: YrsLoc, identityAt = at): string {
-  const position = engine.encodeStickyPosition(identityAt);
-  const entries = registry(engine);
-  const key = JSON.stringify([kind, at.story, identity(position), kind === 'text' ? at.paraId : null]);
-  const existing = entries.identities.get(key);
-  if (existing) return existing;
-  const handle = crypto.randomUUID();
-  entries.targets.set(handle, { kind, position, paraId: at.paraId, story: at.story });
-  entries.identities.set(key, handle);
-  return handle;
+/** The handle of an object says where it is, so a worker that takes over from a lost one reads the handles that one gave out. */
+export function objectHandle(engine: ResidentEngineSession, kind: ObjectTarget['kind'], at: YrsLoc, identityAt = at): string {
+  const { story, encoded } = engine.encodeStickyPosition(identityAt);
+  return JSON.stringify([kind, at.story, kind === 'text' ? at.paraId : '', story, ...encoded]);
+}
+
+function handleTarget(handle: string): ObjectTarget | null {
+  let parts: unknown;
+  try { parts = JSON.parse(handle); } catch { return null; }
+  if (!Array.isArray(parts) || parts.length < 5) return null;
+  const [kind, story, paraId, at, ...encoded] = parts as unknown[];
+  if ((kind !== 'text' && kind !== 'cell' && kind !== 'image') || typeof story !== 'string' || typeof paraId !== 'string' || typeof at !== 'string' ||
+    !encoded.every(byte => Number.isInteger(byte) && Number(byte) >= 0 && Number(byte) < 256)) return null;
+  return { kind, story, paraId, position: { story: at, encoded: Uint8Array.from(encoded as number[]) } };
 }
 
 const projections = new WeakMap<ResidentEngineSession, { version: string; roots: Map<string, ReturnType<typeof createYrsPositionProjection>> }>();
@@ -205,7 +196,7 @@ function resolveCell(engine: ResidentEngineSession, story: string): { at: YrsLoc
 }
 
 export function resolveResidentObject(engine: ResidentEngineSession, handle: string): (YrsLoc & { kind: ObjectTarget['kind']; cell?: YrsCellLoc }) | null {
-  const target = registry(engine).targets.get(handle);
+  const target = handleTarget(handle);
   if (!target) return null;
   if (!engine.geometryReader.hasStory(target.story) || !engine.geometryReader.hasStory(target.position.story)) return null;
   if (target.kind !== 'image') {
@@ -396,7 +387,7 @@ export async function readResidentFrameGeometry(
       const key = `${table.from}:${cell.row}:${gridColumn(cell)}`;
       const boxes = cellGeometry.get(key) ?? [];
       if (boxes.length) objects.push({ kind: 'cell', story: cell.story,
-        handle: issue(engine, 'cell', { story: cell.story, paraId: cell.paraId, offset: 0 }, table.at), rects: boxes,
+        handle: objectHandle(engine, 'cell', { story: cell.story, paraId: cell.paraId, offset: 0 }, table.at), rects: boxes,
         cell: Object.assign(residentCellPlacement(table, cell, !estimated.has(key)),
           (cell as GridCell).gridColumn === undefined ? {} : { grid: { column: gridColumn(cell), columns: gridColumns.get(table)! } },
           directionOf(table)) });
@@ -430,14 +421,14 @@ export async function readResidentFrameGeometry(
         const image = root === 'body' || prefix === 'hf'
           ? findImagePrimitiveByDocPos(frame.displayList, position, prefix === 'hf' ? 'header' : 'body', id)
             ?? (prefix === 'hf' ? findImagePrimitiveByDocPos(frame.displayList, position, 'footer', id) : null) : null;
-        if (image) objects.push({ kind: 'image', story, handle: issue(engine, 'image', at),
+        if (image) objects.push({ kind: 'image', story, handle: objectHandle(engine, 'image', at),
           rects: [{ pageIndex: image.pageIndex, x: image.primitive.x, y: image.primitive.y, width: image.primitive.w,
             height: image.primitive.h, pageId: frame.pages[image.pageIndex]!.pageId.toString() }],
           ...imagePlacement(segment.payload), ...(embedSelected(selection, at) ? { selected: true } : {}), paintOrder: paintOrders.get(image.primitive), ...(story !== root ? { nested: true } : {}) });
       }
       const boxes = rects(index);
       if (boxes.length) objects.push({ kind: 'text', story,
-        handle: issue(engine, 'text', { story, paraId, offset: 0 }, { story, paraId, offset: paragraph.length }), rects: boxes });
+        handle: objectHandle(engine, 'text', { story, paraId, offset: 0 }, { story, paraId, offset: paragraph.length }), rects: boxes });
     }
   }
   return { version: engine.proposalEngine.version(), frameEpoch: frame.frameEpoch, layoutRevision,

@@ -591,6 +591,11 @@ impl DocUndoManager {
         self.inner.can_undo()
     }
 
+    /// How many steps can be undone, one after the other.
+    pub fn undo_steps(&self) -> usize {
+        self.inner.undo_stack().len()
+    }
+
     pub fn can_redo(&self) -> bool {
         self.inner.can_redo()
     }
@@ -970,6 +975,13 @@ impl UndoSession {
             .borrow()
             .as_ref()
             .is_some_and(DocUndoManager::can_undo)
+    }
+
+    pub fn undo_steps(&self) -> usize {
+        self.manager
+            .borrow()
+            .as_ref()
+            .map_or(0, DocUndoManager::undo_steps)
     }
 
     pub fn can_redo(&self) -> bool {

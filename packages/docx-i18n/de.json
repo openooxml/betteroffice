@@ -606,6 +606,7 @@
     "failedToLoad": "Dokument konnte nicht geladen werden",
     "failedToLoadDescription": "Die Datei ist möglicherweise beschädigt oder verwendet etwas, das dieser Editor noch nicht lesen kann.",
     "recoveryFailedDescription": "Der Editor wurde beendet und konnte Ihre letzten Änderungen nicht wiederherstellen. Die Datei selbst ist unbeschädigt.",
+    "changesNotRestored": "Der Editor wurde neu gestartet. Einige Ihrer letzten Änderungen konnten nicht wiederhergestellt werden.",
     "failedToLoadDamaged": "Die Datei ist beschädigt oder kein vollständiges Word-Dokument.",
     "failedToLoadUnsupported": "Dieses Dokument enthält etwas, das dieser Editor noch nicht lesen kann.",
     "editorUnavailable": "Der Editor konnte nicht geladen werden",

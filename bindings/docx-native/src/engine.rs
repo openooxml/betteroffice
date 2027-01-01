@@ -4329,6 +4329,12 @@ impl EditSession {
         Ok(self.document(env)?.undo_capture_mode())
     }
 
+    #[napi(catch_unwind, js_name = "undo_steps")]
+    pub fn undo_steps(&self, env: Env) -> Result<u32> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.undo_steps())
+    }
+
     #[napi(catch_unwind, js_name = "undo")]
     pub fn undo(&self, env: Env) -> Result<bool> {
         let _call = EngineCall::new(env);
