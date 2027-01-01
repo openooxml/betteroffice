@@ -26,7 +26,7 @@ fn request(cell: &str, input: &str) -> ProposeCellsRequest {
         author: "Agent".into(),
         note: Some("Budget".into()),
         edits: vec![CellEdit {
-            sheet: "Data".into(),
+            sheet: Some("Data".into()),
             cell: cell.into(),
             input: input.into(),
         }],
@@ -51,7 +51,7 @@ fn export_preserves_history_and_proposals_and_matches_accept_with_recalculation(
         .unwrap();
     assert_eq!(book.export(None).unwrap(), before);
     let wire = json!({
-        "id": "proposal1", "author": "Agent", "note": "Budget", "status": "pending",
+        "id": p.id, "author": "Agent", "note": "Budget", "status": "pending",
         "version": version, "stale": false, "staleRefs": [], "changes": [{
             "ref": "sheet:0!A1", "sheet": "sheet:0", "a1": "A1",
             "before": {
@@ -98,7 +98,7 @@ fn the_receipt_counts_the_sheets_and_cells_that_changed() {
     }
     let mut edit = request("A1", "5");
     edit.edits.extend(request("A1", "7").edits);
-    edit.edits[1].sheet = "Notes".into();
+    edit.edits[1].sheet = Some("Notes".into());
     let id = book.propose_cells(edit.clone()).unwrap().id;
     let accepted = book.accept(&id).unwrap();
     let version = book.workbook().version().to_string();
@@ -141,7 +141,7 @@ fn listing_follows_the_sheets_through_their_names() {
     assert!(book.list_proposals().unwrap().is_empty());
     rename(&mut book, 1, "Data");
     let mut edit = request("A1", "1");
-    edit.edits[0].sheet = "sheet:0".into();
+    edit.edits[0].sheet = Some("sheet:0".into());
     assert_eq!(book.propose_cells(edit).unwrap_err().code, "UNKNOWN_SHEET");
 }
 
@@ -239,6 +239,67 @@ fn the_receipt_stops_counting_cells_where_the_npm_package_does() {
 }
 
 #[test]
+fn a_cell_that_reading_named_is_edited_until_the_workbook_changes() {
+    let mut book = book();
+    put(&mut book, "B2", "3");
+    put(&mut book, "C2", "=B2*2");
+    let named = |cell: &str| {
+        let edit = json!({ "cell": cell, "input": "5" });
+        serde_json::from_value::<ProposeCellsRequest>(json!({ "author": "Agent", "edits": [edit] }))
+            .unwrap()
+    };
+    let query = json!({ "query": "6" });
+    let found = book.grep(&serde_json::from_value(query).unwrap()).unwrap();
+    let found = &found.matches[0];
+    let read = book.read(&found.reference, &Default::default()).unwrap();
+    for cell in [&found.cell, &read.cell] {
+        let change = &book.propose_cells(named(cell)).unwrap().changes[0];
+        assert_eq!(
+            (change.reference.as_str(), &*change.input),
+            ("sheet:0!C2", "5")
+        );
+    }
+    let other = attach_xlsx(Workbook::from_model(book.workbook().model().clone()).unwrap());
+    let other = other.read("sheet:0!C2", &Default::default()).unwrap().cell;
+    for cell in [other.as_str(), "C2", "sheet:0!C2", ""] {
+        let error = book.propose_cells(named(cell)).unwrap_err();
+        assert_eq!(error.code, "UNKNOWN_CELL");
+        assert_eq!(error.details, Some(json!({ "pointer": "/edits/0/cell" })));
+    }
+    put(&mut book, "A1", "1");
+    let error = book.propose_cells(named(&found.cell)).unwrap_err();
+    assert_eq!(error.code, "STALE_TARGET");
+    let again = book.read("sheet:0!C2", &Default::default()).unwrap().cell;
+    let id = book.propose_cells(named(&again)).unwrap().id;
+    book.accept(&id).unwrap();
+    let read = book.read("sheet:0!C2", &Default::default()).unwrap();
+    assert_eq!((read.display_text.as_str(), read.formula), ("5", None));
+}
+
+#[test]
+fn a_file_without_results_is_read_and_saved_with_them() {
+    let source = include_bytes!("npm/order.xlsx");
+    let total = |book: &Workbook| {
+        let sheet = book.sheet(SheetId(0)).unwrap();
+        sheet
+            .cell(CellRef::parse_a1("D4").unwrap())
+            .unwrap()
+            .value
+            .clone()
+    };
+    let number = |value| CellValue::Number { value };
+    assert_eq!(total(&Workbook::open(source).unwrap()), CellValue::Empty);
+    let mut book = open_xlsx(source).unwrap();
+    assert_eq!(total(book.workbook()), number(838.0));
+    let mut edit = request("B3", "250");
+    edit.edits[0].sheet = Some("Sheet".into());
+    let id = book.propose_cells(edit).unwrap().id;
+    book.accept(&id).unwrap();
+    let saved = Workbook::open(&book.export(None).unwrap()).unwrap();
+    assert_eq!(total(&saved), number(858.0));
+}
+
+#[test]
 fn renamed_sheets_use_the_current_catalog_and_stale_cells_keep_their_refs() {
     let mut book = book();
     let id = book.propose_cells(request("A1", "1")).unwrap().id;
@@ -253,10 +314,10 @@ fn renamed_sheets_use_the_current_catalog_and_stale_cells_keep_their_refs() {
     assert!(book.list_proposals().unwrap()[0].stale_refs.is_empty());
     assert_eq!(book.review(&id).unwrap().changes[0].sheet, "sheet:1");
     let mut edit = request("B1", "9");
-    edit.edits[0].sheet = "sheet:0".into();
+    edit.edits[0].sheet = Some("sheet:0".into());
     let error = book.propose_cells(edit.clone()).unwrap_err();
     assert_eq!(error.code, "UNKNOWN_SHEET");
-    edit.edits[0].sheet = "sheet:1".into();
+    edit.edits[0].sheet = Some("sheet:1".into());
     book.propose_cells(edit).unwrap();
     put(&mut book, "A1", "3");
     let refs = ["sheet:1!A1"];
@@ -340,7 +401,7 @@ fn a_removed_sheet_leaves_the_cells_of_the_next_one_alone() {
     let mut book = attach_xlsx(Workbook::from_model(model).unwrap());
     let mut edit = request("A1", "1");
     edit.edits.extend(request("A1", "2").edits);
-    edit.edits[1].sheet = "Other".into();
+    edit.edits[1].sheet = Some("Other".into());
     let id = book.propose_cells(edit).unwrap().id;
     book.workbook_mut()
         .apply_ops(vec![Op::RemoveSheet { index: 0 }], Default::default())
@@ -400,7 +461,7 @@ fn export_keeps_the_charts_of_an_opened_file() {
     let source = include_bytes!("../../../packages/xlsx/test-fixtures/charts.xlsx");
     let mut book = open_xlsx(source).unwrap();
     let mut edit = request("B2", "42");
-    edit.edits[0].sheet = "sheet:0".into();
+    edit.edits[0].sheet = Some("sheet:0".into());
     let id = book.propose_cells(edit).unwrap().id;
     let bytes = book.export(Some(&id)).unwrap();
     let paths = |bytes: &[u8]| {
@@ -442,7 +503,7 @@ fn refused_edits_never_reach_the_pending_list() {
     }
     let mut repeated = request("$a1", "1");
     repeated.edits.push(CellEdit {
-        sheet: "sheet:0".into(),
+        sheet: Some("sheet:0".into()),
         cell: "A$1".into(),
         input: "2".into(),
     });
@@ -451,7 +512,7 @@ fn refused_edits_never_reach_the_pending_list() {
     assert!(book.workbook().proposals().is_empty());
     assert!(book.list_proposals().unwrap().is_empty());
     let first = book.propose_cells(request("A1", "1")).unwrap();
-    assert_eq!(first.id, "proposal1");
+    assert!(first.id.ends_with(":proposal1"));
 }
 
 #[test]
@@ -508,25 +569,57 @@ fn externally_removed_proposals_are_closed() {
 }
 
 #[test]
+fn what_one_workbook_names_is_unknown_in_another() {
+    let (mut one, mut other) = (book(), book());
+    for book in [&mut one, &mut other] {
+        put(book, "A1", "3");
+        put(book, "B1", "3");
+    }
+    let mine = one.propose_cells(request("A1", "5")).unwrap().id;
+    let foreign = other.propose_cells(request("B1", "7")).unwrap().id;
+    let refused = [
+        one.review(&foreign).unwrap_err(),
+        one.accept(&foreign).unwrap_err(),
+        one.reject(&foreign).unwrap_err(),
+        one.discard(&foreign).unwrap_err(),
+        one.export(Some(&foreign)).unwrap_err(),
+    ];
+    for error in refused {
+        assert_eq!(error.code, "UNKNOWN_PROPOSAL");
+    }
+    let page = |book: &XlsxAgentWorkbook, cursor: Option<&str>| {
+        let options = json!({ "query": "3", "limit": 1, "cursor": cursor });
+        book.grep(&serde_json::from_value(options).unwrap())
+    };
+    let cursor = page(&other, None).unwrap().next_cursor;
+    let error = page(&one, cursor.as_deref()).unwrap_err();
+    assert_eq!(error.code, "STALE_CURSOR");
+    one.accept(&mine).unwrap();
+    let held = |book: &XlsxAgentWorkbook| {
+        let query = serde_json::from_value(json!({ "query": "3" })).unwrap();
+        book.grep(&query).unwrap().matches.len()
+    };
+    assert_eq!((held(&one), held(&other)), (1, 2));
+}
+
+#[test]
 fn only_closed_proposals_make_room() {
     let mut book = book();
-    for _ in 0..64 {
-        book.propose_cells(request("A1", "1")).unwrap();
-    }
+    let ids = [(); 64].map(|()| book.propose_cells(request("A1", "1")).unwrap().id);
     let error = book.propose_cells(request("A1", "1")).unwrap_err();
     assert_eq!(error.code, "PROPOSAL_LIMIT");
-    for id in ["proposal3", "proposal2"] {
+    for id in [&ids[2], &ids[1]] {
         assert_eq!(book.reject(id).unwrap().status, ProposalStatus::Rejected);
         assert_eq!(book.accept(id).unwrap_err().code, "PROPOSAL_CLOSED");
         assert_eq!(book.export(Some(id)).unwrap_err().code, "PROPOSAL_CLOSED");
     }
     let next = book.propose_cells(request("A1", "1")).unwrap();
-    assert_eq!(next.id, "proposal65");
-    let evicted = book.review("proposal2").unwrap_err();
+    assert!(next.id.ends_with(":proposal65"));
+    let evicted = book.review(&ids[1]).unwrap_err();
     assert_eq!(evicted.code, "UNKNOWN_PROPOSAL");
-    let closed = book.review("proposal3").unwrap();
+    let closed = book.review(&ids[2]).unwrap();
     assert_eq!(closed.status, ProposalStatus::Rejected);
     book.discard(&closed.id).unwrap();
-    book.discard("proposal1").unwrap();
+    book.discard(&ids[0]).unwrap();
     assert_eq!(book.workbook().proposals().len(), 62);
 }

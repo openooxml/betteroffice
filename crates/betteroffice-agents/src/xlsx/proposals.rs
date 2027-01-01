@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attribution::commented;
 use super::{SheetCatalog, XlsxAgentWorkbook, corners};
+use crate::handles::Handles;
 use crate::proposals::{closed, validate};
 use crate::{DocumentToolError as Error, Result};
 
@@ -52,9 +53,19 @@ pub struct ProposeCellsRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CellEdit {
-    pub sheet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// Beside a `sheet` an A1 address, without one what `grep` or `read` gave as `cell`.
     pub cell: String,
     pub input: String,
+}
+
+/// A cell that reading named, in the version of the workbook it was read in.
+#[derive(Clone)]
+pub(super) struct HeldCell {
+    pub version: String,
+    pub sheet: SheetId,
+    pub cell: CellRef,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,18 +117,40 @@ impl Calculation {
     }
 }
 
-fn inputs(catalog: &SheetCatalog, edits: Vec<CellEdit>) -> Result<Vec<ProposalEditInput>> {
+/// The cell of an edit. A refusal comes with the field that is wrong.
+fn place(
+    (catalog, cells, version): (&SheetCatalog, &Handles<HeldCell>, &str),
+    edit: &CellEdit,
+) -> std::result::Result<(SheetId, CellRef), (&'static str, Error)> {
+    let Some(sheet) = &edit.sheet else {
+        let held = cells.get(&edit.cell).ok_or_else(|| {
+            let message = "No such cell, or it is too long ago. Copy `cell` from grep or read, or \
+                           name the sheet beside an A1 address.";
+            ("cell", Error::new("UNKNOWN_CELL", message))
+        })?;
+        if held.version != version {
+            let message = "The workbook changed. Read the cell again.";
+            return Err(("cell", Error::new("STALE_TARGET", message)));
+        }
+        return Ok((held.sheet, held.cell));
+    };
+    let (sheet, _) = catalog.resolve(sheet).map_err(|error| ("sheet", error))?;
+    if edit.cell.contains(':') {
+        let error = Error::new("INVALID_RANGE", "Use a single A1 cell.");
+        return Err(("cell", error));
+    }
+    let start = corners(&edit.cell).map_err(|error| ("cell", error))?.start;
+    Ok((sheet, CellRef::new(start.row, start.col)))
+}
+
+fn inputs(
+    held: (&SheetCatalog, &Handles<HeldCell>, &str),
+    edits: Vec<CellEdit>,
+) -> Result<Vec<ProposalEditInput>> {
     let mut inputs = Vec::new();
     for (index, edit) in edits.into_iter().enumerate() {
         let at = |field: &str| format!("/edits/{index}/{field}");
-        let sheet = catalog.resolve(&edit.sheet);
-        let (sheet, _) = sheet.map_err(|error| error.at(at("sheet")))?;
-        if edit.cell.contains(':') {
-            return Err(Error::new("INVALID_RANGE", "Use a single A1 cell.").at(at("cell")));
-        }
-        let start = corners(&edit.cell).map_err(|error| error.at(at("cell")))?;
-        let start = start.start;
-        let cell = CellRef::new(start.row, start.col);
+        let (sheet, cell) = place(held, &edit).map_err(|(field, error)| error.at(at(field)))?;
         if edit
             .input
             .chars()
@@ -287,7 +320,7 @@ impl XlsxAgentWorkbook {
         let request = ProposalRequest {
             agent_id: author.clone(),
             note: note.clone(),
-            edits: inputs(catalog, edits)?,
+            edits: inputs((catalog, &self.cells, &version), edits)?,
         };
         check(book, &request.edits)?;
         if book.rand_seed().is_none() {
@@ -469,7 +502,7 @@ mod tests {
             author: "Agent".into(),
             note: None,
             edits: vec![CellEdit {
-                sheet: "sheet:0".into(),
+                sheet: Some("sheet:0".into()),
                 cell: "C1".into(),
                 input: "=A1*2".into(),
             }],

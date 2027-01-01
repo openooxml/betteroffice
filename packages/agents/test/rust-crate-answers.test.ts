@@ -5,10 +5,10 @@ import { DocumentToolError, openDocument } from '../src';
 
 const root = resolve(import.meta.dir, '../../..');
 
-interface Call { method: string; with: unknown[]; inCrate?: unknown[]; answer?: unknown }
+interface Call { method: string; with: unknown[]; answer?: unknown }
 
 /** What each opened document names anew. Of a cursor the file only says that there is one. */
-const own = { docx: ['version', 'match', 'ref'], xlsx: ['version', 'cell'], pptx: ['version', 'match'] };
+const own = { docx: ['version', 'match', 'ref', 'refs'], xlsx: ['version', 'cell'], pptx: ['version', 'match'] };
 
 /** Puts what an earlier call answered at `/1/matches/0/ref` in the place of `{ "$": "/1/matches/0/ref" }`. */
 function filled(value: unknown, answers: unknown[]): unknown {
@@ -18,7 +18,7 @@ function filled(value: unknown, answers: unknown[]): unknown {
   return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, filled(one, answers)]));
 }
 
-for (const [format, name] of [['docx', 'docx'], ['xlsx', 'xlsx'], ['pptx', 'pptx']] as const) {
+for (const [format, name] of [['docx', 'docx'], ['docx', 'docx-table'], ['xlsx', 'xlsx'], ['xlsx', 'xlsx-table'], ['xlsx', 'xlsx-no-results'], ['pptx', 'pptx']] as const) {
   // crates/betteroffice-agents/tests/npm_answers.rs asks the crate the same.
   test(`the answers that the Rust crate is held to are those of this package: ${name}`, async () => {
     const path = resolve(root, `crates/betteroffice-agents/tests/npm/${name}.json`);

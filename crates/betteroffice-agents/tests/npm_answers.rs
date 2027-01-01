@@ -104,20 +104,39 @@ impl Beside {
 /// The fields that an answer has in the npm package alone, and those it has here alone, by method.
 type Alone = (&'static [&'static str], &'static [&'static str]);
 
-const WORD: Alone = (
+const TABLE_IN_WORD: Alone = (
+    &["read.runs", "read.table"],
     &[
-        "grep.matches.match",
-        "grep.matches.revision",
-        "read.revision",
-        "read.runs",
-        "read.table?",
+        "grep.matches.anchor",
+        "propose.changes.kind",
+        "propose.stale",
+        "propose.version",
+        "read.anchor",
+        "read.version",
     ],
-    &["grep.matches.anchor", "read.anchor", "read.version"],
+);
+
+const WORD: Alone = (
+    &["read.runs", "read.table?"],
+    &[
+        "grep.matches.anchor",
+        "listProposals.stale",
+        "listProposals.staleRefs",
+        "propose refused.details?",
+        "propose refused.details.pointer",
+        "propose.changes.kind",
+        "propose.stale",
+        "propose.version",
+        "read.anchor",
+        "read.version",
+        "review.changes.kind",
+        "review.stale",
+        "review.version",
+    ],
 );
 
 const EXCEL: Alone = (
     &[
-        "grep.matches.cell",
         "grep.truncated",
         "outline.definedNames",
         "outline.items.autoFilter",
@@ -128,7 +147,6 @@ const EXCEL: Alone = (
         "outline.items.tables",
         "outline.metadataTruncated",
         "outline.nextNameOffset",
-        "read.cell",
     ],
     &[
         "accept refused.details",
@@ -140,6 +158,7 @@ const EXCEL: Alone = (
         "outline.items.chartCount",
         "outline.items.definedNameCount",
         "outline.items.formulaCount",
+        "proposeCells refused.details",
         "proposeCells.changes.valueAfter",
         "proposeCells.staleRefs",
         "read.anchor",
@@ -151,8 +170,6 @@ const EXCEL: Alone = (
 
 const POWERPOINT: Alone = (
     &[
-        "accept.receipt.changedStories",
-        "grep.matches.match",
         "grep.truncated",
         "outline.ids",
         "outline.layouts",
@@ -160,8 +177,8 @@ const POWERPOINT: Alone = (
         "outline.size",
         "outline.slides.nextShapeOffset",
         "outline.slides.shapes",
-        "propose.changes.kind",
-        "review.changes.kind",
+        "propose.changes.kind?",
+        "review.changes.kind?",
     ],
     &[
         "accept.changes",
@@ -171,10 +188,52 @@ const POWERPOINT: Alone = (
         "listProposals.staleRefs",
         "outline.slides.hasNotes",
         "outline.slides.hidden",
+        "propose refused.details",
+        "propose.changes.slideId?",
         "propose.staleRefs",
         "read.anchor",
         "review refused.details",
+        "review.changes.slideId?",
         "review.staleRefs",
+    ],
+);
+
+const COLUMN_IN_EXCEL: Alone = (
+    &["grep.truncated"],
+    &[
+        "accept.changes",
+        "grep.matches.anchor",
+        "grep.matches.formula",
+        "proposeCells.changes.valueAfter",
+        "proposeCells.staleRefs",
+        "read.anchor",
+    ],
+);
+
+const WITHOUT_RESULTS_IN_EXCEL: Alone = (
+    &[
+        "grep.truncated",
+        "outline.definedNames",
+        "outline.items.autoFilter",
+        "outline.items.dimensions",
+        "outline.items.editable",
+        "outline.items.metadataTruncated",
+        "outline.items.nextTableOffset",
+        "outline.items.tables",
+        "outline.metadataTruncated",
+        "outline.nextNameOffset",
+    ],
+    &[
+        "accept.changes",
+        "grep.matches.anchor",
+        "grep.matches.formula",
+        "outline.items.anchor",
+        "outline.items.chartCount",
+        "outline.items.definedNameCount",
+        "outline.items.formulaCount",
+        "proposeCells.changes.valueAfter",
+        "proposeCells.staleRefs",
+        "read.anchor",
     ],
 );
 
@@ -186,7 +245,7 @@ fn compare(format: &str, (only_npm, only_here): Alone, open: fn(&[u8]) -> Asked)
     let mut ask = open(&std::fs::read(file).unwrap());
     let (mut answers, mut beside) = (json!([]), Beside::default());
     for call in held["calls"].as_array().unwrap() {
-        let given = filled(call.get("inCrate").unwrap_or(&call["with"]), &answers);
+        let given = filled(&call["with"], &answers);
         let method = call["method"].as_str().unwrap();
         let answer = match ask(method, given.as_array().unwrap()) {
             Ok(answer) => answer,
@@ -269,6 +328,11 @@ fn powerpoint_file(file: &[u8]) -> Asked {
 }
 
 #[test]
+fn a_wide_table_in_word() {
+    compare("docx-table", TABLE_IN_WORD, word_file);
+}
+
+#[test]
 fn word() {
     compare("docx", WORD, word_file);
 }
@@ -276,6 +340,16 @@ fn word() {
 #[test]
 fn excel() {
     compare("xlsx", EXCEL, excel_file);
+}
+
+#[test]
+fn another_name_of_a_column_in_excel() {
+    compare("xlsx-table", COLUMN_IN_EXCEL, excel_file);
+}
+
+#[test]
+fn a_workbook_without_results() {
+    compare("xlsx-no-results", WITHOUT_RESULTS_IN_EXCEL, excel_file);
 }
 
 #[test]

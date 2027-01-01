@@ -24,7 +24,7 @@
     "check": [{}, { "anchors": [{ "kind": "paragraph", "story": "body", "paraId": "1A000002" }], "options": { "minFontPt": 8, "boundsTolerancePt": 1, "titleOverlapPt": 2 } }],
     "renderAround": [{ "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" } }, { "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" }, "margin": { "unit": "lines", "amount": 2 }, "scale": 2, "maxWidth": 1200 }],
     "renderLabeled": [{ "page": 1 }, { "page": 1, "level": "paragraph", "style": "tag", "scale": 2 }],
-    "renderChange": [{ "proposal": "proposal1", "around": { "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" } } }, { "proposal": "proposal1", "around": { "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" }, "margin": { "unit": "lines", "amount": 2 }, "scale": 2 }, "view": "stacked" }]
+    "renderChange": [{ "proposal": "8c3e51f0:proposal1", "around": { "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" } } }, { "proposal": "8c3e51f0:proposal1", "around": { "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" }, "margin": { "unit": "lines", "amount": 2 }, "scale": 2 }, "view": "stacked" }]
   },
   "xlsx": {
     "proposeCells": [
@@ -51,7 +51,7 @@
     "check": [{}, { "anchors": [{ "sheet": "Budget", "range": "A1:B4" }], "options": { "minFontPt": 8, "boundsTolerancePt": 1, "titleOverlapPt": 2 } }],
     "renderAround": [{ "anchor": { "sheet": "Budget", "range": "B2" } }, { "anchor": { "sheet": "Budget", "range": "A1:B4" }, "margin": { "rows": 2, "cols": 1 }, "scale": 2, "maxWidth": 1200 }],
     "renderLabeled": [{ "anchor": { "sheet": "Budget", "range": "A1:B4" } }, { "anchor": { "sheet": "Budget", "range": "A1:B4" }, "style": "tag", "scale": 2 }],
-    "renderChange": [{ "proposal": "proposal1", "around": { "anchor": { "sheet": "Budget", "range": "B2" } } }, { "proposal": "proposal1", "around": { "anchor": { "sheet": "Budget", "range": "A1:B4" }, "margin": { "rows": 2, "cols": 1 }, "scale": 2 }, "view": "stacked" }]
+    "renderChange": [{ "proposal": "8c3e51f0:proposal1", "around": { "anchor": { "sheet": "Budget", "range": "B2" } } }, { "proposal": "8c3e51f0:proposal1", "around": { "anchor": { "sheet": "Budget", "range": "A1:B4" }, "margin": { "rows": 2, "cols": 1 }, "scale": 2 }, "view": "stacked" }]
   },
   "pptx": {
     "propose": [
@@ -78,6 +78,6 @@
     "check": [{}, { "anchors": [{ "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" }], "options": { "minFontPt": 8, "boundsTolerancePt": 1, "titleOverlapPt": 2 } }],
     "renderAround": [{ "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" } }, { "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" }, "margin": { "unit": "px", "amount": 24 }, "scale": 2, "maxWidth": 1200 }],
     "renderLabeled": [{ "page": 1 }, { "page": 1, "level": "paragraph", "style": "outline", "scale": 2 }],
-    "renderChange": [{ "proposal": "proposal1", "around": { "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" } } }, { "proposal": "proposal1", "around": { "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" }, "margin": { "unit": "px", "amount": 24 }, "scale": 2 }, "view": "stacked" }]
+    "renderChange": [{ "proposal": "8c3e51f0:proposal1", "around": { "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" } } }, { "proposal": "8c3e51f0:proposal1", "around": { "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" }, "margin": { "unit": "px", "amount": 24 }, "scale": 2 }, "view": "stacked" }]
   }
 }

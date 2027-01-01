@@ -1577,6 +1577,185 @@
       }
     },
     {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Ship ideas,"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "p10",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.7",
+            "story": "story:slide:0:256:shape:8.7:0",
+            "start": 0,
+            "text": "Ship ideas,",
+            "context": "Ship ideas,",
+            "match": "…8"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/10/matches/0/match"
+              },
+              "newText": "Share ideas,"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…9",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…1",
+        "changes": [
+          {
+            "ref": "p10",
+            "slide": 1,
+            "story": "story:slide:0:256:shape:8.7:0",
+            "start": 0,
+            "oldText": "Ship ideas,",
+            "newText": "Share ideas,"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…9",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "pending",
+          "changes": 1,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "method": "review",
+      "with": [
+        {
+          "$": "/11/id"
+        }
+      ],
+      "answer": {
+        "id": "…9",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…1",
+        "changes": [
+          {
+            "ref": "p10",
+            "slide": 1,
+            "story": "story:slide:0:256:shape:8.7:0",
+            "start": 0,
+            "oldText": "Ship ideas,",
+            "newText": "Share ideas,"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/11/id"
+        }
+      ],
+      "answer": {
+        "id": "…9",
+        "status": "accepted",
+        "receipt": {
+          "applied": true,
+          "version": "…10",
+          "changedSlides": 1,
+          "changedStories": 1
+        }
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…9",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "accepted",
+          "changes": 1,
+          "stale": false
+        }
+      ]
+    },
+    {
+      "method": "reject",
+      "with": [
+        {
+          "$": "/11/id"
+        }
+      ],
+      "answer": {
+        "refused": "PROPOSAL_CLOSED"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/10/matches/0/match"
+              },
+              "newText": "Late"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "STALE_TARGET"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": "nowhere",
+              "newText": "Late"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_MATCH"
+      }
+    },
+    {
       "method": "propose",
       "with": [
         {
@@ -1596,11 +1775,11 @@
         }
       ],
       "answer": {
-        "id": "…8",
+        "id": "…11",
         "author": "Ann Lee",
         "note": "Shorter",
         "status": "pending",
-        "version": "…1",
+        "version": "…10",
         "changes": [
           {
             "ref": "slide:0:256:shape:2",
@@ -1621,7 +1800,15 @@
       "with": [],
       "answer": [
         {
-          "id": "…8",
+          "id": "…9",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "accepted",
+          "changes": 1,
+          "stale": false
+        },
+        {
+          "id": "…11",
           "author": "Ann Lee",
           "note": "Shorter",
           "status": "pending",
@@ -1634,15 +1821,15 @@
       "method": "review",
       "with": [
         {
-          "$": "/10/id"
+          "$": "/19/id"
         }
       ],
       "answer": {
-        "id": "…8",
+        "id": "…11",
         "author": "Ann Lee",
         "note": "Shorter",
         "status": "pending",
-        "version": "…1",
+        "version": "…10",
         "changes": [
           {
             "ref": "slide:0:256:shape:2",
@@ -1662,15 +1849,15 @@
       "method": "accept",
       "with": [
         {
-          "$": "/10/id"
+          "$": "/19/id"
         }
       ],
       "answer": {
-        "id": "…8",
+        "id": "…11",
         "status": "accepted",
         "receipt": {
           "applied": true,
-          "version": "…9",
+          "version": "…12",
           "changedSlides": 1,
           "changedStories": 0
         }
@@ -1703,11 +1890,11 @@
             "start": 0,
             "text": "Your files,",
             "context": "Your files,",
-            "match": "…10"
+            "match": "…13"
           }
         ],
         "nextCursor": null,
-        "version": "…9",
+        "version": "…12",
         "truncated": false
       }
     },
@@ -1731,11 +1918,11 @@
         }
       ],
       "answer": {
-        "id": "…11",
+        "id": "…14",
         "author": "Ann Lee",
         "note": "Shorter",
         "status": "pending",
-        "version": "…9",
+        "version": "…12",
         "changes": [
           {
             "ref": "slide:0:256:shape:2",
@@ -1755,11 +1942,11 @@
       "method": "reject",
       "with": [
         {
-          "$": "/16/id"
+          "$": "/25/id"
         }
       ],
       "answer": {
-        "id": "…11",
+        "id": "…14",
         "status": "rejected"
       }
     }
