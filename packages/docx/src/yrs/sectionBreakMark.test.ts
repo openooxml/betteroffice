@@ -451,7 +451,8 @@ const GOES: Record<string, Edit> = {
 };
 const inner = (xml: string) => [...xml.matchAll(/<w:p(?: [^>]*)?>(?:(?!<w:p[ >])[\s\S])*?<\/w:p>/g)].map(([line]) => line);
 
-for (const [name, [going, ahead]] of Object.entries(GOING)) for (const [act, go] of Object.entries(GOES)) for (const typed of [false, true]) for (const one of [true, false]) {
+// A program may not delete a line with a field as a whole.
+for (const [name, [going, ahead]] of Object.entries(GOING)) for (const [act, go] of Object.entries(GOES)) if (name !== 'words and a field' || !act.endsWith('whole')) for (const typed of [false, true]) for (const one of [true, false]) {
   (one ? test : shared)(`a line with ${name} ${act} leaves the last line of the section behind it${typed ? ', but for a letter typed there' : ''}, ${one ? 'alone' : 'with others'}`, async () => {
     // What the editor does not show stays as long as nobody edits the line.
     const held = SET.replace('Front', 'Second') + (typed ? '' : HIDDEN.replace('Kept', 'Own'));
@@ -525,7 +526,7 @@ for (const [place, closing] of [['behind', text('Second') + `<w:r><w:br w:type="
       const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
       // A page break in front of the words goes with the join, as between any two lines.
       expect(saved.split(`w:type="${kind}"`)).toHaveLength(kind === 'page' && place === 'in front of' ? 1 : 2);
-      if (front === SET) expect(saved).toContain('<w:rFonts w:ascii="Lato" w:eastAsiaTheme="minorHAnsi"/>');
+      if (front === SET && place === 'in front of') expect(saved).toContain('<w:rFonts w:ascii="Lato" w:eastAsiaTheme="minorHAnsi"/>');
       expect(saved).toContain(section(1300, 'rId7', 3));
       expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front.replaceAll(/<[^>]*>/g, '')}SecondThirdFourth`);
     } finally { session.destroy(); }

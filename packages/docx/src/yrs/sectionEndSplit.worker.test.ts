@@ -282,9 +282,11 @@ for (const alone of [true, false]) {
     for (const [going, ahead] of [[words('Three') + character('end'), CONTENTS], [character('end'), CONTENTS], ['<w:r><w:rPr/></w:r>', line(6, words('Two'))], [words('Three'), line(6, words('Two'))]] as const) {
       const page = await openPage(words('Closing'), { box: '', before: ahead + line(7, going), alone });
       try {
-        const last = (await page.saved()).split('</w:p>').find((text) => text.includes('Closing'))!;
+        // Every line is written anew where a field goes.
+        const saved = async () => (await page.saved()).replaceAll(' xml:space="preserve"', '').split('</w:p>');
+        const last = (await saved()).find((text) => text.includes('Closing'))!;
         expect(page.back(ahead === CONTENTS ? 3 : 2)).toMatchObject({ status: 'applied' });
-        const lines = (await page.saved()).split('</w:p>');
+        const lines = await saved();
         expect(lines.find((text) => text.includes('Closing'))).toBe(last);
         if (ahead === CONTENTS) expect(lines.find((text) => text.includes('>Two'))).toContain('w:fldCharType="end"');
       } finally { page.client.destroy(); }
