@@ -835,6 +835,27 @@ for (const [name, [front, kept]] of Object.entries(ONLY_SOURCE)) for (const who 
     } finally { session.destroy(); other.destroy(); }
   }, 30_000);
 
+/** A page number that Word brought up to date with changes tracked, by what stands around it. */
+const PAGE_NUMBER = `${mark('begin')}<w:r><w:instrText xml:space="preserve"> PAGEREF _Toc1 </w:instrText></w:r>${mark('separate')}${INSERTED(text('12'))}<w:del w:id="72" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>22</w:delText></w:r></w:del>${mark('end')}`;
+const PAGE_NUMBERS = { 'a link': `<w:hyperlink w:anchor="_Toc1">${text('Title')}${PAGE_NUMBER}</w:hyperlink>`, 'its line': `${text('Title')}${PAGE_NUMBER}` } as const;
+for (const [where, front] of Object.entries(PAGE_NUMBERS)) for (const last of ['', text('Second')]) for (const act of ['', 'a letter typed', 'Enter before it first'] as const) for (const one of [true, false]) {
+  (one ? test : shared)(`a page number in ${where} keeps its field and the changes in it when its line is joined with a section's last line, ${last ? 'which has words' : 'which is empty'}${act && `, with ${act}`}, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${text('See ').replace('<w:t>', '<w:t xml:space="preserve">')}${front}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), last));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      const second = act.startsWith('Enter') ? session.splitParagraph(at(2, '10000005')).secondParaId : '10000005';
+      session.mergeParagraphs('body', second);
+      if (act === 'a letter typed') session.insertText(at(0), 'x');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      const line = saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!;
+      expect(line.replaceAll(/<[^>]*>/g, '')).toBe(`${act === 'a letter typed' ? 'xSee ' : act ? 'e ' : 'See '}Title PAGEREF _Toc1 1222${last && 'Second'}`);
+      expect(line).toMatch(/"separate"\/>.*<w:ins [^>]*>.*>12<.*<\/w:ins>.*<w:del [^>]*>.*>22<.*<\/w:del>.*"end"\/>/);
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
 /** Lines whose words the save of another line cannot take as they are. */
 const IN_FRONT_OF_IT = {
   'an ordinary line break': `<w:r><w:t>Fr</w:t><w:br/><w:t>ont</w:t></w:r>`,

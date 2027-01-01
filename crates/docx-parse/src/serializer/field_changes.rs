@@ -9,7 +9,7 @@ use std::ops::Range;
 use crate::paragraph_identity::{Tag, attribute, paragraph_occurrences, tags, unescaped};
 
 use super::context::RecordedParagraphs;
-use super::paragraph_ids::S13SplicedPart;
+use super::paragraph_ids::{S13SplicedPart, S13WrittenParagraph};
 use super::paragraph_settings::replaced;
 use super::permissions::has_markers;
 use super::splice::{
@@ -76,21 +76,39 @@ pub(super) fn put_back(
     let joined = joined.filter(|line| line.joined_ahead || line.joined_behind);
     let whole_fields = joined.count() == 0 || !has_markers(source);
     let (mut kept, mut inserted) = (HashMap::new(), HashMap::new());
-    for (ordinal, new) in beside {
-        let span = occurrences
-            .get(ordinal as usize)
-            .and_then(|occurrence| paragraph_span(source, occurrence));
-        let Some(line) = span
-            .map(|span| &source[span])
-            .filter(|line| holds_field(line) && holds_change(line))
+    let line_of = |ordinal: u32| {
+        let span = paragraph_span(source, occurrences.get(ordinal as usize)?)?;
+        Some(&source[span])
+    };
+    // One that closes a section, joined with others, holds the fields of those whose words it took.
+    let fronts = super::splice::fronts(part);
+    let joined_with = |ordinal: u32| {
+        let front = fronts.get(&ordinal).copied();
+        let closes = line_of(ordinal).is_some_and(|line| line.contains("<w:sectPr"));
+        let here = S13WrittenParagraph::Source(ordinal);
+        let came = part.stayed.iter().filter(move |line| {
+            closes
+                && !line.markers_only
+                && ![Some(ordinal), front].contains(&Some(line.ordinal))
+                && line.runs.iter().any(|run| run.paragraph == here)
+        });
+        came.map(|line| line.ordinal).chain(front)
+    };
+    let lines = beside.iter().flat_map(|(&ordinal, new)| {
+        let from = joined_with(ordinal).chain([ordinal]);
+        from.map(move |from| (ordinal, from, new))
+    });
+    for (ordinal, from, new) in lines {
+        let Some(line) = line_of(from).filter(|line| holds_field(line) && holds_change(line))
         else {
             continue;
         };
         let written = recorded.written.get(&ordinal);
-        if let Some(whole) = written.and_then(|xml| with_changes(line, xml, |_| false, bound)) {
+        let own = kept.get(&ordinal).or(written);
+        if let Some(whole) = own.and_then(|xml| with_changes(line, xml, |_| false, bound)) {
             kept.insert(ordinal, whole);
         }
-        for &at in &new {
+        for &at in new {
             // The line itself is looked at first: it holds what its copies would take.
             let elsewhere = |change: &Change| {
                 let others = new.iter().filter(|other| **other != at);
