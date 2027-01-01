@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolveReservations, validReservationsPayload } from './reservations';
 import * as queryModule from '../layout/render/displayListQueries';
+import { caretAtEdge } from '../layout/render/caretEdge';
 import type { DisplayPage } from '../layout/render/displayList';
 import { createDisplayListQueries, type DisplayListRect } from '../layout/render/displayListQueries';
 import { CANVAS_PAGE_GAP_PX, canvasPageStack } from '../layout/render/canvasPageMetrics';
@@ -99,8 +100,8 @@ function splitRowWorker(direction: 'up' | 'down', queryEngine?: RustDisplayListQ
   let harnessQueries: typeof createDisplayListQueries | undefined;
   const dependencies = {
     resolveReservations, validReservationsPayload, CANVAS_PAGE_GAP_PX, canvasPageStack, offscreenDpr: 1, offscreenZoom: 1,
-    cellSelectionHeadPosition,
-    sessionFonts: null, ResidentSessionFonts, scope: {}, proposals: null, resetResidentObjectHandles() {},
+    caretAtEdge, cellSelectionHeadPosition,
+    sessionFonts: null, ResidentSessionFonts, scope: {}, proposals: null,
     createProposalRegistry: () => ({ snapshot: () => ({ previewVersion: 0, proposals: [] }) }),
     session: {
       proposalEngine: { version: () => '0' }, selection: () => ({ anchor: focus, head: focus }),
@@ -239,6 +240,9 @@ function splitRowWorker(direction: 'up' | 'down', queryEngine?: RustDisplayListQ
     evictNeighbour() { worker.install(changePages([neighbour], true, frame.frameEpoch)); },
   };
 }
+
+/** What an engine says that reads the pages as a message, or as JSON text. */
+const MISSING_ROW_START = /rowStart: required|missing field.*rowStart/;
 
 test('rebinding_command_host_disposes_selection_queries', async () => {
   const engine = await loadRustDisplayListQueryEngine();
@@ -415,7 +419,7 @@ test('malformed_table_metadata_parse_failure_is_surfaced', async () => {
       expect(failures.length).toBeGreaterThan(0);
       expect(diagnostics()).toHaveLength(failures.length);
       for (const diagnostic of diagnostics()) {
-        expect(diagnostic.error).toMatch(/missing field.*rowStart/);
+        expect(diagnostic.error).toMatch(MISSING_ROW_START);
       }
       expect(diagnostics().map((diagnostic) => diagnostic.queryParseFailures))
         .toEqual(failures.map((_entry, index) => index + 1));
@@ -427,7 +431,7 @@ test('malformed_table_metadata_parse_failure_is_surfaced', async () => {
       expect(diagnostics()).toHaveLength(nextFailures.length);
       expect(diagnostics().at(-1)?.queryParseFailures).toBe(nextFailures.length);
       for (const diagnostic of diagnostics()) {
-        expect(diagnostic.error).toMatch(/missing field.*rowStart/);
+        expect(diagnostic.error).toMatch(MISSING_ROW_START);
       }
       await worker.navigate();
       expect(worker.builds).toEqual([]);
@@ -489,7 +493,7 @@ test('split_cell_missing_and_misleading_hints_only_bound_malformed_navigation', 
             expect(selection?.focus).toMatchObject(worker.focus);
             expect(capture.mock.calls).toEqual([1, 2].map((queryParseFailures) => [
               '[docx] display-list query parse failure', {
-                error: expect.stringMatching(/missing field.*rowStart/), queryParseFailures,
+                error: expect.stringMatching(MISSING_ROW_START), queryParseFailures,
               },
             ]));
           } else {
@@ -527,7 +531,7 @@ test('malformed_neighbour_vertical_move_parse_failure_is_surfaced_once', async (
       expect(worker.navigationQueryFrames.at(-1)?.verticalMoves).toBe(1);
       expect(worker.queryFrames.reduce((count, entry) => count + entry.verticalMoves, 0)).toBe(1);
       expect(capture.mock.calls).toEqual([['[docx] display-list query parse failure', {
-        error: expect.stringMatching(/missing field.*rowStart/), queryParseFailures: 1,
+        error: expect.stringMatching(MISSING_ROW_START), queryParseFailures: 1,
       }]]);
       worker.builds.length = 0;
       await worker.navigate();
@@ -542,7 +546,7 @@ test('malformed_neighbour_vertical_move_parse_failure_is_surfaced_once', async (
       expect(worker.queryFrames.reduce((count, entry) => count + entry.verticalMoves, 0)).toBe(2);
       expect(capture.mock.calls).toHaveLength(2);
       expect(capture.mock.calls.at(-1)?.[1]).toEqual({
-        error: expect.stringMatching(/missing field.*rowStart/), queryParseFailures: 2,
+        error: expect.stringMatching(MISSING_ROW_START), queryParseFailures: 2,
       });
     } finally {
       capture.mockRestore();

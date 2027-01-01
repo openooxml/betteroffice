@@ -35,8 +35,14 @@ export declare class XlsxDocument {
   displayListProfiledJson(viewportJson: string): string
   chartAtPointJson(args: string): string
   mediaBytes(assetId: string): Uint8Array
+  picturesJson(sheet: number): string
+  addPictureJson(args: string, bytes: Uint8Array): string
+  movePictureJson(args: string): string
+  resizePictureJson(args: string): string
+  removePictureJson(args: string): string
   moveChartJson(args: string): string
   resizeChartJson(args: string): string
+  exportPdf(optionsJson: string): PdfExportReport
   renderPngTarget(targetJson: string, optionsJson: string, fonts?: Array<PngFontFace> | undefined | null): Uint8Array
   sheetInfoJson(): string
   sheetCount(): number
@@ -149,6 +155,23 @@ export declare function fontPackDiagnosticsJson(): string
 export declare function install_panic_hook(): void
 
 export declare function localizeFormula(formula: string, locale: string): string
+
+export interface PdfExportReport {
+  bytes: Buffer
+  warnings: Array<PdfWarningReport>
+  pageSources: Array<PdfPageReport>
+}
+
+export interface PdfPageReport {
+  sheet: number
+  page: number
+}
+
+export interface PdfWarningReport {
+  page: number | null
+  kind: string
+  name: string | null
+}
 
 /** A face one PNG export paints with. */
 export interface PngFontFace {

@@ -4,13 +4,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ooxml_drawingml::GeometryPathCommand;
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_pdf::{
     Affine as PdfAffine, Cluster, Color, Dash, Document, FillRule, Font as PdfFont,
     FontId as PdfFontId, Glyph, GlyphRun, ImageData, ImageId, LineJoin, LinearGradient, LinkTarget,
-    Op, Page, Paint as PdfPaint, Path as PdfPath, PathSeg, Point, RadialGradient, Rect as PdfRect,
-    Stroke as PdfStroke, TextMode,
+    Op, OutlineItem, Page, Paint as PdfPaint, Path as PdfPath, PathSeg, Point, RadialGradient,
+    Rect as PdfRect, Stroke as PdfStroke, TextMode,
 };
-use ooxml_text::{BaseDirection, FontId, FontStore, bidi_paragraphs};
+use ooxml_text::{BaseDirection, FontId, FontStore, SymbolFont, bidi_paragraphs};
 use pptx_parse::{PptxPackage, ShapeClick};
 
 use crate::display_list::{
@@ -134,7 +135,8 @@ pub struct PdfSlide<'a> {
 /// that issued it.
 type FontKey = (u64, u64, u32);
 
-/// Turns slides into pages of one PDF document.
+/// Turns slides of one deck into pages of one PDF document. Pictures are known by their asset name
+/// in that deck.
 pub struct PdfBuilder {
     document: Document,
     fonts: HashMap<FontKey, Option<PdfFontId>>,
@@ -153,9 +155,7 @@ impl PdfBuilder {
                 pages: Vec::new(),
                 fonts: Vec::new(),
                 images: Vec::new(),
-                outline: Vec::new(),
-                lang: None,
-                metadata: None,
+                ..Default::default()
             },
             fonts: HashMap::new(),
             images: HashMap::new(),
@@ -207,7 +207,8 @@ impl PdfBuilder {
         pictures: Option<&'a mut dyn SlidePictures>,
         assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
     ) -> Result<(), RenderError> {
-        self.paint_slide(slide, &[], pictures, assets)
+        let title = slide_title(slide.list);
+        self.paint_slide(slide, title, &[], pictures, assets)
     }
 
     /// Appends `slide`, the display list of `rendered`, with the links of its whole shapes.
@@ -221,12 +222,13 @@ impl PdfBuilder {
         assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
     ) -> Result<(), RenderError> {
         let links = rendered.shape_links(deck);
-        self.paint_slide(slide, &links, pictures, assets)
+        self.paint_slide(slide, rendered.title.clone(), &links, pictures, assets)
     }
 
     fn paint_slide<'a>(
         &'a mut self,
         slide: PdfSlide<'a>,
+        title: Option<String>,
         shape_links: &[ShapeLink],
         mut pictures: Option<&'a mut dyn SlidePictures>,
         assets: Option<&'a HashMap<&'a str, &'a [u8]>>,
@@ -270,8 +272,14 @@ impl PdfBuilder {
             memory: OpMemory::default(),
             reading_index: 0,
         };
+        let bookmark = OutlineItem {
+            title: title.unwrap_or_else(|| format!("Slide {}", u64::from(index) + 1)),
+            dest: format!("slide-{index}"),
+            children: Vec::new(),
+        };
+        paint.memory.payload += bookmark_memory(&bookmark);
         paint.ops.push(Op::Dest {
-            name: format!("slide-{index}"),
+            name: bookmark.dest.clone(),
             point: Point { x: 0.0, y: 0.0 },
         });
         paint.fill_rect_px(0.0, 0.0, width, height, WHITE);
@@ -294,6 +302,7 @@ impl PdfBuilder {
         }
         paint.builder.page_memory += paint.page_memory();
         let SlidePaint { builder, ops, .. } = paint;
+        builder.document.outline.push(bookmark);
         builder.document.pages.push(Page {
             width,
             height,
@@ -309,6 +318,72 @@ impl Default for PdfBuilder {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The title as the slide shows it, for a display list alone.
+fn slide_title(list: &SurfaceDisplayList) -> Option<String> {
+    let id = list.title_shape.as_ref()?;
+    list.primitives
+        .iter()
+        .find_map(|primitive| match primitive {
+            Primitive::TextBox {
+                shape_id: Some(shape),
+                paragraphs,
+                ..
+            } if shape == id => bookmark_text(paragraphs.iter().map(|paragraph| {
+                let runs = paragraph.runs.iter();
+                runs.map(|run| (None, run.text.as_str()))
+            })),
+            _ => None,
+        })
+}
+
+pub(crate) const BOOKMARK_CHARS: usize = 1000;
+
+/// The title of a bookmark from the runs of its paragraphs, each with its symbol font: blanks
+/// joined, none at either end, and no run read behind the last character.
+pub(crate) fn bookmark_text<'a, R>(paragraphs: impl Iterator<Item = R>) -> Option<String>
+where
+    R: Iterator<Item = (Option<SymbolFont>, &'a str)>,
+{
+    let (mut title, mut chars) = (String::new(), 0);
+    let mut push = |text: &str| {
+        for ch in text.chars() {
+            if chars == BOOKMARK_CHARS {
+                break;
+            }
+            let blank = ch.is_whitespace();
+            if !blank || !title.is_empty() && !title.ends_with(' ') {
+                title.push(if blank { ' ' } else { ch });
+                chars += 1;
+            }
+        }
+        chars < BOOKMARK_CHARS
+    };
+    'title: for runs in paragraphs {
+        for (symbols, mut rest) in runs {
+            while !rest.is_empty() {
+                let end = rest.char_indices().nth(BOOKMARK_CHARS);
+                let (part, behind) = rest.split_at(end.map_or(rest.len(), |(at, _)| at));
+                let shown = symbols.and_then(|font| font.export_text(part));
+                if !push(shown.as_ref().map_or(part, |shown| &shown.text)) {
+                    break 'title;
+                }
+                rest = behind;
+            }
+        }
+        if !push(" ") {
+            break;
+        }
+    }
+    if title.ends_with(' ') {
+        title.pop();
+    }
+    (!title.is_empty()).then_some(title)
+}
+
+fn bookmark_memory(item: &OutlineItem) -> u64 {
+    (size_of::<OutlineItem>() + item.title.capacity() + item.dest.capacity()) as u64
 }
 
 fn buffer_memory<T>(values: &Vec<T>) -> u64 {
@@ -453,11 +528,14 @@ impl SlidePaint<'_> {
             return entry;
         }
         let entry = (self.media)(asset).map(|bytes| {
-            let index = self.builder.document.images.len() as u32;
+            let id = ImageId(self.builder.document.images.len() as u32);
+            if let Some(turn) = QuarterTurn::read(&bytes) {
+                self.builder.pictures.quarter_turns.insert(id, turn);
+            }
             self.builder.document.images.push(ImageData {
                 source: ImageSource::Encoded(Arc::from(bytes)),
             });
-            ImageId(index)
+            id
         });
         self.builder.images.insert(asset.to_owned(), entry);
         entry
@@ -740,12 +818,40 @@ impl SlidePaint<'_> {
                                 rule: FillRule::NonZero,
                             });
                         }
-                        self.ops.push(Op::Image {
-                            image,
-                            rect,
-                            opacity,
-                            alt: None,
-                        });
+                        let upright = self
+                            .builder
+                            .pictures
+                            .quarter_turns
+                            .get(&image)
+                            .filter(|_| tile.is_none())
+                            .and_then(|turn| {
+                                let whole = [rect.x, rect.y, rect.width, rect.height];
+                                turn.upright(whole, [0.0; 4])
+                            });
+                        if let Some(photo) = upright {
+                            let [x, y, width, height] = photo.rect;
+                            self.ops.push(Op::PushState);
+                            self.ops.push(Op::Transform(PdfAffine(photo.matrix)));
+                            self.ops.push(Op::Image {
+                                image,
+                                rect: PdfRect {
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                },
+                                opacity,
+                                alt: None,
+                            });
+                            self.ops.push(Op::PopState);
+                        } else {
+                            self.ops.push(Op::Image {
+                                image,
+                                rect,
+                                opacity,
+                                alt: None,
+                            });
+                        }
                         if bounded {
                             self.ops.push(Op::PopState);
                         }
@@ -1731,6 +1837,43 @@ mod tests {
     }
 
     #[test]
+    fn a_bookmark_joins_blanks_and_reads_nothing_behind_its_last_character() {
+        let read = std::cell::Cell::new(0);
+        let text = |paragraphs: &[&[&str]]| {
+            read.set(0);
+            bookmark_text(paragraphs.iter().map(|runs| {
+                runs.iter().map(|run| {
+                    read.set(read.get() + 1);
+                    (None, *run)
+                })
+            }))
+        };
+        let long = "界".repeat(1000);
+        assert_eq!(text(&[&[" \t\n"]]), None);
+        assert_eq!(
+            text(&[&["a \t", " b"], &["", "c "]]).as_deref(),
+            Some("a b c")
+        );
+        assert_eq!(text(&[&["  ", &long, "x"], &["y"]]), Some(long.clone()));
+        assert_eq!(read.get(), 2);
+        assert_eq!(text(&[&[&long[3..]], &["x"]]).as_deref(), Some(&long[3..]));
+        assert_eq!(read.get(), 1);
+        assert_eq!(
+            text(&[&[&(long.clone() + &" ".repeat(99_000)), "x"]]),
+            Some(long)
+        );
+        assert_eq!(read.get(), 1);
+
+        // A symbol font has its blank at U+F020: blanks in front take no room.
+        let blanks = "\u{f020}".repeat(5000);
+        let runs = [(SymbolFont::named("Wingdings"), &*blanks), (None, "Title")];
+        assert_eq!(
+            bookmark_text([runs.into_iter()].into_iter()).as_deref(),
+            Some("Title")
+        );
+    }
+
+    #[test]
     fn page_limit_counts_finished_slides_and_their_gradient_stops() {
         let fonts = FontStore::new();
         let list = SurfaceDisplayList {
@@ -2134,6 +2277,56 @@ mod tests {
     }
 
     #[test]
+    fn a_photo_is_turned_by_its_box_and_not_by_its_camera_tag() {
+        let fonts = FontStore::new();
+        for (orientation, w, h, rotation, upright) in [
+            (6, 40.0, 20.0, 0.0, false),
+            (6, 40.0, 20.0, 90.0, false),
+            (6, 30.0, 25.0, 0.0, false),
+            (3, 20.0, 40.0, 0.0, false),
+            (6, 20.0, 40.0, 0.0, true),
+            (6, 20.0, 40.0, 90.0, true),
+        ] {
+            let media = |_: &str| {
+                let photo = include_bytes!("../../ooxml-raster/tests/fixtures/quarters.jpg");
+                let mut photo = photo.to_vec();
+                photo[30] = orientation;
+                Some(photo)
+            };
+            let mut builder = PdfBuilder::new();
+            let mut paint = paint(&mut builder, &fonts);
+            paint.media = &media;
+            let primitive = serde_json::from_value(serde_json::json!({
+                "kind": "image", "objectId": 1, "name": "photo", "assetId": "photo",
+                "x": 10, "y": 10, "w": w, "h": h, "transform": {"rotationDeg": rotation}
+            }))
+            .unwrap();
+            paint.primitive(&primitive, None).unwrap();
+            let ops = &paint.ops;
+            let at = ops
+                .iter()
+                .position(|op| matches!(op, Op::Image { .. }))
+                .unwrap();
+            let Op::Image { rect, .. } = &ops[at] else {
+                unreachable!()
+            };
+            let (w, h) = (w * PT, h * PT);
+            if upright {
+                let Op::Transform(PdfAffine([a, b, c, d, ..])) = ops[at - 1] else {
+                    panic!("{ops:?}")
+                };
+                assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+                assert_eq!([rect.width, rect.height], [h, w]);
+                assert_eq!(rect.x + h / 2.0, 10.0 * PT + w / 2.0);
+                assert_eq!(rect.y + w / 2.0, 10.0 * PT + h / 2.0);
+            } else {
+                assert_eq!([rect.width, rect.height], [w, h]);
+                assert_eq!([rect.x, rect.y], [10.0 * PT; 2]);
+            }
+        }
+    }
+
+    #[test]
     fn missing_images_and_placeholders_warn_once_for_nonempty_frames() {
         let mut builder = PdfBuilder::new();
         let fonts = FontStore::new();
@@ -2239,6 +2432,7 @@ mod tests {
             .pages
             .iter()
             .map(|page| size_of::<Page>() as u64 + buffer_memory(&page.ops) + ops_memory(&page.ops))
+            .chain(builder.document.outline.iter().map(bookmark_memory))
             .sum();
         assert_eq!(builder.page_memory, expected_memory);
         let (doc, warnings) = builder.finish();

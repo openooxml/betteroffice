@@ -1,7 +1,7 @@
-//! OpenType shaping via rustybuzz.
+//! OpenType shaping via harfrust.
 //!
 //! One shaping call covers one run of uniform font/size/features. Script is
-//! inferred from the text (rustybuzz's segment-property guess); callers that
+//! inferred from the text (harfrust's segment-property guess); callers that
 //! already resolved bidi levels should pass the run direction explicitly via
 //! [`shape_with_direction`]. Bidi reordering happens above this layer using
 //! [`crate::bidi`] runs, so text handed in here is a single directional run.
@@ -12,7 +12,6 @@ use crate::font_store::{
     covered_character,
 };
 use std::collections::BTreeMap;
-use std::str::FromStr;
 
 /// One positioned glyph produced by shaping.
 ///
@@ -69,7 +68,7 @@ impl TryFrom<String> for ShapeFeature {
 /// Direction to use when shaping a single bidi-level run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShapeDirection {
-    /// Let rustybuzz infer from script, preserving the historical `shape` API.
+    /// Let the shaper infer from script, preserving the historical `shape` API.
     #[default]
     Auto,
     Ltr,
@@ -92,7 +91,7 @@ pub fn is_nonspacing_mark(character: char) -> bool {
 /// order with advances/offsets scaled to `size`.
 ///
 /// Kerning and default OpenType features (GSUB ligatures, GPOS kerning) are
-/// applied by rustybuzz; `features` overrides/extends them.
+/// applied by the shaper; `features` overrides/extends them.
 pub fn shape(
     store: &FontStore,
     font: FontId,
@@ -106,7 +105,7 @@ pub fn shape(
 /// Shape `text` with an explicit resolved direction.
 ///
 /// Use this for UBA level runs. It keeps neutral-only or script-mixed slices
-/// from depending on rustybuzz's script-based direction guess.
+/// from depending on the shaper's script-based direction guess.
 pub fn shape_with_direction(
     store: &FontStore,
     font: FontId,
@@ -240,78 +239,90 @@ pub fn shape_in_context(
         return Ok(glyphs);
     }
     let face = store
-        .shaping_face(font)?
-        .ok_or_else(|| FontError::Parse("rustybuzz rejected font bytes".to_string()))?;
+        .harfrust_face(font)?
+        .ok_or_else(|| FontError::Parse("harfrust rejected font bytes".to_string()))?;
 
     let no_break_hyphen = if text.contains('\u{2011}') {
         covered_character(store, font, '\u{2011}')?.unwrap_or('\u{2011}')
     } else {
         '\u{2011}'
     };
-    let mut buffer = rustybuzz::UnicodeBuffer::new();
+    let mut buffer = harfrust::Buffer::new();
     if no_break_hyphen == '\u{2011}' {
         buffer.push_str(text);
     } else {
         for (byte, ch) in text.char_indices() {
-            buffer.add(
-                if ch == '\u{2011}' {
-                    no_break_hyphen
-                } else {
-                    ch
-                },
-                byte as u32,
-            );
+            let codepoint = if ch == '\u{2011}' {
+                no_break_hyphen
+            } else {
+                ch
+            };
+            buffer.push(codepoint as u32, byte as u32);
         }
     }
-    // Adding text resets the post-context, so this follows it.
     buffer.set_pre_context(context.before);
     buffer.set_post_context(context.after);
     match direction {
         ShapeDirection::Auto => {}
-        ShapeDirection::Ltr => buffer.set_direction(rustybuzz::Direction::LeftToRight),
-        ShapeDirection::Rtl => buffer.set_direction(rustybuzz::Direction::RightToLeft),
+        ShapeDirection::Ltr => buffer.set_direction(harfrust::Direction::LeftToRight),
+        ShapeDirection::Rtl => buffer.set_direction(harfrust::Direction::RightToLeft),
     }
     if let Some(language) = language
         && language.len() <= 128
-        && let Ok(language) = rustybuzz::Language::from_str(language)
+        && let Some(language) = harfrust::Language::new(language)
     {
-        buffer.set_language(language);
+        buffer.set_language(Some(language));
+    }
+    // Resolves the script (and, for `Auto`, the direction) the run shapes
+    // with. The plan is compiled for exactly these properties and cached on
+    // them.
+    buffer.guess_segment_properties();
+
+    let mut features: Vec<harfrust::Feature> = features
+        .iter()
+        .map(|f| harfrust::Feature::new(harfrust::Tag::new(&f.tag), f.value, ..))
+        .collect();
+    if buffer.script() == Some(harfrust::Script::HANGUL) {
+        // Windows and rustybuzz leave `calt` off for the whole Hangul run.
+        let calt = harfrust::Tag::new(b"calt");
+        features.retain(|feature| feature.tag != calt);
+        features.push(harfrust::Feature::new(calt, 0, ..));
     }
 
-    let features: Vec<rustybuzz::Feature> = features
-        .iter()
-        .map(|f| {
-            rustybuzz::Feature::new(rustybuzz::ttf_parser::Tag::from_bytes(&f.tag), f.value, ..)
-        })
-        .collect();
-
-    let glyphs = rustybuzz::shape(face, &features, buffer);
+    let plan = store.shape_plan(
+        font,
+        buffer.direction(),
+        buffer.script(),
+        buffer.language(),
+        &features,
+    )?;
+    let shaper = harfrust::ShaperFont::new(face);
+    harfrust::shape(
+        &shaper,
+        &mut buffer,
+        harfrust::ShapeOptions::new()
+            .plan(Some(&plan))
+            .features(&features),
+    )
+    .map_err(|error| FontError::Parse(error.to_string()))?;
 
     let upem = store.metrics(font)?.units_per_em as f32;
     let scale = size / upem;
     let horizontal = scale * store.advance_scale(font)?;
 
-    let mut glyphs: Vec<_> = glyphs
+    let mut glyphs: Vec<_> = buffer
         .glyph_infos()
         .iter()
-        .zip(glyphs.glyph_positions())
+        .zip(buffer.glyph_positions())
         .map(|(info, pos)| ShapedGlyph {
-            glyph_id: info.glyph_id,
+            // sfnt outlines and advances exist for 16-bit ids only
+            glyph_id: u16::try_from(info.glyph_id).map_or(0, u32::from),
             cluster: info.cluster,
             x_advance: pos.x_advance as f32 * horizontal,
             x_offset: pos.x_offset as f32 * horizontal,
             y_offset: pos.y_offset as f32 * scale,
         })
         .collect();
-    // rustybuzz 0.20.1 reverses a backward buffer for the legacy `kern` table
-    // and then skips the un-reverse when kerning was turned off, so a `kern=0`
-    // RTL run can come back in logical order. Visual order is the contract.
-    if direction == ShapeDirection::Rtl
-        && let (Some(first), Some(last)) = (glyphs.first(), glyphs.last())
-        && first.cluster < last.cluster
-    {
-        glyphs.reverse();
-    }
     if let Some(widths) = store.family_widths(font)? {
         apply_family_widths(&mut glyphs, text, size, widths, no_break_hyphen);
     }
@@ -414,6 +425,54 @@ mod tests {
     use crate::family_metrics::family_advance;
 
     const LIBERATION_SANS: &[u8] = include_bytes!("../tests/fonts/LiberationSans-Regular.ttf");
+    const KOREAN: &[u8] = include_bytes!("../tests/fonts/NotoSansKR-Subset.otf");
+    const CALT_ON: ShapeFeature = ShapeFeature {
+        tag: *b"calt",
+        value: 1,
+    };
+
+    #[test]
+    fn hangul_word_spaces_keep_the_isolated_glyph_and_advance() {
+        let mut store = FontStore::new();
+        let font = store.register(KOREAN.to_vec()).unwrap();
+        let space = shape(&store, font, " ", 16.0, &[]).unwrap()[0];
+        let kern = |value| ShapeFeature {
+            tag: *b"kern",
+            value,
+        };
+        for features in [&[][..], &[kern(0)], &[kern(1)], &[CALT_ON]] {
+            let glyphs = shape(&store, font, "한글 입력", 16.0, features).unwrap();
+            let gap = glyphs[2];
+            assert_eq!(gap.cluster, "한글".len() as u32);
+            assert_eq!(gap.glyph_id, space.glyph_id, "{features:?}");
+            assert_eq!(gap.x_advance, space.x_advance, "{features:?}");
+        }
+    }
+
+    #[test]
+    fn hangul_jamo_compose_to_the_same_glyph_as_the_syllable() {
+        let mut store = FontStore::new();
+        let font = store.register(KOREAN.to_vec()).unwrap();
+        let jamo = "\u{1100}\u{1161}\u{11a8}";
+        assert_eq!(
+            shape(&store, font, jamo, 16.0, &[]).unwrap(),
+            shape(&store, font, "각", 16.0, &[]).unwrap()
+        );
+    }
+
+    #[test]
+    fn latin_and_hangul_runs_use_distinct_plans_for_the_same_features() {
+        let mut store = FontStore::new();
+        let font = store.register(KOREAN.to_vec()).unwrap();
+        let latin = shape(&store, font, "A한글 입력", 1000.0, &[CALT_ON]).unwrap();
+        assert_eq!(store.shape_plan_len(), 1);
+        assert_eq!(latin[3].x_advance, 280.0);
+        let hangul = shape(&store, font, "한글 입력", 1000.0, &[CALT_ON]).unwrap();
+        assert_eq!(store.shape_plan_len(), 2);
+        assert_ne!(latin[3].glyph_id, hangul[2].glyph_id);
+        shape(&store, font, "입력 한글", 1000.0, &[]).unwrap();
+        assert_eq!(store.shape_plan_len(), 2);
+    }
 
     #[test]
     fn mixed_clusters_skip_default_ignorables_but_keep_visible_hyphens() {
@@ -517,6 +576,166 @@ mod tests {
                     .all(|glyph| glyph.x_offset == 2.0 && glyph.y_offset == 3.0)
             );
         }
+    }
+
+    /// `Liberation Sans` with its `tag` table replaced.
+    fn with_table(tag: &[u8; 4], edit: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<u8> {
+        let mut bytes = LIBERATION_SANS.to_vec();
+        let entry = (12..bytes.len())
+            .step_by(16)
+            .find(|&at| &bytes[at..at + 4] == tag)
+            .unwrap();
+        let field = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let (start, length) = (field(entry + 8) as usize, field(entry + 12) as usize);
+        let table = edit(&bytes[start..start + length]);
+        let offset = bytes.len() as u32;
+        bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
+        bytes[entry + 12..entry + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+        bytes.extend(table);
+        bytes
+    }
+
+    #[test]
+    fn fonts_without_a_usable_em_or_glyph_count_do_not_shape() {
+        let patched = |tag, at: usize, value: u16| {
+            with_table(tag, |table| {
+                let mut table = table.to_vec();
+                table[at..at + 2].copy_from_slice(&value.to_be_bytes());
+                table
+            })
+        };
+        for bytes in [
+            patched(b"head", 18, 0),
+            patched(b"head", 18, 15),
+            patched(b"head", 18, 16_385),
+            patched(b"head", 50, 2),
+            patched(b"maxp", 2, 1),
+            patched(b"maxp", 4, 0),
+            with_table(b"maxp", |table| table[..5].to_vec()),
+        ] {
+            let mut store = FontStore::new();
+            let font = store.register(bytes).unwrap();
+            assert!(shape(&store, font, "AV", 16.0, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_character_mapped_past_the_last_glyph_id_shapes_as_missing() {
+        let bytes = with_table(b"cmap", |_| {
+            let mut table: Vec<u8> = [0u16, 1, 3, 10, 0, 12, 12, 0]
+                .iter()
+                .flat_map(|value| value.to_be_bytes())
+                .collect();
+            for value in [28u32, 0, 1, 0x41, 0x41, 65_537] {
+                table.extend(value.to_be_bytes());
+            }
+            table
+        });
+        let mut store = FontStore::new();
+        let font = store.register(bytes).unwrap();
+        let glyphs = shape(&store, font, "A", 16.0, &[]).unwrap();
+        assert_eq!(glyphs.iter().map(|g| g.glyph_id).collect::<Vec<_>>(), [0]);
+        assert!(!store.covers(font, 'A').unwrap());
+    }
+
+    #[test]
+    fn plans_for_oversized_feature_lists_are_not_kept() {
+        let mut store = FontStore::new();
+        let font = store.register(LIBERATION_SANS.to_vec()).unwrap();
+        let feature = ShapeFeature {
+            tag: *b"kern",
+            value: 1,
+        };
+        shape(&store, font, "AV", 16.0, &vec![feature; 65]).unwrap();
+        assert_eq!(store.shape_plan_len(), 0);
+    }
+
+    #[test]
+    fn new_outlines_drop_shaped_runs_and_plans() {
+        let mut store = FontStore::new();
+        let font = store.register(KOREAN.to_vec()).unwrap();
+        shape(&store, font, "\u{ac00}", 16.0, &[]).unwrap();
+        assert_eq!((store.shape_cache_len(), store.shape_plan_len()), (1, 1));
+        store.update_outlines(font, KOREAN.to_vec()).unwrap();
+        assert_eq!((store.shape_cache_len(), store.shape_plan_len()), (0, 0));
+    }
+
+    #[test]
+    fn runs_with_the_same_properties_share_one_plan() {
+        let mut store = FontStore::new();
+        let font = store.register(LIBERATION_SANS.to_vec()).unwrap();
+        for text in ["first run", "second run"] {
+            shape_with_properties(
+                &store,
+                font,
+                text,
+                16.0,
+                &[],
+                ShapeDirection::Ltr,
+                Some("en-US"),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            store.shape_plan_len(),
+            1,
+            "different text with the same properties reuses the plan"
+        );
+        shape_with_properties(
+            &store,
+            font,
+            "third run",
+            16.0,
+            &[],
+            ShapeDirection::Rtl,
+            Some("en-US"),
+        )
+        .unwrap();
+        assert_eq!(
+            store.shape_plan_len(),
+            2,
+            "a different direction is a distinct plan"
+        );
+        shape_with_properties(
+            &store,
+            font,
+            "fourth run",
+            16.0,
+            &[ShapeFeature {
+                tag: *b"kern",
+                value: 0,
+            }],
+            ShapeDirection::Rtl,
+            Some("en-US"),
+        )
+        .unwrap();
+        assert_eq!(
+            store.shape_plan_len(),
+            3,
+            "different features are a distinct plan"
+        );
+    }
+
+    #[test]
+    fn each_language_shapes_with_its_own_plan() {
+        let korean = || {
+            let mut store = FontStore::new();
+            let font = store.register(KOREAN.to_vec()).unwrap();
+            (store, font)
+        };
+        let ids = |(store, font): &(FontStore, FontId), language| -> Vec<u32> {
+            let direction = ShapeDirection::Ltr;
+            shape_with_properties(store, *font, "A0.", 16.0, &[], direction, language)
+                .unwrap()
+                .iter()
+                .map(|glyph| glyph.glyph_id)
+                .collect()
+        };
+        let languages = [None, Some("ko-KR")];
+        let alone = languages.map(|language| ids(&korean(), language));
+        assert_ne!(alone[0], alone[1]);
+        let shared = korean();
+        assert_eq!(languages.map(|language| ids(&shared, language)), alone);
     }
 
     #[test]

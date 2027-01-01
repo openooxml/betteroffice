@@ -159,6 +159,39 @@ fn matches_in_notes_headers_and_cells_bound_their_own_root_blocks() {
 }
 
 #[test]
+fn paragraphs_are_counted_in_their_own_story() {
+    let word =
+        |id: u32| format!(r#"<w:p w14:paraId="{id:08X}"><w:r><w:t>Word {id}</w:t></w:r></w:p>"#);
+    let body = format!(
+        r#"{}{}<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>{}{}</w:tc></w:tr></w:tbl>{}"#,
+        word(1),
+        word(2),
+        word(3),
+        word(4),
+        word(5)
+    );
+    let doc = open(&body, &[]);
+    let numbers = |options: &GrepOptions| {
+        let mut found = doc.grep(options).unwrap().matches;
+        found.sort_by(|a, b| a.reference.cmp(&b.reference));
+        for m in &found {
+            let read = doc.read(&m.reference, &Default::default()).unwrap();
+            assert_eq!(read.paragraph, m.paragraph);
+        }
+        found.iter().map(|m| m.paragraph).collect::<Vec<_>>()
+    };
+    assert_eq!(numbers(&query("word")), [1, 2, 1, 2, 3]);
+    let cell = doc.read("00000004", &Default::default()).unwrap().story;
+    for (story, expected) in [("body".to_owned(), vec![1, 2, 3]), (cell, vec![1, 2])] {
+        let options = GrepOptions {
+            story: Some(story),
+            ..query("word")
+        };
+        assert_eq!(numbers(&options), expected);
+    }
+}
+
+#[test]
 fn a_tracked_table_row_does_not_stop_the_search_around_it() {
     let row = |change: &str, text: &str| {
         format!(

@@ -328,6 +328,8 @@ pub struct Slide {
     /// `p:sld/@show` negated; `None` in packages stored before slide visibility was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Box<crate::SlideTransition>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1114,6 +1116,10 @@ pub enum BulletSize {
     Points(f64),
 }
 
+fn first_number() -> u32 {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -1126,11 +1132,24 @@ pub enum Bullet {
     },
     AutoNumber {
         scheme: String,
+        #[serde(default = "first_number")]
         start_at: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         restart: bool,
     },
     None,
+}
+
+/// The font `bullet` brings to a paragraph whose own marker is `own`; `None` keeps the font. A new
+/// sign brings one too, as a symbol font would draw another in its place.
+#[doc(hidden)]
+pub fn changed_marker_font(own: Option<&Bullet>, bullet: &Bullet) -> Option<&'static str> {
+    match (own, bullet) {
+        (Some(Bullet::AutoNumber { .. }), Bullet::AutoNumber { .. }) => None,
+        (_, Bullet::AutoNumber { .. }) => Some("+mj-lt"),
+        (_, Bullet::Character { .. }) if own != Some(bullet) => Some("Arial"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

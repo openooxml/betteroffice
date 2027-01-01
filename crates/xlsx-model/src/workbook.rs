@@ -1,13 +1,13 @@
 //! sparse workbook containers and the calc-facing cell-access trait.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, btree_map};
 use std::ops::{Range, RangeInclusive};
 
 use serde::{Deserialize, Serialize};
 
 use crate::addr::{CellRange, CellRef, ColId, RowId, SheetId};
-use crate::chart::SheetChart;
+use crate::chart::{ChartAnchor, SheetChart};
 use crate::data_validation::DataValidationEdit;
 use crate::date::DateSystem;
 use crate::styles::Stylesheet;
@@ -296,6 +296,71 @@ impl PartialEq for CellStyles {
     }
 }
 
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PictureEdits {
+    pub added: Vec<AddedPicture>,
+    pub changed: BTreeMap<String, ChangedPicture>,
+}
+
+impl PictureEdits {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.changed.is_empty()
+    }
+}
+
+/// Allocated by the first write, so a sheet without picture edits is copied at no cost.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct SheetPictures(Option<Box<PictureEdits>>);
+
+impl SheetPictures {
+    pub fn into_inner(self) -> PictureEdits {
+        self.0.map_or_else(Default::default, |edits| *edits)
+    }
+}
+
+impl std::ops::Deref for SheetPictures {
+    type Target = PictureEdits;
+
+    fn deref(&self) -> &PictureEdits {
+        static EMPTY: PictureEdits = PictureEdits {
+            added: Vec::new(),
+            changed: BTreeMap::new(),
+        };
+        self.0.as_deref().unwrap_or(&EMPTY)
+    }
+}
+
+impl std::ops::DerefMut for SheetPictures {
+    fn deref_mut(&mut self) -> &mut PictureEdits {
+        self.0.get_or_insert_default()
+    }
+}
+
+impl PartialEq for SheetPictures {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedPicture {
+    pub id: String,
+    pub media: String,
+    pub anchor: ChartAnchor,
+    pub alt_text: Option<String>,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedPicture {
+    pub media: String,
+    pub anchor: ChartAnchor,
+    pub removed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Sheet {
     pub name: String,
@@ -320,6 +385,8 @@ pub struct Sheet {
     pub col_styles: Vec<ColStyle>,
     pub row_styles: BTreeMap<RowId, u32>,
     pub charts: Vec<SheetChart>,
+    #[doc(hidden)]
+    pub pictures: SheetPictures,
     /// anchors of `t="array"` formulas mapped to the rectangle their result
     /// occupies. authored from the file, then kept current by recalc.
     array_formulas: BTreeMap<(RowId, ColId), CellRange>,
@@ -735,6 +802,9 @@ impl Sheet {
             range,
             next: Some((range.start.row, range.start.col)),
             seeks: 0,
+            ahead: None,
+            steps: WALK_STEPS,
+            lookups: 0,
         }
     }
 
@@ -950,16 +1020,69 @@ impl<I: Iterator<Item = (u32, bool)>> Iterator for HiddenSpans<I> {
     }
 }
 
+type StoredCell<'a> = (&'a (RowId, ColId), &'a Cell);
+
+/// stored cells a cursor passes before it looks the next one up in the map.
+const WALK_STEPS: u8 = 16;
+/// lookups after which a cursor that no longer walks tries it again.
+const LOOKUPS_UNTIL_WALK: u8 = 64;
+
+/// where a cursor's last search began, the cell it found and the cells after it.
+struct Ahead<'a> {
+    began: (RowId, ColId),
+    found: Option<StoredCell<'a>>,
+    rest: btree_map::Range<'a, (RowId, ColId), Cell>,
+}
+
 /// cursor over the stored cells of one rectangle; see [`Sheet::cells_in_range`].
 pub struct SparseCells<'a> {
     cells: &'a BTreeMap<(RowId, ColId), Cell>,
     range: CellRange,
     next: Option<(RowId, ColId)>,
     seeks: u64,
+    ahead: Option<Ahead<'a>>,
+    /// steps to walk before a lookup: fewer after each walk that fell short.
+    steps: u8,
+    /// lookups made since it stopped walking.
+    lookups: u8,
 }
 
-impl SparseCells<'_> {
-    /// map lookups made so far; rows whose stored cells all sit outside the
+impl<'a> SparseCells<'a> {
+    /// the first stored cell at or after `from`, past the range or in it.
+    fn first_from(&mut self, from: (RowId, ColId)) -> Option<StoredCell<'a>> {
+        if self.steps > 0
+            && let Some(ahead) = &mut self.ahead
+            && ahead.began <= from
+        {
+            ahead.began = from;
+            for _ in 0..=self.steps {
+                match ahead.found {
+                    Some((at, _)) if *at < from => ahead.found = ahead.rest.next(),
+                    found => {
+                        self.steps = WALK_STEPS;
+                        return found;
+                    }
+                }
+            }
+            self.steps /= 2;
+            self.lookups = 0;
+        } else if self.steps == 0 {
+            self.lookups += 1;
+            if self.lookups == LOOKUPS_UNTIL_WALK {
+                self.steps = WALK_STEPS;
+            }
+        }
+        let mut rest = self.cells.range(from..);
+        let found = rest.next();
+        self.ahead = Some(Ahead {
+            began: from,
+            found,
+            rest,
+        });
+        found
+    }
+
+    /// searches made so far; rows whose stored cells all sit outside the
     /// column band cost one each.
     pub fn seeks(&self) -> u64 {
         self.seeks
@@ -979,7 +1102,8 @@ impl<'a> Iterator for SparseCells<'a> {
         loop {
             let from = self.next.filter(|from| *from <= end)?;
             self.seeks += 1;
-            let Some((&(row, col), cell)) = self.cells.range(from..=end).next() else {
+            let Some((&(row, col), cell)) = self.first_from(from).filter(|(at, _)| **at <= end)
+            else {
                 self.next = None;
                 return None;
             };
@@ -1012,6 +1136,8 @@ pub struct Workbook {
     pub styles: Stylesheet,
     /// table parts, in package order; structured references resolve through them.
     pub tables: Vec<Table>,
+    #[doc(hidden)]
+    pub picture_media: BTreeMap<String, std::sync::Arc<[u8]>>,
 }
 
 impl Default for Workbook {
@@ -1025,6 +1151,7 @@ impl Default for Workbook {
             shared_strings: Vec::new(),
             styles: Stylesheet::default(),
             tables: Vec::new(),
+            picture_media: BTreeMap::new(),
         }
     }
 }
@@ -1334,6 +1461,102 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    /// what [`SparseCells`] finds when it looks every cell up in the map.
+    fn looked_up(
+        sheet: &Sheet,
+        range: CellRange,
+        skip: impl Fn(CellRef) -> Option<RowId>,
+    ) -> (Vec<CellRef>, u64) {
+        let (mut found, mut seeks) = (Vec::new(), 0);
+        let end = (range.end.row, range.end.col);
+        let mut next = Some((range.start.row, range.start.col));
+        while let Some(from) = next.filter(|from| *from <= end) {
+            seeks += 1;
+            let Some((&(row, col), _)) = sheet.cells.range(from..=end).next() else {
+                break;
+            };
+            let after = |row| (row < range.end.row).then(|| (row + 1, range.start.col));
+            next = if col < range.start.col {
+                Some((row, range.start.col))
+            } else if col > range.end.col {
+                after(row)
+            } else {
+                let at = CellRef::new(row, col);
+                found.push(at);
+                match skip(at) {
+                    Some(row) => after(row),
+                    None if col < range.end.col => Some((row, col + 1)),
+                    None => after(row),
+                }
+            };
+        }
+        (found, seeks)
+    }
+
+    #[test]
+    fn walking_to_the_next_cell_finds_what_a_lookup_finds() {
+        let mut seed = 0x2026_1231u32;
+        let mut below = |limit: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) % limit
+        };
+        for _ in 0..300 {
+            let mut sheet = Sheet::new("Sheet1");
+            let (rows, cols) = (1 + below(40), 1 + below(60));
+            for _ in 0..below(rows * cols + 1) {
+                let at = CellRef::new(below(rows), below(cols));
+                let value = CellValue::Number { value: 1.0 };
+                sheet.set_cell(
+                    at,
+                    Cell {
+                        value,
+                        ..Cell::default()
+                    },
+                );
+            }
+            let start = CellRef::new(below(rows), below(cols));
+            let end = CellRef::new(start.row + below(rows), start.col + below(cols));
+            let range = CellRange::new(start, end);
+            let skipped = below(7);
+            for skip in [
+                &|_: CellRef| None as Option<RowId>,
+                &|at: CellRef| (at.col % 7 == skipped).then_some(at.row),
+                &|at: CellRef| (at.col % 5 == skipped).then_some(at.row + 2),
+            ] as [&dyn Fn(CellRef) -> Option<RowId>; 3]
+            {
+                let mut cells = sheet.cells_in_range(range);
+                let mut found = Vec::new();
+                while let Some((at, _)) = cells.next() {
+                    found.push(at);
+                    if let Some(row) = skip(at) {
+                        cells.skip_row(row);
+                    }
+                }
+                assert_eq!((found, cells.seeks()), looked_up(&sheet, range, skip));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cursor_sent_back_finds_the_earlier_cells_again() {
+        let mut sheet = Sheet::new("Sheet1");
+        for row in 0..4 {
+            let value = CellValue::Number { value: 1.0 };
+            sheet.set_cell(
+                CellRef::new(row, 1),
+                Cell {
+                    value,
+                    ..Cell::default()
+                },
+            );
+        }
+        let mut cells = sheet.cells_in_range(CellRange::parse_a1("A1:C4").unwrap());
+        let mut at = || cells.next().unwrap().0.row;
+        assert_eq!([at(), at(), at()], [0, 1, 2]);
+        cells.skip_row(0);
+        assert_eq!(cells.map(|(at, _)| at.row).collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]

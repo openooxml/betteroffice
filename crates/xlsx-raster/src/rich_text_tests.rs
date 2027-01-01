@@ -61,6 +61,7 @@ fn png(commands: Vec<DrawCmd>) -> Vec<u8> {
         grid: GridMeta::default(),
         hyperlinks: Vec::new(),
         charts: Vec::new(),
+        pictures: Vec::new(),
         truncated: false,
     })
     .unwrap()

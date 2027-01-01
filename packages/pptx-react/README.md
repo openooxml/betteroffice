@@ -9,6 +9,8 @@ The engine runs in a Web Worker by default, with promise-returning reads and exp
 bun add @betteroffice/pptx-react react react-dom
 ```
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 Peer dependencies: `react` and `react-dom`, version 18 or 19; the PPTX core is a package dependency.
 
 ## Usage

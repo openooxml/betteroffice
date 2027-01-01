@@ -12,6 +12,7 @@ use docx_edit::{
     StoryText,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::{Anchor, DocxAgentDocument};
 use crate::reading::{Search, bounded, invalid, portion, window};
@@ -68,6 +69,8 @@ pub struct GrepMatch {
     #[serde(rename = "ref")]
     pub reference: String,
     pub story: String,
+    /// Counted from 1 in its story.
+    pub paragraph: usize,
     pub anchor: Anchor,
     #[serde(flatten)]
     pub hit: Hit,
@@ -80,21 +83,33 @@ pub struct ReadResult {
     #[serde(rename = "ref")]
     pub reference: String,
     pub story: String,
+    /// Counted from 1 in its story.
+    pub paragraph: usize,
     pub anchor: Anchor,
     pub style: Option<String>,
     #[serde(flatten)]
     pub window: TextWindow,
 }
 
-fn unknown_ref() -> Error {
-    Error::new(
-        "UNKNOWN_REF",
+fn unknown_ref(reference: &str) -> Error {
+    missing_ref(
+        reference,
         "Paragraph missing. Use outline or grep to find a current ref.",
     )
 }
 
-fn unknown_story() -> Error {
-    Error::new("UNKNOWN_STORY", "Story missing.")
+fn missing_ref(reference: &str, message: &str) -> Error {
+    Error {
+        details: Some(json!({ "ref": reference })),
+        ..Error::new("UNKNOWN_REF", message)
+    }
+}
+
+fn unknown_story(story: &str) -> Error {
+    Error {
+        details: Some(json!({ "story": story })),
+        ..Error::new("UNKNOWN_STORY", "Story missing.")
+    }
 }
 
 fn unseen() -> Error {
@@ -104,7 +119,7 @@ fn unseen() -> Error {
     )
 }
 
-fn limit() -> Error {
+pub(super) fn limit() -> Error {
     Error::new("LIMIT_EXCEEDED", "Document exceeds the Word read limits.")
 }
 
@@ -136,15 +151,15 @@ fn range(p: &ParagraphText, start: usize, end: usize) -> Anchor {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    version: String,
+    pub(super) version: String,
     index: Option<Index>,
     source: Option<Source>,
 }
 
 #[derive(Default)]
-struct Index {
+pub(super) struct Index {
     scoped: bool,
-    paragraphs: Vec<ParagraphText>,
+    pub(super) paragraphs: Vec<ParagraphText>,
     stories: HashMap<String, Range<usize>>,
     refs: HashMap<String, usize>,
     /// Stories the engine does not read: cells of a tracked row, a tracked control.
@@ -171,7 +186,7 @@ impl Index {
                 StoryText::Read { story, paragraphs } => (story, paragraphs),
                 StoryText::Refused { story, failure } => match failure.code {
                     EditFailureCode::LimitExceeded => return Err(limit()),
-                    EditFailureCode::MissingTarget => return Err(unknown_story()),
+                    EditFailureCode::MissingTarget => return Err(unknown_story(&story)),
                     _ => {
                         index.skipped.insert(story);
                         continue;
@@ -199,13 +214,19 @@ impl Index {
                 "UNSUPPORTED",
                 "The story lies in a tracked table row or control. Use read_from.",
             )),
-            None => Err(unknown_story()),
+            None => Err(unknown_story(story)),
         }
+    }
+
+    /// The place of a paragraph in its story, counted from 1.
+    fn number(&self, at: usize) -> usize {
+        let story = self.stories.get(&self.paragraphs[at].story);
+        at + 1 - story.map_or(0, |span| span.start)
     }
 }
 
 impl Cache {
-    fn index(&mut self, document: &Document, scope: Option<&str>) -> Result<&Index> {
+    pub(super) fn index(&mut self, document: &Document, scope: Option<&str>) -> Result<&Index> {
         if self.index.as_ref().is_none_or(|index| {
             index.scoped
                 && scope
@@ -250,7 +271,7 @@ impl Cache {
         let at = own
             .iter()
             .position(|p| p.para_id == id)
-            .ok_or_else(unknown_ref)?;
+            .ok_or_else(|| unknown_ref(id))?;
         let shown = source.shown(story);
         let there = index.story(shown)?;
         let units = source.positions.get(shown).ok_or_else(unseen)?;
@@ -262,7 +283,7 @@ impl Cache {
 }
 
 impl DocxAgentDocument {
-    fn reading(&self) -> MutexGuard<'_, Cache> {
+    pub(super) fn reading(&self) -> MutexGuard<'_, Cache> {
         let mut cache = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
         let version = self.document.version().to_string();
         if cache.version != version {
@@ -283,23 +304,25 @@ impl DocxAgentDocument {
         let mut cache = self.reading();
         let search = Search::new(options, cache.version.clone(), false)?;
         let index = cache.index(&self.document, options.story.as_deref())?;
-        let paragraphs = match options.story.as_deref() {
-            Some(story) => index.story(story)?,
-            None => &index.paragraphs,
+        let (first, paragraphs) = match options.story.as_deref() {
+            Some(story) => (index.stories.get(story), index.story(story)?),
+            None => (None, &index.paragraphs[..]),
         };
+        let first = first.map_or(0, |span| span.start);
         let units = paragraphs
             .iter()
             .enumerate()
             .skip(search.first_unit() as usize)
-            .map(|(i, p)| Ok((i as u64, p)));
+            .map(|(i, p)| Ok((i as u64, (first + i, p))));
         let skipped = options.story.is_none() && !index.skipped.is_empty();
         let page = search.page(
             units,
-            |p| &p.text,
-            |p, hit| {
+            |(_, p)| &p.text,
+            |&(at, p), hit| {
                 Ok(GrepMatch {
                     reference: p.para_id.clone(),
                     story: p.story.clone(),
+                    paragraph: index.number(at),
                     anchor: range(p, hit.start, hit.end),
                     hit,
                 })
@@ -321,10 +344,10 @@ impl DocxAgentDocument {
         let index = cache.index(&self.document, scope.as_deref())?;
         let at = index.refs.get(reference).ok_or_else(|| {
             if index.skipped.is_empty() {
-                unknown_ref()
+                unknown_ref(reference)
             } else {
-                Error::new(
-                    "UNKNOWN_REF",
+                missing_ref(
+                    reference,
                     "Paragraph missing, or in a tracked table row or control: read_from shows those.",
                 )
             }
@@ -334,6 +357,7 @@ impl DocxAgentDocument {
             version,
             reference: p.para_id.clone(),
             story: p.story.clone(),
+            paragraph: index.number(*at),
             anchor: Anchor::Paragraph(ParagraphTarget {
                 story: p.story.clone(),
                 para_id: p.para_id.clone(),
@@ -455,7 +479,7 @@ impl Source {
                 stories
                     .iter()
                     .find(|s| s.story == id)
-                    .ok_or_else(unknown_story)
+                    .ok_or_else(|| unknown_story(id))
             };
             let root = find(&find(story)?.root)?;
             let category = match root.kind {
@@ -464,7 +488,7 @@ impl Source {
                 StoryInfoKind::Footer => StorySelection::Footers,
                 StoryInfoKind::Footnote => StorySelection::Footnotes,
                 StoryInfoKind::Endnote => StorySelection::Endnotes,
-                _ => return Err(unknown_story()),
+                _ => return Err(unknown_story(story)),
             };
             let options = ExportOptions {
                 stories: Some(vec![category]),
@@ -485,7 +509,7 @@ impl Source {
                 .iter()
                 .find(|s| s.story == root.story)
                 .or_else(|| content.stories.iter().find(same_part))
-                .ok_or_else(unknown_story)?;
+                .ok_or_else(|| unknown_story(story))?;
             let mut walk = Walk {
                 doc,
                 ids,

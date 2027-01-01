@@ -22,6 +22,7 @@ import { createResidentCommandHost, isSelectionStepCommand } from './residentCom
 import { createResidentDocxCommandHooks } from './residentCommandActions';
 import { readDocxSelectionFocus, releaseResidentSelectionReads } from './residentCommandSelection';
 import { currentSelectionRange, readCommandStickyPosition } from './residentCommandAnchors';
+import { selectedShape, shapeRefusal } from './shapeDraft';
 import { projectCommandEchoContext } from './residentCommandViewProjection';
 import { EchoGlyphSources, type EchoGlyphEngine } from './residentEchoGlyphSource';
 import { echoBackgroundPage, stageCommandPresentation } from './residentCommandPresentation';
@@ -31,7 +32,7 @@ import { residentSourceMetadata, validateResidentSource, type DocxSourceOpenRequ
 import { decodeDocxHostJson } from './yrsSessionFacade';
 import { extractEmbeddedFontFaces, getEmbeddedFontFaces, type EmbeddedFontFace } from '../utils/embeddedFonts';
 import { buildResidentRegionLayoutRequest } from '../editor/computeLayout';
-import { residentMediaImages } from './residentMediaImages';
+import { fetchStoredBitmap, residentMediaImages } from './residentMediaImages';
 import { commandMayNeedNewFonts, ResidentSessionFonts, type DocxFontEnvironment } from './residentFontEnvironment';
 import type {
   DocxCommandApplyContext,
@@ -56,6 +57,7 @@ import type {
 import type { CollaborationCursor } from '../collaboration/types';
 import type { Comment } from '../types/content';
 import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot, YrsSelectionContext } from './index';
+import { caretAtEdge } from '../layout/render/caretEdge';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import {
@@ -96,7 +98,8 @@ import { readCommentInsertionRange } from './residentCommentProjection';
 import { partMetadata } from './residentParts';
 import { readControlHandles } from './residentControls';
 import { readResidentProperties } from './residentProperties';
-import { readResidentFrameGeometry, readResidentCellSelectionRects, resetResidentObjectHandles, selectsImage } from './residentObjectGeometry';
+import { readResidentFrameGeometry, readResidentCellSelectionRects, selectsImage } from './residentObjectGeometry';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { cellSelectionHeadPosition, readCellSelection, rootOf, shownStory } from './residentCommandTableSelection';
 import {
   resolveBookmarkPosition,
@@ -155,6 +158,8 @@ let hostEditModule = nextHostEditModule();
 let session: ResidentEngineSession | null = null;
 let collaboration: ReturnType<typeof createResidentCollaboration> | null = null;
 let commandHost: DocxCommandHost | null = null;
+/** The saves that wrote into the document, marking paragraph ids as saved. */
+let writingSaves = 0;
 const deferredSelectionFrames = new WeakSet<DocxCommandAck>();
 let releaseCommandHost: (() => void) | null = null;
 let commandQueries: ((frame: RetainedFrame, version: string) => ReturnType<typeof createDisplayListQueries>) | null = null;
@@ -255,6 +260,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   if (!commandHooksFactory) throw new Error('Worker command hooks are not installed');
   releaseCommandHost?.();
   releaseCommandHost = null;
+  writingSaves = 0;
   const engine = session;
   if (init.rasterScale !== undefined) setCommandRasterScale(init.rasterScale);
   init.layoutInput = resolveLayoutReservationInput(engine, init.layoutInput, true);
@@ -420,7 +426,6 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     return caret && caret.height > 0 && caret.pageIndex < limit && frame.pages[caret.pageIndex] &&
       !frame.pages[caret.pageIndex]!.page.unbuilt ? caret.pageIndex : undefined;
   };
-  resetResidentObjectHandles(engine);
   const baseHooks = commandHooksFactory(engine, init, {
     getLayoutReservations() {
       return (JSON.parse(init.layoutInput) as { renderEnv?: YrsRenderEnv }).renderEnv?.reservations ?? null;
@@ -490,7 +495,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
               rect = queries.visualLinesOnPage(pageIndex).filter((line) =>
                 line.paraId === focus.paraId && line.from < position && line.to === position).at(-1);
             }
-            return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
+            return rect && rect.height > 0 ? caretAtEdge(rect, 'end') : null;
           };
           let caret = queriesFor(frame, version).caretRect(position);
           let failed = queryFailed();
@@ -563,7 +568,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     causes: new Set(['other']), pages: new Set<number>(), updates: [], layoutPreviewVersion, layoutStale: init.recoveryState !== undefined,
   };
   const wrapped = collaboration?.wrap(baseHooks) ?? baseHooks;
-  const hooks = { ...wrapped, ...(wrapped.recoveryState ? {
+  const hooks = { ...wrapped, ...(wrapped.end ? { end: () => ({ ...wrapped.end!(), saves: writingSaves }) } : {}), ...(wrapped.recoveryState ? {
     recoveryState: () => ({
       ...wrapped.recoveryState!(),
       comments: engine.commentRecoveryState?.(),
@@ -946,7 +951,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 const rect = focus.offset === length && caretPosition > 0
                   ? residentDisplayListQueries(engine, retainedFrame!).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
                   : undefined;
-                return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
+                return rect && rect.height > 0 ? caretAtEdge(rect, 'end') : null;
               };
               const install = async (bytes: Uint8Array) => {
                 first ??= finalized.delta;
@@ -992,7 +997,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                   ? engine.resolveStickyPosition({ story: selectedAnchor.story, encoded: selectedAnchor.sticky }) : selectedAnchor;
                 if (anchor?.story === focus.story && anchor.paraId === focus.paraId && anchor.offset === focus.offset) {
                   modelCaret = { pageId: page.pageId.toString(), pageIndex: caret.pageIndex,
-                    x: caret.x, y: caret.y, height: caret.height };
+                    x: caret.x, y: caret.y, height: caret.height, ...(caret.width ? { width: caret.width } : {}) };
                 }
               }
             }
@@ -1078,7 +1083,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
               try {
                 const resolved = /^media:(0|[1-9]\d*)$/.test(source) ? engine.mediaDataUrl(source) : source;
                 if (!resolved || (!resolved.startsWith('data:') && !resolved.startsWith('blob:'))) return null;
-                image = await createImageBitmap(await (await fetch(resolved)).blob());
+                image = await fetchStoredBitmap(resolved);
                 images.set(source, image);
               } catch {
                 failedImages.add(source);
@@ -1145,7 +1150,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         for (const page of stagedPages) pendingOffscreenPageIds.delete(page.pageId);
         const shown: ReturnType<typeof presentLayout> = init.provisionalPages === undefined ? {} : presentLayout();
         const selected = hooks.selection();
-        const cells = readCellSelection(engine);
+        const held = readCellSelection(engine);
+        // Rows that somebody else sorts can leave the caret outside the cells: the commands then take its cell alone.
+        const cells = held && selected && !cellSelectionContainsCaret(engine, held, selected.focus.story) ? null : held;
         const cellsShown = !shown.layoutProvisional && (!cells || !selected ||
           (rootOf(cells.anchor.story) === 'body' && rootOf(selected.focus.story) === 'body') ||
           hooks.editState().tableContext?.hasMultiCellSelection);
@@ -1719,10 +1726,11 @@ function isUserInputCommand(kind: string): boolean {
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
-    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
+    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertShape' || kind === 'setShape' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
+    kind === 'autoFitTable' ||
     kind === 'setTableBorders' || kind === 'setTableProperties' || kind === 'setTableHeaderRows';
 }
 
@@ -1981,7 +1989,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     try {
       const pinned = source.collaboration;
       const reseeded = pinned?.clientClock !== undefined && pinned.initialUpdate === undefined;
-      opening = await createResidentEngineSession(source.heapLimitBytes, reseeded ? undefined : pinned?.clientId);
+      opening = await createResidentEngineSession(source.heapLimitBytes, reseeded ? undefined : pinned?.clientId ?? source.clientId);
       let opened = adoptResidentSource(opening, source);
       if (opened && !reseeded && pinned?.clientClock !== undefined &&
         stateVectorClock(opening.encodeStateVector(), opening.clientId) < pinned.clientClock) {
@@ -2245,6 +2253,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         ...(keptUnchanged || structureDropped ? { saveReport: { keptUnchanged, structureDropped } } : {}),
       };
       if (commandHost && answer.version !== before) {
+        writingSaves += 1;
         // Identities the save assigned change the document as a remote update would; the answer waits for their frame.
         noteDocumentChange();
         fontRequirements = null;
@@ -2522,6 +2531,18 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'findContentControls':
         value = session.findContentControls(request.read.query, request.read.options);
         break;
+      case 'shape': {
+        const { id, selection } = request.read;
+        try {
+          const range = id === undefined && selection ? currentSelectionRange(session, selection) : null;
+          value = session.shapeProperties(id !== undefined ? { id }
+            : selectedShape(range ? { story: range.story, ...range.start } : undefined, range ? { story: range.story, ...range.end } : undefined));
+        } catch (error) {
+          if (shapeRefusal(error) === null) throw error;
+          value = null;
+        }
+        break;
+      }
       case 'rangeHighlights':
         value = !retainedFrame || engine.version() !== request.read.expectVersion || retainedLayoutVersion !== engine.version() ||
           (request.read.expectFrameEpoch !== undefined && request.read.expectFrameEpoch !== retainedFrame.frameEpoch) ||

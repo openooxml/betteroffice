@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::GeometryPathCommand;
 use crate::fmath;
 
-use super::model::{ChartSpace, ChartUserShape};
+use super::model::{ChartDisplayBlanksAs, ChartSpace, ChartUserShape};
 
 mod user_shapes;
 
@@ -16,9 +16,12 @@ pub const CHART_AXIS_COLOR: &str = "#666666";
 pub const CHART_GRID_COLOR: &str = "#D9D9D9";
 pub const CHART_TEXT_COLOR: &str = "#222222";
 pub const CHART_BACKGROUND_COLOR: &str = "#FFFFFF";
+/// The colour a slice or bubble without a fill names: a clear one, which readers of a stored chart
+/// that do not know such shapes leave out too, and hardly the clear fill of a file.
+pub(super) const NO_FILL: &str = "#FEFFFF00";
 /// The size Office gives a marker whose `c:marker` names none, in points.
 const DEFAULT_MARKER_PT: f64 = 7.0;
-const EMU_PER_PIXEL: f64 = 9525.0;
+pub(super) const EMU_PER_PIXEL: f64 = 9525.0;
 /// Keeps a nonsense `a:ln/@w` from drawing a rule across the whole chart.
 const MAX_LINE_PX: f64 = 16.0;
 /// The width a series line is drawn at when its `c:spPr` declares none.
@@ -77,6 +80,8 @@ pub const MAX_PLOT_COORD: f64 = 1e9;
 const MAX_LABEL_CHARS: usize = 120;
 const MAX_LEGEND_ENTRIES: usize = 8;
 const AXIS_HEADER: f64 = 18.0;
+/// The widest outline of a key, in parts of its edge: PowerPoint leaves a hole in it under any outline.
+const LEGEND_KEY_LINE: f64 = 0.75;
 /// A side legend's swatch edge, the gap after it, and its row pitch, in ems
 /// of the legend text, as PowerPoint draws them.
 const LEGEND_KEY_EM: f64 = 0.53;
@@ -324,6 +329,9 @@ pub struct PlotChart<'a> {
     pub plot_layout: Option<PlotRect>,
     /// The `c:userShapes` part, drawn over everything else.
     pub user_shapes: &'a [ChartUserShape],
+    /// `c:dispBlanksAs`; absent draws a blank of a line, area or radar chart
+    /// at zero.
+    pub display_blanks_as: Option<ChartDisplayBlanksAs>,
 }
 
 /// The paint of a `c:spPr`.
@@ -459,6 +467,11 @@ pub struct PlotSeries<'a> {
     pub x_values: &'a [f64],
     /// `c:bubbleSize` of a bubble series.
     pub bubble_sizes: &'a [f64],
+    /// Positions of the `#N/A` points, ascending, which a line passes over.
+    pub not_available_indices: &'a [usize],
+    /// Positions of other errors, ascending, which a line draws at zero.
+    #[doc(hidden)]
+    pub error_indices: &'a [usize],
     pub smooth: bool,
     /// This series' `c:dLbls`, already merged over its plot group's.
     pub labels: Option<PlotDataLabels<'a>>,
@@ -482,6 +495,7 @@ pub struct PlotPoint<'a> {
     pub label_runs: Option<&'a [super::model::ChartLabelRun]>,
     /// `c:explosion`, a percentage of the pie radius.
     pub explosion: Option<f64>,
+    pub line: Option<PlotLine<'a>>,
     /// This point's cascade-resolved `c:dLbl`.
     pub labels: Option<PlotDataLabels<'a>>,
 }
@@ -582,6 +596,7 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
         Self {
             chart_type: &space.chart_type,
             title: space.title.as_deref(),
+            display_blanks_as: space.display_blanks_as,
             // A chart draws a legend only where it carries a `c:legend`;
             // without one PowerPoint gives the plot the whole frame.
             legend: Some(space.legend.as_ref().map_or(
@@ -766,6 +781,7 @@ fn plot_series_from_model<'a>(
                 },
                 color: Some(&point.color),
                 explosion: point.explosion,
+                line: point.line.as_ref().map(plot_line_from_model),
                 labels,
                 ..PlotPoint::default()
             })
@@ -787,13 +803,11 @@ fn plot_series_from_model<'a>(
         marker: series.marker.as_ref().map(plot_marker_from_model),
         x_values: series.x_values.as_deref().unwrap_or_default(),
         bubble_sizes: series.bubble_sizes.as_deref().unwrap_or_default(),
+        not_available_indices: &series.not_available_indices,
+        error_indices: &series.error_indices,
         smooth: series.smooth.unwrap_or(false),
         labels,
-        line: series.line.as_ref().map(|line| PlotLine {
-            none: line.none,
-            color: line.color.as_deref(),
-            width_emu: line.width_emu,
-        }),
+        line: series.line.as_ref().map(plot_line_from_model),
         value_format: cached,
     }
 }
@@ -974,6 +988,7 @@ fn merge_point_label<'a>(
     match wildcard {
         Some(wildcard) => {
             point.color = points[wildcard].color;
+            point.line = points[wildcard].line;
             point.marker = points[wildcard].marker;
             points.insert(wildcard, point);
         }
@@ -1268,6 +1283,7 @@ fn plot_families<'a>(
         return views
             .first()
             .map(|series| PlotFamily {
+                blanks: chart.display_blanks_as,
                 chart_type: chart.chart_type,
                 series,
                 value_axis: chart.value_axis,
@@ -1297,6 +1313,7 @@ fn plot_families<'a>(
             let category_axis = group_category_axis(chart, group);
             let legacy_axes = chart.axes.is_empty() && group.axis_ids.is_empty();
             PlotFamily {
+                blanks: chart.display_blanks_as,
                 chart_type: group.chart_type.unwrap_or(chart.chart_type),
                 series,
                 value_axis: legacy_axes.then_some(chart.value_axis).flatten(),
@@ -1731,6 +1748,7 @@ impl<S: PlotSink + ?Sized> Emitter<'_, S> {
 /// plot group, each against whichever value axis its `c:axId` list names.
 #[derive(Clone, Copy)]
 struct PlotFamily<'a> {
+    blanks: Option<ChartDisplayBlanksAs>,
     chart_type: &'a str,
     series: &'a [SeriesView<'a>],
     value_axis: Option<PlotAxisRange>,
@@ -1987,11 +2005,48 @@ impl<'a> SeriesView<'a> {
             .filter(|value| value.is_finite())
     }
 
+    /// How a line goes through `index`, drawing a blank as `blanks` says.
+    fn step(&self, index: usize, blanks: ChartDisplayBlanksAs) -> Step {
+        if let Some(value) = self.data_value(index) {
+            return Step::To(value);
+        }
+        let holds = |positions: &[usize]| positions.binary_search(&index).is_ok();
+        if holds(self.series.not_available_indices) {
+            return Step::Over;
+        }
+        if holds(self.series.error_indices) {
+            return Step::To(0.0);
+        }
+        match blanks {
+            ChartDisplayBlanksAs::Gap => Step::Break,
+            ChartDisplayBlanksAs::Span => Step::Over,
+            ChartDisplayBlanksAs::Zero => Step::To(0.0),
+        }
+    }
+
     fn point_color(&self, point_index: usize, series_index: usize) -> String {
         self.point(point_index)
             .and_then(|point| point.color)
             .map(hex)
             .unwrap_or_else(|| series_color(Some(self.series), series_index))
+    }
+
+    /// The key beside the point's name or label.
+    fn point_key(&self, point_index: usize, series_index: usize) -> LegendKey {
+        if self.is_hollow(point_index) {
+            return LegendKey::Hollow(self.point_stroke(point_index));
+        }
+        LegendKey::Filled(self.point_color(point_index, series_index))
+    }
+
+    fn is_hollow(&self, index: usize) -> bool {
+        let point = self.point(index).and_then(|point| point.color);
+        point.or(self.series.color) == Some(NO_FILL)
+    }
+
+    fn point_stroke(&self, index: usize) -> Option<PlotStroke> {
+        let point = self.point(index).and_then(|point| point.line);
+        shape_stroke(self.series.line, point, self.is_hollow(index))
     }
 
     /// `c:marker/c:size` in pixels. The schema counts points, 2 to 72.
@@ -2316,7 +2371,7 @@ struct LegendRow {
 
 struct LegendEntry {
     lines: Vec<String>,
-    color: String,
+    key: LegendKey,
     width: f64,
 }
 
@@ -2404,7 +2459,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
     let lead = size * (LEGEND_KEY_EM + LEGEND_KEY_GAP_EM);
     let limit = (rect.w / 3.0).max(lead + size);
     let mut rows = Vec::new();
-    for (label, color) in legend_entries(chart, &mut ScanBudget::new()) {
+    for (label, key) in legend_entries(chart, &mut ScanBudget::new()) {
         let lines = wrap_legend_label(&label, limit - lead, style, ops);
         let width = lead
             + lines
@@ -2413,11 +2468,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
                 .fold(0.0, f64::max);
         let height = size * LEGEND_PITCH_EM + size * 1.22 * lines.len().saturating_sub(1) as f64;
         rows.push(LegendRow {
-            entries: vec![LegendEntry {
-                lines,
-                color,
-                width,
-            }],
+            entries: vec![LegendEntry { lines, key, width }],
             width,
             height,
         });
@@ -2478,7 +2529,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
         return Vec::new();
     }
     let mut rows = vec![LegendRow::default()];
-    for (label, color) in legend_entries(chart, &mut ScanBudget::new()) {
+    for (label, key) in legend_entries(chart, &mut ScanBudget::new()) {
         let lines = wrap_legend_label(&label, width - lead, style, ops);
         let entry_width = lead
             + lines
@@ -2499,7 +2550,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
             .max(size * (LEGEND_ROW_EM + TITLE_LINE_EM * (lines.len() - 1) as f64));
         row.entries.push(LegendEntry {
             lines,
-            color,
+            key,
             width: entry_width,
         });
     }
@@ -2631,6 +2682,80 @@ fn hex(color: &str) -> String {
         color.to_owned()
     } else {
         format!("#{color}")
+    }
+}
+
+/// The outline of a slice or bubble. A hollow one that names none has none.
+fn shape_stroke(
+    series: Option<PlotLine<'_>>,
+    point: Option<PlotLine<'_>>,
+    hollow: bool,
+) -> Option<PlotStroke> {
+    if hollow && series.is_none() && point.is_none() {
+        return None;
+    }
+    let (series, point) = (series.unwrap_or_default(), point.unwrap_or_default());
+    if point.none || (point.color.is_none() && series.none) {
+        return None;
+    }
+    let color = point.color.or(series.color);
+    Some(PlotStroke {
+        color: hex(color.unwrap_or(CHART_BACKGROUND_COLOR)),
+        width: line_width(point.width_emu.or(series.width_emu), 1.0),
+    })
+}
+
+/// What stands beside a name in the legend or beside a label.
+#[derive(Clone, Debug, PartialEq)]
+enum LegendKey {
+    Filled(String),
+    /// Of a shape without a fill: its outline around nothing, and no key without one, as in PowerPoint.
+    Hollow(Option<PlotStroke>),
+}
+
+/// The key of a series.
+fn series_key(series: &PlotSeries<'_>, index: usize) -> LegendKey {
+    if series.color == Some(NO_FILL) {
+        return LegendKey::Hollow(shape_stroke(series.line, None, true));
+    }
+    LegendKey::Filled(series_color(Some(series), index))
+}
+
+/// Draws the square `key` of this edge.
+fn push_key<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    x: f64,
+    y: f64,
+    edge: f64,
+    key: &LegendKey,
+) {
+    match key {
+        LegendKey::Filled(fill) => push_rect(ops, x, y, edge, edge, fill),
+        LegendKey::Hollow(Some(stroke)) if edge > 0.0 && !ops.exhausted() => {
+            let (right, bottom) = (x + edge, y + edge);
+            ops.push(PlotOp::Path {
+                x,
+                y,
+                w: edge,
+                h: edge,
+                commands: vec![
+                    GeometryPathCommand::Move { x, y },
+                    GeometryPathCommand::Line { x: right, y },
+                    GeometryPathCommand::Line {
+                        x: right,
+                        y: bottom,
+                    },
+                    GeometryPathCommand::Line { x, y: bottom },
+                    GeometryPathCommand::Close,
+                ],
+                fill: NO_FILL.to_owned(),
+                stroke: Some(PlotStroke {
+                    color: stroke.color.clone(),
+                    width: stroke.width.min(edge * LEGEND_KEY_LINE),
+                }),
+            });
+        }
+        LegendKey::Hollow(_) => {}
     }
 }
 
@@ -3693,14 +3818,8 @@ fn push_legend_key<S: PlotSink + ?Sized>(
 ) {
     let shows = point_label_spec(series, index).is_some_and(|labels| labels.show_legend_key);
     if shows {
-        push_rect(
-            ops,
-            x - 10.0,
-            baseline_y - 7.0,
-            7.0,
-            7.0,
-            &series.point_color(index, series_index),
-        );
+        let key = series.point_key(index, series_index);
+        push_key(ops, x - 10.0, baseline_y - 7.0, 7.0, &key);
     }
 }
 
@@ -4278,6 +4397,16 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
     }
 }
 
+/// What a line does at one position of its series.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    To(f64),
+    /// Passes over it: the points on either side are joined.
+    Over,
+    /// Ends before it and starts anew after it.
+    Break,
+}
+
 fn emit_line<S: PlotSink + ?Sized>(
     ops: &mut Emitter<'_, S>,
     family: PlotFamily<'_>,
@@ -4291,6 +4420,7 @@ fn emit_line<S: PlotSink + ?Sized>(
     let scale = value_scale(family);
     let stacking = family.stacking();
     emit_category_labels(ops, family, plot, cat_count);
+    let blanks = family.blanks.unwrap_or(ChartDisplayBlanksAs::Zero);
     let spans = &mut Vec::with_capacity(family.series.len());
     for (ser_idx, series) in family.series.iter().enumerate() {
         let color = series_color(Some(series.series), ser_idx);
@@ -4302,7 +4432,14 @@ fn emit_line<S: PlotSink + ?Sized>(
                 return;
             }
             let value = if stacking == Stacking::None {
-                series.value(i)
+                match series.step(i, blanks) {
+                    Step::To(value) => value,
+                    Step::Over => continue,
+                    Step::Break => {
+                        prev = None;
+                        continue;
+                    }
+                }
             } else {
                 stacked_spans(family, i, spans);
                 spans.get(ser_idx).map_or(0.0, |(_, end)| *end)
@@ -4352,6 +4489,11 @@ fn emit_area<S: PlotSink + ?Sized>(
     let stacking = family.stacking();
     emit_category_labels(ops, family, plot, cat_count);
     let vertices = cat_count.min(MAX_PLOT_POLYGON_POINTS);
+    let blanks = match family.blanks {
+        // An area does not join over a blank; Office falls back to the gap.
+        Some(ChartDisplayBlanksAs::Span) => ChartDisplayBlanksAs::Gap,
+        blanks => blanks.unwrap_or(ChartDisplayBlanksAs::Zero),
+    };
     let spans = &mut Vec::with_capacity(family.series.len());
     for (ser_idx, series) in family.series.iter().enumerate() {
         if ops.exhausted() {
@@ -4359,46 +4501,66 @@ fn emit_area<S: PlotSink + ?Sized>(
         }
         let mut upper = Vec::with_capacity(vertices);
         let mut lower = Vec::with_capacity(vertices);
+        let mut positions = Vec::with_capacity(vertices);
+        let mut starts = Vec::new();
         for i in 0..vertices {
             let x = line_x(family, plot, i, cat_count);
             let (base, top) = if stacking == Stacking::None {
-                (scale.baseline(), series.value(i))
+                match series.step(i, blanks) {
+                    Step::To(value) => (scale.baseline(), value),
+                    Step::Over => continue,
+                    Step::Break => {
+                        starts.push(upper.len());
+                        continue;
+                    }
+                }
             } else {
                 stacked_spans(family, i, spans);
                 spans.get(ser_idx).copied().unwrap_or((0.0, 0.0))
             };
             upper.push((x, scale.y(plot, top)));
             lower.push((x, scale.y(plot, base)));
+            positions.push(i);
         }
-        let mut commands = Vec::with_capacity(vertices * 2 + 2);
-        for (index, (x, y)) in upper.iter().enumerate() {
-            commands.push(if index == 0 {
-                GeometryPathCommand::Move { x: *x, y: *y }
-            } else {
-                GeometryPathCommand::Line { x: *x, y: *y }
-            });
-        }
-        for (x, y) in lower.iter().rev() {
-            commands.push(GeometryPathCommand::Line { x: *x, y: *y });
-        }
-        commands.push(GeometryPathCommand::Close);
         let color = series_color(Some(series.series), ser_idx);
-        push_path(ops, plot, commands, &color, None);
-        for window in upper.windows(2) {
-            if ops.exhausted() {
-                return;
+        starts.push(upper.len());
+        let mut start = 0;
+        for end in starts {
+            let piece = start..end;
+            start = end;
+            if piece.is_empty() {
+                continue;
             }
-            push_line(
-                ops,
-                window[0].0,
-                window[0].1,
-                window[1].0,
-                window[1].1,
-                &color,
-                1.5,
-            );
+            let (upper, lower) = (&upper[piece.clone()], &lower[piece]);
+            let mut commands = Vec::with_capacity(upper.len() * 2 + 2);
+            for (index, (x, y)) in upper.iter().enumerate() {
+                commands.push(if index == 0 {
+                    GeometryPathCommand::Move { x: *x, y: *y }
+                } else {
+                    GeometryPathCommand::Line { x: *x, y: *y }
+                });
+            }
+            for (x, y) in lower.iter().rev() {
+                commands.push(GeometryPathCommand::Line { x: *x, y: *y });
+            }
+            commands.push(GeometryPathCommand::Close);
+            push_path(ops, plot, commands, &color, None);
+            for window in upper.windows(2) {
+                if ops.exhausted() {
+                    return;
+                }
+                push_line(
+                    ops,
+                    window[0].0,
+                    window[0].1,
+                    window[1].0,
+                    window[1].1,
+                    &color,
+                    1.5,
+                );
+            }
         }
-        for (i, (x, y)) in upper.iter().enumerate() {
+        for (i, (x, y)) in positions.into_iter().zip(&upper) {
             push_point_label(
                 ops,
                 family,
@@ -4639,6 +4801,10 @@ fn emit_scatter<S: PlotSink + ?Sized>(
     let x_scale = scatter_x_scale(family, plot);
     emit_scatter_x_labels(ops, family, plot, x_scale);
     let (lines, markers) = scatter_parts(family.group.and_then(|group| group.scatter_style));
+    let blanks = match family.blanks {
+        Some(ChartDisplayBlanksAs::Span) => ChartDisplayBlanksAs::Span,
+        _ => ChartDisplayBlanksAs::Gap,
+    };
     for (ser_idx, series) in family.series.iter().enumerate() {
         let color = series_color(Some(series.series), ser_idx);
         let width = series_line_width(series.series);
@@ -4648,7 +4814,9 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                 return;
             }
             let Some((x_value, y_value)) = series.xy_value(i) else {
-                prev = None;
+                if series.x_value(i).is_none() || series.step(i, blanks) != Step::Over {
+                    prev = None;
+                }
                 continue;
             };
             let x = x_scale.x(plot, x_value);
@@ -4735,10 +4903,7 @@ fn emit_bubble<S: PlotSink + ?Sized>(
                 h: radius * 2.0,
                 commands: circle_path(x, y, radius),
                 fill: series.point_color(i, ser_idx),
-                stroke: Some(PlotStroke {
-                    color: CHART_BACKGROUND_COLOR.to_owned(),
-                    width: 1.0,
-                }),
+                stroke: series.point_stroke(i),
             });
             push_point_label(
                 ops,
@@ -4817,44 +4982,69 @@ fn emit_radar<S: PlotSink + ?Sized>(
 
     let style = family.group.and_then(|group| group.radar_style);
     let filled = style == Some("filled");
+    let blanks = family.blanks.unwrap_or(ChartDisplayBlanksAs::Zero);
     for (ser_idx, series) in family.series.iter().enumerate() {
         if ops.exhausted() {
             return;
         }
         let color = series_color(Some(series.series), ser_idx);
-        let ring: Vec<(f64, f64)> = (0..spokes)
-            .map(|index| at(index, series.value(index)))
-            .collect();
+        let mut ring = Vec::with_capacity(spokes);
+        let mut joined = true;
+        for index in 0..spokes {
+            let step = if filled {
+                Step::To(series.value(index))
+            } else {
+                series.step(index, blanks)
+            };
+            match step {
+                Step::To(value) => {
+                    ring.push(RadarPoint {
+                        index,
+                        at: at(index, value),
+                        joined,
+                    });
+                    joined = true;
+                }
+                Step::Over => {}
+                Step::Break => joined = false,
+            }
+        }
+        if let Some(first) = ring.first_mut() {
+            first.joined &= joined;
+        }
         if filled {
             let mut commands = Vec::with_capacity(spokes + 1);
-            for (index, (x, y)) in ring.iter().enumerate() {
+            for (index, point) in ring.iter().enumerate() {
+                let (x, y) = point.at;
                 commands.push(if index == 0 {
-                    GeometryPathCommand::Move { x: *x, y: *y }
+                    GeometryPathCommand::Move { x, y }
                 } else {
-                    GeometryPathCommand::Line { x: *x, y: *y }
+                    GeometryPathCommand::Line { x, y }
                 });
             }
             commands.push(GeometryPathCommand::Close);
             push_path(ops, plot, commands, &color, None);
         }
         if !filled && let Some(width) = series_line_width(series.series) {
-            for (from, to) in ring_edges(&ring) {
+            for (from, to) in radar_edges(&ring) {
                 if ops.exhausted() {
                     return;
                 }
                 push_line(ops, from.0, from.1, to.0, to.1, &color, width);
             }
         }
-        for (index, (x, y)) in ring.iter().enumerate() {
+        for point in &ring {
             if ops.exhausted() {
                 return;
             }
+            let index = point.index;
+            let (x, y) = point.at;
             if style != Some("standard") && !filled {
                 push_marker(
                     ops,
                     series.marker_symbol(index, ser_idx),
-                    *x,
-                    *y,
+                    x,
+                    y,
                     series.marker_size(index),
                     &series.point_color(index, ser_idx),
                 );
@@ -4865,14 +5055,35 @@ fn emit_radar<S: PlotSink + ?Sized>(
                 series,
                 ser_idx,
                 index,
-                *x,
-                *y - 4.0,
+                x,
+                y - 4.0,
                 48.0,
                 category_total(family, index),
                 TextAnchor::Start,
             );
         }
     }
+}
+
+/// A point of a radar series, and whether the line reaches it from the one
+/// before.
+struct RadarPoint {
+    index: usize,
+    at: (f64, f64),
+    joined: bool,
+}
+
+/// The edges a radar series draws round its spokes, without the doubled edge
+/// two points would otherwise produce.
+fn radar_edges(ring: &[RadarPoint]) -> impl Iterator<Item = ((f64, f64), (f64, f64))> + '_ {
+    let doubled = ring.len() == 2 && ring[1].joined;
+    (1..ring.len())
+        .chain((ring.len() > 1 && !doubled).then_some(0))
+        .filter(move |&to| ring[to].joined)
+        .map(move |to| {
+            let from = to.checked_sub(1).unwrap_or(ring.len() - 1);
+            (ring[from].at, ring[to].at)
+        })
 }
 
 /// The edges of a closed radar ring, without the doubled edge two spokes
@@ -5345,10 +5556,7 @@ fn emit_pie<S: PlotSink + ?Sized>(
         h: r * 2.0 * flat,
         commands: pie_wedge_path(ox, oy, r, inner_r, flat, from, to),
         fill: series.point_color(index, index),
-        stroke: Some(PlotStroke {
-            color: CHART_BACKGROUND_COLOR.to_owned(),
-            width: 1.0,
-        }),
+        stroke: series.point_stroke(index),
     };
     // On a tilted pie, a label is higher than much of its slice: all slices come
     // before the labels.
@@ -5652,7 +5860,7 @@ fn emit_legend<S: PlotSink + ?Sized>(
             continue;
         };
         let middle = top + size * LEGEND_PITCH_EM / 2.0;
-        push_rect(ops, band.x, middle - key / 2.0, key, key, &entry.color);
+        push_key(ops, band.x, middle - key / 2.0, key, &entry.key);
         for (index, line) in entry.lines.iter().enumerate() {
             push_text(
                 ops,
@@ -5667,7 +5875,7 @@ fn emit_legend<S: PlotSink + ?Sized>(
     }
 }
 
-fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String, String)> {
+fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String, LegendKey)> {
     let series: Vec<&PlotSeries<'_>> = if chart.plot_groups.is_empty() {
         chart.series.iter().take(MAX_LEGEND_ENTRIES).collect()
     } else {
@@ -5709,7 +5917,7 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                                 .get(i)
                                 .cloned()
                                 .unwrap_or_else(|| (i + 1).to_string()),
-                            series.point_color(i, i),
+                            series.point_key(i, i),
                         )
                     })
                     .collect()
@@ -5725,7 +5933,7 @@ fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String
                         .name
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("Series {}", i + 1)),
-                    series_color(Some(series), i),
+                    series_key(series, i),
                 )
             })
             .collect()
@@ -5747,7 +5955,7 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
         let mut x = band.x + ((band.w - row.width) / 2.0).max(0.0);
         let middle = y + row.height / 2.0;
         for entry in &row.entries {
-            push_rect(ops, x, middle - key / 2.0, key, key, &entry.color);
+            push_key(ops, x, middle - key / 2.0, key, &entry.key);
             let first = middle - line * (entry.lines.len() - 1) as f64 / 2.0;
             for (index, text) in entry.lines.iter().enumerate() {
                 push_text(
@@ -6486,6 +6694,7 @@ mod tests {
         label: &'a ResolvedText,
     ) -> PlotFamily<'a> {
         PlotFamily {
+            blanks: chart.display_blanks_as,
             chart_type: chart.chart_type,
             series,
             value_axis: chart.value_axis,
@@ -6571,6 +6780,132 @@ mod tests {
                 .iter()
                 .all(|op| matches!(op, PlotOp::Path { commands, .. }
             if matches!(commands.last(), Some(GeometryPathCommand::Close))))
+        );
+    }
+
+    #[test]
+    fn slices_and_bubbles_keep_their_series_outline_on_a_clear_chart() {
+        let data = source(&[1.0, 2.0]);
+        for kind in ["pie", "ofPie", "doughnut", "bubble"] {
+            let strokes = |line| {
+                let mut values = series("Share", &data);
+                values.x_values = &[1.0, 2.0];
+                values.bubble_sizes = &[3.0, 1.0];
+                values.line = line;
+                let mut chart = grouped(kind, group(kind, vec![values]));
+                chart.fill = Some(PlotFill::None);
+                plot_chart(&chart, rect())
+                    .into_iter()
+                    .filter_map(|op| match op {
+                        PlotOp::Path { stroke, .. } => Some(stroke),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let default = Some(PlotStroke {
+                color: CHART_BACKGROUND_COLOR.to_owned(),
+                width: 1.0,
+            });
+            assert_eq!(strokes(None), vec![default; 2], "{kind}");
+            let hidden = PlotLine {
+                none: true,
+                ..PlotLine::default()
+            };
+            assert_eq!(strokes(Some(hidden)), [None, None], "{kind}");
+            let thin = PlotLine {
+                color: Some(CHART_BACKGROUND_COLOR),
+                width_emu: Some(EMU_PER_PIXEL),
+                ..PlotLine::default()
+            };
+            assert_eq!(strokes(Some(thin)), strokes(None), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_hollow_shape_has_its_outline_as_its_key_and_none_without_one() {
+        let data = source(&[1.0, 2.0]);
+        let named = ["North".to_owned(), "South".to_owned()];
+        let line = |width| PlotLine {
+            color: Some("#FF0000"),
+            width_emu: Some(width * EMU_PER_PIXEL),
+            ..PlotLine::default()
+        };
+        let none = PlotLine {
+            none: true,
+            ..PlotLine::default()
+        };
+        for kind in ["pie", "bubble"] {
+            for position in ["right", "bottom"] {
+                for (line, width) in [
+                    (Some(line(1.0)), Some(1.0_f64)),
+                    (Some(line(16.0)), Some(16.0)),
+                    (Some(none), None),
+                    (None, None),
+                ] {
+                    let mut values = series("Share", &data);
+                    values.categories = &named;
+                    values.x_values = &[1.0, 2.0];
+                    values.bubble_sizes = &[3.0, 1.0];
+                    values.color = Some(NO_FILL);
+                    values.line = line;
+                    values.labels = Some(PlotDataLabels {
+                        show_value: true,
+                        show_legend_key: true,
+                        ..PlotDataLabels::default()
+                    });
+                    let mut chart = grouped(kind, group(kind, vec![values]));
+                    chart.legend = Some(PlotLegend {
+                        position: Some(position),
+                        ..PlotLegend::default()
+                    });
+                    chart.fill = Some(PlotFill::None);
+                    let (mut shapes, mut keys, mut texts) = (Vec::new(), 0, Vec::new());
+                    for op in plot_chart(&chart, rect()) {
+                        match op {
+                            PlotOp::Path {
+                                fill, stroke, w, ..
+                            } => {
+                                assert_eq!(fill, NO_FILL, "{kind} {position}");
+                                if w >= 12.0 {
+                                    shapes.push(stroke.map(|stroke| stroke.width));
+                                    continue;
+                                }
+                                let stroke = stroke.expect("a key is its outline");
+                                assert_eq!(stroke.color, "#FF0000", "{kind} {position}");
+                                let widest = w * LEGEND_KEY_LINE;
+                                assert_eq!(stroke.width, width.unwrap().min(widest), "{kind}");
+                                keys += 1;
+                            }
+                            PlotOp::Rect { w, h, .. } => assert!(w != h, "{kind}: a filled key"),
+                            PlotOp::Text { text, .. } => texts.push(text),
+                            _ => {}
+                        }
+                    }
+                    assert_eq!(shapes, [width; 2], "{kind} {position}");
+                    let names: &[&str] = if kind == "pie" {
+                        &["North", "South"]
+                    } else {
+                        &["Share"]
+                    };
+                    let all = width.map_or(0, |_| 2 + names.len());
+                    assert_eq!(keys, all, "{kind} {position}");
+                    for name in names {
+                        assert!(texts.iter().any(|text| text == name), "{kind} {name}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clear_fill_is_no_hollow_shape() {
+        let clear = PlotSeries {
+            color: Some("#FFFFFF00"),
+            ..PlotSeries::default()
+        };
+        assert_eq!(
+            series_key(&clear, 0),
+            LegendKey::Filled("#FFFFFF00".to_owned())
         );
     }
 
@@ -7116,6 +7451,7 @@ mod tests {
                                 index: Some(index),
                                 explosion: None,
                                 color: "#010203".to_owned(),
+                                line: None,
                             })
                             .collect(),
                     ),
@@ -7264,6 +7600,155 @@ mod tests {
             );
             let ops = plot_chart(&PlotChart::from(&space), rect());
             assert_eq!(bars(&ops).len(), 2, "{chart_type}");
+        }
+    }
+
+    /// The lines and the shapes one series draws: markers, or the pieces of an area.
+    fn drawn(space: &ChartSpace) -> (usize, usize) {
+        let (mut lines, mut shapes) = (0, 0);
+        for op in plot_chart(&PlotChart::from(space), rect()) {
+            match op {
+                PlotOp::Line { color, .. } if color == "#4472C4" => lines += 1,
+                PlotOp::Rect { fill, .. } | PlotOp::Path { fill, .. } if fill == "#4472C4" => {
+                    shapes += 1;
+                }
+                _ => {}
+            }
+        }
+        (lines, shapes)
+    }
+
+    fn blank_space(
+        chart_type: &str,
+        values: &[f64],
+        blanks: Option<ChartDisplayBlanksAs>,
+    ) -> ChartSpace {
+        let mut series = model_series("Sales", values);
+        if chart_type == "scatter" {
+            series.x_values = Some((1..=values.len()).map(|index| index as f64).collect());
+        }
+        ChartSpace {
+            display_blanks_as: blanks,
+            ..model_space(chart_type, None, vec![series])
+        }
+    }
+
+    #[test]
+    fn a_line_breaks_at_joins_over_or_drops_to_zero_at_a_blank_as_the_chart_says() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let values = [2.0, f64::NAN, 3.0, 4.0];
+        for (chart_type, blanks, lines) in [
+            ("line", None, 3),
+            ("line", Some(Zero), 3),
+            ("line", Some(Span), 2),
+            ("line", Some(Gap), 1),
+            ("radar", None, 4),
+            ("radar", Some(Zero), 4),
+            ("radar", Some(Span), 3),
+            ("radar", Some(Gap), 2),
+            ("scatter", None, 1),
+            ("scatter", Some(Zero), 1),
+            ("scatter", Some(Span), 2),
+            ("scatter", Some(Gap), 1),
+        ] {
+            let drawn = drawn(&blank_space(chart_type, &values, blanks));
+            assert_eq!(drawn.0, lines, "{chart_type} {blanks:?}");
+        }
+    }
+
+    #[test]
+    fn a_blank_without_a_value_draws_no_marker() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let full = drawn(&blank_space("line", &[2.0, 1.0, 3.0, 4.0], None)).1;
+        for (blanks, missing) in [(Zero, 0), (Gap, 1), (Span, 1)] {
+            let space = blank_space("line", &[2.0, f64::NAN, 3.0, 4.0], Some(blanks));
+            assert_eq!(drawn(&space).1, full - missing, "{blanks:?}");
+        }
+    }
+
+    #[test]
+    fn an_area_stops_at_a_blank_and_never_joins_over_it() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        for (blanks, pieces) in [(None, 1), (Some(Zero), 1), (Some(Gap), 2), (Some(Span), 2)] {
+            let space = blank_space("area", &[2.0, 5.0, f64::NAN, 3.0, 4.0], blanks);
+            let ops = plot_chart(&PlotChart::from(&space), rect());
+            assert_eq!(paths(&ops), pieces, "{blanks:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_passes_over_a_point_that_is_not_available() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        for blanks in [None, Some(Zero), Some(Gap), Some(Span)] {
+            for (chart_type, lines) in [("line", 2), ("radar", 3), ("scatter", 2)] {
+                let mut space = blank_space(chart_type, &[2.0, f64::NAN, 3.0, 4.0], blanks);
+                space.plot_groups[0].series[0].not_available_indices = vec![1];
+                assert_eq!(drawn(&space).0, lines, "{chart_type} {blanks:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn blanks_at_the_ends_and_alone_between_values_leave_only_points() {
+        let gap = Some(ChartDisplayBlanksAs::Gap);
+        let nan = f64::NAN;
+        let ends = [nan, 1.0, nan, 2.0, nan, nan];
+        assert_eq!(drawn(&blank_space("line", &ends, gap)).0, 0);
+        for chart_type in ["line", "radar", "scatter", "area"] {
+            assert_eq!(drawn(&blank_space(chart_type, &[nan; 3], gap)), (0, 0));
+        }
+        // The line closes a ring between its last spoke and its first.
+        assert_eq!(drawn(&blank_space("radar", &[1.0, nan, 2.0], gap)).0, 1);
+        assert_eq!(drawn(&blank_space("radar", &[1.0, 2.0, nan], gap)).0, 1);
+        assert_eq!(
+            drawn(&blank_space("radar", &[nan, 1.0, nan, 2.0], gap)).0,
+            0
+        );
+    }
+
+    #[test]
+    fn only_a_blank_a_chart_can_show_another_way_changes_the_plot() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let plot = |mut space: ChartSpace, grouping: Option<&str>| {
+            space.plot_groups[0].grouping = grouping.map(str::to_owned);
+            plot_chart(&PlotChart::from(&space), rect())
+        };
+        for blanks in [Zero, Gap, Span] {
+            for chart_type in ["line", "area", "radar", "scatter", "column", "pie"] {
+                let space = |blanks| blank_space(chart_type, &[2.0, 1.0, 3.0], blanks);
+                assert_eq!(plot(space(Some(blanks)), None), plot(space(None), None));
+            }
+            for chart_type in ["line", "area"] {
+                for grouping in ["stacked", "percentStacked"] {
+                    let space = |blanks| blank_space(chart_type, &[2.0, f64::NAN, 3.0], blanks);
+                    assert_eq!(
+                        plot(space(Some(blanks)), Some(grouping)),
+                        plot(space(None), Some(grouping)),
+                        "{chart_type} {grouping} {blanks:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A filled radar stands at zero at a blank and at `#N/A`, whatever the chart says.
+    #[test]
+    fn a_filled_radar_draws_every_point() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let plot = |values: &[f64], blanks, not_available: &[usize]| {
+            let mut space = blank_space("radar", values, blanks);
+            let group = &mut space.plot_groups[0];
+            group.radar_style = Some("filled".to_owned());
+            group.series[0].not_available_indices = not_available.to_vec();
+            plot_chart(&PlotChart::from(&space), rect())
+        };
+        for values in [[2.0, f64::NAN, f64::NAN], [f64::NAN; 3]] {
+            let not_available: Vec<usize> = (0..3).filter(|&at| values[at].is_nan()).collect();
+            let zero = plot(&values, None, &[]);
+            assert!(paths(&zero) > 0);
+            for blanks in [None, Some(Gap), Some(Span), Some(Zero)] {
+                assert_eq!(plot(&values, blanks, &not_available), zero, "{blanks:?}");
+            }
         }
     }
 

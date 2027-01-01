@@ -279,18 +279,19 @@ fn cell_paints(cell: &TableCell) -> bool {
 /// Total grid columns: the furthest column any cell reaches, and every row's
 /// own end plus its `w:gridAfter` skip.
 pub fn count_table_columns(table_block: &TableBlock) -> usize {
-    let resolved = resolve_cell_grid(table_block);
+    let rows = &table_block.rows;
+    let mut ends: Vec<usize> = rows
+        .iter()
+        .map(|row| row.grid_before.unwrap_or(0) as usize)
+        .collect();
     let mut count = 1usize;
-    for cell in &resolved {
-        count = count.max(cell.column_index + cell.col_span);
+    for cell in resolve_cell_grid(table_block) {
+        let end = cell.column_index + cell.col_span;
+        count = count.max(end);
+        ends[cell.row_index] = ends[cell.row_index].max(end);
     }
-    for (row_index, row) in table_block.rows.iter().enumerate() {
-        let row_end = resolved
-            .iter()
-            .filter(|cell| cell.row_index == row_index)
-            .map(|cell| cell.column_index + cell.col_span)
-            .fold(row.grid_before.unwrap_or(0) as usize, usize::max);
-        count = count.max(row_end + row.grid_after.unwrap_or(0) as usize);
+    for (row, end) in rows.iter().zip(ends) {
+        count = count.max(end + row.grid_after.unwrap_or(0) as usize);
     }
     count.min(16_384)
 }
@@ -1108,6 +1109,113 @@ fn autofit_column_widths(
             .map(|(index, min)| min + extra * flex[index] / flex_total)
             .collect(),
     )
+}
+
+/// The width of a fitted column whose cells hold nothing and have no margins.
+const EMPTY_COLUMN_WIDTH: f64 = 14.0;
+
+/// Widths of together `budget` that hold the longest word of every cell, or `None` when no widths
+/// do. Merged cells that overlap need the columns they share only once. No column gets narrower than
+/// `empty`.
+fn widths_holding_every_word(
+    table: &TableBlock,
+    used: &[bool],
+    budget: f64,
+    empty: f64,
+) -> Option<Vec<f64>> {
+    let count = used.len();
+    let first = used.iter().position(|used| *used)?;
+    let last = used.iter().rposition(|used| *used)?;
+    let mut needs: Vec<(usize, usize, f64)> = (first..=last)
+        .filter(|column| used[*column])
+        .map(|column| (column, column + 1, empty))
+        .collect();
+    for entry in resolve_cell_grid(table) {
+        let cell = &table.rows[entry.row_index].cells[entry.cell_index];
+        let end = (entry.column_index + entry.col_span).min(count);
+        needs.push((
+            entry.column_index,
+            end,
+            cell.min_content_width.unwrap_or(0.0),
+        ));
+    }
+    // The edges between the columns, once as far left and once as far right as every need allows.
+    let mut left = vec![0.0_f64; count + 1];
+    for edge in first + 1..=last + 1 {
+        left[edge] = left[edge - 1];
+        for &(start, _, need) in needs.iter().filter(|(_, end, _)| *end == edge) {
+            left[edge] = left[edge].max(left[start] + need);
+        }
+    }
+    if left[last + 1] > budget {
+        return None;
+    }
+    left[last + 1..].fill(budget);
+    let mut right = vec![budget; count + 1];
+    for edge in (first + 1..=last).rev() {
+        right[edge] = right[edge + 1];
+        for &(_, end, need) in needs.iter().filter(|(start, _, _)| *start == edge) {
+            right[edge] = right[edge].min(right[end] - need);
+        }
+    }
+    right[..=first].fill(0.0);
+    let edges: Vec<f64> = left
+        .iter()
+        .zip(&right)
+        .map(|(a, b)| (a + b) / 2.0)
+        .collect();
+    Some(edges.windows(2).map(|edge| edge[1] - edge[0]).collect())
+}
+
+/// The widths autofit gives the columns of a table that states no widths and whose cells carry
+/// their content widths, never wider together than the text area. Only the columns every row skips
+/// keep their stored widths. `None` when those and the indent leave no room for the others.
+pub(crate) fn content_only_column_widths(
+    mut table: TableBlock,
+    content_width: f64,
+) -> Option<Vec<f64>> {
+    let count = count_table_columns(&table);
+    let mut used = vec![false; count];
+    for cell in resolve_cell_grid(&table) {
+        let columns = used.iter_mut().skip(cell.column_index);
+        columns.take(cell.col_span).for_each(|used| *used = true);
+    }
+    let budget = table_width_budget(&table, content_width);
+    let source = table.grid_widths.take().or(table.column_widths.take());
+    let stored = normalize_table_column_widths(&source.unwrap_or_default(), count, budget);
+    let skipped: f64 = (0..count).filter(|i| !used[*i]).map(|i| stored[i]).sum();
+    let budget = budget - skipped;
+    let needed = EMPTY_COLUMN_WIDTH * used.iter().filter(|used| **used).count() as f64;
+    if budget < needed && (budget < content_width || budget <= 0.0) {
+        return None;
+    }
+    // A skipped column takes no share of the room; zero would stand for an unknown width.
+    let grid = used.iter().map(|used| match used {
+        true => EMPTY_COLUMN_WIDTH,
+        false => f64::MIN_POSITIVE,
+    });
+    table.column_widths = Some(grid.collect());
+    let width = content_width - skipped;
+    let mut widths =
+        autofit_column_widths(&table, width, count, None, None, true).unwrap_or_else(|| {
+            // Words come before the usual width of an empty column, which gets as much of it as fits.
+            let holding = (1..=EMPTY_COLUMN_WIDTH as u32)
+                .rev()
+                .find_map(|empty| widths_holding_every_word(&table, &used, budget, empty.into()));
+            if let Some(widths) = holding {
+                return widths;
+            }
+            let (minimums, _, _) = autofit_content_widths(&table, budget, count, None, None, true);
+            let total: f64 = minimums.iter().sum();
+            minimums
+                .into_iter()
+                .map(|width| width * budget / total)
+                .collect()
+        });
+    for column in (0..count).filter(|column| !used[*column]) {
+        widths[column] = stored[column];
+    }
+    Some(widths)
 }
 
 fn table_indent(table_block: &TableBlock) -> f64 {
@@ -3660,6 +3768,72 @@ mod tests {
             .unwrap();
             assert_eq!(resolve_table_column_widths(&block, 600.0), vec![expected]);
         }
+    }
+
+    #[test]
+    fn empty_columns_share_the_room_that_a_long_word_leaves() {
+        let fitted = |word: f64, empty: usize, room: f64| {
+            let cell = |need: f64| json!({"id": 0, "blocks": [], "minContentWidth": need, "maxContentWidth": need});
+            let mut cells = vec![cell(word)];
+            cells.extend((0..empty).map(|_| cell(0.0)));
+            let columns = vec![room / (empty + 1) as f64; empty + 1];
+            let block: TableBlock = serde_json::from_value(json!({
+                "id": 0, "layoutMode": "autofit", "columnWidths": columns,
+                "rows": [{"id": 0, "cells": cells}]
+            }))
+            .unwrap();
+            content_only_column_widths(block, room).unwrap()
+        };
+        for (word, empty, room, least) in [(585.0, 2, 601.73, 8.0), (10.0, 11, 150.0, 12.0)] {
+            let widths = fitted(word, empty, room);
+            assert!(widths[0] >= word - 1e-6, "{widths:?}");
+            assert!(widths.iter().sum::<f64>() <= room + 1e-6, "{widths:?}");
+            assert!(
+                widths[1..].iter().all(|width| *width >= least - 1e-6),
+                "{widths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fitting_holds_the_words_of_merged_cells_that_overlap() {
+        let word = |need: f64, span: u32| {
+            json!({"id": 0, "blocks": [], "colSpan": span,
+                   "minContentWidth": need, "maxContentWidth": need})
+        };
+        let fitted_beside = |outer: f64, first: f64, second: f64| {
+            let block: TableBlock = serde_json::from_value(json!({
+                "id": 0, "layoutMode": "autofit", "columnWidths": [60, 480, 60],
+                "rows": [
+                    {"id": 0, "cells": [word(first, 2), word(outer, 1)]},
+                    {"id": 1, "cells": [word(outer, 1), word(second, 2)]}
+                ]
+            }))
+            .unwrap();
+            content_only_column_widths(block, 600.0).unwrap()
+        };
+        let fitted = |first: f64, second: f64| fitted_beside(0.0, first, second);
+        for (first, second) in [(518.0, 518.0), (518.0, 300.0), (560.0, 560.0)] {
+            let widths = fitted(first, second);
+            assert!(widths.iter().sum::<f64>() < 600.0 + 1e-6, "{widths:?}");
+            assert!(widths[0] + widths[1] >= first - 1e-6, "{widths:?}");
+            assert!(widths[1] + widths[2] >= second - 1e-6, "{widths:?}");
+            assert!(
+                widths.iter().all(|width| *width >= 14.0 - 1e-6),
+                "{widths:?}"
+            );
+        }
+        // Beside narrow cells the words get the room that an empty column would have.
+        let widths = fitted_beside(5.0, 590.0, 590.0);
+        assert!(widths.iter().sum::<f64>() < 600.0 + 1e-6, "{widths:?}");
+        assert!(
+            widths[0] >= 5.0 - 1e-6 && widths[2] >= 5.0 - 1e-6,
+            "{widths:?}"
+        );
+        assert!(widths[0] + widths[1] >= 590.0 - 1e-6, "{widths:?}");
+        assert!(widths[1] + widths[2] >= 590.0 - 1e-6, "{widths:?}");
+        // Words longer than the room still shrink in proportion.
+        assert!((fitted(700.0, 700.0).iter().sum::<f64>() - 600.0).abs() < 1e-6);
     }
 
     #[test]

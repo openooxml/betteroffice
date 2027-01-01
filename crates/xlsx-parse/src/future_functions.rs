@@ -11,7 +11,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use xlsx_calc::FormulaLocale;
+use xlsx_calc::parser::is_formula_source;
+use xlsx_calc::{FormulaLocale, TokKind, lex};
 use xlsx_model::DefinedName;
 use xlsx_model::addr::{MAX_COLS, MAX_ROWS, SheetId};
 
@@ -692,6 +693,25 @@ pub fn excel_formula<'a>(formula: &'a str, names: FormulaNames<'_>) -> Cow<'a, s
         return Cow::Borrowed(formula);
     }
     splice(formula, &pass.edits)
+}
+
+/// `typed` as the file stores it, where only that reads as a formula: a name of
+/// its own `LET` or `LAMBDA` begins or ends a range, as in
+/// `LET(x,A3,SUM(A1:x))`. A name that is a sheet of `typed` stays one.
+#[doc(hidden)]
+pub fn formula_with_own_names(typed: &str, names: FormulaNames<'_>) -> Option<String> {
+    let Cow::Owned(stored) = excel_formula(typed, names) else {
+        return None;
+    };
+    let sheet_ranges = |formula: &str| {
+        let tokens = lex(formula).ok()?;
+        let ranges = tokens
+            .iter()
+            .filter(|token| matches!(token.kind, TokKind::ThreeDRef { .. }));
+        Some(ranges.count())
+    };
+    let reads = sheet_ranges(typed)? == sheet_ranges(&stored)? && is_formula_source(&stored);
+    reads.then_some(stored)
 }
 
 /// `formula` as people read and type it: the storage prefixes `_xlfn.`,

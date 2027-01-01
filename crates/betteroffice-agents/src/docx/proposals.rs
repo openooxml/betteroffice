@@ -174,10 +174,13 @@ impl DocxAgentDocument {
         }
         let slot = self.proposals.slot(|_| true)?;
         let mut fork = self.document.fork();
-        let application = apply(&mut fork, edits.clone())?;
+        let application = apply(&mut fork, edits.clone()).map_err(Error::placed)?;
         let (baseline, changes) = baseline::stage(&self.document, fork, &edits, &application)?;
         let pending = Pending { edits, baseline };
-        Ok(self.proposals.insert(slot, author, note, changes, pending))
+        let version = self.document.version().to_string();
+        Ok(self
+            .proposals
+            .insert(slot, author, note, version, changes, pending))
     }
 
     pub fn list_proposals(&self) -> Result<Vec<ProposalSummary>> {
@@ -191,6 +194,7 @@ impl DocxAgentDocument {
                 let mut current = baseline::Current::new(doc, ids);
                 for (held, summary) in held.iter().zip(&mut summaries) {
                     summary.stale_refs = held.data.baseline.stale(&mut current)?;
+                    summary.stale = !summary.stale_refs.is_empty();
                 }
                 Ok(())
             })?;
@@ -200,8 +204,10 @@ impl DocxAgentDocument {
 
     pub fn review(&self, id: &str) -> Result<Proposal> {
         let held = self.proposals.get(id)?;
+        let stale_refs = held.stale_refs(&self.document)?;
         Ok(Proposal {
-            stale_refs: held.stale_refs(&self.document)?,
+            stale: !stale_refs.is_empty(),
+            stale_refs,
             ..held.value.clone()
         })
     }

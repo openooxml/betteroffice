@@ -1670,24 +1670,49 @@ fn encode_glyph_array(glyphs: &[Value], out: &mut Vec<u8>) -> Result<(), String>
 
 /// A frame's string table, filled in first-use order while pages are encoded.
 /// The strings come from the document, so the table keeps std's randomized
-/// hashing.
+/// hashing. Every field of every primitive names its key again: `recent` finds
+/// such repeats by a cheap slot and a comparison before the table is asked.
 #[derive(Default)]
 pub(crate) struct StringTable {
     ids: HashMap<String, (u32, u64)>,
     strings: Vec<String>,
+    recent: Vec<(u32, u64)>,
+}
+
+const RECENT_STRINGS: usize = 256;
+
+fn recent_slot(value: &str) -> usize {
+    let bytes = value.as_bytes();
+    let byte = |index: usize| bytes.get(index).copied().map_or(0, usize::from);
+    let (middle, last) = (byte(bytes.len() / 2), byte(bytes.len().wrapping_sub(1)));
+    let length = bytes.len() % RECENT_STRINGS;
+    (length * 111 + byte(0) * 51 + middle * 19 + last * 17) % RECENT_STRINGS
 }
 
 impl StringTable {
     /// `value`'s id and content hash.
     pub(crate) fn intern(&mut self, value: &str) -> Result<(u32, u64), String> {
-        if let Some(entry) = self.ids.get(value) {
-            return Ok(*entry);
+        let slot = recent_slot(value);
+        if let Some(&entry) = self.recent.get(slot)
+            && self
+                .strings
+                .get(entry.0 as usize)
+                .is_some_and(|known| known == value)
+        {
+            return Ok(entry);
         }
-        let id = u32::try_from(self.ids.len())
-            .map_err(|_| "FrameDelta string table exceeds u32".to_owned())?;
-        let entry = (id, string_hash(value));
-        self.ids.insert(value.to_owned(), entry);
-        self.strings.push(value.to_owned());
+        let entry = if let Some(entry) = self.ids.get(value) {
+            *entry
+        } else {
+            let id = u32::try_from(self.ids.len())
+                .map_err(|_| "FrameDelta string table exceeds u32".to_owned())?;
+            let entry = (id, string_hash(value));
+            self.ids.insert(value.to_owned(), entry);
+            self.strings.push(value.to_owned());
+            entry
+        };
+        self.recent.resize(RECENT_STRINGS, (u32::MAX, 0));
+        self.recent[slot] = entry;
         Ok(entry)
     }
 
@@ -3018,6 +3043,33 @@ mod tests {
             snapshot.materialize_positions();
             assert_eq!(snapshot.positions, primitive_positions(&after.pages[index]));
         }
+    }
+
+    #[test]
+    fn interned_strings_keep_their_ids_through_slot_clashes_and_rollbacks() {
+        let words: Vec<String> = (0..600)
+            .map(|index| format!("{}{}", "ab".repeat(index % 5), index % 311))
+            .chain(["", "é", "docStart", "docEnd"].map(str::to_owned))
+            .collect();
+        let slots: HashSet<usize> = words.iter().map(|word| recent_slot(word)).collect();
+        assert!(slots.len() < words.iter().collect::<HashSet<_>>().len());
+        let mut table = StringTable::default();
+        let mut expected: Vec<&str> = Vec::new();
+        for step in 0..4_000_usize {
+            let word = words[step * 7919 % words.len()].as_str();
+            let id = expected.iter().position(|known| *known == word);
+            let id = id.unwrap_or_else(|| {
+                expected.push(word);
+                expected.len() - 1
+            });
+            assert_eq!(table.intern(word).unwrap(), (id as u32, string_hash(word)));
+            if step % 97 == 0 {
+                let mark = expected.len() / 2;
+                table.rollback(mark);
+                expected.truncate(mark);
+            }
+        }
+        assert_eq!(table.into_strings(), expected);
     }
 
     #[test]

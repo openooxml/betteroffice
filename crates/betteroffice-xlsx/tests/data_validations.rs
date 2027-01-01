@@ -534,14 +534,6 @@ fn rules_that_lost_a_reference_do_not_join() {
 /// comes in again on the other side: `#REF!` would take it from the others too.
 #[test]
 fn a_rule_without_its_first_cell_keeps_what_the_others_read() {
-    let (rules, _) = custom("C1 A2:C2", "B1>0");
-    let mut workbook = Workbook::open(&package(&rules, "")).unwrap();
-    workbook.apply_ops(vec![clear("C1")], OPTIONS).unwrap();
-    assert_eq!(
-        listed_and_saved(&workbook),
-        pairs(&[("A2:C2", "custom XFD2>0")])
-    );
-
     // the cell on the left, which column A has not
     let (rule, _) = custom("A1:C3", "XFD1>0");
     let mut workbook = Workbook::open(&package(&rule, "")).unwrap();
@@ -553,6 +545,44 @@ fn a_rule_without_its_first_cell_keeps_what_the_others_read() {
         workbook.apply_ops(vec![clear(taken)], OPTIONS).unwrap();
         assert_eq!(listed_and_saved(&workbook), pairs(&[left]));
     }
+}
+
+/// The formula of a rule on several areas counts from the top left corner of the rectangle around
+/// them, in whatever order they stand, also where that corner is in none of them.
+#[test]
+fn a_rule_on_areas_in_any_order_counts_from_their_corner() {
+    let left = |areas: &str, formula: &str, op: Op| {
+        let (rules, _) = custom(areas, formula);
+        let mut workbook = Workbook::open(&package(&rules, "")).unwrap();
+        workbook.apply_ops(vec![op], OPTIONS).unwrap();
+        let rules = listed_and_saved(&workbook);
+        workbook.undo(OPTIONS).unwrap();
+        let text = format!("custom {formula}");
+        assert_eq!(listed_and_saved(&workbook), pairs(&[(areas, &text)]));
+        rules
+    };
+    let unique = "COUNTIF($A$1:A1,A1)=1";
+    let text = format!("custom {unique}");
+    for (areas, left_areas) in [("A2:A5 A1", "A1 A2:A4"), ("A1 A2:A5", "A1 A2:A4")] {
+        let kept = left(areas, unique, clear("A5"));
+        assert_eq!(kept, pairs(&[(left_areas, &text)]), "{areas}");
+    }
+    let expected = |areas: &str, formula: &str| pairs(&[(areas, &format!("custom {formula}"))]);
+    // the corner of C1 and A2:C2 is A1
+    assert_eq!(
+        left("C1 A2:C2", "B1>0", clear("C1")),
+        expected("A2:C2", "B2>0")
+    );
+    assert_eq!(left("B4 C2", "F8=1", clear("C2")), expected("B4", "F10=1"));
+    // rows that go or come take the corner along
+    assert_eq!(
+        left("A8:A9 A2:A3", "B2>0", rows(0, 1, 2, false)),
+        expected("A6:A7", "B6>0")
+    );
+    assert_eq!(
+        left("A8:A9 A2:A3", "B2>0", rows(0, 0, 1, true)),
+        expected("A9:A10 A3:A4", "B3>0")
+    );
 }
 
 /// New rules in place of all of the file's stay in its element, also once a row was put in.
@@ -771,13 +801,9 @@ fn a_shared_workbook_takes_no_new_rule_and_no_removal() {
 #[test]
 fn a_rule_a_later_version_writes_is_read_passed_on_and_saved() {
     let (mut left, mut right) = peers();
-    let rule = DataValidationRule {
-        values: vec!["later".into()],
-        ..DataValidationRule::new(DataValidationType::List)
-    };
-    let rule = serde_json::to_string(&rule).unwrap();
-    let entry = format!(r#"{{"range":"C1:C4","rule":{rule}}}"#);
-    let update = with_entry(&left, "dv:0:9:0:0", Any::from(entry));
+    // a list of "later" on C1:C4
+    let entry = b"\x01\0\x02\x03\x02\0\x01\x04\0\x01\x01\x01\x01\x01\x01\x05later\0\0\0\0\0\0";
+    let update = with_entry(&left, "dv:0:9:0:0", Any::Buffer(entry[..].into()));
     left.apply_update_v1(&update, OPTIONS).unwrap();
     exchange(&mut left, &mut right);
     assert!(listed(&right).contains(&("C1:C4".into(), "list later".into())));
@@ -840,20 +866,26 @@ fn with_entry(workbook: &Workbook, key: &str, value: Any) -> Vec<u8> {
 #[test]
 fn entries_no_replica_writes_are_refused_without_a_change() {
     let (mut left, _) = peers();
-    let good = r#"{"range":"A1:B2","rule":null}"#;
+    let bytes = |bytes: &[u8]| Any::Buffer(bytes.into());
+    // nothing on A1:B2
+    let good = [1, 0, 0, 1, 1, 0, 0];
     for (key, value) in [
-        ("dv:0:9:0", Any::from(good)),
-        ("dv:01:9:0:0", Any::from(good)),
-        ("dv:0:9:0:0:0", Any::from(good)),
+        ("dv:0:9:0", bytes(&good)),
+        ("dv:01:9:0:0", bytes(&good)),
+        ("dv:0:9:0:0:0", bytes(&good)),
         ("dv:0:9:0:0", Any::Bool(true)),
+        ("dv:0:9:0:0", Any::from(r#"{"range":"A1:B2","rule":null}"#)),
+        ("dv:0:9:0:0", bytes(&[])),
+        ("dv:0:9:0:0", bytes(&good[..6])),
+        ("dv:0:9:0:0", bytes(&[2, 0, 0, 1, 1, 0, 0])),
+        ("dv:0:9:0:0", bytes(&[1, 1, 1, 0, 0, 0, 0])),
+        ("dv:0:9:0:0", bytes(&[1, 0, 0, 1, 1, 0, 0, 0])),
+        // a list without values
         (
             "dv:0:9:0:0",
-            Any::from(r#"{"range":"$A$1:B2","rule":null}"#),
-        ),
-        ("dv:0:9:0:0", Any::from(r#"{"range":"A1"}"#)),
-        (
-            "dv:0:9:0:0",
-            Any::from(r#"{"range":"A1","rule":{"type":"list"}}"#),
+            bytes(&[
+                1, 0, 0, 1, 1, 0, 1, 4, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+            ]),
         ),
     ] {
         let update = with_entry(&left, key, value.clone());
@@ -864,7 +896,7 @@ fn entries_no_replica_writes_are_refused_without_a_change() {
         );
         assert_eq!(left.model(), &model);
     }
-    let update = with_entry(&left, "dv:0:9:0:0", Any::from(good));
+    let update = with_entry(&left, "dv:0:9:0:0", bytes(&good));
     left.apply_update_v1(&update, OPTIONS).unwrap();
     assert_eq!(listed(&left)[0].0, "A3:A10");
 }

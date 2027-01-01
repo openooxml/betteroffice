@@ -177,6 +177,42 @@ fn edits_without_an_observer_leave_the_authority_unbuilt() {
 }
 
 #[test]
+fn single_pastes_keep_staging_deferred_and_the_graph_current() {
+    let mut model = xlsx_model::Workbook::default();
+    model.styles.cell_xfs.push(xlsx_model::Xf::default());
+    model.styles.cell_xfs.push(xlsx_model::Xf {
+        num_fmt_id: Some(2),
+        ..Default::default()
+    });
+    let mut sheet = xlsx_model::Sheet::new("Data");
+    for (col, style) in [(0, None), (1, Some(1))] {
+        sheet.set_cell(
+            CellRef::new(0, col),
+            xlsx_model::Cell {
+                value: xlsx_model::CellValue::Number { value: 41.0 },
+                style,
+                ..Default::default()
+            },
+        );
+    }
+    model.sheets.push(sheet);
+    let parts = xlsx_parse::serialize_workbook(&model).unwrap();
+    let mut book = open_deferred(&ooxml_opc::rezip_parts(&parts).unwrap());
+    for (source, destination) in [("A1", "C1"), ("B1", "D1")] {
+        let target =
+            |a1: &str| serde_json::json!({"sheetId": "sheet:0", "range": {"kind": "a1", "a1": a1}});
+        let request = serde_json::json!({
+            "expectVersion": book.version(),
+            "steps": [{"op": "copyRange", "source": target(source), "target": target(destination)}]
+        });
+        let request = serde_json::from_value(request).unwrap();
+        assert!(book.apply_edits(&request).unwrap().unwrap().applied);
+        assert!(!book.authority_is_built_for_test());
+        assert!(book.graph_current());
+    }
+}
+
+#[test]
 fn edits_on_a_deferred_authority_match_an_eager_open() {
     for (label, bytes) in sources() {
         let mut deferred = open_deferred(&bytes);

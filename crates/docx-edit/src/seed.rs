@@ -384,6 +384,8 @@ pub(crate) enum Restoration {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceStructure {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    font_alternates: BTreeMap<String, Vec<String>>,
     /// Source block order of the stories that hold raw XML blocks.
     #[serde(with = "crate::peer_bootstrap::sorted_map")]
     blocks: HashMap<String, Vec<SourceBlock>>,
@@ -410,6 +412,9 @@ struct SourceStructure {
     merged_lines: HashMap<String, MergedLine>,
     #[serde(skip)]
     patch_table_styles: PatchTableStyles,
+    /// Cell stories whose source turns `w:noWrap` off, which no version stores in the document.
+    #[serde(skip)]
+    no_wrap_off: HashSet<String>,
 }
 
 /// The bottom side that the last row of a merged cell gives it, null for none.
@@ -762,6 +767,51 @@ impl UnseededTableStyle<'_> {
         (attrs.remove("borders"), background)
     }
 
+    /// Whether the table's style turns on `key` of its `trPr` or `tcPr` for the cell in grid columns
+    /// `start_column..end_column` of row `row_index`. `trPr` takes only the parts for whole rows.
+    pub(crate) fn turns_on(
+        &self,
+        properties: &str,
+        key: &str,
+        row_index: usize,
+        start_column: usize,
+        end_column: usize,
+        rowspan: usize,
+    ) -> bool {
+        let (style, _) = table_style_borders(field(Some(&self.table), "formatting"), self.styles);
+        let parts = array(field(style, "tblStylePr"));
+        // Cell anchors include the leading skip. The region helper takes row-relative columns.
+        let skip = array(field(Some(&self.table), "rows"))
+            .get(row_index)
+            .map_or(0, row_grid_before);
+        table_style_regions(
+            &self.table,
+            style,
+            row_index,
+            start_column.saturating_sub(skip),
+            end_column.saturating_sub(skip),
+            self.columns,
+            rowspan,
+        )
+        .into_iter()
+        .filter(|(region, _)| {
+            properties != "trPr"
+                || matches!(
+                    *region,
+                    "wholeTable" | "band1Horz" | "band2Horz" | "firstRow" | "lastRow"
+                )
+        })
+        .filter_map(|(region, _)| {
+            let part = parts
+                .iter()
+                .find(|part| string(field(Some(part), "type")) == Some(region));
+            boolean(field(field(part, properties), key))
+        })
+        .next_back()
+        .or_else(|| boolean(field(field(style, properties), key)))
+            == Some(true)
+    }
+
     /// Whether the table has a style: its own, else the default table style.
     pub(crate) fn styled(&self) -> bool {
         table_style_borders(field(Some(&self.table), "formatting"), self.styles)
@@ -888,6 +938,11 @@ const GRID_KEYS: [&str; 5] = [
 ];
 
 impl SourceMetadata {
+    /// The families the font table offers for a missing one, by lowercase family.
+    pub(crate) fn font_alternates(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.structure.font_alternates
+    }
+
     #[cfg(feature = "pdf")]
     pub(crate) fn default_language(&self) -> Option<String> {
         let language = field(field(self.styles.doc_defaults.as_ref(), "rPr"), "language");
@@ -968,6 +1023,30 @@ impl SourceMetadata {
             columns,
             edge_columns,
         }
+    }
+
+    /// Whether the table style `style_id`, else the default one, turns on `key` of its `trPr` or
+    /// `tcPr` in any of its parts.
+    pub(crate) fn table_style_turns_on(
+        &self,
+        style_id: Option<&str>,
+        properties: &str,
+        key: &str,
+    ) -> bool {
+        let style = style_id
+            .and_then(|id| self.styles.style(id))
+            .or_else(|| self.styles.default_style("table"));
+        let on = |part: Option<&Value>| boolean(field(field(part, properties), key)) == Some(true);
+        on(style)
+            || array(field(style, "tblStylePr"))
+                .iter()
+                .any(|part| on(Some(part)))
+    }
+
+    /// Whether the source cell seeded as `story` turns `w:noWrap` off. A peer that joined a shared
+    /// document does not know.
+    pub(crate) fn turns_no_wrap_off(&self, story: &str) -> bool {
+        self.structure.no_wrap_off.contains(story)
     }
 
     pub(crate) fn table_cell_margins(
@@ -1061,6 +1140,13 @@ impl SourceMetadata {
             .get(&offset)?;
         (slot.field_payload.as_ref() == field_payload && slot.attributes == *attributes)
             .then_some((slot.node, slot.run_item))
+    }
+
+    /// The paragraph of the body that was opened with the inline at `offset`.
+    pub(crate) fn body_inline_owner(&self, offset: u32) -> Option<&str> {
+        let mut paragraphs = self.structure.body_inline_slots.iter();
+        let owner = paragraphs.find(|(_, slots)| slots.contains_key(&offset));
+        owner.map(|(paragraph, _)| paragraph.as_str())
     }
 
     pub(crate) fn changed_body_paragraph_property(
@@ -1748,6 +1834,7 @@ fn compatibility_mode_from_package(package: Option<&Value>) -> u8 {
         .unwrap_or(12)
 }
 
+#[derive(Clone)]
 enum OrderedValue {
     Null,
     Bool(bool),
@@ -1755,6 +1842,24 @@ enum OrderedValue {
     String(String),
     Array(Vec<OrderedValue>),
     Object(Vec<(String, OrderedValue)>),
+}
+
+impl From<Value> for OrderedValue {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::Null => Self::Null,
+            Value::Bool(value) => Self::Bool(value),
+            Value::Number(value) => Self::Number(value),
+            Value::String(value) => Self::String(value),
+            Value::Array(values) => Self::Array(values.into_iter().map(Self::from).collect()),
+            Value::Object(values) => Self::Object(
+                values
+                    .into_iter()
+                    .map(|(key, value)| (key, Self::from(value)))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 struct OrderedValueVisitor;
@@ -2167,10 +2272,61 @@ impl OrderedValue {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Array(values) => values.is_empty(),
+            Self::Object(entries) => entries.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// Whether this is a tracked cell change without formatting, which parsing never yields.
+    fn is_empty_cell_change(&self) -> bool {
+        let Self::Object(entries) = self else {
+            return false;
+        };
+        entries.iter().any(|(key, value)| {
+            key == "type"
+                && matches!(value, Self::String(name) if name == "tableCellPropertyChange")
+        }) && !entries
+            .iter()
+            .any(|(key, _)| matches!(key.as_str(), "previousFormatting" | "currentFormatting"))
+    }
+
+    /// Leaves each `noWrap` out that is off, and the formatting and changes that held nothing else.
+    fn drop_no_wrap_off(&mut self) {
+        match self {
+            Self::Array(values) => {
+                values.iter_mut().for_each(Self::drop_no_wrap_off);
+                values.retain(|value| !value.is_empty_cell_change());
+            }
+            Self::Object(entries) => entries.retain_mut(|(key, value)| {
+                if key == "noWrap" && matches!(value, Self::Bool(false)) {
+                    return false;
+                }
+                let was_empty = value.is_empty();
+                value.drop_no_wrap_off();
+                was_empty || !value.is_empty()
+            }),
+            _ => {}
+        }
+    }
+
+    /// The JSON as every version stores it: without a `noWrap` that is off.
+    fn stored_json(&self) -> String {
+        let json = self.js_json();
+        if !json.contains(r#""noWrap":false"#) {
+            return json;
+        }
+        let mut stored = self.clone();
+        stored.drop_no_wrap_off();
+        stored.js_json()
+    }
+
     fn insert_source_json(&self, output: &mut BTreeMap<String, String>) {
         output
             .entry(serde_json::to_string(&self.value()).unwrap())
-            .or_insert_with(|| self.js_json());
+            .or_insert_with(|| self.stored_json());
     }
 
     fn collect_source_json(&self, output: &mut BTreeMap<String, String>) {
@@ -2237,7 +2393,7 @@ fn source_json(value: &Value, values: &BTreeMap<String, String>) -> String {
     serde_json::to_string(&value)
         .ok()
         .and_then(|key| values.get(&key).cloned())
-        .unwrap_or_else(|| js_json(&value))
+        .unwrap_or_else(|| OrderedValue::from(value).stored_json())
 }
 
 fn strip_source_ordinals(value: &mut Value) {
@@ -6974,6 +7130,40 @@ fn structural_attrs(mut attrs: JsonObject, skipped: &[&str]) -> JsonObject {
     attrs
 }
 
+/// The formatting of a cell as every version stores it: without a `w:noWrap` that is off, which
+/// saves read from the source.
+fn stored_cell_formatting(formatting: Option<&Value>) -> Value {
+    let mut stored = nullish(formatting);
+    if let Some(properties) = stored.as_object_mut()
+        && properties.get("noWrap") == Some(&Value::Bool(false))
+    {
+        properties.remove("noWrap");
+        if properties.is_empty() {
+            return Value::Null;
+        }
+    }
+    stored
+}
+
+/// The tracked formatting changes of a cell as every version stores them.
+fn stored_cell_changes(changes: &[Value]) -> Vec<Value> {
+    changes
+        .iter()
+        .filter_map(|change| {
+            let mut stored = change.clone();
+            let entry = stored.as_object_mut()?;
+            for key in ["previousFormatting", "currentFormatting"] {
+                match stored_cell_formatting(entry.get(key)) {
+                    Value::Null => entry.remove(key),
+                    formatting => entry.insert(key.to_owned(), formatting),
+                };
+            }
+            (entry.contains_key("previousFormatting") || entry.contains_key("currentFormatting"))
+                .then_some(stored)
+        })
+        .collect()
+}
+
 fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<'a> {
     let formatting = field(Some(cell), "formatting");
     let shading = field(formatting, "shading")
@@ -7039,7 +7229,7 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
         "margins": margins,
         "textDirection": nullish(field(formatting, "textDirection")),
         "noWrap": boolean(field(formatting, "noWrap")).unwrap_or(false),
-        "_originalFormatting": nullish(formatting),
+        "_originalFormatting": stored_cell_formatting(formatting),
         "_originalResolvedFill": background
     }));
     if let Some(change) = field(Some(cell), "structuralChange") {
@@ -7076,11 +7266,9 @@ fn project_cell<'a>(cell: &'a Value, options: CellOptions<'_>) -> ProjectedCell<
             _ => {}
         }
     }
-    if !array(field(Some(cell), "propertyChanges")).is_empty() {
-        attrs.insert(
-            "tcPrChange".to_owned(),
-            field(Some(cell), "propertyChanges").unwrap().clone(),
-        );
+    let changes = stored_cell_changes(array(field(Some(cell), "propertyChanges")));
+    if !changes.is_empty() {
+        attrs.insert("tcPrChange".to_owned(), Value::Array(changes));
     }
     let mut attrs = structural_attrs(attrs, &[]);
     if options.is_header {
@@ -7260,20 +7448,12 @@ fn table_cell_style_properties(
     })
 }
 
-/// The table style regions active for a cell in precedence order, each with whether the cell
-/// sits on the region's top, bottom, left and right edge.
-fn table_style_regions(
-    table: &Value,
-    style: Option<&Value>,
-    row_index: usize,
-    start_column: usize,
-    end_column: usize,
-    columns: usize,
-    rowspan: usize,
-) -> Vec<(&'static str, [bool; 4])> {
-    let formatting = field(Some(table), "formatting");
-    let style_formatting = field(style, "tblPr");
-    let look = field(formatting, "look").or_else(|| field(style_formatting, "look"));
+/// Which parts of its style a table applies: its own look, else that of the style.
+fn table_look<'a>(
+    formatting: Option<&'a Value>,
+    style: Option<&'a Value>,
+) -> impl Fn(&str, u32) -> bool + 'a {
+    let look = field(formatting, "look").or_else(|| field(field(style, "tblPr"), "look"));
     let mask = string(field(look, "value"))
         .and_then(|value| u32::from_str_radix(value, 16).ok())
         .unwrap_or(if look.is_none() { 0x04a0 } else { 0 });
@@ -7287,13 +7467,36 @@ fn table_style_regions(
     ]
     .into_iter()
     .any(|key| boolean(field(look, key)).is_some());
-    let flag = |key, bit| {
+    move |key, bit| {
         if named {
             boolean(field(look, key)) == Some(true)
         } else {
             mask & bit != 0
         }
-    };
+    }
+}
+
+/// Whether a table of the parsed model shape formats its first row as a header.
+pub(crate) fn table_has_header_row(table: &Value, source: Option<&SourceMetadata>) -> bool {
+    let formatting = field(Some(table), "formatting");
+    let style = source.and_then(|source| table_style_borders(formatting, &source.styles).0);
+    table_look(formatting, style)("firstRow", 0x20)
+}
+
+/// The table style regions active for a cell in precedence order, each with whether the cell
+/// sits on the region's top, bottom, left and right edge.
+fn table_style_regions(
+    table: &Value,
+    style: Option<&Value>,
+    row_index: usize,
+    start_column: usize,
+    end_column: usize,
+    columns: usize,
+    rowspan: usize,
+) -> Vec<(&'static str, [bool; 4])> {
+    let formatting = field(Some(table), "formatting");
+    let style_formatting = field(style, "tblPr");
+    let flag = table_look(formatting, style);
     let first_row = flag("firstRow", 0x20);
     let last_row = flag("lastRow", 0x40);
     let first_column = flag("firstColumn", 0x80);
@@ -8676,6 +8879,18 @@ fn visit_story(
                             .get(row_index)
                             .and_then(|cells| cells.get(cell_index))
                             .copied();
+                        let source = array(field(Some(block), "rows"))
+                            .get(row_index)
+                            .zip(source_cell)
+                            .and_then(|(row, cell)| array(field(Some(row), "cells")).get(cell));
+                        if boolean(field(field(source, "formatting"), "noWrap")) == Some(false) {
+                            context.source.no_wrap_off.insert(table_cell_story_id(
+                                &story_id,
+                                current_table,
+                                row_index,
+                                cell_index,
+                            ));
+                        }
                         if let (Some(steps), Some(source_cell)) =
                             (context.locators.get(&story_id), source_cell)
                         {
@@ -8898,6 +9113,77 @@ fn collect_fonts_from_value(value: &Value, fonts: &mut BTreeSet<String>) {
         }
         _ => {}
     }
+}
+
+fn condensed_face(font: &docx_parse::FontInfo) -> Option<&'static str> {
+    let panose = font.panose1.as_deref()?.as_bytes();
+    if panose.len() != 20
+        || !panose.iter().all(u8::is_ascii_hexdigit)
+        || &panose[..2] != b"02"
+        || !matches!(&panose[6..8], b"06" | b"08")
+        || !matches!(font.pitch.as_deref(), None | Some("variable" | "default"))
+        || !matches!(font.charset.as_deref(), None | Some("00" | "01"))
+    {
+        return None;
+    }
+    match font.family.as_deref()? {
+        "swiss" => Some("Calibri"),
+        "roman" => Some("Cambria"),
+        _ => None,
+    }
+}
+
+fn has_font_metrics(name: &str) -> bool {
+    let known = |family: &str| {
+        ooxml_text::word_fonts::requested_line_metrics(family).is_some()
+            || ooxml_text::family_metrics::family_metrics(family, false, false).is_some()
+    };
+    if known(name) {
+        return true;
+    }
+    let mut words = name.split(|ch: char| ch.is_whitespace() || ch == '-');
+    let weight = words.next_back().unwrap_or_default();
+    let light = matches!(
+        weight,
+        "thin" | "hairline" | "extralight" | "ultralight" | "semilight" | "light" | "medium"
+    );
+    let heavy = matches!(
+        weight,
+        "semibold" | "black" | "heavy" | "extrabold" | "ultrabold" | "extrablack" | "ultra"
+    );
+    let base = words.filter(|word| !word.is_empty());
+    (light || heavy) && known(&base.collect::<Vec<_>>().join(" "))
+}
+
+/// The families `font` may be drawn with, in order: those `w:altName` lists,
+/// then the condensed one its typeface hints describe.
+fn table_alternates(font: &docx_parse::FontInfo) -> Option<(String, Vec<String>)> {
+    let name = font.name.trim();
+    let key = name.to_lowercase();
+    // A compound name such as `Garden,Bold` is painted under its first family.
+    let compound = docx_layout::measure_blocks::css_primary_family(name) != name;
+    if name.is_empty() || compound || name.contains('|') || has_font_metrics(&key) {
+        return None;
+    }
+    let mut alternates: Vec<String> = Vec::new();
+    for family in font
+        .alt_name
+        .iter()
+        .flat_map(|names| names.split(','))
+        .chain(condensed_face(font))
+        .map(str::trim)
+    {
+        if !family.is_empty()
+            && !family.contains('|')
+            && !name.eq_ignore_ascii_case(family)
+            && !alternates
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(family))
+        {
+            alternates.push(family.to_owned());
+        }
+    }
+    (!alternates.is_empty()).then_some((key, alternates))
 }
 
 fn collect_font_table_fonts(envelope: &docx_parse::S9WireEnvelope, fonts: &mut BTreeSet<String>) {
@@ -9367,6 +9653,14 @@ fn lower_docx_with(
     let relationships = envelope.document.package.relationship_entries.clone();
     let mut referenced_fonts = BTreeSet::new();
     collect_font_table_fonts(&envelope, &mut referenced_fonts);
+    let alternates = envelope
+        .document
+        .package
+        .font_table
+        .fonts
+        .iter()
+        .filter_map(table_alternates)
+        .collect();
     let mut script_fonts = ScriptFontUse::new(depth);
     script_fonts.font_table(&envelope.document.package.font_table.fonts);
     let mut parsed = serde_json::to_value(&envelope.document).map_err(|error| error.to_string())?;
@@ -9398,6 +9692,7 @@ fn lower_docx_with(
         warnings(&parsed),
     );
     let (mut context, roots) = lower_package(package, source_json, depth);
+    context.source.font_alternates = alternates;
     let shape_styles = crate::shape_styles::for_package(package, &context.styles);
     drop(parsed);
     if docx_parse::xml::reads_fields_in_changes() {
@@ -10532,6 +10827,88 @@ mod header_footer_alias_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn condensed_fonts_use_table_hints_without_rewriting_the_requested_face() {
+        const SWISS: &str = "020F0506020204030204";
+        const LIGHT: &str = "020B0306020204030204";
+        const ROMAN: &str = "02020506020204030204";
+        const VERY_CONDENSED: &str = "020F0508020204030204";
+        const REGULAR: &str = "020F0503020204030204";
+        let latin = ("variable", "00");
+        let calibri: &[&str] = &["Calibri"];
+        let cambria: &[&str] = &["Cambria"];
+        let none: &[&str] = &[];
+        for (face, alternate, family, panose, (pitch, charset), expected) in [
+            ("Garden", "", "swiss", SWISS, latin, calibri),
+            ("Orchard", "", "roman", ROMAN, latin, cambria),
+            (
+                "Garden",
+                "Arial",
+                "swiss",
+                "020f0506020204030204",
+                latin,
+                &["Arial", "Calibri"],
+            ),
+            (
+                "Garden",
+                "Willow, Orch Sans ,,garden,WILLOW",
+                "",
+                "",
+                latin,
+                &["Willow", "Orch Sans"],
+            ),
+            ("Garden", "calibri", "swiss", SWISS, latin, &["calibri"]),
+            ("Aptos Narrow", "Arial", "swiss", SWISS, latin, none),
+            ("Open Sans Light", "", "swiss", LIGHT, latin, none),
+            ("Open Sans ExtraBold", "", "swiss", SWISS, latin, none),
+            ("Impact", "", "swiss", SWISS, latin, none),
+            ("Garden Light", "", "swiss", SWISS, latin, calibri),
+            ("Lucida Grande", "Segoe UI", "swiss", REGULAR, latin, none),
+            ("Verdana,Bold", "Arial", "swiss", REGULAR, latin, none),
+            ("Garden,Bold", "Arial", "swiss", REGULAR, latin, none),
+            ("Garden", "", "roman", SWISS, latin, cambria),
+            ("Garden", "", "swiss", ROMAN, latin, calibri),
+            ("Garden", "", "swiss", VERY_CONDENSED, latin, calibri),
+            ("Narrow street", "", "swiss", REGULAR, latin, none),
+            ("Garden", "", "swiss", "020F0506", latin, none),
+            ("Garden", "", "swiss", "020F05060202040302zz", latin, none),
+            ("Garden", "", "swiss", SWISS, ("fixed", "00"), none),
+            ("Garden", "", "swiss", SWISS, ("variable", "02"), none),
+            ("Garden", "", "decorative", SWISS, latin, none),
+            ("Garden", "", "swiss", "050F0506020204030204", latin, none),
+            ("Garden", "Willow|0|1", "swiss", SWISS, latin, calibri),
+        ] {
+            let body = format!(
+                r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{face}" w:hAnsi="{face}"/></w:rPr><w:t>Silver lanterns</w:t></w:r></w:p>"#
+            );
+            let fonts = format!(
+                r#"<w:fonts {}><w:font w:name="{face}"><w:altName w:val="{alternate}"/><w:panose1 w:val="{panose}"/><w:charset w:val="{charset}"/><w:family w:val="{family}"/><w:pitch w:val="{pitch}"/></w:font></w:fonts>"#,
+                fixture::NS
+            );
+            let bytes = fixture::Package::new(&body)
+                .part(
+                    "fontTable.xml",
+                    "rIdFonts",
+                    "fontTable",
+                    "fontTable",
+                    &fonts,
+                )
+                .bytes();
+            let doc = EditingDoc::new(1);
+            seed_stories(&doc, &bytes).unwrap();
+            let source = doc.source_metadata().unwrap();
+            assert_eq!(
+                source
+                    .font_alternates()
+                    .get(&face.to_lowercase())
+                    .map_or(&[][..], Vec::as_slice),
+                expected,
+                "{face} {family} {panose} {pitch} {charset}"
+            );
+            assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+        }
+    }
+
     #[test]
     fn preview_checks_the_main_part_before_seeding_cell_spacing() {
         let styles = format!(
@@ -12906,6 +13283,59 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn row_breaks_use_whole_table_before_row_overrides() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [{
+                "type": "table", "styleId": "Test",
+                "tblStylePr": [
+                    { "type": "firstRow", "trPr": { "cantSplit": false } },
+                    { "type": "wholeTable", "trPr": { "cantSplit": true } },
+                    { "type": "lastCol", "trPr": { "cantSplit": false } }
+                ]
+            }]
+        })));
+        let table = json!({
+            "formatting": {"styleId":"Test","look":{"firstRow":true,"lastColumn":true}},
+            "rows": [{"cells":[{}]}, {"cells":[{}]}]
+        });
+        let style = super::UnseededTableStyle {
+            styles: &styles,
+            columns: super::table_column_count(&table),
+            edge_columns: super::row_total_columns(&table),
+            table,
+            theme: None,
+        };
+        assert!(!style.turns_on("trPr", "cantSplit", 0, 0, 1, 1));
+        assert!(style.turns_on("trPr", "cantSplit", 1, 0, 1, 1));
+    }
+
+    #[test]
+    fn no_wrap_uses_absolute_grid_columns_after_a_row_skip() {
+        let styles = StyleResolver::new(Some(&json!({
+            "styles": [{
+                "type": "table", "styleId": "Test",
+                "tblStylePr": [
+                    { "type": "lastCol", "tcPr": { "noWrap": true } }
+                ]
+            }]
+        })));
+        let table = json!({
+            "formatting": {"styleId":"Test","look":{"firstRow":true,"lastColumn":true}},
+            "rows": [{"formatting":{"gridBefore":1},"cells":[{},{}]}]
+        });
+        let style = super::UnseededTableStyle {
+            styles: &styles,
+            columns: super::table_column_count(&table),
+            edge_columns: super::row_total_columns(&table),
+            table,
+            theme: None,
+        };
+        assert!(!style.turns_on("tcPr", "noWrap", 0, 1, 2, 1));
+        assert!(style.turns_on("tcPr", "noWrap", 0, 2, 3, 1));
+        assert!(style.turns_on("tcPr", "noWrap", 0, 1, 3, 1));
     }
 
     #[test]
@@ -16157,6 +16587,51 @@ mod shape_style_seed_tests {
             .styles(r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Box"><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="30"/></w:rPr></w:style><w:style w:type="character" w:styleId="Accent"><w:rPr><w:b/></w:rPr></w:style></w:styles>"#)
             .part("header1.xml", "rHeader", "header", "header",
                 &format!("<w:hdr {}>{drawing}{vml}</w:hdr>", fixture::NS)).bytes()
+    }
+
+    #[test]
+    fn a_no_wrap_that_is_off_is_not_stored_with_a_text_box() {
+        let stored = |off: &str| {
+            let change = format!(
+                r#"<w:tcPrChange w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z"><w:tcPr>{off}</w:tcPr></w:tcPrChange>"#
+            );
+            let cells = [
+                off.to_owned(),
+                format!(r#"<w:tcW w:w="2000" w:type="dxa"/>{off}"#),
+                change,
+            ]
+            .map(|properties| format!("<w:tc><w:tcPr>{properties}</w:tcPr><w:p/></w:tc>"));
+            let body = format!(
+                r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="2743200" cy="1371600"/><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent><w:tbl><w:tblPr/><w:tblGrid>{}</w:tblGrid><w:tr>{}</w:tr></w:tbl><w:p/></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+                r#"<w:gridCol w:w="2000"/>"#.repeat(3),
+                cells.concat()
+            );
+            let doc = EditingDoc::new(82);
+            crate::seed_from_docx(&doc, &fixture::Package::new(&body).bytes()).unwrap();
+            payloads(&doc)
+        };
+        let off = stored(r#"<w:noWrap w:val="0"/>"#);
+        assert!(off.iter().any(|(_, json)| json.contains("tableCell")));
+        assert_eq!(off, stored(""));
+        assert_ne!(off, stored("<w:noWrap/>"));
+    }
+
+    #[test]
+    fn display_json_leaves_a_no_wrap_out_that_is_off_at_any_depth() {
+        let nested = |off: bool| {
+            let mut cell = json!({ "type": "tableCell", "content": [] });
+            if off {
+                cell["formatting"] = json!({ "noWrap": false });
+            }
+            for _ in 0..40 {
+                cell = json!({
+                    "type": "tableCell",
+                    "content": [{ "type": "table", "rows": [{ "type": "tableRow", "cells": [cell] }] }]
+                });
+            }
+            source_json(&cell, &BTreeMap::new())
+        };
+        assert_eq!(nested(true), nested(false));
     }
 
     fn payloads(doc: &EditingDoc) -> Vec<(String, String)> {

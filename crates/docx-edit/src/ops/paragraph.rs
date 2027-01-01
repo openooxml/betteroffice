@@ -451,12 +451,14 @@ impl EditingDoc {
         let (first_para_id, mut props) = capture_pilcrow(&orig_map, txn);
         self.mark_provenance_key(txn, &first_para_id);
         self.mark_provenance_key(txn, &second_para_id);
-        // A mark kept before a pending block carries that block's revision; the new mark does not.
+        // A mark kept before a pending block carries that block's revision; the new mark does not,
+        // and a suggested one carries no change but its own. What it does not take, the mark keeps.
         let block_revisions = snapshot_range(&story, txn, orig_index + 1, orig_index + 2)
             .first()
             .and_then(|chunk| chunk.block_revisions(txn))
             .unwrap_or_default();
         props.retain(|(key, value)| match key.as_str() {
+            PPR_INS | PPR_DEL if ctx.is_suggesting() => false,
             PPR_INS => block_revisions[0].as_ref() != Some(value),
             PPR_DEL => block_revisions[1].as_ref() != Some(value),
             _ => true,

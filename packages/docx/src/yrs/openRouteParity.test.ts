@@ -69,6 +69,9 @@ const KNOWN_FAILURES: Readonly<Record<string, readonly string[]>> = {
   ],
   'normal-latin-mark': ['blocks.body:body[].attrs.defaultFontFamily', 'fonts', 'layout', 'paint[].primitives[].lang'],
   'numbering-restart': ['blocks.body:body[].attrs.listMarker', 'paint[].primitives[].text'],
+  'packages/docx/src/yrs/__fixtures__/byte-order-mark/every-part.docx': [
+    'fonts', 'layout', 'paint[].noteAreas[].height', 'paint[].noteAreas[].y',
+  ],
   'page-break-alone': ['blocks.body:body.length', 'layout', 'paint[].primitives.length', 'paint[].primitives[].text'],
   'page-break-before-section': [
     'blocks.body:body.length', 'layout', 'paint.length', 'paint[].primitives.length', 'paint[].primitives[].text',

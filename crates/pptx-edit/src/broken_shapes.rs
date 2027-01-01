@@ -1,42 +1,69 @@
 //! Undoing a change that won over somebody else's at the same moment: Yrs takes the change away
-//! and puts nothing back. A shape would lose its position or size, and no editor can read such a
-//! deck. A step that does this leaves them as they were, and peers get both in one update.
+//! and puts nothing back. A shape would lose its position or size, or the deck the size of its
+//! slides, and no editor can read such a deck. A step that does this leaves them as they were, and
+//! peers get both in one update.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use yrs::types::{EntryChange, Event, PathSegment};
 use yrs::updates::encoder::Encode;
 use yrs::{Any, DeepObservable, Doc, IdSet, Map, MapRef, Out, Subscription, Transact, Update};
 
-use crate::{EditResult, SHAPES};
+use crate::{EditResult, META, SHAPES};
 
 const REPAIR_ORIGIN: &str = "pptx:repair";
 
 /// Entries no shape can be read without.
 const REQUIRED: [&str; 4] = ["x", "y", "width", "height"];
 
-/// A shape and the required entries the step took from it.
-type Shape = (MapRef, Vec<(&'static str, Any)>);
+/// The deck's entries that hold the size of its slides.
+const SLIDE_SIZE: [&str; 2] = ["widthEmu", "heightEmu"];
+
+/// A shape or the deck, and the required entries the step took from it.
+type Broken = (MapRef, Vec<(&'static str, Any)>);
 
 #[derive(Default)]
 struct Step {
-    broken: Vec<Shape>,
-    /// Whether the step changed more than that, or did it to a shape that is removed.
-    more: bool,
+    broken: Vec<Broken>,
+    /// How many items the step wrote or deleted, and how many of them change nothing in the end.
+    items: u32,
+    idle_items: u32,
+    /// Whether the step did it to a shape that is removed.
+    removed: bool,
 }
 
-/// The shapes that the undo or redo being run has broken.
+/// The shapes, and the size of the slides, that the undo or redo being run has broken.
 #[derive(Clone, Default)]
 pub(crate) struct BrokenShapes(Arc<Mutex<Step>>);
 
 impl BrokenShapes {
-    pub(crate) fn watch(&self, doc: &Doc) -> EditResult<Subscription> {
-        let shapes = crate::deck::required_map(&doc.transact(), SHAPES)?;
+    pub(crate) fn watch(&self, doc: &Doc) -> EditResult<[Subscription; 2]> {
+        let txn = doc.transact();
+        let shapes = crate::deck::required_map(&txn, SHAPES)?;
+        let meta = crate::deck::required_map(&txn, META)?;
+        drop(txn);
+        let step = Arc::clone(&self.0);
+        let slide_size = meta.observe_deep(move |txn, events| {
+            let mut step = step.lock().unwrap();
+            for event in events.iter() {
+                if let Event::Map(event) = event
+                    && event.path().is_empty()
+                {
+                    let (lost, idle_items) = taken(event.keys(txn), &SLIDE_SIZE);
+                    step.idle_items += idle_items;
+                    if !lost.is_empty() {
+                        step.broken.push((event.target().clone(), lost));
+                    }
+                }
+            }
+            step.items = items_of(txn.insert_set()) + items_of(txn.delete_set());
+        });
         let (step, live) = (Arc::clone(&self.0), shapes.clone());
-        Ok(shapes.observe_deep(move |txn, events| {
+        let shapes = shapes.observe_deep(move |txn, events| {
             let mut idle_items = 0;
-            let mut more = false;
+            let mut removed = false;
             let broken = events.iter().filter_map(|event| {
                 let Event::Map(event) = event else {
                     return None;
@@ -48,37 +75,34 @@ impl BrokenShapes {
                 if live.get(txn, &id) != Some(Out::YMap(shape.clone())) {
                     return None;
                 }
-                let changes = event.keys(txn);
-                let same = |change: &&EntryChange| matches!(change, EntryChange::Updated(old, new) if old == new);
-                idle_items += 2 * changes.values().filter(same).count() as u32;
-                let taken = |key| match changes.get(key) {
-                    Some(EntryChange::Removed(Out::Any(held))) => Some((key, held.clone())),
-                    _ => None,
-                };
-                let lost: Vec<_> = REQUIRED.into_iter().filter_map(taken).collect();
-                idle_items += lost.len() as u32;
-                more |= !lost.is_empty() && !shape.contains_key(txn, "id");
+                let (lost, idle) = taken(event.keys(txn), &REQUIRED);
+                idle_items += idle;
+                removed |= !lost.is_empty() && !shape.contains_key(txn, "id");
                 (!lost.is_empty()).then(|| (shape.clone(), lost))
             });
-            let broken = broken.collect();
-            more |= items_of(txn.insert_set()) + items_of(txn.delete_set()) != idle_items;
-            *step.lock().unwrap() = Step { broken, more };
-        }))
+            let broken: Vec<_> = broken.collect();
+            let mut step = step.lock().unwrap();
+            step.broken.extend(broken);
+            step.idle_items += idle_items;
+            step.removed |= removed;
+            step.items = items_of(txn.insert_set()) + items_of(txn.delete_set());
+        });
+        Ok([slide_size, shapes])
     }
 
-    /// Gives the shapes back what the step took. Says whether nothing is left of the step.
+    /// Gives back what the step took. Says whether nothing is left of the step.
     pub(crate) fn repair(&self, doc: &Doc) -> bool {
-        let Step { broken, more } = std::mem::take(&mut *self.0.lock().unwrap());
-        if broken.is_empty() {
+        let step = std::mem::take(&mut *self.0.lock().unwrap());
+        if step.broken.is_empty() {
             return false;
         }
         let mut txn = doc.transact_mut_with(REPAIR_ORIGIN);
-        for (shape, lost) in broken {
+        for (map, lost) in step.broken {
             for (key, held) in lost {
-                shape.insert(&mut txn, key, held);
+                map.insert(&mut txn, key, held);
             }
         }
-        !more
+        !step.removed && step.items == step.idle_items
     }
 
     /// What to publish for a transaction that wrote `update`. A step that broke a shape is `held`
@@ -157,6 +181,24 @@ pub(crate) fn without(state: &[u8], incoming: &Update, lost: Vec<Lacking>) -> Op
         return None;
     }
     with(&incoming.delete_set().diff(&spared))
+}
+
+/// The `required` entries that a step took and put nothing in their place, and how many of its
+/// items change nothing once they are back.
+fn taken(
+    changes: &HashMap<Arc<str>, EntryChange>,
+    required: &[&'static str],
+) -> (Vec<(&'static str, Any)>, u32) {
+    let same =
+        |change: &&EntryChange| matches!(change, EntryChange::Updated(old, new) if old == new);
+    let unchanged = changes.values().filter(same).count();
+    let held = |key: &&'static str| match changes.get(*key) {
+        Some(EntryChange::Removed(Out::Any(held))) => Some((*key, held.clone())),
+        _ => None,
+    };
+    let lost: Vec<_> = required.iter().filter_map(held).collect();
+    let idle_items = 2 * unchanged + lost.len();
+    (lost, idle_items as u32)
 }
 
 fn items_of(set: &IdSet) -> u32 {

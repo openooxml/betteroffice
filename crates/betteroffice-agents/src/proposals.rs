@@ -20,7 +20,11 @@ pub struct Proposal<C> {
     pub author: String,
     pub note: String,
     pub status: ProposalStatus,
+    /// Of the document it was made for.
+    pub version: String,
     pub changes: Vec<C>,
+    /// Whether a target changed since, so that it cannot be accepted.
+    pub stale: bool,
     pub stale_refs: Vec<String>,
 }
 
@@ -32,15 +36,20 @@ pub struct ProposalSummary {
     pub note: String,
     pub status: ProposalStatus,
     pub changes: usize,
+    pub stale: bool,
     pub stale_refs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcceptResult {
+pub struct AcceptResult<R> {
     pub id: String,
     pub status: ProposalStatus,
     pub changes: usize,
+    pub receipt: R,
+    /// What to know about the comments of `accept_attributed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +72,7 @@ impl<C> Proposal<C> {
             note: short.collect(),
             status: self.status,
             changes: self.changes.len(),
+            stale: self.stale,
             stale_refs: self.stale_refs.clone(),
         }
     }
@@ -186,6 +196,7 @@ impl<C, D> Store<C, D> {
         evict: Option<usize>,
         author: String,
         note: Option<String>,
+        version: String,
         changes: Vec<C>,
         data: D,
     ) -> Proposal<C>
@@ -201,7 +212,9 @@ impl<C, D> Store<C, D> {
             author,
             note: note.unwrap_or_default(),
             status: ProposalStatus::Pending,
+            version,
             changes,
+            stale: false,
             stale_refs: Vec::new(),
         };
         self.held.push(Held {
@@ -252,12 +265,12 @@ impl<C, D> Store<C, D> {
 
     /// Closes the held proposal with `value`, its changes as they are now. An `outcome` nobody has
     /// seen is refused once and kept for the next review.
-    pub fn accept<O: PartialEq>(
+    pub fn accept<O: PartialEq, R>(
         &mut self,
         mut value: Proposal<C>,
         outcome: impl Fn(&C) -> O,
-        apply: impl FnOnce(&D) -> Result<()>,
-    ) -> Result<AcceptResult> {
+        apply: impl FnOnce(&D) -> Result<R>,
+    ) -> Result<AcceptResult<R>> {
         let index = self.index(&value.id)?;
         let held = &mut self.held[index];
         let seen = held.value.changes.iter().map(&outcome);
@@ -268,13 +281,15 @@ impl<C, D> Store<C, D> {
                 "The proposal would now change something else. Review it again.",
             ));
         }
-        apply(&held.data)?;
+        let receipt = apply(&held.data)?;
         value.status = ProposalStatus::Accepted;
         held.value = value;
         Ok(AcceptResult {
             id: held.value.id.clone(),
             status: held.value.status,
             changes: held.value.changes.len(),
+            receipt,
+            hint: None,
         })
     }
 }

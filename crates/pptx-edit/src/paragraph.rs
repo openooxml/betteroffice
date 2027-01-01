@@ -10,9 +10,9 @@ use ooxml_drawingml::{
     resolve_color_value_to_hex_with_theme, resolve_theme_font_ref,
 };
 use pptx_parse::{
-    Bullet, GraphicFrameData, ParagraphProperties, Placeholder, PptxPackage, Presentation,
-    RunProperties, ShapeNode, Slide, SlideLayout, SlideMaster, TextBody, TextParagraph, TextRun,
-    builtin_table_style,
+    Bullet, BulletFont, GraphicFrameData, ParagraphProperties, Placeholder, PptxPackage,
+    Presentation, RunProperties, ShapeNode, Slide, SlideLayout, SlideMaster, TextBody,
+    TextParagraph, TextRun, builtin_table_style,
 };
 use yrs::Transact;
 
@@ -66,6 +66,18 @@ impl DeckSession {
         shape_id: &str,
         story_id: &str,
     ) -> EditResult<StorySnapshot> {
+        self.with_story_cascade(slide_id, shape_id, story_id, |cascade, theme| {
+            self.formatted_story(story_id, cascade, theme)
+        })?
+    }
+
+    pub(crate) fn with_story_cascade<T>(
+        &self,
+        slide_id: &str,
+        shape_id: &str,
+        story_id: &str,
+        read: impl FnOnce(&ParagraphCascade<'_>, &Theme) -> T,
+    ) -> EditResult<T> {
         let txn = self.doc.transact();
         let slide = slide_ref(&txn, slide_id)?;
         let source_path = map_string(&slide, &txn, "sourcePartPath");
@@ -75,7 +87,13 @@ impl DeckSession {
             pptx_parse::slide_theme(package, source_path.as_deref(), layout_path.as_deref());
         let parents =
             SlideParents::resolve(package, source_path.as_deref(), layout_path.as_deref());
-        let shape = shape_parts(&required_map(&txn, SHAPES)?, &txn, shape_id, Some(&theme))?;
+        let mut shape = shape_parts(&required_map(&txn, SHAPES)?, &txn, shape_id, Some(&theme))?;
+        if shape.snapshot.source_id == 0 {
+            shape.snapshot.graphic = crate::deck::graphic_json(&txn, shape_id)?
+                .map(|json| serde_json::from_str(&json))
+                .transpose()
+                .map_err(|error| EditError::Json(error.to_string()))?;
+        }
         if !shape.story_ids.iter().any(|id| id == story_id) {
             return Err(EditError::StoryNotFound(story_id.to_owned()));
         }
@@ -111,13 +129,23 @@ impl DeckSession {
                 ..ParagraphCascade::default()
             };
         }
+        drop(txn);
+        Ok(read(&cascade, &theme))
+    }
+
+    fn formatted_story(
+        &self,
+        story_id: &str,
+        cascade: &ParagraphCascade<'_>,
+        theme: &Theme,
+    ) -> EditResult<StorySnapshot> {
         let mut story = self.story(story_id)?;
         let story_id = story.id.clone();
         let mut owns = OwnParagraphs::default();
         for (index, paragraph) in story.paragraphs.iter_mut().enumerate() {
             let own = owns.of(&story_id, paragraph);
             let mut properties = cascade.story_properties(index, paragraph.level, None, &own);
-            let strike = paragraph_strike(&cascade, &story_id, paragraph);
+            let strike = paragraph_strike(cascade, &story_id, paragraph);
             if properties.default_run.is_some() || strike.is_some() {
                 properties
                     .default_run
@@ -141,7 +169,7 @@ impl DeckSession {
             }
             for run in &mut paragraph.runs {
                 run.style =
-                    inherited_text_style(&run.style, properties.default_run.as_ref(), &theme);
+                    inherited_text_style(&run.style, properties.default_run.as_ref(), theme);
             }
         }
         Ok(story)
@@ -313,16 +341,25 @@ pub(crate) fn cell_formatting<'a>(
     package: &'a PptxPackage,
     master: Option<&SlideMaster>,
     node: Option<&'a ShapeNode>,
-    shape: &crate::ShapeSnapshot,
+    shape: &'a crate::ShapeSnapshot,
     story_id: &str,
 ) -> Option<(&'a TextBody, TextBody)> {
-    let ShapeNode::GraphicFrame(frame) = node? else {
+    let (data, [row, column]) = if shape.source_id == 0 && shape.graphic.is_some() {
+        let pptx_parse::TextTarget::TableCell { row, cell } =
+            crate::save::text_target(story_id, &shape.id).ok()?
+        else {
+            return None;
+        };
+        (shape.graphic.as_ref()?, [row, cell])
+    } else {
+        let ShapeNode::GraphicFrame(frame) = node? else {
+            return None;
+        };
+        (&frame.data, crate::table::source_cell(shape, story_id)?)
+    };
+    let GraphicFrameData::Table(table) = data else {
         return None;
     };
-    let GraphicFrameData::Table(table) = &frame.data else {
-        return None;
-    };
-    let [row, column] = crate::table::source_cell(shape, story_id)?;
     let cell = table.rows.get(row)?.cells.get(column)?;
     let style = table
         .properties
@@ -1177,11 +1214,29 @@ impl<'a> ParagraphCascade<'a> {
         own: &OwnParagraph,
     ) -> ParagraphProperties {
         let mut properties = self.inherited(index, level);
-        if let Some(own) = own.within(self.primary) {
-            merge_source_properties(&mut properties, &own.properties);
+        let own = own.within(self.primary).map(|own| &own.properties);
+        if let Some(own) = own {
+            // A marker taken back takes its font, colour and size along.
+            let kept = (authored.is_none() && own.bullet.is_some()).then(|| {
+                (
+                    properties.bullet_font.clone(),
+                    properties.bullet_color.clone(),
+                    properties.bullet_size.clone(),
+                )
+            });
+            merge_source_properties(&mut properties, own);
+            if let Some((font, color, size)) = kept {
+                properties.bullet_font = font;
+                properties.bullet_color = color;
+                properties.bullet_size = size;
+            }
         }
-        if authored.is_some() {
-            properties.bullet = authored.cloned();
+        if let Some(authored) = authored {
+            let own = own.and_then(|own| own.bullet.as_ref());
+            if let Some(font) = pptx_parse::changed_marker_font(own, authored) {
+                properties.bullet_font = Some(BulletFont::Typeface(font.to_owned()));
+            }
+            properties.bullet = Some(authored.clone());
         }
         if let Some(Bullet::AutoNumber {
             restart, start_at, ..
@@ -1823,6 +1878,37 @@ mod tests {
             scheme: scheme.to_owned(),
             start_at,
             restart,
+        }
+    }
+
+    #[test]
+    fn a_marker_taken_back_is_drawn_in_the_inherited_font() {
+        let marked = |value: &str, font: &str, size: f64| ParagraphProperties {
+            bullet: Some(character(value)),
+            bullet_font: Some(BulletFont::Typeface(font.to_owned())),
+            bullet_size: Some(pptx_parse::BulletSize::Points(size)),
+            ..ParagraphProperties::default()
+        };
+        let inherited = marked("§", "Arial", 12.0);
+        let own = marked("ü", "Wingdings", 24.0);
+        let body = TextBody {
+            list_style: vec![inherited.clone()],
+            paragraphs: vec![TextParagraph {
+                properties: own.clone(),
+                ..TextParagraph::default()
+            }],
+            ..TextBody::default()
+        };
+        let cascade = ParagraphCascade {
+            primary: Some(&body),
+            ..ParagraphCascade::default()
+        };
+        let place = OwnParagraph::Source(0);
+        for (authored, expected) in [(None, &inherited), (own.bullet.as_ref(), &own)] {
+            let properties = cascade.story_properties(0, 0, authored, &place);
+            assert_eq!(properties.bullet, expected.bullet);
+            assert_eq!(properties.bullet_font, expected.bullet_font);
+            assert_eq!(properties.bullet_size, expected.bullet_size);
         }
     }
 

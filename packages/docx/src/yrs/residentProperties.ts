@@ -1,10 +1,13 @@
 import type { Document, SectionProperties, Watermark, HeaderFooter, Relationship } from '../types/document';
-import type { YrsHyperlinkAttrs, YrsLoc, YrsStickyPosition, YrsStoryRange } from './index';
+import type { YrsHyperlinkAttrs, YrsLoc, YrsStoryRange } from './index';
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { DocxCommandSelection } from './residentCommandProtocol';
 import { commandSelectionRange } from './residentCommandAnchors';
 import { resolveLiveCell as resolveTableCell } from './residentCommandTableSelection';
-import { resolveResidentObject } from './residentObjectGeometry';
+import { resolveTableTarget, wholeCellRange } from './residentCommandTables';
+import { tableAnchors, type TablePayload } from './storyPlainText';
+import { isUnavailableTablePayload } from './tableUnavailable';
+import { objectHandle, resolveResidentObject } from './residentObjectGeometry';
 import { withWatermarkPaint, withoutWatermarkPaint } from '../docx/layoutWatermarks';
 import { getDocumentWatermark, setDocumentWatermark } from '../docx/watermarkApi';
 import { updateFinalSectionProperties, resolvedFinalSectionProperties } from '../editor/finalSection';
@@ -29,7 +32,13 @@ export type ResidentPropertySnapshot =
   | { kind: 'watermark'; watermark: Watermark | null }
   | { kind: 'hyperlink'; range: YrsStoryRange; hyperlink: YrsHyperlinkAttrs | null }
   | { kind: 'object'; handle: string; properties: Record<string, unknown> }
-  | { kind: 'table'; properties: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null } };
+  | { kind: 'table'; properties: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null };
+    /** Width of the selected column as laid out, in twips. Missing without a layout of the current document. */
+    shownColumnWidth?: number;
+    /** The minimum height in twips that keeps the selected row as high as it is laid out. It leaves out cell margins and borders. */
+    keptRowHeight?: number;
+    /** The exact height that keeps the focused row as high as it is laid out. */
+    exactRowHeight?: number };
 
 export function packageMetadata(document: Document): ResidentPackageMetadata {
   const pkg = document.package;
@@ -83,9 +92,6 @@ export function patchSection(document: Document, section: string, patch: Partial
   return { ...document, package: { ...document.package, document: next } };
 }
 
-interface ImageHandle { position: YrsStickyPosition }
-const images = new WeakMap<ResidentEngineSession, Map<string, ImageHandle>>();
-
 function imageAt(engine: ResidentEngineSession, at: YrsLoc): Record<string, unknown> | null {
   if (!engine.geometryReader.hasStory(at.story)) return null;
   const p = engine.geometryReader.paragraphSpans(at.story).findIndex(entry => entry.paraId === at.paraId);
@@ -100,15 +106,8 @@ function imageAt(engine: ResidentEngineSession, at: YrsLoc): Record<string, unkn
 }
 
 export function resolvePropertyImage(engine: ResidentEngineSession, handle: string): YrsLoc | null {
-  const entry = images.get(engine)?.get(handle);
-  if (!entry) {
-    const resolved = resolveResidentObject(engine, handle);
-    return resolved?.kind === 'image' ? { story: resolved.story, paraId: resolved.paraId, offset: resolved.offset } : null;
-  }
-  const at = engine.resolveStickyPosition(entry.position);
-  if (!at || !imageAt(engine, at)) return null;
-  const current = engine.encodeStickyPosition(at);
-  return String(current.encoded) === String(entry.position.encoded) ? at : null;
+  const resolved = resolveResidentObject(engine, handle);
+  return resolved?.kind === 'image' ? { story: resolved.story, paraId: resolved.paraId, offset: resolved.offset } : null;
 }
 
 export function readResidentProperties(engine: ResidentEngineSession, target: ResidentPropertyTarget): ResidentPropertySnapshot | null {
@@ -117,14 +116,22 @@ export function readResidentProperties(engine: ResidentEngineSession, target: Re
     if (!range) return null;
     const cell = resolveTableCell(engine, range.story);
     if (!cell) return null;
-    const payload = engine.tablePayload(cell.story, cell.tableIndex) as { tblPr?: Record<string, unknown> } | null;
+    const payload = engine.tablePayload(cell.story, cell.tableIndex) as TablePayload | null;
     if (!payload) return null;
     const tblPr = payload.tblPr ?? {};
+    const cells = resolveTableTarget(engine, target.selection)?.range ?? { anchor: cell, head: cell };
+    const at = cells.head;
+    const { anchor: first, head: last } = isUnavailableTablePayload(payload) ? cells : wholeCellRange(tableAnchors(payload).anchors, cells);
+    const widths = engine.shownColumnWidths(at)?.slice(first.column, last.column + 1) ?? [];
+    const shownColumnWidth = widths.every((width) => width === widths[0]) ? widths[0] : undefined;
+    const kept = engine.equalRowHeights(at, at.row, at.row)?.[0];
     return { kind: 'table', properties: {
       width: typeof tblPr.width === 'number' ? tblPr.width : null,
       widthType: typeof tblPr.widthType === 'string' ? tblPr.widthType : 'auto',
       justification: tblPr.justification === 'center' || tblPr.justification === 'right' ? tblPr.justification : 'left',
-    } };
+    }, ...(shownColumnWidth === undefined ? {} : { shownColumnWidth }),
+    ...(kept ? { exactRowHeight: kept[2] } : {}),
+    ...(typeof kept?.[1] === 'object' && 'atLeast' in kept[1] ? { keptRowHeight: kept[1].atLeast } : {}) };
   }
   if (target.kind === 'section') {
     const properties = sectionProperties(engine.propertyDocument(), target.section);
@@ -170,13 +177,7 @@ export function readResidentProperties(engine: ResidentEngineSession, target: Re
   if (!at) return null;
   const properties = imageAt(engine, at);
   if (!properties) return null;
-  let handles = images.get(engine);
-  if (!handles) { handles = new Map(); images.set(engine, handles); }
-  const position = engine.encodeStickyPosition(at);
-  const existing = [...handles].find(([, entry]) => entry.position.story === position.story && String(entry.position.encoded) === String(position.encoded));
-  const handle = existing?.[0] ?? (target.kind === 'object' && target.handle ? target.handle : crypto.randomUUID());
-  if (!existing) handles.set(handle, { position });
-  return { kind: 'object', handle, properties };
+  return { kind: 'object', handle: objectHandle(engine, 'image', at), properties };
 }
 
 export function watermarkDocument(document: Document, watermark: Watermark | null): Document {

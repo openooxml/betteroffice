@@ -12,9 +12,9 @@ use crate::display_list::{ShapeStrokeIn, shape_text_insets};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
 use crate::paragraph_spacing::contextual_spacing_suppression;
 use crate::table_grid::{
-    ResolvedGridCell, content_sized_columns, count_table_columns, fits_columns_to_words,
-    grow_content_sized_columns, has_unknown_content_widths, legacy_preferred_width_px,
-    preferred_width_px, resolve_cell_grid,
+    ResolvedGridCell, content_only_column_widths, content_sized_columns, count_table_columns,
+    fits_columns_to_words, grow_content_sized_columns, has_unknown_content_widths,
+    legacy_preferred_width_px, preferred_width_px, resolve_cell_grid,
     resolve_content_fitted_column_widths_with_percentage_basis, table_percentage_basis,
     widen_columns_to_minimums,
 };
@@ -252,6 +252,14 @@ pub struct FontRequirement {
     /// Text runs that draw with this family and style.
     #[serde(skip_serializing_if = "is_zero_runs")]
     pub runs: u32,
+    /// Families the host draws this one with, in order of preference, when it
+    /// has no face of the family's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<String>,
+    /// Whether only a face that really is the alternate may be used, not one
+    /// that stands in for it: the usual stand-in already has the right widths.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact_alternates: bool,
 }
 
 fn is_zero_runs(runs: &u32) -> bool {
@@ -601,12 +609,32 @@ impl FontRequirementCollector {
     /// The requirements measurement can reach, keyed as
     /// [`collect_font_requirements`] keys them, and the family a compound or
     /// quoted name paints under, which only the rasterizer looks up.
-    pub fn finish(mut self) -> BTreeMap<String, FontRequirement> {
+    pub fn finish(self) -> BTreeMap<String, FontRequirement> {
+        self.finish_with(|_, _| {})
+    }
+
+    /// [`Self::finish`], and names the families that may draw each requirement whose own face is
+    /// missing: those the document gives in `alternates`, by lowercase family.
+    #[doc(hidden)]
+    pub fn finish_with_alternates(
+        self,
+        alternates: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> BTreeMap<String, FontRequirement> {
+        self.finish_with(|requirements, painted| {
+            name_font_alternates(requirements, alternates, painted);
+        })
+    }
+
+    fn finish_with(
+        mut self,
+        name: impl FnOnce(&mut BTreeMap<String, FontRequirement>, &BTreeSet<String>),
+    ) -> BTreeMap<String, FontRequirement> {
         let preferred = self.preferred_cjk;
         let runs = std::mem::take(&mut self.runs);
         let mut requirements = BTreeMap::new();
         self.merge_into(&mut requirements);
-        add_painted_aliases(&mut requirements);
+        let painted = add_painted_aliases(&mut requirements);
+        name(&mut requirements, &painted);
         prefer_cjk_script(&mut requirements, preferred);
         count_runs(&mut requirements, &runs);
         requirements
@@ -858,6 +886,15 @@ fn count_runs(requirements: &mut BTreeMap<String, FontRequirement>, runs: &HashM
     }
 }
 
+fn font_requirement_key(family: &str, bold: bool, italic: bool) -> String {
+    format!(
+        "{}|{}|{}",
+        family.to_lowercase(),
+        u8::from(bold),
+        u8::from(italic)
+    )
+}
+
 fn add_font_requirement(
     family: &str,
     bold: bool,
@@ -865,12 +902,7 @@ fn add_font_requirement(
     scripts: &[String],
     requirements: &mut BTreeMap<String, FontRequirement>,
 ) -> String {
-    let key = format!(
-        "{}|{}|{}",
-        family.to_lowercase(),
-        u8::from(bold),
-        u8::from(italic)
-    );
+    let key = font_requirement_key(family, bold, italic);
     let requirement = requirements
         .entry(key.clone())
         .or_insert_with(|| FontRequirement {
@@ -881,6 +913,8 @@ fn add_font_requirement(
             scripts: Vec::new(),
             characters: FontCharacters::default(),
             runs: 0,
+            alternates: Vec::new(),
+            exact_alternates: false,
         });
     for script in scripts {
         if !requirement.scripts.contains(script) {
@@ -1147,9 +1181,33 @@ fn collect_paragraph_font_requirements(
     }
 }
 
+/// Names the families that may draw each requirement whose own face is missing:
+/// those the document gives in `alternates`, by lowercase family. A compound
+/// name and the one it is painted under, whose key is in `painted`, have none:
+/// measured and painted by their own names, they could take different faces.
+fn name_font_alternates(
+    requirements: &mut BTreeMap<String, FontRequirement>,
+    alternates: Option<&BTreeMap<String, Vec<String>>>,
+    painted: &BTreeSet<String>,
+) {
+    for (key, requirement) in requirements {
+        if painted.contains(key) || css_primary_family(&requirement.family) != requirement.family {
+            continue;
+        }
+        let family = requirement.family.trim().to_lowercase();
+        if family == "aptos narrow" {
+            requirement.alternates = vec!["Calibri".to_owned()];
+            requirement.exact_alternates = true;
+        } else if let Some(names) = alternates.and_then(|known| known.get(&family)) {
+            requirement.alternates.clone_from(names);
+        }
+    }
+}
+
 /// Adds the family each compound or quoted name paints under, which only the
-/// rasterizer looks up.
-fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) {
+/// rasterizer looks up. Returns the keys of those families.
+fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
     let painted: Vec<FontRequirement> = requirements
         .values()
         .filter(|requirement| {
@@ -1171,7 +1229,9 @@ fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) {
             .unwrap()
             .characters
             .extend(&requirement.characters);
+        keys.insert(key);
     }
+    keys
 }
 
 fn prefer_cjk_script(
@@ -4532,6 +4592,133 @@ fn nested_words_width(table: &TableBlock, content_width: f64, config: &Measureme
     lines.into_iter().fold(0.0, f64::max) + trailing
 }
 
+/// The narrowest and the widest width of a nested table that keeps its own widths. Neither depends
+/// on the column it is in now, so fitting that column twice gives the same width.
+fn nested_table_widths(
+    table: &TableBlock,
+    content_width: f64,
+    config: &MeasurementConfig,
+) -> Result<(f64, f64), String> {
+    if table.width_type.as_deref() == Some("pct")
+        && let Some(columns) = content_fitted_column_widths(table, content_width, config)?
+    {
+        let width: f64 = columns.iter().sum();
+        // It fills this share of the cell, which is as much wider than the content where there is room.
+        let share = crate::table_grid::resolve_table_width_px(table.width, Some("pct"), 1.0)
+            .map_or(1.0, |share| share.min(1.0));
+        let widest = (width / share).min(content_width).max(width);
+        // Its lines may break where another column needs the room, its words may not.
+        let narrowest = match is_autofit(table) {
+            true => measure_table(&mut table.clone(), 1.0, config)?.total_width / share,
+            false => width,
+        };
+        return Ok((narrowest.min(widest), widest));
+    }
+    let mut table = table.clone();
+    let widest = measure_table(&mut table, content_width, config)?.total_width;
+    let narrowest = measure_table(&mut table, 1.0, config)?.total_width;
+    Ok((narrowest.min(widest), widest))
+}
+
+/// The narrowest and the widest useful width of a cell whose content intrinsic sizing can't tell.
+/// `height` is what the rows of the cell state, which a rotated cell's lines run along.
+fn measured_cell_widths(
+    cell: &crate::types::TableCell,
+    height: Option<f64>,
+    content_width: f64,
+    config: &MeasurementConfig,
+) -> Result<(f64, f64), String> {
+    let padding = cell_horizontal_padding(cell);
+    if is_rotated(cell) {
+        let margins = cell
+            .padding
+            .as_ref()
+            .map_or(0.0, |padding| padding.top + padding.bottom);
+        let length = (height.unwrap_or(content_width) - margins).max(1.0);
+        let mut lines = 0.0;
+        for block in &mut cell.blocks.clone() {
+            let context = ParagraphMeasureContext::TABLE_CELL;
+            lines += extent_height(&measure_block_with_context(block, length, config, context)?);
+        }
+        return Ok((lines + padding, lines + padding));
+    }
+    let budget = (content_width - padding).max(1.0);
+    let mut minimum = 0.0_f64;
+    let mut maximum = 0.0_f64;
+    for block in &cell.blocks {
+        let (narrowest, widest) = match block {
+            LayoutBlock::Paragraph(paragraph) => {
+                let text = paragraph_content_width(paragraph, budget, config)?;
+                let word = crate::typed_measure::min_content_width(paragraph, budget, config);
+                let floating = paragraph
+                    .runs
+                    .iter()
+                    .filter_map(|run| match run {
+                        Run::Image(image) if floating_image_run(image) => Some(image.width),
+                        _ => None,
+                    })
+                    .fold(0.0, f64::max);
+                (word.unwrap_or(text).max(floating), text.max(floating))
+            }
+            LayoutBlock::Table(table) => {
+                let (narrowest, widest) = nested_table_widths(table, budget, config)?;
+                let indent = table.indent.unwrap_or(0.0).max(0.0);
+                (narrowest + indent, widest + indent)
+            }
+            LayoutBlock::Image(image) => (image.width, image.width),
+            LayoutBlock::Shape(shape) if !anchored_shape(shape) => (shape.width, shape.width),
+            LayoutBlock::Chart(chart) => (chart.width, chart.width),
+            LayoutBlock::TextBox(text_box) => (text_box.width, text_box.width),
+            _ => continue,
+        };
+        minimum = minimum.max(narrowest);
+        maximum = maximum.max(widest);
+    }
+    Ok((minimum + padding, maximum + padding))
+}
+
+/// The widths that fit the columns of a table to their content within `content_width`, whatever
+/// widths the table, its cells and its grid state. `None` when its indent leaves them no room.
+pub fn content_fitted_column_widths(
+    table: &TableBlock,
+    content_width: f64,
+    config: &MeasurementConfig,
+) -> Result<Option<Vec<f64>>, String> {
+    let mut fitted = table.clone();
+    fitted.width = None;
+    fitted.width_type = None;
+    fitted.preferred_width = None;
+    for (row_index, row) in fitted.rows.iter_mut().enumerate() {
+        for (index, cell) in row.cells.iter_mut().enumerate() {
+            let (minimum, maximum) = match cell_content_widths(cell, content_width, config) {
+                Some((minimum, maximum, _)) => (minimum, maximum),
+                None => {
+                    let height = row.height.map(|_| {
+                        let rows = table.rows.iter().skip(row_index);
+                        rows.take(cell.row_span.unwrap_or(1.0).max(1.0) as usize)
+                            .filter_map(|row| row.height)
+                            .sum()
+                    });
+                    measured_cell_widths(cell, height, content_width, config)?
+                }
+            };
+            // An empty cell without margins has no width, so its column gets the empty one.
+            let inset = if maximum > 0.0 && (index == 0 || table.bidi == Some(true)) {
+                left_border_inset(cell)
+            } else {
+                0.0
+            };
+            cell.min_content_width = Some(minimum + inset);
+            cell.max_content_width = Some(maximum + inset);
+            cell.width = None;
+            cell.width_value = None;
+            cell.width_type = None;
+            cell.preferred_width = None;
+        }
+    }
+    Ok(content_only_column_widths(fitted, content_width))
+}
+
 /// Whether painting and intrinsic sizing agree for the paragraph's indents.
 fn painted_indent_matches(paragraph: &crate::types::ParagraphBlock) -> bool {
     let Some(attrs) = paragraph.attrs.as_ref() else {
@@ -5416,14 +5603,7 @@ fn measure_table_with_compat_shift(
                 content_height = longest_line_width(&measured_cell.blocks);
                 previous_after = 0.0;
             }
-            let padding_height = source_cell
-                .padding
-                .as_ref()
-                .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.top)
-                + source_cell
-                    .padding
-                    .as_ref()
-                    .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.bottom);
+            let padding_height = cell_padding_height(source_cell);
             measured_cell.height =
                 (content_height + previous_after).max(float_bottom) + padding_height;
             if source_cell.row_span.unwrap_or(1.0) <= 1.0 {
@@ -5510,26 +5690,7 @@ fn measure_table_with_compat_shift(
         }
     }
 
-    let outer_width = |border: &crate::types::CellBorderSpec| {
-        if matches!(border.style.as_deref(), Some("none" | "nil")) {
-            0.0
-        } else {
-            border.width.unwrap_or(0.0)
-        }
-    };
-    let mut top_border = 0.0_f64;
-    let mut bottom_border = 0.0_f64;
-    for cell in &grid {
-        let Some(borders) = &table.rows[cell.row_index].cells[cell.cell_index].borders else {
-            continue;
-        };
-        if cell.row_index == 0 {
-            top_border = top_border.max(borders.top.as_ref().map_or(0.0, outer_width));
-        }
-        if cell.row_index + cell.row_span >= rows.len() {
-            bottom_border = bottom_border.max(borders.bottom.as_ref().map_or(0.0, outer_width));
-        }
-    }
+    let (top_border, bottom_border) = outer_border_heights(table, &grid);
     if let Some(row) = rows.first_mut().filter(|_| !exact[0]) {
         row.height += top_border / 2.0;
     }
@@ -5554,6 +5715,7 @@ fn measure_table_with_compat_shift(
     })
 }
 
+/// The longest line or widest table of a turned cell, which runs along the height of its row.
 fn longest_line_width(blocks: &[BlockExtent]) -> f64 {
     blocks
         .iter()
@@ -5565,6 +5727,7 @@ fn longest_line_width(blocks: &[BlockExtent]) -> f64 {
                     .map(|line| line.width)
                     .fold(0.0, f64::max),
             ),
+            BlockExtent::Table(table) => Some(table.total_width),
             _ => None,
         })
         .fold(0.0, f64::max)
@@ -5664,6 +5827,188 @@ pub fn extent_height(measure: &BlockExtent) -> f64 {
     }
 }
 
+/// The height that paints one row as high as others, from [`equal_row_heights`].
+pub struct EqualRowHeight {
+    pub source_row: usize,
+    /// Whether the row has an exact height, which holds its padding and borders too.
+    pub exact: bool,
+    /// The row's own height in px; `None` when its padding and borders fill it.
+    pub height: Option<f64>,
+    /// The exact height that paints the row the same.
+    pub exact_height: f64,
+}
+
+/// Heights that paint the source rows `first..=last` of a measured table as high as the tallest
+/// of them. A minimum height excludes the cell padding and borders of its row, so rows that
+/// differ in those get different heights. `nested` is whether the table is in a cell.
+pub fn equal_row_heights(
+    table: &TableBlock,
+    extent: &TableExtent,
+    first: usize,
+    last: usize,
+    nested: bool,
+) -> Vec<EqualRowHeight> {
+    let count = table.rows.len().min(extent.rows.len());
+    let source = |index: usize| {
+        table.rows[index]
+            .source_row
+            .map_or(index, |row| row as usize)
+    };
+    let chosen: Vec<usize> = (0..count)
+        .filter(|&index| (first..=last).contains(&source(index)))
+        .collect();
+    let grid = crate::table_grid::resolve_cell_grid(table);
+    let (top_border, bottom_border) = outer_border_heights(table, &grid);
+    // Both the grid and the selected indices are in row order. A merge can start above
+    // the selection, and overlapping spans can end in a different order than they start.
+    let mut spans = grid.iter().filter(|cell| cell.row_span > 1).peekable();
+    let mut merged_until = 0;
+    let shared: Vec<Option<(f64, f64)>> = chosen
+        .iter()
+        .map(|&index| {
+            let row = &table.rows[index];
+            if nested || row.height_rule.as_deref() != Some("auto") || row.height.is_none() {
+                return None;
+            }
+            while let Some(cell) = spans.next_if(|cell| cell.row_index <= index) {
+                merged_until = merged_until.max(cell.row_index + cell.row_span);
+            }
+            // Cells that all go on in the next row span one row each.
+            let goes_on = table.rows.get(index + 1).is_some_and(|next| {
+                next.cells
+                    .iter()
+                    .any(|cell| cell.merge_continuation == Some(true))
+            });
+            if index < merged_until || goes_on {
+                return None;
+            }
+            padding_shared_by_a_minimum(table, extent, index)
+        })
+        .collect();
+    let around = |index: usize, padding: f64| {
+        let cells = &table.rows[index].cells;
+        let borders = cells.iter().map(cell_border_height).fold(0.0, f64::max);
+        let top = if index == 0 { top_border / 2.0 } else { 0.0 };
+        let bottom = if index + 1 == count {
+            bottom_border / 2.0
+        } else {
+            0.0
+        };
+        padding + borders + top + bottom
+    };
+    let tallest = chosen
+        .iter()
+        .zip(&shared)
+        .map(|(&index, shared)| {
+            let needed = shared.map_or(0.0, |(padding, content)| content + around(index, padding));
+            extent.rows[index].height.max(needed)
+        })
+        .fold(0.0, f64::max);
+    chosen
+        .into_iter()
+        .zip(shared)
+        .map(|(index, shared)| {
+            let row = &table.rows[index];
+            let exact_height = tallest
+                - if index + 1 == count {
+                    bottom_border
+                } else {
+                    0.0
+                };
+            let height = if row.is_exact_height() {
+                exact_height
+            } else {
+                let padding = shared.map_or_else(
+                    || {
+                        row.cells
+                            .iter()
+                            .filter(|cell| cell.row_span.unwrap_or(1.0) <= 1.0)
+                            .map(cell_padding_height)
+                            .fold(0.0, f64::max)
+                    },
+                    |(padding, _)| padding,
+                );
+                tallest - around(index, padding)
+            };
+            EqualRowHeight {
+                source_row: source(index),
+                exact: row.is_exact_height(),
+                height: (height > 0.0).then_some(height),
+                exact_height,
+            }
+        })
+        .collect()
+}
+
+/// The cells of a row with a minimum height share their widest top and bottom padding, those of a
+/// row with `w:hRule="auto"` and a height do not. For such a row, the padding a minimum would give
+/// it and the highest content of its cells.
+fn padding_shared_by_a_minimum(
+    table: &TableBlock,
+    extent: &TableExtent,
+    index: usize,
+) -> Option<(f64, f64)> {
+    let row = &table.rows[index];
+    if row.cells.iter().any(|cell| {
+        cell.merge_continuation == Some(true)
+            || !matches!(cell.text_direction.as_deref(), None | Some("lr" | "lrTb"))
+    }) {
+        return None;
+    }
+    let (top, bottom) = row
+        .cells
+        .iter()
+        .filter_map(|cell| cell.padding.as_ref())
+        .fold((0.0_f64, 0.0_f64), |(top, bottom), padding| {
+            (top.max(padding.top), bottom.max(padding.bottom))
+        });
+    let content = row
+        .cells
+        .iter()
+        .zip(&extent.rows[index].cells)
+        .map(|(cell, measured)| measured.height - cell_padding_height(cell))
+        .fold(0.0, f64::max);
+    Some((top + bottom, content))
+}
+
+/// The widest top border of the first row and bottom border of the last one.
+fn outer_border_heights(
+    table: &TableBlock,
+    grid: &[crate::table_grid::ResolvedGridCell],
+) -> (f64, f64) {
+    let outer_width = |border: &crate::types::CellBorderSpec| {
+        if matches!(border.style.as_deref(), Some("none" | "nil")) {
+            0.0
+        } else {
+            border.width.unwrap_or(0.0)
+        }
+    };
+    let mut top_border = 0.0_f64;
+    let mut bottom_border = 0.0_f64;
+    for cell in grid {
+        let Some(borders) = &table.rows[cell.row_index].cells[cell.cell_index].borders else {
+            continue;
+        };
+        if cell.row_index == 0 {
+            top_border = top_border.max(borders.top.as_ref().map_or(0.0, outer_width));
+        }
+        if cell.row_index + cell.row_span >= table.rows.len() {
+            bottom_border = bottom_border.max(borders.bottom.as_ref().map_or(0.0, outer_width));
+        }
+    }
+    (top_border, bottom_border)
+}
+
+fn cell_padding_height(cell: &crate::types::TableCell) -> f64 {
+    cell.padding
+        .as_ref()
+        .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.top)
+        + cell
+            .padding
+            .as_ref()
+            .map_or(DEFAULT_CELL_PADDING_Y, |padding| padding.bottom)
+}
+
 fn cell_border_height(cell: &crate::types::TableCell) -> f64 {
     cell.borders.as_ref().map_or(0.0, |borders| {
         borders
@@ -5695,6 +6040,32 @@ mod tests {
             defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 12}),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_marked_label_without_fonts_leaves_its_line_the_room_it_had() {
+        let lines = |label: &str| {
+            let mut paragraph: ParagraphBlock = serde_json::from_value(json!({
+                "id": "label",
+                "runs": [{"kind": "text", "text": "ab", "fontSize": 12}],
+                "attrs": {
+                    "listMarker": label, "listMarkerFontSize": 12,
+                    "listMarkerSuffix": "nothing", "defaultFontSize": 12
+                }
+            }))
+            .unwrap();
+            crate::label_mark::mark_label(&mut paragraph);
+            let marked = paragraph
+                .attrs
+                .as_ref()
+                .unwrap()
+                .list_marker_drawn
+                .is_some();
+            let extent = wrapped_synthetic_paragraph_extent(&paragraph, 72.0);
+            (marked, extent.lines.len())
+        };
+        assert_eq!(lines("א1"), (true, 1));
+        assert_eq!(lines("א1."), (true, 2));
     }
 
     #[test]
@@ -9019,6 +9390,34 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_cell_is_as_high_as_the_table_in_it_is_wide() {
+        for direction in ["btLr", "tbRl"] {
+            let pad = json!({"left":0,"right":0,"top":4,"bottom":4});
+            let inner = json!({"kind":"table","id":"inner","columnWidths":[70,50],"rows":[{"id":"r","cells":[
+                {"id":"a","padding":pad,"blocks":[{"kind":"paragraph","id":"pa","runs":[]}]},
+                {"id":"b","padding":pad,"blocks":[{"kind":"paragraph","id":"pb","runs":[]}]}
+            ]}]});
+            let mut blocks: Vec<LayoutBlock> = serde_json::from_value(json!([{
+                "kind":"table","id":"table","columnWidths":[90],"rows":[{"id":"row","cells":[{
+                    "id":"cell","textDirection":direction,"padding":pad,
+                    "blocks":[inner, {"kind":"paragraph","id":"last","runs":[]}]
+                }]}]
+            }]))
+            .unwrap();
+            let measured =
+                measure_blocks(&mut blocks, 400.0, &MeasurementConfig::default()).unwrap();
+            let BlockExtent::Table(table) = &measured[0] else {
+                panic!()
+            };
+            let BlockExtent::Table(nested) = &table.rows[0].cells[0].blocks[0] else {
+                panic!()
+            };
+            assert!(nested.total_width >= 120.0);
+            assert_eq!(table.rows[0].height, nested.total_width + 8.0);
+        }
+    }
+
+    #[test]
     fn vertical_labels_wrap_at_the_height_of_the_rows_they_span() {
         let font_id = crate::register_measure_font(include_bytes!(
             "../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf"
@@ -9319,6 +9718,28 @@ mod tests {
             let layout = crate::compute_layout_input(&mut input).unwrap();
             assert_eq!(layout.pages.len(), 1, "spans {spans:?}");
         }
+    }
+
+    #[test]
+    fn equal_rows_account_for_merges_starting_above_the_selection() {
+        let padded = |id: &str, top: usize, bottom: usize| {
+            json!({
+                "id":id, "padding":{"top":top,"bottom":bottom,"left":0,"right":0},"blocks":[]
+            })
+        };
+        let mut table: TableBlock = serde_json::from_value(json!({
+            "id":"table", "columnWidths":[100,100,100],
+            "rows":[
+                {"id":0,"cells":[{"id":"merge","rowSpan":2,"blocks":[]}]},
+                {"id":1,"heightRule":"auto","height":40,"cells":[padded("a",10,0),padded("b",0,10)]},
+                {"id":2,"heightRule":"auto","height":40,"cells":[padded("c",10,0),padded("d",0,10)]}
+            ]
+        })).unwrap();
+        let mut extent = measure_table(&mut table, 300.0, &MeasurementConfig::default()).unwrap();
+        extent.rows[1].height = 100.0;
+        let equal = equal_row_heights(&table, &extent, 1, 2, false);
+        assert_eq!(equal[0].height, Some(90.0));
+        assert_eq!(equal[1].height, Some(80.0));
     }
 
     #[test]
@@ -10467,6 +10888,49 @@ mod tests {
         let mut preview = BTreeMap::new();
         collect_preview_font_requirements_into([&block], "Calibri", &mut preview);
         assert!(preview.contains_key("book|0|0"));
+    }
+
+    #[test]
+    fn a_compound_name_and_the_one_it_is_painted_under_have_no_alternates() {
+        let alternates = |families: &[&str], table: &[(&str, &str)]| {
+            let runs: Vec<_> = families
+                .iter()
+                .map(|family| json!({"kind": "text", "text": "Silver", "fontFamily": family}))
+                .collect();
+            let block: LayoutBlock =
+                serde_json::from_value(json!({"kind": "paragraph", "id": "p", "runs": runs}))
+                    .unwrap();
+            let table: BTreeMap<String, Vec<String>> = table
+                .iter()
+                .map(|(family, names)| (family.to_lowercase(), vec![(*names).to_owned()]))
+                .collect();
+            let mut collector = FontRequirementCollector::default();
+            collector.collect([&block], "Calibri");
+            collector
+                .finish_with_alternates(Some(&table))
+                .into_iter()
+                .filter(|(_, requirement)| !requirement.alternates.is_empty())
+                .map(|(key, requirement)| format!("{key} {}", requirement.alternates.join(",")))
+                .collect::<Vec<_>>()
+        };
+        let none: [&str; 0] = [];
+        let table = [
+            ("Garden,Bold", "Orchard"),
+            ("Garden", "Willow"),
+            ("ABCDEE+Garden", "Orchard"),
+        ];
+        assert_eq!(alternates(&["Garden,Bold"], &table), none);
+        assert_eq!(alternates(&["Garden,Bold", "Garden,Italic"], &table), none);
+        assert_eq!(alternates(&["Garden,Bold", "Garden"], &table), none);
+        assert_eq!(alternates(&["\"Garden\"", "Garden"], &table), none);
+        assert_eq!(
+            alternates(&["Aptos Narrow,Bold", "Aptos Narrow"], &table),
+            none
+        );
+        assert_eq!(
+            alternates(&["ABCDEE+Garden,Bold", "Garden", "Aptos Narrow"], &table),
+            ["aptos narrow|0|0 Calibri", "garden|0|0 Willow"]
+        );
     }
 
     #[test]

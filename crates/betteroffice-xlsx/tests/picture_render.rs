@@ -788,11 +788,12 @@ fn a_picture_ends_under_another_cell_with_the_same_value() {
     assert_eq!(left(&|_| ()), 2);
     let moved = left(&|workbook| {
         let sheet = SheetId(0);
+        set(workbook, "C2", &error());
         workbook
-            .move_range(sheet, range("B3"), cell("B2"), options)
+            .move_range(sheet, range("C2"), cell("B2"), options)
             .unwrap();
     });
-    assert_eq!(moved, 0);
+    assert_eq!(moved, 1);
     let filled = left(&|workbook| {
         let (source, destination) = (range("B2"), range("B2:B4"));
         workbook
@@ -808,10 +809,10 @@ fn a_picture_ends_under_another_cell_with_the_same_value() {
     for (operation, pictures) in [
         (
             EditOperation::MoveRange {
-                source: target("A3:B3"),
-                target: target("A2"),
+                source: target("C2"),
+                target: target("B2"),
             },
-            0,
+            1,
         ),
         (
             EditOperation::FillRange {
@@ -828,7 +829,10 @@ fn a_picture_ends_under_another_cell_with_the_same_value() {
             1,
         ),
     ] {
-        let shown = left(&|workbook| batch(workbook, operation.clone()));
+        let shown = left(&|workbook| {
+            set(workbook, "C2", &error());
+            batch(workbook, operation.clone());
+        });
         assert_eq!(shown, pictures, "{operation:?}");
     }
 }
@@ -847,6 +851,17 @@ fn two_cell_pictures() -> Vec<u8> {
                     r#"<c r="A3"><v>2</v></c><c r="B3" t="e" vm="2""#,
                 );
             *bytes = text.into_bytes();
+        }
+        let twice = |text: &str, one: &str| text.replace(one, &[one, one].concat());
+        if name == "xl/metadata.xml" {
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            let entry = r#"<bk><extLst><ext><rvb i="0"/></ext></extLst></bk>"#;
+            let value = r#"<bk><rc t="1" v="0"/></bk>"#;
+            assert!(text.contains(entry) && text.contains(value));
+            let second = value.replace("v=\"0\"", "v=\"1\"");
+            *bytes = twice(&text, entry)
+                .replace(value, &[value, &second].concat())
+                .into_bytes();
         }
     }
     ooxml_opc::rezip_parts(&parts).unwrap()
@@ -923,9 +938,9 @@ fn a_formatted_cell_keeps_its_picture_through_undo_a_save_and_a_row_above() {
     let options = CalculationOptions::default();
     let both = [mark("1"), mark("2")];
     let mut workbook = Workbook::open(&two_cell_pictures()).unwrap();
-    assert_eq!(images(&workbook.display_list(&VIEWPORT).unwrap()).len(), 1);
+    assert_eq!(images(&workbook.display_list(&VIEWPORT).unwrap()).len(), 2);
     bold(&mut workbook, "B2:B3");
-    assert_eq!(images(&workbook.display_list(&VIEWPORT).unwrap()).len(), 1);
+    assert_eq!(images(&workbook.display_list(&VIEWPORT).unwrap()).len(), 2);
     let mut opened = Workbook::open(&workbook.save().unwrap()).unwrap();
     bold(&mut opened, "A1:B9");
     assert_eq!(saved_pictures(&opened, ["B2", "B3"]), both);
@@ -949,10 +964,16 @@ fn a_cell_written_over_another_keeps_no_old_picture() {
     let options = CalculationOptions::default();
     let cell = |a1: &str| CellRef::parse_a1(a1).unwrap();
     let after = |edit: &dyn Fn(&mut Workbook)| {
-        let mut workbook = Workbook::open(&two_cell_pictures()).unwrap();
-        bold(&mut workbook, "B2:B3");
-        edit(&mut workbook);
-        saved_pictures(&workbook, ["B2", "B3"])
+        let [formatted, plain] = [true, false].map(|formatted| {
+            let mut workbook = Workbook::open(&two_cell_pictures()).unwrap();
+            if formatted {
+                bold(&mut workbook, "B2:B3");
+            }
+            edit(&mut workbook);
+            saved_pictures(&workbook, ["B2", "B3"])
+        });
+        assert_eq!(formatted, plain);
+        plain
     };
     let [first, second] = [mark("1"), mark("2")];
     let batch = |step: serde_json::Value| after(&|workbook| steps(workbook, json!([step])));
@@ -960,8 +981,6 @@ fn a_cell_written_over_another_keeps_no_old_picture() {
     // Alone the fill puts a cell of the same look over B3; with B4 it changes one more.
     assert_eq!(batch(fill("B2:B3")), [first.clone(), None]);
     assert_eq!(batch(fill("B2:B4")), [first.clone(), None]);
-    let moved = json!({ "op": "moveRange", "source": on("B3"), "target": on("B2") });
-    assert_eq!(batch(moved), [None, None]);
     let inputs =
         |to: &str, inputs| json!({ "op": "setCellInputs", "target": on(to), "inputs": inputs });
     let beside = inputs("B3:C3", json!([["#VALUE!", "x"]]));
@@ -993,17 +1012,221 @@ fn a_cell_written_over_another_keeps_no_old_picture() {
     assert_eq!(undone, both);
 
     // Rows 2 and 3 in each other's place, as a sort writes them.
-    let mut workbook = Workbook::open(&two_cell_pictures()).unwrap();
-    bold(&mut workbook, "A2:B2");
-    let sheet = workbook.sheet(SheetId(0)).unwrap();
-    let sorted =
-        [("A2", "A3"), ("B2", "B3"), ("A3", "A2"), ("B3", "B2")].map(|(at, from)| Op::SetCell {
+    let sorted = after(&|workbook| {
+        let sheet = workbook.sheet(SheetId(0)).unwrap();
+        let sorted = [("A2", "A3"), ("B2", "B3"), ("A3", "A2"), ("B3", "B2")];
+        let sorted = sorted.map(|(at, from)| Op::SetCell {
             sheet: SheetId(0),
             at: cell(at),
             cell: sheet.cell(cell(from)).unwrap().clone().into(),
         });
-    workbook.apply_ops(sorted.into(), options).unwrap();
-    assert_eq!(saved_pictures(&workbook, ["B3"]), [None]);
+        workbook.apply_ops(sorted.into(), options).unwrap();
+    });
+    assert_eq!(sorted, [None, None]);
+}
+
+/// How many pictures the screen shows, and how many the saved file does when it is opened.
+fn shown_and_saved(workbook: &Workbook) -> [usize; 2] {
+    let shown = |workbook: &Workbook| images(&workbook.display_list(&VIEWPORT).unwrap()).len();
+    let saved = Workbook::open(&workbook.save().unwrap()).unwrap();
+    [shown(workbook), shown(&saved)]
+}
+
+/// Undo brings the picture of a cell back on the screen, and formatting the cell then keeps it in
+/// the file; redo ends it again. An edit before it, and one that is no step, stay as they are.
+#[test]
+fn undo_brings_back_the_picture_a_cell_had() {
+    let options = CalculationOptions::default();
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let fill = |workbook: &mut Workbook, to: &str| {
+        let filled = workbook.fill_range(SheetId(0), range("B2"), range(to), options);
+        filled.unwrap().applied
+    };
+    let typed = |workbook: &mut Workbook| set(workbook, "B2", "7");
+    let filled = |workbook: &mut Workbook| assert!(fill(workbook, "B2:B4"));
+    for edit in [&typed as &dyn Fn(&mut Workbook), &filled] {
+        let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+        edit(&mut workbook);
+        assert_eq!(shown_and_saved(&workbook), [1, 1]);
+        for _ in 0..2 {
+            workbook.undo(options).unwrap();
+            assert_eq!(shown_and_saved(&workbook), [2, 2]);
+            workbook.redo(options).unwrap();
+            assert_eq!(shown_and_saved(&workbook), [1, 1]);
+        }
+        workbook.undo(options).unwrap();
+        bold(&mut workbook, "B2:B3");
+        assert_eq!(shown_and_saved(&workbook), [2, 2]);
+    }
+    let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+    typed(&mut workbook);
+    set(&mut workbook, "B2", "8");
+    workbook.undo(options).unwrap();
+    assert_eq!(shown_and_saved(&workbook), [1, 1]);
+    workbook.undo(options).unwrap();
+    assert_eq!(shown_and_saved(&workbook), [2, 2]);
+
+    let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+    set(&mut workbook, "B3", "7");
+    workbook.undo(options).unwrap();
+    let unrecorded = serde_json::json!({
+        "expectVersion": workbook.version(),
+        "history": "none",
+        "steps": [{ "op": "fillRange", "source": on("B2"), "target": on("B2:B3") }],
+    });
+    let unrecorded: EditRequest = serde_json::from_value(unrecorded).unwrap();
+    workbook.apply_edits(&unrecorded).unwrap().unwrap();
+    assert_eq!(shown_and_saved(&workbook), [1, 1]);
+    workbook.redo(options).unwrap();
+    workbook.undo(options).unwrap();
+    assert_eq!(shown_and_saved(&workbook), [1, 1]);
+}
+
+/// A copy over a picture ends it, also where both cells hold one; undo brings it back. Cells that a
+/// copy repeats onto themselves keep theirs.
+#[test]
+fn a_copy_ends_the_pictures_it_covers_and_no_other() {
+    let options = CalculationOptions::default();
+    let copy = |workbook: &mut Workbook, source: &str, target: &str| {
+        let step =
+            serde_json::json!({ "op": "copyRange", "source": on(source), "target": on(target) });
+        steps(workbook, serde_json::json!([step]));
+    };
+    for (source, target, left) in [
+        ("B2", "B3", 1),
+        ("B2:B3", "B2:B3", 2),
+        ("B2:B3", "B2:B5", 2),
+        ("D8:D9", "B2:B3", 0),
+        ("B2:B3", "D2:D3", 2),
+    ] {
+        let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+        copy(&mut workbook, source, target);
+        assert_eq!(
+            shown_and_saved(&workbook),
+            [left, left],
+            "{source} {target}"
+        );
+        if workbook.undo(options).unwrap().applied {
+            assert_eq!(shown_and_saved(&workbook), [2, 2], "{source} {target}");
+            assert!(workbook.redo(options).unwrap().applied);
+            assert_eq!(
+                shown_and_saved(&workbook),
+                [left, left],
+                "{source} {target}"
+            );
+        }
+    }
+}
+
+/// A picture filled over others leaves every value as it was, and is a step all the same.
+#[test]
+fn a_fill_over_pictures_alone_is_taken_back() {
+    let options = CalculationOptions::default();
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let filled = |workbook: &mut Workbook| {
+        let filled = workbook.fill_range(SheetId(0), range("B2"), range("B2:B3"), options);
+        assert!(filled.unwrap().applied);
+    };
+    let batch = |workbook: &mut Workbook| {
+        let step =
+            serde_json::json!({ "op": "fillRange", "source": on("B2"), "target": on("B2:B3") });
+        steps(workbook, serde_json::json!([step]));
+    };
+    for edit in [&filled as &dyn Fn(&mut Workbook), &batch] {
+        let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+        let version = workbook.version();
+        edit(&mut workbook);
+        assert_ne!(workbook.version(), version);
+        for _ in 0..2 {
+            assert_eq!(shown_and_saved(&workbook), [1, 1]);
+            assert!(workbook.undo(options).unwrap().applied);
+            assert_eq!(shown_and_saved(&workbook), [2, 2]);
+            assert!(workbook.redo(options).unwrap().applied);
+        }
+        // Once the picture is gone, the same fill changes nothing.
+        let again = workbook.fill_range(SheetId(0), range("B2"), range("B2:B3"), options);
+        assert!(!again.unwrap().applied);
+    }
+}
+
+/// Cells that hold a picture are not moved, alone and in a shared workbook; the cells beside them
+/// are, and the workbook says which cells they are.
+#[test]
+fn cells_with_pictures_stay_and_are_named() {
+    let options = CalculationOptions::default();
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let at = |a1: &str| CellRef::parse_a1(a1).unwrap();
+    let named = |workbook: &Workbook| {
+        let cells = workbook
+            .range_cells_json(SheetId(0), range("A2:B4"))
+            .unwrap();
+        let cells: Vec<Vec<serde_json::Value>> = serde_json::from_str(&cells).unwrap();
+        let pictures = cells.iter().flatten();
+        let pictures = pictures.filter(|cell| cell.get("isPicture").is_some());
+        pictures
+            .map(|cell| {
+                assert_eq!(cell["isPicture"], true);
+                cell["a1"].as_str().unwrap().to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let alone = Workbook::open(&two_cell_pictures()).unwrap();
+    let shared = Workbook::open_collaborative(&two_cell_pictures(), 7).unwrap();
+    for mut workbook in [alone, shared] {
+        assert_eq!(named(&workbook), ["B2", "B3"]);
+        let refused = workbook.move_range(SheetId(0), range("A2:B3"), at("D5"), options);
+        let refused = refused.unwrap_err().to_string();
+        assert!(
+            refused.contains("Cells with pictures stay where they are."),
+            "{refused}"
+        );
+        let request = serde_json::json!({
+            "expectVersion": workbook.version(),
+            "steps": [{ "op": "moveRange", "source": on("B2"), "target": on("D5") }],
+        });
+        let request: EditRequest = serde_json::from_value(request).unwrap();
+        let refused = workbook.apply_edits(&request).unwrap().unwrap_err();
+        let refused = serde_json::to_string(&refused).unwrap();
+        assert!(
+            refused.contains("Cells with pictures stay where they are."),
+            "{refused}"
+        );
+        assert_eq!(
+            saved_pictures(&workbook, ["B2", "B3"]),
+            [mark("1"), mark("2")]
+        );
+        let beside = workbook.move_range(SheetId(0), range("A2:A3"), at("D5"), options);
+        assert!(beside.unwrap().applied);
+        set(&mut workbook, "B2", "7");
+        assert_eq!(named(&workbook), ["B3"]);
+    }
+}
+
+/// A recovered workbook shows the pictures it showed, keeps them where a cell is formatted, and
+/// takes a step back as the one before it did.
+#[test]
+fn a_recovered_workbook_shows_the_pictures_it_had() {
+    let options = CalculationOptions::default();
+    let recovered = |workbook: &Workbook| {
+        let checkpoint = workbook.recovery_checkpoint_with_history(0, None, true);
+        let restored = Workbook::restore_recovery_checkpoint(&checkpoint.unwrap());
+        restored.unwrap().0
+    };
+    let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+    assert_eq!(shown_and_saved(&recovered(&workbook)), [2, 2]);
+    set(&mut workbook, "D9", "7");
+    let mut unwritten = recovered(&workbook);
+    assert_eq!(shown_and_saved(&unwritten), [2, 2]);
+    bold(&mut unwritten, "B2:B3");
+    assert_eq!(shown_and_saved(&unwritten), [2, 2]);
+    set(&mut workbook, "B2", "7");
+    let mut written = recovered(&workbook);
+    assert_eq!(shown_and_saved(&written), [1, 1]);
+    written.undo(options).unwrap();
+    assert_eq!(shown_and_saved(&written), [2, 2]);
+    let mut undone = recovered(&written);
+    undone.redo(options).unwrap();
+    assert_eq!(shown_and_saved(&undone), [1, 1]);
 }
 
 /// A picture leaves the screen with the fill that covers it, also where that changes nothing else,

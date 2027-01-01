@@ -12,6 +12,7 @@ use crate::chart::{
     NS_SPREADSHEET_DRAWING, anchor_geometry, holds_related_chart, is_anchor, sheet_drawings,
 };
 use crate::tree::{Element, Part};
+use crate::write::controls::{FormControls, is_form_control};
 
 /// One drawing part a source sheet relates to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub struct GridShift {
 pub(crate) fn sheet_drawing_anchors(
     parts: &[(String, Vec<u8>)],
     sheet_path: &str,
+    controls: &FormControls,
 ) -> Vec<SheetDrawing> {
     let Ok(drawings) = sheet_drawings(parts, sheet_path) else {
         return vec![SheetDrawing {
@@ -69,7 +71,7 @@ pub(crate) fn sheet_drawing_anchors(
     drawings
         .into_iter()
         .map(|(part, bytes)| SheetDrawing {
-            anchors: unclaimed_anchors(bytes).ok(),
+            anchors: unclaimed_except(bytes, controls, |_| false).ok(),
             part,
             shared: false,
         })
@@ -119,13 +121,19 @@ pub fn sheet_drawings_may_move(parts: &[(String, Vec<u8>)], sheet_path: &str) ->
     targets
         .iter()
         .any(|target| crate::xml::find_part(parts, target).is_none())
-        || !sheet_drawing_anchors(parts, sheet_path).is_empty()
+        || !sheet_drawing_anchors(parts, sheet_path, &FormControls::new()).is_empty()
 }
 
-/// Every anchor of a drawing part that no chart claims, one per `mc:AlternateContent` wrapper.
-/// Any other child of the drawing (or a wrapper [`alternate_anchors`] cannot read) is markup that
-/// may name cells, so it makes the part unreadable rather than being left where it was.
-fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<UnclaimedAnchor>, ParseError> {
+/// Every anchor of a drawing part that no chart claims and `skip` does not name, one per
+/// `mc:AlternateContent` wrapper. Any other child of the drawing (or a wrapper
+/// [`alternate_anchors`] cannot read, or one with an empty branch around anything but one of
+/// `controls`) is markup that may name cells, so it makes the part unreadable rather than being
+/// left where it was.
+pub(crate) fn unclaimed_except(
+    bytes: &[u8],
+    controls: &FormControls,
+    skip: impl Fn(usize) -> bool,
+) -> Result<Vec<UnclaimedAnchor>, ParseError> {
     let part = Part::decode(bytes)?;
     let root = part.tree()?;
     if !root.is(NS_SPREADSHEET_DRAWING, "wsDr") {
@@ -134,9 +142,19 @@ fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<UnclaimedAnchor>, ParseError> {
         ));
     }
     let mut anchors = Vec::new();
+    let mut ordinal = 0;
     for child in root.child_elements() {
         let anchor = if child.is(NS_MARKUP_COMPATIBILITY, "AlternateContent") {
-            alternate_anchors(child)?[0]
+            let anchor = alternate_anchors(child)?[0];
+            let fallback = child.child_elements().last();
+            if fallback.is_some_and(|branch| branch.child_elements().next().is_none())
+                && !is_form_control(anchor, &anchor_geometry(anchor)?, controls)
+            {
+                return Err(ParseError::UnsupportedEdit(
+                    "an alternate-content drawing has an empty branch".into(),
+                ));
+            }
+            anchor
         } else {
             if !is_anchor(&child) {
                 return Err(ParseError::UnsupportedEdit(format!(
@@ -144,7 +162,8 @@ fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<UnclaimedAnchor>, ParseError> {
                     child.local_name()
                 )));
             }
-            if holds_related_chart(child) {
+            ordinal += 1;
+            if holds_related_chart(child) || skip(ordinal - 1) {
                 continue;
             }
             child
@@ -195,8 +214,8 @@ pub(crate) const NS_MARKUP_COMPATIBILITY: &str =
 /// The anchor in each branch of an `mc:AlternateContent` wrapper, when every branch is an
 /// `mc:Choice` or `mc:Fallback` holding exactly one anchor and nothing else, and all of them sit
 /// on the same cells. A consumer reads one branch, so a save moves every branch alike and they
-/// stay one drawing; anything else is refused. A chart inside a branch is not one the model
-/// reads, so it moves here too.
+/// stay one drawing; anything else is refused. A last `mc:Fallback` may be empty, as it is beside
+/// a control. A chart inside a branch is not one the model reads, so it moves here too.
 pub(crate) fn alternate_anchors(wrapper: &Element) -> Result<Vec<&Element>, ParseError> {
     let unsupported = |what: &str| {
         Err(ParseError::UnsupportedEdit(format!(
@@ -205,13 +224,21 @@ pub(crate) fn alternate_anchors(wrapper: &Element) -> Result<Vec<&Element>, Pars
     };
     let mut anchors = Vec::new();
     let mut placed: Option<ChartAnchor> = None;
+    let mut ended = false;
     for branch in wrapper.child_elements() {
+        if ended {
+            return unsupported("holds something behind an empty branch");
+        }
         if !(branch.is(NS_MARKUP_COMPATIBILITY, "Choice")
             || branch.is(NS_MARKUP_COMPATIBILITY, "Fallback"))
         {
             return unsupported("holds something besides its branches");
         }
-        let mut children = branch.child_elements();
+        let mut children = branch.child_elements().peekable();
+        if children.peek().is_none() && branch.is(NS_MARKUP_COMPATIBILITY, "Fallback") {
+            ended = true;
+            continue;
+        }
         let (Some(anchor), None) = (children.next(), children.next()) else {
             return unsupported("branch does not hold exactly one anchor");
         };
@@ -357,9 +384,9 @@ fn shifted(anchor: &ChartAnchor, shift: GridShift) -> Option<ChartAnchor> {
 }
 
 /// What `shift` does to `drawing` on a sheet whose source rows and columns sit where `axes` says.
-/// Refused: a part that cannot be read, or that another sheet shares; a sheet without axes; a
-/// cell anchor that does not move with cells, at or after the edit; an object wholly inside
-/// deleted rows or columns, or a one-cell anchor whose cell is deleted; a two-cell picture,
+/// Refused: a part that cannot be read, or that another sheet shares; a sheet without axes; an
+/// object wholly inside deleted rows or columns, unless it leaves cells alone as a chart does
+/// then, or a one-cell anchor whose cell is deleted; a two-cell picture,
 /// shape or group with positive width and height losing either dimension; a corner pushed off
 /// the grid; and an edit after which the save, mapping source corners through the composed axes,
 /// would place an anchor anywhere but where the op-by-op rules put it. That last check keeps
@@ -383,13 +410,6 @@ pub(crate) fn verdict(
     } else {
         map.delete(shift.at, shift.count);
     }
-    let has_area = |anchor: ChartAnchor| {
-        let ChartAnchor::TwoCell { from, to, .. } = anchor else {
-            return false;
-        };
-        (to.row, to.row_off) > (from.row, from.row_off)
-            && (to.col, to.col_off) > (from.col, from.col_off)
-    };
     let mut verdict = Verdict::Still;
     for anchor in anchors {
         let Some(current) = followed(&anchor.geometry, axes) else {
@@ -414,6 +434,21 @@ pub(crate) fn verdict(
     verdict
 }
 
+fn has_area(anchor: ChartAnchor) -> bool {
+    let ChartAnchor::TwoCell { from, to, .. } = anchor else {
+        return false;
+    };
+    (to.row, to.row_off) > (from.row, from.row_off)
+        && (to.col, to.col_off) > (from.col, from.col_off)
+}
+
+/// Whether `shift` deletes, flattens or pushes off the grid a picture edited since the file was
+/// opened, which no longer follows its source corners.
+pub(crate) fn loses_edited(current: &ChartAnchor, shift: GridShift) -> bool {
+    refused(current, shift)
+        || shifted(current, shift).is_none_or(|moved| has_area(*current) && !has_area(moved))
+}
+
 fn refused(current: &ChartAnchor, shift: GridShift) -> bool {
     let index = |cell: AnchorCell| if shift.rows { cell.row } else { cell.col };
     let deleted = |cell: AnchorCell| {
@@ -423,10 +458,9 @@ fn refused(current: &ChartAnchor, shift: GridShift) -> bool {
         ChartAnchor::Absolute { .. } => false,
         ChartAnchor::OneCell { from, .. } => deleted(from),
         ChartAnchor::TwoCell {
-            from,
-            to,
             edit_as: AnchorEditAs::Absolute,
-        } => index(from) >= shift.at || index(to) >= shift.at,
+            ..
+        } => false,
         ChartAnchor::TwoCell { from, to, .. } => deleted(from) && deleted(to),
     }
 }
@@ -511,22 +545,22 @@ mod tests {
     }
 
     #[test]
-    fn an_anchor_that_does_not_move_with_cells_refuses_edits_at_or_before_its_end() {
-        let mut axes = SheetAxes::default();
-        axes.rows.insert(20, 5);
+    fn a_picture_that_leaves_cells_alone_stays_through_every_edit() {
+        let axes = SheetAxes::default();
         let pinned = drawing(vec![two((1, 4), (3, 8), AnchorEditAs::Absolute)]);
-        assert_eq!(
-            verdict(&pinned, Some(&axes), rows(3, 1, true)),
-            Verdict::Refused
-        );
-        assert_eq!(
-            verdict(&pinned, Some(&axes), rows(8, 1, false)),
-            Verdict::Refused
-        );
-        assert_eq!(
-            verdict(&pinned, Some(&axes), rows(9, 1, true)),
-            Verdict::Still
-        );
+        for shift in [
+            rows(2, 1, true),
+            rows(6, 1, true),
+            rows(9, 1, true),
+            rows(2, 1, false),
+            rows(4, 5, false),
+        ] {
+            assert_eq!(
+                verdict(&pinned, Some(&axes), shift),
+                Verdict::Still,
+                "{shift:?}"
+            );
+        }
     }
 
     #[test]
@@ -613,7 +647,9 @@ mod tests {
                         <xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
                 );
                 let drawing = SheetDrawing {
-                    anchors: Some(unclaimed_anchors(xml.as_bytes()).unwrap()),
+                    anchors: Some(
+                        unclaimed_except(xml.as_bytes(), &FormControls::new(), |_| false).unwrap(),
+                    ),
                     ..drawing(Vec::new())
                 };
                 let shift = GridShift {

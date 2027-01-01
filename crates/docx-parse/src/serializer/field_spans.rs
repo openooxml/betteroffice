@@ -9,7 +9,7 @@ use crate::paragraph_patch::{DonorV1, ParagraphPatchV1};
 use crate::table::Table;
 use crate::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
 
-use super::paragraph::{Within, written_link_children};
+use super::paragraph::{MARKS_WITHOUT_WIDTH, Within, written_link_children};
 use super::paragraph_ids::S13SplicedPart;
 
 #[derive(Clone, Debug, Default)]
@@ -62,12 +62,22 @@ pub(super) fn spans_paragraphs(field: &ComplexField) -> bool {
     .any(|part| part.spans_paragraphs())
 }
 
+/// Whether a person sees `element`: no properties, no mark without width and no run of only those.
+fn is_shown(element: &XmlElement) -> bool {
+    match element.name.strip_prefix("w:") {
+        Some("pPr" | "rPr" | "lastRenderedPageBreak") => false,
+        Some("r") => element.child_elements().any(is_shown),
+        name => !name.is_some_and(|name| MARKS_WITHOUT_WIDTH.contains(&name)),
+    }
+}
+
+fn is_spanning(child: &ParagraphContent) -> bool {
+    matches!(child, ParagraphContent::Inline(InlineNode::ComplexField(field)) if spans_paragraphs(field))
+}
+
 fn story_has_span(model: &[BlockContent]) -> bool {
     model.iter().any(|block| match block {
-        BlockContent::Paragraph(paragraph) => paragraph.content.iter().any(|child| {
-            matches!(child, ParagraphContent::Inline(InlineNode::ComplexField(field))
-                if spans_paragraphs(field))
-        }),
+        BlockContent::Paragraph(paragraph) => paragraph.content.iter().any(is_spanning),
         BlockContent::BlockSdt(sdt) => story_has_span(&sdt.content),
         BlockContent::Table(table) => table
             .rows
@@ -125,6 +135,20 @@ impl Closing<'_> {
                 .next()
                 .is_some_and(|child| std::ptr::eq(child, self.revision.unwrap_or(self.run)))
             && children.next().is_none()
+    }
+
+    /// Whether nothing shown stands in front of it in `paragraph`.
+    fn leads(&self, paragraph: &XmlElement) -> bool {
+        let first = |parent: &XmlElement, child: &XmlElement| {
+            let mut shown = parent.child_elements().filter(|child| is_shown(child));
+            shown.next().is_some_and(|found| std::ptr::eq(found, child))
+        };
+        let end = self.run.child_elements().find(|child| is_shown(child));
+        first(paragraph, self.revision.unwrap_or(self.run))
+            && self
+                .revision
+                .is_none_or(|revision| first(revision, self.run))
+            && end.is_some_and(|child| child.name == "w:fldChar")
     }
 
     fn marker(&self) -> ParagraphContent {
@@ -394,7 +418,8 @@ fn project_paragraphs(
     model: &[BlockContent],
     paragraphs: &[Option<SourceParagraph<'_>>],
     removed: &HashSet<u32>,
-) -> Vec<Option<usize>> {
+) -> (Vec<Option<usize>>, HashSet<usize>, HashSet<usize>) {
+    let mut guessed = HashSet::new();
     let mut matches = project_paragraph_identities(
         source.iter().map(|(_, element)| *element),
         model.iter().map(paragraph),
@@ -450,6 +475,35 @@ fn project_paragraphs(
             }
         }
     }
+    // What stood behind an end may have moved on into a line added since, which has another ID. In a
+    // file without IDs the line the end began in is the one in front without; else it is gone.
+    let mut gone = HashSet::new();
+    for (index, entry) in paragraphs.iter().enumerate() {
+        let leads = |entry: &SourceParagraph<'_>| matches!(entry.closings.as_slice(), [Some(closing)] if closing.leads(source[index].1));
+        let Some(live) = matches[index].filter(|_| entry.as_ref().is_some_and(leads)) else {
+            continue;
+        };
+        let id = |live: usize| parse_paragraph_id(paragraph(&model[live])?.para_id.as_deref()?);
+        let own = source_id(source[index].1);
+        let ordinal = source[index].1.paragraph_ordinal;
+        let certain =
+            |line: &Paragraph| line.source_ordinal.is_some() && line.source_ordinal == ordinal;
+        if id(live).is_none() || id(live) == own || paragraph(&model[live]).is_some_and(certain) {
+            continue;
+        }
+        let mut front = (0..live).rev().take_while(|at| !used.contains(at));
+        let half = front.find(|&at| {
+            own.is_none()
+                && paragraph(&model[at])
+                    .is_some_and(|line| line.para_id.is_none() && line.content.is_empty())
+        });
+        used.remove(&live);
+        used.extend(half);
+        matches[index] = half;
+        if half.is_none() {
+            gone.insert(index);
+        }
+    }
     let mut prior = (0, 0);
     for (next_source, next_model) in matches
         .clone()
@@ -459,7 +513,7 @@ fn project_paragraphs(
         .chain(std::iter::once((source.len(), model.len())))
     {
         if next_source < prior.0 || next_model < prior.1 {
-            return matches;
+            return (matches, guessed, gone);
         }
         if next_source - prior.0 == next_model - prior.1 {
             for (index, live) in (prior.0..next_source).zip(prior.1..next_model) {
@@ -486,11 +540,29 @@ fn project_paragraphs(
                     if closing.alone_in(source[prior.0].1))
             })
         {
-            let mut empty = (prior.1..next_model).filter(|&live| {
-                paragraph(&model[live]).is_some_and(|paragraph| paragraph.content.is_empty())
+            // A line added since has an ID. The source's own, of a file without them, has none. An ID
+            // that stands twice tells nothing.
+            let own_id = source_id(source[prior.0].1);
+            let twice = own_id.is_some_and(|id| {
+                let lines = model.iter().filter_map(paragraph);
+                let ids = lines.filter_map(|line| parse_paragraph_id(line.para_id.as_deref()?));
+                let source_ids = source.iter().filter_map(|(_, element)| source_id(element));
+                ids.filter(|other| *other == id).count() > 1
+                    || source_ids.filter(|other| *other == id).count() > 1
             });
-            if let Some(live) = empty.next()
-                && empty.next().is_none()
+            let only = |empty: bool| {
+                let mut lines = (prior.1..next_model).filter(|&live| {
+                    paragraph(&model[live]).is_some_and(|line| {
+                        (line.para_id.is_none() || twice) && (line.content.is_empty() || !empty)
+                    })
+                });
+                lines.next().filter(|_| lines.next().is_none())
+            };
+            let own = only(false).filter(|_| own_id.is_none());
+            if own.is_none() {
+                guessed.insert(prior.0);
+            }
+            if let Some(live) = own.or_else(|| only(true))
                 && used.insert(live)
             {
                 matches[prior.0] = Some(live);
@@ -498,7 +570,7 @@ fn project_paragraphs(
         }
         prior = (next_source + 1, next_model + 1);
     }
-    matches
+    (matches, guessed, gone)
 }
 
 fn source_id(element: &XmlElement) -> Option<u32> {
@@ -887,13 +959,15 @@ fn place_closing(
     paragraph: &Paragraph,
     closing: &Closing<'_>,
     text: &str,
-    removed: bool,
+    removed: Option<usize>,
     patch: Option<&ParagraphPatchV1>,
 ) -> Option<Vec<ParagraphContent>> {
     let mut marker = closing.marker();
-    if removed {
+    if let Some(from) = removed {
+        // In front of a field that begins here now, whose line was joined to this one.
         let mut content = paragraph.content.clone();
-        content.push(marker);
+        let begin = content.iter().skip(from).position(is_spanning);
+        content.insert(begin.map_or(content.len(), |at| from + at), marker);
         return Some(content);
     }
     if let Some(boundary) = bookmark_boundary(source, closing, paragraph) {
@@ -1126,7 +1200,7 @@ impl FieldSpans {
         source: &XmlElement,
         table: &Table,
         edits: &SourceEdits<'_>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
     ) {
         let rows = table_part_elements(source, "tr");
         if rows.len() != table.rows.len() {
@@ -1157,7 +1231,7 @@ impl FieldSpans {
         table: &Table,
         opener: ProjectedOpening<'_>,
         edits: &SourceEdits<'_>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
     ) {
         let Some((target, run)) = table_closing_run(source) else {
             return;
@@ -1205,7 +1279,7 @@ impl FieldSpans {
         source: &[(Vec<u32>, &XmlElement)],
         model: &[BlockContent],
         edits: &SourceEdits<'_>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
         boundary: StoryBoundary,
     ) {
         let mut paragraphs: Vec<_> = source
@@ -1215,7 +1289,11 @@ impl FieldSpans {
                 (element.name == "w:p").then(|| SourceParagraph::read(index, element))
             })
             .collect();
-        let matches = project_paragraphs(source, model, &paragraphs, &edits.removed);
+        let (matches, guessed, gone) =
+            project_paragraphs(source, model, &paragraphs, &edits.removed);
+        let ids: HashSet<_> = (model.iter().filter_map(paragraph))
+            .filter_map(|line| parse_paragraph_id(line.para_id.as_deref()?))
+            .collect();
         let mut following = vec![None; matches.len()];
         let mut next = None;
         for (index, &matched) in matches.iter().enumerate().rev() {
@@ -1228,6 +1306,9 @@ impl FieldSpans {
                 *group += usize::from(paragraph(block).is_none() && !is_bookmark_block(block));
                 Some(*group)
             })
+            .collect();
+        let spanning: Vec<_> = (paragraphs.iter())
+            .map(|entry| entry.as_ref().map_or(0, |entry| entry.openings.len()))
             .collect();
         let mut pending: Option<Opening> = None;
         for (end, entry) in paragraphs.iter_mut().enumerate() {
@@ -1282,7 +1363,10 @@ impl FieldSpans {
                 let opening = pending.take();
                 if let (Some(opening), [Some(closing)]) = (opening, entry.closings.as_slice()) {
                     let ordinal = source[end].1.paragraph_ordinal;
-                    let deleted = ordinal.is_some_and(|id| edits.removed.contains(&id));
+                    // A line whose ID nobody has any more is gone too.
+                    let deleted = ordinal.is_some_and(|id| edits.removed.contains(&id))
+                        || gone.contains(&end)
+                        || source_id(source[end].1).is_some_and(|id| !ids.contains(&id));
                     let patch = ordinal.and_then(|id| edits.patches.get(&id).copied());
                     let next = following[end].or_else(|| {
                         source[end + 1..]
@@ -1303,9 +1387,10 @@ impl FieldSpans {
                         model,
                         &matches,
                         source,
+                        &spanning,
+                        guessed.contains(&end),
                         deleted,
                         next,
-                        &model_groups,
                         patch,
                         selected,
                     );
@@ -1335,22 +1420,68 @@ impl FieldSpans {
         model: &[BlockContent],
         matches: &[Option<usize>],
         source: &[(Vec<u32>, &XmlElement)],
+        spanning: &[usize],
+        guessed: bool,
         deleted: bool,
         next: Option<usize>,
-        model_groups: &[usize],
         patch: Option<&ParagraphPatchV1>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
     ) {
-        let Some(owner) = matches[opening.block] else {
+        // The begin is in the line it was opened in. Where it left that line, it is in the one line
+        // that has it since: the one in front it was joined to, or one added behind. Of several
+        // none is taken.
+        let in_source = |block: usize| matches.contains(&Some(block));
+        let mut front = matches[..=opening.block].iter().enumerate().rev();
+        let Some((line, first)) = front.find_map(|(line, block)| Some((line, (*block)?))) else {
             return;
         };
-        let Some(opener) = paragraph(&model[owner]) else {
+        let mut begins = (first..model.len())
+            .take_while(|&block| block == first || !in_source(block))
+            .filter_map(|block| {
+                let opener = paragraph(&model[block])?;
+                let (field, _) = opening_field(opener, &opening.instruction)?;
+                let came = || {
+                    opener
+                        .content
+                        .iter()
+                        .filter(|child| is_spanning(child))
+                        .count()
+                };
+                // The list in front that lost its end too leaves its begin to this one.
+                let ends = || {
+                    let front = self.paragraphs.get(&paragraph_key(opener));
+                    front.is_some_and(|front| front.opening.is_some() && front.closing.is_some())
+                };
+                (block != first || line == opening.block || came() > spanning[line] || ends())
+                    .then_some((block, opener, field))
+            });
+        let Some((owner, opener, field)) = begins.next() else {
             return;
         };
-        let Some((field, _)) = opening_field(opener, &opening.instruction) else {
+        if !(owner == first && line == opening.block) && begins.next().is_some() {
             return;
-        };
+        }
+        // A table put into the end's own line stands in front of it there, and behind the list.
+        let tables = matches[end].and_then(|own| {
+            let tables = (owner + 1..own).rev();
+            let tables = tables
+                .take_while(|&at| matches!(model[at], BlockContent::Table(_)) && !in_source(at));
+            tables.last().map(|table| (own, table - 1))
+        });
+        let under = tables.filter(|_| closing.leads(source[end].1));
+        if tables.is_some() && under.is_none() && closing.offset == 0 {
+            return;
+        }
         let (target_source, target, removed) = match matches[end] {
+            Some(_) if let Some((own, last)) = under => {
+                let mut lines = matches[opening.block..end].iter().enumerate().rev();
+                let line = lines.find_map(|(at, live)| ((*live)? <= last).then_some(at));
+                let writes = |line| selected(source[end].1, line) && !has_end(line);
+                if !paragraph(&model[own]).is_some_and(writes) {
+                    return;
+                }
+                (opening.block + line.unwrap_or(0), last, true)
+            }
             Some(target) if target > owner => (end, target, false),
             Some(_) => return,
             None if closing.standalone() => {
@@ -1376,15 +1507,23 @@ impl FieldSpans {
             }
             None => return,
         };
-        if model_groups[owner] != model_groups[target]
-            || crosses_inline_bookmark(&source[opening.block..=end])
-        {
+        // No block but lines stands between them in the source; a table there was added since.
+        let apart = (owner..target).any(|block| match &model[block] {
+            BlockContent::Paragraph(_) => false,
+            BlockContent::Table(_) => guessed || in_source(block),
+            block => !is_bookmark_block(block),
+        });
+        if apart || crosses_inline_bookmark(&source[opening.block..=end]) {
             return;
         }
         let Some(closer) = paragraph(&model[target]) else {
             return;
         };
-        self.plan_pair(
+        // Joined to a line whose own field lost its end in between: that one ends where it stands.
+        let front = (self.paragraphs.get_mut(&paragraph_key(opener)))
+            .filter(|front| matches[opening.block].is_none() && front.opening.is_some())
+            .and_then(|front| front.closing.take());
+        let paired = self.plan_pair(
             (source[opening.block].1, opener, field),
             (source[end].1, closer),
             closing,
@@ -1393,6 +1532,16 @@ impl FieldSpans {
             patch,
             selected,
         );
+        match (front, opener.source_ordinal) {
+            (Some(_), Some(ordinal)) if paired => {
+                self.carried.remove(&ordinal);
+            }
+            (front @ Some(_), _) if !paired => {
+                let entry = self.paragraphs.entry(paragraph_key(opener)).or_default();
+                entry.closing = front;
+            }
+            _ => {}
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1404,22 +1553,24 @@ impl FieldSpans {
         text: &str,
         removed_to: Option<&XmlElement>,
         patch: Option<&ParagraphPatchV1>,
-        selected: &impl Fn(&XmlElement, &Paragraph) -> bool,
-    ) {
+        selected: &dyn Fn(&XmlElement, &Paragraph) -> bool,
+    ) -> bool {
         let removed = removed_to.is_some();
         let writes_opener = selected(source_opener, opener);
         let writes_closer = selected(source_closer, closer);
         if !removed && !writes_opener && !writes_closer {
-            return;
+            return false;
         }
         if removed || (writes_closer && !has_end(closer)) {
-            let Some(content) = place_closing(source_closer, closer, closing, text, removed, patch)
+            let own = std::ptr::eq(opener, closer);
+            let from = removed.then_some(if own { closer.content.len() } else { 0 });
+            let Some(content) = place_closing(source_closer, closer, closing, text, from, patch)
             else {
-                return;
+                return false;
             };
             let entry = self.paragraphs.entry(paragraph_key(closer)).or_default();
             if entry.closing.is_some() {
-                return;
+                return false;
             }
             entry.closing = Some(content);
             if let Some(target_source) = removed_to
@@ -1451,5 +1602,6 @@ impl FieldSpans {
                 .or_default()
                 .opening = Some(field);
         }
+        true
     }
 }

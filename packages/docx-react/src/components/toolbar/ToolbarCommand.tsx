@@ -17,6 +17,7 @@ import {
   type DocxPendingCommand,
 } from '../../commands/createDocxCommandStore';
 import { isPluginCommandId } from '../../commands/descriptors';
+import { sortAtCursor, sortRefusal } from '../../commands/tableSort';
 import { storeAriaShortcut, storeShortcutLabel } from '../../commands/shortcuts';
 import {
   useDocxChrome,
@@ -516,6 +517,8 @@ const TABLE_ACTIONS: readonly ({ action: DocxTableAction; labelKey: TranslationK
   { action: 'mergeCells', labelKey: 'table.mergeCells' },
   { action: 'splitCell', labelKey: 'table.splitCell' },
   null,
+  { action: 'selectRow', labelKey: 'table.selectRow' },
+  { action: 'selectColumn', labelKey: 'table.selectColumn' },
   { action: 'selectTable', labelKey: 'table.selectTable' },
   null,
   { action: 'deleteRow', labelKey: 'table.deleteRow' },
@@ -537,11 +540,19 @@ const TABLE_ALIGNMENTS: readonly { align: 'left' | 'center' | 'right'; labelKey:
 
 const TABLE_OPTIONS: readonly { action: DocxTableAction; labelKey: TranslationKey }[] = [
   { action: { type: 'toggleHeaderRow' }, labelKey: 'tableAdvanced.toggleHeaderRow' },
+  { action: { type: 'distributeRows' }, labelKey: 'tableAdvanced.distributeRows' },
   { action: { type: 'distributeColumns' }, labelKey: 'tableAdvanced.distributeColumns' },
   { action: { type: 'autoFitContents' }, labelKey: 'tableAdvanced.autoFit' },
   { action: { type: 'toggleNoWrap' }, labelKey: 'tableAdvanced.toggleNoWrap' },
   { action: { type: 'openTableProperties' }, labelKey: 'tableAdvanced.tableProperties' },
 ];
+
+/** Runs a table action; a sort that the table cannot take says why. */
+async function runTableAction(store: DocxCommandStore, t: TFunction, action: DocxTableAction) {
+  const result = await store.execute('tableAction', action);
+  if (!result.ok && typeof action === 'object' && action.type === 'sortTable') toast(sortRefusal(result.failure, t));
+  return result;
+}
 
 function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTools): OverflowMenuEntry {
   const state = store.getState('tableAction');
@@ -558,7 +569,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
       ...(checked === undefined ? {} : { radio, checked }),
       disabled: !itemState.enabled,
       description: reasonOf(itemState as DocxCommandState),
-      onSelect: () => run(store, 'tableAction', action),
+      onSelect: () => void runTableAction(store, t, action),
     };
   };
   const submenu = (id: string, label: string, entries: OverflowMenuEntry[]): OverflowMenuEntry => ({
@@ -637,7 +648,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
         'verticalAlignment',
         t('tableAdvanced.verticalAlignment'),
         VERTICAL_ALIGNMENTS.map((entry) =>
-          item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey))
+          item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey), value?.cellVerticalAlign === entry.align)
         )
       ),
       submenu(
@@ -651,8 +662,16 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
           )
         )
       ),
+      { kind: 'separator', id: 'tableAction-separator-sort' },
+      item(sortAtCursor(value, 'ascending'), t('table.sort.ascending')),
+      item(sortAtCursor(value, 'descending'), t('table.sort.descending')),
+      item({ type: 'openTableSort' }, t('table.sort.more')),
       { kind: 'separator', id: 'tableAction-separator-options' },
-      ...TABLE_OPTIONS.map((entry) => item(entry.action, t(entry.labelKey))),
+      ...TABLE_OPTIONS.map((entry) =>
+        typeof entry.action === 'object' && entry.action.type === 'toggleNoWrap'
+          ? item(entry.action, t(entry.labelKey), value?.cellNoWrap === true, false)
+          : item(entry.action, t(entry.labelKey))
+      ),
     ],
   };
 }
@@ -1228,9 +1247,7 @@ function CommandTableControls() {
   const value = state.value;
   const disabled = !state.enabled;
   const onAction = (action: DocxTableAction) =>
-    void store
-      .execute('tableAction', action)
-      .then((result) => restoreFocusAfterPointer(store, result));
+    void runTableAction(store, t, action).then((result) => restoreFocusAfterPointer(store, result));
   return (
     <span
       ref={wrapperRef}
@@ -1272,7 +1289,10 @@ function CommandTableControls() {
         disabled={disabled}
         tableContext={{
           isInTable: state.enabled,
+          sort: value,
           table: value?.justification ? { attrs: { justification: value.justification } } : undefined,
+          cellNoWrap: value?.cellNoWrap,
+          cellVerticalAlign: value?.cellVerticalAlign,
         }}
         actionState={(action) => {
           const itemState = store.getState('tableAction', action);

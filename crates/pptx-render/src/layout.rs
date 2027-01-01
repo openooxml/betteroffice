@@ -878,6 +878,8 @@ impl SlideRenderer {
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
             #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             #[cfg(feature = "pdf")]
             diagram_frames: None,
@@ -933,6 +935,11 @@ impl SlideRenderer {
             for (shape, stable_id, part) in inherited_shapes(parsed_slide, layout, master) {
                 builder.render_parsed_shape(shape, &stable_id, root_space, false, part)?;
             }
+            // Only a shape of the slide itself names it.
+            #[cfg(feature = "pdf")]
+            {
+                builder.title = None;
+            }
         }
         for shape in &deck_slide.shapes {
             builder.render_snapshot_shape(shape, root_space)?;
@@ -949,6 +956,8 @@ impl SlideRenderer {
             },
             font_substitutions: builder.substitutions.entries,
             #[cfg(feature = "pdf")]
+            title: builder.title,
+            #[cfg(feature = "pdf")]
             shape_frames: builder.shape_frames,
             hit_regions: builder.hit_regions,
             hit_index: OnceLock::new(),
@@ -963,7 +972,7 @@ impl SlideRenderer {
         if self.fallback_font().is_none() {
             return session.save();
         }
-        session.save_with_autofit_resolver(|snapshot, baseline| {
+        session.save_with_autofit_of_changes(|snapshot, baseline| {
             let mut autofit = HashMap::new();
             for (index, slide) in snapshot.slides.iter().enumerate() {
                 let base = baseline.slides.iter().find(|base| base.id == slide.id);
@@ -1133,30 +1142,28 @@ fn autofit_edited_shapes(
     baseline: &[ShapeSnapshot],
     parents: &SlideParents<'_>,
 ) -> HashSet<String> {
+    let mut baseline_by_id = HashMap::new();
+    let mut pending: Vec<&ShapeSnapshot> = baseline.iter().rev().collect();
+    while let Some(shape) = pending.pop() {
+        pending.extend(shape.children.iter().rev());
+        baseline_by_id.entry(shape.id.as_str()).or_insert(shape);
+    }
     let mut edited = HashSet::new();
-    collect_autofit_edited_shapes(current, baseline, parents, &mut edited);
+    collect_autofit_edited_shapes(current, &baseline_by_id, parents, &mut edited);
     edited
 }
 
 fn collect_autofit_edited_shapes(
     current: &[ShapeSnapshot],
-    baseline: &[ShapeSnapshot],
+    baseline_by_id: &HashMap<&str, &ShapeSnapshot>,
     parents: &SlideParents<'_>,
     edited: &mut HashSet<String>,
 ) -> bool {
     let mut has_edits = false;
-    let mut baseline_by_id = HashMap::with_capacity(baseline.len());
-    for shape in baseline {
-        baseline_by_id.entry(shape.id.as_str()).or_insert(shape);
-    }
     for shape in current {
         let base = baseline_by_id.get(shape.id.as_str()).copied();
-        let child_edited = collect_autofit_edited_shapes(
-            &shape.children,
-            base.map_or(&[], |base| &base.children),
-            parents,
-            edited,
-        );
+        let child_edited =
+            collect_autofit_edited_shapes(&shape.children, baseline_by_id, parents, edited);
         if child_edited && shape.kind == ShapeKind::Group {
             edited.insert(shape.id.clone());
         }
@@ -1327,6 +1334,9 @@ impl RenderedSlide {
 
 pub struct RenderedSlide {
     pub display_list: SurfaceDisplayList,
+    /// The text of the first title that has some, as it was typed.
+    #[cfg(feature = "pdf")]
+    pub(crate) title: Option<String>,
     #[cfg(feature = "pdf")]
     shape_frames: Vec<PartFrames>,
     /// Families the slide asked for that no registered face matched.
@@ -2047,8 +2057,10 @@ impl FontRequestWalker<'_, '_> {
         let resolved = resolved_transform_value(shape, original, layout, master);
         let rect = space.map_transform(&resolved);
         if shape.kind == ShapeKind::Group {
+            let own = new_group_transform(shape);
             let group = nodes.into_iter().flatten().find_map(node_group_transform);
             let child_space = group
+                .or(own.as_ref())
                 .map(|transform| space.for_group(rect, transform))
                 .unwrap_or(space);
             for child in &shape.children {
@@ -2331,6 +2343,8 @@ struct LayoutBuilder<'a> {
     chart_budget: usize,
     link_budget: LinkBudget<'a>,
     #[cfg(feature = "pdf")]
+    title: Option<String>,
+    #[cfg(feature = "pdf")]
     shape_frames: Vec<PartFrames>,
     #[cfg(feature = "pdf")]
     diagram_frames: Option<usize>,
@@ -2551,10 +2565,12 @@ impl<'a> LayoutBuilder<'a> {
                 let placed = space.place_shape(rect, &resolved);
                 self.note_frame(&slide.part_path, shape.source_id, placed);
             }
+            let own = new_group_transform(shape);
             let group_transform = original
                 .and_then(node_group_transform)
                 .or_else(|| layout_node.and_then(node_group_transform))
-                .or_else(|| master_node.and_then(node_group_transform));
+                .or_else(|| master_node.and_then(node_group_transform))
+                .or(own.as_ref());
             let child_space = space.for_rendered_group(rect, &resolved, group_transform);
             if self.shape_filter.is_none() {
                 self.groups.insert(
@@ -3842,6 +3858,27 @@ impl<'a> LayoutBuilder<'a> {
             rows.push(bottom);
         }
         let start = self.primitives.len();
+        // `a:tblBg` lies under every cell; cell fills, banding and borders paint
+        // over it.
+        if let Some(reference) = table_style.style.and_then(|style| style.table_bg.as_ref()) {
+            let fill = style_fill(self.format_scheme, reference, self.theme);
+            if let Some(fill) = paint(&fill, self.theme) {
+                let left = columns.first().copied().unwrap_or(rect.x);
+                let right = columns.last().copied().unwrap_or(rect.x + rect.w);
+                let top = rows.first().copied().unwrap_or(rect.y);
+                let foot = rows.last().copied().unwrap_or(rect.y + rect.h);
+                self.primitives.push(cell_fill(
+                    object_id,
+                    PxRect {
+                        x: left,
+                        y: top,
+                        w: right - left,
+                        h: foot - top,
+                    },
+                    Some(fill),
+                ));
+            }
+        }
         for plan in &plans {
             let cell = plan.rect(&columns, &rows);
             let paint = plan
@@ -4028,6 +4065,10 @@ impl<'a> LayoutBuilder<'a> {
         cascade: BodyCascade<'_>,
     ) -> Result<Option<TextHit>, RenderError> {
         self.substitutions.enter_shape(shape_id);
+        #[cfg(feature = "pdf")]
+        if self.title.is_none() && is_title(cascade.placeholder) {
+            self.title = typed_title(self.theme, &content, cascade)?;
+        }
         let mut resolved = resolve_content(
             self.renderer,
             self.theme,
@@ -4781,6 +4822,8 @@ struct ContentParagraph {
     alignment: Option<String>,
     level: u32,
     bullet: Option<Bullet>,
+    margin_left: Option<i64>,
+    indent: Option<i64>,
     runs: Vec<ContentRun>,
     /// `a:endParaRPr/@lang` of the source paragraph.
     end_language: Option<String>,
@@ -5499,6 +5542,8 @@ fn content_from_story(
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str(json).ok()),
+                        margin_left: paragraph.margin_left,
+                        indent: paragraph.indent,
                         runs,
                         end_language: source_para
                             .and_then(|source| source.end_properties.as_ref())
@@ -5684,6 +5729,8 @@ fn content_from_body(
                 alignment: paragraph.properties.alignment.clone(),
                 level: paragraph.properties.level,
                 bullet: paragraph.properties.bullet.clone(),
+                margin_left: None,
+                indent: None,
                 runs: paragraph
                     .runs
                     .iter()
@@ -5811,10 +5858,12 @@ fn paragraph_sources<'a>(
         .enumerate()
         .map(move |(index, paragraph)| {
             let (level, bullet) = (paragraph.level, paragraph.bullet.as_ref());
-            let properties = match &paragraph.own {
+            let mut properties = match &paragraph.own {
                 Some(own) => paragraphs.story_properties(index, level, bullet, own),
                 None => cascade.paragraph_properties(index, level, bullet),
             };
+            properties.margin_left = paragraph.margin_left.or(properties.margin_left);
+            properties.indent = paragraph.indent.or(properties.indent);
             let end_properties = match &paragraph.own {
                 _ if !paragraph.runs.is_empty() => None,
                 Some(own) => paragraphs.story_end_properties(index, own),
@@ -7907,6 +7956,24 @@ const TEXT_FIT_STEPS: &[(u32, u32)] = &[
 /// PowerPoint shrinks a title once, to 90 %, and lets it overflow after that.
 const TITLE_FIT_STEPS: &[(u32, u32)] = &[(100_000, 0), (90_000, 0)];
 
+/// The text of a title as typed, with the letters of a symbol font as the signs they show.
+#[cfg(feature = "pdf")]
+fn typed_title(
+    theme: &Theme,
+    content: &TextContent,
+    cascade: BodyCascade<'_>,
+) -> Result<Option<String>, RenderError> {
+    let sources = paragraph_sources(content, cascade)?;
+    Ok(crate::pdf::bookmark_text(sources.map(|source| {
+        source.paragraph.runs.iter().map(move |run| {
+            let default_run = source.properties.default_run.as_ref();
+            let family = resolve_font_request(theme, &run.style, default_run).family;
+            let symbols = ooxml_text::SymbolFont::named(&family);
+            (symbols, run.text.as_str())
+        })
+    })))
+}
+
 fn is_title(placeholder: Option<&Placeholder>) -> bool {
     placeholder
         .and_then(|placeholder| placeholder.placeholder_type.as_deref())
@@ -8700,6 +8767,17 @@ fn node_text(node: &ShapeNode) -> Option<&TextBody> {
         ShapeNode::Shape(shape) => shape.text.as_ref(),
         _ => None,
     }
+}
+
+/// The child rectangle of a group made in the session.
+fn new_group_transform(shape: &ShapeSnapshot) -> Option<ShapeTransform> {
+    shape.child_frame.map(|frame| ShapeTransform {
+        child_x: Some(frame.x),
+        child_y: Some(frame.y),
+        child_width: Some(frame.width),
+        child_height: Some(frame.height),
+        ..ShapeTransform::default()
+    })
 }
 
 fn node_group_transform(node: &ShapeNode) -> Option<&ShapeTransform> {
@@ -13643,6 +13721,8 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             hit_regions: vec![HitRegion {
                 shape_id: depth.to_string(),
@@ -13675,6 +13755,8 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            title: None,
             #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             autofit: HashMap::new(),
@@ -13949,6 +14031,8 @@ mod tests {
             },
             font_substitutions: Vec::new(),
             #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             autofit: HashMap::new(),
             hit_index: OnceLock::new(),
@@ -14051,6 +14135,8 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            title: None,
             #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             autofit: HashMap::new(),
@@ -15519,6 +15605,7 @@ mod tests {
             rotation_deg: 0.0,
             flip_h: false,
             flip_v: false,
+            child_frame: None,
             inherited: None,
             hidden: false,
             text_box: false,
@@ -17211,6 +17298,7 @@ mod tests {
             rotation_deg: 0.0,
             flip_h: false,
             flip_v: false,
+            child_frame: None,
             inherited: None,
             hidden: false,
             text_box: false,
@@ -18715,6 +18803,8 @@ mod tests {
             chart_budget: 0,
             link_budget: LinkBudget::default(),
             #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             #[cfg(feature = "pdf")]
             diagram_frames: None,
@@ -18890,6 +18980,8 @@ mod tests {
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
+            #[cfg(feature = "pdf")]
+            title: None,
             #[cfg(feature = "pdf")]
             shape_frames: Vec::new(),
             #[cfg(feature = "pdf")]

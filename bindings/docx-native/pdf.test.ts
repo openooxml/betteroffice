@@ -373,7 +373,7 @@ test('native docx PDF reports a dropped picture with a known warning kind', asyn
   }
 });
 
-test('native PDF leaves out a link when a table cell breaks its lines elsewhere by now', async () => {
+test('native PDF leaves out a link when a table cell shows other text by now, on lines of any length', async () => {
   const session = await createYrsSession({ clientId: 513 });
   try {
     session.openDocx(docx(
@@ -400,7 +400,72 @@ test('native PDF leaves out a link when a table cell breaks its lines elsewhere 
     const now = paginate();
     expect(await missing(early)).toEqual(['Cell']);
     expect(await missing(now)).toEqual([]);
+
+    // The same number of characters on every line, and other words.
+    session.deleteRange({ story, start: { paraId, offset: 0 }, end: { paraId, offset: 4 } });
+    session.insertText({ story, paraId, offset: 0 }, 'WWWM');
+    paginate();
+    expect(await missing(now)).toEqual(['Cell']);
   } finally {
     session.destroy();
   }
 });
+
+async function navigation(body: string, use: (tools: {
+  session: Awaited<ReturnType<typeof createYrsSession>>;
+  paginate: () => object;
+  list: (extra?: object) => string;
+  places: (list: string) => Promise<{ targets: number; titles: number; missing: number }>;
+}) => Promise<void>, clientId: number) {
+  const session = await createYrsSession({ clientId });
+  try {
+    session.openDocx(docx(body), true);
+    const font = session.registerFont(fontBytes);
+    const fontChains = { 'calibri|0|0': [font] };
+    const request = pdfLayoutRequest(fontChains, {});
+    const paginate = () => JSON.parse(session.layoutDocumentWithRegionsJson(request)) as object;
+    const list = (extra = {}) => {
+      const built = session.buildDisplayListJson(JSON.stringify({ ...paginate(), fontChains, ...extra }));
+      return JSON.stringify({ ...JSON.parse(built), fontChains });
+    };
+    const places = async (json: string) => {
+      const { bytes, warnings } = await session.exportPdf!(json, '{}');
+      const pdf = Buffer.from(bytes).toString('latin1');
+      return {
+        targets: pdf.match(/\(b\d+\) \[\d+ 0 R \/XYZ/g)?.length ?? 0,
+        titles: pdf.match(/\/Title \(/g)?.length ?? 0,
+        missing: warnings.filter(({ kind }) => kind === 'destination_missing').length,
+      };
+    };
+    await use({ session, paginate, list, places });
+  } finally {
+    session.destroy();
+  }
+}
+
+const go = '<w:p><w:hyperlink w:anchor="Spot"><w:r><w:t>Go</w:t></w:r></w:hyperlink></w:p>';
+const chapter = '<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:bookmarkStart w:id="1" w:name="Spot"/>' +
+  '<w:r><w:t xml:space="preserve">Chapter </w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>';
+const found = { targets: 1, titles: 1, missing: 0 };
+
+test('native PDF keeps links beside justified East Asian text and a watermark', async () => {
+  const justified = `<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>${'\u4e2d\u6587\u65e5\u672c\u8a9e'.repeat(14)}</w:t></w:r></w:p>`;
+  await navigation(go + chapter + justified, async ({ list, places }) => {
+    expect(await places(list())).toMatchObject(found);
+    const drafts = list({ headersFooters: { watermark: { kind: 'text', text: 'DRAFT' } } });
+    expect(await places(drafts)).toMatchObject(found);
+  }, 515);
+});
+
+test('native PDF gives a kept page no links after its text was typed again', () => navigation(
+  go + chapter,
+  async ({ session, paginate, list, places }) => {
+    const kept = list();
+    expect(await places(kept)).toMatchObject(found);
+    const { paraId } = session.paragraphs('body')[1]!;
+    session.deleteRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 8 } });
+    session.insertText({ story: 'body', paraId, offset: 0 }, 'Chapter ');
+    paginate();
+    expect(await places(kept)).toMatchObject({ targets: 0, titles: 0, missing: 1 });
+    expect((await places(list())).titles).toBe(1);
+  }, 517));

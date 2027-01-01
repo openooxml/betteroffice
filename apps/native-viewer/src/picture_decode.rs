@@ -7,13 +7,9 @@ pub(crate) const MAX_IMAGE_PIXELS: u64 = 33_554_432;
 /// The raster backend's per-picture byte limit (`docx_raster::MAX_IMAGE_BYTES`).
 pub(crate) const MAX_IMAGE_BYTES: u64 = 268_435_456;
 
-/// One picture decoded to RGBA within the raster backend's per-image limits,
+/// One picture decoded to RGBA, as its pixels are stored, within the raster backend's per-image limits,
 /// charging its pixels to `budget` before anything is allocated.
-pub(crate) fn decode_bounded(
-    bytes: &[u8],
-    orient: bool,
-    budget: &mut u64,
-) -> Result<ImageData, String> {
+pub(crate) fn decode_bounded(bytes: &[u8], budget: &mut u64) -> Result<ImageData, String> {
     use image::ImageDecoder as _;
 
     let reader = image::ImageReader::new(Cursor::new(bytes))
@@ -24,7 +20,7 @@ pub(crate) fn decode_bounded(
     {
         return Err("unsupported TIFF encoding".to_owned());
     }
-    let mut decoder = reader.into_decoder().map_err(|error| error.to_string())?;
+    let decoder = reader.into_decoder().map_err(|error| error.to_string())?;
     let (declared_width, declared_height) = decoder.dimensions();
     let declared = u64::from(declared_width) * u64::from(declared_height);
     if declared > MAX_IMAGE_PIXELS
@@ -42,16 +38,7 @@ pub(crate) fn decode_bounded(
         return Err("the document's picture budget is spent".to_owned());
     }
     *budget -= pixels;
-    let orientation = if orient {
-        Some(decoder.orientation().map_err(|error| error.to_string())?)
-    } else {
-        None
-    };
-    let mut image =
-        image::DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
-    if let Some(orientation) = orientation {
-        image.apply_orientation(orientation);
-    }
+    let image = image::DynamicImage::from_decoder(decoder).map_err(|error| error.to_string())?;
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     Ok(ImageData {

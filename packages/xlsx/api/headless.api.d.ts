@@ -337,9 +337,15 @@ export interface ImageCrop {
     right?: number;
     bottom?: number;
 }
+/** A picture mirrored, then turned clockwise, about the middle of its rect; absent members are `0` and `false`. */
+export interface ImageTurn {
+    rotationDeg?: number;
+    flipH?: boolean;
+    flipV?: boolean;
+}
 /**
  * A worksheet picture: the image part `assetId` names, its `crop` discarded and
- * the rest stretched over the rect. The host supplies the image, for example
+ * the rest stretched over the rect, then turned. The host supplies the image, for example
  * from `XlsxDocument.mediaBytes(assetId)`.
  */
 export interface ImageCmd {
@@ -350,6 +356,7 @@ export interface ImageCmd {
     h: number;
     assetId: string;
     crop?: ImageCrop;
+    turn?: ImageTurn;
     clip?: Rect;
 }
 /**
@@ -427,6 +434,32 @@ export interface ChartRegion {
     movable: boolean;
     /** whether the anchor can be resized. A two-cell anchor writes both corners back, so it can. */
     resizable: boolean;
+    /**
+     * Where the chart lies among the frame's charts and pictures, the topmost highest; only in a
+     * frame with {@link DisplayList.pictures}.
+     */
+    order?: number;
+}
+/**
+ * An image on the sheet that an edit can name, placed like a {@link ChartRegion}.
+ *
+ * Hand-mirrored from crates/xlsx-render/src/display_list.rs — keep in sync.
+ */
+export interface PictureRegion {
+    id: string;
+    /** The alternative text, empty when there is none. */
+    label: string;
+    rect: Rect;
+    /** `rect` intersected with the pane band it paints in: the hit area. */
+    clip: Rect;
+    /** Whether an edit can move it. */
+    movable: boolean;
+    /** Whether an edit can resize it. */
+    resizable: boolean;
+    /** The corners of a turned picture in order around it, where they are not those of `rect`, which then lies around them. */
+    corners?: [number, number][];
+    /** Where it lies among the frame's charts and pictures, the topmost highest. */
+    order?: number;
 }
 /** Former name of {@link ChartRegion}, when it carried the label alone. */
 export type ChartA11yAttrs = ChartRegion;
@@ -443,6 +476,8 @@ export interface DisplayList {
     grid?: GridMeta;
     hyperlinks?: HyperlinkRegion[];
     charts?: ChartRegion[];
+    /** The images on the sheet that an edit can name. */
+    pictures?: PictureRegion[];
     /** The cell budget omitted the bottom of this viewport. */
     truncated?: boolean;
     /** Visible cells whose conditional formats this frame left undecided; until a later frame of the same view decides them, each paints its result from before the last direct edit of one cell or recalculation, or no conditional format. */
@@ -456,7 +491,7 @@ export interface DisplayList {
  * no canvas, no wasm loader, no framework. The seam-purity test walks the
  * import closure from this file and fails if anything impure creeps in.
  */
-export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, ImageCmd, ImageCrop, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, } from './display-list/types';
+export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, ImageCmd, ImageCrop, ImageTurn, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, PictureRegion, } from './display-list/types';
 export type { TrackOffsets, ViewportState, VisibleRange, VisibleCells } from './viewport/index';
 export { trackCount, totalExtent, visibleRange, visibleCells, clampScroll, uniformOffsets, } from './viewport/index';
 export type { CellAddr, Selection, CellRange, Direction, SelectionLimits, SelectionData, SelectionHidden, SelectionMerges, MoveOpts, KeyInput, SelectionAction, } from './selection/index';

@@ -17,7 +17,9 @@ mod header_footer;
 mod header_footer_tests;
 mod inventory;
 mod iso_date;
+mod marks;
 mod merges;
+mod ordinary_rows;
 mod package;
 mod package_facts;
 mod page_setup;
@@ -58,7 +60,8 @@ pub use file_language::{PROPERTIES_PART, file_language, properties_part_name};
 pub use formula::translate_formula;
 pub use formula_locale::{formula_from_locale, formula_to_locale};
 pub use future_functions::{
-    DefinedFunctionNames, FormulaNames, display_formula, excel_formula, saves_as,
+    DefinedFunctionNames, FormulaNames, display_formula, excel_formula, formula_with_own_names,
+    saves_as,
 };
 pub use header_footer::{
     HeaderFooterPair, HeaderFooterText, SheetHeaderFooter, parse_header_footer,
@@ -93,6 +96,8 @@ pub use save_oracle::with_legacy_save_path;
 pub use styles::legacy_style_reads;
 #[doc(hidden)]
 pub use styles::source_style_xml_markers;
+#[doc(hidden)]
+pub use write::cell_links::names_cells;
 #[doc(hidden)]
 pub use write::{
     AlternateContentSources, FragmentFailure, FragmentFailureReason, FragmentKind,

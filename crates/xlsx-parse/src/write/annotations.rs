@@ -44,7 +44,7 @@ pub(super) fn sheet_axes_by_name<'a>(
 }
 
 /// A span of a part's text and what replaces it.
-type Edit = (Range<usize>, String);
+pub(super) type Edit = (Range<usize>, String);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Refusal {
@@ -56,7 +56,7 @@ pub(super) enum Refusal {
 }
 
 impl Refusal {
-    fn in_part(self, part: &str) -> ParseError {
+    pub(super) fn in_part(self, part: &str) -> ParseError {
         let message = match self {
             Self::Deleted => format!("{part} holds a data validation on cells this edit deletes"),
             Self::PushedOffSheet => {
@@ -143,7 +143,10 @@ fn followed_comment_parts(
             continue;
         };
         let patched = if element == b"ClientData" {
-            follow_notes(bytes, axes)
+            follow_notes(bytes, axes).and_then(|notes| {
+                let controls = super::controls::follow_vml(notes.as_deref().unwrap_or(bytes), axes);
+                Ok(controls?.or(notes))
+            })
         } else {
             follow_comment_refs(bytes, element, axes)
         }
@@ -194,9 +197,9 @@ fn cannot_follow(part: &str) -> ParseError {
 }
 
 /// Moves validation ranges and rebases their formulas.
-struct Follower<'a> {
-    axes: Option<&'a SheetAxes>,
-    sheets: &'a SheetAxesByName<'a>,
+pub(super) struct Follower<'a> {
+    pub(super) axes: Option<&'a SheetAxes>,
+    pub(super) sheets: &'a SheetAxesByName<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -206,9 +209,9 @@ enum Content {
 }
 
 #[derive(Clone, Copy)]
-struct Anchors {
-    before: CellRef,
-    after: CellRef,
+pub(super) struct Anchors {
+    pub(super) before: CellRef,
+    pub(super) after: CellRef,
 }
 
 /// A `dataValidations` element being read: where it starts, its `count`, the edits before it, and
@@ -395,7 +398,7 @@ impl Follower<'_> {
         Ok(splice(source, edits))
     }
 
-    /// Moves the ranges and records the first range's anchor before and after the edit.
+    /// Moves the ranges and records the cell its formulas count from before and after the edit.
     fn sqref(
         &self,
         validation: &mut Validation,
@@ -415,26 +418,20 @@ impl Follower<'_> {
             return Ok(());
         }
         let mut changed = false;
-        let mut first = None;
-        let mut moved = Vec::new();
+        let (mut ranges, mut moved) = (Vec::new(), Vec::new());
         for range in value.split_whitespace() {
             let range = CellRange::parse_a1(range).map_err(|_| Refusal::Unreadable)?;
-            first.get_or_insert(range.start);
             let after = moved_range(axes, range)?;
             changed |= after != Some(range);
+            ranges.push(range);
             moved.extend(after);
         }
-        if let (Some(before), Some(after)) = (first, moved.first()) {
+        let corners = CellRange::corner_of(&ranges).zip(CellRange::corner_of(&moved));
+        if let Some((before, after)) = corners {
             let after = CellRef {
-                row: axes
-                    .rows
-                    .source(after.start.row)
-                    .ok_or(Refusal::Unreadable)?,
-                col: axes
-                    .cols
-                    .source(after.start.col)
-                    .ok_or(Refusal::Unreadable)?,
-                ..after.start
+                row: axes.rows.source(after.row).ok_or(Refusal::Unreadable)?,
+                col: axes.cols.source(after.col).ok_or(Refusal::Unreadable)?,
+                ..after
             };
             validation.anchors = Some(Anchors { before, after });
         } else {
@@ -481,7 +478,7 @@ impl Follower<'_> {
     }
 
     /// The rebased formula text, if any reference moved.
-    fn formula(&self, value: &str, anchors: Anchors) -> Result<Option<String>, Refusal> {
+    pub(super) fn formula(&self, value: &str, anchors: Anchors) -> Result<Option<String>, Refusal> {
         let expr = parse_formula_for_rewrite(value).map_err(|_| Refusal::Unreadable)?;
         let mut changed = false;
         let moved = self.follow(&expr, anchors, &mut changed)?;
@@ -978,7 +975,7 @@ impl Note {
 }
 
 /// The `N` comma-separated whole numbers in `source[span]`, each with where it sits.
-fn numbers<const N: usize>(
+pub(super) fn numbers<const N: usize>(
     source: &str,
     span: Range<usize>,
 ) -> Result<[(Range<usize>, u32); N], Refusal> {
@@ -1198,7 +1195,7 @@ mod tests {
             axes: Some(&axes),
             sheets: &Vec::new(),
         };
-        for (sqref, formula) in [("C3 C1:C2", "SUM($B$2:B3)"), ("C3 C6:C7", "SUM(4:$5)")] {
+        for (sqref, formula) in [("C3:C4", "SUM(B5:B$5)"), ("C3 C6:C7", "SUM(4:$5)")] {
             let xml = format!(
                 "<dataValidations count=\"1\"><dataValidation type=\"custom\" sqref=\"{sqref}\">\
                  <formula1>{formula}</formula1></dataValidation></dataValidations>"

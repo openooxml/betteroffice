@@ -115,7 +115,7 @@ impl Painter<'_, '_> {
             self.ops.push(clip(path.clone()));
             self.ops.push(clip(frame.path()));
             self.ops.push(Op::Image {
-                image,
+                image: image.id,
                 rect: rect.rect(),
                 opacity: opacity
                     * picture_property(value.get("pictureOpacity"), 1.0)?.clamp(0.0, 1.0),

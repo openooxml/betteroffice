@@ -37,8 +37,8 @@ export declare abstract class PrototypeDocument<Change, Step> {
     protected constructor(maxEdits?: number);
     private readonly proposals;
     private readonly cursors;
-    private nextId;
-    protected readonly prefix: `${string}-${string}-${string}-${string}-${string}`;
+    protected nextId: number;
+    protected readonly prefix: string;
     protected closed: boolean;
     abstract readonly format: 'xlsx' | 'pptx';
     abstract readonly name: string;

@@ -8,7 +8,7 @@ use yrs::types::text::YChange;
 use yrs::{Any, Map, Out, ReadTxn, Text, TextRef, Transact};
 
 use crate::empty_cells::EmptyCell;
-use crate::op::{Loc, LocRange, OpError, OpResult, global_of_loc, loc_of_global};
+use crate::op::{Loc, LocRange, OpError, OpResult, global_of_loc, loc_in_bounds, para_bounds};
 use crate::ops::table::{
     TableRowChangeKind, push_table_row_changes, row_stories, table_revision_stamps,
     table_row_changes,
@@ -382,6 +382,9 @@ fn lower_char(ch: char) -> char {
     ch.to_lowercase().next().unwrap_or(ch)
 }
 
+/// The key of an equation's XML in its embed.
+pub(crate) const OMML: &str = "ommlXml";
+
 /// Parses a `{id, author, date}` revision value (shared with the resolve ops).
 pub(crate) fn revision_parts(value: &Any) -> Option<(String, String, String)> {
     let Any::Map(map) = value else {
@@ -492,6 +495,19 @@ fn visit_chunk_revisions<T: ReadTxn>(
                     }
                 }
             });
+        }
+        if let ChunkKind::Embed(Some(map)) = &chunk.kind
+            && let Some(omml) = map_string(map, txn, OMML)
+        {
+            for change in docx_parse::equation_changes::listed(&omml) {
+                let kind = match change.inserted {
+                    true => ChangeKind::Insertion,
+                    false => ChangeKind::Deletion,
+                };
+                if let Some(id) = change.ids.into_iter().next() {
+                    visit(kind, (id, change.author, change.date));
+                }
+            }
         }
     }
 }
@@ -797,23 +813,19 @@ impl EditingDoc {
 
     /// Every comment in the side map, with best-effort resolved anchor ranges.
     pub fn list_comments(&self) -> OpResult<Vec<CommentInfo>> {
-        let ids: Vec<String> = {
-            let txn = self.yrs_doc().transact();
-            let Some(comments) = txn.get_map(COMMENTS) else {
-                return Ok(Vec::new());
-            };
-            use yrs::Map;
-            let mut ids: Vec<String> = comments.keys(&txn).map(|key| key.to_string()).collect();
-            crate::sort::sort(&mut ids);
-            ids
+        let txn = self.yrs_doc().transact();
+        let Some(comments) = txn.get_map(COMMENTS) else {
+            return Ok(Vec::new());
         };
+        let mut ids: Vec<String> = comments.keys(&txn).map(|key| key.to_string()).collect();
+        crate::sort::sort(&mut ids);
         let mut result = Vec::new();
+        let mut paragraphs = BTreeMap::new();
         for id in ids {
             let ranges = self
-                .resolve_comment(&id)
+                .resolve_comment_in(&txn, &id)
                 .ok()
                 .map(|anchors| {
-                    let txn = self.yrs_doc().transact();
                     anchors
                         .into_iter()
                         .filter_map(|anchor| {
@@ -825,20 +837,17 @@ impl EditingDoc {
                                     end: Loc::new(anchor.story, para, 0),
                                 });
                             };
+                            let all = paragraphs
+                                .entry(anchor.story.clone())
+                                .or_insert_with(|| para_bounds(&story, &txn));
                             Some(LocRange {
-                                start: loc_of_global(&anchor.story, &story, &txn, anchor.start)
-                                    .ok()?,
-                                end: loc_of_global(&anchor.story, &story, &txn, anchor.end).ok()?,
+                                start: loc_in_bounds(&anchor.story, all, anchor.start).ok()?,
+                                end: loc_in_bounds(&anchor.story, all, anchor.end).ok()?,
                             })
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            let txn = self.yrs_doc().transact();
-            let Some(comments) = txn.get_map(COMMENTS) else {
-                continue;
-            };
-            use yrs::Map;
             let Some(comment) = comments
                 .get(&txn, &id)
                 .and_then(|value| value.cast::<yrs::MapRef>().ok())

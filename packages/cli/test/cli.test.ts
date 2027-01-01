@@ -258,6 +258,29 @@ test('DOCX decisions on all changes pass over those that went with an earlier on
   });
 }, timeout);
 
+test('DOCX decisions on all changes go on with what somebody else wrote in a new root of an equation', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const mark = (id: number, author: string, content = '') => `<w:ins w:id="${id}" w:author="${author}" w:date="2026-01-01T10:00:00Z">${content}</w:ins>`;
+  const letter = (id: number, author: string, value: string) => `<m:r>${mark(id, author, `<m:t>${value}</m:t>`)}</m:r>`;
+  const equation = `<w:p><w:r><w:t>Sum </w:t></w:r><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:rad><m:radPr><m:ctrlPr>${mark(71, 'Ada')}</m:ctrlPr></m:radPr><m:deg/><m:e>${letter(72, 'Ada', 'x')}${letter(73, 'Ben', 'y')}</m:e></m:rad></m:oMath></w:p>`;
+  zip.file('word/document.xml', xml.replace('<w:sectPr>', () => `${equation}<w:sectPr>`));
+  await withFile('docx', await zip.generateAsync({ type: 'uint8array' }), async (file, directory) => {
+    const [{ id }] = readJson<{ items: [{ id: string }] }>(['review', file]).items;
+    const one = join(directory, 'one.docx');
+    edited(['accept', file, '--id', id, '-o', one], 'Accepted 1 tracked change. 1 more is listed now.');
+    expect(readJson<{ items: unknown[] }>(['review', one]).items).toHaveLength(1);
+    for (const [command, summary, left] of [['accept', 'Accepted 2 tracked changes.', true], ['reject', 'Rejected 1 tracked change.', false]] as const) {
+      const output = join(directory, `${command}.docx`);
+      edited([command, file, '--all', '-o', output], summary);
+      expect(readJson<{ items: unknown[] }>(['review', output]).items).toHaveLength(0);
+      const saved = await (await JSZip.loadAsync(await readFile(output))).file('word/document.xml')!.async('string');
+      expect(saved).not.toContain('<w:ins');
+      expect([saved.includes('<m:t>x</m:t>'), saved.includes('<m:t>y</m:t>')]).toEqual([left, left]);
+    }
+  });
+}, timeout);
+
 test('DOCX decisions on all changes fail when one is refused or still open', async () => {
   const decide = (command: 'accept' | 'reject', settle: (revisionId: string, open: Set<string>) => string[]) => {
     const open = new Set(['1', '2', '3']);
@@ -322,6 +345,21 @@ test('XLSX text reports the engine truncation and quiet suppresses its warning',
   });
 }, timeout);
 
+test('XLSX plain text keeps the column names of a table on one line', async () => {
+  const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rels = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const zip = await JSZip.loadAsync(await implicitFontWorkbook());
+  const sheet = 'xl/worksheets/sheet1.xml';
+  const xml = (await zip.file(sheet)!.async('string')).replace('>Item<', '>Sold&#10;item<');
+  zip.file(sheet, xml.replace('</worksheet>', `<tableParts count="1"><tablePart xmlns:r="${rels}" r:id="rId1"/></tableParts></worksheet>`));
+  zip.file('xl/worksheets/_rels/sheet1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rels}/table" Target="../tables/table1.xml"/></Relationships>`);
+  zip.file('xl/tables/table1.xml', `<table xmlns="${main}" id="1" name="Orders" displayName="Orders" ref="A1:C4"><tableColumns count="3"><tableColumn id="1" name="Sold&#10;item"/><tableColumn id="2" name="Revenue"/><tableColumn id="3" name="Cost"/></tableColumns></table>`);
+  await withFile('xlsx', await zip.generateAsync({ type: 'uint8array' }), async file => {
+    expect(ok(run(['text', file])).stdout).toContain('columns Sold<br>item, Revenue, Cost');
+    expect(ok(run(['text', file, '--format', 'txt'])).stdout).toContain('columns Sold item, Revenue, Cost');
+  });
+}, timeout);
+
 test('XLSX cells, CSV, single-cell formulas and literal values', async () => {
   await withFile('xlsx', await implicitFontWorkbook(), async (file, directory) => {
     const output = readJson<{ cells: Array<{ a1: string; displayText: string }> }>(['cells', file, 'Sales']);
@@ -336,6 +374,9 @@ test('XLSX cells, CSV, single-cell formulas and literal values', async () => {
     edited(['set', target, 'Sales!A1', 'cat cat', '--in-place'], 'Set Sales!A1.');
     edited(['replace', target, 'cat', 'dog', '--in-place'], 'Replaced text in 1 cell.');
     expect(ok(run(['read', target, 'Sales!A1'])).stdout.trim()).toBe('dog cat');
+    edited(['set', target, 'Sales!A1', '\nSold\nitem', '--in-place'], 'Set Sales!A1.');
+    expect(ok(run(['text', target])).stdout).toContain('| <br>Sold<br>item | Revenue |');
+    expect(ok(run(['text', target, '--format', 'txt'])).stdout).toContain('\tSold item\tRevenue\t');
   });
 }, timeout);
 

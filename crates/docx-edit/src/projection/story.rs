@@ -3,10 +3,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use docx_parse::BlockContent;
-use docx_parse::inline::{ComplexField, InlineNode, Run, RunContent, field_run_digest};
+use docx_parse::inline::{
+    ComplexField, InlineNode, MathEquation, MathType, Run, RunContent, RunType, field_run_digest,
+};
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
+use docx_parse::serializer::shape_edit::shape_from_json;
 use docx_parse::serializer::xml_writer::js_number;
+use docx_parse::shape::Shape;
 use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 use yrs::branch::{Branch, BranchID};
 use yrs::{Any, Assoc};
@@ -617,6 +621,9 @@ fn lower_items(
             }
             SegmentContent::OtherEmbed { kind, payload } => {
                 let hook = embed_hook(kind, payload);
+                let equation = (context.native_save && kind == "math")
+                    .then(|| equation(item, payload))
+                    .flatten();
                 match hook.lower(
                     context,
                     story,
@@ -626,6 +633,9 @@ fn lower_items(
                         segment: item,
                     },
                 )? {
+                    Lowered::Deferred if equation.is_some() => {
+                        Lowered::Inline(equation.into_iter().collect())
+                    }
                     Lowered::Deferred
                         if context.native_save
                             && story.id == "body"
@@ -645,10 +655,39 @@ fn lower_items(
                                 &item.attributes,
                             )
                         });
-                        if source.is_none() {
-                            story.defer_here(family, &unsourced(kind));
+                        match &source {
+                            None => story.defer_here(family, &unsourced(kind)),
+                            Some((_, true)) => story.defer_here(family, &format!("{MOVED}{kind}")),
+                            Some(_) => {}
                         }
-                        Lowered::Inline(source.into_iter().collect())
+                        Lowered::Inline(source.into_iter().map(|(source, _)| source).collect())
+                    }
+                    Lowered::Deferred
+                        if context.native_save
+                            && story.id == "body"
+                            && kind == "shape"
+                            && let Some(shape) = inserted_shape(payload) =>
+                    {
+                        let run = InlineNode::Run(Run {
+                            node_type: RunType::Run,
+                            formatting: None,
+                            property_changes: None,
+                            content: vec![RunContent::Shape {
+                                shape: Box::new(shape),
+                                drawing_properties: None,
+                            }],
+                            direction_scopes: Vec::new(),
+                        });
+                        if let Some((node_type, info)) = tracked_mark(context, story, item) {
+                            content.push(ParagraphContent::Tracked(TrackedInline {
+                                node_type: node_type.to_owned(),
+                                info,
+                                content: vec![run],
+                            }));
+                            index += 1;
+                            continue;
+                        }
+                        Lowered::Inline(vec![ParagraphContent::Inline(run)])
                     }
                     Lowered::Deferred => {
                         let mut source = fallback.take(story, hook.family(), kind, payload);
@@ -677,6 +716,22 @@ fn lower_items(
     }
     story.state.offset = paragraph_end;
     Ok(content)
+}
+
+/// The equation `payload` holds, as a save writes it; `None` in a link or a tracked change, where
+/// it is not written.
+fn equation(item: &StorySegment, payload: &Attrs) -> Option<ParagraphContent> {
+    let marks = fields_dispatch::MARKS.iter().chain(&["ins", "del"]);
+    let plain = !marks.into_iter().any(|kind| has_mark(item, kind));
+    let omml_xml = attr_string(payload, "ommlXml").filter(|_| plain)?;
+    Some(ParagraphContent::Inline(InlineNode::Math(MathEquation {
+        node_type: MathType::MathEquation,
+        display: attr_string(payload, "display")
+            .unwrap_or("inline")
+            .to_owned(),
+        omml_xml: omml_xml.to_owned(),
+        plain_text: attr_string(payload, "plainText").map(str::to_owned),
+    })))
 }
 
 /// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
@@ -722,6 +777,11 @@ fn tracked_mark(
     Some((node_type, info))
 }
 
+/// Before the deferral kind of an inline that was opened in another paragraph than the one it
+/// stands in.
+pub(crate) const MOVED: &str = "moved:";
+
+/// What the source holds for an inline, and whether it was opened in another paragraph.
 fn native_inline(
     context: &ProjectionContext<'_, '_>,
     story: &StoryPosition<'_>,
@@ -730,7 +790,7 @@ fn native_inline(
     kind: &str,
     payload: &Attrs,
     attributes: &Attrs,
-) -> Option<ParagraphContent> {
+) -> Option<(ParagraphContent, bool)> {
     if payload.contains_key(crate::seed::LINK_RUNS) {
         return None;
     }
@@ -747,14 +807,20 @@ fn native_inline(
     if id.client != origin.client || origin.clock >= clock || seed_offset >= len {
         return None;
     }
-    let (node, child) = metadata.body_inline_slot(
-        key,
-        seed_offset,
-        (kind == "field").then_some(payload),
-        attributes,
-    )?;
+    let field = (kind == "field").then_some(payload);
+    let slot = |key: &str| metadata.body_inline_slot(key, seed_offset, field, attributes);
+    let mut source = source;
+    let own = slot(key);
+    let (node, child) = match own {
+        Some(slot) => slot,
+        None => {
+            let owner = metadata.body_inline_owner(seed_offset)?;
+            source = context.source.paragraphs.get(owner)?.as_ref();
+            slot(owner)?
+        }
+    };
     let source = source.content.get(node)?;
-    match (source, child) {
+    let source = match (source, child) {
         (ParagraphContent::Inline(InlineNode::Run(run)), Some(child)) => {
             let item = run.content.get(child)?;
             if run_item_kind(item) != Some(kind) {
@@ -784,7 +850,19 @@ fn native_inline(
             Some(source.clone())
         }
         _ => None,
-    }
+    };
+    source.map(|source| (source, own.is_none()))
+}
+
+/// The shape an embed holds whole; `None` for one read from a file, which the model does not
+/// hold whole. Those have an id and a name; an inserted one gets them when it is written.
+fn inserted_shape(payload: &Attrs) -> Option<Shape> {
+    let shape: serde_json::Value = serde_json::from_str(attr_string(payload, "shapeJson")?).ok()?;
+    ["id", "name", "drawingRunXml", "drawingXml"]
+        .iter()
+        .all(|key| shape[key].is_null())
+        .then(|| shape_from_json(&shape).ok())
+        .flatten()
 }
 
 fn can_replay_field_run(field: &ComplexField) -> bool {
@@ -1090,7 +1168,7 @@ impl SourceInlines {
 }
 
 /// The deferral kind for an embed dropped because no source item matched it.
-fn unsourced(kind: &str) -> String {
+pub(crate) fn unsourced(kind: &str) -> String {
     let (first, rest) = kind.split_at(kind.chars().next().map_or(0, char::len_utf8));
     format!("unsourced{}{rest}", first.to_ascii_uppercase())
 }

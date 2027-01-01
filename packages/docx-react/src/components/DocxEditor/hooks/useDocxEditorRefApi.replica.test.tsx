@@ -310,7 +310,7 @@ test('every public ref API is classified for replica access', async () => {
     'getPositionAtPoint', 'getProposals', 'getSearchState', 'getSelectionInfo', 'getTotalPages', 'getZoom',
     'highlightRange', 'insertBreak', 'listContentControls', 'loadDocument', 'loadDocumentBuffer',
     'onContentChange', 'onSearchChange', 'onSelectionChange', 'openPrintPreview', 'print', 'refreshPageNumbers', 'proposeChange',
-    'proposeChanges', 'readDocument', 'readParagraphs', 'readPositionAtPoint', 'readProposals', 'readReview', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
+    'proposeChanges', 'readDocument', 'readParagraphs', 'readPositionAtPoint', 'readProposals', 'readReview', 'readRevisions', 'readShape', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
     'search', 'searchGoTo', 'searchNext', 'searchPrevious',
     'scrollToChangeId', 'scrollToCommentId', 'scrollToPage', 'scrollToParaId', 'scrollToPosition',
     'setParagraphStyle', 'setProposalStates', 'setZoom', 'validateEdits', 'version', 'whenLayoutComplete',
@@ -515,6 +515,7 @@ test('async reads, exports and write refusals wait for the main replica while sa
     api.version(),
     api.readProposals(),
     api.clearSelection(),
+    api.readShape(),
   ]);
   const completed = { value: false };
   void pending.then(() => { completed.value = true; });
@@ -544,6 +545,7 @@ test('async reads, exports and write refusals wait for the main replica while sa
   expect(values[14]).toEqual({ version: session.version(), document: api.getDocument()! });
   expect(values[15]).toBe(session.version());
   expect(values[16]).toEqual({ ...session.getProposals(), ok: true });
+  expect(values[18]).toEqual({ version: session.version(), shape: null });
 });
 
 test.each(['viewing', 'editing'] as const)('ref save in %s mode leaves the held viewer document or deferred editor replica unloaded', async (mode) => {

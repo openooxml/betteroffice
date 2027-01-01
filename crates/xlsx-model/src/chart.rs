@@ -181,6 +181,29 @@ pub struct PictureCrop {
     pub bottom: i64,
 }
 
+/// `a:xfrm` of a picture: mirrored first, then turned clockwise about the middle of its box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PictureTurn {
+    /// In 60,000ths of a degree, less than a full turn.
+    pub rotation: u32,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+impl PictureTurn {
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether the anchor's box has the sides of the turned picture, so that before the turn its
+    /// width is the box's height: as in Excel from 45 to below 135 degrees and from 225 to below
+    /// 315.
+    pub fn swaps_sides(&self) -> bool {
+        const QUARTER: u32 = 90 * 60_000;
+        (self.rotation + QUARTER / 2) / QUARTER % 2 == 1
+    }
+}
+
 /// What a [`SheetPicture`] draws.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -189,6 +212,10 @@ pub enum PictureContent {
     Image {
         media: String,
         crop: PictureCrop,
+        alt_text: Option<String>,
+        turn: PictureTurn,
+        /// inside `mc:AlternateContent`, so the anchor number is that of the next direct object.
+        wrapped: bool,
     },
     /// An image that is a cell's value, `size` pixels wide and high.
     CellImage {
@@ -250,6 +277,15 @@ pub struct SheetPicture {
     /// counts them, are stacked beneath this one.
     pub anchor_index: usize,
     pub anchor: ChartAnchor,
+    /// how an edit names the picture; `None` for what none can.
+    pub handle: Option<PictureHandle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureHandle {
+    pub id: String,
+    pub movable: bool,
+    pub resizable: bool,
 }
 
 impl SheetPicture {

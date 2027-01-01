@@ -13,7 +13,7 @@ use crate::parser::{Expr, parse_released_definition};
 use crate::reference::{offset_rect, r1c1_rect};
 
 use super::criteria::{has_wildcard, wildcard_match};
-use super::{nth_int, nth_int_lifted, nth_number};
+use super::{nth_int, nth_int_lifted, nth_number, strip_ascii_prefix};
 
 /// VLOOKUP(value, table, col_index, [range_lookup]). range_lookup defaults to
 /// TRUE (approximate match on a first column sorted ascending).
@@ -82,7 +82,7 @@ fn over_written_list(
 
 /// whether `arg` is one value: a constant, one cell, or what operators and
 /// functions make of these value by value.
-fn one_value(arg: &Expr) -> bool {
+pub(crate) fn one_value(arg: &Expr) -> bool {
     match arg {
         Expr::Number(_)
         | Expr::Literal(_)
@@ -434,7 +434,7 @@ pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
     let area = match crate::eval::required_area(&args[0], ctx) {
         Ok(a) => a,
-        Err(error) => return err(error),
+        Err(error) => return picked_from_a_list(args, ctx).unwrap_or(err(error)),
     };
     let first = match nth_int_lifted(args, ctx, 1) {
         Ok(n) => n,
@@ -466,6 +466,41 @@ pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         Ok(value) => value,
         Err(error) => err(error),
     }
+}
+
+/// the value `INDEX` picks from a list in braces, whose size the formula tells. only
+/// with indexes that are a number, one cell or an operation on these, and give 1 or
+/// more; `None` for any other.
+fn picked_from_a_list(args: &[Expr], ctx: &EvalContext<'_>) -> Option<CellValue> {
+    let Expr::ArrayLiteral { cols, values } = &args[0] else {
+        return None;
+    };
+    if !args[1..].iter().all(crate::eval::single) {
+        return None;
+    }
+    let index = |arg: &Expr| {
+        let unsupported = ctx.unsupported_checkpoint();
+        match evaluate(arg, ctx) {
+            CellValue::Number { value } if value >= 1.0 => Some(value.trunc()),
+            _ => {
+                ctx.handle_unsupported_since(unsupported);
+                None
+            }
+        }
+    };
+    let (rows, cols) = (values.len().checked_div(*cols)?, *cols);
+    let first = index(&args[1])?;
+    let (row, col) = match args.get(2) {
+        Some(second) => (first, index(second)?),
+        None if rows == 1 => (1.0, first),
+        None if cols == 1 => (first, 1.0),
+        None => return None,
+    };
+    if row > rows as f64 || col > cols as f64 {
+        return Some(err(ErrorValue::Ref));
+    }
+    let picked = values.get((row as usize - 1) * cols + col as usize - 1)?;
+    Some(evaluate(picked, ctx))
 }
 
 /// `INDEX` used where a reference is expected: a zero or omitted index keeps
@@ -1107,6 +1142,46 @@ pub(crate) fn hyperlink(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// `formula` without the prefixes a file writes before the names of newer
+/// functions and before what `LET` and `LAMBDA` bind. texts, quoted sheet names
+/// and what stands in brackets keep theirs.
+fn without_storage_prefixes(formula: &str) -> String {
+    let mut shown = String::with_capacity(formula.len());
+    let (mut quote, mut brackets, mut inside_name) = (None, 0usize, false);
+    let mut rest = formula;
+    while let Some(ch) = rest.chars().next() {
+        if quote.is_none() && brackets == 0 && !inside_name {
+            let bare = strip_ascii_prefix(rest, "_xlpm.")
+                .unwrap_or_else(|| crate::array::strip_eta_prefixes(rest));
+            let named = bare.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '\\'));
+            if bare.len() < rest.len() && named {
+                rest = bare;
+                inside_name = true;
+                continue;
+            }
+        }
+        shown.push(ch);
+        rest = &rest[ch.len_utf8()..];
+        inside_name = ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\\');
+        match (quote, ch) {
+            (Some(open), _) if open == ch => quote = None,
+            (Some(_), _) => {}
+            // a `'` in brackets takes the next character as it is
+            (None, '\'') if brackets > 0 => {
+                let escaped = rest.chars().next();
+                shown.extend(escaped);
+                rest = &rest[escaped.map_or(0, char::len_utf8)..];
+            }
+            (None, '"') if brackets > 0 => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '[') => brackets += 1,
+            (None, ']') => brackets = brackets.saturating_sub(1),
+            _ => {}
+        }
+    }
+    shown
+}
+
 /// FORMULATEXT(reference): the formula the top-left cell of `reference` holds,
 /// as excel shows it — braced when the cell is an array formula. A cell with
 /// no formula is `#N/A`.
@@ -1121,6 +1196,7 @@ pub(crate) fn formulatext(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let Some(formula) = ctx.provider.formula(area.sheet, at).map(formula_source) else {
         return err(ErrorValue::NA);
     };
+    let formula = without_storage_prefixes(formula);
     let text = match ctx.provider.spill_range(area.sheet, at) {
         Some(_) => format!("{{={formula}}}"),
         None => format!("={formula}"),

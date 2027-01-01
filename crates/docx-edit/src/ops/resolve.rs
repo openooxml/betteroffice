@@ -51,7 +51,7 @@ use crate::ops::{
     After, Chunk, ChunkKind, SuggestionEnds, inherit_block_revisions, is_move_pair, remove_units,
     snapshot, snapshot_range,
 };
-use crate::queries::revision_parts;
+use crate::queries::{OMML, revision_parts};
 use crate::seed::SourceMetadata;
 use crate::structured::RevisionKind;
 use crate::structured::source::{InlineRecord, Provenance, Witness};
@@ -560,6 +560,22 @@ fn removes_chunk<T: ReadTxn>(
     active_stamp(chunk.attrs.get(attr_key).cloned(), filter).is_some()
         || matches!(&chunk.kind, ChunkKind::Pilcrow(map)
             if active_stamp(map_stamp(map, txn, ppr_key), filter).is_some())
+        || decided_equation(chunk, txn, mode, filter).is_some_and(|(left, _)| left.is_none())
+}
+
+/// What is left of the equation `chunk`, its XML and its words, with the changes inside it decided,
+/// and their numbers. `None` when it holds none of them.
+fn decided_equation<T: ReadTxn>(
+    chunk: &Chunk,
+    txn: &T,
+    mode: ResolveMode,
+    filter: Option<&str>,
+) -> Option<(Option<(String, String)>, Vec<String>)> {
+    let ChunkKind::Embed(Some(map)) = &chunk.kind else {
+        return None;
+    };
+    let omml = map_string(map, txn, OMML)?;
+    docx_parse::equation_changes::decided(&omml, mode == ResolveMode::Accept, filter)
 }
 
 fn raw_move_range(xml: &str) -> Option<(&'static str, &str, usize)> {
@@ -689,6 +705,7 @@ fn remove_breaks_beside(
 /// Returns the number of units physically removed inside `span`.
 #[allow(clippy::too_many_arguments)]
 fn resolve_story(
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
     source: Option<&SourceMetadata>,
     story_id: &str,
@@ -832,8 +849,8 @@ fn resolve_story(
                     continue;
                 }
                 for (ppr_key, attr_key, ppr_stamp, attr_stamp) in [
-                    (PPR_INS, INS, ppr_ins, attr_ins),
-                    (PPR_DEL, DEL, ppr_del, attr_del),
+                    (PPR_INS, INS, &ppr_ins, &attr_ins),
+                    (PPR_DEL, DEL, &ppr_del, &attr_del),
                 ] {
                     record(resolved, ppr_stamp.as_ref());
                     record(resolved, attr_stamp.as_ref());
@@ -844,23 +861,40 @@ fn resolve_story(
                         clear_attr(txn, story, chunk.start, 1, attr_key);
                     }
                 }
-                if join
-                    && Some(chunk.start) != final_pilcrow
-                    && let Some(revisions) = boundary_revisions
+                if join && Some(chunk.start) != final_pilcrow {
+                    if let Some(revisions) = boundary_revisions {
+                        inherit_block_revisions(txn, story, chunk.start, map, revisions);
+                    }
+                } else if join
+                    && chunks[..slot].last().is_none_or(|ahead| {
+                        matches!(ahead.kind, ChunkKind::Pilcrow(_)) || ahead.is_block_embed(txn)
+                    })
                 {
-                    inherit_block_revisions(txn, story, chunk.start, map, revisions);
+                    let change = match mode {
+                        ResolveMode::Accept => (true, ppr_del.as_ref()),
+                        ResolveMode::Reject => (false, ppr_ins.as_ref()),
+                    };
+                    crate::identity::went(doc, txn, map, change);
                 }
                 next_block_revisions = None;
             }
             ChunkKind::Text(_) | ChunkKind::Embed(_) => {
                 let ins = active_stamp(chunk.attrs.get(INS).cloned(), filter);
                 let del = active_stamp(chunk.attrs.get(DEL).cloned(), filter);
+                let equation = decided_equation(chunk, txn, mode, filter);
+                let (left, ids) = equation.unzip();
+                for id in ids.into_iter().flatten() {
+                    if !resolved.contains(&id) {
+                        resolved.push(id);
+                    }
+                }
                 // A unit carrying BOTH stamps is removed in either mode: the
                 // remove class wins over the keep class on the same content.
                 let remove = match mode {
                     ResolveMode::Accept => del.is_some(),
                     ResolveMode::Reject => ins.is_some(),
-                } || breaks.embeds.contains(&chunk.start);
+                } || breaks.embeds.contains(&chunk.start)
+                    || left == Some(None);
                 if remove {
                     resolve_run_property_changes(&chunk.attrs, mode, filter, resolved);
                     match mode {
@@ -913,6 +947,12 @@ fn resolve_story(
                                 map.insert(txn, "content", updated);
                             }
                         }
+                    }
+                    if let ChunkKind::Embed(Some(map)) = &chunk.kind
+                        && let Some(Some((omml, text))) = left
+                    {
+                        map.insert(txn, OMML, omml);
+                        map.insert(txn, "plainText", text);
                     }
                     match mode {
                         ResolveMode::Accept if ins.is_some() => {
@@ -1011,6 +1051,7 @@ impl EditingDoc {
                 });
                 let (start, end) = (range.start - before, end - before);
                 let removed = resolve_story(
+                    self,
                     &mut txn,
                     metadata.as_deref(),
                     &range.story,
@@ -1071,6 +1112,7 @@ impl EditingDoc {
                         &mut resolved,
                     )?;
                     resolve_story(
+                        self,
                         &mut txn,
                         metadata.as_deref(),
                         story_id,

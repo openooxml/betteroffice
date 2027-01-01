@@ -1,6 +1,6 @@
 mod drawing;
 pub mod language;
-mod lower;
+pub(super) mod lower;
 mod properties;
 mod text;
 mod verify;
@@ -51,6 +51,8 @@ pub(crate) struct PatchContext {
     pub part: String,
     pub namespaces: BTreeMap<String, String>,
     pub package_depth: usize,
+    /// Whether this is a header that still has the picture watermark its source shows.
+    pub keeps_picture: bool,
 }
 
 impl PatchContext {
@@ -60,6 +62,7 @@ impl PatchContext {
             part: "word/document.xml".to_owned(),
             namespaces: BTreeMap::from([("w".to_owned(), lower::WORD.to_owned())]),
             package_depth: 0,
+            keeps_picture: false,
         }
     }
 }
@@ -127,6 +130,7 @@ impl NamespaceScopes {
             part: part.to_owned(),
             namespaces,
             package_depth: 0,
+            keeps_picture: false,
         }
     }
 
@@ -385,6 +389,11 @@ fn patch_inner(
             PatchErrorCode::SeedMismatch,
             "source units differ from seed",
         ));
+    }
+    if !patch.atom_edits.is_empty() {
+        let (source, patch) =
+            drawing::apply_atom_edits(source, &lowered, patch, context.package_depth)?;
+        return patch_inner(&source, &patch, context, preview);
     }
     verify::markers(
         source,
@@ -764,7 +773,7 @@ fn attr_deltas(before: &Attrs, after: &Attrs) -> Vec<AttrDeltaV1> {
 }
 
 fn apply_bytes(source: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<String, Failure> {
-    edits.sort_by_key(|(span, _)| (span.start, span.end));
+    crate::sort::sort_by_key(&mut edits, &|(span, _)| (span.start, span.end));
     let mut output = String::new();
     let mut cursor = 0;
     for (span, replacement) in edits {

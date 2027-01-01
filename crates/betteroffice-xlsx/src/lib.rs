@@ -21,12 +21,15 @@ mod font;
 mod fonts_used;
 mod formula_language;
 mod move_range;
+#[cfg(feature = "pdf")]
+mod pdf;
 mod sha256;
 mod sheet_json;
 #[cfg_attr(not(test), allow(dead_code))]
 mod snapshot;
 mod sorted_json;
 mod structured;
+mod table_rows;
 mod types;
 mod workbook;
 
@@ -42,6 +45,11 @@ pub use conditional::{
     FrameClock,
 };
 pub use error::Error;
+#[cfg(feature = "pdf")]
+#[doc(hidden)]
+pub use pdf::pdf_warning_kind_name;
+#[cfg(feature = "pdf")]
+pub use pdf::{PdfExport, PdfOptions, PdfWarning, PdfWarningKind};
 pub use snapshot::{
     HydratedWorkbook, SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult,
     WorkbookSnapshotBuilder, WorkbookSnapshotEncoder,
@@ -124,7 +132,7 @@ pub use xlsx_ops::{
 pub use xlsx_parse::translate_formula;
 pub use xlsx_render::{
     Align, ChartA11yAttrs, ChartRegion, ChartResize, DisplayList, DrawCmd, GridGeometry, GridMeta,
-    HyperlinkRegion, ImageCrop, PathStroke, PrintMetrics, Rect, RenderError, Viewport,
+    HyperlinkRegion, ImageCrop, ImageTurn, PathStroke, PrintMetrics, Rect, RenderError, Viewport,
     resolve_chart_anchor, viewport_for_range, viewport_for_used_range,
     viewport_for_used_range_within,
 };
