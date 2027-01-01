@@ -54,7 +54,9 @@ pub use paragraph::{
     serialize_paragraph_formatting, synthesize_sdt_properties,
 };
 #[doc(hidden)]
-pub use paragraph_ids::{S13EditedLines, S13StayedRun, S13StayedUnits, S13WrittenParagraph};
+pub use paragraph_ids::{
+    S13EditedLines, S13StayedRun, S13StayedUnits, S13ToldBreaks, S13WrittenParagraph,
+};
 pub use paragraph_ids::{
     S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SpliceAnchor, S13SplicedPart, S13TablePatch,
 };
@@ -89,7 +91,7 @@ pub use s13::{
 pub use sdt::{serialize_block_content, serialize_block_sdt};
 pub use section::serialize_section_properties;
 #[doc(hidden)]
-pub use splice::{holds_break, holds_counted_marks};
+pub use splice::{LineBreak, breaks_of_line, holds_break, holds_counted_marks};
 pub use table::{
     serialize_table, serialize_table_cell, serialize_table_cell_formatting,
     serialize_table_formatting, serialize_table_row, serialize_table_row_formatting,

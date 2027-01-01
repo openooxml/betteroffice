@@ -452,6 +452,7 @@ impl Scalar for docx_parse::serializer::S13PageNumbers {}
 impl Scalar for docx_parse::serializer::S13StayedUnits {}
 impl Scalar for docx_parse::serializer::S13EditedLines {}
 impl Scalar for docx_parse::serializer::FieldOrigins {}
+impl Scalar for docx_parse::serializer::S13ToldBreaks {}
 /// A part as it was opened, whose numbers the written one does not take.
 impl Scalar for (String, Option<String>) {}
 
@@ -1852,7 +1853,7 @@ record!(docx_parse::serializer::S13SplicedPart {
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",
-} skip { paragraphs, changed, removed, format_only, stayed });
+} skip { paragraphs, changed, removed, format_only, stayed, breaks });
 
 record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,

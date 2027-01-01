@@ -238,6 +238,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
             table_patches: part.table_patches,
             format_only: part.format_only,
             stayed: part.stayed,
+            breaks: part.breaks,
         };
         Self {
             removed_comment_ids: Vec::new(),
@@ -423,8 +424,8 @@ impl EditingDoc {
         result
     }
 
-    /// Whether the plan writes a line from the model for a like field it took over. A save that
-    /// cannot write such a line copies it.
+    /// Whether the plan writes a line from the model for a like field it took over, or says where a
+    /// break belongs. A save that cannot write such a line copies it.
     #[doc(hidden)]
     pub fn tells_like_fields(&self) -> bool {
         let plan = |like_fields| {
