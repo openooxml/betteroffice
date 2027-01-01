@@ -307,7 +307,7 @@ pub(super) fn name(sheet: &Sheet, pictures: &mut [SheetPicture], editable: bool)
         picture.handle = picture_id(sheet, picture).map(|id| PictureHandle {
             id,
             movable,
-            resizable: movable && !is_turned(picture),
+            resizable: movable && !is_askew(picture),
         });
     }
 }
@@ -318,8 +318,11 @@ fn is_pinned(anchor: &ChartAnchor) -> bool {
     matches!(anchor, ChartAnchor::Absolute { .. })
 }
 
-fn is_turned(picture: &SheetPicture) -> bool {
-    matches!(picture.content, PictureContent::Image { turn, .. } if !turn.is_none())
+/// Whether the sides of a picture are not those of the box its anchor gives: mirrored and turned
+/// by quarters they are.
+fn is_askew(picture: &SheetPicture) -> bool {
+    const QUARTER: u32 = 90 * 60_000;
+    matches!(picture.content, PictureContent::Image { turn, .. } if turn.rotation % QUARTER != 0)
 }
 
 type PictureInfo = (String, Option<String>, Option<String>, bool);
@@ -595,7 +598,7 @@ impl Workbook {
             return Err(invalid(SEPARATE));
         }
         if let Op::SetPictureAnchor { to, .. } = op
-            && is_turned(&held)
+            && is_askew(&held)
         {
             let geometry = GridGeometry::new(sheet_ref, &model.styles);
             let rect = |anchor| {
@@ -605,7 +608,7 @@ impl Workbook {
             };
             let (before, after) = (rect(*from)?, rect(*to)?);
             if (before.w - after.w).abs() >= 0.5 || (before.h - after.h).abs() >= 0.5 {
-                return Err(invalid("A rotated or flipped picture cannot be resized."));
+                return Err(invalid("A picture turned by this angle cannot be resized."));
             }
         }
         Ok(())

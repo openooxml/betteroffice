@@ -831,7 +831,7 @@ Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
         )));
         let regions: Vec<_> = deferred.pictures.iter().collect();
         let can: Vec<_> = regions.iter().map(|r| (r.movable, r.resizable)).collect();
-        assert_eq!(can, [(false, false), (true, false)]);
+        assert_eq!(can, [(false, false), (true, true)]);
         assert_eq!(regions[1].label, "Our logo");
         assert!(regions[0].order < regions[1].order);
         assert_eq!(deferred, present.display_list(&viewport).unwrap());

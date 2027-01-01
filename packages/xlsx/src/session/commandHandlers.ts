@@ -646,7 +646,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
       case 'The picture must have a positive size and fit on the worksheet.':
       case 'Use an intact PNG or JPEG with a matching content type.':
       case 'Use a picture description of at most 32,767 characters without control characters.':
-      case 'A rotated or flipped picture cannot be resized.':
+      case 'A picture turned by this angle cannot be resized.':
       case 'Edit rows or columns first, then this picture in a separate step.':
       case 'The picture position is outside the stacking order.':
       case 'A new picture needs a one-cell anchor.':
