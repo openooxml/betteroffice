@@ -79,3 +79,35 @@ for (const shared of [false, true]) for (const [place, body] of [['a line', word
       expect(session.storySegments(story).map((segment) => segment.kind === 'text' ? segment.text : '').join('')).toBe(text);
     }
   }, 30_000);
+
+// Words Ada inserted around an equation that a shared document does not show. What is put beside it is no reason to lose or move it.
+const UNSEEN = `<w:p>${run('See ')}<w:ins w:id="7" w:author="Ada" w:date="2026-01-01T00:00:00Z">${run('new ')}${inline(r('kept'))}${run(' words')}</w:ins>${run(' first.')}</w:p><w:p>${run('Last')}</w:p>`;
+const PUT = {
+  equation: (session: ResidentEngineSession, range: Parameters<ResidentEngineSession['insertEquation']>[0], by?: typeof ADA) => session.insertEquation(range, inline(r('put')), by),
+  shape: (session: ResidentEngineSession, range: Parameters<ResidentEngineSession['insertShape']>[0], by?: typeof ADA) => session.insertShape(range, { preset: 'rect', width: 914400, height: 457200 }, by),
+};
+/** The lines of a file: `*` for what was put there, `+*` where it is suggested, and what is inserted in parentheses. */
+const drawn = (bytes: Uint8Array) => new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']).replace(/^.*?<w:body>/s, '')
+  .replace(/<m:oMath\b(?:(?!<\/m:oMath>).)*put(?:(?!<\/m:oMath>).)*<\/m:oMath>/gs, (omml) => omml.includes('<w:ins ') ? '+*' : '*')
+  .replace(/<mc:AlternateContent>.*?<\/mc:AlternateContent>|<w:drawing>.*?<\/w:drawing>/gs, '*')
+  .replace(/<w:ins [^>]*>(?:<w:r>)?\*(?:<\/w:r>)?<\/w:ins>/g, '+*')
+  .replace(/<w:ins [^>]*[^/]>/g, '(').replace(/<\/w:ins>/g, ')').replace(/<\/w:p>/g, '|').replace(/<[^>]*>/g, '').replaceAll(')(', '');
+const BESIDE: [name: string, from: number, to: number, then: (session: ResidentEngineSession, at: (offset: number) => { story: string; paraId: string; offset: number }) => void][] = [
+  ['at its place', 8, 8, () => {}],
+  ['over the words in front of it', 4, 8, () => {}],
+  ['at its place, with a letter typed on both sides', 8, 8, (session, at) => { session.insertText(at(9), 'z'); session.insertText(at(8), 'y'); }],
+  ['at its place, with the line broken in front', 8, 8, (session, at) => { session.splitParagraph(at(8)); }],
+  ['at its place, with the line broken behind', 8, 8, (session, at) => { session.splitParagraph(at(9)); }],
+];
+for (const by of [undefined, { name: 'Ben', date: '2026-02-01T00:00:00Z' }]) for (const [name, from, to, then] of BESIDE) for (const full of [false, true]) test(`an equation ${by ? 'suggested' : 'put'} ${name} leaves an equation nobody is shown as a shape there does, ${full ? 'saved whole' : 'saved'}`, async () => {
+  const lines = async (put: keyof typeof PUT) => {
+    const { session, save } = await opened(makeDocx(UNSEEN), true), { paraId } = session.paragraphs('body')[0]!;
+    const at = (offset: number) => ({ story: 'body', paraId, offset });
+    PUT[put](session, { story: 'body', start: at(from), end: at(to) }, by);
+    then(session, at);
+    return drawn(await save(full));
+  };
+  const [equation, shape] = [await lines('equation'), await lines('shape')];
+  expect(equation).toBe(shape);
+  expect(equation.match(/\*/g)).toHaveLength(1);
+}, 30_000);
