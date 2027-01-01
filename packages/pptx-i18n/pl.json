@@ -134,6 +134,7 @@
     "stoppedErrorDescription": "Edycja jest niedostępna. Pobierz odzyskaną prezentację, aby zachować zmiany.",
     "loadError": "Nie udało się załadować edytora",
     "loadErrorDescription": "Sprawdź połączenie, a następnie odśwież stronę.",
+    "browserTooOld": "Ta przeglądarka jest zbyt stara dla edytora.",
     "failedToSave": "Nie udało się zapisać prezentacji. Zmiany nadal tu są.",
     "reloadPage": "Odśwież stronę",
     "showDetails": "Pokaż szczegóły",

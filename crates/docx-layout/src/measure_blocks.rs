@@ -6043,6 +6043,32 @@ mod tests {
     }
 
     #[test]
+    fn a_marked_label_without_fonts_leaves_its_line_the_room_it_had() {
+        let lines = |label: &str| {
+            let mut paragraph: ParagraphBlock = serde_json::from_value(json!({
+                "id": "label",
+                "runs": [{"kind": "text", "text": "ab", "fontSize": 12}],
+                "attrs": {
+                    "listMarker": label, "listMarkerFontSize": 12,
+                    "listMarkerSuffix": "nothing", "defaultFontSize": 12
+                }
+            }))
+            .unwrap();
+            crate::label_mark::mark_label(&mut paragraph);
+            let marked = paragraph
+                .attrs
+                .as_ref()
+                .unwrap()
+                .list_marker_drawn
+                .is_some();
+            let extent = wrapped_synthetic_paragraph_extent(&paragraph, 72.0);
+            (marked, extent.lines.len())
+        };
+        assert_eq!(lines("א1"), (true, 1));
+        assert_eq!(lines("א1."), (true, 2));
+    }
+
+    #[test]
     fn nonbreaking_hyphen_keeps_native_paragraph_measurement() {
         let fonts = crate::MeasureFonts::default();
         let _fonts = fonts.enter();

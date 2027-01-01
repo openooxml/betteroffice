@@ -37,6 +37,7 @@ import {
 } from './methods';
 import {
   WORKBOOK_INTERNAL_SESSION_METHODS,
+  stampPictureOp,
   workbookSessionInternals,
   type WorkbookInternalSessionMethods,
   type WorkbookReplayEnvelope,
@@ -52,7 +53,7 @@ import { createWorkbookEditSession, type WorkbookEditSession } from './editSessi
 import { runAfterEditsUntilPosted } from './postedReads';
 import { type AsyncReplicaAdapter } from '../collaboration/asyncReplica';
 import { sampleCalculationContext } from './calculationClock';
-import { createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
+import { copyPicturePayload, createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
 import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import { workbookCollaborationClientLoader } from './collaborationLoader';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
@@ -516,7 +517,7 @@ export async function createWorkbookSession(
   }
   const edits: WorkbookEditSession = createWorkbookEditSession({ identity: commandIdentity,
     onAdmit: recovery ? (input) => recovery.admit(input) : undefined,
-    normalizePayload: recovery ? (payload) => recovery.normalizePayload(payload) : undefined,
+    normalizePayload: recovery?.normalizePayload,
     connection: {
       initial: { session: commandIdentity.session, incarnation: 1, epoch: basis.epoch,
         throughSeq: 0, version: 0, engineVersion: basis.version, outcomes: [],
@@ -526,13 +527,19 @@ export async function createWorkbookSession(
           payload: initialPaint.frame } } : {}) },
       client: {
         call: { edit: async (input) => {
-          const compatibility = input.payload.compatibility;
+          const { compatibility, payload } = input.payload;
+          const picture = input.kind === 'addPicture' ? copyPicturePayload(payload) : undefined;
           if (!compatibility || compatibility.kind === 'applyUpdate' || compatibility.kind === 'collabPipe') {
-            const payload = input.payload.payload;
+            if (picture) {
+              const edit = { ...input, payload: { ...input.payload, payload: picture.payload } };
+              return decodeAck(await client.callWithTransfer('edit', [edit], [picture.buffer]));
+            }
             const transfer = input.kind === 'collabPipe' && 'ops' in payload ? pipeOpBuffers(payload.ops) : [];
             return decodeAck(await client.callWithTransfer('edit', [input], transfer));
           }
-          const reply = await client.call.command(compatibility);
+          const reply = picture ? await client.callWithTransfer('command',
+            [{ ...compatibility, payload: picture.payload } as WorkbookCommand], [picture.buffer])
+            : await client.call.command(compatibility);
           if (!reply.shared) throw new Error('Workbook command omitted shared acknowledgement');
           return decodeAck(reply.shared);
         },
@@ -769,7 +776,10 @@ export async function createWorkbookSession(
       }
       return (await client.call.cellInputs(sheet, `${column}${row + 1}`)).cells[0]?.[0]?.input ?? '';
     } : undefined,
-    preview: source ? async (viewport, sheet, ops) => decodeFrame(await client.call.preview(viewport, sheet, ops)) : undefined,
+    preview: source ? async (viewport, sheet, ops) => {
+      if (ops.some((op) => op.method === 'addPicture')) throw new TypeError('A picture has no preview before it is inserted');
+      return decodeFrame(await client.call.preview(viewport, sheet, ops.map(stampPictureOp)));
+    } : undefined,
     readProposals: () => edits.runAfterEdits(() => client.call.readProposals()),
     get initialCalculation() { return source?.initialCalculation; },
   });

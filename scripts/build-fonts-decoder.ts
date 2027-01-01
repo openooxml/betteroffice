@@ -28,7 +28,13 @@ const build = spawnSync(
     '-C',
     'link-arg=--max-memory=1073741824',
   ],
-  { cwd: root, stdio: 'inherit' },
+  {
+    cwd: root,
+    stdio: 'inherit',
+    // Without the SIMD of the engines (.cargo/config.toml): the fonts package runs on its own
+    // in browsers that have none, and wasm-opt below refuses a module that uses it.
+    env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: '-Ctarget-feature=-simd128' },
+  },
 );
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status ?? 1);

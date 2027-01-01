@@ -240,6 +240,7 @@
     "recoveryFailed": "Den gendannede projektmappe kunne ikke downloades. Prøv igen.",
     "loadError": "Editoren kunne ikke indlæses",
     "loadErrorDescription": "Kontrollér din forbindelse, og genindlæs derefter siden.",
+    "browserTooOld": "Denne browser er for gammel til editoren.",
     "failedToSave": "Projektmappen kunne ikke gemmes. Dine ændringer er her stadig.",
     "slowSave": "Det tager længere tid end normalt at gemme.",
     "reloadPage": "Genindlæs siden",

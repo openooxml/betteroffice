@@ -240,6 +240,7 @@
     "recoveryFailed": "Die wiederhergestellte Arbeitsmappe konnte nicht heruntergeladen werden. Versuchen Sie es noch einmal.",
     "loadError": "Der Editor konnte nicht geladen werden",
     "loadErrorDescription": "Überprüfen Sie Ihre Verbindung und laden Sie die Seite neu.",
+    "browserTooOld": "Dieser Browser ist zu alt für den Editor.",
     "failedToSave": "Die Arbeitsmappe konnte nicht gespeichert werden. Ihre Änderungen sind noch da.",
     "slowSave": "Das Speichern dauert länger als gewöhnlich.",
     "reloadPage": "Seite neu laden",

@@ -729,6 +729,47 @@ impl XlsxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn pictures_json(&self, env: Env, sheet: u32) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .pictures_json(sheet)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn add_picture_json(&self, env: Env, args: String, bytes: Uint8Array) -> Result<String> {
+        let bytes = bytes.to_vec();
+        let _call = EngineCall::new(env);
+        self.document_mut(env)?
+            .add_picture_json(&args, &bytes)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn move_picture_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document_mut(env)?
+            .move_picture_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn resize_picture_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document_mut(env)?
+            .resize_picture_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn remove_picture_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document_mut(env)?
+            .remove_picture_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn move_chart_json(&self, env: Env, args: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document_mut(env)?
