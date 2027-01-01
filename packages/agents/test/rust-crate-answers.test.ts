@@ -54,7 +54,9 @@ for (const [format, name] of files) {
         if (key === 'structure' && value) return '…';
         if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, told(one, key, value)]));
         if (value == null || key === 'nextCursor' || key === 'bytes') return value && '…';
-        const named = own[format].includes(key) || key === 'id' && 'status' in within;
+        // The ID of a comment made here; one of the file ends with its ID there.
+        const made = typeof value === 'string' && /^comment:\d+:\d+$/u.test(value);
+        const named = made || own[format].includes(key) || key === 'id' && 'status' in within;
         if (!named || typeof value === 'string' && given.includes(JSON.stringify(value))) {
           return typeof value === 'string' && value.startsWith('…') ? `…${value}` : value;
         }

@@ -425,6 +425,11 @@ fn the_examples_for_powerpoint_work() {
     each(schemas, "comments", |options: CommentOptions| {
         assert_eq!(file.comments(&options).unwrap().total, 0);
     });
+    each(schemas, "addComment", |request: pptx::NewComment| {
+        let mut file = open_pptx(&deck()).unwrap();
+        file.add_comment(&request).unwrap();
+        assert_eq!(file.comments(&Default::default()).unwrap().total, 1);
+    });
     each(schemas, "outline", |options: pptx::OutlineOptions| {
         file.outline(&options).unwrap();
     });

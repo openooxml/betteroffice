@@ -159,6 +159,7 @@ fn pptx_requests() -> Requests {
         ),
         ("dryRun", steps.schema()),
         ("comments", ask!(CommentOptions).schema()),
+        ("addComment", ask!(pptx::NewComment).schema()),
         ("compare", ask!(CompareOptions).schema()),
         ("outline", ask!(pptx::OutlineOptions).schema()),
         ("list", ask!(pptx::ListOptions).schema()),
