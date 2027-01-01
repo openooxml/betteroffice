@@ -43,6 +43,7 @@
   "e2e/browser/plugin-host/docx-collab-bench.browser.ts": 0,
   "e2e/browser/plugin-host/docx-file-prop.browser.ts": 4,
   "e2e/browser/plugin-host/docx-loading.browser.ts": 7,
+  "e2e/browser/plugin-host/docx-lost-worker-shared.browser.ts": 40,
   "e2e/browser/plugin-host/docx-peerless-collab.browser.ts": 68,
   "e2e/browser/plugin-host/docx-peerless-proposals.browser.ts": 16,
   "e2e/browser/plugin-host/docx-plugins.browser.ts": 135,

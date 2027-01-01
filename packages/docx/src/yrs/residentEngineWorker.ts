@@ -97,7 +97,8 @@ import { readCommentInsertionRange } from './residentCommentProjection';
 import { partMetadata } from './residentParts';
 import { readControlHandles } from './residentControls';
 import { readResidentProperties } from './residentProperties';
-import { readResidentFrameGeometry, readResidentCellSelectionRects, resetResidentObjectHandles, selectsImage } from './residentObjectGeometry';
+import { readResidentFrameGeometry, readResidentCellSelectionRects, selectsImage } from './residentObjectGeometry';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { cellSelectionHeadPosition, readCellSelection, rootOf, shownStory } from './residentCommandTableSelection';
 import {
   resolveBookmarkPosition,
@@ -156,6 +157,8 @@ let hostEditModule = nextHostEditModule();
 let session: ResidentEngineSession | null = null;
 let collaboration: ReturnType<typeof createResidentCollaboration> | null = null;
 let commandHost: DocxCommandHost | null = null;
+/** The saves that wrote into the document, marking paragraph ids as saved. */
+let writingSaves = 0;
 const deferredSelectionFrames = new WeakSet<DocxCommandAck>();
 let releaseCommandHost: (() => void) | null = null;
 let commandQueries: ((frame: RetainedFrame, version: string) => ReturnType<typeof createDisplayListQueries>) | null = null;
@@ -256,6 +259,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   if (!commandHooksFactory) throw new Error('Worker command hooks are not installed');
   releaseCommandHost?.();
   releaseCommandHost = null;
+  writingSaves = 0;
   const engine = session;
   if (init.rasterScale !== undefined) setCommandRasterScale(init.rasterScale);
   init.layoutInput = resolveLayoutReservationInput(engine, init.layoutInput, true);
@@ -421,7 +425,6 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     return caret && caret.height > 0 && caret.pageIndex < limit && frame.pages[caret.pageIndex] &&
       !frame.pages[caret.pageIndex]!.page.unbuilt ? caret.pageIndex : undefined;
   };
-  resetResidentObjectHandles(engine);
   const baseHooks = commandHooksFactory(engine, init, {
     getLayoutReservations() {
       return (JSON.parse(init.layoutInput) as { renderEnv?: YrsRenderEnv }).renderEnv?.reservations ?? null;
@@ -564,7 +567,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     causes: new Set(['other']), pages: new Set<number>(), updates: [], layoutPreviewVersion, layoutStale: init.recoveryState !== undefined,
   };
   const wrapped = collaboration?.wrap(baseHooks) ?? baseHooks;
-  const hooks = { ...wrapped, ...(wrapped.recoveryState ? {
+  const hooks = { ...wrapped, ...(wrapped.end ? { end: () => ({ ...wrapped.end!(), saves: writingSaves }) } : {}), ...(wrapped.recoveryState ? {
     recoveryState: () => ({
       ...wrapped.recoveryState!(),
       comments: engine.commentRecoveryState?.(),
@@ -1146,7 +1149,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         for (const page of stagedPages) pendingOffscreenPageIds.delete(page.pageId);
         const shown: ReturnType<typeof presentLayout> = init.provisionalPages === undefined ? {} : presentLayout();
         const selected = hooks.selection();
-        const cells = readCellSelection(engine);
+        const held = readCellSelection(engine);
+        // Rows that somebody else sorts can leave the caret outside the cells: the commands then take its cell alone.
+        const cells = held && selected && !cellSelectionContainsCaret(engine, held, selected.focus.story) ? null : held;
         const cellsShown = !shown.layoutProvisional && (!cells || !selected ||
           (rootOf(cells.anchor.story) === 'body' && rootOf(selected.focus.story) === 'body') ||
           hooks.editState().tableContext?.hasMultiCellSelection);
@@ -1983,7 +1988,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     try {
       const pinned = source.collaboration;
       const reseeded = pinned?.clientClock !== undefined && pinned.initialUpdate === undefined;
-      opening = await createResidentEngineSession(source.heapLimitBytes, reseeded ? undefined : pinned?.clientId);
+      opening = await createResidentEngineSession(source.heapLimitBytes, reseeded ? undefined : pinned?.clientId ?? source.clientId);
       let opened = adoptResidentSource(opening, source);
       if (opened && !reseeded && pinned?.clientClock !== undefined &&
         stateVectorClock(opening.encodeStateVector(), opening.clientId) < pinned.clientClock) {
@@ -2247,6 +2252,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         ...(keptUnchanged || structureDropped ? { saveReport: { keptUnchanged, structureDropped } } : {}),
       };
       if (commandHost && answer.version !== before) {
+        writingSaves += 1;
         // Identities the save assigned change the document as a remote update would; the answer waits for their frame.
         noteDocumentChange();
         fontRequirements = null;

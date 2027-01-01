@@ -356,6 +356,12 @@
         "center": "中央揃え",
         "right": "右揃え"
       },
+      "indentFromLeft": "左端からのインデント",
+      "indentRange": "インデントは {min}～{max} twips の範囲で入力してください。",
+      "altText": {
+        "title": "タイトル",
+        "description": "説明"
+      },
       "rowHeight": "行の高さ",
       "heightRules": {
         "atLeast": "最小値",
@@ -363,6 +369,25 @@
       },
       "allowRowBreak": "行の途中で改ページする",
       "columnWidth": "列の幅"
+    },
+    "tableSort": {
+      "title": "表の並べ替え",
+      "sortBy": "最優先されるキー",
+      "thenBy": "次に優先されるキー",
+      "none": "(なし)",
+      "column": "列 {number}",
+      "type": "種類",
+      "types": {
+        "automatic": "自動",
+        "text": "文字列",
+        "number": "数値",
+        "date": "日付"
+      },
+      "order": "順序",
+      "ascending": "昇順",
+      "descending": "降順",
+      "headerRow": "先頭行は見出し",
+      "selectedRows": "選択した行のみ"
     },
     "footnoteProperties": {
       "title": "脚注と文末脚注のプロパティ",
@@ -608,10 +633,12 @@
     "failedToLoad": "このドキュメントを開けませんでした",
     "failedToLoadDescription": "ファイルが破損しているか、このエディターでまだ読み取れないものが使われている可能性があります。",
     "recoveryFailedDescription": "エディターが停止し、直前の変更を復元できませんでした。ファイル自体は破損していません。",
+    "changesNotRestored": "エディターが再起動しました。直前の変更の一部を復元できませんでした。",
     "failedToLoadDamaged": "ファイルが破損しているか、完全な Word 文書ではありません。",
     "failedToLoadUnsupported": "この文書には、このエディターでまだ読み取れない内容が含まれています。",
     "editorUnavailable": "エディターを読み込めませんでした",
     "editorUnavailableDescription": "接続を確認してから、ページを再読み込みしてください。",
+    "browserTooOld": "このブラウザーは古すぎるため、エディターを使用できません。",
     "reloadPage": "ページの再読み込み",
     "unableToParse": "ドキュメントを解析できません",
     "somethingWentWrong": "問題が発生しました",
@@ -648,6 +675,11 @@
     "selectTable": "表全体を選択",
     "mergeCells": "セルを結合する",
     "splitCell": "セルの分割",
+    "sort": {
+      "ascending": "昇順に並べ替え",
+      "descending": "降順に並べ替え",
+      "more": "並べ替え…"
+    },
     "editingTools": "表の編集ツール",
     "label": "表:",
     "cellFillColor": "セルの塗りつぶしの色",
@@ -887,6 +919,14 @@
       "cannotSplitCell": "このセルは分割できません。",
       "lastRow": "表には少なくとも 1 行必要です。",
       "lastColumn": "表には少なくとも 1 列必要です。",
+      "mergedCells": "表に結合されたセルがあります。先に分割してください。",
+      "pendingRevisions": "表に変更履歴があります。先に承諾または元に戻してください。",
+      "tooFewRows": "並べ替えるには、見出し以外に 2 行以上必要です。",
+      "rangeAcrossRows": "ブックマーク、コメント、フィールド、または編集許可が複数の行にまたがっています。",
+      "notANumber": "数値として読み取れない値があります。",
+      "ambiguousNumber": "1,250 のように、千の位の区切りか小数か判断できない数値があります。千の位は区切り記号なしで入力してください。",
+      "notADate": "日付として読み取れない値があります。",
+      "mixedUnits": "値の単位または通貨が異なります。",
       "revisionRequired": "変更履歴の中にカーソルを置いてください。",
       "revisionNotFound": "その変更履歴は現在存在しません。",
       "noRevisions": "ドキュメントに変更履歴はありません。",

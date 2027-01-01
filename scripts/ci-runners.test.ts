@@ -497,7 +497,7 @@ exit 2`,
     const { job: xlsxWasm } = jobs.find(({ name }) => name === 'ci.yml rust-features-xlsx-wasm')!;
     const { job: gate } = jobs.find(({ name }) => name === 'ci.yml rust-gate')!;
     expect(rust.name).toBe('Rust tests');
-    expect(rust['timeout-minutes']).toBe(60);
+    expect(rust['timeout-minutes']).toBe(75);
     expect(integration.name).toBe('Rust integration tests');
     expect(integration['timeout-minutes']).toBe(75);
     expect(features.name).toBe('Rust optional features');
@@ -668,6 +668,7 @@ exit 2`,
       'cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::',
       'cargo test -p betteroffice-docx-layout --no-default-features --test without_base_latin',
       'cargo test -p betteroffice-docx-layout --features base-latin --test base_latin',
+      'cargo test -p betteroffice-docx-layout --features wasm-query,test-support',
       'cargo test -p betteroffice-docx-edit --features base-latin --test base_latin',
       'cargo test -p betteroffice-fonts --features build',
       'cargo test -p betteroffice-fonts --features woff2',

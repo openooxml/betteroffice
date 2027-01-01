@@ -4,7 +4,9 @@ import { createRoot } from 'react-dom/client';
 import JSZip from 'jszip';
 import { EditorToolbar, XlsxEditor, defineXlsxPlugin, type XlsxAsyncEditorApi, type XlsxPluginContext, type XlsxPluginSelection, type XlsxWorkerEditorApi } from '@betteroffice/xlsx-react';
 import { editableWorkbookSessionBackend } from '../../../packages/xlsx-react/src/worker/useEditableSessionWorkbook';
-import { cellRect, openWorkbookSession, rangeRect, type WorkbookFrame, type WorkbookSession } from '@betteroffice/xlsx';
+import {
+  cellRect, openWorkbookSession, rangeRect, workbookSessionRecovery, type WorkbookFrame, type WorkbookSession,
+} from '@betteroffice/xlsx';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
 import {
   CollaborationProvider,
@@ -573,6 +575,10 @@ window.__xlsxWorkerEditor = {
       );
     },
     workerCount: () => workers.length,
+    checkpoint(index = 0) {
+      const { throughSeq = 0, retainedCommands = 0 } = workbookSessionRecovery.get(slots[index]?.session ?? activeSession!) ?? {};
+      return { throughSeq, retainedCommands };
+    },
     async saveAndReopen() {
       savedBytes = null;
       const result = await peerlessApi!.commands.execute('save', null);

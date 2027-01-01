@@ -4,6 +4,7 @@ import { en } from '@betteroffice/docx-i18n/en';
 import type { LocaleStrings } from '@betteroffice/docx-i18n';
 import { WASM32_MEMORY_LIMIT_BYTES, type DocxEditRequest, type DocxEditResult, type ResidentEngineWorkerClient, type ResidentEngineWorkerFrame,
   type DocxFontEnvironment, type DocxFontEnvironmentEvent, type WasmModuleMemory } from '@betteroffice/docx/yrs';
+import { resolvedLocale } from '../../../i18n/LocaleContext';
 import { computeSplitDialogDefaults, resolveColorToHex } from '@betteroffice/docx/utils';
 import type { YrsCellBorders } from '@betteroffice/docx/yrs';
 import { getBuiltinTableStyle } from '../../ui/TableStyleGallery';
@@ -21,7 +22,7 @@ import type { DocxCommandArgs, DocxCommandId, DocxCommandResult, DocxImageTransf
 import type { DocxCommentInsertion, DocxDocumentChange, DocxEditorProps, DocxEditorRef, DocxEditorSaveInfo } from '../../DocxEditor';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { paintedRowHeight } from './tableResize';
-import type { TableSizeChange, TableSizes } from '../../dialogs/TablePropertiesDialog';
+import type { TableProperties, TableSizeChange, TableSizes } from '../../dialogs/TablePropertiesDialog';
 import { geometryMatchesDocument, type PeerlessViewSnapshot } from './viewStore';
 import { sameShellView } from './shellSnapshot';
 import { readWorkerSelection } from './clipboard';
@@ -120,11 +121,12 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   pickImage?(insert: (image: Readonly<Record<string, unknown>>) => Promise<DocxCommandResult>): void;
   openSplitCell?(defaults: { initialRows: number; initialCols: number; minRows: number; minCols: number },
     apply: (rows: number, columns: number) => Promise<DocxCommandResult>): void;
-  openTableProperties?(initialProps: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null },
-    apply: (props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }, change?: TableSizeChange) => Promise<DocxCommandResult>,
-    sizes: TableSizes): void;
+  openTableProperties?(initialProps: TableProperties, apply: (props: TableProperties, change?: TableSizeChange) => Promise<DocxCommandResult>, sizes: TableSizes): void;
   /** A size command, or a change applied in Table properties, was refused and changed nothing. */
   onTableChangeRefused?(): void;
+  /** The worker refused a break that would move the end of a section. */
+  onSectionEndRefused?(): void;
+  openTableSort?(): void;
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -153,6 +155,8 @@ export function createPeerlessShellController(initial: Options) {
   let fontRevision = 0;
   let fontFamilies: string[] = [];
   let metadata: { binding: PeerlessEditSessionBinding; version: number; value: DocxDocumentReadValues['toolbarMetadata'] } | null = null;
+  // Kept while an edit has the metadata read again.
+  let defaultText: DocxDocumentReadValues['toolbarMetadata']['defaultText'];
   let firstPainted = false;
   let readyAnnouncement: { cleanup?: () => void } | null = null;
   let workerMemory: WasmModuleMemory[] | null = null;
@@ -205,7 +209,7 @@ export function createPeerlessShellController(initial: Options) {
   const reset = (status: typeof snapshot.status, error: Error | null = null, recoveryFailed = false) => {
     const selected = snapshot.view?.workerSelection;
     clearRevisionRead();
-    fontRevision = 0; fontFamilies = []; metadata = null; revisions = null; firstPainted = false; workerMemory = null;
+    fontRevision = 0; fontFamilies = []; metadata = null; defaultText = undefined; revisions = null; firstPainted = false; workerMemory = null;
     unsubscribe?.(); binding = null; reviewValue = null; reviewBinding = null; reviewIdentity = null; nativeProbe = null;
     resetCommentCleanup(); commentComposerOpen = false;
     batchResults.clear(); pageNumberResults.clear(); commentResults.clear(); appliedBatches.clear(); commentList = null;
@@ -249,6 +253,10 @@ export function createPeerlessShellController(initial: Options) {
     const view = snapshot.view;
     const toolbar = view?.editState?.toolbar;
     const choices = normalizeFontFamilies(options.fontFamilies) ?? DEFAULT_FONTS;
+    // A paragraph of an inserted table, or of a file without styles, names no font of its own.
+    // Several fonts selected, in text or in cells, read as none too, so only a caret shows it.
+    const caret = !toolbar?.hasSelection && !view?.editState?.tableContext?.hasMultiCellSelection;
+    const paragraphText = toolbar?.paragraphProperties.defaultTextFormatting as { fontFamily?: unknown } | null | undefined;
     return {
       status: snapshot.status === 'failed' ? 'unavailable' : snapshot.status === 'opening' ? 'loading' : snapshot.status,
       readOnly: options.readOnly === true || (mode() !== 'viewing' && view?.editState?.readOnly === true),
@@ -262,10 +270,12 @@ export function createPeerlessShellController(initial: Options) {
         'cellMargins', 'cellVerticalAlign', 'toggleNoWrap',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
         'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
-        'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow', 'cellTextDirection']),
+        'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow', 'cellTextDirection',
+        'sortTable', 'openTableSort']),
       canUndo: view?.editState?.canUndo ?? false, canRedo: view?.editState?.canRedo ?? false,
-      selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? null,
-        fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? null } : null,
+      selection: toolbar ? { context: toolbar, fontFamily: toolbar.fontFamily ?? (caret ? view?.editState?.effectiveFormatting?.fontFamily
+          ?? (paragraphText?.fontFamily ? null : defaultText?.fontFamily) : null) ?? null,
+        fontSize: view?.editState?.effectiveFormatting?.fontSizePt ?? (caret ? defaultText?.fontSizePt : null) ?? null } : null,
       table: view?.editState?.tableContext ? { isInTable: true, ...view.editState.tableContext,
         table: { attrs: { justification: view.editState.tableContext.justification } } } : null,
       image: options.image !== undefined ? options.image : options.imagePropertiesAvailable ? { wrap: null } : null, ...revisionEnvironment(view),
@@ -712,7 +722,7 @@ export function createPeerlessShellController(initial: Options) {
             return { ok: true, status: 'opened' };
           }
           case 'tableProperties': {
-            const props = (args as { props: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null } }).props;
+            const { props } = args as Extract<DocxCommandArgs['tableAction'], { type: 'tableProperties' }>;
             return submit({ kind: 'setTableProperties', payload: { op: 'patch', patch: props } });
           }
           case 'rowHeight': {
@@ -753,9 +763,9 @@ export function createPeerlessShellController(initial: Options) {
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            const { rowHeight, rowCantSplit, cellMargins } = snapshot.view?.editState?.tableContext ?? {};
+            const { rowHeight, rowCantSplit, cellMargins, tableIndent, tableCaption, tableDescription } = snapshot.view?.editState?.tableContext ?? {};
             const shownRowHeight = snapshot.view?.geometry?.documentVersion === opened.version ? paintedRowHeight(snapshot.view) : undefined;
-            options.openTableProperties(opened.value.properties, async (props, change) => tellRefused(await deferred.complete(async () => {
+            options.openTableProperties({ ...opened.value.properties, indent: tableIndent, caption: tableCaption, description: tableDescription }, async (props, change) => tellRefused(await deferred.complete(async () => {
               if (change?.columns && !await tableShown()) return tableNotShown(originBinding);
               if (change && cells !== selectedCells()) return { ok: false, failure: { code: 'target-changed', message: 'Table selection changed.' } };
               const denied = deniedNow(args as DocxCommandArgs['tableAction']);
@@ -767,6 +777,15 @@ export function createPeerlessShellController(initial: Options) {
               shownRowHeight: opened.value.exactRowHeight ?? shownRowHeight, keptRowHeight: opened.value.keptRowHeight, cellMargins });
             return { ok: true, status: 'opened' };
           }
+          case 'sortTable': {
+            const { keys, header, rows } = args as Extract<DocxCommandArgs['tableAction'], { type: 'sortTable' }>;
+            return submit({ kind: 'setTableProperties', payload: { op: 'sort',
+              patch: { keys, header, rows, language: resolvedLocale(options.i18n?._lang) } } });
+          }
+          case 'openTableSort':
+            if (!options.openTableSort) break;
+            options.openTableSort();
+            return { ok: true, status: 'opened' };
           default: break;
         }
       }
@@ -801,7 +820,10 @@ export function createPeerlessShellController(initial: Options) {
         return format({ kind: 'formatRange', payload: { delta: { highlight: color && color !== 'none' ? color : null } } });
       }
       if (id === 'insertFootnote' || id === 'deleteFootnote') return submit({ kind: id, payload: {} });
-      if (id === 'insertPageBreak') return submit({ kind: 'insertPageBreak', payload: {} });
+      if (id === 'insertPageBreak') return submit({ kind: 'insertPageBreak', payload: {} }).then((result) => {
+        if (!result.ok && result.failure.message === 'unsupported-section-end') options.onSectionEndRefused?.();
+        return result;
+      });
       if (id === 'insertSectionBreakNextPage' || id === 'insertSectionBreakContinuous') {
         return submit({ kind: 'insertSectionBreak', payload: { type: id === 'insertSectionBreakNextPage' ? 'nextPage' : 'continuous' } });
       }
@@ -1722,6 +1744,7 @@ export function createPeerlessShellController(initial: Options) {
       if (!result) metadata = null;
       else if (origin && origin.binding === binding && view && sameIdentity(origin.identity, view.identity) && origin.version === view.version) {
         metadata = { binding: origin.binding, version: origin.version, value: result.value };
+        defaultText = result.value.defaultText;
       }
       commands.refresh();
     },

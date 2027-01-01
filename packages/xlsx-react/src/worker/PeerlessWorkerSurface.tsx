@@ -1,17 +1,17 @@
 import { memo, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { buildA11yGrid, cellRect, normalizeRange, rangeRect } from '@betteroffice/xlsx';
-import type { CellAddr, CellRange, WorkbookSheetSummary } from '@betteroffice/xlsx';
+import type { CellAddr, CellRange, PictureRegion, WorkbookSheetSummary } from '@betteroffice/xlsx';
 import type { CollaborationAwareness } from '@betteroffice/xlsx/collaboration';
 import { useTranslation } from '../i18n';
 import { coversWholeTrack, deriveLimits, expandRangeToMergedCells, scaledRect } from '../viewer/sessionGeometry';
 import { FillHandle, fillHandleAnchor } from '../components/FillHandle';
 import { PeerlessWorkerCellInput, usePeerlessReadOnly, type KeyboardFieldOptions } from './PeerlessWorkerInputs';
 import { cellEditorColors } from '../viewer/cellEditorColors';
-import { frozenGridExtent } from '../plugins/geometry';
-import { chartResizeRect, chartResizeSpace, type ChartDragPreview, type ChartResizeHandle,
+import { chartResizeRect, type ChartDragPreview, type ChartResizeHandle,
   type SelectedChart } from './chartResize';
 import { ChartResizeHandles } from './ChartResizeHandles';
+import { selectedRegion, sheetAround } from './sheetObjects';
 import type { PeerlessWorkbookSession } from './usePeerlessSessionWorkbook';
 import type { WorkerDraftController } from './WorkerDraftController';
 import { WorkerPresentationStore, useWorkerPresentation } from './WorkerPresentationStore';
@@ -105,16 +105,8 @@ export const PeerlessWorkerOverlay = memo(function PeerlessWorkerOverlay({ store
     const bounds = grid ? rangeRect(grid, range) : null;
     return bounds ? scaledRect(bounds, scale) : null;
   };
-  const chartRegion = selectedChart
-    ? painted?.displayList.charts?.find((chart) => chart.id === selectedChart.id) ?? null : null;
-  const chartFrozen = painted && view
-    ? frozenGridExtent(painted.displayList.grid, view.frozenRows, view.frozenCols) : null;
-  const chartSpace = chartRegion && painted && view ? chartResizeSpace(chartRegion, {
-    x: painted.request.viewport.x, y: painted.request.viewport.y,
-    frozenRows: view.frozenRows, frozenCols: view.frozenCols,
-    frozenWidth: chartFrozen?.width, frozenHeight: chartFrozen?.height,
-    sheetWidth: chartSheetExtent?.width, sheetHeight: chartSheetExtent?.height,
-  }) : undefined;
+  const chartRegion = selectedRegion(painted?.displayList, selectedChart);
+  const chartSpace = chartRegion && painted && view ? sheetAround(chartRegion, painted, view, chartSheetExtent) : undefined;
   const shownChart = chartRegion && chartPreview?.kind === 'resize'
     ? chartResizeRect(chartRegion.rect, chartPreview.handle, chartPreview.dx, chartPreview.dy, chartSpace)
     : chartRegion?.rect ?? null;
@@ -163,10 +155,10 @@ export const PeerlessWorkerOverlay = memo(function PeerlessWorkerOverlay({ store
     )}
     {focusRect && !selectedChart && <div data-testid={showSheetHeaders ? 'xlsx-active-cell' : 'xlsx-focus'}
       style={showSheetHeaders ? marquee(focusRect, ACTIVE_CELL_WIDTH) : outline(focusRect, '2px solid #217346')} />}
-    {shownChart && <div data-testid="xlsx-chart-selection" data-chart-id={selectedChart?.id} aria-hidden
+    {shownChart && <div data-testid={selectedChart?.picture ? 'xlsx-picture-selection' : 'xlsx-chart-selection'} data-chart-id={selectedChart?.id} aria-hidden
       style={{ ...(showSheetHeaders ? edgeOutline(shownChart, '#217346') : outline(shownChart, '2px solid #217346')),
         ...(chartPreview?.kind === 'move' ? { transform: `translate(${chartPreview.x}px, ${chartPreview.y}px)` } : {}) }} />}
-    {showHandles && scaledChart && <ChartResizeHandles rect={scaledChart}
+    {showHandles && scaledChart && <ChartResizeHandles rect={scaledChart} picture={selectedChart?.picture}
       onStart={onResizeStart} onNudge={onResizeNudge} />}
     <PeerlessWorkerCellInput controller={controller} zoom={scale} disabled={unavailable} rect={rect} colors={colors}
       keyboard={keyboard} selected={visible && !selectedChart ? { ...visible.anchor, sheet: active } : null} />
@@ -189,15 +181,17 @@ export const PeerlessWorkerAccessibility = memo(function PeerlessWorkerAccessibi
     emptyCellLabelSelected: t('a11y.emptyCellLabelSelected'),
   }) : null, [frame, visible, sheetName, t]);
   if (!grid) return null;
-  return <PeerlessAccessibilityGrid grid={grid} onFollowLink={onFollowLink} />;
+  return <PeerlessAccessibilityGrid grid={grid} pictures={frame?.pictures} onFollowLink={onFollowLink} />;
 });
 
-const PeerlessAccessibilityGrid = memo(function PeerlessAccessibilityGrid({ grid, onFollowLink }: {
-  grid: ReturnType<typeof buildA11yGrid>; onFollowLink?: (row: number, col: number) => void;
+const PeerlessAccessibilityGrid = memo(function PeerlessAccessibilityGrid({ grid, pictures, onFollowLink }: {
+  grid: ReturnType<typeof buildA11yGrid>; pictures?: readonly PictureRegion[]; onFollowLink?: (row: number, col: number) => void;
 }) {
+  const { t } = useTranslation();
   return <>
     <A11yGridTable grid={grid} style={hidden} onFollowLink={onFollowLink} />
     {grid.charts.map((chart, index) => <div key={`${index}:${chart.label}`} style={hidden} role="img" aria-label={chart.label} />)}
+    {pictures?.map((picture) => <div key={picture.id} style={hidden} role="img" aria-label={picture.label || t('a11y.picture')} />)}
   </>;
 });
 

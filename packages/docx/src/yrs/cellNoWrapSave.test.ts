@@ -119,6 +119,26 @@ test('a table keeps the settings of its own source when others were deleted and 
   }
 });
 
+test('a table keeps its own source in front of a new one with an added row', async () => {
+  const between = '</w:tbl><w:p/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>';
+  const session = await createYrsSession({ clientId: 81010 });
+  try {
+    session.openDocx(fixture([row('A'), row('B1') + row('B2', '<w:noWrap w:val="0"/>')].join(between)), true);
+    session.deleteTable({ story: 'body', tableIndex: 0 });
+    session.insertTable({ story: 'body', paraId: session.paragraphs('body').at(-1)!.paraId, offset: 1 }, 1, 1);
+    session.insertRow(range(0, 1).anchor, 'above');
+    let saved = yrsToDocument(session, session.materializeDocx()!);
+    expect(noWraps(saved)).toEqual([[null, false], [null, null]]);
+    for (const verticalAlign of ['center', 'bottom']) {
+      session.setCellTextFormat(range(0), { verticalAlign });
+      saved = yrsToDocument(session, saved);
+      expect(noWraps(saved)).toEqual([[null, false], [null, null]]);
+    }
+  } finally {
+    session.destroy();
+  }
+});
+
 /** Copies rows `first` to `last` of the first table and pastes them as a table of their own into the last paragraph. */
 function copyRows(session: YrsSession, first: number, last: number, right = 0): void {
   const fragment = readTableFragment(session, { story: 'body', tableIndex: 0 }, { top: first, bottom: last, left: 0, right });

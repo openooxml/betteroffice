@@ -127,6 +127,44 @@ test('recovery retains typing after an edited automatic checkpoint', async () =>
   } finally { checkpoint.mockRestore(); }
 });
 
+for (const checkpointed of [false, true]) test(`recovery keeps a program's steps between typed words${checkpointed ? ' after a checkpoint' : ''}`, async () => {
+  const error = mock(() => {});
+  const value = await open({ onError: error });
+  const target = await story(value.api);
+  const at = { slideId: target.slideId, shapeId: target.shapeId, storyId: target.storyId };
+  await act(async () => { await value.api.selectText({ slide: 1, shapeId: target.shapeId, storyId: target.storyId, start: 0, end: 0 }); });
+  const input = value.view.getByLabelText('Slide text');
+  const write = async (text: string) => { await act(async () => { type(input, text); await value.api.flushPendingInput(); }); };
+  const program = async (text: string) => { await act(async () => {
+    expect(await value.api.applyEdits({ expectVersion: value.client.state.version, steps: [
+      { op: 'insertText', target: { kind: 'search', within: at, text: 'x' }, at: 'end', text },
+    ] })).toMatchObject({ ok: true, applied: true });
+  }); };
+  await write('A');
+  if (checkpointed) {
+    const checkpoint = spyOn(value.client, 'checkpoint');
+    await fireCheckpointTimer();
+    await waitFor(() => expect(checkpoint).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await act(async () => { await checkpoint.mock.results[0]!.value; });
+    checkpoint.mockRestore();
+  }
+  await write('B');
+  await program(' one');
+  await write('C');
+  await program(' two');
+  await write('D');
+  await act(async () => { faultControl.crash(); });
+  await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+  const recovered = await value.api.recoverySave();
+  expect(recovered.unrecoveredIntents ?? []).toEqual([]);
+  const saved = wasm.openPresentation(recovered.bytes);
+  try {
+    const content = saved.readContent();
+    if (!content.ok) throw new Error(content.failure.message);
+    expect(content.stories[0]!.text).toBe(`ABCD${target.text.replace('x', 'x two one')}`);
+  } finally { saved.dispose(); }
+});
+
 test('recovery retains acknowledged typing before the first checkpoint', async () => {
   const error = mock(() => {});
   const value = await open({ onError: error });

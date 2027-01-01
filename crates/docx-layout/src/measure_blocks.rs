@@ -252,6 +252,14 @@ pub struct FontRequirement {
     /// Text runs that draw with this family and style.
     #[serde(skip_serializing_if = "is_zero_runs")]
     pub runs: u32,
+    /// Families the host draws this one with, in order of preference, when it
+    /// has no face of the family's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<String>,
+    /// Whether only a face that really is the alternate may be used, not one
+    /// that stands in for it: the usual stand-in already has the right widths.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact_alternates: bool,
 }
 
 fn is_zero_runs(runs: &u32) -> bool {
@@ -601,12 +609,32 @@ impl FontRequirementCollector {
     /// The requirements measurement can reach, keyed as
     /// [`collect_font_requirements`] keys them, and the family a compound or
     /// quoted name paints under, which only the rasterizer looks up.
-    pub fn finish(mut self) -> BTreeMap<String, FontRequirement> {
+    pub fn finish(self) -> BTreeMap<String, FontRequirement> {
+        self.finish_with(|_, _| {})
+    }
+
+    /// [`Self::finish`], and names the families that may draw each requirement whose own face is
+    /// missing: those the document gives in `alternates`, by lowercase family.
+    #[doc(hidden)]
+    pub fn finish_with_alternates(
+        self,
+        alternates: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> BTreeMap<String, FontRequirement> {
+        self.finish_with(|requirements, painted| {
+            name_font_alternates(requirements, alternates, painted);
+        })
+    }
+
+    fn finish_with(
+        mut self,
+        name: impl FnOnce(&mut BTreeMap<String, FontRequirement>, &BTreeSet<String>),
+    ) -> BTreeMap<String, FontRequirement> {
         let preferred = self.preferred_cjk;
         let runs = std::mem::take(&mut self.runs);
         let mut requirements = BTreeMap::new();
         self.merge_into(&mut requirements);
-        add_painted_aliases(&mut requirements);
+        let painted = add_painted_aliases(&mut requirements);
+        name(&mut requirements, &painted);
         prefer_cjk_script(&mut requirements, preferred);
         count_runs(&mut requirements, &runs);
         requirements
@@ -858,6 +886,15 @@ fn count_runs(requirements: &mut BTreeMap<String, FontRequirement>, runs: &HashM
     }
 }
 
+fn font_requirement_key(family: &str, bold: bool, italic: bool) -> String {
+    format!(
+        "{}|{}|{}",
+        family.to_lowercase(),
+        u8::from(bold),
+        u8::from(italic)
+    )
+}
+
 fn add_font_requirement(
     family: &str,
     bold: bool,
@@ -865,12 +902,7 @@ fn add_font_requirement(
     scripts: &[String],
     requirements: &mut BTreeMap<String, FontRequirement>,
 ) -> String {
-    let key = format!(
-        "{}|{}|{}",
-        family.to_lowercase(),
-        u8::from(bold),
-        u8::from(italic)
-    );
+    let key = font_requirement_key(family, bold, italic);
     let requirement = requirements
         .entry(key.clone())
         .or_insert_with(|| FontRequirement {
@@ -881,6 +913,8 @@ fn add_font_requirement(
             scripts: Vec::new(),
             characters: FontCharacters::default(),
             runs: 0,
+            alternates: Vec::new(),
+            exact_alternates: false,
         });
     for script in scripts {
         if !requirement.scripts.contains(script) {
@@ -1147,9 +1181,33 @@ fn collect_paragraph_font_requirements(
     }
 }
 
+/// Names the families that may draw each requirement whose own face is missing:
+/// those the document gives in `alternates`, by lowercase family. A compound
+/// name and the one it is painted under, whose key is in `painted`, have none:
+/// measured and painted by their own names, they could take different faces.
+fn name_font_alternates(
+    requirements: &mut BTreeMap<String, FontRequirement>,
+    alternates: Option<&BTreeMap<String, Vec<String>>>,
+    painted: &BTreeSet<String>,
+) {
+    for (key, requirement) in requirements {
+        if painted.contains(key) || css_primary_family(&requirement.family) != requirement.family {
+            continue;
+        }
+        let family = requirement.family.trim().to_lowercase();
+        if family == "aptos narrow" {
+            requirement.alternates = vec!["Calibri".to_owned()];
+            requirement.exact_alternates = true;
+        } else if let Some(names) = alternates.and_then(|known| known.get(&family)) {
+            requirement.alternates.clone_from(names);
+        }
+    }
+}
+
 /// Adds the family each compound or quoted name paints under, which only the
-/// rasterizer looks up.
-fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) {
+/// rasterizer looks up. Returns the keys of those families.
+fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
     let painted: Vec<FontRequirement> = requirements
         .values()
         .filter(|requirement| {
@@ -1171,7 +1229,9 @@ fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) {
             .unwrap()
             .characters
             .extend(&requirement.characters);
+        keys.insert(key);
     }
+    keys
 }
 
 fn prefer_cjk_script(
@@ -5980,6 +6040,32 @@ mod tests {
             defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 12}),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_marked_label_without_fonts_leaves_its_line_the_room_it_had() {
+        let lines = |label: &str| {
+            let mut paragraph: ParagraphBlock = serde_json::from_value(json!({
+                "id": "label",
+                "runs": [{"kind": "text", "text": "ab", "fontSize": 12}],
+                "attrs": {
+                    "listMarker": label, "listMarkerFontSize": 12,
+                    "listMarkerSuffix": "nothing", "defaultFontSize": 12
+                }
+            }))
+            .unwrap();
+            crate::label_mark::mark_label(&mut paragraph);
+            let marked = paragraph
+                .attrs
+                .as_ref()
+                .unwrap()
+                .list_marker_drawn
+                .is_some();
+            let extent = wrapped_synthetic_paragraph_extent(&paragraph, 72.0);
+            (marked, extent.lines.len())
+        };
+        assert_eq!(lines("א1"), (true, 1));
+        assert_eq!(lines("א1."), (true, 2));
     }
 
     #[test]
@@ -10802,6 +10888,49 @@ mod tests {
         let mut preview = BTreeMap::new();
         collect_preview_font_requirements_into([&block], "Calibri", &mut preview);
         assert!(preview.contains_key("book|0|0"));
+    }
+
+    #[test]
+    fn a_compound_name_and_the_one_it_is_painted_under_have_no_alternates() {
+        let alternates = |families: &[&str], table: &[(&str, &str)]| {
+            let runs: Vec<_> = families
+                .iter()
+                .map(|family| json!({"kind": "text", "text": "Silver", "fontFamily": family}))
+                .collect();
+            let block: LayoutBlock =
+                serde_json::from_value(json!({"kind": "paragraph", "id": "p", "runs": runs}))
+                    .unwrap();
+            let table: BTreeMap<String, Vec<String>> = table
+                .iter()
+                .map(|(family, names)| (family.to_lowercase(), vec![(*names).to_owned()]))
+                .collect();
+            let mut collector = FontRequirementCollector::default();
+            collector.collect([&block], "Calibri");
+            collector
+                .finish_with_alternates(Some(&table))
+                .into_iter()
+                .filter(|(_, requirement)| !requirement.alternates.is_empty())
+                .map(|(key, requirement)| format!("{key} {}", requirement.alternates.join(",")))
+                .collect::<Vec<_>>()
+        };
+        let none: [&str; 0] = [];
+        let table = [
+            ("Garden,Bold", "Orchard"),
+            ("Garden", "Willow"),
+            ("ABCDEE+Garden", "Orchard"),
+        ];
+        assert_eq!(alternates(&["Garden,Bold"], &table), none);
+        assert_eq!(alternates(&["Garden,Bold", "Garden,Italic"], &table), none);
+        assert_eq!(alternates(&["Garden,Bold", "Garden"], &table), none);
+        assert_eq!(alternates(&["\"Garden\"", "Garden"], &table), none);
+        assert_eq!(
+            alternates(&["Aptos Narrow,Bold", "Aptos Narrow"], &table),
+            none
+        );
+        assert_eq!(
+            alternates(&["ABCDEE+Garden,Bold", "Garden", "Aptos Narrow"], &table),
+            ["aptos narrow|0|0 Calibri", "garden|0|0 Willow"]
+        );
     }
 
     #[test]

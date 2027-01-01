@@ -79,6 +79,7 @@
 //! host with a single number type.
 
 use crate::fmath;
+use crate::label_mark::{MARK_LEN, marks, plain_label_runs};
 use crate::mark_style::{
     BarPaint, Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset,
 };
@@ -105,6 +106,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// A compiled document: one entry per laid-out page, in document order.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +115,21 @@ pub struct DisplayList {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        page_index,
+        width,
+        height,
+        content_bounds,
+        column_bounds,
+        primitives,
+        header,
+        footer,
+        note_areas
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayPage {
     pub page_index: u64,
@@ -203,6 +220,7 @@ pub struct HfParts {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayBounds {
     pub x: Number,
@@ -212,6 +230,21 @@ pub struct DisplayBounds {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        kind,
+        y,
+        height,
+        x,
+        width,
+        separator_primitives,
+        primitives,
+        note_ids,
+        notes
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRegion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +281,11 @@ pub struct NoteRegion {
 
 /// Backlink metadata for one note region entry.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(id, anchor_doc_start, anchor_doc_end))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRegionNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,6 +302,7 @@ pub struct NoteRegionNote {
 
 /// Header or footer band in page coordinates.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct HfRegion {
     pub r_id: String,
@@ -275,6 +314,7 @@ pub struct HfRegion {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub enum HfKind {
     #[serde(rename = "header")]
     Header,
@@ -285,6 +325,7 @@ pub enum HfKind {
 /// One paint operation. A renderer walks these in order and needs no knowledge
 /// of DOCX to draw them.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(tag = "kind")]
 pub enum Primitive {
     #[serde(rename = "text")]
@@ -305,6 +346,7 @@ pub enum Primitive {
 
 /// One browser text cluster at an offset from its run's pen origin.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub struct CanvasTextCluster {
     pub text: String,
     pub offset: Number,
@@ -322,6 +364,36 @@ pub struct CanvasTextCluster {
 /// paint metadata flattened alongside. This is the only channel through which
 /// a painted primitive can be mapped back to the document.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        doc_start,
+        doc_end,
+        block_id,
+        block_key,
+        fragment_doc_start,
+        fragment_doc_end,
+        para_id,
+        line_index,
+        cell,
+        field,
+        bidi_level,
+        group_id,
+        clip_group,
+        primitive_opacity,
+        image_shape_type,
+        content_frame,
+        fill_paint,
+        stroke_paint,
+        drawing_scene,
+        modern_effects,
+        canvas_clusters,
+        table,
+        inline_shape_atom,
+        inline_sdt_widget
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct DocAttrs {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -560,6 +632,11 @@ pub fn docx_paint_features(
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(table_id, row_start, row_end, parent_table_id))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TableMetadata {
     pub table_id: String,
@@ -624,6 +701,11 @@ pub struct CommentReplyMetadata {
 
 /// Inert field identity carried by a primitive.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only())
+)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldMetadata {
     /// resolved category: PAGE, NUMPAGES, DATE, TIME or OTHER
@@ -648,6 +730,11 @@ pub struct NoteRefMetadata {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(clip, opacity))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipGroupMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +746,7 @@ pub struct ClipGroupMetadata {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub struct ClipRect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<Number>,
@@ -733,6 +821,11 @@ pub struct ChartA11yAttrs {
 /// document positions stripped. A repeated header row is a literal re-paint and
 /// is deliberately not flagged.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(row, col, row_span, col_span, continuation, cell_id))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TableCellRef {
     pub row: u64,
@@ -789,6 +882,11 @@ pub struct SdtAttrs {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(pos))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct InlineSdtWidgetAttrs {
     pub kind: String,
@@ -889,6 +987,24 @@ pub enum StructuralRevisionKind {
 /// A run of text painted from a font shorthand and a measured advance, used
 /// wherever shaping is unavailable for the run.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        text,
+        x,
+        baseline_y,
+        width,
+        paint_clip,
+        font,
+        rtl,
+        opacity,
+        rotation_deg,
+        horizontal_scale,
+        substitute_scale,
+        attrs
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TextRunPrimitive {
     pub text: String,
@@ -956,6 +1072,21 @@ pub struct TextRunPrimitive {
 /// resolves; otherwise the builder emits a [`TextRunPrimitive`]. A run spanning
 /// several fallback fonts becomes one glyph run per maximal same-font subrange.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(
+        size,
+        text,
+        glyphs,
+        paint_clip,
+        rtl,
+        opacity,
+        rotation_deg,
+        horizontal_scale,
+        attrs
+    ))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct GlyphRunPrimitive {
     /// id in the measurement `FontStore` (the same registry `fontChains`
@@ -1086,6 +1217,11 @@ fn echo_default_scale(value: &f64) -> bool {
 
 /// One positioned glyph inside a [`GlyphRunPrimitive`].
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(x, y, cluster, advance, bidi_level))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct PlacedGlyph {
     /// glyph id within the run's `font_id`.
@@ -1112,6 +1248,11 @@ pub struct PlacedGlyph {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(attrs))
+)]
 pub struct RectPrimitive {
     pub x: Number,
     pub y: Number,
@@ -1123,6 +1264,11 @@ pub struct RectPrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(attrs))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct LinePrimitive {
     pub x1: Number,
@@ -1267,6 +1413,11 @@ pub struct PageBorderSide {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(x, y, w, h, rotation_deg, opacity, crop, attrs))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ImagePrimitive {
     pub rel_id: String,
@@ -1298,6 +1449,7 @@ pub struct ImagePrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub struct ContentFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<Number>,
@@ -1310,6 +1462,11 @@ pub struct ContentFrame {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(x, y, w, h, geometry_path, fill, stroke, transform, attrs))
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapePrimitive {
     pub x: Number,
@@ -1330,6 +1487,7 @@ pub struct ShapePrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(tag = "type")]
 pub enum ShapePathCommand {
     #[serde(rename = "move")]
@@ -1357,6 +1515,7 @@ pub enum ShapePathCommand {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStrokePrimitive {
     pub color: String,
@@ -1366,6 +1525,7 @@ pub struct ShapeStrokePrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeTransformPrimitive {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1377,6 +1537,7 @@ pub struct ShapeTransformPrimitive {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub struct Crop {
     pub top: Number,
     pub right: Number,
@@ -1385,6 +1546,11 @@ pub struct Crop {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "wasm-query",
+    derive(hyperfly_core::typed::Typed),
+    hyperfly(only(attrs))
+)]
 pub struct DecorationPrimitive {
     pub deco: DecoKind,
     pub x: Number,
@@ -1409,6 +1575,7 @@ fn is_false(b: &bool) -> bool {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub enum DecoKind {
     #[serde(rename = "underline")]
     Underline,
@@ -2446,6 +2613,9 @@ pub(crate) struct ParaAttrsIn {
     /// Pre-computed list marker text.
     #[serde(default)]
     list_marker: Option<String>,
+    /// `list_marker` as it is drawn, where the two differ.
+    #[serde(default)]
+    list_marker_drawn: Option<String>,
     #[serde(default)]
     list_is_bullet: Option<bool>,
     /// w:vanish on the numbering level rPr — a hidden marker reserves no slot
@@ -4481,9 +4651,13 @@ fn hyperlink_href(fmt: &RunFormattingIn) -> Option<String> {
 }
 
 // Strong directional character ranges for automatic paragraph direction.
-fn is_rtl_strong(c: char) -> bool {
+pub(crate) fn is_rtl_strong(c: char) -> bool {
     matches!(u32::from(c),
         0x0590..=0x085F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+fn is_rtl_letter(ch: char) -> bool {
+    is_rtl_strong(ch) && ch.is_alphabetic() && !ooxml_text::shape::is_nonspacing_mark(ch)
 }
 
 fn is_ltr_strong(c: char) -> bool {
@@ -4500,31 +4674,19 @@ fn paragraph_base_is_rtl(block: &ParagraphBlockIn) -> bool {
 }
 
 fn runs_base_is_rtl(runs: &[RunIn]) -> bool {
-    let mut has_rtl_run = false;
-    for run in runs {
-        if let RunIn::Text(t) = run
-            && t.fmt.rtl == Some(true)
-        {
-            has_rtl_run = true;
-            break;
-        }
-    }
-    if !has_rtl_run {
-        return false;
-    }
-    for run in runs {
-        if let RunIn::Text(t) = run {
-            for c in t.text.chars() {
-                if is_rtl_strong(c) {
-                    return true;
-                }
-                if is_ltr_strong(c) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    texts_base_is_rtl(runs.iter().filter_map(|run| match run {
+        RunIn::Text(text) => Some((text.text.as_str(), text.fmt.rtl == Some(true))),
+        _ => None,
+    }))
+}
+
+/// [`paragraph_base_is_rtl`] over the text of each run and whether the run carries `w:rtl`.
+pub(crate) fn texts_base_is_rtl<'a>(texts: impl Iterator<Item = (&'a str, bool)> + Clone) -> bool {
+    texts.clone().any(|(_, rtl)| rtl)
+        && texts
+            .flat_map(|(text, _)| text.chars())
+            .find(|&ch| is_rtl_strong(ch) || is_ltr_strong(ch))
+            .is_none_or(is_rtl_strong)
 }
 
 /// Returns whether an image is positioned outside inline flow.
@@ -5250,10 +5412,29 @@ fn bidi_char_levels(text: &str, base: ooxml_text::BaseDirection) -> Vec<u8> {
 }
 
 impl TextRunPrimitive {
+    /// Per-character levels for fields, marked list labels and text without a direction.
     pub(crate) fn field_levels(&self) -> Vec<u8> {
-        self.attrs.field.as_ref().map_or_else(Vec::new, |_| {
-            field_levels(&self.text, u8::from(self.rtl == Some(true)))
-        })
+        let level = u8::from(self.rtl == Some(true));
+        if self.attrs.field.is_some() {
+            return field_levels(&self.text, level);
+        }
+        let Some((label, marks)) = self
+            .paint_text
+            .as_deref()
+            .filter(|_| self.attrs.list_marker == Some(true))
+            .and_then(|label| Some((label, marks(&self.text, label)?)))
+        else {
+            return if self.rtl.is_none() {
+                field_levels(&self.text, 0)
+            } else {
+                Vec::new()
+            };
+        };
+        field_levels(label, level)
+            .into_iter()
+            .zip(marks)
+            .filter_map(|(level, mark)| (!mark).then_some(level))
+            .collect()
     }
 }
 
@@ -9012,12 +9193,14 @@ fn emit_line<'a>(
                     .map(|tag| ooxml_text::ShapeFeature { tag, value: 1 }),
             );
         }
-        let shaped = if let Some(marker) = inline_marker {
+        let drawn = attrs.and_then(|attrs| attrs.list_marker_drawn.as_deref());
+        let shaped = if let Some(inline) = inline_marker {
             ctx.shape.is_some_and(|fonts| {
                 emit_inline_list_marker_glyphs(
                     prims,
                     fonts.store,
                     marker,
+                    inline,
                     &marker_format,
                     marker_x,
                     baseline,
@@ -9059,8 +9242,9 @@ fn emit_line<'a>(
                 slot_width
             });
             prims.push(Primitive::Text(TextRunPrimitive {
-                text: marker.to_owned(),
-                paint_text: text_paint_override(ctx.shape, marker, &marker_format).map(Box::new),
+                paint_text: text_paint_override(ctx.shape, drawn.unwrap_or(marker), &marker_format)
+                    .or_else(|| drawn.map(str::to_owned))
+                    .map(Box::new),
                 x: px(marker_x),
                 baseline_y: px(baseline),
                 width: width.clone(),
@@ -9085,6 +9269,7 @@ fn emit_line<'a>(
                     base_bidi_level(geom.is_rtl),
                     false,
                 ),
+                text: marker.to_owned(),
                 all_caps: false,
                 small_caps: false,
                 hidden: false,
@@ -10106,6 +10291,8 @@ fn emit_text_segment(
             word_spacing,
             rtl: if ooxml_text::level_is_rtl(bidi_level) {
                 Some(true)
+            } else if field.is_none() && text.chars().any(is_rtl_letter) {
+                Some(false)
             } else {
                 None
             },
@@ -10430,6 +10617,7 @@ fn glyph_run_primitive(
 fn emit_inline_list_marker_glyphs(
     prims: &mut Vec<Primitive>,
     store: &ooxml_text::FontStore,
+    label: &str,
     marker: &ooxml_text::measure::InlineListMarker<f64>,
     fmt: &RunFormattingIn,
     x: f64,
@@ -10453,11 +10641,16 @@ fn emit_inline_list_marker_glyphs(
         return false;
     }
     let levels: Vec<_> = shape.runs.iter().map(|run| run.level).collect();
+    let texts = plain_label_runs(label, shape.runs.iter().map(|run| run.text.as_str()));
     let size_px = f64::from(shape.size_pt * 96.0 / 72.0);
     let mut pen = x;
     let right = x + marker.width;
     for index in ooxml_text::visual_order_for_levels(&levels) {
         let run = &shape.runs[index];
+        let (text, marks) = &texts[index];
+        if text.is_empty() {
+            continue;
+        }
         let glyphs = run
             .glyphs
             .iter()
@@ -10467,7 +10660,10 @@ fn emit_inline_list_marker_glyphs(
                     id: glyph.glyph_id,
                     x: round3(pen + f64::from(glyph.x_offset)),
                     y: round3(baseline - f64::from(glyph.y_offset)),
-                    cluster: glyph.cluster,
+                    cluster: marks
+                        .iter()
+                        .filter(|&&mark| mark < glyph.cluster)
+                        .fold(glyph.cluster, |cluster, _| cluster - MARK_LEN),
                     advance: round3(round3(next.min(right)) - round3(pen.min(right))),
                     logical_order: None,
                     bidi_level: None,
@@ -10480,7 +10676,7 @@ fn emit_inline_list_marker_glyphs(
             store,
             font_id(run.font_id),
             size_px,
-            run.text.clone(),
+            text.clone(),
             glyphs,
             None,
             fmt,
@@ -12396,6 +12592,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
             })
             .collect(),
         axes: chart.axis_list.iter().map(plot_axis_from).collect(),
+        display_blanks_as: None,
         text: PlotChartText {
             chart: plot_text_from(chart.text.as_ref()),
             title: plot_text_from(chart.title_text.as_ref()),
@@ -12548,6 +12745,8 @@ fn plot_series_from<'a>(
         marker: plot_marker_from(series.marker.as_ref()),
         x_values: &series.x_values,
         bubble_sizes: &series.bubble_sizes,
+        not_available_indices: &[],
+        error_indices: &[],
         smooth: series.smooth,
         labels,
         line: None,

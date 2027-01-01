@@ -42,6 +42,7 @@ sha2 = "0.10"
 yrs = "0.27.3"
 
 [dev-dependencies]
+base64 = "0.22"
 flate2 = "1"
 ooxml-fidelity = { package = "betteroffice-ooxml-fidelity", path = "../ooxml-fidelity" }
 xlsx-calc = { workspace = true, features = ["test-counters"] }

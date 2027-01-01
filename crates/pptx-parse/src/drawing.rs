@@ -1233,7 +1233,10 @@ fn parse_graphic_frame(
         let relationship_ids = ids
             .attributes
             .iter()
-            .filter(|(key, _)| key.starts_with("r:"))
+            .filter(|(key, _)| {
+                let name = key.split_once(':').filter(|(prefix, _)| *prefix != "xmlns");
+                name.is_some_and(|(_, local)| matches!(local, "dm" | "lo" | "qs" | "cs"))
+            })
             .map(|(_, value)| value.clone())
             .collect();
         let data_id = ids

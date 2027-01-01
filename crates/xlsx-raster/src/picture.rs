@@ -291,6 +291,7 @@ mod tests {
             grid: xlsx_render::GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
         };
         Pixmap::decode_png(&crate::render_png_with_images(&list, images).unwrap()).unwrap()
     }

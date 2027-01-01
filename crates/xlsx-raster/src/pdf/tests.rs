@@ -1,4 +1,6 @@
 use super::*;
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, Size};
 use xlsx_render::{
     GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, PathStroke, PatternType,
 };
@@ -18,6 +20,7 @@ fn frame(commands: Vec<DrawCmd>) -> DisplayList {
         grid: GridMeta::default(),
         hyperlinks: Vec::new(),
         charts: Vec::new(),
+        pictures: Vec::new(),
         truncated: false,
     }
 }
@@ -225,8 +228,10 @@ fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
     paint.set_color(tiny_skia::Color::BLACK);
     paint.anti_alias = true;
     let data = &doc.fonts[run.font.0 as usize].data;
-    let font = rustybuzz::Face::from_slice(data, 0).unwrap();
-    let scale = run.size / font.units_per_em() as f32;
+    let metrics = skrifa::FontRef::new(data)
+        .unwrap()
+        .metrics(Size::unscaled(), LocationRef::default());
+    let scale = run.size / f32::from(metrics.units_per_em);
     crate::font::with_embedded(|face| {
         let mut cache = face.cache.borrow_mut();
         for (glyph, ch) in run.glyphs.iter().zip(run.text.chars()) {
@@ -647,4 +652,144 @@ fn oversized_text_and_number_format_fills_are_refused() {
     }
     let error = place_text(&RasterFonts::default(), &label, 120, 60, MAX_GLYPHS, None).unwrap_err();
     assert!(error.contains("glyph limit"));
+}
+
+#[test]
+fn a_cell_of_mixed_directions_stays_one_text_with_one_underline() {
+    let mut fonts = RasterFonts::default();
+    let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    fonts
+        .register_font("Sans", false, false, sans.to_vec(), false, false)
+        .unwrap();
+    let long = "Aא".repeat(500);
+    for (text, seen) in [
+        ("א1", "1א"),
+        ("A-שלום 12", "A-12 םולש"),
+        ("(שלום)", "(םולש)"),
+        ("שלום", "םולש"),
+        (long.as_str(), long.as_str()),
+    ] {
+        let label: DrawCmd = serde_json::from_value(serde_json::json!({
+            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans", "underline": true,
+            "color": "#000000", "x": 2.0, "y": 28.0, "align": "left",
+            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
+        }))
+        .unwrap();
+        let mut painter = SheetPdfPainter::default();
+        let images = ImageMap::new();
+        painter
+            .paint_print_page(&frame(vec![label]), PAGE, &[], 0, &fonts, &images)
+            .unwrap();
+        let (doc, _) = painter.finish();
+        let ops = &doc.pages[0].ops;
+        let runs: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .collect();
+        let [run] = runs[..] else {
+            panic!("{text}: {} runs", runs.len())
+        };
+        assert_eq!(run.text, text);
+        let letters = run.clusters.iter();
+        let letters = letters.map(|c| &text[c.text.start as usize..c.text.end as usize]);
+        assert_eq!(letters.collect::<String>(), seen);
+        assert!(run.glyphs.windows(2).all(|pair| pair[0].x < pair[1].x));
+        // Only a line that reads in one direction is a right-to-left run.
+        assert_eq!(run.level, u8::from(!text.starts_with(['A', '('])));
+        let bars = ops.iter().filter(|op| matches!(op, Op::FillPath { .. }));
+        assert_eq!(bars.count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn the_pieces_of_a_cell_in_several_fonts_know_their_place_in_its_text() {
+    let mut fonts = RasterFonts::default();
+    let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    let naskh = include_bytes!("../../../../packages/fonts/assets/NotoNaskhArabic-Regular.ttf");
+    for (data, fallback) in [(&sans[..], false), (&naskh[..], true)] {
+        fonts
+            .register_font("Sans", false, false, data.to_vec(), fallback, false)
+            .unwrap();
+    }
+    let long = "Aא".repeat(200) + "م" + &"אA".repeat(200);
+    for (text, painted) in [
+        ("م1", 2),
+        ("1م", 2),
+        ("A-مرحبا 12", 3),
+        ("שלום مرحبا 12 now", 4),
+        (long.as_str(), 5),
+    ] {
+        let label: DrawCmd = serde_json::from_value(serde_json::json!({
+            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans", "underline": true,
+            "color": "#000000", "x": 2.0, "y": 28.0, "align": "left",
+            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
+        }))
+        .unwrap();
+        let mut painter = SheetPdfPainter::default();
+        let images = ImageMap::new();
+        painter
+            .paint_print_page(&frame(vec![label]), PAGE, &[], 0, &fonts, &images)
+            .unwrap();
+        let (doc, _) = painter.finish();
+        let ops = &doc.pages[0].ops;
+        let mut runs: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::GlyphRun(run) => Some(run),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs.len(), painted, "{text}");
+        let bars = ops.iter().filter(|op| matches!(op, Op::FillPath { .. }));
+        assert_eq!(bars.count(), painted, "{text}");
+        let left = |run: &ooxml_pdf::GlyphRun| run.glyphs[0].x;
+        assert!(runs.windows(2).all(|pair| left(pair[0]) < left(pair[1])));
+        runs.sort_by_key(|run| run.reading_index);
+        let letters = |run: &&ooxml_pdf::GlyphRun| run.text.clone();
+        let read: String = runs.iter().map(letters).collect();
+        assert_eq!(read, text);
+        ooxml_pdf::write(&doc, &Default::default()).unwrap();
+    }
+}
+
+#[test]
+fn the_pieces_of_a_wrapped_cell_in_two_fonts_keep_the_order_of_the_cell() {
+    let mut fonts = RasterFonts::default();
+    let sans = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    let naskh = include_bytes!("../../../../packages/fonts/assets/NotoNaskhArabic-Regular.ttf");
+    for data in [&sans[..], &naskh[..]] {
+        fonts
+            .register_font("Sans", false, false, data.to_vec(), false, false)
+            .unwrap();
+    }
+    let wrap = serde_json::json!({ "width": 100.0, "lineHeight": 16.0, "valign": "top" });
+    for text in ["Aم\nBمA", "א1م\nAمאB"] {
+        let label = serde_json::json!({
+            "op": "text", "text": text, "fontSize": 12.0, "fontFamily": "Sans",
+            "color": "#000000", "x": 2.0, "y": 14.0, "align": "left", "wrap": wrap,
+            "clip": { "x": 0.0, "y": 0.0, "w": 120.0, "h": 60.0 }
+        });
+        let label: DrawCmd = serde_json::from_value(label).unwrap();
+        let mut painter = SheetPdfPainter::default();
+        let images = ImageMap::new();
+        painter
+            .paint_print_page(&frame(vec![label]), PAGE, &[], 0, &fonts, &images)
+            .unwrap();
+        let (doc, _) = painter.finish();
+        let mut runs: Vec<_> = doc.pages[0]
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::GlyphRun(run) => Some((run.reading_index, run.text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert!(runs.len() > 3, "{text}");
+        runs.sort_unstable();
+        let read: String = runs.iter().map(|run| run.1).collect();
+        assert_eq!(read, text.replace('\n', ""));
+    }
 }

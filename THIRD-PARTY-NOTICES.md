@@ -171,6 +171,19 @@ packages, for decoder redistribution.
 
 ---
 
+## Hyperfly
+
+The `docx_query` wasm engine of `@betteroffice/docx` links `hyperfly-core` and
+`hyperfly-derive`, and the package bundles the pooled reader and writer of the
+npm package `hyperfly`, https://github.com/eliahilse/hyperfly.
+
+Copyright 2025-2026 Elia Hilse
+
+License: Apache-2.0. The upstream notice and licence are included under
+`packages/docx/LICENSES/Apache-2.0-Hyperfly.txt`.
+
+---
+
 ## lol_alloc
 
 The standalone font decoder links `lol_alloc` 0.4.1's single-threaded freelist

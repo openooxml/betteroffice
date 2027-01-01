@@ -236,6 +236,32 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn table_has_header_row(&self, table_json: &str) -> EngineResult<bool> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .table_has_header_row(&table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn table_rows_sharing_ranges(&self, table_json: &str) -> EngineResult<Vec<u32>> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .table_rows_sharing_ranges(&table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn reorder_rows(&self, table_json: &str, order: &[u32]) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .reorder_rows(&EditCtx::local("", ""), &table, order)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
     pub fn set_column_widths(&self, table_json: &str, widths_json: &str) -> EngineResult<String> {
         let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
         let widths: Vec<f64> = serde_json::from_str(widths_json).map_err(EngineError::message)?;

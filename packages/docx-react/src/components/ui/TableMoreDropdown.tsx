@@ -12,6 +12,7 @@ import { Button } from './Button';
 import { Tooltip } from './Tooltip';
 import { MaterialSymbol } from './MaterialSymbol';
 import { cn } from '../../lib/utils';
+import { sortAtCursor, type TableSortTarget } from '../../commands/tableSort';
 import type { TableAction } from './TableToolbar';
 import { useFixedDropdown } from '../../hooks/useFixedDropdown';
 import { useTranslation } from '../../i18n';
@@ -30,6 +31,8 @@ export interface TableMoreDropdownProps {
     table?: { attrs?: { justification?: string } };
     cellNoWrap?: boolean;
     cellVerticalAlign?: 'top' | 'center' | 'bottom';
+    /** What sorting by the current column starts from. */
+    sort?: TableSortTarget | null;
   } | null;
 }
 
@@ -323,6 +326,12 @@ export function TableMoreDropdown({
               );
             })}
           </div>
+
+          <div style={separatorStyles} role="separator" />
+
+          {menuItem('sortAscending', 'keyboard_arrow_up', t('table.sort.ascending'), sortAtCursor(tableContext?.sort, 'ascending'))}
+          {menuItem('sortDescending', 'keyboard_arrow_down', t('table.sort.descending'), sortAtCursor(tableContext?.sort, 'descending'))}
+          {menuItem('sort', 'swap_vert', t('table.sort.more'), { type: 'openTableSort' })}
 
           <div style={separatorStyles} role="separator" />
 

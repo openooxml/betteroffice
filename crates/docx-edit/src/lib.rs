@@ -2957,6 +2957,11 @@ impl EditingDoc {
         self.ids.draw(txn)
     }
 
+    /// Draws the next ids as another session of this client does that holds this very state.
+    pub(crate) fn continue_ids_from_state(&self) {
+        self.ids.raise(u64::from(self.own_clock()));
+    }
+
     fn own_clock(&self) -> u32 {
         self.doc
             .transact()

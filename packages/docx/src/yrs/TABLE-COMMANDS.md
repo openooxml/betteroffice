@@ -6,7 +6,8 @@ writes anything (`read_table` is the first read in each table operation). `apply
 that error into a clean `table-unavailable` refusal, which is sound only while no command writes
 the document before its first table operation. This table lists every command kind of
 `DocxCommandPayloads`; `tableCommands.test.ts` fails when a kind has no row or a `table-op` row
-writes first.
+writes first. A table in a content control with locked contents is refused in the same place and in
+the same way, with `locked-target`.
 
 - `none`: reaches no table operation that can refuse.
 - `table-op`: reaches one; `mutates before` must be `no`.
@@ -63,7 +64,7 @@ are refused until then.
 | splitTableCell | table-op | splitCell Tables.ts:257 (liveAnchor :256 is read-only) | no | as insertTableRow; liveAnchors rejects an incomplete payload | selection: resolveCommandSelection, readCommandSelection |
 | setTableCellShading | table-op | setCellShading Tables.ts:262 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableBorders | table-op | setCellBorders Tables.ts:265 | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
-| setTableProperties | table-op | setTableProperties, setColumnWidths, setRowFormats, setCellTextFormat (applyTableCommand); preflight reads equalRowHeights and shownColumnWidths | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
+| setTableProperties | table-op | setTableProperties, setColumnWidths, setRowFormats, setCellTextFormat, or reorderTableRows for a sort (applyTableCommand); preflight reads equalRowHeights and shownColumnWidths, and a sort the cells | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | setTableHeaderRows | table-op | setTableHeaderRows Tables.ts | no | as insertTableRow | selection: resolveCommandSelection, readCommandSelection |
 | pasteFragment | none | applyClipboardFragment (clipboardFragment.ts:839): deleteRange :857, insertTableFragment :869 (new table), insertText/insertImage | n/a | the pasted fragment needs tblPr, grid and rows; copying an incomplete table throws the coded refusal (fragmentFromPayload) | selection: resolveCommandSelection, readCommandSelection |
 | replacePasteFragment | none | engine.undo (refused unless the last paste is the latest change), then applyClipboardFragment over the last paste's range, as pasteFragment | n/a | as pasteFragment | selection: the last paste's range, taken from the pasteFragment selection and checked by commandSelectionRange |

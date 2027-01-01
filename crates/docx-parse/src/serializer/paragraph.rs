@@ -65,9 +65,17 @@ pub fn serialize_paragraph(
     context.direction = enclosing;
     context.in_spanning_result = spanning;
     context.leave_paragraph();
-    result.map(|xml| match context.record_paragraph(paragraph, &xml) {
-        Some(token) => token + &xml,
-        None => xml,
+    result.map(|xml| {
+        let origins = paragraph.field_origins.as_ref();
+        let held = origins.and_then(|origins| {
+            let opened = context.opened_fields.get(&origins.part)?;
+            opened.put_back(&xml, origins)
+        });
+        let xml = held.unwrap_or(xml);
+        match context.record_paragraph(paragraph, &xml) {
+            Some(token) => token + &xml,
+            None => xml,
+        }
     })
 }
 
@@ -1996,6 +2004,7 @@ mod tests {
             repeated_para_id: None,
             para_id_attribute: None,
             source_ordinal: None,
+            field_origins: None,
             text_id: None,
             extra_attributes: Vec::new(),
             formatting: Some(ParagraphFormatting {
@@ -2037,6 +2046,7 @@ mod tests {
                 repeated_para_id: None,
                 para_id_attribute: None,
                 source_ordinal: None,
+                field_origins: None,
                 text_id: None,
                 extra_attributes: Vec::new(),
                 formatting: None,
@@ -2469,7 +2479,7 @@ mod tests {
     }
 
     #[test]
-    fn hyperlink_keeps_its_text_and_drops_ruby() {
+    fn hyperlink_keeps_its_text_and_leaves_ruby_for_the_save_to_put_back() {
         let saved = written(&format!(
             r#"<w:hyperlink w:anchor="target"><w:r>{RUBY}</w:r>{}</w:hyperlink>"#,
             text_run("Link"),

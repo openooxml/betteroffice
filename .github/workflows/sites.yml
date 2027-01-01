@@ -2,10 +2,10 @@ name: Sites
 
 on:
   pull_request:
-    paths: ["sites/**", "shared/editor-demo/**", "shared/site/**", "shared/site-tokens.css", ".github/workflows/sites.yml"]
+    paths: ["apps/sites/**", "shared/editor-demo/**", "shared/site/**", "shared/site-tokens.css", ".github/workflows/sites.yml"]
   push:
     branches: [main]
-    paths: ["sites/**", "shared/editor-demo/**", "shared/site/**", "shared/site-tokens.css", ".github/workflows/sites.yml"]
+    paths: ["apps/sites/**", "shared/editor-demo/**", "shared/site/**", "shared/site-tokens.css", ".github/workflows/sites.yml"]
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ concurrency:
 defaults:
   run:
     shell: bash
-    working-directory: sites
+    working-directory: apps/sites
 
 jobs:
   build:

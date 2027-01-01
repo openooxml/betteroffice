@@ -206,11 +206,13 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
 ];
 
 /** Available only where the shell names them in `tableActions`. */
-const SHELL_TABLE_ACTIONS: readonly string[] = ['rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents',
-  'cellMargins', 'cellVerticalAlign', 'toggleNoWrap'];
+const NAMED_TABLE_ACTIONS: readonly string[] = [
+  'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents',
+  'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'sortTable', 'openTableSort',
+];
 
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
-  ...SHELL_TABLE_ACTIONS,
+  ...NAMED_TABLE_ACTIONS,
   'cellFillColor',
   'borderColor',
   'borderWidth',
@@ -429,6 +431,22 @@ function validTableAction(value: unknown): boolean {
       return value.direction === null || value.direction === 'btLr' || value.direction === 'tbRl';
     case 'tableProperties':
       return isRecord(value.props);
+    case 'sortTable':
+      return (
+        Array.isArray(value.keys) &&
+        value.keys.length > 0 &&
+        value.keys.length <= 3 &&
+        value.keys.every(
+          (key) =>
+            isRecord(key) &&
+            Number.isInteger(key.column) &&
+            (key.column as number) >= 0 &&
+            ['ascending', 'descending'].includes(String(key.direction)) &&
+            [undefined, 'text', 'number', 'date'].includes(key.type as string | undefined)
+        ) &&
+        typeof value.header === 'boolean' &&
+        (value.rows === 'all' || value.rows === 'selected')
+      );
     case 'rowHeight':
       return (
         (value.height === null || (finite(value.height) && value.height > 0)) &&
@@ -457,7 +475,7 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
   const table = env.table;
   if (!table?.isInTable) return 'table-required';
   if (key === null) return null;
-  if (env.tableActions ? !env.tableActions.has(key) : SHELL_TABLE_ACTIONS.includes(key)) return 'unsupported-command';
+  if (env.tableActions ? !env.tableActions.has(key) : NAMED_TABLE_ACTIONS.includes(key)) return 'unsupported-command';
   if (typeof action === 'object' && !SUPPORTED_TABLE_OBJECT_ACTIONS.has(key)) {
     return 'unsupported-command';
   }
@@ -693,6 +711,13 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  ...(table.tableIndent === undefined ? {} : { tableIndent: table.tableIndent }),
+                  ...(table.tableCaption === undefined ? {} : { tableCaption: table.tableCaption }),
+                  ...(table.tableDescription === undefined ? {} : { tableDescription: table.tableDescription }),
+                  columnIndex: table.columnIndex,
+                  columnCount: table.columnCount,
+                  selectedRowCount: table.cells ? Math.abs(table.cells.head.row - table.cells.anchor.row) + 1 : 1,
+                  headerRow: table.headerRow,
                   ...(table.rowHeight === undefined ? {} : { rowHeight: table.rowHeight }),
                   ...(table.rowCantSplit === undefined ? {} : { rowCantSplit: table.rowCantSplit }),
                   ...(table.columnWidth === undefined ? {} : { columnWidth: table.columnWidth }),

@@ -341,19 +341,21 @@ impl Workbook {
     /// Serializes editable cell input with array-formula membership.
     pub fn cell_json(&self, sheet: SheetId, cell: CellRef) -> Result<String> {
         let cell = self.cell(sheet, cell)?;
-        // Only a cell with this value can hold a picture, so the others ask for no drawing.
-        let shown = xlsx_model::CellValue::Error {
-            value: xlsx_model::ErrorValue::Value,
-        };
-        let held = self
-            .model
-            .sheet(sheet)
-            .and_then(|model| model.cell(cell.cell));
-        let pictures = match held {
-            Some(held) if held.value == shown => self.picture_cells(sheet),
-            _ => Vec::new(),
-        };
+        let pictures = self.pictures_among(sheet, std::iter::once(&cell));
         read_json(&self.cell_edit_wire(sheet, cell, &pictures)?)
+    }
+
+    /// The cells of `sheet` that hold a picture, none unless one of `cells` shows an error: no other
+    /// cell can hold one, and to look for them reads the drawings of the sheet.
+    fn pictures_among<'a>(
+        &self,
+        sheet: SheetId,
+        mut cells: impl Iterator<Item = &'a CellEdit>,
+    ) -> Vec<CellRef> {
+        match cells.any(|cell| !cell.is_formula && cell.input.starts_with('#')) {
+            true => self.picture_cells(sheet),
+            false => Vec::new(),
+        }
     }
 
     fn cell_edit_wire(
@@ -383,10 +385,10 @@ impl Workbook {
         range: CellRange,
         conventions: Option<&crate::FormatConventions>,
     ) -> Result<String> {
-        let mut pictures = self.picture_cells(sheet);
+        let cells = self.range_cells_with_separators(sheet, range, conventions)?;
+        let mut pictures = self.pictures_among(sheet, cells.iter().flatten());
         pictures.retain(|at| range.contains(*at));
-        let cells = self
-            .range_cells_with_separators(sheet, range, conventions)?
+        let cells = cells
             .into_iter()
             .map(|row| {
                 row.into_iter()

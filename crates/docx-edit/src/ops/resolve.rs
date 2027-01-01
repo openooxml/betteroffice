@@ -637,6 +637,7 @@ fn remove_breaks_beside(
 /// Returns the number of units physically removed inside `span`.
 #[allow(clippy::too_many_arguments)]
 fn resolve_story(
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
     story_id: &str,
     story: &TextRef,
@@ -745,8 +746,8 @@ fn resolve_story(
                     continue;
                 }
                 for (ppr_key, attr_key, ppr_stamp, attr_stamp) in [
-                    (PPR_INS, INS, ppr_ins, attr_ins),
-                    (PPR_DEL, DEL, ppr_del, attr_del),
+                    (PPR_INS, INS, &ppr_ins, &attr_ins),
+                    (PPR_DEL, DEL, &ppr_del, &attr_del),
                 ] {
                     record(resolved, ppr_stamp.as_ref());
                     record(resolved, attr_stamp.as_ref());
@@ -757,11 +758,20 @@ fn resolve_story(
                         clear_attr(txn, story, chunk.start, 1, attr_key);
                     }
                 }
-                if join
-                    && Some(chunk.start) != final_pilcrow
-                    && let Some(revisions) = boundary_revisions
+                if join && Some(chunk.start) != final_pilcrow {
+                    if let Some(revisions) = boundary_revisions {
+                        inherit_block_revisions(txn, story, chunk.start, map, revisions);
+                    }
+                } else if join
+                    && chunks[..slot].last().is_none_or(|ahead| {
+                        matches!(ahead.kind, ChunkKind::Pilcrow(_)) || ahead.is_block_embed(txn)
+                    })
                 {
-                    inherit_block_revisions(txn, story, chunk.start, map, revisions);
+                    let change = match mode {
+                        ResolveMode::Accept => (true, ppr_del.as_ref()),
+                        ResolveMode::Reject => (false, ppr_ins.as_ref()),
+                    };
+                    crate::identity::went(doc, txn, map, change);
                 }
                 next_block_revisions = None;
             }
@@ -916,6 +926,7 @@ impl EditingDoc {
                 });
                 let (start, end) = (range.start - before, end - before);
                 let removed = resolve_story(
+                    self,
                     &mut txn,
                     &range.story,
                     &story,
@@ -975,6 +986,7 @@ impl EditingDoc {
                         &mut resolved,
                     )?;
                     resolve_story(
+                        self,
                         &mut txn,
                         story_id,
                         story,

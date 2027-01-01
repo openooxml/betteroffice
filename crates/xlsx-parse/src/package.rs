@@ -46,6 +46,10 @@ pub struct PreservedPackage {
     pub(crate) unpatchable_references: Vec<UnpatchableReference>,
     /// Per source sheet, the drawings holding anchors no chart claims; read on first use.
     pub(crate) drawing_anchors: Arc<OnceLock<Vec<Vec<crate::drawing_anchors::SheetDrawing>>>>,
+    /// Per source sheet, the parts whose shapes name cells; read on first use.
+    linked_parts: Arc<OnceLock<Vec<Vec<crate::write::cell_links::LinkedPart>>>>,
+    /// Per source sheet, its form controls; read on first use.
+    form_controls: Arc<OnceLock<Vec<crate::write::controls::FormControls>>>,
     pub(crate) rich_shared_strings: BTreeSet<usize>,
     pub(crate) text_runs: Arc<OnceLock<crate::rich_text::RichTextIndex>>,
     /// The table whose part [`crate::table_names_cells`]; read on first use.
@@ -215,6 +219,8 @@ impl PreservedPackage {
             active_sheet,
             unpatchable_references,
             drawing_anchors: Arc::new(OnceLock::new()),
+            linked_parts: Arc::new(OnceLock::new()),
+            form_controls: Arc::new(OnceLock::new()),
             rich_shared_strings,
             text_runs: Arc::new(OnceLock::new()),
             cell_formula_table: Arc::new(OnceLock::new()),
@@ -315,16 +321,58 @@ impl PreservedPackage {
         sheet: usize,
         axes: Option<&crate::SheetAxes>,
         shift: crate::GridShift,
+        edits: &xlsx_model::workbook::PictureEdits,
+        pictures: &[xlsx_model::SheetPicture],
     ) -> Result<bool, &str> {
         let mut moves = false;
         for drawing in self.sheet_drawings().get(sheet).into_iter().flatten() {
+            let part = drawing.part.as_str();
+            let filtered;
+            let drawing = if edits.changed.is_empty() {
+                drawing
+            } else {
+                let anchors = self.part_bytes(&drawing.part).and_then(|bytes| {
+                    let controls = self.form_controls().get(sheet)?;
+                    crate::drawing_anchors::unclaimed_except(bytes, controls, |index| {
+                        edits
+                            .changed
+                            .contains_key(&format!("{}#{index}", drawing.part))
+                    })
+                    .ok()
+                });
+                filtered = crate::drawing_anchors::SheetDrawing {
+                    part: drawing.part.clone(),
+                    shared: drawing.shared,
+                    anchors,
+                };
+                &filtered
+            };
+            for picture in pictures
+                .iter()
+                .filter(|picture| picture.drawing == drawing.part)
+            {
+                if edits
+                    .changed
+                    .contains_key(&format!("{}#{}", drawing.part, picture.anchor_index))
+                    && crate::drawing_anchors::loses_edited(&picture.anchor, shift)
+                {
+                    return Err(part);
+                }
+            }
             match crate::drawing_anchors::verdict(drawing, axes, shift) {
-                crate::drawing_anchors::Verdict::Refused => return Err(drawing.part.as_str()),
+                crate::drawing_anchors::Verdict::Refused => return Err(part),
                 crate::drawing_anchors::Verdict::Moves => moves = true,
                 crate::drawing_anchors::Verdict::Still => {}
             }
         }
         Ok(moves)
+    }
+
+    /// How many parts the source file has, and their unpacked size.
+    #[doc(hidden)]
+    pub fn part_totals(&self) -> (usize, usize) {
+        let bytes = self.parts.iter().map(|(_, bytes)| bytes.len()).sum();
+        (self.parts.len(), bytes)
     }
 
     /// The first drawing of the source sheet `sheet` that holds pictures or shapes.
@@ -336,13 +384,30 @@ impl PreservedPackage {
             .map(|drawing| drawing.part.as_str())
     }
 
+    pub(crate) fn linked_parts(&self) -> &[Vec<crate::write::cell_links::LinkedPart>] {
+        self.linked_parts
+            .get_or_init(|| crate::write::cell_links::linked_parts(self))
+    }
+
+    pub(crate) fn form_controls(&self) -> &[crate::write::controls::FormControls] {
+        self.form_controls.get_or_init(|| {
+            let of = |sheet| crate::write::controls::form_controls(self, sheet);
+            self.sheets.iter().map(of).collect()
+        })
+    }
+
     pub(crate) fn sheet_drawings(&self) -> &[Vec<crate::drawing_anchors::SheetDrawing>] {
         self.drawing_anchors.get_or_init(|| {
             let mut drawings = self
                 .sheets
                 .iter()
-                .map(|sheet| {
-                    crate::drawing_anchors::sheet_drawing_anchors(&self.parts, &sheet.path)
+                .zip(self.form_controls())
+                .map(|(sheet, controls)| {
+                    crate::drawing_anchors::sheet_drawing_anchors(
+                        &self.parts,
+                        &sheet.path,
+                        controls,
+                    )
                 })
                 .collect::<Vec<_>>();
             let mut owners: HashMap<String, usize> = HashMap::new();

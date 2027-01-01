@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
 import { xlsxClearEdits, xlsxVisibleRowRuns } from '../../../../shared/office-session/xlsxVisibleRowRuns';
 import { numbersWorkbook } from '../session/testHelpers';
+import { testPicture } from '../testPicture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -731,6 +732,16 @@ describe('wasm collaboration', () => {
       left.dispose();
       right.dispose();
     }
+  });
+
+  it('refuses pictures in a shared workbook and leaves it as it was', () => {
+    const handle = collaborativeCharts(6103);
+    try {
+      const before = handle.encodeStateVector();
+      expect(() => handle.addPicture(0, 'B2', testPicture())).toThrow('collaborative');
+      expect(handle.pictures(0)).toEqual([]);
+      expect(handle.encodeStateVector()).toEqual(before);
+    } finally { handle.dispose(); }
   });
 
   it('drags a chart in a collaborative session and converges the peer', () => {

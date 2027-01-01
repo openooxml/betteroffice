@@ -17,7 +17,7 @@ use crate::chart::{
     MAX_CHART_OPS_PER_FRAME, intersect_f64, plot_clipped, plot_rect_to_rect, resolve_chart_anchor,
     resolve_object_anchor, viewport_geometry, viewport_pane,
 };
-use crate::display_list::{DrawCmd, ImageCrop, Rect};
+use crate::display_list::{ChartRegion, DrawCmd, ImageCrop, PictureRegion, Rect};
 use crate::geometry::GridGeometry;
 
 /// The side of the box a check box draws.
@@ -39,9 +39,14 @@ pub fn cell_of(picture: &SheetPicture) -> Option<CellRef> {
     }
 }
 
+type Pending<'a> = (&'a SheetPicture, Vec<DrawCmd>, Option<PictureRegion>);
+
 /// The pictures one frame shows, each painted once, in anchor order.
 pub(crate) struct PictureLayer<'a> {
-    pending: Vec<Option<(&'a SheetPicture, Vec<DrawCmd>)>>,
+    pending: Vec<Option<Pending<'a>>>,
+    regions: Vec<PictureRegion>,
+    charts: Vec<u32>,
+    painted: u32,
 }
 
 impl<'a> PictureLayer<'a> {
@@ -64,10 +69,30 @@ impl<'a> PictureLayer<'a> {
                     frozen_cols,
                     &mut ops,
                 )
-                .map(|commands| Some((picture, commands)))
+                .map(|commands| {
+                    let panes = (frozen_rows, frozen_cols);
+                    Some((
+                        picture,
+                        commands,
+                        region(picture, geometry, viewport, panes),
+                    ))
+                })
             })
             .collect();
-        Self { pending }
+        Self {
+            pending,
+            regions: Vec::new(),
+            charts: Vec::new(),
+            painted: 0,
+        }
+    }
+
+    fn painted(&mut self, region: Option<PictureRegion>) {
+        self.regions.extend(region.map(|region| PictureRegion {
+            order: Some(self.painted),
+            ..region
+        }));
+        self.painted += 1;
     }
 
     /// Paints the pictures that are cell values, which every drawing covers. A cell in `replaced`
@@ -78,8 +103,8 @@ impl<'a> PictureLayer<'a> {
         commands: &mut Vec<DrawCmd>,
     ) {
         for slot in &mut self.pending {
-            if let Some((picture, own)) = slot
-                .take_if(|(picture, _)| matches!(picture.content, PictureContent::CellImage { .. }))
+            if let Some((picture, own, _)) =
+                slot.take_if(|slot| matches!(slot.0.content, PictureContent::CellImage { .. }))
                 && !cell_of(picture).is_some_and(|at| replaced.contains(&(at.row, at.col)))
             {
                 commands.extend(own);
@@ -89,25 +114,59 @@ impl<'a> PictureLayer<'a> {
 
     /// Paints the pictures `chart`'s drawing stacks beneath it.
     pub(crate) fn paint_below(&mut self, chart: &SheetChart, commands: &mut Vec<DrawCmd>) {
-        for slot in &mut self.pending {
-            if slot.as_ref().is_some_and(|(picture, _)| {
+        for at in 0..self.pending.len() {
+            if let Some((_, own, region)) = self.pending[at].take_if(|(picture, ..)| {
                 picture.drawing == chart.drawing && picture.anchor_index <= chart.anchor_index
-            }) && let Some((_, own)) = slot.take()
-            {
+            }) {
                 commands.extend(own);
+                self.painted(region);
             }
         }
+        self.charts.push(self.painted);
+        self.painted += 1;
     }
 
-    /// Paints every picture no chart covered.
-    pub(crate) fn paint_rest(self, commands: &mut Vec<DrawCmd>) {
-        commands.extend(
-            self.pending
-                .into_iter()
-                .flatten()
-                .flat_map(|(_, commands)| commands),
-        );
+    /// Paints every picture no chart covered. Returns where those with a handle lie; `charts`, all
+    /// painted by now, get their place among them.
+    pub(crate) fn paint_rest(
+        mut self,
+        charts: &mut [ChartRegion],
+        commands: &mut Vec<DrawCmd>,
+    ) -> Vec<PictureRegion> {
+        for (_, own, region) in std::mem::take(&mut self.pending).into_iter().flatten() {
+            commands.extend(own);
+            self.painted(region);
+        }
+        if !self.regions.is_empty() {
+            for (chart, order) in charts.iter_mut().zip(self.charts) {
+                chart.order = Some(order);
+            }
+        }
+        self.regions
     }
+}
+
+fn region(
+    picture: &SheetPicture,
+    geometry: &GridGeometry,
+    viewport: &Viewport,
+    (rows, cols): (u32, u32),
+) -> Option<PictureRegion> {
+    let handle = picture.handle.as_ref()?;
+    let resolved = resolve_chart_anchor(picture.anchor, geometry, rows, cols).ok()?;
+    let (rect, clip) = viewport_geometry(resolved, geometry, viewport, rows, cols)?;
+    let PictureContent::Image { alt_text, .. } = &picture.content else {
+        return None;
+    };
+    Some(PictureRegion {
+        id: handle.id.clone(),
+        label: alt_text.clone().unwrap_or_default(),
+        rect: plot_rect_to_rect(rect)?,
+        clip,
+        movable: handle.movable,
+        resizable: handle.resizable,
+        order: None,
+    })
 }
 
 /// `None` when the anchor does not resolve, the picture is outside the
@@ -151,7 +210,7 @@ fn picture_commands(
         }]
     };
     Some(match &picture.content {
-        PictureContent::Image { media, crop } => {
+        PictureContent::Image { media, crop, .. } => {
             let (crop, rect) = placement(*crop, plot_rect_to_rect(frame)?)?;
             image(media, crop, rect)
         }
@@ -308,6 +367,9 @@ mod tests {
             PictureContent::Image {
                 media: media.into(),
                 crop: PictureCrop::default(),
+                alt_text: None,
+                turned: false,
+                wrapped: false,
             },
             anchor_index,
             anchor,
@@ -320,6 +382,7 @@ mod tests {
             drawing: DRAWING.into(),
             anchor_index,
             anchor,
+            handle: None,
         }
     }
 
@@ -494,6 +557,10 @@ mod tests {
     }
 
     fn frame(sheet: Sheet, pictures: &[SheetPicture], viewport: Viewport) -> Vec<DrawCmd> {
+        display(sheet, pictures, viewport).commands
+    }
+
+    fn display(sheet: Sheet, pictures: &[SheetPicture], viewport: Viewport) -> crate::DisplayList {
         let mut wb = Workbook::default();
         let geometry = GridGeometry::new(&sheet, &wb.styles);
         wb.sheets.push(sheet);
@@ -512,7 +579,6 @@ mod tests {
             },
         )
         .unwrap()
-        .commands
     }
 
     fn view(x: f32, y: f32) -> Viewport {
@@ -725,6 +791,41 @@ mod tests {
         assert!(position("xl/media/below.png").unwrap() < chart);
         assert!(position("xl/media/wrapped-below.png").unwrap() < chart);
         assert!(chart < position("xl/media/above.png").unwrap());
+    }
+
+    #[test]
+    fn regions_tell_which_picture_or_chart_lies_on_top() {
+        let mut sheet = Sheet::new("Sheet1");
+        sheet.charts.push(SheetChart {
+            raw_xml: None,
+            part: "xl/charts/chart1.xml".into(),
+            drawing: DRAWING.into(),
+            anchor_index: 1,
+            anchor: one_cell(0, 0),
+            refs: Vec::new(),
+        });
+        let named = |id: &str, at: usize| {
+            let mut picture = picture("xl/media/a.png", at, one_cell(0, 0));
+            picture.handle = Some(xlsx_model::PictureHandle {
+                id: id.into(),
+                movable: true,
+                resizable: false,
+            });
+            picture
+        };
+        let list = |pictures: &[SheetPicture]| display(sheet.clone(), pictures, view(0.0, 0.0));
+        let shown = list(&[named("above", 2), named("below", 0)]);
+        let order = |id: &str| {
+            let region = shown.pictures.iter().find(|region| region.id == id);
+            region.unwrap().order.unwrap()
+        };
+        let chart = shown.charts[0].order.unwrap();
+        assert!(order("below") < chart && chart < order("above"));
+        assert!(shown.pictures[0].movable && !shown.pictures[0].resizable);
+
+        let unnamed = list(&[picture("xl/media/a.png", 0, one_cell(0, 0))]);
+        assert_eq!(unnamed.charts[0].order, None);
+        assert!(unnamed.pictures.is_empty());
     }
 
     #[test]

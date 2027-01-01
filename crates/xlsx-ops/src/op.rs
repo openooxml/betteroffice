@@ -53,6 +53,36 @@ impl From<CellState> for Cell {
     }
 }
 
+mod picture_bytes {
+    use std::sync::Arc;
+
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Arc<[u8]>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(decoder)?)
+            .map(Arc::from)
+            .map_err(D::Error::custom)
+    }
+}
+
+macro_rules! field_name {
+    (content_type) => {
+        "contentType"
+    };
+    (alt_text) => {
+        "altText"
+    };
+    ($field:ident) => {
+        stringify!($field)
+    };
+}
+
 macro_rules! define_ops {
     (
         $(#[$enum_attr:meta])*
@@ -120,7 +150,7 @@ macro_rules! define_ops {
 
             fn fields(&self) -> &'static [&'static str] {
                 match self {
-                    $(Self::$variant => &[$(stringify!($field)),*],)*
+                    $(Self::$variant => &[$(field_name!($field)),*],)*
                 }
             }
         }
@@ -349,6 +379,32 @@ define_ops! {
             part: String,
             from: ChartAnchor,
             to: ChartAnchor,
+        },
+        AddPicture => "addPicture" {
+            sheet: SheetId,
+            picture: String,
+            anchor: ChartAnchor,
+            #[serde(rename = "contentType")]
+            content_type: String,
+            #[serde(with = "picture_bytes")]
+            data: std::sync::Arc<[u8]>,
+            #[serde(rename = "altText", skip_serializing_if = "Option::is_none")]
+            alt_text: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            index: Option<usize>,
+        },
+        SetPictureAnchor => "setPictureAnchor" {
+            sheet: SheetId,
+            picture: String,
+            part: String,
+            from: ChartAnchor,
+            to: ChartAnchor,
+        },
+        RemovePicture => "removePicture" {
+            sheet: SheetId,
+            picture: String,
+            part: String,
+            from: ChartAnchor,
         },
         MergeCells => "mergeCells" {
             sheet: SheetId,
