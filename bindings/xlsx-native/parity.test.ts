@@ -119,12 +119,12 @@ async function compare<T>(script: (workbook: WorkbookHandle) => T, bytes: Uint8A
 }
 
 describe('xlsx native/wasm package parity', () => {
-  test('only native workbook handles expose PDF export', () => {
+  test('both workbook handles expose PDF export', () => {
     const nativeWorkbook = native.openWorkbook(fixture, { calculation });
     const wasmWorkbook = wasm.openWorkbook(fixture, { calculation });
     try {
       expect(typeof nativeWorkbook.exportPdf).toBe('function');
-      expect('exportPdf' in wasmWorkbook).toBe(false);
+      expect(typeof wasmWorkbook.exportPdf).toBe('function');
     } finally {
       nativeWorkbook.dispose();
       wasmWorkbook.dispose();

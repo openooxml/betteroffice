@@ -1748,11 +1748,9 @@ function wrapWorkbookDocument(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
-  if (engineKind === 'native') {
-    type PdfResult = Awaited<ReturnType<NonNullable<WorkbookHandle['exportPdf']>>>;
-    const native = doc as XlsxDocument & { exportPdf(optionsJson: string): PdfResult };
-    handle.exportPdf = async (optionsJson) => wasmCall(() => native.exportPdf(optionsJson));
-  }
+  type PdfResult = Awaited<ReturnType<NonNullable<WorkbookHandle['exportPdf']>>>;
+  const pdfDocument = doc as XlsxDocument & { exportPdf(optionsJson: string): PdfResult };
+  handle.exportPdf = async (optionsJson) => wasmCall(() => pdfDocument.exportPdf(optionsJson));
   displayListJsonReaders.set(handle, (viewport, sheet) => {
     const json = wasmCall(() => displayListJson(viewport, sheet));
     if (!displayCapWarned && json.includes('"truncated":true')) {

@@ -43,7 +43,7 @@ is listed in the changelog, and deprecations are announced before removal.
 
 ## PDF export
 
-Enable the optional `pdf` feature and call
+Enable the optional `pdf` feature — it paints through `betteroffice-xlsx-pdf` and does not require the `raster` feature, so it builds for wasm — and call
 `workbook.export_pdf(&PdfOptions::default())?` to print visible worksheets with
 content. Use `sheets([SheetId(0)])` to select sheets in workbook order and
 `include_hidden(true)` to allow hidden sheets. Supply `file_name`, `date` and

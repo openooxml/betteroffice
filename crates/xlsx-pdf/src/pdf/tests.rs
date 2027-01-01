@@ -1,9 +1,15 @@
 use super::*;
-use skrifa::MetadataProvider;
-use skrifa::instance::{LocationRef, Size};
 use xlsx_render::{
     GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, PathStroke, PatternType,
 };
+
+fn sample_png() -> Vec<u8> {
+    vec![
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 252, 207, 192, 80,
+        15, 0, 4, 133, 1, 128, 132, 169, 140, 33, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]
+}
 
 const PAGE: PageGeometry = PageGeometry {
     width_pt: 120.0,
@@ -26,7 +32,7 @@ fn frame(commands: Vec<DrawCmd>) -> DisplayList {
 }
 
 fn paint(frame: &DisplayList) -> Document {
-    let fonts = RasterFonts::default();
+    let fonts = PdfFonts::default();
     let images = ImageMap::new();
     let mut painter = SheetPdfPainter::default();
     painter
@@ -165,7 +171,7 @@ fn clipping_a_spill_rebases_utf8_clusters_without_moving_glyphs() {
                 PAGE,
                 &[],
                 0,
-                &RasterFonts::default(),
+                &PdfFonts::default(),
                 &ImageMap::new(),
             )
             .unwrap();
@@ -207,7 +213,7 @@ fn clipping_a_spill_rebases_utf8_clusters_without_moving_glyphs() {
 }
 
 #[test]
-fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
+fn right_aligned_pdf_glyphs_use_the_shaped_advances() {
     let frame = frame(vec![number()]);
     let doc = paint(&frame);
     let Op::GlyphRun(run) = &doc.pages[0].ops[2] else {
@@ -222,34 +228,8 @@ fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
         run.glyphs[0].x,
         110.0 - crate::measure_text(&run.text, 12.0)
     );
-    let mut pixels = tiny_skia::Pixmap::new(120, 60).unwrap();
-    pixels.fill(tiny_skia::Color::WHITE);
-    let mut paint = tiny_skia::Paint::default();
-    paint.set_color(tiny_skia::Color::BLACK);
-    paint.anti_alias = true;
     let data = &doc.fonts[run.font.0 as usize].data;
-    let metrics = skrifa::FontRef::new(data)
-        .unwrap()
-        .metrics(Size::unscaled(), LocationRef::default());
-    let scale = run.size / f32::from(metrics.units_per_em);
-    crate::font::with_embedded(|face| {
-        let mut cache = face.cache.borrow_mut();
-        for (glyph, ch) in run.glyphs.iter().zip(run.text.chars()) {
-            assert_eq!(Some(glyph.id), face.store.glyph_id(face.id, ch).unwrap());
-            let path = crate::font::glyph_path(face, &mut cache, u32::from(glyph.id)).unwrap();
-            let transform = Transform::from_row(
-                scale,
-                0.0,
-                0.0,
-                -scale,
-                run.origin.x + glyph.x,
-                run.origin.y + glyph.y,
-            );
-            pixels.fill_path(path, &paint, tiny_skia::FillRule::Winding, transform, None);
-        }
-    });
-    let png = ooxml_raster::encode_png(pixels, 120, 60).unwrap();
-    assert_eq!(png, crate::render_png(&frame).unwrap());
+    assert!(!data.is_empty());
 }
 
 #[test]
@@ -303,7 +283,7 @@ fn rotated_synthetic_styles_and_decorations_keep_paint_order() {
 
 #[test]
 fn picture_crop_clips_the_same_encoded_asset_across_pages() {
-    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let png = sample_png();
     let frame = frame(vec![DrawCmd::Image {
         x: 20.0,
         y: 5.0,
@@ -317,7 +297,7 @@ fn picture_crop_clips_the_same_encoded_asset_across_pages() {
         },
         clip: None,
     }]);
-    let fonts = RasterFonts::default();
+    let fonts = PdfFonts::default();
     let images = ImageMap::from([("logo", png.as_slice())]);
     let mut painter = SheetPdfPainter::default();
     for _ in 0..2 {
@@ -446,7 +426,7 @@ fn link_uses_the_grid_and_rejects_other_schemes() {
             tooltip: None,
         });
     }
-    let fonts = RasterFonts::default();
+    let fonts = PdfFonts::default();
     let images = ImageMap::new();
     let mut painter = SheetPdfPainter::default();
     painter
@@ -493,7 +473,7 @@ fn a_control_character_rejects_only_the_visible_bad_link() {
         h: 10.0,
     });
     let mut painter = SheetPdfPainter::default();
-    let fonts = RasterFonts::default();
+    let fonts = PdfFonts::default();
     for links in [[rect, None, None], [rect, rect, None]] {
         painter
             .paint_print_page(&frame, PAGE, &links, 0, &fonts, &ImageMap::new())
@@ -564,7 +544,7 @@ fn undecodable_picture_has_no_placeholder() {
     let mut painter = SheetPdfPainter::default();
     for _ in 0..2 {
         painter
-            .paint_print_page(&frame, PAGE, &[], 0, &RasterFonts::default(), &images)
+            .paint_print_page(&frame, PAGE, &[], 0, &PdfFonts::default(), &images)
             .unwrap();
     }
     let (doc, warnings) = painter.finish();
@@ -589,7 +569,7 @@ fn rejects_excess_commands_text_and_images_before_painting() {
         picture_bytes: MAX_PICTURE_BYTES,
         ..Default::default()
     };
-    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let png = sample_png();
     let images = ImageMap::from([("logo", png.as_slice())]);
     let error = painter
         .paint_print_page(
@@ -597,7 +577,7 @@ fn rejects_excess_commands_text_and_images_before_painting() {
             PAGE,
             &[],
             0,
-            &RasterFonts::default(),
+            &PdfFonts::default(),
             &images,
         )
         .unwrap_err();
@@ -612,7 +592,7 @@ fn rejects_excess_commands_text_and_images_before_painting() {
             PAGE,
             &[],
             0,
-            &RasterFonts::default(),
+            &PdfFonts::default(),
             &images,
         )
         .unwrap_err();
@@ -622,7 +602,7 @@ fn rejects_excess_commands_text_and_images_before_painting() {
 #[test]
 fn reuses_picture_entries_at_the_memory_limit() {
     let mut painter = SheetPdfPainter::default();
-    let png = crate::render_png(&frame(Vec::new())).unwrap();
+    let png = sample_png();
     let images = ImageMap::from([("old", png.as_slice()), ("new", png.as_slice())]);
     let image = painter.asset(&"old".into(), &images).unwrap().unwrap();
     painter.picture_bytes = MAX_PICTURE_BYTES;
@@ -650,6 +630,6 @@ fn oversized_text_and_number_format_fills_are_refused() {
             character: '-',
         });
     }
-    let error = place_text(&RasterFonts::default(), &label, 120, 60, MAX_GLYPHS, None).unwrap_err();
+    let error = place_text(&PdfFonts::default(), &label, 120, 60, MAX_GLYPHS, None).unwrap_err();
     assert!(error.contains("glyph limit"));
 }

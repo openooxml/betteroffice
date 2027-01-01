@@ -104,8 +104,6 @@ impl FaceInfo {
 /// glyph cache its outlines go through, which is bound to that store.
 #[derive(Clone, Copy)]
 pub(crate) struct RunFace<'a> {
-    #[cfg(feature = "pdf")]
-    pub(crate) data: &'a std::sync::Arc<[u8]>,
     pub(crate) store: &'a FontStore,
     pub(crate) id: FontId,
     pub(crate) info: FaceInfo,
@@ -164,11 +162,7 @@ impl EmbeddedFont {
 /// Runs `paint` with the embedded carlito.
 pub(crate) fn with_embedded<R>(paint: impl FnOnce(RunFace<'_>) -> R) -> R {
     EMBEDDED.with(|font| {
-        #[cfg(feature = "pdf")]
-        static DATA: std::sync::OnceLock<std::sync::Arc<[u8]>> = std::sync::OnceLock::new();
         paint(RunFace {
-            #[cfg(feature = "pdf")]
-            data: DATA.get_or_init(|| FONT_BYTES.into()),
             store: &font.store,
             id: font.id,
             info: font.info,

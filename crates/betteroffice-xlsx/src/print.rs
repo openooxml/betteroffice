@@ -5,7 +5,7 @@ use ooxml_text::{FontStore, shape};
 use xlsx_parse::{
     SheetPageSetup, SheetPrintRanges, SheetVisibility, SourceSheetKind, parse_header_footer,
 };
-use xlsx_raster::RasterFonts;
+use xlsx_pdf::PdfFonts;
 use xlsx_render::geometry::print_metrics_for_sheet;
 use xlsx_render::print_spill::{self, Spill};
 use xlsx_render::{
@@ -198,8 +198,8 @@ impl Workbook {
     pub(crate) fn print_images<'a>(
         &'a self,
         frame: &'a DisplayList,
-    ) -> Result<xlsx_raster::ImageMap<'a>> {
-        let mut images = xlsx_raster::ImageMap::new();
+    ) -> Result<xlsx_pdf::ImageMap<'a>> {
+        let mut images = xlsx_pdf::ImageMap::new();
         if let Some(slot) = &self.source_package {
             let package = slot.materialize()?;
             for cmd in &frame.commands {
@@ -365,7 +365,7 @@ impl Workbook {
                     repeated_size_pt,
                     header_footer,
                 };
-                xlsx_raster::pdf::check_bands(&bands).map_err(Error::Raster)?;
+                xlsx_pdf::check_bands(&bands).map_err(Error::Raster)?;
                 let headings = plan.headings.map(|size_pt| PrintHeadings {
                     size_pt,
                     metrics: &plan.metrics,
@@ -476,7 +476,7 @@ impl Workbook {
                     FontPolicy::Fallback,
                     false,
                 )?;
-                measure(fonts.fonts(), family, size, bold, italic)
+                measure(fonts.pdf_fonts(), family, size, bold, italic)
             },
         )?;
         if !metrics.is_valid() {
@@ -668,7 +668,7 @@ impl Workbook {
                     max_width - width,
                     piece.font_size,
                     |prefix| {
-                        fonts.fonts().measure(
+                        fonts.pdf_fonts().measure(
                             piece.font_family.as_deref().unwrap_or("Calibri"),
                             piece.bold,
                             piece.italic,
@@ -688,7 +688,7 @@ impl Workbook {
         let width = |part: &str| {
             print_spill::bounded_width(part, max_width, *font_size, |prefix| {
                 fonts
-                    .fonts()
+                    .pdf_fonts()
                     .measure(family, *bold, *italic, prefix, *font_size)
             })
         };
@@ -902,7 +902,7 @@ fn repeated_size(tracks: &[f64], band: Option<(u32, u32)>) -> f64 {
 }
 
 fn measure(
-    fonts: &RasterFonts,
+    fonts: &PdfFonts,
     family: &str,
     size: f32,
     bold: bool,

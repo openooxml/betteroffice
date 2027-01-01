@@ -54,6 +54,7 @@ export const xlsxdocument_encodeStateAsUpdate: (a: number) => [number, number, n
 export const xlsxdocument_encodeStateVector: (a: number) => [number, number];
 export const xlsxdocument_endPeerSnapshot: (a: number) => void;
 export const xlsxdocument_exportMarkdownJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+export const xlsxdocument_exportPdf: (a: number, b: number, c: number) => [number, number, number];
 export const xlsxdocument_exportStructuredJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const xlsxdocument_fillRangeJson: (a: number, b: number, c: number) => [number, number, number, number];
 export const xlsxdocument_findTextJson: (a: number, b: number, c: number) => [number, number, number, number];
