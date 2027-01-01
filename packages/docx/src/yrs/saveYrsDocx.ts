@@ -762,9 +762,14 @@ async function writeSessionSaveInternal(
   if (unspliced.length) {
     console.debug('DOCX_MINIMAL_PATCH unspliced paragraphs', unspliced);
   }
+  // A table that cannot be written alone has its part written from the model, as one without a plan.
+  const plannedSplices = [...(capture.plan.splicedParts ?? []), ...(capture.plan.sectionSplicedParts ?? [])];
+  const rewritesTable = ({ tablePatches }: (typeof plannedSplices)[number]) => tablePatches?.some(({ whole }) => whole) ?? false;
+  let tablesAlone = true;
   const splicesFor = (edits: RustParagraphIds['sectionEdits']) =>
-    [...(capture.plan.splicedParts ?? []), ...(edits ? capture.plan.sectionSplicedParts ?? [] : [])].filter(({ part, sha256 }) =>
-      (splices(part) && !rewritten(part)) || (edits && part === bodyPart && sha256 === edits.sha256)
+    [...(capture.plan.splicedParts ?? []), ...(edits ? capture.plan.sectionSplicedParts ?? [] : [])].filter((entry) =>
+      ((splices(entry.part) && !rewritten(entry.part)) || (edits && entry.part === bodyPart && entry.sha256 === edits.sha256)) &&
+      (tablesAlone || !rewritesTable(entry))
     );
   const sectionPlan = options.commentDeletion ? undefined : await (
     sectionSavePlanTestSeam.hook?.check(session, output, capture, sourceBuffer)
@@ -893,24 +898,30 @@ async function writeSessionSaveInternal(
     }
     return { buffer, plan, structure, keptParagraphs, structureDropped, lists, listPlan };
   };
-  let sectionEdits = sectionPlan?.plan;
-  if (sectionEdits && !sectionEdits.onlySections && !splicesFor(sectionEdits).some(({ part }) => part === bodyPart)) {
-    if (sectionPlan?.lossy) throw refuse('Cannot safely compose sections with this document edit');
-    sectionEdits = undefined;
-  }
-  // A save of changed sections starts from the opened file, which has no id an earlier save gave.
-  const pictureIds = sectionEdits && sourceBuffer !== originalBuffer && workerSavedSessions.has(session) ? newPictureIds(output) : undefined;
-  pictureIds?.withdraw();
-  let result: Awaited<ReturnType<typeof write>>;
-  try {
-    result = await write(sectionEdits);
-  } catch (error) {
-    pictureIds?.restore();
-    if (!sectionEdits || error instanceof RelationshipTargetError) throw error;
-    if (sectionPlan?.lossy) throw refuse(error instanceof Error ? error.message : String(error));
-    if (sectionPlan?.strict) throw refuse('Cannot safely locate section boundaries after this structural edit');
-    result = await write(undefined);
-  }
+  const attempt = async () => {
+    let sectionEdits = sectionPlan?.plan;
+    if (sectionEdits && !sectionEdits.onlySections && !splicesFor(sectionEdits).some(({ part }) => part === bodyPart)) {
+      if (sectionPlan?.lossy) throw refuse('Cannot safely compose sections with this document edit');
+      sectionEdits = undefined;
+    }
+    // A save of changed sections starts from the opened file, which has no id an earlier save gave.
+    const pictureIds = sectionEdits && sourceBuffer !== originalBuffer && workerSavedSessions.has(session) ? newPictureIds(output) : undefined;
+    pictureIds?.withdraw();
+    try {
+      return await write(sectionEdits);
+    } catch (error) {
+      pictureIds?.restore();
+      if (!sectionEdits || error instanceof RelationshipTargetError) throw error;
+      if (sectionPlan?.lossy) throw refuse(error instanceof Error ? error.message : String(error));
+      if (sectionPlan?.strict) throw refuse('Cannot safely locate section boundaries after this structural edit');
+      return await write(undefined);
+    }
+  };
+  let result = await attempt().catch((error: unknown) => {
+    if (!plannedSplices.some(rewritesTable)) throw error;
+    tablesAlone = false;
+    return attempt();
+  });
   // Where the plan does not tell the breaks, a paragraph with the text it was opened with keeps its source, also when a break went from it or came to it.
   const breaks = sectionPlan || !breaksUntold(capture.plan) || !splicesFor(undefined).some(({ part }) => part === bodyPart)
     ? undefined

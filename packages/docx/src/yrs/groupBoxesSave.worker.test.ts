@@ -33,12 +33,13 @@ const file = (drawing: string) => new Uint8Array(rezipPartsToArrayBuffer(new Map
 }).map(([path, xml]) => [path, toBytes(xml)]))));
 
 const BOXES: Array<[string, string]> = [['a line', line(3, 'Beta')], ['a content control', control], ['a table', table], ['nothing', '']];
-const CELL = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+const CELL = { story: 'body', tableIndex: 0, row: 0, column: 0 }, LAST = { story: 'body', paraId: '10000008', offset: 0 };
 type Engine = Awaited<ReturnType<typeof openPage>>['engine'];
 const EDITS: Array<[string, (engine: Engine) => unknown, (text: string) => boolean]> = [
   ['Enter in another line', (engine) => engine.splitParagraph({ story: 'body', paraId: '10000001', offset: 2 }), (text) => !text.includes('First')],
   ['a new table column', (engine) => engine.insertColumn(CELL, 'right'), (text) => text.match(/<w:gridCol /g)!.length > text.split('<wpg:wgp>').length - 1 && text.includes('Cell')],
   ['a deleted table', (engine) => engine.deleteTable(CELL), (text) => !text.includes('Cell')],
+  ['a new table', (engine) => engine.insertTable(LAST, 1, 3), (text) => text.match(/<w:gridCol /g)!.length > 3],
 ];
 
 for (const [edit, apply, applied] of EDITS) for (const [name, content] of BOXES) test(`a group with ${name} in a text box is the same group after ${edit}`, async () => {
@@ -70,7 +71,7 @@ async function saveEdited(drawing: string): Promise<string> {
   const session = await createYrsSession();
   try {
     session.openDocx(file(drawing), true);
-    session.insertColumn(CELL, 'right');
+    session.insertTable(LAST, 1, 3);
     const document = yrsToDocument(session, session.materializeDocx()!), seen = new Set<unknown>();
     const edit = (value: unknown): void => {
       if (!value || typeof value !== 'object' || ArrayBuffer.isView(value) || seen.has(value)) return;
