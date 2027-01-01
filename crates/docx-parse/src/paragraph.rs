@@ -797,7 +797,8 @@ fn parse_paragraph_contents(
                 }
             }
             "ins" | "del" | "moveFrom" | "moveTo" => {
-                let is_deletion = matches!(child.local_name(), "del" | "moveFrom");
+                let is_deletion = tracked_context == TrackedContext::Deletion
+                    || matches!(child.local_name(), "del" | "moveFrom");
                 let content = parse_paragraph_contents(
                     child,
                     relationships,

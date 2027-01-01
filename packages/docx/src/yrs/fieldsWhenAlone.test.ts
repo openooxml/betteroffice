@@ -643,6 +643,11 @@ alone('an insertion inside a deletion somebody rejects stays an insertion', asyn
   const word = (text: string) => run(text).replaceAll('w:t', 'w:delText');
   const line = `${run('See ')}${changed('del', `${word('old ')}${changed('ins', word('kept'), 9, 'Bob')}`)}${run(' words')}`;
   const { session, body } = await opened(ALONE, makeDocx(`<w:p>${line}</w:p><w:p>${run('Last')}</w:p>`));
+  session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 0 }, 'X');
+  const typed = await body();
+  expect(typed.match(/kept/g)).toHaveLength(1);
+  expect(typed).toMatch(/<w:del [^>]*w:author="Ada"[^>]*>(?:(?!<\/w:del>).)*kept/);
+  session.undo();
   session.rejectChange({ revisionId: '7' });
   expect(await body()).toMatch(/<w:ins [^>]*w:author="Bob"[^>]*><w:r><w:t[^>]*>kept/);
 });

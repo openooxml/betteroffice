@@ -758,19 +758,22 @@ impl<'t, 'a> Line<'t, 'a> {
             .find(|&at| self.pieces[at].width > 0)
     }
 
-    /// The characters and objects of `units` as the paragraph writes them, a formula without its
-    /// start tag: the names that one declares need not be those of the source.
-    pub(in crate::serializer) fn shown(&self, units: Range<u32>) -> impl Iterator<Item = &'a str> {
+    /// The characters and objects of `units` as the paragraph writes them, a formula by its text: a
+    /// save writes a change into it, and the names it declares need not be those of the source.
+    pub(in crate::serializer) fn shown(
+        &self,
+        units: Range<u32>,
+    ) -> impl Iterator<Item = Cow<'a, str>> {
         let pieces = self.pieces.iter().zip(&self.starts);
         pieces
             .filter(move |(piece, start)| piece.width > 0 && units.contains(start))
             .map(|(piece, _)| {
-                let tag = self.paragraph.elements[piece.element].tag;
-                let start = match tag.name.starts_with("m:oMath") {
-                    true => tag.range.end,
-                    false => piece.span.start,
-                };
-                &self.paragraph.xml[start..piece.span.end]
+                let xml = &self.paragraph.xml[piece.span.clone()];
+                if !self.paragraph.name(piece.element).starts_with("m:oMath") {
+                    return Cow::Borrowed(xml);
+                }
+                let texts = xml.split('<').filter_map(|part| part.split_once('>'));
+                Cow::Owned(texts.map(|(_, text)| text).collect())
             })
     }
 
@@ -1814,8 +1817,10 @@ mod tests {
         let asked = |xml: &str| leaves_out(&format!("<w:p>{xml}</w:p>"));
         for read in [simple, FIELD, &text("b"), &link(&text("b"))] {
             assert!(!asked(&change("ins", read)), "{read}");
-            assert!(asked(&change("ins", &format!("{read}{formula}"))), "{read}");
-            let source = change("ins", &format!("{read}{formula}{struck}"));
+            let held = format!("{read}{formula}{struck}");
+            assert!(!asked(&change("ins", &held)), "{read}");
+            let source = change("ins", &format!("{read}{}", link(&struck)));
+            assert!(asked(&source), "{read}");
             let line = format!("{}{source}", text("a"));
             let written = format!("{}{}", text("Xa"), change("ins", read));
             let back = crate::xml::with_fields_in_changes(true, || {
@@ -1852,10 +1857,11 @@ mod tests {
             }],
             ..S13StayedUnits::default()
         };
-        for (hidden, back) in [(own, None), (&marked, None), (&sound, Some(text("b")))] {
+        let linked = link(&text("b"));
+        for (hidden, back) in [(own, None), (&marked, None), (&sound, Some(linked))] {
             let line = format!(
                 "<w:p>{}</w:p>",
-                change("ins", &format!("{}{hidden}", text("a")))
+                change("ins", &format!("{}{}", text("a"), link(hidden)))
             );
             let written = format!("<w:p>{}</w:p>", text("a"));
             let mut whole = crate::xml::with_fields_in_changes(true, || {

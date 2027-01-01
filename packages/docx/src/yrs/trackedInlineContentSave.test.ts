@@ -334,7 +334,9 @@ describe('a line break and a comment reference inside a tracked change', () => {
         const xml = part(await typedAndSaved(bytes, 'X', suggesting), 'word/document.xml');
         const { raw } = trackedContent(xml, change);
         expect(render(body(xml))).toBe('XHeadleftright tail');
-        expect(raw).toMatch(/left(?:(?!<m:oMath|right)[\s\S])*<m:oMath>[\s\S]*<\/m:oMath>(?:(?!right)[\s\S])*right/);
+        // An insertion or deletion is written inside the equation, a move around it.
+        expect(raw).toMatch(/left[\s\S]*<m:t>x<\/m:t>[\s\S]*right/);
+        expect(change === MOVE_TO ? raw : xml).toMatch(/left(?:(?!<m:oMath|right)[\s\S])*<m:oMath>[\s\S]*<\/m:oMath>(?:(?!right)[\s\S])*right/);
         expect(count(xml, /<m:oMath\b/g)).toBe(1);
       }
       for (const resolution of ['accept', 'reject'] as const) {
