@@ -3,14 +3,16 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use ooxml_drawingml::camera::QuarterTurn;
+use ooxml_raster::downscale::within_pixels;
 use ooxml_text::FontStore;
 use pptx_render::pdf::{ImageSource, SlidePictures};
 use pptx_render::{ImageCrop, ImageEffect, Primitive};
 use tiny_skia::{IntSize, PathBuilder, Pixmap, Transform};
 
 use crate::{
-    ImageBudget, ImageCache, MAX_IMAGE_PIXELS, MAX_SHADOW_PIXELS, MAX_TILED_PIXELS, ShadowPainter,
-    decoded_image, frame_rect, geometry_path, is_connector, photo_fit, svg, tile_size, tiled_fill,
+    ImageBudget, ImageCache, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MAX_SHADOW_PIXELS,
+    MAX_TILED_PIXELS, ShadowPainter, decoded_image, frame_rect, geometry_path, is_connector,
+    photo_fit, svg, tile_size, tiled_fill,
 };
 
 const SCALE: f32 = 2.0;
@@ -110,6 +112,11 @@ impl SlidePictures for PdfPictures {
 
     fn is_svg(&self, bytes: &[u8]) -> bool {
         svg::looks_like_svg(bytes)
+    }
+
+    fn encoded(&mut self, bytes: &[u8]) -> ImageSource {
+        let picture = within_pixels(bytes, MAX_IMAGE_PIXELS, MAX_IMAGE_BYTES);
+        ImageSource::Encoded(picture.into())
     }
 
     fn picture(

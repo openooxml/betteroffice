@@ -1,4 +1,4 @@
-import { PngExportError } from '../../../../shared/office-session/pngExportError';
+import { PngExportError, type PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
 import { fontUnavailable, installPngFaces, pngFontKey, pngFontSet, type PngFontFace, type PngRunFont } from '../../../../shared/office-session/pngFonts';
 import { textScripts } from '../../../../shared/office-session/textScripts';
 import { untilAborted } from './untilAborted';
@@ -17,6 +17,8 @@ export interface DisplayListToPngOptions {
   width: number;
   height: number;
   signal?: AbortSignal;
+  /** Told once about the pictures that could not be drawn. */
+  onDiagnostic?: (diagnostic: PngPictureUnavailableDiagnostic) => void;
   /** Faces to paint with, matched to the sheet's fonts by family and style. */
   fonts?: ReadonlyArray<PngFontFace>;
   /** Faces that paint the characters a font's face lacks, in the order the native engine tries them. */
@@ -45,7 +47,10 @@ export async function displayListToPng(
     prefix: 'bo-xlsx-png', fonts: sheetFonts(list), faces: options.fonts ?? [], choose: sheetFace, fallbacks: options.fallbacks, subject: 'sheet',
     canvasFont: (font, family) => fontString({ op: 'text', x: 0, y: 0, text: '', color: '#000000', fontSize: 12, fontFamily: family, bold: font.bold, italic: font.italic }),
   });
-  const pictures = mediaBytes && createSheetPictures(mediaBytes);
+  const missing = new Set<string>();
+  const pictures = mediaBytes && createSheetPictures((assetId) => {
+    try { return mediaBytes(assetId); } catch (error) { missing.add(assetId); throw error; }
+  });
   try {
     await loadChartFonts(list);
     options.signal?.throwIfAborted();
@@ -66,7 +71,12 @@ export async function displayListToPng(
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
     options.signal?.throwIfAborted();
-    return new Uint8Array(await (await encode(canvas)).arrayBuffer());
+    const png = new Uint8Array(await (await encode(canvas)).arrayBuffer());
+    const places = new Map(list.commands.flatMap((cmd) => cmd.op === 'image' && !resolveImage?.(cmd.assetId)
+      ? [[`${cmd.x} ${cmd.y} ${cmd.w} ${cmd.h} ${cmd.assetId}`, cmd.assetId] as const] : []));
+    if (places.size) options.onDiagnostic?.({ code: 'picture-unavailable',
+      pictures: [...places.values()].map((id) => ({ id, reason: missing.has(id) || !mediaBytes ? 'missing' : 'decode-failed' })) });
+    return png;
   } finally {
     pictures?.dispose();
     faces.release();

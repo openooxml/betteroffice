@@ -72,6 +72,23 @@ function stubBrowser(options: { loadFails?: boolean; canvas?: boolean; faceFails
 }
 
 describe('displayListToPng', () => {
+  test('tells once which pictures it leaves out, each place by itself, and nothing when all are drawn', async () => {
+    stubBrowser({ decode: async () => ({ width: 1, height: 1, close() {} }) as ImageBitmap });
+    const told: unknown[] = [];
+    const read = (assetId: string) => {
+      if (assetId === 'gone.png') throw new Error('no such part');
+      return assetId === 'image.png' ? pictureBytes : new Uint8Array(4);
+    };
+    const size = { dpr: 1, width: 121, height: 40, onDiagnostic: (given: unknown) => { told.push(given); } };
+    const [gone, broken] = ['gone.png', 'broken.png'].map((assetId) => ({ ...picture, assetId }));
+    await displayListToPng(list([picture, gone!, broken!, broken!, { ...broken!, x: 40 }]), size, read);
+    expect(told).toEqual([{ code: 'picture-unavailable', pictures: [
+      { id: 'gone.png', reason: 'missing' }, { id: 'broken.png', reason: 'decode-failed' }, { id: 'broken.png', reason: 'decode-failed' },
+    ] }]);
+    await displayListToPng(list([picture, text]), size, read);
+    expect(told).toHaveLength(1);
+  });
+
   test('waits for every face the editor would paint with before painting, then fills white behind the sheet', async () => {
     const calls = stubBrowser();
     const png = await displayListToPng(list([text, { ...text, bold: true }, text]), { dpr: 2, width: 241, height: 80 });

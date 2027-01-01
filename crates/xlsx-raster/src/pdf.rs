@@ -479,12 +479,12 @@ impl SheetPdfPainter {
         };
         self.charge_picture((name.len() + size_of::<ImageData>()) as u64)?;
         let id = if !self.black_and_white && pass_through(bytes) {
-            self.charge_picture(bytes.len() as u64)?;
-            let repaired = ooxml_raster::png_with_end(bytes);
-            self.charge_picture((repaired.len() - bytes.len()) as u64)?;
-            Some(self.image(ImageSource::Encoded(repaired.as_ref().into())))
+            let closed = ooxml_raster::png_with_end(bytes);
+            let picture = crate::picture::for_writer(&closed);
+            self.charge_picture(picture.len() as u64)?;
+            Some(self.image(ImageSource::Encoded(picture.into())))
         } else {
-            match crate::picture::decode_rgba(bytes, &mut 0, &mut 0, 65_535) {
+            match crate::picture::decode_rgba(bytes, &mut 0, &mut 0, &mut 0, 65_535) {
                 Ok(mut rgba) => {
                     if self.black_and_white {
                         grayscale(&mut rgba);
@@ -495,9 +495,6 @@ impl SheetPdfPainter {
                         height: rgba.height(),
                         pixels: rgba.into_raw().into(),
                     }))
-                }
-                Err(image::ImageError::Limits(_)) => {
-                    return Err("PDF picture limit exceeded".into());
                 }
                 Err(_) => None,
             }

@@ -44,6 +44,8 @@ export declare class XlsxDocument {
   resizeChartJson(args: string): string
   exportPdf(optionsJson: string): PdfExportReport
   renderPngTarget(targetJson: string, optionsJson: string, fonts?: Array<PngFontFace> | undefined | null): Uint8Array
+  /** `renderPngTarget`, with the pictures it leaves out. */
+  renderPngTargetReport(targetJson: string, optionsJson: string, fonts?: Array<PngFontFace> | undefined | null): PngTargetReport
   sheetInfoJson(): string
   sheetCount(): number
   sheetInfoForJson(sheet: number): string
@@ -179,6 +181,17 @@ export interface PngFontFace {
   bold?: boolean
   italic?: boolean
   bytes: Uint8Array
+}
+
+export interface PngPictureReport {
+  id: string
+  reason: string
+}
+
+/** A PNG and the pictures it leaves out. */
+export interface PngTargetReport {
+  png: Uint8Array
+  pictures: Array<PngPictureReport>
 }
 
 export declare function renderXlsxMarkdownJson(content: string, options: string): string
