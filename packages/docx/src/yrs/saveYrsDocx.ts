@@ -58,7 +58,7 @@ const KEPT_UNCHANGED = 'DOCX_KEPT_UNCHANGED structure ';
 const KEPT_PARAGRAPHS = 'DOCX_KEPT_PARAGRAPHS ';
 const STRUCTURE_DROPPED = 'DOCX_STRUCTURE_DROPPED ';
 
-/** A story part written whole with fewer structural elements than its source, see {@link DocxSavedDocument.structureDropped}. */
+/** A story part written with fewer structural elements than its source, see {@link DocxSavedDocument.structureDropped}. */
 export interface DocxDroppedStructure {
   part: string;
   dropped: string[];
@@ -105,7 +105,9 @@ export interface DocxSavedDocument {
   /**
    * Story parts this save had to write whole, which hold fewer structural elements than their
    * source, such as after an edit to a table's rows that no paragraph splice can record. The edits
-   * may account for them, as a deleted row does; absent when no part lost any.
+   * may account for them, as a deleted row does. Any part that holds fewer foreign
+   * elements, XML comments or processing instructions than its source is listed too, the last
+   * two as `#comment` and `#processing-instruction` in `dropped`. Absent when no part lost any.
    */
   structureDropped?: DocxDroppedStructure[];
 }

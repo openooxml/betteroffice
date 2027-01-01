@@ -2214,6 +2214,8 @@ fn count_replace(
 ) -> Result<(), ParseError> {
     let (kind, rest) = detail.split_once(':').unwrap_or_default();
     let reason = match kind {
+        // No patch failed.
+        "unusual" => return Ok(()),
         "restyle" | "field" | "tc" | "drawing" | "sdt" | "math" | "hyperlink" | "marker"
         | "ambiguous" => kind.to_owned(),
         "key" | "table" if !rest.is_empty() => {
@@ -2279,6 +2281,7 @@ impl StoryParts<'_> {
                 .unwrap_or_default(),
         };
         self.report_dropped(package, path, &xml, &touched, context);
+        self.report_unusual(package, path, &xml, context);
         Ok(xml)
     }
 
@@ -2293,6 +2296,47 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, WriteError> {
         let path = package.resolve_path(path);
+        let xml = self.write_story(package, path, context, keep, serialize)?;
+        self.report_unusual(package, path, &xml, context);
+        Ok(xml)
+    }
+
+    /// Reports the comments, processing instructions and foreign elements `xml` holds fewer of
+    /// than the source of `path`, however it was written.
+    fn report_unusual(
+        &self,
+        package: &Package,
+        path: &str,
+        xml: &str,
+        context: &mut SerializerContext,
+    ) {
+        if !self.reports_dropped || self.kept_as_source.contains(path) {
+            return;
+        }
+        let source = package.original_bytes(path).map(std::str::from_utf8);
+        let Some(Ok(source)) = source else { return };
+        // Such a source holds none, only elements of Word's own, as in a picture an edit took away.
+        if crate::xml::reads_as_written(source.as_bytes()) {
+            return;
+        }
+        let dropped = super::splice::dropped_unusual(source, xml);
+        if !dropped.is_empty() {
+            context.add_structure_dropped(super::context::DroppedStructure {
+                part: path.to_owned(),
+                dropped,
+                paragraphs: Vec::new(),
+            });
+        }
+    }
+
+    fn write_story(
+        &self,
+        package: &Package,
+        path: &str,
+        context: &mut SerializerContext,
+        keep: &dyn Fn(String) -> String,
+        serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
+    ) -> Result<String, WriteError> {
         set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
             if self.strict && path == package.document_path {

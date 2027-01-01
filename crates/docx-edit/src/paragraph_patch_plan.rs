@@ -890,6 +890,7 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
             | "w:commentRangeEnd"
             | "w:permStart"
             | "w:permEnd" => {}
+            name if docx_parse::inline::is_foreign_name(name) => {}
             _ => return None,
         }
         Some(())
@@ -933,6 +934,7 @@ fn source_runs(source: &str, before: &[Token]) -> Option<SourceRuns> {
                     walk.cursor += 1;
                     continue;
                 }
+                name if docx_parse::inline::is_foreign_name(name) => continue,
                 _ => return None,
             };
             for value in text.chars() {
@@ -1639,6 +1641,15 @@ pub(crate) fn unproven_paragraph(ordinal: u32) -> LegacyParagraphV1 {
         ordinal,
         code: PatchErrorCode::AmbiguousAlignment,
         detail: "ambiguous: unproven edit provenance".to_owned(),
+    }
+}
+
+/// A changed paragraph a patch could write, but only the model reads what its source holds.
+pub(crate) fn modelled_paragraph(ordinal: u32) -> LegacyParagraphV1 {
+    LegacyParagraphV1 {
+        ordinal,
+        code: PatchErrorCode::UnsupportedStructure,
+        detail: "unusual: only the model reads its source".to_owned(),
     }
 }
 

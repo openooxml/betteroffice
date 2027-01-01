@@ -740,7 +740,11 @@ impl Content {
                     let end = tags
                         .get(index + 1)
                         .map_or(tag.range.end, |next| next.range.start);
-                    let text = unescaped(xml, tag.range.end..end)?;
+                    let text = if xml[tag.range.end..end].contains('<') {
+                        super::field_data::text_in(&xml[tag.range.end..end])
+                    } else {
+                        unescaped(xml, tag.range.end..end)?
+                    };
                     text.chars().for_each(|next| add(What::Character(next)));
                     None
                 }
