@@ -5587,12 +5587,13 @@ impl EditingDoc {
                         })
                     };
                     // A line that was joined with the one that closes its section keeps its source.
-                    let joins = !spliced.removed.is_empty() && source.keeps_joined_ends();
                     let front = |ordinal: u32| {
+                        (!spliced.removed.is_empty()).then_some(())?;
                         let key = part.backed.get(&ordinal)?.first()?.as_str();
-                        let &(story, was) = seeded_units.get(key).filter(|_| joins)?;
+                        let &(story, was) = seeded_units.get(key)?;
                         let &(live_story, now) = live_units.get(key)?;
-                        (story == live_story).then_some(())?;
+                        (story == live_story && was.closes_section).then_some(())?;
+                        source.keeps_joined_ends().then_some(())?;
                         let gone = |key: &str| {
                             let ((of, ordinal), rank) = source.view_of(key)?;
                             let gone = spliced.removed.binary_search(&ordinal).is_ok();
@@ -6519,8 +6520,9 @@ struct JoinedFront<'u> {
 }
 
 impl<'u> JoinedFront<'u> {
-    /// Of the units of `opened` that `gone` names and that stood right in front of `was`, the one
-    /// with the most words left in `now`, or the nearest. `held` tells whether one holds a field.
+    /// Of the units of `opened` that `gone` names and that stood right in front of `was`, which
+    /// closes a section, the one with the most words left in `now`, or the nearest. `held` tells
+    /// whether one holds a field.
     fn find(
         opened: &'u [UnitState],
         was: &UnitState,
@@ -6547,7 +6549,7 @@ impl<'u> JoinedFront<'u> {
             all.filter(|letter| some.next_if_eq(letter).is_some())
                 .count()
         }
-        (was.closes_section && now.closes_section && !was.has_blocks()).then_some(())?;
+        (now.closes_section && !was.has_blocks()).then_some(())?;
         crate::ops::same_section(&mark(was)?.values, &mark(now)?.values).then_some(())?;
         let at = opened.iter().position(|unit| unit.key == was.key)?;
         let mut front: Option<(usize, u32, &UnitState)> = None;
