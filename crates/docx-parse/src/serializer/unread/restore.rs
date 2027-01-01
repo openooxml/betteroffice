@@ -521,14 +521,15 @@ impl Lines<'_, '_, '_> {
 
     /// The permission marker of the written paragraph `own` that `gone` would stand on the other side
     /// of at `at` than in the source, and the place beside it where it does not. `None` too where a
-    /// character that is left stands between the two, and in a line that was split or joined.
+    /// character that is left stands between the two, and in a line that was joined to another.
     fn beside_marker(
         &self,
         gone: &Range<usize>,
         own: S13WrittenParagraph,
         at: usize,
     ) -> Option<(usize, usize)> {
-        self.stayed.alone().then_some(())?;
+        let joined = self.stayed.joined_ahead || self.stayed.joined_behind;
+        (!joined).then_some(())?;
         let source = &self.source.paragraph;
         let written = self.written.get(&own)?;
         let line = &written.paragraph;
@@ -539,14 +540,24 @@ impl Lines<'_, '_, '_> {
                 continue;
             };
             let span = &line.elements[element].span;
-            if source.elements[was].span.start < gone.start {
-                ahead = Some((span.end, element));
+            let stood = source.elements[was].span.start;
+            if stood < gone.start {
+                ahead = Some((span.end, element, stood));
             } else if behind.is_none() {
-                behind = Some((span.start, element));
+                behind = Some((span.start, element, stood));
             }
         }
-        let ahead = ahead.filter(|(end, _)| at < *end);
-        let beside = ahead.or(behind.filter(|(start, _)| *start < at))?;
+        // The nearest marker may stand in another line of those it was split into: one further away
+        // tells nothing then.
+        let nearest = |between: Range<usize>| {
+            let mut stood = source.permissions();
+            let holds = |at: usize| between.contains(&source.elements[at].span.start);
+            self.stayed.alone() || !stood.any(|(at, _)| holds(at))
+        };
+        let ahead = ahead.filter(|(end, _, stood)| at < *end && nearest(*stood + 1..gone.start));
+        let behind = behind.filter(|(start, _, stood)| *start < at && nearest(gone.start..*stood));
+        let (beside, marker, _) = ahead.or(behind)?;
+        let beside = (beside, marker);
         let between = at.min(beside.0)..at.max(beside.0);
         let left = |unit: u32| {
             let mut runs = self.stayed.runs.iter().filter(|run| run.paragraph == own);

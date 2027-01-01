@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::{Range, RangeInclusive};
 
 use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
-use crate::serializer::paragraph_ids::S13StayedUnits;
+use crate::serializer::paragraph_ids::{S13StayedUnits, S13WrittenParagraph};
 use crate::serializer::unread::restore::{Cut, Line, Paragraph};
 
 use super::MARKERS;
@@ -129,19 +129,121 @@ fn put_right(
     if own.iter().zip(&wanted).all(same) {
         return Some(None);
     }
+    Some(Some(replaced(xml, left_out, &own, &wanted)?))
+}
+
+/// `xml` with the markers `wanted` instead of its `own`.
+fn replaced(
+    xml: &str,
+    left_out: &[Range<usize>],
+    own: &[Marker<'_>],
+    wanted: &[Marker<'_>],
+) -> Option<String> {
     let mut bare = String::with_capacity(xml.len());
     let mut cursor = 0;
-    for marker in &own {
+    for marker in own {
         bare.push_str(&xml[cursor..marker.at]);
         cursor = marker.at + marker.xml.len();
     }
     bare.push_str(&xml[cursor..]);
     let bare_tags = tags(&bare)?;
     let puts = match left_out.is_empty() {
-        true => put(&Line::new(&bare, &bare_tags, &[])?, &wanted)?,
-        false => put(&opened_line(&bare, &bare_tags)?.0, &wanted)?,
+        true => put(&Line::new(&bare, &bare_tags, &[])?, wanted)?,
+        false => put(&opened_line(&bare, &bare_tags)?.0, wanted)?,
     };
-    Some(Some(with(&bare, puts)))
+    Some(with(&bare, puts))
+}
+
+/// The lines `written` that `source` was split into, with its markers as [`super::carry`] places them
+/// in `carried`, each between the two characters it stood between. `None` where nothing moves, and
+/// where a character of `source` is gone, came into another order or stands beside one of another
+/// paragraph.
+pub(super) fn split(
+    source: &str,
+    written: &[(S13WrittenParagraph, &str)],
+    carried: &[Option<String>],
+    stayed: &S13StayedUnits,
+) -> Option<Vec<Option<String>>> {
+    let left: u32 = stayed.runs.iter().map(|run| run.to - run.from).sum();
+    let own_text = !stayed.joined_ahead && !stayed.joined_behind;
+    (written.len() > 1 && left == stayed.width && own_text).then_some(())?;
+    let source_tags = tags(source)?;
+    let (opened, left_out) = opened_line(source, &source_tags)?;
+    (opened.width == stayed.width).then_some(())?;
+    let texts = written.iter().zip(carried);
+    let texts: Vec<Cow<'_, str>> = texts
+        .map(|((_, text), line)| expanded(line.as_deref().unwrap_or(text)))
+        .collect();
+    let all_tags: Vec<_> = texts.iter().map(|xml| tags(xml)).collect::<Option<_>>()?;
+    let pairs = texts.iter().zip(&all_tags);
+    let lines = pairs.map(|(xml, tags)| Line::new(xml, tags, &[]));
+    let lines: Vec<Line<'_, '_>> = lines.collect::<Option<_>>()?;
+    // Where each character of the source stands now: its line and its unit there.
+    let mut places: Vec<(usize, u32)> = Vec::with_capacity(stayed.width as usize);
+    for run in &stayed.runs {
+        let at = (written.iter()).position(|(paragraph, _)| *paragraph == run.paragraph)?;
+        (lines[at].width == run.width).then_some(())?;
+        places.extend((0..run.to - run.from).map(|unit| (at, run.at + unit)));
+    }
+    places.is_sorted().then_some(())?;
+    let pairs = texts.iter().zip(&all_tags).zip(&lines);
+    let own = pairs.map(|((xml, tags), line)| markers(xml, tags, line));
+    let own: Vec<Vec<Marker<'_>>> = own.collect::<Option<_>>()?;
+    let mut wanted: Vec<Vec<Marker<'_>>> = lines.iter().map(|_| Vec::new()).collect();
+    let (mut ahead, mut moved) = ((0, 0), false);
+    let stood = markers(source, &source_tags, &opened)?;
+    (own.iter().map(Vec::len).sum::<usize>() == stood.len()).then_some(())?;
+    for marker in stood {
+        let all = own.iter().enumerate();
+        let all = all.flat_map(|(at, own)| own.iter().map(move |own| (at, own)));
+        let mut same = all.filter(|(_, own)| (own.start, &own.id) == (marker.start, &marker.id));
+        let (Some((at, now)), None) = (same.next(), same.next()) else {
+            return None;
+        };
+        let before = marker.unit.checked_sub(1);
+        let low = before.map_or((0, 0), |unit| {
+            let (at, unit) = places[unit as usize];
+            (at, unit + 1)
+        });
+        let last = lines.len() - 1;
+        let behind = places.get(marker.unit as usize).copied();
+        let high = behind.unwrap_or((last, lines[last].width));
+        // What the model leaves out comes back behind the character it stood behind, or ahead of the
+        // first one: a marker between the two stays in the line of that character.
+        let from = opened.starts.partition_point(|start| *start < marker.unit);
+        let next = opened.pieces[from..].iter().find(|piece| piece.width > 0);
+        let next = next.map_or(source.len(), |piece| piece.span.start);
+        let holds = |span: Range<usize>| left_out.iter().any(|gone| span.contains(&gone.start));
+        let (low, high) = match before {
+            Some(_) if holds(marker.at..next) => (low, high.min((low.0, lines[low.0].width))),
+            None if behind.is_some() && holds(0..marker.at) => ((high.0, 0), high),
+            _ => (low, high),
+        };
+        let now = (at, now.unit);
+        // What was typed there goes into the range.
+        let place = match marker.start {
+            _ if low <= now && now <= high => now,
+            true => low,
+            false => high,
+        };
+        let place = place.max(ahead);
+        (ahead, moved) = (place, moved || place != now);
+        wanted[place.0].push(Marker {
+            unit: place.1,
+            ..marker
+        });
+    }
+    moved.then_some(())?;
+    let key = |marker: &Marker<'_>| (marker.start, marker.id.clone(), marker.unit);
+    let lines = own.iter().zip(&wanted).zip(texts.iter().zip(carried));
+    lines
+        .map(|((own, wanted), (xml, carried))| {
+            match own.iter().map(key).eq(wanted.iter().map(key)) {
+                true => Some(carried.clone()),
+                false => Some(Some(replaced(xml, &[], own, wanted)?)),
+            }
+        })
+        .collect()
 }
 
 /// A paragraph as the file has it, and the parts of it the model leaves out.
