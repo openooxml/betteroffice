@@ -7117,7 +7117,8 @@ fn plain_cell_segment(run: &crate::StorySegment) -> bool {
 /// embeds except for a table that now leads its successor, and a paragraph the source lacks
 /// holds none and sits next to a source paragraph of its story with no block embed between
 /// them, unless it is an empty editor-only one. A page or column break leads the unit behind the
-/// paragraph that may hold it, so that paragraph changes with the breaks; the last value lists those, which the units themselves do not show as changed.
+/// paragraph that may hold it, so a paragraph with one in a change, a link or a control changes with
+/// the breaks; the last value lists those, which the units themselves do not show as changed.
 fn spliced_part<'a>(
     source: &SourceIndex,
     index: usize,
@@ -7296,7 +7297,10 @@ fn spliced_part<'a>(
             }
             match source.view_of(holder) {
                 Some(((part_index, ordinal), 0)) if part_index == index && !was.has_blocks() => {
-                    break_holders.push(ordinal);
+                    let occurrence = part.occurrence(ordinal)?;
+                    if docx_parse::serializer::holds_nested_break(load_xml()?, occurrence)? {
+                        break_holders.push(ordinal);
+                    }
                 }
                 _ => return None,
             }
