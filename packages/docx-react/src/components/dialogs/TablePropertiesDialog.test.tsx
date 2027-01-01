@@ -32,6 +32,13 @@ test('without sizes the dialog shows only the table settings and applies the one
     [{ width: null, widthType: 'auto', justification: 'center' }, undefined]]);
 });
 
+test('applies a width typed with a decimal as a whole one', () => {
+  const { view, onApply, button } = open();
+  fireEvent.change(view.getByDisplayValue('5000'), { target: { value: '719.999' } });
+  fireEvent.click(button);
+  expect(onApply.mock.calls).toEqual([[{ width: 720, widthType: 'dxa' }, undefined]]);
+});
+
 test('Enter applies once, and on a button it is left to the button', () => {
   const { view, onApply, button, change } = open({ rowHeight: { atLeast: 340 }, rowCantSplit: false, columnWidth: 1701 });
   change('Height', '500');
