@@ -1,5 +1,5 @@
-import { Logo } from "../../shared/site/Logo";
-import { footHead, footLink, navLink } from "../../shared/site/classes";
+import { Logo } from "../../../shared/site/Logo";
+import { footHead, footLink, navLink } from "../../../shared/site/classes";
 import { BENCHMARKS, BETTEROFFICE, DOCS, NOTICES, REPO, type Site } from "@/lib/sites";
 
 const LABELS: Record<string, string> = {
