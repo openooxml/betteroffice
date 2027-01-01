@@ -1444,6 +1444,39 @@ test('rows_joined_by_a_merge_are_not_sorted', async () => {
   refused(hidden);
 }, TIMEOUT);
 
+test('a_citation_goes_with_its_row_and_keeps_its_own_data', async () => {
+  const mark = (kind: string, held = '') => `<w:r><w:fldChar w:fldCharType="${kind}">${held}</w:fldChar></w:r>`;
+  const code = (value: string) => `<w:r><w:instrText xml:space="preserve"> ${value} </w:instrText></w:r>`;
+  // As EndNote writes it, with a field of its own data inside. All of them read the same.
+  const cite = (of: string) => {
+    const held = `<w:fldData xml:space="preserve">${btoa(`data of ${of}`)}</w:fldData>`;
+    return `<w:p><w:r><w:t xml:space="preserve">see </w:t></w:r>${mark('begin', held)}${code('ADDIN EN.CITE')}${mark('begin', held)}${code('ADDIN EN.CITE.DATA')}${mark('end')}${mark('separate')}<w:r><w:t>(1)</w:t></w:r>${mark('end')}</w:p>`;
+  };
+  const bodyXml = cite('before') + table(['c', 'a', 'd', 'b'].map((key) => `${cell(key)}<w:tc><w:tcPr/>${cite(key)}</w:tc>`)) + cite('after');
+  const cited = (bytes: Uint8Array) => {
+    const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+    const held = (of: string) => [...of.matchAll(/<w:fldData[^>]*>\s*([^<\s]+)/g)].map(([, data]) => atob(data!).replace('data of ', ''));
+    const rows = [...xml.matchAll(/<w:tr[ >].*?<\/w:tr>/gs)].map(([row]) => [/<w:t[ >][^<]*?>?([a-d])<\/w:t>/.exec(row)?.[1], ...held(row)].join(' '));
+    return [...rows, ...held(xml.replace(/<w:tbl>.*<\/w:tbl>/s, '')), xml.split('>sxee <').length - 1];
+  };
+  for (const letters of [0, 1]) {
+    const rows = (...keys: string[]) => [...keys.map((key) => `${key} ${key} ${key}`), 'before', 'before', 'after', 'after', letters];
+    const arm = await inCell('c', bodyXml);
+    const saved = async () => cited(new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false })));
+    if (letters) {
+      const story = payload(arm)!.rows[3]!.cells[1]!.story;
+      arm.engine.insertText({ story, paraId: arm.engine.paragraphs(story)[0]!.paraId!, offset: 1 }, 'x');
+    }
+    expect(await saved()).toEqual(rows('c', 'a', 'd', 'b'));
+    expect(sortBy(arm, { keys: [{ column: 0, direction: 'ascending' }], header: false }).status).toBe('applied');
+    expect(await saved()).toEqual(rows('a', 'b', 'c', 'd'));
+    expect(sortBy(arm, { keys: [{ column: 0, direction: 'descending' }], header: false }).status).toBe('applied');
+    expect(await saved()).toEqual(rows('d', 'c', 'b', 'a'));
+    expect(undo(arm).status).toBe('applied');
+    expect(await saved()).toEqual(rows('a', 'b', 'c', 'd'));
+  }
+}, TIMEOUT);
+
 test('a_diagonal_border_moves_with_its_cell_and_not_into_a_row_added_beside_it', async () => {
   const line = (side: string) => `<w:tcBorders><w:${side} w:val="single" w:sz="8" w:space="0" w:color="0000FF"/></w:tcBorders>`;
   const arm = await inCell('b', table([cell('c', line('tl2br')), cell('b', line('tr2bl')), cell('a')], 1) + paragraph('After'));
@@ -1458,7 +1491,7 @@ test('a_diagonal_border_moves_with_its_cell_and_not_into_a_row_added_beside_it',
     tablePayload: arm.engine.tablePayload, storySegments: arm.engine.geometryReader.storySegments,
   }, { story: 'body', tableIndex: 0 }));
   for (const from of [arm, await reopened(arm), other, await reopened(other)]) {
-    expect(drawn(from)).toEqual([['a', false, false], ['b', false, true], ['c', true, false], ['', false, false]]);
+    expect(drawn(from)).toEqual([['', false, false], ['a', false, false], ['b', false, true], ['c', true, false]]);
   }
 }, TIMEOUT);
 

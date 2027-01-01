@@ -801,13 +801,9 @@ fn a_shared_workbook_takes_no_new_rule_and_no_removal() {
 #[test]
 fn a_rule_a_later_version_writes_is_read_passed_on_and_saved() {
     let (mut left, mut right) = peers();
-    let rule = DataValidationRule {
-        values: vec!["later".into()],
-        ..DataValidationRule::new(DataValidationType::List)
-    };
-    let rule = serde_json::to_string(&rule).unwrap();
-    let entry = format!(r#"{{"range":"C1:C4","rule":{rule}}}"#);
-    let update = with_entry(&left, "dv:0:9:0:0", Any::from(entry));
+    // a list of "later" on C1:C4
+    let entry = b"\x01\0\x02\x03\x02\0\x01\x04\0\x01\x01\x01\x01\x01\x01\x05later\0\0\0\0\0\0";
+    let update = with_entry(&left, "dv:0:9:0:0", Any::Buffer(entry[..].into()));
     left.apply_update_v1(&update, OPTIONS).unwrap();
     exchange(&mut left, &mut right);
     assert!(listed(&right).contains(&("C1:C4".into(), "list later".into())));
@@ -870,20 +866,26 @@ fn with_entry(workbook: &Workbook, key: &str, value: Any) -> Vec<u8> {
 #[test]
 fn entries_no_replica_writes_are_refused_without_a_change() {
     let (mut left, _) = peers();
-    let good = r#"{"range":"A1:B2","rule":null}"#;
+    let bytes = |bytes: &[u8]| Any::Buffer(bytes.into());
+    // nothing on A1:B2
+    let good = [1, 0, 0, 1, 1, 0, 0];
     for (key, value) in [
-        ("dv:0:9:0", Any::from(good)),
-        ("dv:01:9:0:0", Any::from(good)),
-        ("dv:0:9:0:0:0", Any::from(good)),
+        ("dv:0:9:0", bytes(&good)),
+        ("dv:01:9:0:0", bytes(&good)),
+        ("dv:0:9:0:0:0", bytes(&good)),
         ("dv:0:9:0:0", Any::Bool(true)),
+        ("dv:0:9:0:0", Any::from(r#"{"range":"A1:B2","rule":null}"#)),
+        ("dv:0:9:0:0", bytes(&[])),
+        ("dv:0:9:0:0", bytes(&good[..6])),
+        ("dv:0:9:0:0", bytes(&[2, 0, 0, 1, 1, 0, 0])),
+        ("dv:0:9:0:0", bytes(&[1, 1, 1, 0, 0, 0, 0])),
+        ("dv:0:9:0:0", bytes(&[1, 0, 0, 1, 1, 0, 0, 0])),
+        // a list without values
         (
             "dv:0:9:0:0",
-            Any::from(r#"{"range":"$A$1:B2","rule":null}"#),
-        ),
-        ("dv:0:9:0:0", Any::from(r#"{"range":"A1"}"#)),
-        (
-            "dv:0:9:0:0",
-            Any::from(r#"{"range":"A1","rule":{"type":"list"}}"#),
+            bytes(&[
+                1, 0, 0, 1, 1, 0, 1, 4, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+            ]),
         ),
     ] {
         let update = with_entry(&left, key, value.clone());
@@ -894,7 +896,7 @@ fn entries_no_replica_writes_are_refused_without_a_change() {
         );
         assert_eq!(left.model(), &model);
     }
-    let update = with_entry(&left, "dv:0:9:0:0", Any::from(good));
+    let update = with_entry(&left, "dv:0:9:0:0", bytes(&good));
     left.apply_update_v1(&update, OPTIONS).unwrap();
     assert_eq!(listed(&left)[0].0, "A3:A10");
 }
