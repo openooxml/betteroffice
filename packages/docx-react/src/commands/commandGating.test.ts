@@ -194,7 +194,7 @@ describe('command gate', () => {
       evaluateDocxCommand('insertEquation', args as never, testEnvironment(overrides)).disabledReason?.code ?? null;
     const args = { omml: '<m:oMath/>' };
     expect(gate(args, { bodyStory: false })).toBeNull();
-    expect(gate(args, { mode: 'suggesting' })).toBe('suggesting-unsupported');
+    expect(gate(args, { mode: 'suggesting' })).toBeNull();
     expect(gate(args, { selection: null })).toBe('selection-required');
     expect(gate(args, { readOnly: true })).toBe('read-only');
     for (const invalid of [null, {}, { omml: ' ' }, { omml: 1 }]) expect(gate(invalid)).toBe('invalid-arguments');

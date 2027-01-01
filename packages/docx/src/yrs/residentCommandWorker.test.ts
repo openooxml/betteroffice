@@ -7504,16 +7504,15 @@ for (const story of ['body', 'header'] as const) {
   }, TIMEOUT);
 }
 
-test('an equation is refused while suggesting and the document stays as it was', async () => {
+test('a suggested equation saves as an insertion beside the struck-out text', async () => {
   const { client, point } = await openWorker();
-  const xml = async () => new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
   try {
-    const before = await xml();
     const receipt = await client.edit(intent(1, 0, 'insertEquation', {
       selection: { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 2 } }, omml: EQUATION,
       suggesting: { name: 'Reviewer', date: '2026-01-01T00:00:00Z' },
     }));
-    expect(receipt.outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
-    expect(await xml()).toBe(before);
+    expect(receipt.outcomes[0]?.status).toBe('applied');
+    const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
+    expect(xml).toMatch(/<w:del [\s\S]*<\/w:del><w:ins [^>]*><m:oMath [\s\S]*?<\/m:oMath><\/w:ins>/);
   } finally { client.destroy(); }
 }, TIMEOUT);

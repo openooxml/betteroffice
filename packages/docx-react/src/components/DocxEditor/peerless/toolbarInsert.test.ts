@@ -102,16 +102,6 @@ test('a worker shape submits its description and reports what the engine refuses
   expect(await controller.commands.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'command-failed', message: 'locked-target' } });
 });
 
-test('a worker equation is refused while suggesting, with its reason, and nothing is submitted', async () => {
-  const { controller, submit, read, parity } = toolbarFixture();
-  const args = { omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' };
-  controller.update({ read: read as never, focus() {}, zoom: 1, mode: 'suggesting' });
-  parity('insertEquation', args);
-  expect(await controller.commands.store.execute('insertEquation', args)).toMatchObject({ ok: false,
-    failure: { code: 'suggesting-unsupported', message: "This change can't be recorded as a suggestion." } });
-  expect(submit).not.toHaveBeenCalled();
-});
-
 test('a worker equation submits its OMML and reports what the engine refuses', async () => {
   const { controller, submit, parity } = toolbarFixture();
   const args = { omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' };

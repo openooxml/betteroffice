@@ -393,11 +393,6 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       intent = { ...intent, payload: { ...intent.payload, ...(authored && author ? { suggesting: author } : {}) } } as AdmissionIntent;
       stamped.add(intent);
     }
-    // Not sent at all, so that nothing behind it waits for its refusal.
-    if (intent.kind === 'insertEquation' && intent.payload.suggesting) {
-      if (counted) releaseCount();
-      return { status: 'submitted', ticket: refusal('unsupported-suggesting'), echoEnabled: echoDisabledReason === null };
-    }
     let barrier: typeof echoFence;
     let echoTicket: { ticket?: CommandTicket; outcome?: TicketOutcome; settled?: boolean; dropped?: boolean } | undefined;
     try {

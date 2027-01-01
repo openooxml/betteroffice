@@ -1183,7 +1183,6 @@ export function preflightDocxCommand(
     if (splits && splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined,
       command.kind === 'pasteFragment' && clipboardFragmentHasPictures(command.payload.fragment)) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
-  if (command.kind === 'insertEquation' && command.payload.suggesting !== undefined) return refuse('unsupported-suggesting');
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
   const paragraphs = PARAGRAPH_FORMATTING.has(command.kind);
   let cellRanges = (paragraphs || INLINE_FORMATTING.has(command.kind) ||

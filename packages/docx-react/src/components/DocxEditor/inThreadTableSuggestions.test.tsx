@@ -54,12 +54,3 @@ test('in-thread suggesting refuses table commands that record no revision', asyn
     expect(session.encodeState()).toEqual(before);
   });
 }, 20_000);
-
-test('in-thread suggesting refuses an equation, which records no revision the editor shows again', async () => {
-  const { editor, session } = await openInTable();
-  const before = session.encodeState();
-  await act(async () => {
-    expect(editor.applyYrsCommand({ type: 'insertEquation', omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' })).toBe(false);
-  });
-  expect(session.encodeState()).toEqual(before);
-}, 20_000);

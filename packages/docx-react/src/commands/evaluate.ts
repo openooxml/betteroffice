@@ -672,7 +672,7 @@ function evaluate<K extends DocxCommandId>(
       return { gate: (byId ? writeGate(env) : textGate(env)) ?? suggestingGate(env) };
     }
     case 'insertEquation':
-      return { gate: textGate(env) ?? suggestingGate(env) };
+      return { gate: textGate(env) };
     case 'insertFootnote':
     case 'deleteFootnote':
       return {

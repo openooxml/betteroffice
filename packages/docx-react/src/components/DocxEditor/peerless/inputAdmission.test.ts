@@ -265,18 +265,6 @@ test('a place read after an equation was taken is used while settings behind it 
   } finally { h.admission.dispose(); }
 });
 
-test('an equation is not sent while suggesting, whatever the command found before, and typing goes on', async () => {
-  const h = lane();
-  try {
-    h.admission.setSuggesting?.('Ada');
-    const equation = admitIntent(h.admission, { kind: 'insertEquation', payload: { omml: '<m:oMath/>' } });
-    admitIntent(h.admission, { kind: 'insertText', payload: { text: 'X' } });
-    expect(equation.status === 'submitted' && await equation.ticket.ack).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
-    expect(h.submitted.map(({ kind, options }) => [kind, options.after])).toEqual([['insertText', undefined]]);
-    expect(h.admission.getSnapshot().originalUnackedIntents).toBe(1);
-  } finally { h.admission.dispose(); }
-});
-
 describe('the arrow down behind an equation', () => {
   const first = { kind: 'insertEquation', payload: { omml: '<m:oMath/>' } } as const;
   const at = (offset: number) => ({ story: 'body', paraId: 'old', offset });
