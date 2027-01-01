@@ -3521,6 +3521,7 @@ impl Workbook {
         let mut batch = xlsx_ops::InPlaceBatch::new(&mut preview);
         for (index, op) in ops.iter_mut().enumerate() {
             keep_stored_formula(&mut batch, &defined, op);
+            pictures::stand_photo(op);
             if entry == FormulaEntry::Introduced
                 && let Op::SetCell { sheet, at, cell } = op
                 && cell.formula.as_deref() != stored_formula(batch.workbook(), *sheet, *at)
@@ -9824,7 +9825,7 @@ impl Workbook {
                 self.current_picture(sheet, picture)
             })
             .collect();
-        pictures.extend(pictures::added_pictures(model));
+        pictures.extend(pictures::added_pictures(&self.model, model));
         pictures::name(model, &mut pictures, editable);
         ShownPictures {
             epoch: self.model_epoch,
