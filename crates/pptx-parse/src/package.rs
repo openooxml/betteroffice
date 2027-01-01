@@ -17,7 +17,10 @@ use crate::model::*;
 use crate::relationships::{Relationship, parse_relationships, relationship_types};
 use crate::table_style::parse_table_styles;
 use crate::theme::{parse_background_pictures, parse_format_scheme, parse_theme};
-use crate::xml::{PRESENTATIONML_NS, ParseBudget, STRICT_PRESENTATIONML_NS, XmlElement, parse_xml};
+use crate::xml::{
+    PRESENTATIONML_NS, ParseBudget, STRICT_PRESENTATIONML_NS, XmlElement, parse_xml,
+    relationship_attribute,
+};
 use crate::{ParseLimits, PptxError};
 
 fn column_master<'a>(
@@ -588,7 +591,7 @@ fn parse_vml_previews(
             };
             let Some(id) = image
                 .attribute("o:relid")
-                .or_else(|| image.attribute("r:id"))
+                .or_else(|| relationship_attribute(image, &[shape, &root], "id"))
             else {
                 continue;
             };
@@ -645,9 +648,7 @@ fn parse_presentation(
     let mut slides = Vec::new();
     if let Some(list) = root.child("sldIdLst") {
         for slide in list.children_named("sldId") {
-            let relationship_id = slide
-                .attribute("r:id")
-                .or_else(|| slide.attribute_local("id"))
+            let relationship_id = relationship_attribute(slide, &[list, root], "id")
                 .unwrap_or_default()
                 .to_owned();
             let part_path =
@@ -667,11 +668,9 @@ fn parse_presentation(
     let master_part_paths = root
         .child("sldMasterIdLst")
         .into_iter()
-        .flat_map(|list| list.children_named("sldMasterId"))
-        .filter_map(|master| {
-            master
-                .attribute("r:id")
-                .or_else(|| master.attribute_local("id"))
+        .flat_map(|list| list.children_named("sldMasterId").map(move |id| (list, id)))
+        .filter_map(|(list, master)| {
+            relationship_attribute(master, &[list, root], "id")
                 .and_then(|id| relationship_target(relationships, id))
         })
         .collect();

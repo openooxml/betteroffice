@@ -24,12 +24,11 @@ use crate::regroup::{MovedShape, MovedShapes, group_element, take_moved_shapes};
 use crate::timing::{drawing_ids, remove_animations};
 use crate::transition::SlideTransition;
 use crate::xml::{
-    DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
-    alternate_content_branch_index, local_name, parse_xml, serialize_xml, serialize_xml_fragment,
+    DRAWINGML_NS, OFFICE_RELATIONSHIPS_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits,
+    PlacedEvents, XmlElement, XmlNode, alternate_content_branch_index, local_name, parse_xml,
+    serialize_xml, serialize_xml_fragment,
 };
 
-const OFFICE_RELATIONSHIPS_NS: &str =
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const SLIDE_RELATIONSHIP_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
 const SLIDE_LAYOUT_RELATIONSHIP_TYPE: &str =
@@ -1526,18 +1525,18 @@ fn append_relationships(bytes: Vec<u8>, children: &[XmlNode]) -> Option<Vec<u8>>
         };
         additions.extend(serialize_xml_fragment(child));
     }
-    let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
+    let mut events = PlacedEvents::new(&bytes);
     let mut depth = 0;
     loop {
-        let start = reader.buffer_position() as usize;
-        match reader.read_event().ok()? {
+        let (event, place) = events.read().ok()?;
+        match event {
             quick_xml::events::Event::Start(_) => depth += 1,
             quick_xml::events::Event::End(_) => {
                 depth -= 1;
                 if depth == 0 {
-                    let mut output = bytes[..start].to_vec();
+                    let mut output = bytes[..place.start].to_vec();
                     output.extend(additions);
-                    output.extend_from_slice(&bytes[start..]);
+                    output.extend_from_slice(&bytes[place.start..]);
                     return Some(output);
                 }
             }
