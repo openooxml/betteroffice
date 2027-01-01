@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use ooxml_drawingml::GeometryPathCommand;
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_text::FontStore;
 
 use super::{
@@ -33,7 +34,7 @@ pub trait SlidePictures {
     fn shadow(
         &mut self,
         primitive: &Primitive,
-        image: Option<(&ImageSource, f32)>,
+        image: Option<(&ImageSource, f32, Option<QuarterTurn>)>,
         placement: [f32; 6],
         bytes_left: u64,
     ) -> Option<(ImageSource, [f32; 4])>;
@@ -147,6 +148,7 @@ struct CachedShadow {
 #[derive(Default)]
 pub(super) struct Pictures {
     ids: HashMap<PictureKey, ImageId>,
+    pub(super) quarter_turns: HashMap<ImageId, QuarterTurn>,
     shadows: HashMap<ShadowKey, Vec<CachedShadow>>,
     retained: u64,
 }
@@ -208,8 +210,13 @@ impl SlidePaint<'_> {
         {
             return Some(entry.layer);
         }
-        let image = image
-            .map(|(id, opacity)| (&self.builder.document.images[id.0 as usize].source, opacity));
+        let image = image.map(|(id, opacity)| {
+            (
+                &self.builder.document.images[id.0 as usize].source,
+                opacity,
+                self.builder.pictures.quarter_turns.get(&id).copied(),
+            )
+        });
         let [a, b, c, d, x, y] = placement.0;
         let (source, rect) = pictures.shadow(
             primitive,
@@ -311,6 +318,9 @@ impl SlidePaint<'_> {
                 ImageSource::Encoded(bytes.as_ref().into())
             };
             let id = self.register_picture(source)?;
+            if let Some(turn) = QuarterTurn::read(&bytes) {
+                self.builder.pictures.quarter_turns.insert(id, turn);
+            }
             self.builder.pictures.ids.insert(key, id);
             id
         };
@@ -365,7 +375,7 @@ mod tests {
         fn shadow(
             &mut self,
             _: &Primitive,
-            _: Option<(&ImageSource, f32)>,
+            _: Option<(&ImageSource, f32, Option<QuarterTurn>)>,
             _: [f32; 6],
             bytes_left: u64,
         ) -> Option<(ImageSource, [f32; 4])> {

@@ -265,7 +265,7 @@ export function TablePropertiesDialog({
     // width and no other table width, the table takes the width its columns add up to.
     const props: TableProperties = {
       ...(chosen.width && !(columnChanged && widthKept)
-        ? { width: widthType === 'auto' ? null : width, widthType }
+        ? { width: widthType === 'auto' ? null : Math.round(width), widthType }
         : {}),
       ...(chosen.justification
         ? { justification: justification as 'left' | 'center' | 'right' }

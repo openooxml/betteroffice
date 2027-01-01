@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use image::ImageFormat;
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_pdf::{
     Affine, Artifact, ArtifactKind, Cluster, Color, Dash, Document, FillRule, Font, FontId, Glyph,
     GlyphRun, ImageData, ImageId, ImageSource, LineCap, LineJoin, LinkTarget, Op, Page, Paint,
@@ -370,7 +371,29 @@ impl SheetPdfPainter {
                     width,
                     height,
                 };
-                ops.push(picture(image, rect));
+                let upright = images
+                    .get(asset_id.as_ref())
+                    .and_then(|bytes| QuarterTurn::read(bytes))
+                    .and_then(|turn| {
+                        turn.upright([rect.x, rect.y, rect.width, rect.height], [0.0; 4])
+                    });
+                if let Some(photo) = upright {
+                    let [x, y, width, height] = photo.rect;
+                    ops.push(Op::PushState);
+                    ops.push(Op::Transform(Affine(photo.matrix)));
+                    ops.push(picture(
+                        image,
+                        Rect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                    ));
+                    ops.push(Op::PopState);
+                } else {
+                    ops.push(picture(image, rect));
+                }
                 if !crop.is_whole() {
                     ops.push(Op::PopState);
                 }

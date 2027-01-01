@@ -14,6 +14,7 @@
  *
  */
 
+import { keepQuarterTurn, storedBlob, storedPicture, TAG_BYTES, type StoredPicture } from '../../../../../shared/cameraTag';
 import type { ImageResolver } from './canvasBackend';
 
 export interface CanvasImageResolverOptions {
@@ -36,6 +37,30 @@ interface CachedImage {
 
 function closeImage(image: CanvasImageSource | null | undefined): void {
   if (image && 'close' in image) image.close();
+}
+
+function base64Bytes(text: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < bytes.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+async function fetchPicture(src: string): Promise<StoredPicture> {
+  return storedBlob(await (await fetch(src)).blob());
+}
+
+/** A source for an `img`, or undefined where the browser reads it itself: a `data:` picture without a turn. */
+async function pagePicture(src: string): Promise<StoredPicture | undefined> {
+  try {
+    const inline = /^data:(image\/[^;,]+);base64,/.exec(src);
+    if (!inline) return src.startsWith('blob:') ? await fetchPicture(src) : undefined;
+    const start = inline[0].length;
+    if (!storedPicture(base64Bytes(src.slice(start, start + (TAG_BYTES / 3) * 4)))) return;
+    return storedPicture(base64Bytes(src.slice(start)), inline[1]);
+  } catch {
+    return;
+  }
 }
 
 /** What an image whose part this session cannot read paints: a grey box. */
@@ -74,20 +99,22 @@ export function createCanvasImageResolver(
   let cachedBytes = 0;
   let scope = mediaScope?.();
   const decode = async (relId: string, token: boolean): Promise<CanvasImageSource | null> => {
-    let blob: Blob | undefined;
+    let stored: StoredPicture | undefined;
     if (token) {
       const source = media?.(relId);
       if (!source) return unavailable(relId, 'missing', true);
-      blob = new Blob([source.bytes as Uint8Array<ArrayBuffer>], { type: source.mimeType });
+      const bytes = source.bytes as Uint8Array<ArrayBuffer>;
+      stored = storedPicture(bytes, source.mimeType) ?? { blob: new Blob([bytes], { type: source.mimeType }) };
     }
     if (typeof Image === 'undefined') {
       try {
-        const source = blob ?? (await (await fetch(relId)).blob());
-        return await createImageBitmap(source);
+        const { blob, quarterTurn } = stored ?? await fetchPicture(relId);
+        return keepQuarterTurn(await createImageBitmap(blob), quarterTurn);
       } catch {
         return unavailable(relId, 'decode-failed', token);
       }
     }
+    const { blob, quarterTurn } = stored ?? await pagePicture(relId) ?? {};
     return new Promise<CanvasImageSource | null>((resolve) => {
       const url = blob ? URL.createObjectURL(blob) : relId;
       const img = new Image();
@@ -95,7 +122,7 @@ export function createCanvasImageResolver(
         if (blob) URL.revokeObjectURL(url);
         resolve(image);
       };
-      img.onload = () => settle(img);
+      img.onload = () => settle(keepQuarterTurn(img, quarterTurn));
       img.onerror = () => settle(unavailable(relId, 'decode-failed', token));
       img.src = url;
     });

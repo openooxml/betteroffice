@@ -23,7 +23,7 @@ export type { SdtCheckboxGlyph, SdtDateState, SdtGalleryState, SdtControlState, 
 export type { FieldFormData, CommentReferenceContent, HorizontalRuleContent } from './content/run';
 export type { ImageWrapPoint, ImageRotationBounds, ImageEffect, ImageHyperlink, } from './content/image';
 export type { ShapeFillPaint, ShapeStrokePaint, ShapeEffect, ShapeTextBodyProperties, DrawingSceneNode, DrawingScene, } from './content/shape';
-export type { ChartDataLabels, ChartGrouping, ChartPoint, ChartPointLabel, ChartPlotGroup, } from './content/chart';
+export type { ChartDataLabels, ChartGrouping, ChartLine, ChartPoint, ChartPointLabel, ChartPlotGroup, } from './content/chart';
 export type { CommentAuthor, CommentAnchorRange } from './content/comment';
 export type { NoteKind, NoteSeparatorReference } from './content/headerFooter';
 export type { PageNumberingProperties } from './content/section';

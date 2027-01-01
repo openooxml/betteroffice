@@ -4,7 +4,6 @@ use std::io::{Cursor, Write};
 use flate2::Crc;
 use image::codecs::jpeg::JpegDecoder;
 use image::error::LimitErrorKind;
-use image::metadata::Orientation;
 use image::{
     ColorType, DynamicImage, GenericImage, ImageDecoder, ImageError, ImageFormat, ImageReader,
     ImageResult, Limits, RgbaImage,
@@ -24,22 +23,6 @@ const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 #[derive(Clone, Copy)]
 pub(super) struct ImageRef {
     pub(super) object: i32,
-    orientation: Orientation,
-}
-
-impl ImageRef {
-    pub(super) fn transform(self) -> Option<[i8; 6]> {
-        Some(match self.orientation {
-            Orientation::NoTransforms => return None,
-            Orientation::FlipHorizontal => [-1, 0, 0, 1, 1, 0],
-            Orientation::Rotate180 => [-1, 0, 0, -1, 1, 1],
-            Orientation::FlipVertical => [1, 0, 0, -1, 0, 1],
-            Orientation::Rotate90FlipH => [0, -1, -1, 0, 1, 1],
-            Orientation::Rotate90 => [0, -1, 1, 0, 0, 1],
-            Orientation::Rotate270FlipH => [0, 1, 1, 0, 0, 0],
-            Orientation::Rotate270 => [0, 1, -1, 0, 1, 0],
-        })
-    }
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -143,12 +126,7 @@ pub(super) fn embed(
             {
                 return Ok(None);
             }
-            Some(raster(
-                dimensions,
-                pixels,
-                Orientation::NoTransforms,
-                budget,
-            )?)
+            Some(raster(dimensions, pixels, budget)?)
         }
     };
     raster.map(|raster| writer.raster(raster)).transpose()
@@ -225,10 +203,7 @@ impl ImageWriter<'_> {
                 }
             }
         })?;
-        Ok(ImageRef {
-            object,
-            orientation: jpeg.orientation,
-        })
+        Ok(ImageRef { object })
     }
 
     fn icc(
@@ -275,16 +250,12 @@ impl ImageWriter<'_> {
                 }
             },
         )?;
-        Ok(ImageRef {
-            object,
-            orientation: raster.orientation,
-        })
+        Ok(ImageRef { object })
     }
 }
 
 struct Raster<'a> {
     dimensions: Dimensions,
-    orientation: Orientation,
     rgb: Compressed<'a>,
     alpha: Option<Compressed<'a>>,
 }
@@ -292,7 +263,6 @@ struct Raster<'a> {
 fn raster<'a>(
     dimensions: Dimensions,
     pixels: &[u8],
-    orientation: Orientation,
     budget: &'a MemoryBudget,
 ) -> Result<Raster<'a>, PdfError> {
     let rgb = compress_channels(pixels, [0, 1, 2], budget)?;
@@ -305,7 +275,6 @@ fn raster<'a>(
         .transpose()?;
     Ok(Raster {
         dimensions,
-        orientation,
         rgb,
         alpha,
     })
@@ -429,18 +398,11 @@ fn decode<'a>(bytes: &[u8], budget: &'a MemoryBudget) -> Result<Option<Raster<'a
     };
     drop(closed_png);
     drop(input);
-    raster(
-        image.pixels.dimensions(),
-        image.pixels.as_raw(),
-        image.orientation,
-        budget,
-    )
-    .map(Some)
+    raster(image.pixels.dimensions(), image.pixels.as_raw(), budget).map(Some)
 }
 
 struct DecodedImage<'a> {
     pixels: RgbaImage,
-    orientation: Orientation,
     memory: MemoryReservation<'a>,
 }
 
@@ -487,14 +449,6 @@ fn read_rgba<'a>(
     {
         return Ok(None);
     }
-    let orientation = if matches!(
-        format,
-        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Tiff
-    ) {
-        decoder.orientation().unwrap_or(Orientation::NoTransforms)
-    } else {
-        Orientation::NoTransforms
-    };
     let Some(image) = decoded(
         DynamicImage::from_decoder(decoder),
         available < image_limit,
@@ -509,11 +463,7 @@ fn read_rgba<'a>(
     } else {
         conversion
     };
-    Ok(Some(DecodedImage {
-        pixels,
-        orientation,
-        memory,
-    }))
+    Ok(Some(DecodedImage { pixels, memory }))
 }
 
 fn png_header(bytes: &[u8]) -> Option<&[u8; 13]> {
@@ -708,11 +658,8 @@ fn decode_apng<'a>(
     }
     append_png_chunk(&mut frame_png, b"IEND", &[]);
     let reader = ImageReader::with_format(Cursor::new(frame_png.as_slice()), ImageFormat::Png);
-    let Some(DecodedImage {
-        mut pixels,
-        orientation,
-        memory,
-    }) = read_rgba(reader, ImageFormat::Png, image_limit, budget)?
+    let Some(DecodedImage { mut pixels, memory }) =
+        read_rgba(reader, ImageFormat::Png, image_limit, budget)?
     else {
         return Ok(None);
     };
@@ -729,7 +676,7 @@ fn decode_apng<'a>(
     } else {
         memory
     };
-    raster(dimensions, pixels.as_raw(), orientation, budget).map(Some)
+    raster(dimensions, pixels.as_raw(), budget).map(Some)
 }
 
 struct JpegImage<'a> {
@@ -738,7 +685,6 @@ struct JpegImage<'a> {
     components: u8,
     inverted: bool,
     raw_rgb: bool,
-    orientation: Orientation,
 }
 
 fn validate_jpeg(jpeg: &JpegImage<'_>, budget: &MemoryBudget) -> Result<bool, PdfError> {
@@ -918,7 +864,6 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<JpegImage<'a>> {
     let mut scanned = 0;
     let mut quantization = false;
     let mut huffman = false;
-    let mut orientation = None;
     let mut adobe = None;
     loop {
         let marker = jpeg_marker(&mut rest, in_scan)?;
@@ -946,7 +891,6 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<JpegImage<'a>> {
                     components,
                     inverted: components == 4 && adobe.is_some(),
                     raw_rgb,
-                    orientation: orientation.unwrap_or(Orientation::NoTransforms),
                 });
             }
             0xc0..=0xc2 | 0xc4 | 0xda | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => {}
@@ -968,11 +912,6 @@ fn jpeg<'a>(bytes: &'a [u8], icc: &mut IccChunks<'a>) -> Option<JpegImage<'a>> {
                 }
                 scanned |= frame.as_ref()?.scan_components(segment)?;
                 in_scan = true;
-            }
-            0xe1 if orientation.is_none() => {
-                orientation = segment
-                    .strip_prefix(b"Exif\0\0")
-                    .and_then(Orientation::from_exif_chunk);
             }
             0xe2 => {
                 if let Some(payload) = segment.strip_prefix(b"ICC_PROFILE\0") {

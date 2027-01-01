@@ -1,5 +1,7 @@
 //! Shared DrawingML models and resolution.
 
+#[doc(hidden)]
+pub mod camera;
 #[cfg(feature = "chart")]
 pub mod chart;
 mod color;
