@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use betteroffice_xlsx::{CalculationOptions, DrawCmd, Op, SheetId, Viewport, Workbook};
+use betteroffice_xlsx::{
+    CalculationOptions, DrawCmd, Op, ProtectedSheets, SheetId, Viewport, Workbook,
+};
 
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -254,16 +256,6 @@ fn a_true_absolute_anchor_never_blocks_an_edit() {
 fn edits_the_first_version_cannot_place_refuse_and_change_nothing() {
     let cases = [
         (
-            "a cell-anchored picture that does not move with cells, below the insert",
-            two_cell(Some("absolute"), (1, 4), (3, 8), 2),
-            insert_rows(2, 1),
-        ),
-        (
-            "a cell-anchored picture that does not move with cells, under a column insert",
-            two_cell(Some("absolute"), (1, 4), (3, 8), 2),
-            insert_cols(0, 1),
-        ),
-        (
             "a picture wholly inside deleted rows",
             two_cell(None, (1, 4), (3, 6), 2),
             delete_rows(3, 5),
@@ -354,10 +346,107 @@ fn a_delete_cannot_flatten_a_shape_but_can_make_a_connector_horizontal() {
 }
 
 #[test]
-fn a_cell_anchored_picture_that_does_not_move_allows_edits_after_it() {
+fn a_cell_anchored_picture_that_does_not_move_stays_through_every_edit() {
     let anchors = two_cell(Some("absolute"), (1, 4), (3, 8), 2);
-    assert_eq!(after(&anchors, insert_rows(9, 1)), source_drawing(&anchors));
-    assert_eq!(after(&anchors, insert_cols(4, 1)), source_drawing(&anchors));
+    let viewport = Viewport {
+        x: 0.0,
+        y: 0.0,
+        width: 640.0,
+        height: 400.0,
+    };
+    let place = |book: &Workbook| {
+        let list = book.display_list_for(SheetId(0), &viewport).unwrap();
+        list.commands.into_iter().find_map(|command| match command {
+            DrawCmd::Image { x, y, w, h, .. } => Some((x, y, w, h)),
+            _ => None,
+        })
+    };
+    let source = Workbook::open(&package(&anchors)).unwrap();
+    assert!(place(&source).is_some());
+    for op in [
+        insert_rows(2, 1),
+        insert_rows(6, 1),
+        insert_rows(9, 1),
+        insert_cols(0, 1),
+        insert_cols(4, 1),
+        delete_rows(2, 1),
+        delete_rows(4, 5),
+    ] {
+        let mut workbook = Workbook::open(&package(&anchors)).unwrap();
+        workbook.apply_ops(vec![op], options()).unwrap();
+        assert_eq!(place(&workbook), place(&source));
+        let saved = workbook.save().unwrap();
+        assert_eq!(drawing_xml(&saved), source_drawing(&anchors));
+        assert_eq!(place(&Workbook::open(&saved).unwrap()), place(&source));
+        workbook.undo(options()).unwrap();
+        assert_eq!(place(&workbook), place(&source));
+        let undone = workbook.save().unwrap();
+        assert_eq!(drawing_xml(&undone), source_drawing(&anchors));
+        assert_eq!(place(&Workbook::open(&undone).unwrap()), place(&source));
+    }
+}
+
+#[test]
+fn a_pinned_object_stays_beside_one_that_moves() {
+    let pinned = two_cell(Some("absolute"), (1, 4), (3, 8), 2);
+    let anchors = [pinned.clone(), one_cell((5, 6), 3)].concat();
+    let expected = [pinned, one_cell((5, 8), 3)].concat();
+    assert_eq!(
+        after(&anchors, insert_rows(2, 2)),
+        source_drawing(&expected)
+    );
+}
+
+/// The edit moves the cells such an object shows, and a save keeps their old names.
+#[test]
+fn a_pinned_object_that_shows_cells_refuses_edits_at_or_before_its_end() {
+    let pinned = two_cell(Some("absolute"), (1, 4), (3, 8), 2);
+    let linked = shape(2).replace(r#"textlink="""#, r#"textlink="$B$5""#);
+    let camera = picture(2).replace(
+        "<xdr:cNvPicPr/>",
+        r#"<xdr:cNvPicPr><a:extLst><a:ext uri="{84589F7E-364E-4C9E-8A38-B11213B215E9}"><a14:cameraTool xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" cellRange="$A$1:$B$5"/></a:ext></a:extLst></xdr:cNvPicPr>"#,
+    );
+    for object in [linked, camera.clone()] {
+        assert_ne!(object, shape(2));
+        assert_ne!(object, picture(2));
+        let anchors = pinned.replace(&picture(2), &object);
+        for op in [
+            insert_rows(2, 1),
+            insert_rows(8, 1),
+            delete_rows(6, 1),
+            insert_cols(0, 1),
+        ] {
+            let mut workbook = Workbook::open(&package(&anchors)).unwrap();
+            let error = workbook.apply_ops(vec![op], options()).unwrap_err();
+            assert_eq!(error.to_string(), REFUSAL);
+        }
+        assert_eq!(after(&anchors, insert_rows(9, 1)), source_drawing(&anchors));
+    }
+    let shown = pinned.replace(&picture(2), &camera);
+    for (anchors, refused) in [(&shown, true), (&pinned, false)] {
+        let mut workbook = Workbook::open(&package(anchors)).unwrap();
+        let id = format!("{DRAWING}#0");
+        workbook
+            .move_picture(
+                SheetId(0),
+                &id,
+                64.0,
+                0.0,
+                options(),
+                ProtectedSheets::Refuse,
+            )
+            .unwrap();
+        let applied = workbook.apply_ops(vec![insert_rows(2, 1)], options());
+        assert_eq!(applied.is_err(), refused);
+        workbook
+            .apply_ops(vec![insert_rows(15, 1)], options())
+            .unwrap();
+    }
+    let unlinked = pinned.replace(&picture(2), &shape(2));
+    assert_eq!(
+        after(&unlinked, insert_rows(2, 1)),
+        source_drawing(&unlinked)
+    );
 }
 
 #[test]
