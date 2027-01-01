@@ -5530,6 +5530,34 @@ impl EditingDoc {
                         let (source, start) = source_at(ordinal)?;
                         source.paragraph_xml(start)
                     };
+                    // A line that was joined with the one that closes its section keeps its source.
+                    let front_of = |ordinal: u32| {
+                        (!spliced.removed.is_empty()).then_some(())?;
+                        let key = part.backed.get(&ordinal)?.first()?.as_str();
+                        let &(story, was) = seeded_units.get(key)?;
+                        let &(live_story, now) = live_units.get(key)?;
+                        (story == live_story && was.closes_section).then_some(())?;
+                        source.keeps_joined_ends().then_some(())?;
+                        let gone = |key: &str| {
+                            let ((of, ordinal), rank) = source.view_of(key)?;
+                            let gone = spliced.removed.binary_search(&ordinal).is_ok();
+                            ((of, rank) == (index, 0) && gone).then_some(ordinal)
+                        };
+                        let field = |ordinal| {
+                            source_paragraph(ordinal).is_some_and(|xml| xml.contains("fldChar"))
+                        };
+                        JoinedFront::find(&seeded.get(story)?.units, was, now, gone, field)
+                    };
+                    // One that reads as it was opened takes the field characters of the one in front.
+                    let gone = |ordinal: &u32| spliced.removed.binary_search(ordinal).is_ok();
+                    let behind = spliced.removed.iter().map(|ordinal| ordinal + 1);
+                    let took: Vec<u32> = behind
+                        .filter(|ordinal| !gone(ordinal))
+                        .filter(|ordinal| spliced.changed.binary_search(ordinal).is_err())
+                        .filter(|&ordinal| front_of(ordinal).is_some_and(|front| front.field))
+                        .collect();
+                    spliced.changed.extend(took);
+                    spliced.changed.sort_unstable();
                     let rewrite_loses_source_runs = |ordinals: &[u32], loses: fn(&str) -> bool| {
                         ordinals
                             .iter()
@@ -5586,29 +5614,12 @@ impl EditingDoc {
                             !part.occurrences.iter().any(gives_id) && !loose_marks()
                         })
                     };
-                    // A line that was joined with the one that closes its section keeps its source.
-                    let front = |ordinal: u32| {
-                        (!spliced.removed.is_empty()).then_some(())?;
-                        let key = part.backed.get(&ordinal)?.first()?.as_str();
-                        let &(story, was) = seeded_units.get(key)?;
-                        let &(live_story, now) = live_units.get(key)?;
-                        (story == live_story && was.closes_section).then_some(())?;
-                        source.keeps_joined_ends().then_some(())?;
-                        let gone = |key: &str| {
-                            let ((of, ordinal), rank) = source.view_of(key)?;
-                            let gone = spliced.removed.binary_search(&ordinal).is_ok();
-                            ((of, rank) == (index, 0) && gone).then_some(ordinal)
-                        };
-                        let field = |ordinal| {
-                            source_paragraph(ordinal).is_some_and(|xml| xml.contains("fldChar"))
-                        };
-                        JoinedFront::find(&seeded.get(story)?.units, was, now, gone, field)
-                    };
                     for (own, equal, front) in spliced
                         .changed
                         .iter()
                         .flat_map(|&ordinal| {
-                            let front = front(ordinal).map(|front| (ordinal, None, Some(front)));
+                            let front = front_of(ordinal);
+                            let front = front.map(|front| (ordinal, None, Some(front)));
                             let (first, last) = match front {
                                 Some((.., Some(JoinedFront { first: true, .. }))) => (front, None),
                                 front => (None, front),
@@ -5861,6 +5872,7 @@ impl EditingDoc {
                                 ordinal,
                                 code: PatchErrorCode::UnsupportedStructure,
                                 detail: "sdt: the control cannot be set in place".to_owned(),
+                                front: None,
                             })
                         });
                         if front.is_some() {
@@ -5876,6 +5888,18 @@ impl EditingDoc {
                             }
                             continue;
                         }
+                        // Its own source lacks the field characters of the line in front.
+                        let lacks = || front_of(own).is_some_and(|front| front.field);
+                        let patch = match patch {
+                            Ok(_) if equal.is_none() && lacks() => Err(LegacyParagraphV1 {
+                                ordinal,
+                                code: PatchErrorCode::UnsupportedStructure,
+                                detail: "field: joined with a line that holds a part of one"
+                                    .to_owned(),
+                                front: None,
+                            }),
+                            patch => patch,
+                        };
                         match patch {
                             Ok(_) if equal.is_none() && edited.contains(&ordinal) => {
                                 spliced.legacy_paragraphs.push(LegacyParagraphV1 {
@@ -5899,6 +5923,9 @@ impl EditingDoc {
                             }
                             Err(legacy) => spliced.legacy_paragraphs.push(legacy),
                         }
+                    }
+                    for line in &mut spliced.legacy_paragraphs {
+                        line.front = front_of(line.ordinal).map(|front| front.ordinal);
                     }
                     let every = part.holds_permission(load_xml);
                     if every || !source.fields_in_changes {
@@ -6517,6 +6544,8 @@ struct JoinedFront<'u> {
     /// Whether the line is written from the source of this one rather than its own where both can
     /// be: where words of this one are left, or none stood in either, or this one holds a field.
     first: bool,
+    /// Whether this one holds a field, or a part of one.
+    field: bool,
 }
 
 impl<'u> JoinedFront<'u> {
@@ -6566,8 +6595,9 @@ impl<'u> JoinedFront<'u> {
             }
         }
         let (like, ordinal, unit) = front?;
-        let empty = || words(unit).next().is_none() && (!was.inline || held(ordinal));
-        let first = like > 0 || empty();
+        let empty = || words(unit).next().is_none() && !was.inline;
+        let field = held(ordinal);
+        let first = like > 0 || field || empty();
         let mut live = now.segments.clone()?;
         let crate::SegmentContent::Pilcrow(end) = &mut live.last_mut()?.content else {
             return None;
@@ -6587,6 +6617,7 @@ impl<'u> JoinedFront<'u> {
             unit,
             live,
             first,
+            field,
         })
     }
 }

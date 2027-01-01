@@ -268,6 +268,7 @@ fn rewrite(request: &mut S13SaveRequest) {
         ordinal: 1,
         code: PatchErrorCode::UnsupportedStructure,
         detail: "restyle: paragraph".to_owned(),
+        front: None,
     }];
 }
 

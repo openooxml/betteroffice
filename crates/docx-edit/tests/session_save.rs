@@ -3717,6 +3717,7 @@ fn assert_legacy_rewrite(
         ordinal: 0,
         code,
         detail: detail.to_owned(),
+        front: None,
     };
     let patches = std::mem::take(&mut body.paragraph_patches);
     let reasons = std::mem::replace(&mut body.legacy_paragraphs, vec![expected.clone()]);
@@ -3942,6 +3943,7 @@ fn another_changed_paragraph_keeps_control_refusal() {
             ordinal: 0,
             code: PatchErrorCode::UnsupportedStructure,
             detail: "sdt: atom sdt".to_owned(),
+            front: None,
         }]
     );
 }
@@ -3972,6 +3974,7 @@ fn a_header_edit_keeps_the_body_control_legacy_reason() {
                 ordinal: 0,
                 code: PatchErrorCode::UnsupportedStructure,
                 detail: "sdt: atom sdt".to_owned(),
+                front: None,
             }]
         );
     }
@@ -4072,6 +4075,7 @@ fn header_insertions_after_inline_atoms_use_legacy_reasons() {
                 ordinal: 0,
                 code,
                 detail: detail.to_owned(),
+                front: None,
             }]
         );
     }

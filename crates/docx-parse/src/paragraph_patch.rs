@@ -147,6 +147,11 @@ pub struct LegacyParagraphV1 {
     pub ordinal: u32,
     pub code: PatchErrorCode,
     pub detail: String,
+    /// See [`ParagraphPatchV1::front`]; this one is written from the model, with the field
+    /// characters that paragraph holds.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

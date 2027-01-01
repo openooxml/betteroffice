@@ -71,6 +71,7 @@ impl PatchContext<'_> {
             ordinal: self.ordinal,
             code,
             detail: detail.into(),
+            front: None,
         }
     }
 
@@ -1641,6 +1642,7 @@ pub(crate) fn unproven_paragraph(ordinal: u32) -> LegacyParagraphV1 {
         ordinal,
         code: PatchErrorCode::AmbiguousAlignment,
         detail: "ambiguous: unproven edit provenance".to_owned(),
+        front: None,
     }
 }
 

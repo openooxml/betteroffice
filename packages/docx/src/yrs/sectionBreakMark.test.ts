@@ -375,3 +375,27 @@ for (const [name, [front, ahead]] of Object.entries(FRONTS)) for (const second o
     }
   }, 30_000);
 }
+
+const CLOSINGS = {
+  'a bookmark': '<w:bookmarkStart w:id="4" w:name="c"/><w:r><w:t>Second</w:t></w:r><w:bookmarkEnd w:id="4"/>',
+  'a field of its own': '<w:r><w:t>Second</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>7</w:t></w:r></w:fldSimple>',
+};
+
+for (const [name, closing] of Object.entries(CLOSINGS)) for (const front of [mark('end'), SET + mark('end')]) for (const one of [true, false]) {
+  (one ? test : shared)(`the end of a table of contents ${front === mark('end') ? '' : 'behind words '}joined with a last line that holds ${name} leaves every other line, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`${ENTRY}<w:p w14:paraId="10000005">${front}</w:p>`));
+    const xml = (await opened.file('word/document.xml')!.async('string')).replace('<w:r><w:t>Second</w:t></w:r>', closing);
+    opened.file('word/document.xml', xml);
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.mergeParagraphs('body', '10000005');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      const line = saved.split('</w:p>').filter(text => !xml.includes(text));
+      expect(line).toHaveLength(1);
+      expect(line[0]).toContain(section(1300, 'rId7', 3));
+      expect(line[0]!.split('w:fldCharType="end"')).toHaveLength(line[0]!.split('w:fldCharType="begin"').length + 1);
+      expect(line[0]!.split('<w:bookmark')).toHaveLength(closing.split('<w:bookmark').length);
+    } finally { session.destroy(); }
+  }, 30_000);
+}

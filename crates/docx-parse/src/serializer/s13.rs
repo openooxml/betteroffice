@@ -2759,6 +2759,7 @@ impl StoryParts<'_> {
                 modeled: false,
             });
         };
+        written.fronts = super::splice::fronts(part);
         super::permissions::keep(source, part, &mut written, &mut serialized, &mut patched);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
         super::unread::keep(source, part, &mut written, &mut serialized);

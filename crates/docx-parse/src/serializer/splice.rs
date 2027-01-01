@@ -3714,6 +3714,19 @@ fn splice_story_part_inner(
     let refused: BTreeSet<u32> = (part.legacy_paragraphs.iter().map(|entry| entry.ordinal))
         .chain(part.paragraph_patches.iter().map(|entry| entry.ordinal))
         .collect();
+    // A line that holds other field characters than its source does, those of the removed one it
+    // begins with.
+    let took_over = |joined: &u32, front: &u32| {
+        let held = [front, joined].map(|ordinal| Some(&source[spans.get(ordinal)?.clone()]));
+        let ([Some(front), Some(own)], Some(xml)) = (held, written.get(joined)) else {
+            return false;
+        };
+        !keeps_field_characters(own, xml) && keeps_field_characters(&[front, own].concat(), xml)
+    };
+    let fronts: BTreeMap<u32, u32> = (recorded.fronts.iter())
+        .filter(|(joined, front)| took_over(joined, front))
+        .map(|(&joined, &front)| (front, joined))
+        .collect();
     for ordinal in replaced.iter().chain(&removed) {
         let paragraph = &source[spans[ordinal].clone()];
         let admitted = match written.get(ordinal) {
@@ -3722,6 +3735,7 @@ fn splice_story_part_inner(
                     && changed.contains(ordinal)
                     && !patched.contains_key(ordinal);
                 if recorded.carried_field_ends.contains(ordinal)
+                    || fronts.values().any(|joined| joined == ordinal)
                     || (recorded.paired_fields.contains(ordinal)
                         && keeps_field_characters(paragraph, xml))
                 {
@@ -3736,7 +3750,7 @@ fn splice_story_part_inner(
                     keeps_ranges(paragraph, xml)?
                 }
             }
-            None if recorded.moved_field_ends.contains(ordinal) => {
+            None if recorded.moved_field_ends.contains(ordinal) || fronts.contains_key(ordinal) => {
                 simple(&without_field_characters(paragraph, false, false)?)?
             }
             None if options.field_data => {
@@ -4240,6 +4254,15 @@ fn replacement_xml(
     Some(rooted.into_owned())
 }
 
+/// By each paragraph of `part` joined with removed ones in front of it, the one it begins with.
+pub(super) fn fronts(part: &S13SplicedPart) -> BTreeMap<u32, u32> {
+    let patched = (part.paragraph_patches.iter()).map(|patch| (patch.ordinal, patch.front));
+    let written = (part.legacy_paragraphs.iter()).map(|line| (line.ordinal, line.front));
+    (patched.chain(written))
+        .filter_map(|(joined, front)| Some((joined, front?)))
+        .collect()
+}
+
 /// `source` with its changed paragraphs and those whose written XML no longer agrees with their
 /// source replaced by what was written for them. An unchanged paragraph whose written XML lacks
 /// only comment markers that `comments` neither deletes nor holds anywhere in the model keeps its
@@ -4415,17 +4438,14 @@ pub(crate) fn replace_story_part(
         let rank = u8::from(matches!(anchor, S13SpliceAnchor::Before(_)));
         edits.push((at..at, rank, xml));
     }
-    // A line joined with the one behind it is written there, with the field characters it holds.
     let mut together = Vec::new();
-    for patch in &part.paragraph_patches {
-        if let Some(front) = patch.front {
-            let (front, joined) = (span(front)?, span(patch.ordinal)?);
-            let both = [&source[front.clone()], &source[joined.clone()]].concat();
-            if (edits.iter())
-                .any(|(range, _, xml)| *range == joined && keeps_field_characters(&both, xml))
-            {
-                together.extend([front, joined]);
-            }
+    for (&joined, &front) in &recorded.fronts {
+        let (front, joined) = (span(front)?, span(joined)?);
+        let both = [&source[front.clone()], &source[joined.clone()]].concat();
+        if (edits.iter())
+            .any(|(range, _, xml)| *range == joined && keeps_field_characters(&both, xml))
+        {
+            together.extend([front, joined]);
         }
     }
     let changed_boundaries: Vec<_> = edits

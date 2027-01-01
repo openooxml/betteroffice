@@ -1648,7 +1648,7 @@ record!(docx_parse::paragraph_patch::InsertedTextV1 {
 
 record!(docx_parse::paragraph_patch::LegacyParagraphV1 {
     detail,
-} tags { code => "code" } skip { ordinal });
+} tags { code => "code" } skip { ordinal, front });
 
 record!(docx_parse::numbering::LevelOverride {
     lvl,

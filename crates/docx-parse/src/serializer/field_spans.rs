@@ -42,9 +42,9 @@ impl<'a> SourceEdits<'a> {
     fn new(part: Option<&'a S13SplicedPart>) -> Self {
         part.map_or_else(Self::default, |part| {
             let patches = part.paragraph_patches.iter();
-            let joined: HashMap<u32, u32> = patches
-                .clone()
-                .filter_map(|patch| Some((patch.front?, patch.ordinal)))
+            let joined: HashMap<u32, u32> = super::splice::fronts(part)
+                .into_iter()
+                .map(|(joined, front)| (front, joined))
                 .collect();
             let gone = part.removed.iter().copied();
             Self {
