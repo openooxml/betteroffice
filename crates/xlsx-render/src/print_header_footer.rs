@@ -158,6 +158,7 @@ fn render_section(
                 } else {
                     None
                 },
+                bidi_level: None,
             });
             offset = end;
         }

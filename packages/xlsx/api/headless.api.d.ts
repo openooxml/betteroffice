@@ -273,6 +273,11 @@ export interface TextRun {
     /** resolved font color (`#rrggbb`). */
     color?: string;
     baseline?: 'superscript' | 'subscript';
+    /**
+     * The level of the run's writing direction (UAX #9), odd from right to left. Set on every run of a text with a
+     * right-to-left character, and then the runs cover all of it.
+     */
+    bidiLevel?: number;
 }
 /**
  * Paint a text run clipped to the cell box: `clip` is the cell rect and

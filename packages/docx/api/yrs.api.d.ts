@@ -13,6 +13,7 @@ files/docx/rezip/parts.api.d.ts
 files/docx/rustSaveFacade.api.d.ts
 files/docx/settingsParser.api.d.ts
 files/docx/unzip.api.d.ts
+files/docx/usualPartNames.api.d.ts
 files/docx/wrapTypes.api.d.ts
 files/docx/zipContainer.api.d.ts
 files/layout/drawing.api.d.ts
