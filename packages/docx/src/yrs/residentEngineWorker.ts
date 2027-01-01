@@ -31,7 +31,7 @@ import { residentSourceMetadata, validateResidentSource, type DocxSourceOpenRequ
 import { decodeDocxHostJson } from './yrsSessionFacade';
 import { extractEmbeddedFontFaces, getEmbeddedFontFaces, type EmbeddedFontFace } from '../utils/embeddedFonts';
 import { buildResidentRegionLayoutRequest } from '../editor/computeLayout';
-import { residentMediaImages } from './residentMediaImages';
+import { fetchStoredBitmap, residentMediaImages } from './residentMediaImages';
 import { commandMayNeedNewFonts, ResidentSessionFonts, type DocxFontEnvironment } from './residentFontEnvironment';
 import type {
   DocxCommandApplyContext,
@@ -1082,7 +1082,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
               try {
                 const resolved = /^media:(0|[1-9]\d*)$/.test(source) ? engine.mediaDataUrl(source) : source;
                 if (!resolved || (!resolved.startsWith('data:') && !resolved.startsWith('blob:'))) return null;
-                image = await createImageBitmap(await (await fetch(resolved)).blob());
+                image = await fetchStoredBitmap(resolved);
                 images.set(source, image);
               } catch {
                 failedImages.add(source);

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_text::FontStore;
 use pptx_render::pdf::{ImageSource, SlidePictures};
 use pptx_render::{ImageCrop, ImageEffect, Primitive};
@@ -9,7 +10,7 @@ use tiny_skia::{IntSize, PathBuilder, Pixmap, Transform};
 
 use crate::{
     ImageBudget, ImageCache, MAX_IMAGE_PIXELS, MAX_SHADOW_PIXELS, MAX_TILED_PIXELS, ShadowPainter,
-    decoded_image, frame_rect, geometry_path, image_fit, is_connector, svg, tile_size, tiled_fill,
+    decoded_image, frame_rect, geometry_path, is_connector, photo_fit, svg, tile_size, tiled_fill,
 };
 
 const SCALE: f32 = 2.0;
@@ -178,7 +179,7 @@ impl SlidePictures for PdfPictures {
     fn shadow(
         &mut self,
         primitive: &Primitive,
-        image: Option<(&ImageSource, f32)>,
+        image: Option<(&ImageSource, f32, Option<QuarterTurn>)>,
         [a, b, c, d, x, y]: [f32; 6],
         bytes_left: u64,
     ) -> Option<(ImageSource, [f32; 4])> {
@@ -236,7 +237,7 @@ impl SlidePictures for PdfPictures {
                     Some(commands) => geometry_path(commands, *x, *y, *w, *h)?,
                     None => PathBuilder::from_rect(bounds),
                 };
-                let decoded = if let Some((source, opacity)) = image {
+                let decoded = if let Some((source, opacity, quarter_turn)) = image {
                     let surface = self.shadow_source(source, opacity)?;
                     let rect = destination
                         .map_or(Some(bounds), |d| frame_rect(d.x, d.y, d.w, d.h).ok())?;
@@ -245,7 +246,8 @@ impl SlidePictures for PdfPictures {
                     } else {
                         *crop
                     };
-                    let fit = image_fit(&surface, crop, rect);
+                    let quarter_turn = quarter_turn.filter(|_| tile.is_none());
+                    let fit = photo_fit(&surface, quarter_turn, crop, rect);
                     Some((surface, fit))
                 } else {
                     None
@@ -276,6 +278,63 @@ impl SlidePictures for PdfPictures {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shadow_of_a_photo_stands_as_the_photo_does() {
+        let mut photo = include_bytes!("../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+        photo[30] = 6;
+        let quarter_turn = QuarterTurn::read(&photo);
+        assert!(quarter_turn.is_some());
+        let left_half = ImageSource::Rgba8 {
+            width: 2,
+            height: 1,
+            pixels: vec![0, 0, 0, 255, 0, 0, 0, 0].into(),
+        };
+        let primitive = Primitive::Image {
+            destination: None,
+            tile: None,
+            geometry_fallback: false,
+            object_id: 1,
+            shape_id: None,
+            name: "photo".into(),
+            x: 10.0,
+            y: 10.0,
+            w: 20.0,
+            h: 40.0,
+            asset_id: Some("photo".into()),
+            effects: Vec::new(),
+            crop: ImageCrop::default(),
+            path: None,
+            stroke: None,
+            shadow: Some(pptx_render::Shadow {
+                paths: Vec::new(),
+                color: "#000000".into(),
+                blur: 0.0,
+                dx: 0.0,
+                dy: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+            }),
+            transform: pptx_render::Transform::default(),
+        };
+        let shown = |quarter_turn| {
+            let mut pictures = PdfPictures::default();
+            pictures.begin_slide(100.0, 100.0);
+            let image = Some((&left_half, 1.0, quarter_turn));
+            let (layer, [left, top, ..]) = pictures
+                .shadow(&primitive, image, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1 << 30)
+                .unwrap();
+            let ImageSource::Rgba8 { width, pixels, .. } = layer else {
+                unreachable!()
+            };
+            [(15.0, 20.0), (25.0, 20.0), (15.0, 40.0), (25.0, 40.0)].map(|(x, y): (f32, f32)| {
+                let (x, y) = (((x - left) * SCALE) as usize, ((y - top) * SCALE) as usize);
+                pixels[(y * width as usize + x) * 4 + 3] > 128
+            })
+        };
+        assert_eq!(shown(quarter_turn), [true, true, false, false]);
+        assert_eq!(shown(None), [true, false, true, false]);
+    }
 
     #[test]
     fn shadow_decodes_are_shared_per_slide_and_opacity() {

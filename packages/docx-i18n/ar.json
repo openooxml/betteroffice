@@ -340,6 +340,8 @@
       "widthType": "نوع العرض",
       "widthLabel": "العرض",
       "alignmentLabel": "المحاذاة",
+      "cellMargins": "هوامش الخلية",
+      "cellMarginRange": "أدخل هوامش خلية من 0 إلى {max} twips.",
       "widthTypes": {
         "auto": "تلقائي",
         "fixed": "ثابت (twips)",

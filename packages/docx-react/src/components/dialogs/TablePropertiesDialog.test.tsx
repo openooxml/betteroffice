@@ -32,6 +32,13 @@ test('without sizes the dialog shows only the table settings and applies the one
     [{ width: null, widthType: 'auto', justification: 'center' }, undefined]]);
 });
 
+test('applies a width typed with a decimal as a whole one', () => {
+  const { view, onApply, button } = open();
+  fireEvent.change(view.getByDisplayValue('5000'), { target: { value: '719.999' } });
+  fireEvent.click(button);
+  expect(onApply.mock.calls).toEqual([[{ width: 720, widthType: 'dxa' }, undefined]]);
+});
+
 test('Enter applies once, and on a button it is left to the button', () => {
   const { view, onApply, button, change } = open({ rowHeight: { atLeast: 340 }, rowCantSplit: false, columnWidth: 1701 });
   change('Height', '500');
@@ -115,6 +122,60 @@ test('an automatic row starts from the height it is shown at, and sizes out of r
   expect(onApply.mock.calls).toEqual([[{}, { rows: { height: { atLeast: 500 } } }]]);
 });
 
+test('only the entered cell margins are applied, with the table settings and sizes changed beside them', () => {
+  const { view, onApply, button, change } = open({ rowHeight: { atLeast: 340 }, rowCantSplit: false, columnWidth: 1701, cellMargins: { top: 0, left: 108 } });
+  const field = (label: string) => view.getByLabelText(label) as HTMLInputElement;
+  expect(['Top', 'Bottom', 'Left', 'Right'].map((label) => field(label).value)).toEqual(['0', '', '108', '']);
+  change('Left', '200');
+  fireEvent.click(button);
+  expect(onApply.mock.lastCall).toEqual([{}, { cells: { margins: { left: 200 } } }]);
+  fireEvent.change(view.getByDisplayValue('Center'), { target: { value: 'right' } });
+  change('Height', '500');
+  change('Column width', '2268');
+  fireEvent.click(button);
+  expect(onApply.mock.lastCall).toEqual([{ justification: 'right' },
+    { rows: { height: { atLeast: 500 } }, columns: { width: 2268 }, cells: { margins: { left: 200 } } }]);
+});
+
+test('a margin that is negative, too large or emptied is refused and the dialog stays open', () => {
+  const onApply = mock((..._args: unknown[]) => {});
+  const onClose = mock(() => {});
+  const view = render(<TablePropertiesDialog isOpen currentProps={table} currentSizes={{ cellMargins: { top: 0, left: 108 } }} onApply={onApply} onClose={onClose} />);
+  const field = (label: string) => view.getByLabelText(label) as HTMLInputElement;
+  const change = (label: string, value: string) => fireEvent.change(field(label), { target: { value } });
+  change('Top', '20');
+  for (const value of ['-5', '-0.4', '31681', '']) {
+    change('Left', value);
+    expect(view.getByRole('alert').textContent).toBe('Enter cell margins from 0 to 31680 twips.');
+    expect(field('Left').getAttribute('aria-invalid')).toBe('true');
+    expect(field('Top').getAttribute('aria-invalid')).toBe('false');
+    fireEvent.click(view.getByText('Apply'));
+    fireEvent.keyDown(field('Left'), { key: 'Enter' });
+  }
+  expect(onApply).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  change('Left', '31680');
+  change('Bottom', '5');
+  change('Bottom', '');
+  expect(view.queryByRole('alert')).toBeNull();
+  fireEvent.click(view.getByText('Apply'));
+  expect(onApply.mock.calls).toEqual([[{}, { cells: { margins: { top: 20, left: 31680 } } }]]);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test('an entered margin that equals the one of the current cell is applied to the others', () => {
+  const { onApply, button, change } = open({ cellMargins: { top: 0 } });
+  change('Top', '5');
+  change('Top', '0');
+  fireEvent.click(button);
+  expect(onApply.mock.calls).toEqual([[{}, { cells: { margins: { top: 0 } } }]]);
+});
+
+test('without reported cell margins the dialog shows no margin fields', () => {
+  const { view } = open({ rowHeight: 'auto' });
+  expect(view.queryByLabelText('Left')).toBeNull();
+});
+
 const styled = { width: 5000, widthType: 'pct', justification: 'left' };
 const details = { indent: 0, caption: 'Orders', description: '' };
 
@@ -192,21 +253,22 @@ test('Apply without a change closes the dialog and sets nothing', () => {
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
-test('an indent and row and column sizes are applied together, and either out of range holds back both', () => {
+test('an indent, cell margins and row and column sizes are applied together, and any out of range holds back all', () => {
   const onApply = mock(() => {});
   const view = render(<TablePropertiesDialog isOpen currentProps={{ ...styled, ...details }}
-    currentSizes={{ rowHeight: 'auto', rowCantSplit: false, columnWidth: 1701 }} onApply={onApply} onClose={() => {}} />);
+    currentSizes={{ rowHeight: 'auto', rowCantSplit: false, columnWidth: 1701, cellMargins: { left: 108 } }} onApply={onApply} onClose={() => {}} />);
   const change = (label: string, value: string) => fireEvent.change(view.getByLabelText(label), { target: { value } });
   change('Indent from left', '300');
   change('Column width', '2268');
-  for (const [label, bad, good] of [['Indent from left', '31681', '300'], ['Column width', '299', '2268']] as const) {
+  change('Left', '200');
+  for (const [label, bad, good] of [['Indent from left', '31681', '300'], ['Column width', '299', '2268'], ['Left', '-5', '200']] as const) {
     change(label, bad);
     fireEvent.click(view.getByText('Apply'));
     change(label, good);
   }
   expect(onApply).not.toHaveBeenCalled();
   fireEvent.click(view.getByText('Apply'));
-  expect(onApply).toHaveBeenCalledWith({ indent: 300 }, { columns: { width: 2268 } });
+  expect(onApply).toHaveBeenCalledWith({ indent: 300 }, { columns: { width: 2268 }, cells: { margins: { left: 200 } } });
 });
 
 test('a description keeps its line breaks and Enter adds one', () => {

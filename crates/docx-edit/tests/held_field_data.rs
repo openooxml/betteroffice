@@ -65,9 +65,11 @@ fn origins(doc: &EditingDoc) -> Vec<(usize, String)> {
     let lines = doc.paragraphs("body").unwrap();
     let place = |key: &str| lines.iter().position(|line| line.para_id == *key).unwrap();
     let plan = doc.paragraph_save_plan();
-    // A part is written in one way only.
-    let spliced = plan.spliced_parts.iter().map(|part| &part.part);
-    for part in spliced {
+    // A part that changed is written in one way only.
+    let changed = plan.spliced_parts.iter().filter(|part| {
+        !(part.changed.is_empty() && part.inserted.is_empty() && part.removed.is_empty())
+    });
+    for part in changed.map(|part| &part.part) {
         assert!(
             plan.patched_parts
                 .iter()
@@ -124,11 +126,15 @@ fn a_simple_field_is_told_like_any_other() {
     assert_eq!(origins(&doc), [(0, "1".to_owned())]);
 }
 
-/// Without field data in the file nothing is said, whatever fields it has.
+/// Without field data in the file nothing is said, whatever fields it has, also where the parser
+/// does not read the file as it is written, here for the spaces around the code.
 #[test]
 fn a_file_without_field_data_costs_nothing() {
     let bare = cite(&text("(1)"), "").replace("<w:fldData>\r\n</w:fldData>", "");
-    assert_eq!(origins(&open(&[text("One ") + &bare, text("Last")])), []);
+    let plain = bare.replace("<w:instrText>", r#"<w:instrText xml:space="preserve">"#);
+    for field in [bare, plain] {
+        assert_eq!(origins(&open(&[text("One ") + &field, text("Last")])), []);
+    }
 }
 
 #[test]
