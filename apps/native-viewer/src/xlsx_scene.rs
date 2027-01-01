@@ -359,15 +359,16 @@ fn prepare_pieces(
         .map(|piece| measure_text(&text[piece.range.clone()], piece.font_size))
         .collect();
     let total: f32 = widths.iter().sum();
-    let mut pen = match align {
+    let left = match align {
         Align::Left => x,
         Align::Center => x - total / 2.0,
         Align::Right => x - total,
     };
+    let places = xlsx_render::piece_places(pieces, &widths, left);
     let mut prepared = Vec::with_capacity(pieces.len());
-    for (piece, width) in pieces.iter().zip(widths) {
+    for (piece, x) in pieces.iter().zip(places) {
         prepared.push(PreparedText::new(
-            pen,
+            x,
             y,
             &text[piece.range.clone()],
             piece.font_size,
@@ -381,7 +382,6 @@ fn prepare_pieces(
             None,
             false,
         )?);
-        pen += width;
     }
     Ok(prepared)
 }
@@ -1372,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn right_to_left_text_paints_as_without_runs() {
+    fn right_to_left_text_without_levels_paints_as_without_runs() {
         for whole in ["שלום עולם", "abc אבג 123", "مرحبا"] {
             assert_eq!(
                 painted(with_runs(text(whole), vec![red_bold(0, 2)])),

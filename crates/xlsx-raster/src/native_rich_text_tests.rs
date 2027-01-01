@@ -259,6 +259,17 @@ fn a_wrapped_command_paints_each_line_s_pieces_in_their_own_fonts() {
 }
 
 fn mixed_wrap_list(row_height: f64, valign: VAlign) -> DisplayList {
+    let spans = [(0, 5, 20.0), (5, 19, 11.0)];
+    wrap_list("abcd abcd abcd abcd", &spans, row_height, valign)
+}
+
+/// A wrapped cell of 11 points whose `spans`, in bytes, are blue and of sizes of their own.
+fn wrap_list(
+    value: &str,
+    spans: &[(u32, u32, f64)],
+    row_height: f64,
+    valign: VAlign,
+) -> DisplayList {
     let at = CellRef::new(0, 0);
     let mut sheet = Sheet::new("Sheet1");
     sheet.col_widths.insert(0, 10.0);
@@ -267,7 +278,7 @@ fn mixed_wrap_list(row_height: f64, valign: VAlign) -> DisplayList {
         at,
         Cell {
             value: CellValue::Text {
-                value: "abcd abcd abcd abcd".into(),
+                value: value.into(),
             },
             style: Some(0),
             ..Cell::default()
@@ -293,9 +304,13 @@ fn mixed_wrap_list(row_height: f64, valign: VAlign) -> DisplayList {
         let mut style = RunStyle::default();
         style.name = Some("Calibri".into());
         style.size_pt = Some(size);
+        style.color = Some(Color::Rgb("#0000ff".into()));
         RichRun::new(start, end, style)
     };
-    let runs = [span(0, 5, 20.0), span(5, 19, 11.0)];
+    let runs: Vec<_> = spans
+        .iter()
+        .map(|&(start, end, size)| span(start, end, size))
+        .collect();
     let lookup = |cell| (cell == at).then_some(&runs[..]);
     let viewport = Viewport {
         x: 0.0,
@@ -398,12 +413,49 @@ fn wrapped_baselines(cmd: &DrawCmd) -> Vec<f32> {
         panic!("command must wrap");
     };
     let pieces = xlsx_render::run_pieces(cmd).unwrap();
-    let mut measured = PieceWidths::new(|_: &xlsx_render::TextPiece, part: &str| part.len() as f32);
+    let mut measured = PieceWidths::new(
+        |_: &str, _: &[xlsx_render::TextPiece], piece: &xlsx_render::TextPiece| {
+            piece.range.len() as f32
+        },
+    );
     let clip = clipped_to_target(*clip, WIDTH as u32, HEIGHT as u32);
     wrapped_lines(*y, *font_size, wrap, text, &pieces, &mut measured, clip)
         .into_iter()
         .map(|(y, _)| y)
         .collect()
+}
+
+#[test]
+fn a_line_is_no_higher_than_the_characters_seen_on_it() {
+    let baselines = |value: &str, spans: &[(u32, u32, f64)]| {
+        let list = wrap_list(value, spans, 200.0, VAlign::Top);
+        let wrapped = |cmd: &&DrawCmd| matches!(cmd, DrawCmd::Text { .. });
+        wrapped_baselines(list.commands.iter().find(wrapped).unwrap())
+    };
+    let sized = |spans: [(u32, u32); 3], middle: f64| {
+        let sizes = [11.0, middle, 11.0];
+        std::array::from_fn::<_, 3, _>(|at| (spans[at].0, spans[at].1, sizes[at]))
+    };
+    let behind_a_break = "א\n\u{301}x";
+    let family = format!("אב 👨\u{200d}👩\u{200d}👧 {}", "ג".repeat(30));
+    let end = family.len() as u32;
+    for (value, unseen, seen) in [
+        (
+            behind_a_break,
+            [(0, 2), (2, 3), (3, 6)],
+            [(0, 2), (2, 5), (5, 6)],
+        ),
+        (
+            &family,
+            [(0, 9), (9, 23), (23, end)],
+            [(0, 5), (5, 23), (23, end)],
+        ),
+    ] {
+        let plain = baselines(value, &sized(unseen, 11.0));
+        assert_eq!(plain.len(), 2, "{value:?}");
+        assert_eq!(baselines(value, &sized(unseen, 48.0)), plain, "{value:?}");
+        assert_ne!(baselines(value, &sized(seen, 48.0)), plain, "{value:?}");
+    }
 }
 
 #[test]
@@ -618,7 +670,127 @@ fn a_boundary_inside_a_ligature_combining_mark_or_surrogate_pair_paints_all_the_
 }
 
 #[test]
-fn right_to_left_text_paints_as_without_runs() {
+fn pieces_of_right_to_left_text_stand_in_the_order_they_are_seen() {
+    let fonts = fonts();
+    let run = |start: u32, end: u32, level: u8, style: &str| {
+        format!(r#"{{"start":{start},"end":{end},"bidiLevel":{level}{style}}}"#)
+    };
+    let red_run = |start, end, level| run(start, end, level, r##","color":"#ff0000""##);
+    let width = |part: &str| measure(&fonts, "Calibri", false, part);
+    for (align, x) in [("left", 10.0), ("right", 150.0)] {
+        let whole = "ab אבג cd";
+        let with = [
+            run(0, 3, 0, ""),
+            run(3, 4, 1, ""),
+            red_run(4, 5, 1),
+            run(5, 6, 1, ""),
+            run(6, 9, 0, ""),
+        ];
+        let with: Vec<&str> = with.iter().map(String::as_str).collect();
+        let painted = rich(json!({ "text": whole, "x": x, "align": align }), &with);
+        let seen = [
+            ("ab ", false),
+            ("ג", false),
+            ("ב", true),
+            ("א", false),
+            (" cd", false),
+        ];
+        let total: f32 = ["ab ", "א", "ב", "ג", " cd"]
+            .iter()
+            .map(|part| width(part))
+            .sum();
+        let mut pen = if align == "left" { x } else { x - total };
+        let mut alone = Vec::new();
+        for (part, is_red) in seen {
+            let color = if is_red { "#ff0000" } else { "#000000" };
+            alone.push(text(json!({ "text": part, "x": pen, "color": color })));
+            pen += width(part);
+        }
+        assert_eq!(png(&fonts, vec![painted]), png(&fonts, alone), "{align}");
+    }
+}
+
+#[test]
+fn a_right_to_left_piece_knows_the_letters_of_its_line_it_joins_with() {
+    let command = |level: u8| {
+        let run = |start: u32, end: u32| json!({ "start": start, "end": end, "bidiLevel": level, "bold": start == 3 });
+        text(json!({ "text": "مرحبا بك", "runs": [run(0, 3), run(3, 5), run(5, 8)] }))
+    };
+    let DrawCmd::Text { text, .. } = &command(1) else {
+        unreachable!();
+    };
+    let pieces = xlsx_render::run_pieces(&command(1)).unwrap();
+    let around = |line: &[xlsx_render::TextPiece], index: usize| {
+        let around = super::in_line(text, line, &line[index]).around;
+        (around.before.to_owned(), around.after.to_owned())
+    };
+    assert_eq!(around(&pieces, 0), (String::new(), "با بك".to_owned()));
+    assert_eq!(around(&pieces, 1), ("مرح".to_owned(), " بك".to_owned()));
+    assert_eq!(around(&pieces[..2], 1), ("مرح".to_owned(), String::new()));
+    let left_to_right = xlsx_render::run_pieces(&command(2)).unwrap();
+    assert_eq!(around(&left_to_right, 1), Default::default());
+}
+
+#[test]
+fn a_joined_word_breaks_no_sooner_than_it_is_wide() {
+    let mut fonts = fonts();
+    let arabic = include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf");
+    fonts
+        .register_font("Arabic", false, false, arabic.to_vec(), false, false)
+        .unwrap();
+    let (word, letter) = ("بب", "ب");
+    let whole = measure(&fonts, "Arabic", false, word);
+    let apart = 2.0 * measure(&fonts, "Arabic", false, letter);
+    assert!(apart > whole + 1.0, "{apart} {whole}");
+    let lines = |width: f32| {
+        let command = text(json!({
+            "text": word,
+            "fontFamily": "Arabic",
+            "wrap": { "width": width, "lineHeight": 20.0, "valign": "top" },
+            "runs": [
+                { "start": 0, "end": 1, "bidiLevel": 1, "color": "#ff0000" },
+                { "start": 1, "end": 2, "bidiLevel": 1 },
+            ],
+        }));
+        let DrawCmd::Text {
+            y,
+            font_size,
+            wrap: Some(wrap),
+            text,
+            ..
+        } = &command
+        else {
+            unreachable!();
+        };
+        let pieces = xlsx_render::run_pieces(&command).unwrap();
+        assert_eq!(pieces.len(), 2);
+        let together: f32 = pieces
+            .iter()
+            .map(|piece| fonts.measure_in_line(text, &pieces, piece))
+            .sum();
+        assert!((together - whole).abs() < 0.01, "{together} {whole}");
+        let mut measured = PieceWidths::new(piece_measure(&fonts));
+        wrapped_lines(*y, *font_size, wrap, text, &pieces, &mut measured, None).len()
+    };
+    assert_eq!(lines((whole + apart) / 2.0), 1);
+    assert_eq!(lines(whole - 1.0), 2);
+}
+
+#[test]
+fn letters_a_control_turns_round_are_painted_from_right_to_left() {
+    let fonts = fonts();
+    let run = |start: u32, end: u32, level: u8, color: &str| json!({ "start": start, "end": end, "bidiLevel": level, "color": color });
+    let (black, red) = ("#000000", "#ff0000");
+    let turned = text(json!({
+        "text": "\u{202e}nmu\u{202c}",
+        "runs": [run(0, 1, 0, black), run(1, 4, 1, red), run(4, 5, 0, black)],
+    }));
+    let seen = text(json!({ "text": "umn", "color": red }));
+    assert_eq!(png(&fonts, vec![turned]), png(&fonts, vec![seen]));
+}
+
+#[test]
+fn right_to_left_text_without_levels_paints_as_without_runs() {
     let fonts = fonts();
     for whole in ["שלום עולם", "abc אבג 123", "مرحبا"] {
         let plain = json!({ "text": whole });
