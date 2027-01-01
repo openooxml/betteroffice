@@ -104,7 +104,7 @@ fn unseen() -> Error {
     )
 }
 
-fn limit() -> Error {
+pub(super) fn limit() -> Error {
     Error::new("LIMIT_EXCEEDED", "Document exceeds the Word read limits.")
 }
 
@@ -136,15 +136,15 @@ fn range(p: &ParagraphText, start: usize, end: usize) -> Anchor {
 
 #[derive(Default)]
 pub(super) struct Cache {
-    version: String,
+    pub(super) version: String,
     index: Option<Index>,
     source: Option<Source>,
 }
 
 #[derive(Default)]
-struct Index {
+pub(super) struct Index {
     scoped: bool,
-    paragraphs: Vec<ParagraphText>,
+    pub(super) paragraphs: Vec<ParagraphText>,
     stories: HashMap<String, Range<usize>>,
     refs: HashMap<String, usize>,
     /// Stories the engine does not read: cells of a tracked row, a tracked control.
@@ -205,7 +205,7 @@ impl Index {
 }
 
 impl Cache {
-    fn index(&mut self, document: &Document, scope: Option<&str>) -> Result<&Index> {
+    pub(super) fn index(&mut self, document: &Document, scope: Option<&str>) -> Result<&Index> {
         if self.index.as_ref().is_none_or(|index| {
             index.scoped
                 && scope
@@ -262,7 +262,7 @@ impl Cache {
 }
 
 impl DocxAgentDocument {
-    fn reading(&self) -> MutexGuard<'_, Cache> {
+    pub(super) fn reading(&self) -> MutexGuard<'_, Cache> {
         let mut cache = self.reading.lock().unwrap_or_else(PoisonError::into_inner);
         let version = self.document.version().to_string();
         if cache.version != version {

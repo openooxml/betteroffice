@@ -16,6 +16,7 @@
       ] }
     ],
     "accept": [{ "tracked": false }, { "tracked": true, "date": "2026-01-31T09:30:00Z" }],
+    "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
     "outline": [{}, { "offset": 0, "limit": 20, "maxLevel": 2, "story": "body" }],
     "grep": [{ "query": "percent" }, { "query": "Revenue", "caseSensitive": true, "wholeWord": true, "story": "body", "limit": 10 }],
     "read": [{}, { "start": 0, "length": 200 }],
@@ -41,6 +42,7 @@
         { "op": "patchStyle", "target": { "sheetId": "sheet:0", "range": { "kind": "a1", "a1": "A5:B5" } }, "patch": { "bold": true } }
       ] }
     ],
+    "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
     "compare": [{ "author": "Ann Lee" }, { "author": "Ann Lee", "note": "What the version of Friday changes" }],
     "outline": [{}, { "sheet": "Budget", "offset": 0, "limit": 50 }],
     "grep": [{ "query": "Rent" }, { "query": "Total", "caseSensitive": true, "wholeWord": true, "limit": 10 }],
@@ -67,6 +69,7 @@
         { "op": "setSlideHidden", "target": { "slideId": "slide:1:257" }, "hidden": true }
       ] }
     ],
+    "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
     "compare": [{ "author": "Ann Lee" }, { "author": "Ann Lee", "note": "What the version of Friday changes" }],
     "outline": [{}, { "offset": 0, "limit": 20 }],
     "grep": [{ "query": "Old" }, { "query": "Old", "caseSensitive": true, "wholeWord": true, "limit": 10 }],

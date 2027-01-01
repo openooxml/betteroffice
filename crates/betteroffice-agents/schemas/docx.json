@@ -197,6 +197,47 @@
     "type": "object"
    }
   },
+  "comments": {
+   "examples": [
+    {},
+    {
+     "author": "Ann Lee",
+     "limit": 50,
+     "offset": 0,
+     "resolved": false
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "author": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "limit": {
+      "minimum": 0,
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "offset": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "resolved": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
+  },
   "dryRun": {
    "examples": [
     {
@@ -2959,5 +3000,5 @@
    }
   }
  },
- "version": "a5b72c2db6f4c964"
+ "version": "5d14e5be575e89af"
 }

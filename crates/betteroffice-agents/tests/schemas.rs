@@ -10,8 +10,9 @@ use std::path::Path;
 
 use ask::{Asked, names_in, names_of, refusal};
 use betteroffice_agents::{
-    CheckRequest, CompareOptions, DryRunRequest, GrepOptions, ReadFrom, ReadOptions, RenderAround,
-    RenderChange, RenderLabeled, docx, docx_schemas, pptx, pptx_schemas, xlsx, xlsx_schemas,
+    CheckRequest, CommentOptions, CompareOptions, DryRunRequest, GrepOptions, ReadFrom,
+    ReadOptions, RenderAround, RenderChange, RenderLabeled, docx, docx_schemas, pptx, pptx_schemas,
+    xlsx, xlsx_schemas,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -55,6 +56,7 @@ fn docx_requests() -> Requests {
             steps(ask!(DryRunRequest<docx_edit::EditStep>), &text),
         ),
         ("accept", ask!(docx::AcceptOptions).schema()),
+        ("comments", ask!(CommentOptions).schema()),
         ("outline", ask!(docx::OutlineOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
         ("read", ask!(ReadOptions).schema()),
@@ -82,6 +84,7 @@ fn xlsx_requests() -> Requests {
     vec![
         ("proposeCells", ask!(xlsx::ProposeCellsRequest).schema()),
         ("dryRun", steps.schema()),
+        ("comments", ask!(CommentOptions).schema()),
         ("compare", ask!(CompareOptions).schema()),
         ("outline", ask!(xlsx::OutlineOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
@@ -130,6 +133,7 @@ fn pptx_requests() -> Requests {
     vec![
         ("propose", proposals.schema()),
         ("dryRun", steps.schema()),
+        ("comments", ask!(CommentOptions).schema()),
         ("compare", ask!(CompareOptions).schema()),
         ("outline", ask!(pptx::OutlineOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
