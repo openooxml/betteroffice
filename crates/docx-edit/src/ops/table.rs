@@ -2340,6 +2340,25 @@ fn delete_table_in_txn(
 }
 
 impl EditingDoc {
+    /// The table at `locator` for a command that changes it, refused when a content control around
+    /// it locks its contents.
+    fn table_to_change<T: ReadTxn>(
+        &self,
+        txn: &T,
+        locator: &TableLocator,
+    ) -> OpResult<(TextRef, MapRef, u32)> {
+        let found = table_at(txn, locator)?;
+        self.refuse_locked(txn, locator)?;
+        Ok(found)
+    }
+
+    fn refuse_locked<T: ReadTxn>(&self, txn: &T, locator: &TableLocator) -> OpResult<()> {
+        if crate::policy::content_locked_around(self, txn, &locator.story) {
+            return Err(OpError::LockedSdt);
+        }
+        Ok(())
+    }
+
     /// The payload of `locator`'s table embed, as [`EditingDoc::story_segments`]
     /// gives it, without reading the rest of the story's segments.
     pub fn table_payload(&self, locator: &TableLocator) -> OpResult<BTreeMap<String, Any>> {
@@ -2843,7 +2862,7 @@ impl EditingDoc {
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
-        let (_, table, _) = table_at(&txn, &locator)?;
+        let (_, table, _) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let (mut cell_anchors, columns) = anchors(&data)?;
         let original_anchors = cell_anchors.clone();
@@ -2953,7 +2972,7 @@ impl EditingDoc {
         let locator = at.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, &locator)?;
+        let (_, table, _) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let (mut cell_anchors, columns) = anchors(&data)?;
         let original_anchors = cell_anchors.clone();
@@ -3069,7 +3088,7 @@ impl EditingDoc {
         let locator = range.anchor.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        let (parent_story, table, table_story_index) = table_at(&txn, &locator)?;
+        let (parent_story, table, table_story_index) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
         if ctx.is_suggesting() {
@@ -3124,7 +3143,7 @@ impl EditingDoc {
         let locator = range.anchor.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        let (parent_story, table, table_story_index) = table_at(&txn, &locator)?;
+        let (parent_story, table, table_story_index) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
         let (_, columns) = anchors(&data)?;
@@ -3197,6 +3216,7 @@ impl EditingDoc {
             }
             read => read?,
         };
+        self.refuse_locked(&txn, locator)?;
         if ctx.is_suggesting() {
             let rows = rows_without_deletion(&data, 0..data.rows.len());
             return self.suggest_row_deletion(ctx, &mut txn, locator.clone(), &table, data, rows);
@@ -3211,7 +3231,7 @@ impl EditingDoc {
         let locator = range.anchor.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, &locator)?;
+        let (_, table, _) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
         let (cell_anchors, _) = anchors(&data)?;
@@ -3339,7 +3359,7 @@ impl EditingDoc {
         let locator = at.table();
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, &locator)?;
+        let (_, table, _) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let (cell_anchors, existing_columns) = anchors(&data)?;
         let target_index = cell_anchors
@@ -3533,7 +3553,7 @@ impl EditingDoc {
         }
         let locator = range.anchor.table();
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, &locator)?;
+        let (_, table, _) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let selected = selected_anchors(&data, range)?;
         let mut changed = false;
@@ -3568,7 +3588,7 @@ impl EditingDoc {
     ) -> OpResult<TableReceipt> {
         let locator = range.anchor.table();
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, &locator)?;
+        let (_, table, _) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
         let selected = selected_anchors(&data, range)?;
@@ -3685,7 +3705,7 @@ impl EditingDoc {
         }
         let locator = at.table();
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, &locator)?;
+        let (_, table, _) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let (cell_anchors, columns) = anchors(&data)?;
         let column = at.column as usize;
@@ -3718,7 +3738,7 @@ impl EditingDoc {
             ));
         }
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, locator)?;
+        let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let (cell_anchors, columns) = anchors(&data)?;
         if widths_twips.len() > columns {
@@ -3765,7 +3785,7 @@ impl EditingDoc {
         }
         let locator = at.table();
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, &locator)?;
+        let (_, table, _) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let row = data
             .rows
@@ -3852,7 +3872,7 @@ impl EditingDoc {
         }
         let source = self.source_metadata();
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, locator)?;
+        let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let style = if formats
             .iter()
@@ -3891,13 +3911,6 @@ impl EditingDoc {
         )
     }
 
-    /// Whether a content control around the table locks its contents.
-    pub(crate) fn table_content_locked<T: ReadTxn>(&self, txn: &T, locator: &TableLocator) -> bool {
-        crate::policy::Ownership::build(self, txn)
-            .chain(&locator.story)
-            .is_ok_and(|chain| chain.iter().any(|owner| owner.content_locked()))
-    }
-
     /// Repeats the first `count` rows at the top of every page the table runs
     /// onto (`w:tblHeader`) and stops every other row repeating. A cell merged
     /// down from these rows adds the rows it covers.
@@ -3908,10 +3921,7 @@ impl EditingDoc {
         count: u32,
     ) -> OpResult<TableReceipt> {
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, locator)?;
-        if self.table_content_locked(&txn, locator) {
-            return Err(OpError::LockedSdt);
-        }
+        let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let mut count = count as usize;
         if count > data.rows.len() {
@@ -3958,7 +3968,7 @@ impl EditingDoc {
             ));
         }
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, locator)?;
+        let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         data.tbl_pr
             .insert("width".to_owned(), Any::Number(width_twips));
@@ -3987,10 +3997,7 @@ impl EditingDoc {
             ));
         }
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, locator)?;
-        if self.table_content_locked(&txn, locator) {
-            return Err(OpError::LockedSdt);
-        }
+        let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let (cell_anchors, columns) = anchors(&data)?;
         if widths.len() > columns {
@@ -4080,7 +4087,7 @@ impl EditingDoc {
             }
         }
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, locator)?;
+        let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let before = data.tbl_pr.clone();
         for (key, value) in patch {
@@ -5897,49 +5904,191 @@ mod tests {
         }
     }
 
-    #[test]
-    fn header_rows_and_a_fit_refuse_a_table_in_a_locked_control() {
-        type Command = fn(&EditingDoc, &TableLocator) -> bool;
-        let commands: [Command; 2] = [
-            |doc, held| doc.set_table_header_rows(&direct(), held, 1).is_err(),
-            |doc, held| {
-                doc.fit_table_columns(&direct(), held, &[300.0, 400.0])
-                    .is_err()
-            },
-        ];
-        for (index, (lock, refused)) in [
-            ("contentLocked", true),
-            ("sdtContentLocked", true),
-            ("sdtLocked", false),
-        ]
-        .into_iter()
-        .cycle()
-        .take(6)
-        .enumerate()
-        {
-            let doc = seed_table();
-            doc.create_story("body:sdt0", "", "Normal", "left").unwrap();
-            let held = doc
-                .insert_table(&direct(), Position::new("body:sdt0", 0), 2, 2)
-                .unwrap()
-                .table;
-            doc.apply_raw_ops(
-                "body",
-                vec![RawOp::InsertEmbed {
-                    index: 0,
-                    kind: "blockSdt".to_owned(),
-                    payload: vec![
-                        ("story".to_owned(), Any::from("body:sdt0")),
-                        ("lock".to_owned(), Any::from(lock)),
-                    ],
-                    attrs: Default::default(),
-                }],
-                &direct(),
-            )
+    type TableCommand = fn(&EditingDoc, &EditCtx, &TableLocator) -> OpResult<TableReceipt>;
+
+    fn first(held: &TableLocator) -> CellLoc {
+        CellLoc::new(held.story.clone(), held.table_index, 0, 0)
+    }
+
+    fn first_cell(held: &TableLocator) -> TableRange {
+        TableRange::cell(first(held))
+    }
+
+    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 18] = [
+        ("insert_row", |doc, ctx, held| {
+            doc.insert_row(ctx, &first(held), true)
+        }),
+        ("insert_column", |doc, ctx, held| {
+            doc.insert_column(ctx, &first(held), true)
+        }),
+        ("delete_row", |doc, ctx, held| {
+            doc.delete_row(ctx, &first_cell(held))
+        }),
+        ("delete_column", |doc, ctx, held| {
+            doc.delete_column(ctx, &first_cell(held))
+        }),
+        ("delete_table", |doc, ctx, held| doc.delete_table(ctx, held)),
+        ("merge_cells", |doc, ctx, held| {
+            let second = CellLoc::new(held.story.clone(), held.table_index, 0, 1);
+            doc.merge_cells(ctx, &TableRange::new(first(held), second))
+        }),
+        ("split_cell_grid", |doc, ctx, held| {
+            doc.split_cell_grid(ctx, &first(held), Some(2), Some(1))
+        }),
+        ("set_cell_shading", |doc, ctx, held| {
+            doc.set_cell_shading(ctx, &first_cell(held), Some("FF0000"))
+        }),
+        ("set_cell_text_format", |doc, ctx, held| {
+            let turned = HashMap::from([("textDirection".to_owned(), Any::from("btLr"))]);
+            doc.set_cell_text_format(ctx, &first_cell(held), &turned)
+        }),
+        ("set_cell_borders", |doc, ctx, held| {
+            let top = HashMap::from([("top".to_owned(), line("FF0000"))]);
+            doc.set_cell_borders(ctx, &first_cell(held), &top)
+        }),
+        ("set_column_width", |doc, ctx, held| {
+            doc.set_column_width(ctx, &first(held), 1234.0)
+        }),
+        ("set_column_widths", |doc, ctx, held| {
+            doc.set_column_widths(ctx, held, &[1234.0, 2345.0])
+        }),
+        ("set_row_height", |doc, ctx, held| {
+            doc.set_row_height(ctx, &first(held), 500.0, "exact")
+        }),
+        ("set_row_formats", |doc, ctx, held| {
+            let format = RowFormat {
+                height: Some(RowHeight::Exact(500.0)),
+                cant_split: Some(true),
+            };
+            doc.set_row_formats(ctx, held, &[(0, 0, format)])
+        }),
+        ("set_table_header_rows", |doc, ctx, held| {
+            doc.set_table_header_rows(ctx, held, 1)
+        }),
+        ("set_table_width", |doc, ctx, held| {
+            doc.set_table_width(ctx, held, 3210.0)
+        }),
+        ("fit_table_columns", |doc, ctx, held| {
+            doc.fit_table_columns(ctx, held, &[300.0, 400.0])
+        }),
+        ("set_table_properties", |doc, ctx, held| {
+            let centred = HashMap::from([("justification".to_owned(), Any::from("center"))]);
+            doc.set_table_properties(ctx, held, &centred)
+        }),
+    ];
+
+    /// A table of two rows and two columns in a content control of the body with this `lock`.
+    fn held_table(lock: &str) -> (EditingDoc, TableLocator) {
+        let doc = seed_table();
+        doc.create_story("body:sdt0", "", "Normal", "left").unwrap();
+        let held = doc
+            .insert_table(&direct(), Position::new("body:sdt0", 0), 2, 2)
+            .unwrap()
+            .table;
+        doc.apply_raw_ops(
+            "body",
+            vec![RawOp::InsertEmbed {
+                index: 0,
+                kind: "blockSdt".to_owned(),
+                payload: vec![
+                    ("story".to_owned(), Any::from("body:sdt0")),
+                    ("lock".to_owned(), Any::from(lock)),
+                ],
+                attrs: Default::default(),
+            }],
+            &direct(),
+        )
+        .unwrap();
+        (doc, held)
+    }
+
+    /// Another person locks the contents of the control in the body.
+    fn lock_contents(doc: &EditingDoc) {
+        let peer = EditingDoc::new(72);
+        peer.apply_update_v1(&doc.encode_state_as_update_v1())
             .unwrap();
-            let state = doc.encode_state_as_update_v1();
-            assert_eq!(commands[index / 3](&doc, &held), refused, "{index} {lock}");
-            assert_eq!(doc.encode_state_as_update_v1() == state, refused, "{lock}");
+        {
+            let mut txn = peer.transact_for(&direct());
+            let control = story_ref(&txn, "body")
+                .unwrap()
+                .diff(&txn, YChange::identity)
+                .into_iter()
+                .find_map(|part| match part.insert {
+                    Out::YMap(map)
+                        if map_string(&map, &txn, KIND_KEY).as_deref() == Some("blockSdt") =>
+                    {
+                        Some(map)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            control.insert(&mut txn, "lock", "contentLocked");
+        }
+        doc.apply_update_v1(&peer.encode_state_as_update_v1())
+            .unwrap();
+    }
+
+    fn rows_of(doc: &EditingDoc, held: &TableLocator) -> usize {
+        match &doc.table_payload(held).unwrap()["rows"] {
+            Any::Array(rows) => rows.len(),
+            _ => panic!("rows"),
+        }
+    }
+
+    #[test]
+    fn every_table_command_refuses_a_table_in_a_locked_control() {
+        for (name, command) in EVERY_TABLE_COMMAND {
+            for (lock, refused) in [
+                ("contentLocked", true),
+                ("sdtContentLocked", true),
+                ("sdtLocked", false),
+            ] {
+                let (doc, held) = held_table(lock);
+                let state = doc.encode_state_as_update_v1();
+                if refused {
+                    let result = command(&doc, &suggesting(), &held);
+                    assert!(result.is_err(), "{name} {lock} suggesting");
+                }
+                match command(&doc, &direct(), &held) {
+                    Err(OpError::LockedSdt) => assert!(refused, "{name} {lock}"),
+                    result => assert!(!refused && result.is_ok(), "{name} {lock}: {result:?}"),
+                }
+                let same = doc.encode_state_as_update_v1() == state;
+                assert_eq!(same, refused, "{name} {lock}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_locked_control_leaves_undo_and_the_answers_to_changes_as_they_are() {
+        let (doc, held) = held_table("sdtLocked");
+        let mut undo = doc.undo_manager();
+        doc.insert_row(&direct(), &first(&held), true).unwrap();
+        lock_contents(&doc);
+        assert!(doc.insert_row(&direct(), &first(&held), true).is_err());
+        assert!(undo.undo());
+        assert_eq!(rows_of(&doc, &held), 2);
+        assert!(undo.redo());
+        assert_eq!(rows_of(&doc, &held), 3);
+
+        for (accept, inserted, deleted) in [(true, 3, 1), (false, 2, 2)] {
+            for (insert, rows) in [(true, inserted), (false, deleted)] {
+                let (doc, held) = held_table("sdtLocked");
+                let change = if insert {
+                    doc.insert_row(&suggesting(), &first(&held), true)
+                } else {
+                    doc.delete_row(&suggesting(), &first_cell(&held))
+                };
+                let id = change.unwrap().revision_ids[0].clone();
+                lock_contents(&doc);
+                let target = crate::ChangeTarget::Revision(id);
+                if accept {
+                    doc.accept_change(&direct(), &target).unwrap();
+                } else {
+                    doc.reject_change(&direct(), &target).unwrap();
+                }
+                assert_eq!(rows_of(&doc, &held), rows, "{accept} {insert}");
+            }
         }
     }
 

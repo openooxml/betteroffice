@@ -23,7 +23,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, MAX_TABLE_TWIPS, MIN_COLUMN_TWIPS, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
-import { storyInsideLockedBlockControl as storyInsideLockedControl } from './lockedControls';
+import { isLockedContentRefusal, storyInsideLockedBlockControl as storyInsideLockedControl } from './lockedControls';
 import { footnoteAt, hasOwnMark, hasUnreadFootnotes, insertFootnote } from './residentNotes';
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
@@ -1371,13 +1371,14 @@ export function applyDocxCommand(
       engine.setUndoInputTime(null);
     }
   } catch (error) {
-    // The engine refuses an operation on an unavailable table, and a write into a table cell
-    // that has no story, before it writes anything; no command writes before its first table
-    // operation (TABLE-COMMANDS.md).
-    const unavailable = isTableUnavailableRefusal(error);
-    if (!unavailable && (!isCellHasNoStoryRefusal(error) || engine.proposalEngine.version() !== version)) throw error;
+    // The engine refuses an operation on an unavailable table or in a locked control, and a write
+    // into a table cell that has no story, before it writes anything; no command writes before its
+    // first table operation (TABLE-COMMANDS.md).
+    const reason = isTableUnavailableRefusal(error) ? 'table-unavailable' : engine.proposalEngine.version() !== version ? null
+      : isLockedContentRefusal(error) ? 'locked-target' : isCellHasNoStoryRefusal(error) ? 'unsupported' : null;
+    if (!reason) throw error;
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
-    return { status: 'refused', reason: unavailable ? 'table-unavailable' : 'unsupported', selection: corrected?.ok ? corrected.selection : null,
+    return { status: 'refused', reason, selection: corrected?.ok ? corrected.selection : null,
       editState: projectCommandEditState(engine, state, corrected) };
   } finally {
     // Any other local edit ends the typed text, so no later step types over it or undoes past that edit.
