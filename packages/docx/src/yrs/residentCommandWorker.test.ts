@@ -6108,6 +6108,7 @@ function cellObjects(response: { frame?: DocxCommandFrame | null }) {
 const PICTURE = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', width: 10, height: 10 };
 for (const [name, kind, payload, left] of [
   ['a picture is put', 'insertImage', { image: PICTURE }, { deleteBackward: ['A', 0], deleteForward: ['', 1] }],
+  ['a shape is put', 'insertShape', { shape: { preset: 'rect', width: 914400, height: 457200 } }, { deleteBackward: ['A', 0], deleteForward: ['', 1] }],
   ['text is pasted', 'pasteFragment', { fragment: { paragraphs: [{ text: 'xy' }] } }, { deleteBackward: ['xA', 0], deleteForward: ['xy', 0] }],
 ] as const) for (const key of ['deleteBackward', 'deleteForward'] as const) test(`${key} after ${name} into two selected cells acts at the caret`, async () => {
   const { client, engine } = await openWorker({ bodyXml: TABLE_BODY });
@@ -7309,6 +7310,37 @@ test('a locked content control keeps its text and its shape', async () => {
     }
     expect(engine.storySegments(story)).toEqual(before);
   } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a refused shape leaves the caret and the selected cells where they were', async () => {
+  const locked = '<w:sdt><w:sdtPr><w:id w:val="7"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Locked</w:t></w:r></w:p></w:sdtContent></w:sdt>';
+  const { client, engine } = await openWorker({ bodyXml: `<w:p><w:r><w:t>Body</w:t></w:r></w:p>${locked}${TABLE_BODY}` });
+  try {
+    const story = engine.geometryReader.storyIds().find(id => id.startsWith('body:sdt'))!, at = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 2 };
+    const caret = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 4 }, cell = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
+    await client.edit(intent(1, 0, 'select', { selection: { anchor: caret, focus: caret } }));
+    engine.setCellSelection({ anchor: cell(0), head: cell(1) });
+    const refused = (await client.edit(intent(2, 0, 'insertShape', { selection: { anchor: at, focus: at }, shape: FLOATING_SHAPE }))).outcomes[0];
+    expect(refused).toMatchObject({ status: 'refused', reason: 'invalid shape: the content control around it is locked' });
+    expect(engine.cellSelection()).toMatchObject({ anchor: cell(0), head: cell(1) });
+    engine.clearCellSelection();
+    expect((await client.edit(intent(3, 0, 'insertText', { text: '!' }))).outcomes[0]?.status).toBe('applied');
+    expect([engine.paragraphs('body')[0]!.text, engine.paragraphs(story)[0]!.text]).toEqual(['Body!', 'Locked']);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a selection that reaches over a control locked against deletion takes no shape', async () => {
+  for (const lock of ['sdtLocked', 'sdtContentLocked']) {
+    const bodyXml = `<w:p><w:r><w:t>A</w:t></w:r></w:p><w:sdt><w:sdtPr><w:id w:val="7"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Held</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>B</w:t></w:r></w:p>`;
+    const { client, engine } = await openWorker({ bodyXml });
+    try {
+      const [first, last] = [engine.paragraphs('body')[0]!, engine.paragraphs('body').at(-1)!], before = engine.storySegments('body');
+      const selection = { anchor: { story: 'body', paraId: first.paraId, offset: 0 }, focus: { story: 'body', paraId: last.paraId, offset: last.text.length } };
+      const refused = await client.edit(intent(1, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: the selection holds a locked content control' });
+      expect(engine.storySegments('body')).toEqual(before);
+    } finally { client.destroy(); }
+  }
 }, TIMEOUT);
 
 test('a footnote takes no shape', async () => {

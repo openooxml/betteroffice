@@ -85,6 +85,11 @@ impl EditSessionCore {
         unlocked_story(self.engine.doc(), story)?;
         let start = loc_index(self.engine.doc(), story, start_para, start_offset)?;
         let end = loc_index(self.engine.doc(), story, end_para, end_offset)?;
+        if self.engine.doc().keeps_control_in(story, start, end) {
+            return Err(EngineError::message(
+                "invalid shape: the selection holds a locked content control",
+            ));
+        }
         let ctx = edit_ctx(author_name, author_date)?;
         let shape = serde_json::to_string(&shape).map_err(EngineError::message)?;
         let receipt = self
@@ -233,6 +238,7 @@ impl EditSessionCore {
         offset: u32,
         change_json: &str,
     ) -> EngineResult<()> {
+        writable_story(self.engine.doc(), story)?;
         let index = loc_index(self.engine.doc(), story, para_id, offset)?;
         self.change_shape_at(Position::new(story, index), change_json)
     }
