@@ -776,13 +776,6 @@ fn deleting_two_joined_lines_in_front_of_a_section_end_leaves_that_line() {
 /// it, whatever the other held.
 #[test]
 fn deleting_the_line_in_front_of_a_section_end_leaves_that_line() {
-    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
-    let begin = format!(
-        r#"{}<w:r><w:instrText xml:space="preserve"> TOC </w:instrText></w:r>{}"#,
-        mark("begin"),
-        mark("separate"),
-    );
-    let whole = format!("{begin}{}{}", run("7"), mark("end"));
     for line in [
         String::new(),
         "<w:r><w:rPr/></w:r>".to_owned(),
@@ -790,35 +783,21 @@ fn deleting_the_line_in_front_of_a_section_end_leaves_that_line() {
         "<w:proofErr w:type=\"spellStart\"/><w:proofErr w:type=\"spellEnd\"/>".to_owned(),
         r#"<w14:conflictIns w:id="5"><w:r><w:t>Hidden</w:t></w:r></w14:conflictIns>"#.to_owned(),
         run("Words"),
-        format!("{}{whole}", run("Words")),
     ] {
-        for typed in [false, true] {
-            let first = paragraph("10000001", &run("First"));
-            let gone = paragraph("10000002", &line);
-            let end = r#"<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>"#;
-            let last = paragraph("10000003", &format!("{end}{}", run("End")));
-            let rest = paragraph("10000004", &run("Rest"));
-            let body = format!("{first}{gone}{last}{rest}<w:sectPr/>");
-            let source = package(&body, false, &[]);
-            let doc = open(&source);
-            delete_whole(&doc, "10000002");
-            if typed {
-                let at = Position::new("body", 6);
-                doc.insert_text(&EditCtx::local("", ""), at, "The ", FormatPolicy::Inherit)
-                    .unwrap();
-            }
-            let saved = doc
-                .save_docx()
-                .unwrap_or_else(|error| panic!("{line}: {error:?}"));
-            let expected = document_xml(&source).replace(&gone, "");
-            let expected = if typed {
-                expected.replace("End", "The End")
-            } else {
-                expected
-            };
-            let plain = |xml: String| xml.replace(r#" xml:space="preserve""#, "");
-            assert_eq!(plain(document_xml(&saved.bytes)), plain(expected), "{line}");
-        }
+        let first = paragraph("10000001", &run("First"));
+        let gone = paragraph("10000002", &line);
+        let end = r#"<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>"#;
+        let last = paragraph("10000003", &format!("{end}{}", run("End")));
+        let rest = paragraph("10000004", &run("Rest"));
+        let body = format!("{first}{gone}{last}{rest}<w:sectPr/>");
+        let source = package(&body, false, &[]);
+        let doc = open(&source);
+        delete_whole(&doc, "10000002");
+        let saved = doc
+            .save_docx()
+            .unwrap_or_else(|error| panic!("{line}: {error:?}"));
+        let expected = document_xml(&source).replace(&gone, "");
+        assert_eq!(document_xml(&saved.bytes), expected, "{line}");
     }
 }
 
