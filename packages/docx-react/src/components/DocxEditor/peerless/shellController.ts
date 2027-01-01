@@ -267,6 +267,7 @@ export function createPeerlessShellController(initial: Options) {
         'insertPageBreak', 'insertFootnote', 'deleteFootnote', 'insertSectionBreakNextPage', 'insertSectionBreakContinuous', 'insertLink', 'reviewAccept', 'reviewReject', 'reviewNext', 'reviewPrevious', 'cut', 'copy', 'paste', 'pasteAsPlainText', 'selectAll', ...FORMATTING_COMMANDS]),
       tableActions: new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn', 'addRowAbove', 'addRowBelow', 'addColumnLeft',
         'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable', 'mergeCells', 'splitCell', 'cellFillColor',
+        'cellMargins', 'cellVerticalAlign', 'toggleNoWrap',
         'borderAll', 'borderOutside', 'borderInside', 'borderNone', 'borderTop', 'borderBottom', 'borderLeft', 'borderRight',
         'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle', 'tableProperties', 'openTableProperties',
         'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow', 'cellTextDirection',
@@ -650,6 +651,19 @@ export function createPeerlessShellController(initial: Options) {
             const normalized = color === null || color === undefined || color === '' ? null : color.replace(/^#/, '');
             return submit({ kind: 'setTableCellShading', payload: { color: normalized } });
           }
+          case 'cellMargins': {
+            const { margins } = args as Extract<DocxCommandArgs['tableAction'], { type: 'cellMargins' }>;
+            return submit({ kind: 'setTableProperties', payload: { op: 'format', patch: { cells: { margins: Object.fromEntries(
+              Object.entries(margins).flatMap(([side, width]) => width === undefined ? [] : [[side, Math.round(width)]])) } } } });
+          }
+          case 'cellVerticalAlign':
+            return submit({ kind: 'setTableProperties', payload: { op: 'format', patch: { cells: {
+              verticalAlign: (args as Extract<DocxCommandArgs['tableAction'], { type: 'cellVerticalAlign' }>).align,
+            } } } });
+          case 'toggleNoWrap':
+            return submit({ kind: 'setTableProperties', payload: { op: 'format', patch: { cells: {
+              noWrap: !snapshot.view?.editState?.tableContext?.cellNoWrap,
+            } } } });
           case 'cellTextDirection':
             return submit({ kind: 'setTableProperties', payload: { op: 'format', patch: { cells: {
               textDirection: (args as Extract<DocxCommandArgs['tableAction'], { type: 'cellTextDirection' }>).direction,
@@ -749,7 +763,7 @@ export function createPeerlessShellController(initial: Options) {
             }
             if (opened.value?.kind !== 'table') return { ok: false, failure: { code: 'command-failed', message: 'Table properties are unavailable.' } };
             const captured = opened.selection ?? selected;
-            const { rowHeight, rowCantSplit, tableIndent, tableCaption, tableDescription } = snapshot.view?.editState?.tableContext ?? {};
+            const { rowHeight, rowCantSplit, cellMargins, tableIndent, tableCaption, tableDescription } = snapshot.view?.editState?.tableContext ?? {};
             const shownRowHeight = snapshot.view?.geometry?.documentVersion === opened.version ? paintedRowHeight(snapshot.view) : undefined;
             options.openTableProperties({ ...opened.value.properties, indent: tableIndent, caption: tableCaption, description: tableDescription }, async (props, change) => tellRefused(await deferred.complete(async () => {
               if (change?.columns && !await tableShown()) return tableNotShown(originBinding);
@@ -760,7 +774,7 @@ export function createPeerlessShellController(initial: Options) {
               return unlessPending(originBinding, await applyQuery(opened, { kind: 'setTableProperties', payload: !change ? { op: 'patch', patch: props, ...at }
                 : { op: 'format', ...at, patch: { table: props, ...change } } }));
             })), { rowHeight, rowCantSplit, columnWidth: opened.value.shownColumnWidth,
-              shownRowHeight: opened.value.exactRowHeight ?? shownRowHeight, keptRowHeight: opened.value.keptRowHeight });
+              shownRowHeight: opened.value.exactRowHeight ?? shownRowHeight, keptRowHeight: opened.value.keptRowHeight, cellMargins });
             return { ok: true, status: 'opened' };
           }
           case 'sortTable': {

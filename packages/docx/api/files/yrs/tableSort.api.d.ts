@@ -12,5 +12,5 @@ export interface DocxTableSortKey {
  * with or without a time. `monthFirst` reads `3/2/25` as March 2; with dots the day always comes first.
  */
 export declare function readTableDate(text: string, language: string, monthFirst?: boolean): number | null;
-/** The new order of `rows`, blanks last and equal rows as they were, or the reason it cannot be told. */
+/** The new order of `rows`, blanks before every value and equal rows as they were, or the reason it cannot be told. */
 export declare function sortRows(rows: readonly (readonly string[])[], keys: readonly DocxTableSortKey[], language: string): number[] | string;

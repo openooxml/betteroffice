@@ -52,6 +52,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use ooxml_drawingml::GeometryPathCommand;
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_raster::{clip_dashed_polyline, clipped_dash_outline, encode_png, stroke_path_length};
 use ooxml_text::{FontId, FontStore};
 use pptx_render::line_ends::{LineEnd, is_connector, line_ends};
@@ -764,6 +765,7 @@ impl Painter<'_, '_> {
                 Some(DecodedImage {
                     pixmap: source,
                     intrinsic,
+                    quarter_turn,
                 }) => {
                     let tiled = tile.and_then(|tile| {
                         let size =
@@ -774,7 +776,8 @@ impl Painter<'_, '_> {
                         Some(surface) => (Arc::new(surface), ImageCrop::default()),
                         None => (source, crop),
                     };
-                    let fit = image_fit(&surface, crop, destination);
+                    let quarter_turn = quarter_turn.filter(|_| tile.is_none());
+                    let fit = photo_fit(&surface, quarter_turn, crop, destination);
                     decoded = Some((surface, fit));
                 }
                 None => {
@@ -1144,6 +1147,41 @@ impl ShadowPainter {
         blur::shadow(&mut scratch, color, radius);
         Ok(Some(ShadowLayer { left, top, scratch }))
     }
+}
+
+/// [`image_fit`], with a photo stored a quarter turn off shown upright where its box asks for it.
+fn photo_fit(
+    source: &Pixmap,
+    quarter_turn: Option<QuarterTurn>,
+    crop: ImageCrop,
+    destination: Rect,
+) -> Transform {
+    let upright = quarter_turn.and_then(|turn| {
+        turn.upright(
+            [
+                destination.x(),
+                destination.y(),
+                destination.width(),
+                destination.height(),
+            ],
+            [crop.left, crop.top, crop.right, crop.bottom],
+        )
+    });
+    let Some(photo) = upright else {
+        return image_fit(source, crop, destination);
+    };
+    let ([x, y, w, h], [left, top, right, bottom]) = (photo.rect, photo.crop);
+    let Some(rect) = Rect::from_xywh(x, y, w, h) else {
+        return image_fit(source, crop, destination);
+    };
+    let crop = ImageCrop {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let [a, b, c, d, e, f] = photo.matrix;
+    Transform::from_row(a, b, c, d, e, f).pre_concat(image_fit(source, crop, rect))
 }
 
 fn image_fit(source: &Pixmap, crop: ImageCrop, destination: Rect) -> Transform {
@@ -1638,6 +1676,7 @@ type ImageKey = (u64, u64);
 struct DecodedImage {
     pixmap: Arc<Pixmap>,
     intrinsic: (f32, f32),
+    quarter_turn: Option<QuarterTurn>,
 }
 
 impl Default for ImageCache {
@@ -1847,7 +1886,10 @@ impl ImageBudget {
         effects: &[pptx_render::ImageEffect],
     ) -> Option<DecodedImage> {
         let (data, size, intrinsic) = self.source_pixels(bytes)?;
-        decoded_image(data, size, intrinsic, effects)
+        Some(DecodedImage {
+            quarter_turn: QuarterTurn::read(bytes),
+            ..decoded_image(data, size, intrinsic, effects)?
+        })
     }
 
     fn source_pixels(&mut self, bytes: &[u8]) -> Option<(Vec<u8>, IntSize, (f32, f32))> {
@@ -1893,9 +1935,7 @@ impl ImageBudget {
                 self.bytes,
             ))
             .ok()?;
-        let orientation = decoder.orientation().ok()?;
-        let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
-        decoded.apply_orientation(orientation);
+        let decoded = image::DynamicImage::from_decoder(decoder).ok()?;
         let size = IntSize::from_wh(decoded.width(), decoded.height())?;
         Some((decoded.into_rgba8().into_raw(), size))
     }
@@ -1998,6 +2038,7 @@ fn decoded_image(
     Some(DecodedImage {
         pixmap: Arc::new(Pixmap::from_vec(data, size)?),
         intrinsic,
+        quarter_turn: None,
     })
 }
 
@@ -2410,6 +2451,7 @@ mod tests {
         let pixmap = || DecodedImage {
             pixmap: Arc::new(Pixmap::new(1, 1).unwrap()),
             intrinsic: (1.0, 1.0),
+            quarter_turn: None,
         };
         cache.remember((1, 0), pixmap());
         cache.remember((2, 0), pixmap());
@@ -4512,6 +4554,119 @@ mod tests {
             })),
             0.0
         );
+    }
+
+    /// A 240 x 120 photo, red, green, blue and yellow by quarters, with the given camera tag.
+    fn photo(orientation: u8) -> Vec<u8> {
+        let mut bytes = include_bytes!("../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+        bytes[30] = orientation;
+        bytes
+    }
+
+    /// The quarters of a box around the middle of a 200 x 200 page, read row by row.
+    fn quarters(page: &[u8], width: u32, height: u32) -> String {
+        let page = image::load_from_memory(page).unwrap().into_rgba8();
+        let at = |x: u32, y: u32| {
+            let [red, green, blue, _] = page.get_pixel(x, y).0;
+            match (red > 128, green > 128, blue > 128) {
+                (true, true, false) => 'Y',
+                (true, false, false) => 'R',
+                (false, true, false) => 'G',
+                (false, false, true) => 'B',
+                _ => '?',
+            }
+        };
+        let (left, right) = (100 - width / 4, 100 + width / 4);
+        let (top, bottom) = (100 - height / 4, 100 + height / 4);
+        [
+            at(left, top),
+            at(right, top),
+            at(left, bottom),
+            at(right, bottom),
+        ]
+        .iter()
+        .collect()
+    }
+
+    /// Camera tag, box, rotation, and the quarters Word and Excel show, except where the box
+    /// stands and the stored photo lies.
+    const PHOTOS: [(u8, u32, u32, f32, &str); 17] = [
+        (1, 120, 60, 0.0, "RGBY"),
+        (1, 120, 60, 90.0, "BRYG"),
+        (6, 120, 60, 0.0, "RGBY"),
+        (6, 120, 60, 90.0, "BRYG"),
+        (8, 120, 60, 270.0, "GYRB"),
+        (3, 120, 60, 180.0, "YBGR"),
+        (3, 120, 60, 0.0, "RGBY"),
+        (6, 120, 100, 0.0, "RGBY"),
+        (6, 60, 100, 0.0, "BRYG"),
+        (3, 60, 120, 0.0, "RGBY"),
+        (5, 60, 120, 0.0, "RBGY"),
+        (6, 60, 120, 0.0, "BRYG"),
+        (7, 60, 120, 0.0, "YGBR"),
+        (8, 60, 120, 0.0, "GYRB"),
+        (6, 60, 120, 90.0, "YBGR"),
+        (6, 60, 120, 180.0, "GYRB"),
+        (6, 60, 120, 270.0, "RGBY"),
+    ];
+
+    fn photo_slide(orientation: u8, w: u32, h: u32, rotation_deg: f32, crop: ImageCrop) -> Vec<u8> {
+        let bytes = photo(orientation);
+        let fonts = FontStore::new();
+        let images = AssetMap::from([("photo", bytes.as_slice())]);
+        let mut list = empty_list(200.0, 200.0);
+        list.primitives.push(Primitive::Image {
+            destination: None,
+            tile: None,
+            geometry_fallback: false,
+            object_id: 1,
+            shape_id: None,
+            name: "photo".into(),
+            x: 100.0 - w as f32 / 2.0,
+            y: 100.0 - h as f32 / 2.0,
+            w: w as f32,
+            h: h as f32,
+            asset_id: Some("photo".into()),
+            effects: Vec::new(),
+            crop,
+            path: None,
+            stroke: None,
+            shadow: None,
+            transform: SlideTransform {
+                rotation_deg,
+                ..SlideTransform::default()
+            },
+        });
+        let resources = resources(&fonts, &images);
+        render_slide(&list, &resources, &RenderOptions::default())
+            .unwrap()
+            .bytes
+    }
+
+    #[test]
+    fn a_photo_is_turned_by_its_box_and_not_by_its_camera_tag() {
+        for (orientation, w, h, rotation, expected) in PHOTOS {
+            let slide = photo_slide(orientation, w, h, rotation, ImageCrop::default());
+            let (w, h) = if rotation % 180.0 == 0.0 {
+                (w, h)
+            } else {
+                (h, w)
+            };
+            assert_eq!(
+                quarters(&slide, w, h),
+                expected,
+                "{orientation} {w}x{h} {rotation}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_photo_shown_upright_keeps_the_crop_of_its_box() {
+        let crop = ImageCrop {
+            top: 0.5,
+            ..ImageCrop::default()
+        };
+        assert_eq!(quarters(&photo_slide(6, 60, 60, 0.0, crop), 60, 60), "YGYG");
     }
 }
 

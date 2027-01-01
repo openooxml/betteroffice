@@ -20,6 +20,7 @@ pdf = ["fonts", "dep:ooxml-pdf"]
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png"] }
+ooxml-drawingml.workspace = true
 ooxml-pdf = { workspace = true, optional = true }
 ooxml-raster.workspace = true
 ooxml-text.workspace = true

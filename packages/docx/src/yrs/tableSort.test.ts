@@ -6,8 +6,8 @@ const sorted = (values: string[], key: Partial<DocxTableSortKey> = {}, language 
   return typeof order === 'string' ? order : order.map((index) => values[index]);
 };
 
-test('text_follows_the_polish_alphabet_and_blanks_stay_last', () => {
-  expect(sorted(['Żak', '', 'Łoś', 'Lis', 'ćma', 'Cis', 'Zorza'])).toEqual(['Cis', 'ćma', 'Lis', 'Łoś', 'Zorza', 'Żak', '']);
+test('text_follows_the_polish_alphabet_and_blanks_come_before_it', () => {
+  expect(sorted(['Żak', '', 'Łoś', 'Lis', 'ćma', 'Cis', 'Zorza'])).toEqual(['', 'Cis', 'ćma', 'Lis', 'Łoś', 'Zorza', 'Żak']);
   expect(sorted(['b', '', 'a'], { direction: 'descending' })).toEqual(['b', 'a', '']);
   expect(sorted(['10', '9'], { type: 'text' })).toEqual(['10', '9']);
 });
@@ -82,7 +82,7 @@ test('short_dates_are_ordered_by_date_unless_one_value_is_no_date', () => {
     [['31.12.24', '15.10.23', '12.11.24'], ['15.10.23', '12.11.24', '31.12.24']],
     [['5/1/24', '3/2/23', '1/12/24'], ['3/2/23', '5/1/24', '1/12/24']],
     [['31-12-24', '15-10-23', '12-11-24'], ['15-10-23', '12-11-24', '31-12-24']],
-    [['31.12.24', '', '31.12.23'], ['31.12.23', '31.12.24', '']],
+    [['31.12.24', '', '31.12.23'], ['', '31.12.23', '31.12.24']],
     [['3.12.25', '15.1.25', '01.02.25', '1.5.24 r.', '1.5.24, 9:30'], ['1.5.24 r.', '1.5.24, 9:30', '15.1.25', '01.02.25', '3.12.25']],
   ]) expect(sorted(dates!)).toEqual(ordered!);
   // A last part of one digit, or no such day or month, shows that all of them are section numbers.
@@ -96,6 +96,47 @@ test('values_of_another_kind_are_refused', () => {
   expect(sorted(['1', 'x'])).toBe('not-a-number');
   expect(sorted(['1 zł', '2 EUR'])).toBe('mixed-units');
   expect(sorted(['1.01.2025', 'x'], { type: 'date' })).toBe('not-a-date');
+});
+
+/** What Word for Mac 16.118 makes of a column: the values, ascending, descending. Its own button is the one without a type. */
+const SORTED_BY_WORD = [
+  ['text', 'c|a|b', 'a|b|c', 'c|b|a'],
+  ['text', 'b|A||10|9|a|(100)|é|z|e|f|.5|B|ä|Z|ö|o|a b|a-b|ab|_x|100|ss|ż|l|ł|m', '|_x|.5|(100)|10|100|9|A|a|ä|a b|a-b|ab|b|B|e|é|f|l|ł|m|o|ö|ss|z|Z|ż', 'ż|z|Z|ss|ö|o|m|ł|l|f|é|e|b|B|ab|a-b|a b|ä|A|a|9|100|10|(100)|.5|_x|'],
+  ['number', '10|9||-3|(100)|1,250|2.5|0||.5', '||(100)|-3|0|.5|2.5|9|10|1,250', '1,250|10|9|2.5|.5|0|-3|(100)||'],
+  ['text', '10|9||-3|(100)|1,250|2.5|0||$5|50%|.5|1e3', '||-3|.5|(100)|$5|0|1,250|10|1e3|2.5|50%|9', '9|50%|2.5|1e3|10|1,250|0|$5|(100)|.5|-3||'],
+  ['date', '3/14/2025|1/2/2024||12/31/2023|2024-06-01|March 2, 2025|2 March 2025|1/2/25', '|12/31/2023|1/2/2024|2024-06-01|1/2/25|March 2, 2025|2 March 2025|3/14/2025', '3/14/2025|March 2, 2025|2 March 2025|1/2/25|2024-06-01|1/2/2024|12/31/2023|'],
+  ['text', 'a|A|a|A|B|b', 'a|A|a|A|B|b', 'B|b|a|A|a|A'],
+  ['text', 'x|x|x|w|x', 'w|x|x|x|x', 'x|x|x|x|w'],
+  ['text', ' b|a| |c', ' |a| b|c', 'c| b|a| '],
+  [undefined, '10|9||100|-3', '|-3|9|10|100', '100|10|9|-3|'],
+  [undefined, '3/14/2025|1/2/2024||12/31/2023', '|12/31/2023|1/2/2024|3/14/2025', '3/14/2025|1/2/2024|12/31/2023|'],
+  [undefined, '9||100', '|9|100', '100|9|'],
+  ['text', 'e|é|ê|E|É|eb|ea|éa', 'e|E|é|É|ê|ea|éa|eb', 'eb|éa|ea|ê|é|É|e|E'],
+  ['text', 'a10|a9|a1|A2', 'a1|a10|A2|a9', 'a9|A2|a10|a1'],
+] as const;
+
+test('rows_are_ordered_as_in_word', () => {
+  for (const [type, given, ascending, descending] of SORTED_BY_WORD) {
+    const values = given.split('|').map((value) => value.trim());
+    for (const [direction, expected] of [['ascending', ascending], ['descending', descending]] as const) {
+      expect([type, direction, sorted(values, { type, direction }, 'en')]).toEqual([type, direction, expected.split('|').map((value) => value.trim())]);
+    }
+  }
+  const rows = [['x', '2'], ['y', '1'], ['x', '10'], ['', '5'], ['y', '3'], ['x', ''], ['X', '7']];
+  const keys = (way: 'ascending' | 'descending') => [{ column: 0, direction: 'ascending', type: 'text' }, { column: 1, direction: way, type: 'number' }] as const;
+  expect(sortRows(rows, keys('ascending'), 'en')).toEqual([3, 5, 0, 6, 2, 1, 4]);
+  expect(sortRows(rows, keys('descending'), 'en')).toEqual([3, 2, 6, 0, 5, 4, 1]);
+});
+
+test('dates_beside_a_word_are_not_ordered_by_their_letters', () => {
+  for (const dates of [['3/14/2025', 'soon', '', '1/2/2024'], ['2 March 2025', 'May 2024', '?'], ['13/2/2025', '2/13/2025'], ['3/14/2025', '2024-06-01', 'soon']]) {
+    expect([dates, sorted(dates, {}, 'en')]).toEqual([dates, 'not-a-date']);
+  }
+  for (const [given, expected] of [
+    [['later', 'May 2024', 'call back'], ['call back', 'later', 'May 2024']], [['soon', 'May 2024'], ['May 2024', 'soon']],
+    [['2025.1.10', '2025.1.2', '2025.1.0'], ['2025.1.0', '2025.1.2', '2025.1.10']], [['2025-01-10', 'soon', '2024-12-31'], ['2024-12-31', '2025-01-10', 'soon']],
+  ] as const) expect(sorted([...given], {}, 'en')).toEqual([...expected]);
+  for (const dates of [['14.03.2025', 'bald', '2.01.2024'], ['٣/٢/٢٠٢٥', '؟', '٢/٤/٢٠٢٥']]) expect([dates, sorted(dates, {}, 'de')]).toEqual([dates, 'not-a-date']);
 });
 
 test('later_columns_order_equal_rows_and_the_rest_keep_their_order', () => {

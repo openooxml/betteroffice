@@ -1390,31 +1390,31 @@ const R5_MOVE_SAVES = [
 const R5_MOVE_CASES = ([
   [WORD_TOC_SHAPES[0], {
     split_start: {
-      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-',
       full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-',
       full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-',
     },
   }],
   [WORD_TOC_SHAPES[1], {
     split_start: {
-      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=4 after=outside markers=-',
       full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=4 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
       full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
     },
   }],
   [WORD_TOC_SHAPES[2], {
     split_start: {
-      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-',
       full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-',
     },
     merge_blank: {
-      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-',
+      session_save: 'begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-',
       full_write: 'begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-',
     },
   }],

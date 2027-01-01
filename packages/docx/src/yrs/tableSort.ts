@@ -75,18 +75,30 @@ function readDates(texts: readonly string[], language: string): (number | null)[
   return null;
 }
 
+/**
+ * Whether more than half of the values are dates with all digits of the year, which their letters would put in another
+ * order. A section number such as `1.2.10` is none, and dates and versions that begin with the year, such as
+ * `2025.1.10`, are in order as text too.
+ */
+function mostlyDates(texts: readonly string[], language: string): boolean {
+  const values = texts.filter(Boolean);
+  const dates = values.filter((text) => /\p{Nd}{4}/u.test(text) && [true, false].some((order) => readTableDate(text, language, order) !== null));
+  return dates.length * 2 > values.length && !dates.every((text) => /^\p{Nd}{4}/u.test(text));
+}
+
 /** Compares two rows by index, or the reason the values of a column cannot be compared so. */
 function comparer(
   texts: readonly string[], { direction, type }: DocxTableSortKey, language: string,
 ): ((a: number, b: number) => number) | string {
   const sign = direction === 'ascending' ? 1 : -1;
+  // As in Word, an empty cell is less than every value.
   const ordered = (compare: (a: number, b: number) => number) => (a: number, b: number) =>
-    texts[a] && texts[b] ? sign * compare(a, b) : Number(!texts[a]) - Number(!texts[b]);
+    sign * (texts[a] && texts[b] ? compare(a, b) : Number(!!texts[a]) - Number(!!texts[b]));
   if (type === 'date' || !type) {
     // `1.2.10` is a date too, unless a value beside it, such as `1.2.3`, is none.
     const dates = readDates(texts, language);
     if (dates) return ordered((a, b) => dates[a]! - dates[b]!);
-    if (type) return 'not-a-date';
+    if (type || mostlyDates(texts, language)) return 'not-a-date';
   }
   const mixed = texts.some((text) => writtenOtherwise(text, language));
   const read = texts.map((text) => readTableNumber(text, language, mixed));
@@ -98,11 +110,11 @@ function comparer(
     const units = new Set(numbers.flatMap((number) => number ? [number.unit] : []));
     return units.size > 1 ? 'mixed-units' : ordered((a, b) => compareTableNumbers(numbers[a]!, numbers[b]!));
   }
-  const collator = new Intl.Collator([language, 'en'], { numeric: type === undefined, sensitivity: 'base' });
+  const collator = new Intl.Collator([language, 'en'], { numeric: type === undefined, sensitivity: 'accent' });
   return ordered((a, b) => collator.compare(texts[a]!, texts[b]!));
 }
 
-/** The new order of `rows`, blanks last and equal rows as they were, or the reason it cannot be told. */
+/** The new order of `rows`, blanks before every value and equal rows as they were, or the reason it cannot be told. */
 export function sortRows(rows: readonly (readonly string[])[], keys: readonly DocxTableSortKey[], language: string): number[] | string {
   const compares: ((a: number, b: number) => number)[] = [];
   for (const key of keys) {

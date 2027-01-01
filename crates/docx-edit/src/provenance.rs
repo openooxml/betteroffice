@@ -911,7 +911,8 @@ fn padding(known: &StateVector) -> Vec<u8> {
 ///
 /// A pilcrow added or brought back later comes after the whole fill and tells nothing; one that
 /// does not fit for another reason gives `None`. The last one may itself be an added one, and an
-/// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs.
+/// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs, or
+/// where the story `begins` with it.
 /// `ends` are the places of all pilcrows the source gave the story.
 /// It comes with the last pilcrow, for the caller to ask whether that one [`ends_its_story`].
 pub(crate) fn story_fill<'a, T: ReadTxn>(
@@ -921,6 +922,7 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
     made: usize,
     kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
     ends: &HashSet<u32>,
+    begins: impl Fn(ID) -> bool,
 ) -> Option<Option<(ID, ID)>> {
     let id = |branch: &Branch| match branch.id() {
         BranchID::Nested(id) => Some(id),
@@ -952,7 +954,7 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
             }
         }
     }
-    Some(fill.filter(|_| fitting > made))
+    Some(fill.filter(|(first, _)| fitting > made || begins(*first)))
 }
 
 /// Whether the unit `id` was written at the end of its story, as a fill writes it. A pilcrow that an
@@ -2179,8 +2181,16 @@ mod tests {
         let (later, latest) = (line(0, "ab"), line(3, "cde"));
         let fill = |end: &MapRef, marks: &[(u32, &MapRef)], made| {
             let kept = marks.iter().map(|(at, mark)| (*at, "body", *mark));
-            story_fill(&txn, "body", (6, Some(end)), made, kept, &HashSet::new())
-                .map(|fill| fill.map(|(first, _)| first))
+            story_fill(
+                &txn,
+                "body",
+                (6, Some(end)),
+                made,
+                kept,
+                &HashSet::new(),
+                |_| false,
+            )
+            .map(|fill| fill.map(|(first, _)| first))
         };
         let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&first).id() else {
             unreachable!()
