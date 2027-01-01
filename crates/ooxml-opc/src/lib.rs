@@ -34,8 +34,8 @@ pub use sanitize::{
 /// The most bytes one package may inflate to.
 pub const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
 
-/// No legitimate package carries this many parts.
-const MAX_ENTRY_COUNT: usize = 5000;
+/// The most parts one package may hold. No legitimate package carries this many.
+pub const MAX_ENTRY_COUNT: usize = 5000;
 
 /// The buffer a part's read reserves: its declared size, never more than the
 /// part's own compressed bytes or the remaining budget.

@@ -256,8 +256,8 @@ const BEHIND: [&str; 9] = [
 /// What Excel writes for versions that know notes only.
 const OLDER: &str = "[Threaded comment]\n\nYour version of Excel allows you to read this threaded comment; however, any edits to it will get removed if the file is opened in a newer version of Excel. Learn more: https://go.microsoft.com/fwlink/?linkid=870924\n\nComment:\n    ";
 
-struct Package {
-    parts: Vec<(String, Vec<u8>)>,
+pub(super) struct Package {
+    pub(super) parts: Vec<(String, Vec<u8>)>,
 }
 
 impl Package {
@@ -289,7 +289,7 @@ impl Package {
         paths.find(|path| !taken(path)).unwrap_or_default()
     }
 
-    fn relations(&self, part: &str) -> Result<RelationshipMap> {
+    pub(super) fn relations(&self, part: &str) -> Result<RelationshipMap> {
         let path = xlsx_parse::relationship_part_of(part);
         let xml = self.text(&path)?.unwrap_or_default();
         parse_relationships(
@@ -407,7 +407,7 @@ impl Package {
         self.shapes(&part, sheet.0, &first)
     }
 
-    fn sheet_part(&self, main: &str, name: &str) -> Result<String> {
+    pub(super) fn sheet_part(&self, main: &str, name: &str) -> Result<String> {
         let book = self.root(main)?;
         let sheets = book.child_by_local_name("sheets");
         let sheet = sheets
@@ -420,7 +420,7 @@ impl Package {
         target.ok_or_else(|| unreadable(main))
     }
 
-    fn root(&self, path: &str) -> Result<XmlElement> {
+    pub(super) fn root(&self, path: &str) -> Result<XmlElement> {
         let xml = self.text(path)?.ok_or_else(|| unreadable(path))?;
         let parsed = parse_xml(
             xml.as_bytes(),
@@ -611,11 +611,14 @@ impl Package {
     }
 }
 
-fn unreadable(part: &str) -> DocumentToolError {
-    DocumentToolError::engine(format!("{part} cannot take a comment"))
+pub(super) fn unreadable(part: &str) -> DocumentToolError {
+    DocumentToolError::engine(format!("{part} cannot be read or take a comment"))
 }
 
-fn inside(part: &str, relation: &docx_parse::relationships::Relationship) -> Option<String> {
+pub(super) fn inside(
+    part: &str,
+    relation: &docx_parse::relationships::Relationship,
+) -> Option<String> {
     match resolve_relationship_target(part, relation) {
         Ok(RelationshipTarget::Internal(path)) => Some(path),
         _ => None,

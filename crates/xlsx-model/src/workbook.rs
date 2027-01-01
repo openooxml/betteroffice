@@ -7,7 +7,7 @@ use std::ops::{Range, RangeInclusive};
 use serde::{Deserialize, Serialize};
 
 use crate::addr::{CellRange, CellRef, ColId, RowId, SheetId};
-use crate::chart::SheetChart;
+use crate::chart::{ChartAnchor, SheetChart};
 use crate::data_validation::DataValidationEdit;
 use crate::date::DateSystem;
 use crate::styles::Stylesheet;
@@ -296,6 +296,71 @@ impl PartialEq for CellStyles {
     }
 }
 
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PictureEdits {
+    pub added: Vec<AddedPicture>,
+    pub changed: BTreeMap<String, ChangedPicture>,
+}
+
+impl PictureEdits {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.changed.is_empty()
+    }
+}
+
+/// Allocated by the first write, so a sheet without picture edits is copied at no cost.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct SheetPictures(Option<Box<PictureEdits>>);
+
+impl SheetPictures {
+    pub fn into_inner(self) -> PictureEdits {
+        self.0.map_or_else(Default::default, |edits| *edits)
+    }
+}
+
+impl std::ops::Deref for SheetPictures {
+    type Target = PictureEdits;
+
+    fn deref(&self) -> &PictureEdits {
+        static EMPTY: PictureEdits = PictureEdits {
+            added: Vec::new(),
+            changed: BTreeMap::new(),
+        };
+        self.0.as_deref().unwrap_or(&EMPTY)
+    }
+}
+
+impl std::ops::DerefMut for SheetPictures {
+    fn deref_mut(&mut self) -> &mut PictureEdits {
+        self.0.get_or_insert_default()
+    }
+}
+
+impl PartialEq for SheetPictures {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedPicture {
+    pub id: String,
+    pub media: String,
+    pub anchor: ChartAnchor,
+    pub alt_text: Option<String>,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedPicture {
+    pub media: String,
+    pub anchor: ChartAnchor,
+    pub removed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Sheet {
     pub name: String,
@@ -320,6 +385,8 @@ pub struct Sheet {
     pub col_styles: Vec<ColStyle>,
     pub row_styles: BTreeMap<RowId, u32>,
     pub charts: Vec<SheetChart>,
+    #[doc(hidden)]
+    pub pictures: SheetPictures,
     /// anchors of `t="array"` formulas mapped to the rectangle their result
     /// occupies. authored from the file, then kept current by recalc.
     array_formulas: BTreeMap<(RowId, ColId), CellRange>,
@@ -1069,6 +1136,8 @@ pub struct Workbook {
     pub styles: Stylesheet,
     /// table parts, in package order; structured references resolve through them.
     pub tables: Vec<Table>,
+    #[doc(hidden)]
+    pub picture_media: BTreeMap<String, std::sync::Arc<[u8]>>,
 }
 
 impl Default for Workbook {
@@ -1082,6 +1151,7 @@ impl Default for Workbook {
             shared_strings: Vec::new(),
             styles: Stylesheet::default(),
             tables: Vec::new(),
+            picture_media: BTreeMap::new(),
         }
     }
 }

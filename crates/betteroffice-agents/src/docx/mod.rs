@@ -8,6 +8,7 @@ mod changes;
 #[cfg(feature = "raster")]
 mod check;
 mod checkpoint;
+mod comments;
 mod dry_run;
 #[cfg(feature = "raster")]
 mod labels;
@@ -21,6 +22,7 @@ mod render_around;
 mod render_change;
 
 pub use anchor::Anchor;
+pub use comments::CommentPlace;
 pub use dry_run::DryRun;
 #[cfg(feature = "raster")]
 pub use labels::*;

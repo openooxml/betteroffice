@@ -165,8 +165,8 @@ pub struct S13SplicedPart {
     /// when its written XML would drop structure the source holds.
     #[serde(default)]
     pub format_only: Vec<u32>,
-    /// The changed and removed paragraphs that hold a tracked change, where the shared document
-    /// says which of their units are left.
+    /// The changed and removed paragraphs that hold a tracked change, or all of a part with a
+    /// passage only some may edit, where the shared document says which of their units are left.
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stayed: Vec<S13StayedUnits>,

@@ -706,6 +706,12 @@ fn map_error(env: Env, error: EngineError) -> Error {
                 exception.set_named_property("code", "cell-has-no-story")?;
                 env.throw(exception)
             }
+            EngineErrorKind::LockedContent => {
+                let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
+                exception.set_named_property("name", "LockedContentError")?;
+                exception.set_named_property("code", "locked-target")?;
+                env.throw(exception)
+            }
         }
     })();
     match result {

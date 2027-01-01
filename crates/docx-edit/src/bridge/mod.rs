@@ -37,6 +37,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
+use docx_layout::label_mark::mark_label;
 use docx_layout::types::{
     BlockId, BorderStyle, BoxEdges, CellBorderSpec, CellBorders, ChartBlock, ColumnBreakBlock,
     ColumnLayout, FieldRun, FloatingTablePosition, HorizontalRule, HyperlinkInfo, ImageRun,
@@ -5550,6 +5551,7 @@ fn split_part(
     if let Some(attrs) = &mut paragraph.attrs {
         attrs.page_break_before = None;
         attrs.page_break_before_run = None;
+        attrs.list_marker_drawn = None;
         if attrs.list_marker.take().is_some()
             && let Some(indent) = &mut attrs.indent
         {
@@ -5696,6 +5698,7 @@ fn flush_paragraph(
         pm_end: Some((paragraph_pm_start + u64::from(paragraph_pm_units) + 2) as f64),
     };
     resolve_paragraph_auto_text_color(&mut paragraph, None, None);
+    mark_label(&mut paragraph);
     paragraph
 }
 

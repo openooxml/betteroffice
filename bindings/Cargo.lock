@@ -538,7 +538,7 @@ dependencies = [
  "betteroffice-vsdx-parse",
  "betteroffice-vsdx-render",
  "image",
- "rustybuzz",
+ "skrifa 0.50.0",
  "tiny-skia",
 ]
 
@@ -552,12 +552,13 @@ dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
  "betteroffice-vsdx-resolve",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "thiserror",
  "unicode-bidi",
  "unicode-properties",
+ "unicode-script",
 ]
 
 [[package]]
@@ -646,11 +647,13 @@ dependencies = [
 name = "betteroffice-xlsx-ops"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -687,7 +690,7 @@ dependencies = [
  "betteroffice-xlsx-render",
  "image",
  "libm",
- "rustybuzz",
+ "skrifa 0.50.0",
  "tiny-skia",
  "unicode-segmentation",
 ]

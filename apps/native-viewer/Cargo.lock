@@ -311,14 +311,15 @@ dependencies = [
  "betteroffice-xlsx-render",
  "futures-util",
  "getrandom 0.4.3",
+ "harfrust 0.16.2",
  "image",
  "objc2 0.5.2",
  "objc2-foundation 0.2.2",
  "pollster",
- "rustybuzz",
  "serde",
  "serde_json",
  "sha2",
+ "skrifa 0.50.0",
  "tokio",
  "tokio-tungstenite",
  "url",
@@ -488,11 +489,13 @@ dependencies = [
 name = "betteroffice-xlsx-ops"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -517,7 +520,7 @@ dependencies = [
  "betteroffice-xlsx-render",
  "image",
  "libm",
- "rustybuzz",
+ "skrifa 0.50.0",
  "tiny-skia 0.12.0",
  "unicode-segmentation",
 ]

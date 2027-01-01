@@ -315,16 +315,66 @@ impl PreservedPackage {
         sheet: usize,
         axes: Option<&crate::SheetAxes>,
         shift: crate::GridShift,
+        edits: &xlsx_model::workbook::PictureEdits,
+        pictures: &[xlsx_model::SheetPicture],
     ) -> Result<bool, &str> {
         let mut moves = false;
         for drawing in self.sheet_drawings().get(sheet).into_iter().flatten() {
+            let part = drawing.part.as_str();
+            let filtered;
+            let drawing = if edits.changed.is_empty() {
+                drawing
+            } else {
+                let anchors = self.part_bytes(&drawing.part).and_then(|bytes| {
+                    crate::drawing_anchors::unclaimed_except(bytes, |index| {
+                        edits
+                            .changed
+                            .contains_key(&format!("{}#{index}", drawing.part))
+                    })
+                    .ok()
+                });
+                filtered = crate::drawing_anchors::SheetDrawing {
+                    part: drawing.part.clone(),
+                    shared: drawing.shared,
+                    anchors,
+                };
+                &filtered
+            };
+            for picture in pictures
+                .iter()
+                .filter(|picture| picture.drawing == drawing.part)
+            {
+                if edits
+                    .changed
+                    .contains_key(&format!("{}#{}", drawing.part, picture.anchor_index))
+                    && (crate::drawing_anchors::loses_edited(&picture.anchor, shift)
+                        || self.part_bytes(&drawing.part).is_none_or(|bytes| {
+                            let index = picture.anchor_index;
+                            crate::drawing_anchors::strands_cells(
+                                bytes,
+                                index,
+                                &picture.anchor,
+                                shift,
+                            )
+                        }))
+                {
+                    return Err(part);
+                }
+            }
             match crate::drawing_anchors::verdict(drawing, axes, shift) {
-                crate::drawing_anchors::Verdict::Refused => return Err(drawing.part.as_str()),
+                crate::drawing_anchors::Verdict::Refused => return Err(part),
                 crate::drawing_anchors::Verdict::Moves => moves = true,
                 crate::drawing_anchors::Verdict::Still => {}
             }
         }
         Ok(moves)
+    }
+
+    /// How many parts the source file has, and their unpacked size.
+    #[doc(hidden)]
+    pub fn part_totals(&self) -> (usize, usize) {
+        let bytes = self.parts.iter().map(|(_, bytes)| bytes.len()).sum();
+        (self.parts.len(), bytes)
     }
 
     /// The first drawing of the source sheet `sheet` that holds pictures or shapes.
