@@ -742,6 +742,52 @@ for (const [what, rows] of [
   });
 }
 
+const findLine = (session: YrsSession, has: string) => {
+  for (const story of session.storyIds()) {
+    const line = (session.paragraphs(story) as Line[]).find(({ text }) => text.includes(has));
+    if (line) return { story, paraId: line.paraId };
+  }
+  throw new Error(`no line with ${has}`);
+};
+const margin: Edit = (session) => { session.setSectionProperties('final', { margins: { left: 1800 } }); };
+const innerGoes = innerRows((session, at) => { session.deleteRow({ anchor: at(1), head: at(1) }); });
+for (const [beside, edits] of [['', [innerGoes]], [' and a margin changes', [innerGoes, margin]]] as const) {
+  for (const [place, shown, second] of [['in the cell beside it', END, ''], ['in it', '', END]] as const) test(`a passage for one column that ends ${place} stays beside a covered cell of two lines when a row of a table in it goes${beside}`, async () => {
+    const inner = tableOf(cellOf(run('a')), cellOf(run('b'))).replace('<w:gridCol w:w="2000"/>', '');
+    const start = '<w:permStart w:id="9" w:edGrp="everyone" w:colFirst="1" w:colLast="1"/>';
+    const hidden = `<w:tc><w:tcPr><w:vMerge/></w:tcPr>${paragraph(run('Hidden'))}${paragraph(second)}</w:tc>`;
+    const table = tableOf(`<w:tc><w:tcPr/>${paragraph(start + run('c'))}${inner}<w:p/></w:tc>${merged('<w:vMerge w:val="restart"/>', 'high')}`, cellOf(run('d') + shown) + hidden);
+    const xml = await savedBeside(table, run('ABC'), ...edits);
+    expect(texts(xml)).not.toContain('b');
+    expect(xml).toContain(start + run('c'));
+    expect(xml).toContain(shown ? run('d') + END : END);
+    if (beside) expect(xml).toContain('w:left="1800"');
+  });
+
+  test(`a passage for one column that ends beside a line takes in no locked line joined to it when a row of a table in it goes${beside}`, async () => {
+    const inner = tableOf(cellOf(run('a')), cellOf(run('b'))).replace('<w:gridCol w:w="2000"/>', '');
+    const start = '<w:permStart w:id="9" w:edGrp="everyone" w:colFirst="0" w:colLast="0"/>';
+    const hidden = `<w:tc><w:tcPr><w:vMerge/></w:tcPr>${paragraph(run('Hidden'))}${paragraph('')}</w:tc>`;
+    const table = tableOf(`<w:tc><w:tcPr/>${paragraph(start + run('c'))}${inner}<w:p/></w:tc>${merged('<w:vMerge w:val="restart"/>', 'high')}`, `<w:tc><w:tcPr/>${paragraph(run('free'))}${END}${paragraph(run('Locked'))}</w:tc>${hidden}`);
+    const xml = await savedBeside(table, run('ABC'), (session) => {
+      const [one, next] = [findLine(session, 'free'), findLine(session, 'Locked')];
+      session.deleteRange({ story: one.story, start: { paraId: one.paraId, offset: 4 }, end: { paraId: next.paraId, offset: 0 } });
+    }, ...edits);
+    expect(xml.replace(/<[^>]*>/g, '')).toContain('freeLocked');
+    expect(mayEdit(xml)).not.toContain('Locked');
+  });
+
+  test(`a passage that ends beside a line takes in no locked line joined to it when an inner row with a control goes${beside}`, async () => {
+    const control = `<w:sdt><w:sdtPr><w:alias w:val="x"/></w:sdtPr><w:sdtContent>${run('b')}</w:sdtContent></w:sdt>`;
+    const inner = tableOf(cellOf(run('a')), cellOf(control)).replace('<w:gridCol w:w="2000"/>', '');
+    const body = tableOf(`<w:tc><w:tcPr/>${inner}<w:p/></w:tc>${cellOf(run('c'))}`) + paragraph(run('Between')) + paragraph(START + run('free')) + END + paragraph(run('Locked'));
+    const xml = await savedBeside(body, run('ABC'), joinBehind('free'), ...edits);
+    expect(xml.replace(/<[^>]*>/g, '')).toContain('freeLocked');
+    expect(xml).not.toContain('<w:alias w:val="x"/>');
+    expect(mayEdit(xml)).not.toContain('Locked');
+  });
+}
+
 test('a note between the rows of a table and the other lines stay as they were when a row of an inner table goes', async () => {
   const noted = TABLE.replace('</w:tr><w:tr>', '</w:tr><!-- note --><w:tr>');
   const xml = await savedBeside(around('a', 'b') + paragraph(run('Between')) + noted, run('ABC'), innerRows((session, at) => { session.deleteRow({ anchor: at(1), head: at(1) }); }));
