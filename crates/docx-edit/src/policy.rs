@@ -508,6 +508,22 @@ mod tests {
     }
 
     #[test]
+    fn an_equation_stays_out_of_locked_contents() {
+        let doc = two_controls();
+        let equation = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+        let equation = docx_parse::equation::Equation::parse(equation).unwrap();
+        let put = |story: &str| {
+            let range = crate::StoryRange::new(story, 0, 0);
+            doc.insert_equation(&local(), range, &equation)
+        };
+        assert!(matches!(
+            put("body:sdt1"),
+            Err(crate::OpError::LockedSdt)
+        ));
+        put(CELL).unwrap();
+    }
+
+    #[test]
     fn the_answer_about_a_lock_is_kept_while_text_is_typed() {
         let doc = two_controls();
         type_into(&doc, CELL).unwrap();

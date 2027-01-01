@@ -1302,11 +1302,35 @@ fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
     assert_eq!(changes, 3, "{insertion}");
     assert_eq!(xml.matches("<w:ins ").count(), 3, "{xml}");
     let reopened = open(&save(&session).bytes);
-    let delta = key(&reopened, "body", "Delta");
-    reopened
-        .insert_text("body", &delta, 0, "X", None, None)
-        .unwrap();
-    assert!(document_xml(&save(&reopened).bytes).contains(insertion));
+    let listed: Value = serde_json::from_str(&reopened.list_revisions().unwrap()).unwrap();
+    let authors: Vec<_> = (listed.as_array().unwrap().iter())
+        .map(|change| (change["kind"].as_str(), change["author"].as_str()))
+        .collect();
+    assert!(authors.contains(&(Some("insertion"), Some(REVIEWER))), "{listed}");
+    for prefix in ["Delta", "Epsilon"] {
+        let line = key(&reopened, "body", prefix);
+        reopened
+            .insert_text("body", &line, 0, "X", None, None)
+            .unwrap();
+        assert!(document_xml(&save(&reopened).bytes).contains(insertion), "{prefix}");
+    }
+}
+
+#[test]
+fn an_equation_of_another_program_saves_without_characters_xml_forbids() {
+    for mark in ["\u{1}", "&#1;", "\u{FFFE}", "&#xFFFE;"] {
+        let accent = |mark: &str| {
+            format!(
+                r#"<m:oMath><m:acc><m:accPr><m:chr m:val="{mark}"/></m:accPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:acc></m:oMath>"#
+            )
+        };
+        let session = open(&package(&body()));
+        let payload = serde_json::json!({ "display": "inline", "ommlXml": declared(&accent(mark)), "plainText": "x" });
+        let ops = serde_json::json!([{ "op": "insertEmbed", "index": 0, "kind": "math", "payload": payload }]);
+        session.apply_raw_ops("body", &ops.to_string()).unwrap();
+        let xml = document_xml(&save(&session).bytes);
+        assert!(xml.contains(&declared(&accent(""))), "{mark:?}: {xml}");
+    }
 }
 
 fn suggest_equation(session: &EditSessionCore, range: std::ops::Range<u32>) -> String {

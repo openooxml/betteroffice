@@ -428,6 +428,7 @@ impl EditingDoc {
         range: StoryRange,
         equation: &Equation,
     ) -> OpResult<Receipt> {
+        self.refuse_content_write(&range.story)?;
         let display = if equation.is_display() {
             "block"
         } else {

@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, test } from 'bun:test';
 import { unzipContainer } from '../wasm/opc';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
+import { equationRefusal } from './equationRefusal';
 import { closeCommandEngines, openCommandEngine } from './residentCommandTestSupport';
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 
@@ -111,4 +112,49 @@ for (const by of [undefined, { name: 'Ben', date: '2026-02-01T00:00:00Z' }]) for
   const [equation, shape] = [await lines('equation'), await lines('shape')];
   expect(equation).toBe(shape);
   expect(equation.match(/\*/g)).toHaveLength(1);
+  expect(equation).toEndWith(' words) first.|Last|');
+  // The whole save of a shared document leaves out what nobody is shown, beside a shape as well.
+  if (!full) expect(equation).toContain('kept');
 }, 30_000);
+
+// Characters XML allows nowhere, as they are and by their number. A part that holds one of them is no XML any more.
+const FORBIDDEN = ['\u0001', '&#1;', '\uFFFE', '&#xFFFE;'];
+const WHERE: Record<string, (mark: string) => string> = {
+  'the sign of an accent': (mark) => inline(`<m:acc><m:accPr><m:chr m:val="${mark}"/></m:accPr><m:e>${r('x')}</m:e></m:acc>`),
+  'the name of a font': (mark) => inline(`<m:r><w:rPr><w:rFonts w:ascii="A${mark}"/></w:rPr><m:t>x</m:t></m:r>`),
+  'its text': (mark) => inline(r(`x${mark}`)),
+};
+const isXml = (bytes: Uint8Array) => !/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]|&#(?:1|xFFFE);/iu.test(new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']));
+const refusal = (put: () => unknown): string | null => {
+  try { put(); } catch (error) { return equationRefusal(error); }
+  return null;
+};
+for (const [where, omml] of Object.entries(WHERE)) for (const mark of FORBIDDEN) {
+  const name = `${where} (${mark.startsWith('&') ? mark : `U+${mark.codePointAt(0)!.toString(16)}`})`;
+  test(`an equation with a character XML forbids in ${name} is refused`, async () => {
+    const { session, save } = await opened(makeDocx(words), false), { paraId } = session.paragraphs('body')[0]!;
+    const at = { paraId, offset: 4 };
+    expect(refusal(() => session.insertEquation({ story: 'body', start: at, end: at }, omml(mark)))).toMatch(/^invalid equation: /);
+    expect(equations(await save(false))).toEqual([]);
+  });
+
+  for (const full of [false, true]) test(`an equation another program shared with a character XML forbids in ${name} leaves a file that is XML, ${full ? 'saved whole' : 'saved'}`, async () => {
+    const bytes = makeDocx(words), colleague = await opened(bytes, true);
+    colleague.session.applyRawOps('body', [{ op: 'insertEmbed', index: 4, kind: 'math', payload: { display: 'inline', ommlXml: omml(mark), plainText: 'x' } }]);
+    for (const { save } of [colleague, await opened(bytes, true, colleague.session)]) {
+      const saved = await save(full);
+      expect(isXml(saved)).toBe(true);
+      expect(letters(saved)).toEqual(['x']);
+    }
+  }, 30_000);
+}
+
+test('half a pair of characters in an equation leaves a file that is XML', async () => {
+  const { session, save } = await opened(makeDocx(words), false), { paraId } = session.paragraphs('body')[0]!;
+  const at = { paraId, offset: 4 };
+  session.insertEquation({ story: 'body', start: at, end: at }, inline(r('x\uD800')));
+  const saved = await save(false);
+  expect(isXml(saved)).toBe(true);
+  expect(letters(saved)).toEqual(['x\uFFFD']);
+  expect(() => session.applyRawOps('body', [{ op: 'insertEmbed', index: 4, kind: 'math', payload: { display: 'inline', ommlXml: inline(r('x\uD800')), plainText: 'x' } }])).toThrow();
+});

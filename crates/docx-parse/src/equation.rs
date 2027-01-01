@@ -51,7 +51,7 @@ impl Equation {
             ..ParseLimits::default()
         };
         let document = parse_xml_strict(
-            omml.trim().as_bytes(),
+            undeclared(omml).as_bytes(),
             "equation",
             &mut ParseBudget::new(&limits),
         )
@@ -429,8 +429,13 @@ impl Writer {
                     return Ok(());
                 }
                 self.out.push('>');
+                let letters = self.text.len();
+                let only_runs = children.iter().all(|(_, child)| child == "m:r");
                 for (child, child_name) in children {
                     self.element(child, &child_name)?;
+                }
+                if local == "oMath" && only_runs && self.text.len() == letters {
+                    return refuse(format!("{name} is empty"));
                 }
                 self.close(name);
             }
@@ -538,6 +543,9 @@ impl Writer {
             if resolved.starts_with("w:rsid") {
                 continue;
             }
+            if !value.chars().all(is_legal_xml_character) {
+                return refuse(format!("{resolved} holds a character XML does not allow"));
+            }
             if attributes.iter().any(|(other, _)| *other == resolved) {
                 return refuse(format!("{resolved} is repeated on {name}"));
             }
@@ -583,6 +591,15 @@ impl Writer {
         self.out.push_str(name);
         self.out.push('>');
     }
+}
+
+/// `xml` without its declaration: a string has no encoding of its own, whatever that one names.
+fn undeclared(xml: &str) -> &str {
+    let xml = xml.trim();
+    xml.strip_prefix("<?xml")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .and_then(|rest| rest.split_once("?>"))
+        .map_or(xml, |(_, rest)| rest.trim_start())
 }
 
 fn declarations(element: &XmlElement) -> Vec<(String, String)> {
@@ -765,12 +782,33 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_string_whatever_encoding_it_declares() {
+        for encoding in ["utf-16", "ISO-8859-1", "UTF-8"] {
+            let declared = format!(
+                "<?xml version=\"1.0\" encoding=\"{encoding}\"?>\n{}",
+                math(&run("α"))
+            );
+            let equation = Equation::parse(&declared).unwrap();
+            assert_eq!(equation.plain_text(), "α");
+        }
+    }
+
+    #[test]
     fn refuses_what_is_not_an_equation() {
         let x = run("x");
         for (omml, reason) in [
             (String::new(), "one m:oMath"),
             ("x^2".to_owned(), ""),
             (math(""), "m:oMath is empty"),
+            (math("<m:r/>"), "m:oMath is empty"),
+            (
+                math("<m:r><m:rPr><m:nor/></m:rPr></m:r><m:r><m:t/></m:r>"),
+                "m:oMath is empty",
+            ),
+            (
+                format!("<m:oMathPara>{}{}</m:oMathPara>", math(&x), math("<m:r/>")),
+                "m:oMath is empty",
+            ),
             (format!("{}{}", math(&x), math(&x)), ""),
             (math("<m:r><m:t>x</m:r></m:oMath>"), ""),
             (x.clone(), "m:r is not m:oMath"),
@@ -779,6 +817,14 @@ mod tests {
             (
                 math("<m:r><m:t>\u{1}</m:t></m:r>"),
                 "character XML does not allow",
+            ),
+            (
+                math("<m:acc><m:accPr><m:chr m:val=\"&#1;\"/></m:accPr><m:e/></m:acc>"),
+                "m:val holds a character XML does not allow",
+            ),
+            (
+                math("<m:r><w:rPr><w:rFonts w:ascii=\"A&#xFFFE;\"/></w:rPr><m:t>x</m:t></m:r>"),
+                "w:ascii holds a character XML does not allow",
             ),
             (math("<m:f><m:num/></m:f>"), "m:f needs m:den"),
             (
