@@ -66,6 +66,8 @@ const HANDLERS: Record<XlsxCommandId, Handler | null> = {
   deleteSheet: null,
   renameSheet: null,
   moveSheet: null,
+  insertImage: null,
+  removeImage: null,
 };
 
 const LEGACY_FONT_SIZE = 10;

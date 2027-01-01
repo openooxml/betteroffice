@@ -2,9 +2,11 @@ import type { ChartResizeEdges, Rect } from '@betteroffice/xlsx';
 
 export type ChartResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
-/** What a selected chart lets the pointer do, resolved from its painted region. */
+/** What a selected chart or picture lets the pointer do, resolved from its painted region. */
 export interface SelectedChart {
   id: string;
+  /** A picture: its corners keep the ratio. */
+  picture?: boolean;
   movable: boolean;
   resizable: boolean;
   placeholder: boolean;
@@ -50,6 +52,26 @@ export function chartResizeEdges(
   const north = handle === 'nw' || handle === 'n' || handle === 'ne';
   const south = handle === 'sw' || handle === 's' || handle === 'se';
   return { left: west ? dx : 0, top: north ? dy : 0, right: east ? dx : 0, bottom: south ? dy : 0 };
+}
+
+/**
+ * The travel of a corner that keeps the ratio of `rect`: the pointer's own travel along the
+ * side that changed more, the other side following, as far as the sheet has room for both.
+ * An edge handle stretches freely.
+ */
+export function keepRatio(handle: ChartResizeHandle, rect: Rect, dx: number, dy: number, space?: ChartResizeSpace): [number, number] {
+  if (handle.length === 1 || !(rect.w > 0) || !(rect.h > 0)) return [dx, dy];
+  const x = handle.endsWith('w') ? -1 : 1;
+  const y = handle.startsWith('n') ? -1 : 1;
+  const wide = (dx * x) / rect.w;
+  const high = (dy * y) / rect.h;
+  const left = rect.x + (space?.originX ?? 0);
+  const top = rect.y + (space?.originY ?? 0);
+  const roomX = space ? x < 0 ? left : space.width - left - rect.w : Infinity;
+  const roomY = space ? y < 0 ? top : space.height - top - rect.h : Infinity;
+  const grown = Math.min(Math.max(Math.abs(wide) >= Math.abs(high) ? wide : high, 1 / Math.min(rect.w, rect.h) - 1),
+    Math.max(roomX, 0) / rect.w, Math.max(roomY, 0) / rect.h);
+  return [grown * rect.w * x, grown * rect.h * y];
 }
 
 /** What the painted frame knows about the sheet around a chart. */
