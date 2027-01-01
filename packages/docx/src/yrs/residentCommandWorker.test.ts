@@ -6136,7 +6136,7 @@ test('a refused equation leaves two cells selected', async () => {
     const at = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
     engine.setCellSelection({ anchor: at(0), head: at(1) });
     const selected = engine.cellSelection();
-    expect((await client.edit(intent(2, 0, 'insertEquation', { omml: '<m:oMath><w:p/></m:oMath>' }))).outcomes[0]?.status).toBe('refused');
+    expect((await client.edit(intent(2, 0, 'insertEquation', { omml: '<m:oMath><w:p/></m:oMath>' }))).outcomes[0]).toMatchObject({ status: 'noop', declined: true });
     expect(engine.cellSelection()).toEqual(selected);
   } finally { client.destroy(); }
 }, TIMEOUT);
@@ -7494,11 +7494,12 @@ for (const story of ['body', 'header'] as const) {
       const content = story === 'body' ? reopened.package.document.content : [...reopened.package.headers!.values()];
       expect(JSON.stringify(content).match(/"mathEquation"/g)).toHaveLength(1);
 
-      const before = engine.storySegments(at);
+      const before = engine.storySegments(at), file = await xml();
       await select(offset - 3, offset - 2);
       const refused = await client.edit(intent(++seq, version, 'insertEquation', { omml: '<m:oMath><w:p/></m:oMath>' }));
-      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: expect.stringMatching(/^invalid equation: w:p/) });
+      expect(refused.outcomes[0]).toMatchObject({ status: 'noop', declined: true, reason: expect.stringMatching(/^invalid equation: w:p/) });
       expect(engine.storySegments(at)).toEqual(before);
+      expect(await xml()).toBe(file);
       expect((await client.edit(intent(++seq, version, 'insertEquation', { omml: 1 } as never))).outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
     } finally { client.destroy(); }
   }, TIMEOUT);
@@ -7513,6 +7514,6 @@ test('a suggested equation saves as an insertion beside the struck-out text', as
     }));
     expect(receipt.outcomes[0]?.status).toBe('applied');
     const xml = new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))['word/document.xml']!);
-    expect(xml).toMatch(/<w:del [\s\S]*<\/w:del><w:ins [^>]*><m:oMath [\s\S]*?<\/m:oMath><\/w:ins>/);
+    expect(xml).toMatch(/<w:del [\s\S]*<\/w:del><m:oMath [^>]*>(?:(?!<\/m:oMath>)[\s\S])*<w:ins /);
   } finally { client.destroy(); }
 }, TIMEOUT);
