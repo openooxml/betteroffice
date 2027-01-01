@@ -211,6 +211,21 @@ test('a table in a locked control refuses every table command, keeps its selecte
   expect(session.encodeStateVector()).not.toEqual(before);
 });
 
+test('table properties keep whole widths and undo in one step', async () => {
+  const plain = await opened();
+  const properties = () => (plain.session.tablePayload('body', 0) as { tblPr: Record<string, unknown> }).tblPr;
+  plain.caretIn(plain.cells[0]!);
+  act(() => {
+    expect(plain.bridge.command({ type: 'tableProperties', properties: { width: 5000.4, widthType: 'dxa', justification: 'center' } })).toBe(true);
+  });
+  expect(properties()).toMatchObject({ width: 5000, widthType: 'dxa', justification: 'center' });
+  act(() => {
+    expect(plain.editor().undo()).toBe(true);
+  });
+  expect(properties()).toMatchObject({ width: 6000, widthType: 'dxa' });
+  expect(properties().justification ?? null).toBeNull();
+});
+
 test('table toolbar formatting converges with a concurrent cell insertion and undoes without removing it', async () => {
   const a = await opened({ clientId: 8101 });
   const b = await opened({ clientId: 8102, initialUpdate: a.session.encodeState() });
