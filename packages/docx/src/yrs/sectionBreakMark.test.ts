@@ -636,3 +636,24 @@ shared("the end of a table of contents goes to the entry before it when its line
     expect(saved.find(line => line.includes('>Second<'))).not.toContain('fldChar');
   } finally { session.destroy(); }
 }, 30_000);
+
+for (const [act, go] of [
+  ['Backspace', (session: YrsSession) => void session.mergeParagraphs('body', '10000005')],
+  ['a selection up to the last line', (session: YrsSession) => void session.deleteRange({ story: 'body', start: at(0, '10000005'), end: at(0) })],
+] as Array<[string, Edit]>) for (const one of [true, false]) {
+  (one ? test : shared)(`what the editor does not show in a line stays when a program deletes that line, the deletion is undone, and ${act} joins it with a section's last line, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${HIDDEN}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), ''));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.addUndoBoundary();
+      GOES['deleted as a whole']!(session);
+      expect(session.undo()).toBe(true);
+      go(session);
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      expect(saved).toContain('>Kept<');
+      expect(saved).toContain(section(1300, 'rId7', 3));
+    } finally { session.destroy(); }
+  }, 30_000);
+}

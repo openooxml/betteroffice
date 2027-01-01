@@ -1702,6 +1702,13 @@ impl EditingDoc {
         let to = from.max(to);
         let ranges = crate::op::para_bounds(story, txn);
         let mut proof = lock_provenance(&self.provenance);
+        if !proof.deleted.is_empty() {
+            let keys = overlapping(&ranges, from, to).map(|bounds| bounds.para_id.as_str());
+            let keys: HashSet<&str> = keys.collect();
+            proof
+                .deleted
+                .retain(|_, deleted| !keys.contains(deleted.as_str()));
+        }
         for bounds in overlapping(&ranges, from, to) {
             proof.mark(bounds.para_id.clone());
         }
