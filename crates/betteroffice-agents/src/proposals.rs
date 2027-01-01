@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::handles::names;
 use crate::{DocumentToolError as Error, Result};
 
 pub(crate) const MAX_PROPOSALS: usize = 64;
@@ -57,6 +58,15 @@ pub struct AcceptResult<R> {
 pub struct RejectResult {
     pub id: String,
     pub status: ProposalStatus,
+}
+
+/// Other text in the place of a match that `grep` gave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatchEdit {
+    #[serde(rename = "match")]
+    pub found: String,
+    pub new_text: String,
 }
 
 impl<C> Proposal<C> {
@@ -134,6 +144,7 @@ pub(crate) fn validate(author: &str, note: Option<&str>, count: usize) -> Result
 
 #[derive(Clone)]
 pub(crate) struct Store<C, D = String> {
+    name: String,
     next_id: u64,
     pub held: Vec<Held<C, D>>,
 }
@@ -147,6 +158,7 @@ pub(crate) struct Held<C, D> {
 impl<C, D> Default for Store<C, D> {
     fn default() -> Self {
         Self {
+            name: names("proposal"),
             next_id: 0,
             held: Vec::new(),
         }
@@ -208,7 +220,7 @@ impl<C, D> Store<C, D> {
         }
         self.next_id += 1;
         let value = Proposal {
-            id: format!("proposal{}", self.next_id),
+            id: format!("{}{}", self.name, self.next_id),
             author,
             note: note.unwrap_or_default(),
             status: ProposalStatus::Pending,

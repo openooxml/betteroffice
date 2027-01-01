@@ -1,4 +1,4 @@
-use betteroffice_agents::pptx::{Anchor, Comparison, ProposalEdit, ProposeRequest};
+use betteroffice_agents::pptx::{Anchor, Comparison, Edit, ProposalEdit, ProposeRequest};
 use betteroffice_agents::{CompareOptions, PptxAgentPresentation, open_pptx};
 use betteroffice_pptx::EditCtx;
 
@@ -329,7 +329,7 @@ fn a_cell_text_change_is_proposed_for_that_cell() {
     assert_eq!(found.requests.len(), 1);
     assert!(matches!(
         &found.requests[0].edits[..],
-        [ProposalEdit::ReplaceText { story_id, .. }]
+        [Edit::Typed(ProposalEdit::ReplaceText { story_id, .. })]
             if story_id == "story:slide:0:256:shape:2:table:0:0"
     ));
 }
@@ -412,7 +412,7 @@ fn a_story_with_other_paragraphs_is_replaced_as_a_whole() {
     };
     assert!(matches!(
         request.edits[..],
-        [ProposalEdit::SetStoryParagraphs { .. }]
+        [Edit::Typed(ProposalEdit::SetStoryParagraphs { .. })]
     ));
     accept(&mut old, found.requests);
     let left = compare(&old, &new);
@@ -436,7 +436,7 @@ fn grouping_or_ungrouping_a_shape_is_named_and_removes_nothing() {
     let found = compare(&old, &deck(&[(EXTRA, "")]));
     assert!(matches!(
         &found.requests[0].edits[..],
-        [ProposalEdit::RemoveShape { .. }]
+        [Edit::Typed(ProposalEdit::RemoveShape { .. })]
     ));
     accept(&mut old, found.requests);
     assert!(!String::from_utf8_lossy(&part(&old, "ppt/slides/slide1.xml")).contains("Pair"));
@@ -471,7 +471,7 @@ fn the_number_in_a_field_is_no_change_and_the_field_stays_one() {
     assert_eq!(codes(&found), Vec::<&str>::new());
     assert!(matches!(
         &found.requests[0].edits[..],
-        [ProposalEdit::ReplaceText { text, .. }] if text == "2"
+        [Edit::Typed(ProposalEdit::ReplaceText { text, .. })] if text == "2"
     ));
     accept(&mut old, found.requests);
     let slide = part(&old, "ppt/slides/slide1.xml");
@@ -518,7 +518,7 @@ fn only_the_slide_that_moved_is_moved() {
     let found = compare(&old, &new);
     assert!(matches!(
         &found.requests[0].edits[..],
-        [ProposalEdit::MoveSlide { slide_id, after_slide_id: Some(after) }]
+        [Edit::Typed(ProposalEdit::MoveSlide { slide_id, after_slide_id: Some(after) })]
             if slide_id == "slide:0:256" && after == "slide:2:258"
     ));
     assert_eq!(codes(&found), Vec::<&str>::new());

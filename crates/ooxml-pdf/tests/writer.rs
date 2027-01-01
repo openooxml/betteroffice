@@ -29,11 +29,7 @@ fn document(ops: Vec<Op>) -> Document {
             ops,
             artifacts: Vec::new(),
         }],
-        fonts: Vec::new(),
-        images: Vec::new(),
-        outline: Vec::new(),
-        lang: None,
-        metadata: None,
+        ..Document::default()
     }
 }
 

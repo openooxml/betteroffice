@@ -1648,6 +1648,8 @@ export function wrapSession(
     storyIds: () => session.story_ids(),
     hasStory: (story) => !LONE_SURROGATE.test(story) && session.has_story(story),
     contentLocked: (story) => !LONE_SURROGATE.test(story) && session.content_locked(story),
+    openParts: ({ story, start, end }) =>
+      JSON.parse(session.open_parts(story, start.paraId, start.offset, end.paraId, end.offset)) as YrsStoryRange[],
     storyLength: (story) => session.story_len(story),
     storyChecksum: (story) => BigInt(session.story_checksum(story)),
     yrsBlocksForStory: (story, env = {}) => {
@@ -1885,7 +1887,7 @@ export function wrapSession(
       ) as YrsSelectionText,
 
     exportPdf: async (displayListJson, optionsJson) =>
-      (session as unknown as { exportPdf(list: string, options: string): { bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other'; name: string | null }> } })
+      (session as unknown as { exportPdf(list: string, options: string): { bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'alt_text_missing' | 'other'; name: string | null }> } })
         .exportPdf(displayListJson, optionsJson),
     renderPngTarget: (displayListJson, targetJson, optionsJson) =>
       (session as unknown as { renderPngTarget(list: string, target: string, options: string): Uint8Array })

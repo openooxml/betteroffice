@@ -35,7 +35,7 @@ const BODY =
   '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>';
 
 function fixture(rewrite = false): Uint8Array {
-  const body = rewrite ? BODY.replace('</w:p>', '</w:p><!-- note -->') : BODY;
+  const body = rewrite ? BODY.replace('</w:p>', '</w:p><!-- no--te -->') : BODY;
   const parts: PartsMap = new Map();
   parts.set('[Content_Types].xml', toBytes(
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -105,7 +105,7 @@ describe('logical cell margins survive a save after an edit', () => {
       const saved = await saveAfterReplace(fixture(rewritesBody), text, replacement);
       const xml = documentXml(saved);
       expect(xml).toContain(replacement);
-      if (rewritesBody) expect(xml).not.toContain('<!-- note -->');
+      if (rewritesBody) expect(xml).not.toContain('<!-- no--te -->');
       const written = tables(xml);
       expect(written).toHaveLength(2);
       for (const tbl of written) {

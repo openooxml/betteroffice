@@ -4,4 +4,4 @@
 '@betteroffice/pptx-i18n': minor
 ---
 
-**Breaking:** `LocaleStrings` gains required keys. All packages: four under `connection`. DOCX: `errors.browserTooOld`, `commands.insertFootnote`, `commands.deleteFootnote`, `editor.leaveDocument`. XLSX: `commands.reasons.editUnsupportedCellPicture`, and under `editor` `browserTooOld`, `recoveryDescription`, `downloadRecovery`, `recoveryIncomplete`, `recoveryFailed`, `slowSave`. PPTX: `editor.browserTooOld`.
+**Breaking:** `LocaleStrings` gains required keys. All packages: four under `connection`. DOCX: `errors.browserTooOld`, `commands.insertFootnote`, `commands.deleteFootnote`, `commands.reasons.lockedContent`, `editor.leaveDocument`. XLSX: `commands.reasons.editUnsupportedCellPicture`, and under `editor` `browserTooOld`, `recoveryDescription`, `downloadRecovery`, `recoveryIncomplete`, `recoveryFailed`, `slowSave`. PPTX: `editor.browserTooOld`.

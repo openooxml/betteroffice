@@ -38,6 +38,7 @@ import { createDocxPluginHost, type DocxPluginHost } from '../../../plugins/crea
 import { usePluginReservations } from '../../../plugins/reservations';
 import { DocxCommandProvider } from '../../../commands/DocxCommandProvider';
 import { DocxEditorShell } from '../DocxEditorShell';
+import { tellOutcome } from '../../commandNotice';
 import { tellRefusedReview } from '../../reviewNotice';
 import { DocxEditorToolbar } from '../DocxEditorToolbar';
 import { EditorChromeContext } from '../../EditorToolbarContext';
@@ -1212,6 +1213,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     source, openConnection, recovery: workerCollaboration.openOptions ? undefined : recovery, canvasForPage, prepareGeometry, rescaleGeometry, onError: reportError,
     onRecoverableError: error => { controller.stalled(error); reportRecoverableError(error); },
     onLeftOut: () => { toast(t('errors.changesNotRestored')); },
+    onOutcome: (kind, outcome) => tellOutcome(kind, outcome, t),
   } : null, [source, openConnection, recovery, workerCollaboration.openOptions, canvasForPage, prepareGeometry, rescaleGeometry, reportError, reportRecoverableError, controller, t]);
   useEffect(() => {
     if (shellState.status !== 'ready' || !previewJob) return;

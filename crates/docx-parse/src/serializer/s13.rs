@@ -1301,6 +1301,7 @@ fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
     context.set_group_drawings(groups);
     context.set_text_box_wrappers(text_boxes);
     context.svg_blips = svg_blips_in_part(xml);
+    context.holds_passages = super::permissions::has_markers(xml);
 }
 
 /// The SVG relationship of each PNG relationship whose every use in the part carries that SVG.
@@ -2213,6 +2214,8 @@ fn count_replace(
 ) -> Result<(), ParseError> {
     let (kind, rest) = detail.split_once(':').unwrap_or_default();
     let reason = match kind {
+        // No patch failed.
+        "unusual" => return Ok(()),
         "restyle" | "field" | "tc" | "drawing" | "sdt" | "math" | "hyperlink" | "marker"
         | "ambiguous" => kind.to_owned(),
         "key" | "table" if !rest.is_empty() => {
@@ -2278,6 +2281,7 @@ impl StoryParts<'_> {
                 .unwrap_or_default(),
         };
         self.report_dropped(package, path, &xml, &touched, context);
+        self.report_unusual(package, path, &xml, context);
         Ok(xml)
     }
 
@@ -2292,6 +2296,47 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<String, WriteError> {
         let path = package.resolve_path(path);
+        let xml = self.write_story(package, path, context, keep, serialize)?;
+        self.report_unusual(package, path, &xml, context);
+        Ok(xml)
+    }
+
+    /// Reports the comments, processing instructions and foreign elements `xml` holds fewer of
+    /// than the source of `path`, however it was written.
+    fn report_unusual(
+        &self,
+        package: &Package,
+        path: &str,
+        xml: &str,
+        context: &mut SerializerContext,
+    ) {
+        if !self.reports_dropped || self.kept_as_source.contains(path) {
+            return;
+        }
+        let source = package.original_bytes(path).map(std::str::from_utf8);
+        let Some(Ok(source)) = source else { return };
+        // Such a source holds none, only elements of Word's own, as in a picture an edit took away.
+        if crate::xml::reads_as_written(source.as_bytes()) {
+            return;
+        }
+        let dropped = super::splice::dropped_unusual(source, xml);
+        if !dropped.is_empty() {
+            context.add_structure_dropped(super::context::DroppedStructure {
+                part: path.to_owned(),
+                dropped,
+                paragraphs: Vec::new(),
+            });
+        }
+    }
+
+    fn write_story(
+        &self,
+        package: &Package,
+        path: &str,
+        context: &mut SerializerContext,
+        keep: &dyn Fn(String) -> String,
+        serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
+    ) -> Result<String, WriteError> {
         set_story_drawings(context, &package.text(path).unwrap_or_default());
         let Some(part) = self.spliced.get(path) else {
             if self.strict && path == package.document_path {
@@ -2711,6 +2756,14 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
+        for told in part.breaks.iter().flat_map(|told| &told.lines) {
+            // One whose breaks the patch moved is written from the model.
+            if let Some(line) = patched.remove(&told.0)
+                && let Some(line) = super::splice::line_with_told_breaks(&line, told)
+            {
+                patched.insert(told.0, line);
+            }
+        }
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
             let mut part = part.clone();
@@ -2725,11 +2778,16 @@ impl StoryParts<'_> {
             part
         });
         let part = extended.as_ref().unwrap_or(part);
+        let counted = |ordinal| {
+            let told = part.breaks.as_ref();
+            told.is_none_or(|told| told.counted.contains(&ordinal))
+        };
         let model_only = part.table_patches.is_empty()
             && part.legacy_paragraphs.iter().any(|legacy| {
                 legacy.detail.starts_with("marker:")
-                    || legacy.detail.starts_with("key:pageBreak")
-                    || legacy.detail.starts_with("key:columnBreak")
+                    || counted(legacy.ordinal)
+                        && (legacy.detail.starts_with("key:pageBreak")
+                            || legacy.detail.starts_with("key:columnBreak"))
             });
         let token_prefix = source
             .filter(|source| super::permissions::has_markers(source))
@@ -2886,6 +2944,9 @@ impl StoryParts<'_> {
             })
         };
         let part = original;
+        let joined = |xml: String| {
+            super::permissions::marks_at_joints(source, part, &written, &xml).unwrap_or(xml)
+        };
         let kept = KeptSource::new(source);
         if let Some(spliced) = spliced {
             for paragraph in unplaced.into_iter().filter(|_| !model_only) {
@@ -2913,7 +2974,7 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: spliced,
+                xml: joined(spliced),
                 spliced: true,
                 whole: false,
                 modeled: false,
@@ -2977,7 +3038,7 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: replaced,
+                xml: joined(replaced),
                 spliced: false,
                 whole: false,
                 modeled: false,
@@ -3040,7 +3101,7 @@ impl StoryParts<'_> {
             );
             if let Some(xml) = short.filter(|_| reasons.is_empty()) {
                 return Ok(StoryWrite {
-                    xml,
+                    xml: joined(xml),
                     spliced: true,
                     whole: false,
                     modeled: true,
@@ -5140,20 +5201,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
     }
 
     fn tracked(&mut self, content: &[InlineNode]) -> Option<()> {
-        for item in content {
-            match item {
-                _ if self.in_control => self.inline(item)?,
-                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => self.inline(item)?,
-                InlineNode::Run(run) => self.run(run)?,
-                InlineNode::Hyperlink(link) => self.hyperlink(link)?,
-                InlineNode::InlineSdt(_) => self.inline(item)?,
-                InlineNode::Tracked(_) if item.has_tracked_control(false, true) => {
-                    self.inline(item)?
-                }
-                _ => {}
-            }
-        }
-        Some(())
+        content.iter().try_for_each(|item| self.inline(item))
     }
 
     fn inline(&mut self, node: &InlineNode) -> Option<()> {

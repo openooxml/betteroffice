@@ -752,7 +752,7 @@ export interface YrsCommentInfo {
 export type YrsChangeTarget = { revisionId: string } | YrsStoryRange;
 
 /**
- * Why formatting through a table or a block content control kept a paragraph unchanged: saving it
+ * Why formatting kept a paragraph unchanged: a content control locks it (`locked`), or saving it
  * rewritten would drop content of its source, such as a text box, a page break or a nested field.
  */
 export type YrsKeptReason =
@@ -761,11 +761,12 @@ export type YrsKeptReason =
   | 'contentControl'
   | 'field'
   | 'hyperlinkMarker'
+  | 'locked'
   | 'unreadable';
 
 /** Receipt of {@link YrsSession.toggleMark}, {@link YrsSession.formatRange} and {@link YrsSession.clearFormatting}. */
 export interface YrsFormatReceipt {
-  /** The table-cell and content-control paragraphs left unchanged, counted by reason; empty when none were. */
+  /** The paragraphs left unchanged, counted by reason; empty when none were. */
   keptUnchanged: Partial<Record<YrsKeptReason, number>>;
 }
 
@@ -1615,6 +1616,11 @@ export interface YrsSession extends CollaborationReplica {
   hasStory(story: string): boolean;
   /** Whether the nearest content control around the contents of `story` locks them. @internal */
   contentLocked(story: string): boolean;
+  /**
+   * The parts of `range` that no content control locks: `range` itself, or where one locks it the open controls that it covers.
+   * @internal
+   */
+  openParts(range: YrsStoryRange): YrsStoryRange[];
   /** Story length in UTF-16 units (every embed, pilcrows included, counts 1). */
   storyLength(story: string): number;
   /** Returns the story's canonical-stream checksum. */
@@ -1874,7 +1880,7 @@ export interface YrsSession extends CollaborationReplica {
    */
   renderPng(target: DocxPngTarget, options?: DocxPngOptions): Promise<Uint8Array>;
   /** @internal */
-  exportPdf?(displayListJson: string, optionsJson: string): Promise<{ bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other'; name: string | null }> }>;
+  exportPdf?(displayListJson: string, optionsJson: string): Promise<{ bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'alt_text_missing' | 'other'; name: string | null }> }>;
   /** The native engine's rasterizer; the wasm engine has none. @internal */
   renderPngTarget?(displayListJson: string, targetJson: string, optionsJson: string): Uint8Array;
   /** {@link renderPngTarget}, with the pictures it drew as placeholders and the kinds of effect it skipped. @internal */

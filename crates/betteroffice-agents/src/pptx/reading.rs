@@ -8,6 +8,7 @@ use betteroffice_pptx::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::proposals::{Found, ProposalChange};
 use super::{Anchor, PptxAgentPresentation};
 use crate::reading::{Search, bounded, invalid, json_length, portion, window};
 use crate::{
@@ -48,6 +49,9 @@ pub struct SlideSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrepMatch {
+    /// For an edit of `propose`, until the presentation changes.
+    #[serde(rename = "match")]
+    pub found: String,
     #[serde(rename = "ref")]
     pub reference: String,
     pub slide: usize,
@@ -227,6 +231,19 @@ impl PptxAgentPresentation {
         Ok(cache)
     }
 
+    /// The text of a story in UTF-16 units, as the ranges of the engine count them.
+    pub(super) fn units(&self, story: &str) -> Result<Vec<u16>> {
+        let cache = self.indexed()?;
+        let index = cache.index.as_ref().unwrap();
+        let place = index.stories.get(story).ok_or_else(unknown_story)?;
+        let mut units = Vec::new();
+        for p in &index.paragraphs[place.clone()] {
+            units.resize(p.range.start as usize, u16::from(b'\n'));
+            units.extend(p.text.encode_utf16());
+        }
+        Ok(units)
+    }
+
     pub fn grep(&self, options: &GrepOptions) -> Result<GrepResult<GrepMatch>> {
         let search = Search::new(options, self.presentation.version().to_string(), false)?;
         let cache = self.indexed()?;
@@ -248,8 +265,26 @@ impl PptxAgentPresentation {
                 let mut range = p.range.clone();
                 range.end = range.start + hit.end as u32;
                 range.start += hit.start as u32;
+                let reference = format!("p{}", p.number);
+                let found = self.matches.hold(Found {
+                    version: index.version.clone(),
+                    range: range.clone(),
+                    change: ProposalChange {
+                        reference: reference.clone(),
+                        slide: p.slide,
+                        story: range.story_id.clone(),
+                        start: hit.start,
+                        old_text: hit.text.clone(),
+                        new_text: String::new(),
+                        kind: None,
+                        slide_id: range.slide_id.clone(),
+                        before_index: None,
+                        after_index: None,
+                    },
+                });
                 Ok(GrepMatch {
-                    reference: format!("p{}", p.number),
+                    found,
+                    reference,
                     slide: p.slide,
                     slide_id: range.slide_id.clone(),
                     shape_id: range.shape_id.clone(),

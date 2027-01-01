@@ -215,6 +215,8 @@ pub use seed::{
 pub use checkpoint::SessionCheckpoint;
 use docx_parse::sort;
 #[doc(hidden)]
+pub use policy::control_locks_contents;
+#[doc(hidden)]
 pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};
 pub use stories::{
@@ -614,6 +616,8 @@ pub enum EditError {
     InvalidStateVector(String),
     InvalidUpdate(String),
     ReservedParagraphKey(String),
+    /// A content control around the target locks its contents, as [`OpError::LockedSdt`] says.
+    LockedSdt,
 }
 
 impl fmt::Display for EditError {
@@ -640,6 +644,7 @@ impl fmt::Display for EditError {
             Self::ReservedParagraphKey(key) => {
                 write!(f, "paragraph property {key:?} is managed by the schema")
             }
+            Self::LockedSdt => f.write_str(op::LOCKED_CONTENT),
         }
     }
 }
@@ -686,7 +691,7 @@ struct StoryRevisions {
     /// Changes with every commit that changes `structure`, except a deletion its caller proved
     /// removed only text inside one paragraph ([`EditingDoc::keep_table_structure`]): the
     /// stories' tables, cells and embeds are then as they were. A value is never reused, so two
-    /// equal values always mean the same table structure.
+    /// equal values always mean the same table structure and the same content controls.
     table_structure: u64,
     /// The last value `table_structure` was given.
     tables_minted: u64,
@@ -838,7 +843,15 @@ impl StoryRevisions {
                         || event.keys(txn).keys().any(|key| {
                             matches!(
                                 key.as_ref(),
-                                KIND_KEY | "tblPr" | "grid" | "rows" | "cells" | "story"
+                                KIND_KEY
+                                    | "tblPr"
+                                    | "grid"
+                                    | "rows"
+                                    | "cells"
+                                    | "story"
+                                    | "lock"
+                                    | "sdtType"
+                                    | "rawPropertiesXml"
                             )
                         })
                     {
@@ -1088,6 +1101,7 @@ pub struct EditingDoc {
     chunk_snapshots: Mutex<EpochCache<Vec<ops::Chunk>>>,
     revision_lists: Mutex<read_state::RevisionLists>,
     table_membership: Mutex<Option<TableMembership>>,
+    content_locks: Mutex<policy::ContentLocks>,
     resident_geometry: Mutex<HashMap<String, resident_geometry::ResidentGeometryIndex>>,
     shared_read_depth: AtomicU32,
     /// Story projections held only inside a shared-read scope.
@@ -1232,6 +1246,7 @@ impl EditingDoc {
             chunk_snapshots: Mutex::default(),
             revision_lists: Mutex::default(),
             table_membership: Mutex::default(),
+            content_locks: Mutex::default(),
             resident_geometry: Mutex::default(),
             shared_read_depth: AtomicU32::new(0),
             story_views: Mutex::default(),
@@ -2209,7 +2224,7 @@ impl EditingDoc {
         let stories = txn
             .get_map(STORIES)
             .expect("stories root is declared by EditingDoc::new");
-        let found = crate::live_stories(&stories, &txn).find_map(|(_, value_ref)| {
+        let found = crate::live_stories(&stories, &txn).find_map(|(story_id, value_ref)| {
             let Out::YText(story) = value_ref else {
                 return None;
             };
@@ -2217,13 +2232,16 @@ impl EditingDoc {
                 .into_iter()
                 .map(|(_, pilcrow)| pilcrow)
                 .find(|pilcrow| map_string(pilcrow, &txn, PARA_ID).as_deref() == Some(para_id))
+                .map(|pilcrow| (story_id.to_owned(), pilcrow))
         });
-        let Some(pilcrow) = found else {
+        let Some((story_id, pilcrow)) = found else {
             return Err(match empty_cells::empty_cell_of_paragraph(&txn, para_id) {
                 Some(story) => EditError::CellHasNoStory(story.to_owned()),
                 None => EditError::ParagraphNotFound(para_id.to_owned()),
             });
         };
+        self.refuse_locked(&txn, &story_id)
+            .map_err(|_| EditError::LockedSdt)?;
         identity::promote(self, &mut txn, &pilcrow);
         pilcrow.insert(&mut txn, key, value);
         Ok(())

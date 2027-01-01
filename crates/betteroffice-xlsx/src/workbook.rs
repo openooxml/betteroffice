@@ -5071,11 +5071,11 @@ impl Workbook {
             .map(|(asset_id, bytes)| (*asset_id, bytes.as_slice()))
             .collect();
         #[cfg(feature = "fonts")]
-        let (bytes, substitutions) = match faces {
+        let (rendered, substitutions) = match faces {
             Some(faces) => {
                 let report = crate::font::supplied_report(display_list, faces, policy)?;
                 (
-                    xlsx_raster::render_png_with_fonts_and_images(
+                    xlsx_raster::render_png_report(
                         display_list,
                         &crate::font::supplied_fonts(display_list, faces)?,
                         &images,
@@ -5086,34 +5086,36 @@ impl Workbook {
             None => {
                 let fonts = self.raster_fonts_with(display_list, policy)?;
                 (
-                    xlsx_raster::render_png_with_fonts_and_images(
-                        display_list,
-                        fonts.fonts(),
-                        &images,
-                    ),
+                    xlsx_raster::render_png_report(display_list, fonts.fonts(), &images),
                     fonts.substitutions(),
                 )
             }
         };
         #[cfg(feature = "fonts")]
-        let bytes = bytes.map_err(Error::Raster)?;
+        let rendered = rendered.map_err(Error::Raster)?;
         #[cfg(not(feature = "fonts"))]
         let substitutions =
             crate::embedded_report::embedded_report(display_list, policy, |_, _, _, _| false)?;
         #[cfg(not(feature = "fonts"))]
-        let bytes = {
+        let rendered = {
             if let Some(face) = faces.and_then(<[_]>::first) {
                 return Err(Error::FontUnavailable {
                     family: face.family.to_owned(),
                 });
             }
-            xlsx_raster::render_png_with_images(display_list, &images).map_err(Error::Raster)?
+            xlsx_raster::render_png_report(display_list, &images).map_err(Error::Raster)?
         };
         Ok(RenderedPng {
-            bytes,
+            bytes: rendered.bytes,
             width,
             height,
             substitutions,
+            skipped_images: rendered.skipped_pictures.len(),
+            skipped_pictures: rendered
+                .skipped_pictures
+                .into_iter()
+                .map(|picture| (picture.id, picture.reason.as_str()))
+                .collect(),
         })
     }
 

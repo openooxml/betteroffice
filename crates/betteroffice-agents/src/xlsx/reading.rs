@@ -7,6 +7,7 @@ use betteroffice_xlsx::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::proposals::HeldCell;
 use super::{Anchor, XlsxAgentWorkbook, corners};
 use crate::reading::{Search, bounded, invalid, json_length, portion, utf16, window};
 use crate::{
@@ -52,6 +53,8 @@ pub struct SheetOutline {
 pub struct GrepMatch {
     #[serde(rename = "ref")]
     pub reference: String,
+    /// For an edit of `propose_cells`, until the workbook changes.
+    pub cell: String,
     pub sheet: String,
     pub a1: String,
     pub text: String,
@@ -85,6 +88,8 @@ pub struct ReadResult {
     pub version: String,
     #[serde(rename = "ref")]
     pub reference: String,
+    /// For an edit of `propose_cells`, until the workbook changes.
+    pub cell: String,
     pub sheet: String,
     pub a1: String,
     pub anchor: Anchor,
@@ -148,6 +153,14 @@ fn raw(value: &CellValue) -> Cow<'_, str> {
 }
 
 impl XlsxAgentWorkbook {
+    fn hold(&self, sheet: SheetId, cell: CellRef) -> String {
+        self.cells.hold(HeldCell {
+            version: self.workbook.version().to_string(),
+            sheet,
+            cell,
+        })
+    }
+
     pub(super) fn entries(&self) -> Result<Vec<SheetEntry>> {
         Ok(self.workbook.read_cells(&ReadRequest::default())??.sheets)
     }
@@ -289,6 +302,7 @@ impl XlsxAgentWorkbook {
         Ok(ReadResult {
             version: self.workbook.version().to_string(),
             reference: reference.into(),
+            cell: self.hold(id, at),
             anchor: Anchor {
                 sheet: sheet.clone(),
                 range: cell.a1.clone(),
@@ -367,6 +381,7 @@ impl XlsxAgentWorkbook {
                 let a1 = at.to_a1();
                 Ok(GrepMatch {
                     reference: format!("{sheet}!{a1}"),
+                    cell: self.hold(SheetId(*i as u32), *at),
                     anchor: Anchor {
                         sheet: sheet.clone(),
                         range: a1.clone(),

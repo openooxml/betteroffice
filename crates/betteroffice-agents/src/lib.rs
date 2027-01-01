@@ -15,6 +15,7 @@ pub mod docx;
 mod dry_run;
 mod error;
 mod geometry;
+mod handles;
 #[cfg(feature = "raster")]
 mod labels;
 mod order;

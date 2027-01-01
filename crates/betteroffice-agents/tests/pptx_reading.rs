@@ -147,7 +147,9 @@ fn group_and_box_anchors_bound_text_and_grep_accepts_only_story_ids() {
         ..query("item")
     };
     paged.cursor = deck.grep(&paged).unwrap().next_cursor;
-    assert_eq!(deck.grep(&paged).unwrap().matches, hits[1..]);
+    let mut second = deck.grep(&paged).unwrap().matches;
+    second[0].found.clone_from(&hits[1].found);
+    assert_eq!(second, hits[1..]);
     let read = deck
         .read(
             &format!("para:{}:1", hits[1].story),
@@ -182,7 +184,9 @@ fn group_and_box_anchors_bound_text_and_grep_accepts_only_story_ids() {
     assert_eq!(page.text, "Lead\n");
     let mut scoped = query("item");
     scoped.story = Some(hits[1].story.clone());
-    assert_eq!(deck.grep(&scoped).unwrap().matches, hits[1..]);
+    let mut second = deck.grep(&scoped).unwrap().matches;
+    second[0].found.clone_from(&hits[1].found);
+    assert_eq!(second, hits[1..]);
     scoped.story = Some(hits[0].shape_id.clone());
     assert_eq!(deck.grep(&scoped).unwrap_err().code, "UNKNOWN_STORY");
     assert_eq!(
@@ -358,13 +362,16 @@ fn paragraph_refs_follow_moves_and_cached_output_tracks_edits_and_accepted_propo
         .propose(ProposeRequest {
             author: "Agent".into(),
             note: None,
-            edits: vec![ProposalEdit::ReplaceText {
-                story_id: hit.story.clone(),
-                start: 0,
-                end: 3,
-                text: "New".into(),
-                style: None,
-            }],
+            edits: vec![
+                ProposalEdit::ReplaceText {
+                    story_id: hit.story.clone(),
+                    start: 0,
+                    end: 3,
+                    text: "New".into(),
+                    style: None,
+                }
+                .into(),
+            ],
         })
         .unwrap();
     assert!(join(&deck, ReadFormat::Markdown).contains("Old"));

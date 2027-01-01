@@ -1941,11 +1941,13 @@
          "type": "string"
         },
         "sheet": {
-         "type": "string"
+         "type": [
+          "string",
+          "null"
+         ]
         }
        },
        "required": [
-        "sheet",
         "cell",
         "input"
        ],
@@ -2165,7 +2167,7 @@
        "sheet": "Budget"
       }
      },
-     "proposal": "proposal1"
+     "proposal": "8c3e51f0:proposal1"
     },
     {
      "around": {
@@ -2179,7 +2181,7 @@
       },
       "scale": 2
      },
-     "proposal": "proposal1",
+     "proposal": "8c3e51f0:proposal1",
      "view": "stacked"
     }
    ],
@@ -2322,5 +2324,5 @@
    }
   }
  },
- "version": "9451381f81c7d7f9"
+ "version": "ad5afc0a3a95bd3f"
 }

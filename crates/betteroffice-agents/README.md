@@ -14,7 +14,7 @@ published yet: names and shapes may still change.
 | Look (feature `raster`) | `render_around`, `render_labeled`, `render_change`, `hit_test`, `check` |
 | Answer comments (Excel, PowerPoint) | `reply_comment`, and `resolve_comment` to resolve a thread or open it again |
 | Try | `dry_run`: what an edit batch would change, on a private copy |
-| Propose | `propose` (`propose_cells` in workbooks), `review`, `accept`, `reject`, `discard` |
+| Propose | `propose` (`propose_cells` in workbooks) with the `match` or `cell` that `grep` gives, `review`, `accept`, `reject`, `discard` |
 | Go back | `checkpoint`, `restore`, `changes_since` |
 | Save | `export`, `verify`: which parts of the original file are gone, and of which elements it has fewer |
 | Compare (PowerPoint, Excel) | `compare`: the changes of another version of the file as requests, and a list of the differences that are left |

@@ -673,8 +673,15 @@ export interface DocxCommandPayloads {
     select: {
         selection: DocxCommandSelection;
         object?: undefined;
+        /** @internal The words a search found at that version: selected where the anchor stands now; the caret stays when they are not whole there. */
+        found?: {
+            text: string;
+            version: string;
+        };
     } | {
         selection?: undefined;
+        /** @internal */
+        found?: undefined;
         object: {
             handle: string;
             expectVersion: string;
@@ -863,6 +870,8 @@ export interface PreparedDocxCommand {
      * @internal
      */
     cellRanges?: YrsStoryRange[];
+    /** The command leaves out text that a content control locks. */
+    keepsLocked?: true;
     table?: DocxTableCommandTarget;
     paragraphChanges?: Array<{
         range: YrsStoryRange;

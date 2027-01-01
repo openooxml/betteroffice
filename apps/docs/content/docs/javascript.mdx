@@ -1688,6 +1688,14 @@ not supported. Controls the session does not hold as controls, such as those
 in text boxes, are left out as a coverage gap (`complete: false`), and while one
 exists, tag and `ooxmlId` fills refuse with `provenance-unavailable`.
 
+A control whose `lock` is `contentLocked` or `sdtContentLocked` keeps its contents.
+Editor commands that change text, formatting, paragraphs, tables or pictures in it
+are refused with `locked-target`, and the session calls behind them throw an error
+with that code. The nearest control around the text decides, so an open field inside
+a locked control can be edited, as in Word. A format over a larger selection changes its
+open text, and `keptUnchanged.locked` counts the locked paragraphs in it. Comments, undo
+and answers to tracked changes work in locked contents too.
+
 ## Compare DOCX files into tracked changes
 
 `compareDocx` compares body paragraphs, text and supported run formatting in two

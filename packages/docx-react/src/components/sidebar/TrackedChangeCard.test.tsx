@@ -82,6 +82,16 @@ test('insertions, deletions and structural revisions render the same minimal car
   }
 });
 
+test('a change that the page does not show is named on its card', () => {
+  const view = render(<TrackedChangeCard {...sidebarProps} change={change} replies={[]} />);
+  const named = { paragraphPropertiesChanged: 'Changed paragraph properties', runPropertiesChanged: 'Changed text formatting',
+    paragraphMarkInsertion: 'Inserted paragraph break', paragraphMarkDeletion: 'Deleted paragraph break' } as const;
+  for (const [type, words] of Object.entries(named)) {
+    view.rerender(<TrackedChangeCard {...sidebarProps} change={{ ...change, type: type as TrackedChangeEntry['type'], text: '' }} replies={[]} />);
+    expect(view.container.querySelector('.docx-review-card__diff')?.textContent).toBe(words);
+  }
+});
+
 test('appearance options reach the built-in card and full card override with a working measureRef', () => {
   const measure = mock((_element: HTMLDivElement | null) => {});
   const accept = mock((_id: number) => {});

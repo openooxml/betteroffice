@@ -12,6 +12,9 @@ use super::paragraph_ids::{S13SplicedPart, S13StayedUnits, S13WrittenParagraph};
 use super::splice::{POSITIONED, holds_whole_permissions, paragraph_span};
 
 mod by_letter;
+mod joint;
+
+pub(crate) use joint::marks_at_joints;
 
 const MARKERS: [&str; 2] = ["w:permStart", "w:permEnd"];
 

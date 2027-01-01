@@ -438,7 +438,9 @@ describe('a spliced session save', () => {
             const xml = spliced[part]!;
             const plan = (capture.plan.splicedParts ?? []).find((entry) => entry.part === part);
             const deleted = (plan?.tablePatches ?? []).filter(({ after }) => after == null);
-            const left = withoutTables(original[part] ?? '', deleted.map(({ ordinal }) => ordinal));
+            // Plan ordinals count the paragraphs nested in a text box too, spans only the outer ones.
+            const spanOf = paragraphs(original[part] ?? '').spans.flatMap((span, index) => (span.match(/<w:p(?=[\s/>])/g) ?? []).map(() => index));
+            const left = withoutTables(original[part] ?? '', deleted.map(({ ordinal }) => spanOf[ordinal]!));
             const from = paragraphs(left.xml);
             const kept = paragraphs(xml);
             const written = paragraphs(whole[part]!);
@@ -459,7 +461,7 @@ describe('a spliced session save', () => {
             const keptGaps = [withoutRootPatch(kept.gaps[0]!, from.gaps[0] ?? ''), ...kept.gaps.slice(1)];
             const sourceOf = paragraphSources(kept.spans, from.spans);
             const patches = new Set(
-              plan?.paragraphPatches?.map(({ ordinal }) => left.numbers.get(ordinal)!)
+              plan?.paragraphPatches?.map(({ ordinal }) => left.numbers.get(spanOf[ordinal]!)!)
             );
             const patchedSource = (index: number) => {
               if (kept.spans.length === from.spans.length) return patches.has(index) ? index : undefined;
