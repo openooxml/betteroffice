@@ -133,7 +133,7 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
-export { storyInsideLockedBlockControl } from './lockedControls';
+export { isLockedContentRefusal, storyInsideLockedBlockControl } from './lockedControls';
 export * from './clipboardFragment';
 export * from './stories';
 export type { DocxResolvedPointPosition } from './pointPosition';
