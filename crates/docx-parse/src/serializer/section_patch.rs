@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::context::RecordedParagraphs;
 use super::section::serialize_section_properties;
 use super::xml_writer::{escape_xml, int_attr};
-use crate::paragraph_identity::{Tag, tags, unescaped};
+use crate::paragraph_identity::{Tag, UnusualSpots, tags, unescaped};
 use crate::section::{SectionProperties, parse_section_properties};
 use crate::xml::{ParseBudget, ParseLimits, parse_xml_strict};
 
@@ -264,7 +264,8 @@ fn section_locations(nodes: &[Node<'_>]) -> Option<Vec<(Option<usize>, usize)>> 
     Some(locations)
 }
 
-pub(crate) fn splice_source(source: &str) -> Option<String> {
+/// The unusual spots of `source` outside its sections.
+pub(crate) fn unusual_spots_outside_sections(source: &str) -> Option<UnusualSpots> {
     let parsed = nodes(source, &BTreeMap::new())?;
     let mut patches = Vec::new();
     for (_, index) in section_locations(&parsed)? {
@@ -278,7 +279,7 @@ pub(crate) fn splice_source(source: &str) -> Option<String> {
         patches.push((section.span.clone(), format!("<{} />", section.tag.name)));
     }
     let masked = apply(source, patches)?;
-    crate::xml::reads_as_written(masked.as_bytes()).then_some(masked)
+    UnusualSpots::find(&masked)
 }
 
 /// Restores `source`'s sections in `current`, spliced from `serialized` as `recorded` wrote it.
@@ -728,9 +729,11 @@ mod tests {
             .replace("x:", "w:")
             .replace("xmlns:x", "xmlns:w");
         assert!(!crate::xml::reads_as_written(source.as_bytes()));
-        assert!(splice_source(&source).is_some());
+        assert!(unusual_spots_outside_sections(&source).is_some_and(|spots| spots.is_empty()));
         let body_extension = source.replace("<w:t>Kept</w:t>", "<z:opaque/><w:t>Kept</w:t>");
-        assert!(splice_source(&body_extension).is_none());
+        assert!(
+            unusual_spots_outside_sections(&body_extension).is_some_and(|spots| spots.holds(0))
+        );
     }
 
     #[test]

@@ -97,6 +97,9 @@ test('a worker shape submits its description and reports what the engine refuses
   const message = 'invalid shape: wrap needs a position';
   submit.mockImplementationOnce((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ seq: 2, status: 'refused', reason: message }) } })) as never);
   expect(await controller.commands.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+  // What a lock refuses changes nothing for the next command, and the app that asked is told no.
+  submit.mockImplementationOnce((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ seq: 3, status: 'noop', reason: 'locked-target', declined: true }) } })) as never);
+  expect(await controller.commands.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'command-failed', message: 'locked-target' } });
 });
 
 test('a worker equation is refused while suggesting, with its reason, and nothing is submitted', async () => {

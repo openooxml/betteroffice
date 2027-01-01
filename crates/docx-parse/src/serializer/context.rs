@@ -41,8 +41,10 @@ pub struct DroppedParagraph {
     pub dropped: Vec<String>,
 }
 
-/// A story part written whole with fewer structural elements than its source. The edits may
-/// account for them, as a deleted table row does.
+/// A story part written whole with fewer structural elements than its source, or written at all
+/// with fewer foreign elements, comments or processing instructions, the last two named `#comment`
+/// and `#processing-instruction`.
+/// The edits may account for them, as a deleted table row does.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DroppedStructure {
@@ -414,8 +416,18 @@ impl SerializerContext {
         self.kept_paragraphs.len() < KEPT_PARAGRAPH_LIMIT
     }
 
-    /// Reports a story part written whole with fewer structural elements than its source.
+    /// Reports a story part written with fewer structural elements than its source.
     pub(crate) fn add_structure_dropped(&mut self, dropped: DroppedStructure) {
+        let same = |reported: &&mut DroppedStructure| reported.part == dropped.part;
+        if let Some(reported) = self.structure_dropped.iter_mut().find(same) {
+            for name in dropped.dropped {
+                if !reported.dropped.contains(&name) {
+                    reported.dropped.push(name);
+                }
+            }
+            reported.paragraphs.extend(dropped.paragraphs);
+            return;
+        }
         self.structure_dropped.push(dropped);
     }
 
