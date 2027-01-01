@@ -718,8 +718,8 @@ fn lower_items(
     Ok(content)
 }
 
-/// The equation `payload` holds, as a save writes it; `None` in a link or a tracked change, where
-/// it is not written.
+/// The equation `payload` holds, as a save writes it; `None` in a link, where it is not written, or
+/// in a tracked change.
 fn equation(item: &StorySegment, payload: &Attrs) -> Option<ParagraphContent> {
     let marks = fields_dispatch::MARKS.iter().chain(&["ins", "del"]);
     let plain = !marks.into_iter().any(|kind| has_mark(item, kind));

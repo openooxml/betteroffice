@@ -5149,20 +5149,7 @@ impl<'a> SelectiveParagraphIndex<'a> {
     }
 
     fn tracked(&mut self, content: &[InlineNode]) -> Option<()> {
-        for item in content {
-            match item {
-                _ if self.in_control => self.inline(item)?,
-                InlineNode::SimpleField(_) | InlineNode::ComplexField(_) => self.inline(item)?,
-                InlineNode::Run(run) => self.run(run)?,
-                InlineNode::Hyperlink(link) => self.hyperlink(link)?,
-                InlineNode::InlineSdt(_) => self.inline(item)?,
-                InlineNode::Tracked(_) if item.has_tracked_control(false, true) => {
-                    self.inline(item)?
-                }
-                _ => {}
-            }
-        }
-        Some(())
+        content.iter().try_for_each(|item| self.inline(item))
     }
 
     fn inline(&mut self, node: &InlineNode) -> Option<()> {
