@@ -6,6 +6,7 @@ import { textWithNumberFormatParts } from '../../../../shared/office-session/xls
 import type { DisplayList, TextCmd } from '../display-list/types';
 import { MAX_PNG_PIXELS, MAX_PNG_SIDE } from '../wasm/pngResolve';
 import { paintDisplayList } from './canvas2d';
+import { drawnSizes } from './drawnSize';
 import { fontString } from './fontString';
 import { createSheetPictures } from './pictures';
 import { runPieces, type PaintedTextRun } from './textRuns';
@@ -57,11 +58,8 @@ export async function displayListToPng(
     const canvas = createCanvas(width, height);
     const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
     if (!ctx) throw canvasUnavailable('PNG export needs a 2d canvas context.');
-    const assetIds: string[] = [];
-    if (pictures) {
-      for (const cmd of list.commands) if (cmd.op === 'image') assetIds.push(cmd.assetId);
-    }
-    const resolveImage = pictures && assetIds.length ? await untilAborted(pictures.loadAll(assetIds), options.signal) : undefined;
+    const sizes = drawnSizes(list, dpr);
+    const resolveImage = pictures && sizes.size ? await untilAborted(pictures.loadAll(sizes.keys(), sizes), options.signal) : undefined;
     options.signal?.throwIfAborted();
     paintDisplayList(ctx, withFaces(list, faces.families), dpr, undefined, { resolveImage });
     ctx.save();

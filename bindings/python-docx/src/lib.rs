@@ -1078,6 +1078,8 @@ pub struct PySaveReport {
     /// usual `w:` names, are not checked. When `whole_model_write` is true, text effects such as
     /// `w14:textFill`, tracked changes of paragraph and section properties, permission ranges,
     /// alignment tabs, and what the edits themselves removed count too.
+    /// A part that holds fewer foreign elements, XML comments or processing instructions than its
+    /// source is listed too, the last two as `#comment` and `#processing-instruction`.
     #[pyo3(get)]
     structure_dropped: Option<Vec<PyDroppedStructure>>,
     /// The save had no session plan and wrote the document's stories from the model: what the
@@ -1791,7 +1793,7 @@ impl PyDocument {
         })
     }
 
-    #[pyo3(signature = (*, pages = None, title = None, author = None, max_bytes = None))]
+    #[pyo3(signature = (*, pages = None, title = None, author = None, max_bytes = None, tagged = true))]
     fn export_pdf(
         &self,
         py: Python<'_>,
@@ -1799,8 +1801,9 @@ impl PyDocument {
         title: Option<String>,
         author: Option<String>,
         max_bytes: Option<u64>,
+        tagged: bool,
     ) -> PyResult<PyPdfExport> {
-        let mut options = PdfOptions::default();
+        let mut options = PdfOptions::default().tagged(tagged);
         if let Some(pages) = pages {
             let invalid =
                 || PyValueError::new_err("pages must contain only nonnegative page indexes");
@@ -2023,6 +2026,7 @@ mod tests {
             ),
             (PdfWarningKind::OpUnsupported, "op_unsupported"),
             (PdfWarningKind::TextUnmapped, "text_unmapped"),
+            (PdfWarningKind::AltTextMissing, "alt_text_missing"),
             (PdfWarningKind::Other, "other"),
         ];
         for (kind, expected) in &cases {

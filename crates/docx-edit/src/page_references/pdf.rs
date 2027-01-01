@@ -513,6 +513,7 @@ pub(crate) fn build(
         }
     }
     for (paragraph, (_, key)) in paragraphs.iter().zip(&map.paragraphs) {
+        navigation.paragraph(key);
         for (instruction, target) in &paragraph.fields {
             navigation.field(key, instruction, target.as_deref());
         }
@@ -575,7 +576,15 @@ pub(crate) fn build(
             && paragraph.title.has_text
             && !paragraph.stale
         {
-            navigation.heading(level, paragraph.title.text.clone(), at.page, at.x, at.y);
+            let key = &map.paragraphs[index].1;
+            navigation.heading(
+                key,
+                level,
+                paragraph.title.text.clone(),
+                at.page,
+                at.x,
+                at.y,
+            );
         }
         for (name, offset) in &paragraph.starts {
             if winners[name] == (index, *offset)

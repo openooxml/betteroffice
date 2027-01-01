@@ -1034,7 +1034,8 @@ describe('worker save', () => {
       target: { kind: 'paragraph', story: 'body', paraId: '0000B001' },
       at: 'end', text: 'ABCDEFGHIJ',
     });
-    expect(rawOffset(await compareSave(opened))).toBe(3);
+    // Nothing is left behind the element, so the typed text continues the run in front of it.
+    expect(rawOffset(await compareSave(opened))).toBe(13);
   }, TIMEOUT);
 
   for (const path of documents()) {

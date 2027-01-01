@@ -11,6 +11,7 @@ pub struct PdfOptions {
     title: Option<String>,
     author: Option<String>,
     max_bytes: Option<u64>,
+    untagged: bool,
 }
 
 impl PdfOptions {
@@ -34,6 +35,17 @@ impl PdfOptions {
     pub fn max_bytes(mut self, max_bytes: u64) -> Self {
         self.max_bytes = Some(max_bytes);
         self
+    }
+
+    /// Whether the PDF carries the structure of the document: its headings, paragraphs, tables,
+    /// pictures and links. On by default.
+    pub fn tagged(mut self, tagged: bool) -> Self {
+        self.untagged = !tagged;
+        self
+    }
+
+    pub(super) fn is_tagged(&self) -> bool {
+        !self.untagged
     }
 
     pub(super) fn validate_selection(&self) -> crate::Result<()> {

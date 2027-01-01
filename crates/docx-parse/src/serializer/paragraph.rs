@@ -220,7 +220,8 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
         && !paragraph.content.iter().any(|content| match content {
             ParagraphContent::Inline(node) => has_comment_reference(node, marker.id),
             ParagraphContent::Tracked(change) => {
-                (change.content.iter()).any(|node| has_comment_reference(node, marker.id))
+                let mut nodes = change.content.iter();
+                nodes.any(|node| has_comment_reference(node, marker.id))
             }
             _ => false,
         })
@@ -1469,6 +1470,16 @@ fn serialize_tracked_change(
         "moveTo" => ("w:moveTo", false),
         _ => return Ok(String::new()),
     };
+    // A content control keeps the change around an equation, which is how it is read back there.
+    if matches!(element, "w:ins" | "w:del")
+        && !context.in_control
+        && change
+            .content
+            .iter()
+            .any(|item| matches!(item, InlineNode::Math(_)))
+    {
+        return serialize_change_beside_equations(change, context);
+    }
     let within = Within {
         revision: true,
         ..Within::of(context)
@@ -1522,10 +1533,7 @@ fn serialize_tracked_change(
                     context.deletion = false;
                     result?
                 }
-                InlineNode::Math(_) | InlineNode::Tracked(_) => {
-                    serialize_inline_node(item, context)?
-                }
-                _ => return Ok(()),
+                _ => serialize_inline_node(item, context)?,
             };
             append_generated(&mut writer, &xml);
             Ok::<_, ParseError>(())
@@ -1539,6 +1547,50 @@ fn serialize_tracked_change(
     }
     writer.end_element();
     Ok(prefixed(before, writer.finish()))
+}
+
+/// `change` in parts: each equation with the change inside it, and what stands between them. An
+/// equation that cannot take the change stands in it whole.
+fn serialize_change_beside_equations(
+    change: &TrackedInline,
+    context: &mut SerializerContext,
+) -> Result<String, ParseError> {
+    let part = |content: &[InlineNode], context: &mut SerializerContext| {
+        let (node_type, info) = (change.node_type.clone(), change.info.clone());
+        let content = content.to_vec();
+        serialize_tracked_change(
+            &TrackedInline {
+                node_type,
+                info,
+                content,
+            },
+            context,
+        )
+    };
+    // No direction scope may be open where the tags of the change are taken.
+    let mut output = context.direction.unscoped(false);
+    let empty = part(&[], context)?;
+    let (open, close) = empty.split_at(empty.rfind("</").unwrap_or(empty.len()));
+    let mut from = 0;
+    for (at, item) in change.content.iter().enumerate() {
+        let InlineNode::Math(math) = item else {
+            continue;
+        };
+        if from < at {
+            output.push_str(&part(&change.content[from..at], context)?);
+        }
+        from = at + 1;
+        let equation = serialize_math(math)?;
+        match super::tracked_equation::tracked(&equation, open, close) {
+            Some(equation) => output.push_str(&equation),
+            None if equation.is_empty() => {}
+            None => output.extend([open, &equation, close]),
+        }
+    }
+    if from < change.content.len() {
+        output.push_str(&part(&change.content[from..], context)?);
+    }
+    Ok(output)
 }
 
 fn serialize_range_start(marker: &RangeStart) -> Result<String, ParseError> {
