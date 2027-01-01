@@ -101,7 +101,7 @@ function splitRowWorker(direction: 'up' | 'down', queryEngine?: RustDisplayListQ
   const dependencies = {
     resolveReservations, validReservationsPayload, CANVAS_PAGE_GAP_PX, canvasPageStack, offscreenDpr: 1, offscreenZoom: 1,
     caretAtEdge, cellSelectionHeadPosition,
-    sessionFonts: null, ResidentSessionFonts, scope: {}, proposals: null, resetResidentObjectHandles() {},
+    sessionFonts: null, ResidentSessionFonts, scope: {}, proposals: null,
     createProposalRegistry: () => ({ snapshot: () => ({ previewVersion: 0, proposals: [] }) }),
     session: {
       proposalEngine: { version: () => '0' }, selection: () => ({ anchor: focus, head: focus }),

@@ -164,7 +164,6 @@
       "cellSelectionRequired": "Selecteer eerst cellen.",
       "imageSelectionRequired": "Selecteer eerst een afbeelding.",
       "unsupportedSelection": "Niet beschikbaar wanneer een grafiek of afbeelding is geselecteerd.",
-      "imageTooLarge": "De afbeelding is groter dan 8 MB.",
       "imageUnsupported": "Deze afbeelding kan niet worden ingevoegd.",
       "multipleCellsRequired": "Selecteer meer dan één cel.",
       "multipleColumnsRequired": "Selecteer meer dan één kolom.",

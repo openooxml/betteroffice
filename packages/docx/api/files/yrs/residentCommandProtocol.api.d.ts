@@ -681,9 +681,20 @@ export interface DocxCommandPayloads {
 }
 export type DocxCommandKind = keyof DocxCommandPayloads;
 export type DocxCommandPayload = DocxCommandPayloads[DocxCommandKind];
-export type DocxCommandEnvelope = CommandEnvelope<DocxCommandPayload>;
+/** What a command a lost worker accepted met there, for the worker that plays it again. */
+interface DocxCommandAgain {
+    again?: {
+        /** Where a click or an arrow key put the caret: the page may be laid out otherwise now. */
+        landed?: DocxCommandSelection;
+        /** It began an undo step, for the time that had passed. */
+        newStep?: boolean;
+        /** The document was saved right before it. */
+        saved?: boolean;
+    };
+}
+export type DocxCommandEnvelope = CommandEnvelope<DocxCommandPayload> & DocxCommandAgain;
 export type DocxCommandIntent = {
-    [K in DocxCommandKind]: CommandEnvelope<DocxCommandPayloads[K]> & {
+    [K in DocxCommandKind]: CommandEnvelope<DocxCommandPayloads[K]> & DocxCommandAgain & {
         kind: K;
     };
 }[DocxCommandKind];
@@ -721,7 +732,14 @@ export interface DocxCommandFramePayload {
 export type DocxCommandFrame = FrameEnvelope<DocxCommandFramePayload>;
 export type DocxCommandAck = CommandAck<DocxCommandSelection | null, DocxEditState, DocxCommandFramePayload> & {
     echoContext?: DocxCommandEchoContext;
+    end?: DocxCommandEnd;
 };
+/** How far this worker is behind a command: how much it has written, its undo steps, and the saves so far that wrote into the document. */
+interface DocxCommandEnd {
+    written: number;
+    steps: number;
+    saves?: number;
+}
 export type DocxCommandApplyResult = ApplyResult<DocxCommandSelection | null, DocxEditState> & {
     cause?: 'remote';
 };
@@ -763,6 +781,10 @@ export interface DocxCommandInitRequest {
     throughSeq?: number;
     refusedSeqs?: readonly number[];
     replayAppliedSeqs?: readonly number[];
+    /** Commands the lost worker accepted without a change. */
+    replayNoopSeqs?: readonly number[];
+    /** The document version the lost worker gave out last. */
+    lostVersion?: string;
     recoveryState?: DocxCommandRecoveryState;
     readOnly: boolean;
     selection?: DocxCommandSelection | null;
@@ -826,6 +848,7 @@ export interface DocxCommandHooks {
     }): DocxCommandFrame | TransferResult<DocxCommandFrame> | Promise<DocxCommandFrame | TransferResult<DocxCommandFrame>>;
     snapshot(): Uint8Array | Promise<Uint8Array>;
     recoveryState?(): Omit<DocxCommandRecoveryState, 'selections'>;
+    end?(): DocxCommandEnd;
 }
 /** @internal Worker-owned layout access for ordered selection resolution. */
 export interface DocxCommandHooksEnvironment {
@@ -846,7 +869,7 @@ export interface DocxCommandHooksEnvironment {
         reservations?: DocxResolvedReservations;
     }, set?: DocxFrameReservations | null): void;
 }
-export type DocxCommandHooksFactory = (engine: ResidentEngineSession, init: DocxCommandInitRequest, environment?: DocxCommandHooksEnvironment) => Pick<DocxCommandHooks, 'preflight' | 'apply' | 'selection' | 'editState' | 'recoveryState'> & {
+export type DocxCommandHooksFactory = (engine: ResidentEngineSession, init: DocxCommandInitRequest, environment?: DocxCommandHooksEnvironment) => Pick<DocxCommandHooks, 'preflight' | 'apply' | 'selection' | 'editState' | 'recoveryState' | 'end'> & {
     /** Runs after the collaboration wrap applies a remote merge at `context.currentVersion`. */
     afterRemoteMerge?(context: DocxCommandApplyContext): {
         cause: 'remote';
@@ -932,6 +955,11 @@ export interface DocxWorkerCommandState {
         version: string;
         storedMarks: DocxStoredMarks | null;
     } | null;
+    /** The version a lost worker gave out last, and the one this worker had when it had played all that one accepted. */
+    lost?: {
+        version: string;
+        here?: string;
+    };
 }
 /** Sticky positions of the first and last characters one typing command wrote, and of the caret it left. */
 export interface DocxTypedText {
@@ -953,3 +981,4 @@ export type ResolvedDocxCommandSelection = {
     ok: false;
     reason: string;
 };
+export {};

@@ -123,6 +123,8 @@ interface Options extends Pick<DocxEditorProps, 'i18n' | 'theme' | 'mode' | 'rea
   openTableProperties?(initialProps: TableProperties, apply: (props: TableProperties, change?: TableSizeChange) => Promise<DocxCommandResult>, sizes: TableSizes): void;
   /** A size command, or a change applied in Table properties, was refused and changed nothing. */
   onTableChangeRefused?(): void;
+  /** The worker refused a break that would move the end of a section. */
+  onSectionEndRefused?(): void;
 }
 
 const resetMissingPackReportKey = Symbol.for('betteroffice.docx.reset-missing-pack-report');
@@ -792,7 +794,10 @@ export function createPeerlessShellController(initial: Options) {
         return format({ kind: 'formatRange', payload: { delta: { highlight: color && color !== 'none' ? color : null } } });
       }
       if (id === 'insertFootnote' || id === 'deleteFootnote') return submit({ kind: id, payload: {} });
-      if (id === 'insertPageBreak') return submit({ kind: 'insertPageBreak', payload: {} });
+      if (id === 'insertPageBreak') return submit({ kind: 'insertPageBreak', payload: {} }).then((result) => {
+        if (!result.ok && result.failure.message === 'unsupported-section-end') options.onSectionEndRefused?.();
+        return result;
+      });
       if (id === 'insertSectionBreakNextPage' || id === 'insertSectionBreakContinuous') {
         return submit({ kind: 'insertSectionBreak', payload: { type: id === 'insertSectionBreakNextPage' ? 'nextPage' : 'continuous' } });
       }

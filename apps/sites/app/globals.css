@@ -1,10 +1,10 @@
 @import "tailwindcss";
-@import "../../shared/site-tokens.css";
-@import "../../shared/site/base.css";
-@import "../../shared/site/post.css";
+@import "../../../shared/site-tokens.css";
+@import "../../../shared/site/base.css";
+@import "../../../shared/site/post.css";
 
-@source "../../shared/site";
-@source "../../shared/editor-demo";
+@source "../../../shared/site";
+@source "../../../shared/editor-demo";
 
 /* Arial close to the size of Geist, so that the page hardly moves when the web font arrives. */
 @font-face {

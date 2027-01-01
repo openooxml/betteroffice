@@ -612,6 +612,7 @@
     "failedToLoad": "No se pudo abrir este documento",
     "failedToLoadDescription": "Es posible que el archivo esté dañado o que use algo que este editor aún no puede leer.",
     "recoveryFailedDescription": "El editor se detuvo y no pudo recuperar los últimos cambios. El archivo no está dañado.",
+    "changesNotRestored": "El editor se ha reiniciado. No se han podido recuperar algunos de los últimos cambios.",
     "failedToLoadDamaged": "El archivo está dañado o no es un documento de Word completo.",
     "failedToLoadUnsupported": "Este documento usa algo que este editor aún no puede leer.",
     "editorUnavailable": "No se pudo cargar el editor",

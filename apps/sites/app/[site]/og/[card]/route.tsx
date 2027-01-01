@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
-import { ogCard } from "../../../../../shared/site/og-card";
+import { ogCard } from "../../../../../../shared/site/og-card";
 import { cardName } from "@/lib/metadata";
 import { SITES, findSite } from "@/lib/sites";
 

@@ -612,6 +612,7 @@
     "failedToLoad": "Dokumentet kunne ikke åbnes",
     "failedToLoadDescription": "Filen kan være beskadiget, eller den bruger noget, som denne editor endnu ikke kan læse.",
     "recoveryFailedDescription": "Editoren stoppede og kunne ikke gendanne dine seneste ændringer. Selve filen er ikke beskadiget.",
+    "changesNotRestored": "Editoren er genstartet. Nogle af dine seneste ændringer kunne ikke gendannes.",
     "failedToLoadDamaged": "Filen er beskadiget eller er ikke et komplet Word-dokument.",
     "failedToLoadUnsupported": "Dokumentet bruger noget, som denne editor endnu ikke kan læse.",
     "editorUnavailable": "Editoren kunne ikke indlæses",

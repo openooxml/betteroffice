@@ -612,6 +612,7 @@
     "failedToLoad": "Gagal Memuat Dokumen",
     "failedToLoadDescription": "Berkas mungkin rusak, atau menggunakan sesuatu yang belum dapat dibaca editor ini.",
     "recoveryFailedDescription": "Editor berhenti dan tidak dapat memulihkan perubahan terakhir Anda. Berkasnya tidak rusak.",
+    "changesNotRestored": "Editor dimulai ulang. Beberapa perubahan terakhir Anda tidak dapat dipulihkan.",
     "failedToLoadDamaged": "File rusak atau bukan dokumen Word yang lengkap.",
     "failedToLoadUnsupported": "Dokumen ini menggunakan sesuatu yang belum dapat dibaca editor ini.",
     "editorUnavailable": "Editor tidak dapat dimuat",

@@ -822,6 +822,246 @@ describe('what a document others can have open leaves out of a tracked change', 
     });
   }
 
+  const FIELDS: Record<string, (deleted: boolean) => string> = {
+    'a page number': deleted => `${BEGIN}${run(deleted ? '<w:delInstrText xml:space="preserve"> PAGE </w:delInstrText>' : '<w:instrText xml:space="preserve"> PAGE </w:instrText>')}${SEPARATE}${(deleted ? dt : t)('12')}${END}`,
+    'an equation': () => MATH,
+    'a simple field': deleted => `<w:fldSimple w:instr=" DATE ">${(deleted ? dt : t)('May')}</w:fldSimple>`,
+  };
+  const inParts = (names: Record<string, string>, body: string) => new Uint8Array(rezipPartsToArrayBuffer(new Map([
+    ...Object.entries(unzipContainer(docxOf(documentXml(body)))).filter(([name]) => !(name in names) && name !== '[Content_Types].xml' && name !== 'word/_rels/document.xml.rels'),
+    ['[Content_Types].xml', toBytes(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${OFFICE_DOC}.wordprocessingml.document.main+xml"/>${Object.keys(names).map(name => `<Override PartName="/${name}" ContentType="${OFFICE_DOC}.wordprocessingml.${name.includes('header') ? 'header' : 'footnotes'}+xml"/>`).join('')}</Types>`)],
+    ['word/_rels/document.xml.rels', toBytes(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${Object.keys(names).map(name => `<Relationship Id="rId5" Type="${R}/${name.includes('header') ? 'header' : 'footnotes'}" Target="${name.slice(5)}"/>`).join('')}</Relationships>`)],
+    ...Object.entries(names).map(([name, xml]) => [name, toBytes(xml)] as [string, Uint8Array]),
+  ])));
+  const PLACES: Record<string, { name: string; file: (lines: string) => Uint8Array }> = {
+    'the text': { name: 'word/document.xml', file: lines => docx(lines) },
+    'a cell': { name: 'word/document.xml', file: lines => docx(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${lines}</w:tc></w:tr></w:tbl>${MORE}`) },
+    'a header': { name: 'word/header1.xml', file: lines => inParts({ 'word/header1.xml': `<w:hdr ${NAMESPACES}>${lines}</w:hdr>` }, `<w:p w14:paraId="1A2B3C90"><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rId5"/></w:sectPr></w:pPr>${t('Body')}</w:p>${MORE}`) },
+    'a footnote': { name: 'word/footnotes.xml', file: lines => inParts({ 'word/footnotes.xml': `<w:footnotes ${NAMESPACES}><w:footnote w:id="2">${lines}</w:footnote></w:footnotes>` }, `<w:p w14:paraId="1A2B3C90">${t('Body')}${run('<w:footnoteReference w:id="2"/>')}</w:p>`) },
+  };
+  const LINE = 'w14:paraId="1A2B3C08"';
+  /** Word gives the mark and what stands in the line a number each. */
+  const markOf = (change: Change) => open(change).replace(`w:id="${change.id}"`, `w:id="9${change.id}"`).replace('>', '/>');
+  const suggestedLine = (change: Change, inner: string) =>
+    `<w:p ${LINE}><w:pPr><w:jc w:val="center"/><w:rPr>${markOf(change)}</w:rPr></w:pPr>${tracked(change, inner)}</w:p>`;
+  const decideAll = (session: YrsSession, how: 'acceptChange' | 'rejectChange') => {
+    for (let next = session.listRevisions()[0]; next; next = session.listRevisions()[0]) session[how]({ revisionId: next.revisionId });
+  };
+  /** Somebody who joins `session` later, with the file it was opened from. */
+  const joined = async (bytes: Uint8Array, session: YrsSession) => {
+    const late = await createYrsSession({ clientId: (clientId += 1) });
+    sessions.push(late);
+    late.openDocx(bytes, false);
+    late.loadState(session.encodeState());
+    return late;
+  };
+  for (const [place, { name, file }] of Object.entries(PLACES)) {
+    for (const [held, field] of Object.entries(FIELDS)) {
+      for (const change of [INS, DEL]) {
+        for (const how of ['acceptChange', 'rejectChange'] as const) {
+          for (const only of place === 'the text' ? [false] : [false, true]) {
+            const goes = (change === INS) === (how === 'rejectChange');
+            it(`${how === 'acceptChange' ? 'accepting' : 'rejecting'} the ${change.kind} of ${only ? 'the only' : 'the last'} line of ${place} ${goes ? 'takes' : 'leaves'} ${held} in it`, async () => {
+              const last = suggestedLine(change, field(change === DEL));
+              const bytes = file(`${only ? '' : `<w:p w14:paraId="1A2B3C07">${t('One')}</w:p>`}${last}`);
+              const session = await opened(bytes);
+              expect(part(await save(session), name)).toContain(last);
+              decideAll(session, how);
+              expect(session.listRevisions()).toHaveLength(0);
+              for (const from of [session, await joined(bytes, session)]) {
+                const xml = part(await save(from), name);
+                expect(count(xml, /<w:jc w:val="center"\/>/g)).toBe(1);
+                expect(xml.includes(field(change === DEL))).toBe(!goes);
+                if (goes) expect(count(xml, /<w:(?:ins|del|delText|delInstrText)\b/g)).toBe(0);
+              }
+            });
+          }
+        }
+      }
+    }
+  }
+
+  for (const change of [INS, DEL]) {
+    for (const how of ['acceptChange', 'rejectChange'] as const) {
+      it(`${how === 'acceptChange' ? 'accepting' : 'rejecting'} only the mark of a last line leaves the ${change.kind} of its words and their field open`, async () => {
+        const held = tracked(change, `${(change === DEL ? dt : t)('see ')}${FIELDS['a page number']!(change === DEL)}`);
+        const mark = { ...change, id: '49', author: 'Lin' };
+        const line = suggestedLine(change, '').replace(markOf(change), open(mark as unknown as Change).replace('>', '/>')).replace(tracked(change, ''), held);
+        const session = await opened(docx(`${MORE}${line}`));
+        const own = session.listRevisions().find(({ author }) => author === 'Lin')!;
+        session[how]({ revisionId: own.revisionId });
+        expect(session.listRevisions()).toHaveLength(1);
+        expect(await documentOf(session)).toContain(held);
+      });
+    }
+  }
+
+  const at = (offset: number) => ({ story: 'body', paraId: '1A2B3C08', offset });
+  const acceptedEnter = (session: YrsSession, offset: number) => {
+    const known = new Set(session.listRevisions().map(({ revisionId }) => revisionId));
+    session.splitParagraph(at(offset), SUGGESTER);
+    session.acceptChange({ revisionId: session.listRevisions().find(({ revisionId }) => !known.has(revisionId))!.revisionId });
+  };
+  /** `|` a page break behind the line. */
+  const EVERY = ['Four', 'Four|', '', '|'];
+  const UNDECIDED: Array<[string, (session: YrsSession, width: number) => void, string[]]> = [
+    ['a letter typed', session => session.insertText(at(0), 'X'), EVERY],
+    ['Enter at its start', session => session.splitParagraph(at(0)), ['Four', 'Four|', '']],
+    ['Enter in its words', (session, width) => session.splitParagraph(at(width / 2)), ['Four', 'Four|']],
+    ['Enter at its end', (session, width) => session.splitParagraph(at(width)), ['Four', '']],
+    ['a suggested Enter in its words', (session, width) => session.splitParagraph(at(width / 2), SUGGESTER), ['Four', 'Four|']],
+    ['a suggested Enter in its words, accepted', (session, width) => acceptedEnter(session, width / 2), ['Four', 'Four|']],
+    ['a suggested Enter at its end', (session, width) => session.splitParagraph(at(width), SUGGESTER), EVERY],
+    ['a suggested Enter at its end, accepted', (session, width) => acceptedEnter(session, width), EVERY],
+    ['another date on its change', session => session.setParagraphAttr('1A2B3C08', 'pPrIns', { revisionId: 941, author: 'Grace', date: '2025-03-04T05:07:07Z' }), EVERY],
+    ['joined to the line ahead of it', session => session.mergeParagraphs('body', '1A2B3C23'), ['Four|']],
+  ];
+  for (const [name, edit, last] of UNDECIDED) {
+    for (const line of last) {
+      it(`a last line nobody decided keeps what stands in it: ${name}, "${line}"`, async () => {
+        const [words, behind] = line.split('|') as [string, string | undefined];
+        const field = FIELDS['a page number']!(false);
+        const drawn = suggestedLine(INS, field).replace('</w:pPr>', `</w:pPr>${words && t(words)}`);
+        const session = await opened(docx(`${MORE}${behind === undefined ? drawn : drawn.replace(/<\/w:p>$/, `${run('<w:br w:type="page"/>')}</w:p>`)}`));
+        edit(session, words.length);
+        expect(await documentOf(session)).toContain(tracked(INS, field));
+      });
+    }
+  }
+
+  const LAST = suggestedLine(INS, FIELDS['a page number']!(false));
+  const GRACES = tracked(INS, FIELDS['a page number']!(false));
+
+  it('undo brings a rejected last line back as it was, and redo takes it again', async () => {
+    const session = await opened(docx(`${MORE}${LAST}`));
+    session.beginUndoCapture();
+    session.addUndoBoundary();
+    decideAll(session, 'rejectChange');
+    session.addUndoBoundary();
+    const gone = await documentOf(session);
+    expect(gone).not.toContain('PAGE');
+    session.undo();
+    expect(session.listRevisions()).toHaveLength(1);
+    expect(await documentOf(session)).toContain(LAST);
+    session.redo();
+    expect(await documentOf(session)).toBe(gone);
+  });
+
+  it('a rejected last line keeps its name, its caret and what is typed in it', async () => {
+    const session = await opened(docx(`${MORE}${LAST}`));
+    const names = session.paragraphs('body').map(({ paraId }) => paraId);
+    session.setSelection(at(0));
+    decideAll(session, 'rejectChange');
+    expect(session.paragraphs('body').map(({ paraId }) => paraId)).toEqual(names);
+    expect(session.selection()?.head).toMatchObject({ paraId: '1A2B3C08', offset: 0 });
+    session.insertText(at(0), 'X');
+    expect(lines(await documentOf(session))).toEqual(['More', 'More', 'More', 'X']);
+  });
+
+  it('two who reject a last line at once and one who types in it end with one line', async () => {
+    const bytes = docx(`${MORE}${LAST}`);
+    const first = await opened(bytes);
+    const people = [first, await joined(bytes, first), await joined(bytes, first)];
+    decideAll(people[0]!, 'rejectChange');
+    decideAll(people[1]!, 'rejectChange');
+    people[2]!.insertText(at(0), 'X');
+    const updates = people.map(from => people.map(to => from.encodeStateAsUpdate(to.encodeStateVector())));
+    updates.forEach((from, own) => from.forEach((update, to) => { if (own !== to) people[to]!.applyUpdate(update); }));
+    for (const person of people) expect(lines(await documentOf(person))).toEqual(['More', 'More', 'More', 'X']);
+  });
+
+  it('what somebody else suggested stays open in a rejected last line', async () => {
+    const adas = GRACES.replace('w:id="41"', 'w:id="46"').replace('Grace', 'Ada');
+    for (const inner of [adas, `${GRACES}${adas}`, link(`${GRACES}${adas}`)]) {
+      const session = await opened(docx(`${MORE}${LAST.replace(GRACES, inner)}`));
+      decideAll(session, 'rejectChange');
+      const xml = await documentOf(session);
+      expect(xml).toContain('w:author="Ada"');
+      expect(count(xml, / PAGE /g)).toBe(inner.startsWith('<w:hyperlink') ? 2 : 1);
+    }
+  });
+
+  it('only the change the file has on the mark of a last line takes along what it does not show', async () => {
+    const undated = (xml: string) => xml.replaceAll(` w:date="${INS.date}"`, '');
+    const elsewhere = `<w:p w14:paraId="1A2B3C31">${tracked(INS, t('seen'))}</w:p>`;
+    const struck = LAST.replace('</w:rPr></w:pPr>', '<w:del w:id="77" w:author="Ada" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>');
+    const cases: Array<[string, string, ((session: YrsSession) => void)?]> = [
+      ['two changes without a time', `${MORE}${undated(LAST)}`],
+      ['two changes with an empty time', `${MORE}${LAST.replaceAll(INS.date, '')}`],
+      ['the number of the field shown in another line', `${MORE}${elsewhere}${LAST}`],
+      ['the same, written another way', `${MORE}${elsewhere.replace('w:id="41"', "\n  w:id = '41'")}${LAST}`],
+      ['a range somebody else put around its result', `${MORE}${LAST.replace(t('12'), `<w:customXmlInsRangeStart w:id="78" w:author="Ada" w:date="2026-01-01T00:00:00Z"/>${t('12')}<w:customXmlInsRangeEnd w:id="78"/>`)}`],
+      ['a format somebody else suggested in the field', `${MORE}${LAST.replace(t('12'), run('<w:rPr><w:b/><w:rPrChange w:id="78" w:author="Ada" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange></w:rPr><w:t xml:space="preserve">12</w:t>'))}`],
+      ['a mark that is struck too', `${MORE}${struck}`],
+      ['a bookmark beside it in a link', `${MORE}${LAST.replace(GRACES, link(`<w:bookmarkStart w:id="8" w:name="b"/><w:bookmarkEnd w:id="8"/>${GRACES}`))}`],
+      ['the change of a program in place of it', `${MORE}${LAST}`, session => session.setParagraphAttr('1A2B3C08', 'pPrIns', { revisionId: 49, author: 'Ada', date: '2026-01-01T00:00:00Z' })],
+      ['the change of a program over it', `${MORE}${LAST}`, session => session.setParagraphAttr('1A2B3C08', 'pPrIns', { revisionId: 941, author: 'Grace', date: INS.date, info: { id: 49, author: 'Ada', date: '2026-01-01T00:00:00Z' } })],
+    ];
+    for (const [name, lines, before] of cases) {
+      const session = await opened(docx(lines));
+      before?.(session);
+      const marks = session.listRevisions().filter(({ kind }) => String(kind).startsWith('pPr'));
+      expect(marks.length, name).toBeGreaterThan(0);
+      for (const { revisionId, kind } of marks) session[String(kind) === 'pPrDel' ? 'acceptChange' : 'rejectChange']({ revisionId });
+      const xml = await documentOf(session);
+      expect(xml.includes(' PAGE '), name).toBe(true);
+      if (name.includes('bookmark')) expect(xml).toContain('w:name="b"');
+    }
+  });
+
+  it('a rejected last line keeps a field whose number is that of a change in any other part', async () => {
+    const { name, file } = PLACES['a header']!;
+    const first = `<w:p w14:paraId="1A2B3C07">${t('One')}</w:p>`;
+    const root = (tag: string, inner: string) => `<w:${tag} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${inner}</w:${tag}>`;
+    const block = (inner: string) => root('glossaryDocument', `<w:docParts><w:docPart><w:docPartBody><w:p>${inner}</w:p></w:docPartBody></w:docPart></w:docParts>`);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    const others: Array<[string, (xml: string) => string | Uint8Array, boolean, string?]> = [
+      ['word/document.xml', xml => xml.replace(t('Body'), `${t('Body')}${tracked(INS, t('seen'))}`), true],
+      ['word/document.xml', xml => xml.replace(t('Body'), `${t('Body')}${t('seen')}`), false],
+      ['word/glossary/document.xml', () => block(tracked(INS, t('seen'))), true],
+      ['word/glossary/document.xml', () => block(t('seen')), false],
+      ['word/glossary/document.xml', () => block(tracked(INS, t('seen'))).slice(0, -3), true],
+      ['word/glossary/document.xml', () => block(tracked(INS, t('seen'))).replaceAll('w:', 'x:').replace('xmlns:w', 'xmlns:x'), true],
+      ['word/glossary/document.xml', () => block(tracked(INS, t('seen')).replace('<w:ins ', '<w:ins xmlns:id="urn:x" ')), true],
+      ['word/glossary/document.dat', () => block(tracked(INS, t('seen'))), true, 'application/xml; charset=UTF-8'],
+      ['word/glossary/document.dat', () => block(t('seen')), false, 'application/xml; charset=UTF-8'],
+      ['word/glossary/document.dat', () => block(t('seen')), true],
+      ['word/media/image1.svg', () => new Uint8Array(new Uint16Array([0xfeff, ...[...svg].map(letter => letter.charCodeAt(0))]).buffer), false, 'image/svg+xml'],
+      ['word/comments.xml', () => root('comments', `<w:comment w:id="41" w:author="Ada"><w:p>${t('seen')}</w:p></w:comment>`), false],
+    ];
+    for (const [other, write, stays, type] of others) {
+      const parts = unzipContainer(file(`${first}${LAST}`));
+      const before = parts[other] ? new TextDecoder().decode(parts[other]) : '';
+      const xml = write(before);
+      expect(xml).not.toBe(before);
+      const TYPES = '[Content_Types].xml';
+      const types = new TextDecoder().decode(parts[TYPES]);
+      const typed = type ? types.replace('</Types>', `<Override PartName="/${other}" ContentType="${type}"/></Types>`) : types;
+      expect(typed !== types).toBe(Boolean(type));
+      const written = { ...parts, [TYPES]: toBytes(typed), [other]: typeof xml === 'string' ? toBytes(xml) : xml };
+      const session = await opened(new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(written)))));
+      const mark = session.listRevisions().find(({ kind }) => String(kind) === 'pPrIns')!;
+      session.rejectChange({ revisionId: mark.revisionId });
+      expect(part(await save(session), name).includes(' PAGE '), `${other}: ${xml}`).toBe(stays);
+    }
+  });
+
+  it('an accepted last line whose double id was repaired keeps what stands in it', async () => {
+    const session = await opened(docx(`<w:p w14:paraId="1A2B3C08">${t('One')}</w:p>${MORE}${LAST}`));
+    session.persistParagraphIds();
+    decideAll(session, 'acceptChange');
+    const xml = await documentOf(session);
+    const last = xml.slice(xml.lastIndexOf('<w:p '));
+    expect(last).not.toContain('1A2B3C08');
+    expect(last).toContain('PAGE');
+  });
+
+  it('a file without paragraph ids keeps what stands in a decided last line', async () => {
+    const session = await opened(docx(`${MORE}${LAST}`.replaceAll(/ w14:paraId="[^"]*"/g, '')));
+    decideAll(session, 'rejectChange');
+    expect(await documentOf(session)).toContain('PAGE');
+  });
+
   for (const alone of readFieldsInChanges ? [false, true] : [false]) {
     it(`an inserted table of contents stays one when a table elsewhere is changed, ${alone ? 'one person alone' : 'shared'}`, async () => {
       const [begin, separate, end] = ['begin', 'separate', 'end'].map(kind => run(`<w:fldChar w:fldCharType="${kind}"/>`));
