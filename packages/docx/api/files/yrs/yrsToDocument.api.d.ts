@@ -60,6 +60,10 @@ export declare function projectedSessionKey(paragraph: Paragraph): string | unde
  * projection the next one reuses. @internal
  */
 export declare function ownProjectedParagraphs(blocks: readonly BlockContent[]): BlockContent[];
+type BlockBreakKind = 'page' | 'column';
+type FlowToken = BlockBreakKind | 'visible';
+/** The page and column breaks of `content` and what stands between them, in order. @internal */
+export declare function flowTokens(content: readonly ParagraphContent[], tokens?: FlowToken[]): FlowToken[];
 /** Stories a committed op touched; `all` invalidates the whole session. */
 export declare function noteYrsStoriesDirty(session: YrsSession, stories: 'all' | string | Iterable<string>): void;
 /**
