@@ -793,6 +793,34 @@ fn only_edited_pictures_widen_the_default_image_frame() {
 }
 
 #[test]
+fn the_default_image_frame_takes_in_the_corners_of_a_turned_picture() {
+    let sheet = SheetId(0);
+    let frame = |rotation: &str| {
+        let bytes = edit_part(&picture_file(), "xl/drawings/drawing1.xml", |xml| {
+            xml.replace("<a:xfrm>", &format!("<a:xfrm rot=\"{rotation}\">"))
+        });
+        let mut book = Workbook::open(&bytes).unwrap();
+        let id = book.pictures(sheet).unwrap()[0].0.clone();
+        book.move_picture(
+            sheet,
+            &id,
+            2_000.0,
+            1_500.0,
+            options(),
+            ProtectedSheets::Refuse,
+        )
+        .unwrap();
+        let image = book.render_sheet(sheet, &RenderOptions::default()).unwrap();
+        (image.width, image.height)
+    };
+    let (flat, turned) = (frame("10800000"), frame("2400000"));
+    assert!(
+        turned.0 > flat.0 && turned.1 > flat.1,
+        "{flat:?} {turned:?}"
+    );
+}
+
+#[test]
 fn recovery_refuses_a_description_no_file_can_hold() {
     let mut book = Workbook::open(&workbook_bytes()).unwrap();
     book.apply_ops(vec![add(SheetId(0), "logo")], options())

@@ -159,6 +159,42 @@ fn manual_row_and_column_breaks_split_at_the_authored_tracks() {
     assert_pages(&actual, &["A1:A2", "A3:A4", "B1:D2", "B3:D4"], None, None);
 }
 
+/// Excel 16.118 prints the same rows of these pictures: to the seventh, and to the ninth where the
+/// corner of one turned by 30 degrees ends.
+#[test]
+fn a_turned_picture_is_printed_as_far_as_its_corner() {
+    const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const DRAWINGML: &str = "http://schemas.openxmlformats.org/drawingml/2006";
+    let last_row = |rotation: u32| {
+        let settings = format!("{LETTER_MARGINS}<drawing xmlns:r='{OFFICE}' r:id='d'/>");
+        let mut parts = fixture(&[10], &[15], None, None, "", &settings);
+        let marker = |col, row| {
+            format!(
+                "<xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff>"
+            )
+        };
+        let drawing = format!(
+            "<xdr:wsDr xmlns:xdr='{DRAWINGML}/spreadsheetDrawing' xmlns:a='{DRAWINGML}/main'><xdr:twoCellAnchor><xdr:from>{}</xdr:from><xdr:to>{}</xdr:to><xdr:pic><xdr:spPr><a:xfrm rot='{rotation}'/></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>",
+            marker(2, 4),
+            marker(4, 7)
+        );
+        let relationship = format!(
+            "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='d' Type='{OFFICE}/drawing' Target='../drawings/drawing1.xml'/></Relationships>"
+        );
+        let added = [
+            ("xl/drawings/drawing1.xml", drawing),
+            ("xl/worksheets/_rels/sheet1.xml.rels", relationship),
+        ];
+        parts.extend(added.map(|(path, xml)| (path.to_owned(), xml.into_bytes())));
+        let parsed = parse_workbook_with_package(&parts).unwrap();
+        let sheet = &parsed.workbook.sheets[0];
+        let ranges = worksheet_print_ranges(&parsed.package, 0, sheet, &geometry(&parsed)).unwrap();
+        ranges.print_area[0].end.row + 1
+    };
+    let degrees = [0, 30, 90].map(|degrees| last_row(degrees * 60_000));
+    assert_eq!(degrees, [7, 9, 7]);
+}
+
 #[test]
 fn defined_print_area_limits_the_body() {
     // The defined name selects B2:C3, whose 120 by 60 points fit on one Letter page.

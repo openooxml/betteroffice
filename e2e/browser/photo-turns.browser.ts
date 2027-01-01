@@ -50,7 +50,7 @@ for (const [editor, mode, query] of [
   ['docx', 'worker', '&peerless=1'], ['docx', 'page', '&peerless=0'], ['pptx', 'worker', ''], ['xlsx', 'worker', ''],
 ] as const) {
   test(`${editor} (${mode}): a photo of a file is turned by its box and never by its camera tag`, async ({ page }) => {
-    await open(page, editor, editor === 'xlsx' ? PHOTOS.filter(([, , rotation]) => !rotation) : PHOTOS, query);
+    await open(page, editor, PHOTOS, query);
   });
 }
 
