@@ -3149,7 +3149,28 @@
     ],
     "type": "object"
    }
+  },
+  "verify": {
+   "examples": [
+    {},
+    {
+     "structure": false
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "structure": {
+      "type": [
+       "boolean",
+       "null"
+      ]
+     }
+    },
+    "required": [],
+    "type": "object"
+   }
   }
  },
- "version": "b76e5eb3dae84100"
+ "version": "2cce5f4e11f9e349"
 }

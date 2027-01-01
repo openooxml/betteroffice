@@ -15,6 +15,7 @@
         { "op": "insertParagraphs", "target": { "story": "body", "paraId": "1A000003" }, "at": "end", "paragraphs": [{ "runs": [{ "text": "Draft of " }, { "text": "31 January", "marks": { "bold": true } }] }] }
       ] }
     ],
+    "verify": [{}, { "structure": false }],
     "accept": [{ "tracked": false }, { "tracked": true, "date": "2026-01-31T09:30:00Z" }],
     "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
     "outline": [{}, { "offset": 0, "limit": 20, "maxLevel": 2, "story": "body" }],
