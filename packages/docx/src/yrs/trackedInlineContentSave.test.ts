@@ -421,25 +421,30 @@ describe('a line break and a comment reference inside a tracked change', () => {
     }
   });
 
-  it('keeps only its text when its parts sit in separate insertions', async () => {
+  /** The marks and the letters of a saved line in order: `{` begins a field, `=` is its code, `|` separates it, `}` ends it. */
+  const inOrder = (xml: string) => body(xml).replace(/<w:fldChar w:fldCharType="(\w+)"[^>]*>/g, (_, kind: string) => ({ begin: '{', separate: '|', end: '}' })[kind]!)
+    .replace(/<w:instrText[^>]*>[^<]*<\/w:instrText>/g, '=').replace(/<[^>]*>/g, '');
+
+  it('keeps a field whose parts sit in separate insertions, and its text', async () => {
     const parts = [`${char('begin')}${run('<w:instrText> PAGE </w:instrText>')}${char('separate')}`, `${t('7')}${char('end')}`];
-    const xml = part(await typedAndSaved(docx(paragraph(parts.map(inner => tracked(INS, inner)).join(''))), 'X'), 'word/document.xml');
+    const source = docx(paragraph(parts.map(inner => tracked(INS, inner)).join('')));
+    const xml = part(await typedAndSaved(source, 'X'), 'word/document.xml');
     expect(render(body(xml))).toBe('XHead7 tail');
-    expect(codes(xml)).toEqual([]);
-    expect(count(xml, /<w:fldChar\b/g)).toBe(0);
+    expect(codes(xml)).toEqual(codes(part(source, 'word/document.xml')));
+    expect(inOrder(xml)).toStartWith('XHead{=|7} tail');
   });
 
-  it('keeps each field that ends in its insertion and the text of the others', async () => {
+  it('keeps each field, also one that ends in another insertion, and the text of each', async () => {
     const open = (code: string, result: string) => `${char('begin')}${run(`<w:instrText>${code}</w:instrText>`)}${char('separate')}${t(result)}`;
     const end = char('end');
-    for (const [parts, kept] of [
-      [[open('PAGE', '1'), `${end}${open('DATE', '2')}`, end], []],
-      [[`${open('PAGE', '1')}${end}${open('DATE', '2')}`, end], ['PAGE']],
-    ] as const) {
+    for (const parts of [
+      [open('PAGE', '1'), `${end}${open('DATE', '2')}`, end],
+      [`${open('PAGE', '1')}${end}${open('DATE', '2')}`, end],
+    ]) {
       const xml = part(await typedAndSaved(docx(paragraph(parts.map(inner => tracked(INS, inner)).join(''))), 'X'), 'word/document.xml');
       expect(render(body(xml))).toBe('XHead12 tail');
-      expect(codes(xml).filter(code => code.includes('instrText'))).toEqual(kept.map(code => `<w:instrText>${code}`));
-      expect(count(xml, /<w:fldChar\b/g)).toBe(kept.length * 3);
+      expect(codes(xml).filter(code => code.includes('instrText'))).toEqual(['PAGE', 'DATE'].map(code => `<w:instrText>${code}`));
+      expect(inOrder(xml)).toStartWith('XHead{=|1}{=|2} tail');
     }
   });
 
@@ -844,7 +849,7 @@ describe('what a document others can have open leaves out of a tracked change', 
   const second = (offset: number) => ({ story: 'body', paraId: '1A2B3C04', offset });
   const PARTED: Array<[string, string[], (session: YrsSession) => void, string[]]> = [
     ['a letter typed in front of it', ['{May} tail'], session => session.insertText(lineAt(0), 'X'), ['X{May} tail']],
-    ['a letter typed into what it shows', ['{May} tail'], session => session.insertText(lineAt(1), 'X'), ['MXay tail']],
+    ['a letter typed into what it shows', ['{May} tail'], session => session.insertText(lineAt(1), 'X'), ['{MXay} tail']],
     ['a letter of what it shows deleted', ['{May} tail'], session => remove(session, 0, 1), ['ay tail']],
     ['all it shows deleted', ['{May} tail'], session => remove(session, 0, 3), [' tail']],
     ['one of two in the line deleted', ['A{x}B{y}C'], session => remove(session, 1, 2), ['AB{y}C']],
@@ -1735,7 +1740,9 @@ describe('what a document others can have open leaves out of a tracked change', 
         else session.insertText(lineAt(offset), 'X');
         const xml = await documentOf(session);
         const code = [...xml.matchAll(/w:fldCharType="begin".*?w:fldCharType="separate"/gs)].map(([code]) => code);
-        expect(code, `${act} at ${offset}`).toHaveLength(shown && offset === 3 ? 0 : 1);
+        // Enter between the letters a field shows divides it; a letter typed there belongs to what it shows.
+        expect(code, `${act} at ${offset}`).toHaveLength(shown && offset === 3 && act === 'Enter' ? 0 : 1);
+        if (act === 'a letter') expect(xml.replace(/w:fldCharType="begin".*?w:fldCharType="separate"/gs, ''), `seen at ${offset}`).toMatch(/<w:t(?: [^>]*)?>[^<]*X/);
         expect(code.join(''), `${act} at ${offset}`).not.toMatch(/<w:t(?: [^>]*)?>[^<]|<\/w:p>/);
       }
     }

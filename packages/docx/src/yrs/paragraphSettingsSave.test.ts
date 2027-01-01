@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { readDocxContainer } from '../docx/zipContainer';
 import { preloadEditWasm } from '../wasm/edit';
 import { makeDocx } from './__fixtures__/structureKeptDocx';
-import { applyClipboardFragment, createYrsSession, saveYrsDocx, type YrsSession } from './index';
+import { applyClipboardFragment, createYrsSession, saveYrsDocx, type YrsParagraphAttrs, type YrsSession } from './index';
 
 const WASM = resolve(import.meta.dir, '../wasm/generated/edit/docx_edit_bg.wasm');
 const KINSOKU = '<w:kinsoku w:val="0"/>';
@@ -17,10 +17,11 @@ const line = (properties: string, content: string): string =>
   `<w:p><w:pPr>${properties}</w:pPr>${content}</w:p>`;
 const SUGGESTED_END = `<w:rPr>${change('ins', 3)}</w:rPr>`;
 
+const documentOf = (bytes: ArrayBuffer | Uint8Array): string => readDocxContainer(bytes as ArrayBuffer).text('word/document.xml') ?? '';
+
 /** Each line of the saved body: the names in its properties, `<` and `>` around an old state, and its text. */
 function lines(bytes: ArrayBuffer | Uint8Array): string[] {
-  const xml = readDocxContainer(bytes as ArrayBuffer).text('word/document.xml') ?? '';
-  return [...xml.matchAll(/<w:p(?: [^>]*)?>([\s\S]*?)<\/w:p>/g)].map(([, inner]) => {
+  return [...documentOf(bytes).matchAll(/<w:p(?: [^>]*)?>([\s\S]*?)<\/w:p>/g)].map(([, inner]) => {
     const own = /^<w:pPr>([\s\S]*)<\/w:pPr>/.exec(inner!)?.[1] ?? '';
     const names = [...own.replace(/<w:rPr>[\s\S]*?<\/w:rPr>/g, '').matchAll(/<(\/?)w:(\w+)/g)].flatMap(
       ([, end, name]) => (name === 'pPrChange' ? [end ? '>' : '<'] : end || name === 'pPr' ? [] : [name!])
@@ -100,6 +101,31 @@ describe('paragraph settings the editor does not know', () => {
       }
     });
   }
+
+  it('leave room for a first line that somebody sets beside an open change of them', async () => {
+    const indent = '<w:ind w:left="400" w:hanging="200"/>';
+    const own = async (source: string, attrs: YrsParagraphAttrs, accept: boolean) => {
+      const session = await createYrsSession({ clientId: 61003 });
+      try {
+        session.openDocx(makeDocx(source), true);
+        session.setParagraphAttrs(whole(session, 0, 0), attrs);
+        if (accept) decide('accept')(session);
+        const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+        return /<w:pPr>([\s\S]*?)<\/w:pPr>/.exec(documentOf(bytes).replace(/<w:pPrChange [\s\S]*?<\/w:pPrChange>/g, ''))?.[1];
+      } finally { session.destroy(); }
+    };
+    for (const before of ['<w:jc w:val="center"/>', `${indent}<w:jc w:val="center"/>`]) {
+      const [told, open] = ['', change('pPrChange', 5, '<w:pPr/>')].map(noted => line(`${before}${noted}`, run('ab')) + next);
+      for (const attrs of [
+        { indentFirstLine: 360, other: { hangingIndent: false } }, { indentFirstLine: 360, other: { hangingIndent: true } },
+        { indentFirstLine: 360 }, { indentFirstLine: null }, { indentFirstLine: null, other: { hangingIndent: null } },
+      ] satisfies YrsParagraphAttrs[]) {
+        const wanted = await own(told!, attrs, false);
+        expect(wanted!.includes('firstLine="360"') || wanted!.includes('hanging="360"')).toBe(attrs.indentFirstLine === 360);
+        for (const accept of [false, true]) expect(await own(open!, attrs, accept)).toBe(wanted);
+      }
+    }
+  });
 
   it('stay when a field code over several paragraphs makes the whole text be written', async () => {
     const mark = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;

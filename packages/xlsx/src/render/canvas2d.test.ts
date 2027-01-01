@@ -1,6 +1,7 @@
 import { describe, expect, it, spyOn } from 'bun:test';
 import fixture from '../../test-fixtures/path-backend-agreement.json';
 import type { DisplayList, GeometryPathCommand, ImageCmd, PatternType, TextCmd } from '../display-list/types';
+import { keepQuarterTurn } from '../../../../shared/cameraTag';
 import { paintDisplayList, type PaintOptions } from './canvas2d';
 import { PATTERN_MASKS } from './patterns';
 import wrapFixture from '../../../../crates/xlsx-render/tests/fixtures/text-wrap-agreement.json';
@@ -1154,6 +1155,25 @@ describe('Canvas2D images', () => {
     expect(sizes).toEqual([['a.png', { width: 160, height: 80 }], ['b.png', { width: 320, height: 160 }]]);
     expect(sized).toHaveLength(2);
     expect(paint((_assetId) => bitmap)).toEqual(sized);
+  });
+
+  it('turns a photo in a turned box by the box alone', () => {
+    const drawn: unknown[][] = [];
+    const context = {
+      setTransform() {}, clearRect() {}, beginPath() {}, clip() {}, rect() {}, save() {}, restore() {},
+      translate() {}, rotate() {}, scale() {}, transform: (...args: number[]) => { drawn.push(['transform', ...args]); },
+      drawImage: (...args: unknown[]) => { drawn.push(['drawImage', ...args.slice(5)]); },
+    };
+    const photo = keepQuarterTurn({ width: 200, height: 100 } as ImageBitmap, { orientation: 6, width: 200, height: 100 });
+    const paint = (turn: ImageCmd['turn']) => {
+      drawn.length = 0;
+      const command = { op: 'image', x: 10, y: 20, w: 40, h: 80, assetId: 'a', turn };
+      paintDisplayList(context as unknown as CanvasRenderingContext2D,
+        { width: 400, height: 300, commands: [command] } as DisplayList, 1, undefined, { resolveImage: () => photo });
+      return [...drawn];
+    };
+    expect(paint({ rotationDeg: 90 })).toEqual([['drawImage', -20, -40, 40, 80]]);
+    expect(paint(undefined).map(([name]) => name)).toEqual(['transform', 'drawImage']);
   });
 
   it('skips images when the host resolves none', () => {

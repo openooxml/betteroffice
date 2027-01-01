@@ -5680,9 +5680,12 @@ impl EditingDoc {
                     .iter()
                     .map(|(story, state)| {
                         let marks = state.units.iter().filter(|unit| unit.key.is_some());
-                        let places: Vec<u32> = marks.map(|unit| unit.end).collect();
+                        let mut places: Vec<u32> = marks.map(|unit| unit.end).collect();
                         let ends = places.iter().copied().collect();
                         let end = places.last().copied().unwrap_or_default();
+                        // A page break of the last line was opened behind its mark.
+                        let tail = split_tail(&state.units).1;
+                        places.extend(tail.and_then(|tail| tail.end.checked_sub(1)));
                         let last = lasts.get(story.as_str()).copied();
                         let kept = state.units.iter().filter_map(|unit| {
                             let pilcrow = by_key.get(unit.key.as_deref()?)?;
