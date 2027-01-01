@@ -400,7 +400,8 @@ pub struct ParagraphSavePlan {
     /// Each page and column break of the body, by the key of the line it stands in, how many units of
     /// it before and from and to which other places it could stand as well. No key for one that is no
     /// longer there; an `opens` one is a setting of its line. The document and its source say so,
-    /// whoever saves.
+    /// whoever saves. `None`: there is none to tell of. Empty: the body has or had breaks, and the
+    /// document cannot say which is which, as it was filled from another version of the source.
     #[doc(hidden)]
     pub break_places: Option<Vec<(&'static str, String, [u32; 3])>>,
 }
@@ -5760,7 +5761,7 @@ impl EditingDoc {
             }
             let line_breaks = (like_fields && part.kind == SourceStoryKind::Body).then(|| {
                 let stories = [seeded.get("body")?, live.get("body")?].map(Arc::as_ref);
-                breaks::told(
+                let told = breaks::told(
                     stories,
                     [seeded_units, &live_units],
                     part,
@@ -5768,10 +5769,14 @@ impl EditingDoc {
                     &by_key,
                     || Some(fill("body")?.0),
                     || positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn)),
-                )
+                );
+                if told.is_none() && breaks::holds_any(stories, seeded_units) {
+                    plan.break_places = Some(Vec::new());
+                }
+                told
             });
             let mut line_breaks = line_breaks.flatten().map(|breaks| {
-                plan.break_places = Some(breaks.places);
+                plan.break_places = Some(breaks.places).filter(|places| !places.is_empty());
                 (breaks.lines, breaks.hold_others)
             });
             let numbers = numbers

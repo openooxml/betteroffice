@@ -5123,7 +5123,7 @@ function runFlowTokens(run: Run, tokens: FlowToken[]): void {
 }
 
 /** The page and column breaks of `content` and what stands between them, in order. @internal */
-function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = []): FlowToken[] {
+export function flowTokens(content: readonly ParagraphContent[], tokens: FlowToken[] = []): FlowToken[] {
   for (const item of content) {
     if (item.type === 'run') runFlowTokens(item, tokens);
     else if (resolvedFields.has(item)) tokens.push('visible');
