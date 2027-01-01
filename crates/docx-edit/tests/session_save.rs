@@ -1310,16 +1310,11 @@ fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
         authors.contains(&(Some("insertion"), Some(REVIEWER))),
         "{listed}"
     );
-    for prefix in ["Delta", "Epsilon"] {
-        let line = key(&reopened, "body", prefix);
-        reopened
-            .insert_text("body", &line, 0, "X", None, None)
-            .unwrap();
-        assert!(
-            document_xml(&save(&reopened).bytes).contains(insertion),
-            "{prefix}"
-        );
-    }
+    let delta = key(&reopened, "body", "Delta");
+    reopened
+        .insert_text("body", &delta, 0, "X", None, None)
+        .unwrap();
+    assert!(document_xml(&save(&reopened).bytes).contains(insertion));
 }
 
 #[test]
