@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use quick_xml::{Reader, events::Event};
+use quick_xml::events::Event;
 
 use crate::PptxError;
 use crate::comments::{
@@ -9,7 +9,7 @@ use crate::comments::{
     authors_xml, emu_to_master, legacy_comment_element, modern_body_element,
     modern_comment_element, text_body,
 };
-use crate::xml::{ParseBudget, XmlElement, parse_xml, serialize_xml_fragment};
+use crate::xml::{ParseBudget, PlacedEvents, XmlElement, parse_xml, serialize_xml_fragment};
 
 pub(crate) struct Span {
     pub(crate) range: Range<usize>,
@@ -105,15 +105,14 @@ impl Source<'_> {
 }
 
 pub(crate) fn spans(bytes: &[u8], part: &str) -> Result<Span, PptxError> {
-    let mut reader = Reader::from_reader(bytes);
+    let mut events = PlacedEvents::new(bytes);
     let mut stack: Vec<Span> = Vec::new();
     loop {
-        let start = reader.buffer_position() as usize;
-        let event = reader.read_event().map_err(|error| PptxError::Write {
+        let (event, place) = events.read().map_err(|error| PptxError::Write {
             part: part.to_owned(),
             message: error.to_string(),
         })?;
-        let end = reader.buffer_position() as usize;
+        let (start, end) = (place.start, place.end);
         let complete = match event {
             Event::Start(_) => {
                 stack.push(Span {
