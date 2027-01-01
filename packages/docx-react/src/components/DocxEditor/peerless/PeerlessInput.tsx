@@ -3,7 +3,7 @@ import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../../../
 import { Suspense, lazy, useCallback, useId, useLayoutEffect, useRef, useSyncExternalStore, type ReactElement, type Ref, type RefObject } from 'react';
 import { effectiveZoom } from '@betteroffice/docx/layout/render';
 import { findVerticalScrollParentOrRoot } from '@betteroffice/docx/utils/findVerticalScrollParent';
-import { clipboardFragmentHasPictures, type DocxClipboardFragment, type DocxCommandSelection } from '@betteroffice/docx/yrs';
+import { clipboardFragmentHasPictures, type DocxClipboardFragment, type DocxClipboardSlice, type DocxCommandSelection } from '@betteroffice/docx/yrs';
 import { scrollIntoViewDelta, scrollViewport } from '../internals/viewportBand';
 import { clipboardContent, clipboardHasImageFile } from '../internals/clipboardHtml';
 import { clipboardFragmentPlainText, pasteOptionsOffered, plainTextClipboardFragment } from '../pasteOptions/pasteText';
@@ -70,6 +70,8 @@ export interface PeerlessInputProps {
   onRecoverableText?(text: string): void;
   /** Fills `data` synchronously when the selection's clipboard payload is ready. */
   onClipboard?(cut: boolean, data?: DataTransfer | null, queuedCut?: PeerlessQueuedCut): Promise<void>;
+  /** Whether the selection's clipboard payload is ready. */
+  clipboardReady?(): boolean;
   onPasteFragment?(fragment: DocxClipboardFragment, inputTime: number, queuedPaste?: PeerlessQueuedPaste, onSuggestionRefused?: (message: string) => void): boolean;
   onPasteRefused?(message?: string): void;
   pasteOptions?: boolean;
@@ -387,6 +389,8 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
     let active: { id: number; phase: 'start' | 'beforeinput'; inputType: string | null; keyboard: boolean } | null = null;
     let composition: PeerlessCompositionState | null = null;
     let mounted = true;
+    /** The words of a cut that waits: a paste behind it was given the clipboard as it was before. */
+    let cutting: Promise<DocxClipboardSlice | null> | null = null;
     let escapeArmed = false;
     const clearEscape = () => { escapeArmed = false; };
     const isReadOnly = () => admission.getSnapshot().readOnly;
@@ -412,6 +416,35 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       }, release);
     };
     let releasedKey = false;
+    /** A cut whose words have to be read first: what is pressed or clicked behind it waits for it. */
+    const cutInOrder = (inputTime: number, onlySelected?: true) => {
+      const { identity } = viewStore.getSnapshot();
+      let settle!: (words: DocxClipboardSlice | null) => void;
+      const words = new Promise<DocxClipboardSlice | null>((resolve) => { settle = resolve; });
+      const end = (taken: DocxClipboardSlice | null) => { if (cutting === words) cutting = null; settle(taken); };
+      cutting = words;
+      const result = admitIntent(admission, { kind: 'deleteForward', payload: {} }, {
+        inputTime, source: 'typing',
+        shiftDelete: {
+          isCurrent: () => {
+            const current = viewStore.getSnapshot().identity;
+            return mounted && current.session === identity.session && current.epoch === identity.epoch &&
+              current.incarnation === identity.incarnation;
+          },
+          async cut(queuedCut) {
+            await callbacks.current.onClipboard?.(true, null, { ...queuedCut, deleteSelection(selection, slice) {
+              // The clipboard has the words now, and a paste from here on is given what it holds.
+              end(slice ?? null);
+              return queuedCut.deleteSelection(selection);
+            } });
+            end(null);
+          },
+          onlySelected,
+        },
+      });
+      if (result.status === 'submitted') void result.ticket.ack.then(() => end(null), () => end(null));
+      else end(null);
+    };
     const keydown = (event: KeyboardEvent) => {
       releasedKey = false;
       const exit = escapeArmed && event.key === 'Tab';
@@ -436,7 +469,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       const onClipboard = callbacks.current.onClipboard;
       if (event.key === 'Delete' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
         onClipboard && !isReadOnly()) {
-        const { identity, workerSelection, editState } = viewStore.getSnapshot();
+        const { workerSelection, editState } = viewStore.getSnapshot();
         const table = editState?.tableContext;
         const multiCell = !!table?.hasMultiCellSelection && (table.story === 'body' || table.story.startsWith('body:'));
         if (admission.getSnapshot().pendingInputs > 0) {
@@ -445,17 +478,7 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
           state = { ...state, lastHandledEventId: active.id };
           setPasteRecord(null);
           pasteOptionsRef.current.dismiss();
-          admitIntent(admission, { kind: 'deleteForward', payload: {} }, {
-            inputTime: event.timeStamp, source: 'typing',
-            shiftDelete: {
-              isCurrent: () => {
-                const current = viewStore.getSnapshot().identity;
-                return mounted && current.session === identity.session && current.epoch === identity.epoch &&
-                  current.incarnation === identity.incarnation;
-              },
-              cut: (queuedCut) => onClipboard(true, null, queuedCut),
-            },
-          });
+          cutInOrder(event.timeStamp);
           return;
         }
         if (multiCell || (workerSelection && !caretPoint(workerSelection))) {
@@ -567,11 +590,12 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       let reason: string | undefined;
       const submit = (fragment: DocxClipboardFragment | null, queued?: PeerlessQueuedPaste) =>
         fragment && callbacks.current.onPasteFragment?.(fragment, event.timeStamp, queued, message => { reason = message; });
-      if (!picture && submit(content)) return;
+      const cut = isReadOnly() ? null : cutting;
+      if (!cut && !picture && submit(content)) return;
       const text = event.clipboardData?.getData('text/plain') ?? '';
       const report = !text && !prevented && gesture !== 'plain' && !isReadOnly() &&
         (picture || clipboardFragmentHasPictures(content) || clipboardHasImageFile(event.clipboardData));
-      if (!picture || isReadOnly() || !callbacks.current.onPasteFragment) {
+      if (!cut && (!picture || isReadOnly() || !callbacks.current.onPasteFragment)) {
         if (report) callbacks.current.onPasteRefused?.(reason);
         dispatch({ source: 'paste', eventId, inputTime: event.timeStamp, text }, event);
         return;
@@ -588,9 +612,10 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
             current.incarnation === identity.incarnation;
         },
         resolve: async (queuedPaste) => {
-          const fragment = await content;
+          const words = await cut, fragment = words ? gesture === 'plain' ? null : words.fragment : await content;
           if (!queuedPaste.isCurrent()) return [];
           if (submit(fragment, queuedPaste)) return [];
+          if (words) return pasteTextIntents(words.text);
           if (report) callbacks.current.onPasteRefused?.(reason);
           return fallbackIntents;
         },
@@ -655,7 +680,8 @@ export function PeerlessInput(props: PeerlessInputProps): ReactElement | null {
       if (takeClipboardGesture(element) === 'ignore') { event.preventDefault(); return; }
       if (!callbacks.current.onClipboard || state.composing) return;
       event.preventDefault();
-      void callbacks.current.onClipboard(event.type === 'cut', event.clipboardData);
+      if (event.type === 'cut' && !isReadOnly() && callbacks.current.clipboardReady?.() === false) cutInOrder(event.timeStamp, true);
+      else void callbacks.current.onClipboard(event.type === 'cut', event.clipboardData);
     };
     element.addEventListener('keydown', keydown);
     element.addEventListener('keyup', keyup);

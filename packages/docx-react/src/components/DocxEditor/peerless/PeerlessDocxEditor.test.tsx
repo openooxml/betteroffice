@@ -4296,6 +4296,54 @@ test('the real worker editor serves one copy event from its prefetched selection
 });
 
 
+const otherWords = (event: Event) => { (event as ClipboardEvent).clipboardData!.setData('text/plain', 'Words of the page'); };
+for (const [page, onCopy, refuses] of [
+  ['a page that leaves copies alone', undefined, false],
+  ['a page that puts words of its own into a copy', otherWords, false],
+  ['a page that adds html of its own to plain words', (event: Event) => { (event as ClipboardEvent).clipboardData!.setData('text/html', '<p>Other</p>'); }, false],
+  ['a page that puts words of its own into a copy and keeps the event to itself', (event: Event) => { otherWords(event); event.stopPropagation(); }, false],
+  ['such a page, and a clipboard that refuses', otherWords, true],
+] as const) {
+  test(`the real worker editor deletes exactly the words the clipboard has before a letter typed behind a cut: ${page}`, async () => {
+    surface.mockRestore();
+    const held = new Map<string, string>(), command = document.execCommand;
+    const before = (['clipboard', 'userActivation'] as const).map((name) => [name, Object.getOwnPropertyDescriptor(navigator, name)] as const);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => {
+      if (refuses) throw new DOMException('Write permission denied.', 'NotAllowedError');
+      held.clear();
+      held.set('text/plain', text);
+    } } });
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: true } });
+    if (onCopy) document.addEventListener('copy', onCopy);
+    restorers.push(() => {
+      document.execCommand = command;
+      if (onCopy) document.removeEventListener('copy', onCopy);
+      for (const [name, descriptor] of before) if (descriptor) Object.defineProperty(navigator, name, descriptor); else Reflect.deleteProperty(navigator, name);
+    });
+    const view = render(<DocxEditor {...peerlessProps} showToolbar={false} />);
+    const input = await view.findByRole('textbox', { name: 'Document input' });
+    input.focus();
+    let copies = 0;
+    document.execCommand = () => {
+      copies += 1;
+      fireEvent.copy(input, { clipboardData: { setData: (type: string, text: string) => { held.set(type, text); }, getData: (type: string) => held.get(type) ?? '' } });
+      return true;
+    };
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'a', ctrlKey: true });
+      fireEvent.keyUp(input, { key: 'a', ctrlKey: true });
+      fireEvent.cut(input);
+      fireEvent(input, new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'z' }));
+    });
+    const edits = () => requests.flatMap((request) => request.type === 'edit' && (request.command.kind === 'replaceSelection' || request.command.kind === 'insertText')
+      ? [request.command.kind] : []);
+    await waitFor(() => expect(edits()).toEqual(refuses ? ['insertText'] : ['replaceSelection', 'insertText']));
+    expect([copies, Object.fromEntries(held)]).toEqual([1, { 'text/plain': refuses ? 'Words of the page' : 'Selected text' }]);
+    view.unmount();
+  });
+}
+
+
 test('unmount disposes the real worker editor clipboard subscription', async () => {
   surface.mockRestore();
   const create = clipboard.createClipboardPrefetch;

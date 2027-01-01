@@ -524,7 +524,8 @@ export interface DocxCommandPayloads {
    * text is there. An input method's composition is typed this way, a step at a time.
    */
   insertText: DocxSelectionIntent & { text: string; replaceBefore?: string };
-  replaceSelection: DocxSelectionIntent & { text: string };
+  /** With `cut`: the deletion of words that the clipboard has taken, an undo step of its own. */
+  replaceSelection: DocxSelectionIntent & { text: string; cut?: true };
   deleteBackward: DocxSelectionIntent & { count?: number };
   deleteForward: DocxSelectionIntent & { count?: number };
   paragraphBreak: DocxSelectionIntent;
