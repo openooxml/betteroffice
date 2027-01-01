@@ -673,8 +673,15 @@ export interface DocxCommandPayloads {
     select: {
         selection: DocxCommandSelection;
         object?: undefined;
+        /** @internal The words a search found at that version: selected where the anchor stands now; the caret stays when they are not whole there. */
+        found?: {
+            text: string;
+            version: string;
+        };
     } | {
         selection?: undefined;
+        /** @internal */
+        found?: undefined;
         object: {
             handle: string;
             expectVersion: string;

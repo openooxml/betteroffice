@@ -215,6 +215,8 @@ export type DocxDocumentRead = {
     kind: 'stickyAnchors';
     locs: YrsLoc[];
     version: string;
+    /** @internal The words to stand at each place, a unit for a letter: where they do not, there is no anchor. */
+    words?: readonly (string | null)[];
 } | {
     kind: 'navigationTarget';
     story: string;
