@@ -93,6 +93,9 @@ pub use table::{
     serialize_table_formatting, serialize_table_row, serialize_table_row_formatting,
 };
 #[doc(hidden)]
-pub use unread::{MarkChange, change_numbers, change_of_mark, holds_change};
+pub use unread::{
+    MarkChange, change_numbers, change_of_mark, holds_change, holds_unwritten, leaves_out,
+    may_hold_unwritten,
+};
 pub use watermark::serialize_watermark;
 pub use xml_writer::{XmlWriter, escape_xml, int_attr, js_number};
