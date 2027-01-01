@@ -888,7 +888,12 @@ export type DocxCommandPreflightResult = {
     status: 'refused';
 }>;
 export interface DocxCommandHooks {
-    preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext): DocxCommandPreflightResult | Promise<DocxCommandPreflightResult>;
+    /** Answers `noop` for a command that did nothing and lets what was sent behind it go on. */
+    preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext): DocxCommandPreflightResult | Extract<DocxCommandApplyResult, {
+        status: 'noop';
+    }> | Promise<DocxCommandPreflightResult | Extract<DocxCommandApplyResult, {
+        status: 'noop';
+    }>>;
     apply(command: PreparedDocxCommand, context: DocxCommandApplyContext): DocxCommandApplyResult | Promise<DocxCommandApplyResult>;
     selection(): DocxCommandSelection | null;
     editState(): DocxEditState;

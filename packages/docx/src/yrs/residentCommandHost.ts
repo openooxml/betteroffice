@@ -30,8 +30,6 @@ function selectionIndependentEditState(state: DocxEditState): Record<string, unk
   return Object.fromEntries(Object.entries(state).filter(([key]) => !selectionDerivedEditStateFields.has(key)));
 }
 
-const TEXT_KEYS = new Set<string>(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'pasteFragment']);
-
 export function createResidentCommandHost(options: DocxCommandHostOptions): DocxCommandHost {
   const { init, hooks, registry } = options;
   let version = init.version ?? 0;
@@ -66,11 +64,8 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
       const selectionCommand = options.selectionAck && ['select', 'navigate', 'selectPoint', 'extendSelection', 'selectTableCells', 'navigateCell'].includes(command.kind);
       const previousEditState = selectionCommand ? structuredClone(selectionIndependentEditState(hooks.editState())) : undefined;
       const preflight = await hooks.preflight(command, applyContext);
-      const answer = preflight.status === 'ready'
+      const result = preflight.status === 'ready'
         ? await hooks.apply(preflight.prepared, applyContext) : preflight;
-      // A key pressed in locked text does nothing, and what was typed or clicked behind it goes on. A program is refused.
-      const result = answer.status === 'refused' && answer.reason === 'locked-target' && command.inputTime !== undefined && TEXT_KEYS.has(command.kind)
-        ? { ...answer, status: 'noop' as const } : answer;
       selectionCause = 'cause' in result ? result.cause : undefined;
       if (result.status === 'applied') {
         if (version === Number.MAX_SAFE_INTEGER) throw new Error('Command version space is exhausted');

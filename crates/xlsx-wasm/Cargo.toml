@@ -29,4 +29,4 @@ xlsx-model.workspace = true
 xlsx-parse.workspace = true
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-Os"]
+wasm-opt = ["-O3"]

@@ -1,8 +1,10 @@
 use pdf_writer::Date;
 
+use std::ops::Range;
+
 use crate::page::{
-    Artifact, Document, GlyphRun, LinkTarget, Op, Page, Paint, Path, PathSeg, Point, Rect, Stroke,
-    TextMode,
+    Artifact, Document, ElementId, GlyphRun, Kid, Language, LinkTarget, Op, Page, Paint, Path,
+    PathSeg, Point, Rect, Stroke, Structure, TextMode,
 };
 
 use super::PdfError;
@@ -26,6 +28,9 @@ pub(super) fn document(doc: &Document) -> Result<Option<Date>, PdfError> {
         }
         validate_artifacts(page)?;
         ops(&page.ops, doc, 0, 0)?;
+    }
+    if let Some(structure) = &doc.structure {
+        validate_structure(structure, &doc.pages)?;
     }
     doc.metadata
         .as_ref()
@@ -83,19 +88,99 @@ fn validate_artifacts(page: &Page) -> Result<(), PdfError> {
                 "artifact operation ranges overlap".into(),
             ));
         }
-        let depth = page.ops[artifact.ops.clone()]
-            .iter()
-            .try_fold(0usize, |depth, op| match op {
-                Op::PushState => Some(depth + 1),
-                Op::PopState => depth.checked_sub(1),
-                _ => Some(depth),
-            });
-        if depth != Some(0) {
+        if !balanced(&page.ops[artifact.ops.clone()]) {
             return Err(PdfError::InvalidDocument(
                 "unbalanced graphics state in artifact".into(),
             ));
         }
         end = artifact.ops.end;
+    }
+    Ok(())
+}
+
+fn balanced(ops: &[Op]) -> bool {
+    let depth = ops.iter().try_fold(0usize, |depth, op| match op {
+        Op::PushState => Some(depth + 1),
+        Op::PopState => depth.checked_sub(1),
+        _ => Some(depth),
+    });
+    depth == Some(0)
+}
+
+/// Checks that the elements form a tree and that no operation has two places in it.
+fn validate_structure(structure: &Structure, pages: &[Page]) -> Result<(), PdfError> {
+    let invalid = |reason: &str| Err(PdfError::InvalidDocument(reason.into()));
+    let mut placed = vec![false; structure.elements.len()];
+    let mut place = |id: ElementId, holder: Option<usize>| {
+        let index = id.0 as usize;
+        let free = placed.get(index) == Some(&false) && holder.is_none_or(|holder| holder < index);
+        if free {
+            placed[index] = true;
+        }
+        free
+    };
+    let mut content: Vec<Vec<&Range<usize>>> = pages
+        .iter()
+        .map(|page| {
+            let artifacts = page.artifacts.iter().map(|artifact| &artifact.ops);
+            artifacts.filter(|ops| !ops.is_empty()).collect()
+        })
+        .collect();
+    let mut links: Vec<(u32, usize)> = Vec::new();
+    if !structure.kids.iter().all(|&id| place(id, None)) {
+        return invalid("a structure element has no place or two");
+    }
+    for (index, element) in structure.elements.iter().enumerate() {
+        for kid in &element.kids {
+            match kid {
+                Kid::Element(id) => {
+                    if !place(*id, Some(index)) {
+                        return invalid("a structure element has no place or two");
+                    }
+                }
+                Kid::Content { page, ops } => {
+                    let Some(operations) = pages
+                        .get(*page as usize)
+                        .and_then(|page| page.ops.get(ops.clone()))
+                    else {
+                        return invalid("structure content is out of bounds");
+                    };
+                    if !balanced(operations) {
+                        return invalid("unbalanced graphics state in structure content");
+                    }
+                    if !ops.is_empty() {
+                        content[*page as usize].push(ops);
+                    }
+                }
+                Kid::Link { page, op } => {
+                    let page_ops = pages.get(*page as usize).map(|page| &page.ops);
+                    if !matches!(page_ops.and_then(|ops| ops.get(*op)), Some(Op::Link { .. })) {
+                        return invalid("a structure element names a link that is none");
+                    }
+                    links.push((*page, *op));
+                }
+            }
+        }
+    }
+    if placed.contains(&false) {
+        return invalid("a structure element has no place or two");
+    }
+    let is_run = |part: &Language| {
+        let ops = pages.get(part.page as usize).map(|page| &page.ops);
+        matches!(ops.and_then(|ops| ops.get(part.op)), Some(Op::GlyphRun(_)))
+    };
+    if !structure.languages.iter().all(is_run) {
+        return invalid("a language names a glyph run that is none");
+    }
+    links.sort_unstable();
+    if links.windows(2).any(|pair| pair[0] == pair[1]) {
+        return invalid("a link has two places in the structure");
+    }
+    for ranges in &mut content {
+        ranges.sort_unstable_by_key(|ops| ops.start);
+        if ranges.windows(2).any(|pair| pair[1].start < pair[0].end) {
+            return invalid("structure content overlaps");
+        }
     }
     Ok(())
 }

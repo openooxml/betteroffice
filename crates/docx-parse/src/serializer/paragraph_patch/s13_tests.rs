@@ -872,11 +872,11 @@ fn paragraph_patch_s13_a_comment_naming_an_element_is_not_structure() {
         .spliced_parts
         .clear();
     let (_, warnings) = saved_document(&source, request);
-    assert!(
-        !warnings
-            .iter()
-            .any(|warning| warning.starts_with("DOCX_STRUCTURE_DROPPED"))
-    );
+    let dropped = warnings
+        .iter()
+        .find(|warning| warning.starts_with("DOCX_STRUCTURE_DROPPED"))
+        .unwrap();
+    assert!(dropped.contains(r##""dropped":["#comment"]"##), "{dropped}");
 }
 
 #[test]

@@ -45,7 +45,7 @@ const BODY =
   '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>';
 
 function fixture(rewrite = false, content = BODY, styles = STYLES): Uint8Array {
-  const body = rewrite ? content.replace('</w:p>', '</w:p><!-- note -->') : content;
+  const body = rewrite ? content.replace('</w:p>', '</w:p><!-- no--te -->') : content;
   const parts: PartsMap = new Map();
   parts.set('[Content_Types].xml', toBytes(
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -119,7 +119,7 @@ describe('paragraphs in block content controls keep inherited formatting on save
       const rewritesBody = name === 'a body paragraph edit that rewrites the body';
       const xml = documentXml(await saveAfterReplace(fixture(rewritesBody), text, replacement));
       expect(xml).toContain(replacement);
-      if (rewritesBody) expect(xml).not.toContain('<!-- note -->');
+      if (rewritesBody) expect(xml).not.toContain('<!-- no--te -->');
       const written = paragraphs(xml);
       expect(written).toHaveLength(5);
       for (const paragraph of written) {
@@ -143,7 +143,7 @@ describe('paragraphs in block content controls keep inherited formatting on save
       spacingTable(control('cell-control', 1605, controlText));
     const xml = documentXml(await saveAfterReplace(fixture(true, body, CELL_SPACING_STYLES), text, replacement));
     expect(xml).toContain(replacement);
-    expect(xml).not.toContain('<!-- note -->');
+    expect(xml).not.toContain('<!-- no--te -->');
     const content = xml.match(/<w:sdtContent>([\s\S]*?)<\/w:sdtContent>/)?.[1];
     expect(content).toContain(controlText);
     expect(content).not.toMatch(/<w:pPr\b/);
@@ -169,7 +169,7 @@ describe('paragraphs in block content controls keep inherited formatting on save
       const styles = inCell ? CELL_SPACING_STYLES : STYLES;
       const xml = documentXml(await saveAfterReplace(fixture(true, body, styles), text, replacement));
       expect(xml).toContain(replacement);
-      expect(xml).not.toContain('<!-- note -->');
+      expect(xml).not.toContain('<!-- no--te -->');
       const container = inCell ? xml.match(/<w:tc\b[^>]*>[\s\S]*?<\/w:tc>/)?.[0] ?? '' : xml;
       expect(container.match(/<w:sdt\b/g)).toHaveLength(2);
       const content = container.match(/<w:sdtContent>\s*<w:sdt\b[\s\S]*?<\/w:sdt>[\s\S]*?<\/w:sdtContent>/)?.[0];

@@ -104,5 +104,46 @@ opt-level = 3
 [profile.release.package.sha2]
 opt-level = 3
 
+# Packing and unpacking the files.
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.zip]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+[profile.release.package.simd-adler32]
+opt-level = 3
+
+# Reading and writing their XML.
+[profile.release.package.quick-xml]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3
+
+[profile.release.package.betteroffice-xlsx-parse]
+opt-level = 3
+
+# Formulas.
+[profile.release.package.betteroffice-xlsx-calc]
+opt-level = 3
+
+# Messages between an engine and the page.
+[profile.release.package.hyperfly-core]
+opt-level = 3
+
+# The layer between a workbook and the page.
+[profile.release.package.betteroffice-xlsx-engine]
+opt-level = 3
+
+[profile.release.package.xlsx-wasm]
+opt-level = 3
+
 [patch.crates-io]
 yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "98179f6230f7e887dbd574611cf9de2826caa1e3" }

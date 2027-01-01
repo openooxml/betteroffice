@@ -135,9 +135,9 @@ const SWEEP: Record<string, string[]> = {
     'saved',
   ],
   'rtl-cjk': [
+    'body paragraph # holding unprojected Fields/pageBreak',
     'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
-    'a whole write of word/document.xml',
+    'body paragraph # holding unprojected Fields/pageBreak',
     'a whole write of word/document.xml',
     'a whole write of word/document.xml',
   ],

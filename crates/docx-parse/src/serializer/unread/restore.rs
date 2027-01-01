@@ -1136,7 +1136,8 @@ impl<'t, 'a> Paragraph<'t, 'a> {
         Some(pieces)
     }
 
-    /// Adds each character of the text element `at` to `pieces`.
+    /// Adds each character of the text element `at` to `pieces`, those of a CDATA section as they
+    /// stand; a comment or processing instruction is none.
     fn characters(&self, at: usize, pieces: &mut Vec<Piece>) -> Option<()> {
         let element = &self.elements[at];
         if element.tag.empty {
@@ -1144,17 +1145,37 @@ impl<'t, 'a> Paragraph<'t, 'a> {
         }
         let mut start = element.tag.range.end;
         let end = element.span.end - "</>".len() - element.tag.name.len();
-        if self.xml[start..end].contains('<') {
-            return None;
-        }
+        let mut literal = false;
         while start < end {
             let rest = &self.xml[start..end];
-            let length = if rest.starts_with('&') {
+            if literal && rest.starts_with("]]>") {
+                literal = false;
+                start += "]]>".len();
+                continue;
+            }
+            if !literal && rest.starts_with('<') {
+                literal = rest.starts_with("<![CDATA[");
+                start += if literal {
+                    "<![CDATA[".len()
+                } else if rest.starts_with("<!--") {
+                    rest.find("-->")? + "-->".len()
+                } else if rest.starts_with("<?") {
+                    rest.find("?>")? + "?>".len()
+                } else {
+                    return None;
+                };
+                continue;
+            }
+            let length = if !literal && rest.starts_with('&') {
                 rest.find(';')? + 1
             } else {
                 rest.chars().next()?.len_utf8()
             };
-            let text = unescaped(self.xml, start..start + length)?;
+            let text = if literal {
+                rest[..length].to_owned()
+            } else {
+                unescaped(self.xml, start..start + length)?
+            };
             pieces.push(Piece {
                 span: start..start + length,
                 element: at,

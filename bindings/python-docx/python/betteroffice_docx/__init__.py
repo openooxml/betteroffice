@@ -384,12 +384,14 @@ class Document:
         title: str | None = None,
         author: str | None = None,
         max_bytes: int | None = None,
+        tagged: bool = True,
     ) -> PdfExport:
         return self._inner.export_pdf(
             pages=None if pages is None else list(pages),
             title=title,
             author=author,
             max_bytes=max_bytes,
+            tagged=tagged,
         )
 
     def render_display_list_png(self, display_list: DisplayList, page: int = 0) -> Png:

@@ -377,6 +377,7 @@ fn patch_inner(
     context: &PatchContext,
     preview: Option<&mut Option<Preview>>,
 ) -> Result<String, Failure> {
+    let source = &*lower::cdata_as_text(source);
     let language_only = properties::language_only(patch) && !text::sets_boxes(patch);
     let mut lowered = lower::lower(source, context, &patch.seed.units, language_only)?;
     drawing::bind(source, &lowered, &patch.seed.units, context.package_depth)?;
