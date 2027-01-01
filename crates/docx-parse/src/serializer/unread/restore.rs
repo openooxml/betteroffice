@@ -76,12 +76,12 @@ struct Edits {
     fields: BTreeMap<usize, usize>,
 }
 
-/// Whether a document one person has open leaves out something of the paragraph `xml`; see
-/// [`Paragraph::left_out`].
+/// Whether a document one person has open leaves out something of the paragraph `xml` that can go
+/// back into it; see [`Paragraph::left_out`].
 pub(super) fn leaves_out(xml: &str) -> bool {
     let left_out = |tags: &[Tag<'_>]| Paragraph::new(xml, tags)?.left_out(true, true, false);
     let gone = tags(xml).and_then(|tags| left_out(&tags));
-    gone.is_some_and(|gone| !gone.is_empty())
+    gone.is_some_and(|gone| !together(&gone).is_empty())
 }
 
 /// The written paragraphs that take what the model leaves out of `edited`, each a source paragraph
@@ -500,8 +500,8 @@ impl<'a> Lines<'_, '_, 'a> {
     }
 
     /// The places of `parts`, one by itself or all of a field: around what the field shows, or all
-    /// beside one character when it shows nothing. `None` unless what it shows still stands side by
-    /// side, with nothing typed, deleted or decided there.
+    /// beside one character when it shows nothing. `None` unless all it shows still stands in one
+    /// paragraph, with nothing deleted or decided there.
     fn together(&self, parts: &[Gone]) -> Option<Vec<(S13WrittenParagraph, Put)>> {
         let source = self.source;
         let (first, last) = (parts.first()?, parts.last()?);
@@ -515,11 +515,26 @@ impl<'a> Lines<'_, '_, 'a> {
         let from = shown.next();
         if let Some(from) = from {
             let to = shown.next_back().unwrap_or(from);
-            let units = source.starts[from]..source.starts[to] + source.pieces[to].width;
-            let mut runs = self.stayed.runs.iter();
-            runs.find(|run| run.from <= units.start && units.end <= run.to)?;
-            let mut shown = (from..=to).filter(|&at| source.pieces[at].width > 0);
-            shown.all(|at| self.undecided(at)).then_some(())?;
+            let shown = (from..=to).filter(|&at| source.pieces[at].width > 0);
+            let shown: Vec<usize> = shown.collect();
+            let live = shown.iter().map(|&at| {
+                let live = self.live(at).filter(|_| self.undecided(at));
+                Some((source.pieces[at].span.start, live?))
+            });
+            let live: Vec<(usize, Live)> = live.collect::<Option<_>>()?;
+            // What somebody typed between two of them belongs to the field, if no part of it does.
+            let stand = |pair: &[(usize, Live)]| {
+                let [(from, left), (to, right)] = [pair[0], pair[1]];
+                let line = &self.written[&left.at].pieces;
+                let typed = || {
+                    line[left.piece + 1..right.piece]
+                        .iter()
+                        .any(|at| at.width > 0)
+                };
+                let parted = || (parts.iter()).any(|gone| (from..to).contains(&gone.span.start));
+                left.at == right.at && left.piece < right.piece && !(typed() && parted())
+            };
+            live.windows(2).all(stand).then_some(())?;
         }
         let leans_ahead = self.leans_ahead(&last.span);
         let ahead = |gone: &Gone| match from {
@@ -565,7 +580,8 @@ impl<'a> Lines<'_, '_, 'a> {
         }
         let left_live = left.and_then(|at| Some((at, self.live(at)?)));
         let right_live = right.and_then(|at| Some((at, self.live(at)?)));
-        // While the change that holds it still stands on one side, it stays in there.
+        // While the change that holds it still stands on one side, it stays in there, but for a part of
+        // a field: what somebody typed beside the field stays out of it.
         let mut holders = around.iter().rev().copied();
         let holder = holders.find(|at| CHANGES.contains(&source.name(*at)));
         let stands = |side: Option<(usize, Live)>| {
@@ -574,8 +590,8 @@ impl<'a> Lines<'_, '_, 'a> {
             })
         };
         let (left_live, right_live) = match (stands(left_live), stands(right_live)) {
-            (false, true) if self.alone => (None, right_live),
-            (true, false) if self.alone => (left_live, None),
+            (false, true) if self.alone && !field => (None, right_live),
+            (true, false) if self.alone && !field => (left_live, None),
             _ => (left_live, right_live),
         };
         let (neighbour, live, behind) = match (left_live, right_live) {
@@ -1224,7 +1240,7 @@ impl<'t, 'a> Paragraph<'t, 'a> {
             };
             let gone = match element.tag.name {
                 "w:r" => match self.marks(at).next() {
-                    Some("begin") if !in_change || fields => {
+                    Some("begin") if !in_change || fields && self.field_end(at).is_some() => {
                         passed = self.field_end(at)??;
                         // One that ends in a change is not read as the file has it.
                         self.xml[..passed].ends_with("</w:r>").then_some(())?;
@@ -1232,8 +1248,9 @@ impl<'t, 'a> Paragraph<'t, 'a> {
                     }
                     // The model drops code outside a field.
                     Some(_) if open == 0 && !self.holds_field_mark(at) => continue,
-                    Some(_) if !fields && (in_change || open > 0 && hosts.is_some()) => {
-                        self.field_part(at)?
+                    // Word leaves the separator out of the change a field was put in with.
+                    Some(_) if in_change || open > 0 && hosts.is_some() => {
+                        self.field_part(at, fields)?
                     }
                     Some(_) => return None,
                     None if !passage && host.is_some() && self.shows_unread_only(at) => {
@@ -1401,10 +1418,11 @@ impl<'t, 'a> Paragraph<'t, 'a> {
     }
 
     /// The field the run `at` begins inside a change; where it does not end there, the rest of the
-    /// change, of which the model reads no more. For a run that goes on with a field, itself.
-    fn field_part(&self, at: usize) -> Option<Gone> {
+    /// change, of which the model reads no more, or the run itself where it `reads` what the field
+    /// shows. For a run that goes on with a field, itself.
+    fn field_part(&self, at: usize, reads: bool) -> Option<Gone> {
         let run = &self.elements[at];
-        if self.marks(at).next()? == "begin" {
+        if !reads && self.marks(at).next()? == "begin" {
             if let Some(end) = self.field_end(at) {
                 return self.gone(run.span.start..end?);
             }
@@ -1413,12 +1431,56 @@ impl<'t, 'a> Paragraph<'t, 'a> {
             let part = self.gone(run.span.start..end)?;
             return (part.opens > 0 && part.closes == 0).then_some(part);
         }
-        let bare = (self.elements[at + 1..].iter())
-            .take_while(|inner| inner.span.start < run.span.end)
-            .filter(|inner| inner.parent == at)
-            .all(|inner| inner.tag.name == "w:rPr" || self.mark(inner).is_some());
-        let begins = self.marks(at).any(|kind| kind == "begin");
-        (bare && !begins).then(|| self.gone(run.span.clone()))?
+        let bare = |at: usize| {
+            let run = &self.elements[at];
+            (self.elements[at + 1..].iter())
+                .take_while(|inner| inner.span.start < run.span.end)
+                .filter(|inner| inner.parent == at)
+                .all(|inner| inner.tag.name == "w:rPr" || self.mark(inner).is_some())
+        };
+        let begins = |at: usize| self.marks(at).any(|kind| kind == "begin");
+        if !reads {
+            return (bare(at) && !begins(at)).then(|| self.gone(run.span.clone()))?;
+        }
+        (bare(at) && self.reads_around(at)).then_some(())?;
+        // The code and the separator right behind its beginning are one part with it.
+        let mut end = run.span.end;
+        for (next, other) in self.elements.iter().enumerate().skip(at + 1) {
+            let follows = other.parent == run.parent && other.span.start == end;
+            let mut marks = self.marks(next).peekable();
+            let marks = marks.peek().is_some()
+                && marks.all(|kind| matches!(kind, "code" | "separate"))
+                && self.marks(at).all(|kind| kind != "end");
+            if follows && other.tag.name == "w:r" && marks && bare(next) {
+                end = other.span.end;
+            } else if other.span.start >= end {
+                break;
+            }
+        }
+        self.gone(run.span.start..end)
+    }
+
+    /// Whether the model reads what a field shows without the marks in the run `at`: where a field
+    /// begins in what another one of the same change shows, it reads the inner one whole.
+    fn reads_around(&self, at: usize) -> bool {
+        let marks: Vec<_> = self.marks(at).filter(|kind| *kind != "code").collect();
+        let ends = |kind: &&str| matches!(*kind, "begin" | "end");
+        if marks.iter().filter(|kind| ends(kind)).count() > 1 || marks[..] == ["end", "separate"] {
+            return false;
+        }
+        let parent = &self.elements[self.elements[at].parent];
+        let ahead = self.within(&(parent.span.start..self.elements[at].span.start));
+        // The open fields, and whether each has its separator.
+        let mut open = Vec::new();
+        for element in &self.elements[ahead] {
+            match self.mark(element) {
+                Some("begin") => open.push(false),
+                Some("end") => _ = open.pop(),
+                Some("separate") => open.last_mut().into_iter().for_each(|shows| *shows = true),
+                _ => {}
+            }
+        }
+        !open.contains(&true) || self.marks(at).all(|kind| kind != "begin")
     }
 
     /// The end of the field the run `at` begins; `Some(None)` where it begins none, `None` where
@@ -2187,20 +2249,110 @@ mod tests {
             ] {
                 let runs = [(0..at, Source(0), 0), (at..2 + inside, Source(0), at + 1)];
                 let runs: Vec<_> = runs.into_iter().filter(|run| !run.0.is_empty()).collect();
-                let written = [(Source(0), &*drawn(&now), 3 + inside)];
-                let [saved, _] = put_back((&drawn(&source), 2 + inside), &runs, &written);
+                let (source, now) = (drawn(&source), drawn(&now));
+                let written = [(Source(0), &*now, 3 + inside)];
+                let back = || put_back((&source, 2 + inside), &runs, &written);
+                let [saved, _] = back();
                 // Behind the letter in front where it shows nothing.
                 let whole = match inside {
                     0 if at == 1 => format!("A{field}XB"),
                     _ => whole,
                 };
                 assert_eq!(saved, Some(drawn(&whole)), "{source} {at}");
+                // One person alone keeps it too.
+                let alone = crate::xml::with_fields_in_changes(true, back);
+                assert_eq!(alone, [saved, None], "{source} {at}");
             }
         }
-        // Something typed or deleted in what it shows, one of its changes decided, half a bookmark,
-        // and a part of it in another line.
+        // Something typed in what it shows stands in the field too.
+        let typed = [(0..2, Source(0), 0), (2..4, Source(0), 3)];
+        for (field, now) in [("[{=]|[1%2][}]", "[1]X[2]"), ("[{=]|1%2[}]", "1X2")] {
+            let (source, now) = (format!("A{}B", field.replace('%', "")), format!("A{now}B"));
+            let whole = format!("A{}B", field.replace("[1%2]", "[1]X[2]").replace('%', "X"));
+            let (source, now) = (drawn(&source), drawn(&now));
+            let back = || put_back((&source, 4), &typed, &[(Source(0), &*now, 5)]);
+            for alone in [false, true] {
+                let back = crate::xml::with_fields_in_changes(alone, back);
+                assert_eq!(back, [Some(drawn(&whole)), None], "{field} {alone}");
+            }
+        }
+        // Not between what two fields of it show, where the code of one may stand.
+        let nested = drawn("A[{=][{={=|]1[}]<=>[|]2[}][|]3[}]B");
+        let runs = [(0..2, Source(0), 0), (2..5, Source(0), 3)];
+        let now = drawn("A1X23B");
+        let back = || put_back((&nested, 5), &runs, &[(Source(0), &*now, 6)]);
+        for alone in [false, true] {
+            let back = crate::xml::with_fields_in_changes(alone, back);
+            assert_eq!(back, [None, None], "{alone}");
+        }
+        // Something typed between it and words in a change with one of its marks stays out of it.
+        for (source, units, at, now, whole) in [
+            ("A[x{=]|[12][}]B", 5, 2, "A[x]X[12]B", "A[x]X[{=]|[12][}]B"),
+            ("A[{=]|12[}y]B", 5, 3, "A12X[y]B", "A[{=]|12[}]X[y]B"),
+            ("A[x{=]|[}y]B", 4, 2, "A[x]X[y]B", "A[x]X[{=]|[}y]B"),
+        ] {
+            let (source, now) = (drawn(source), drawn(now));
+            let runs = [(0..at, Source(0), 0), (at..units, Source(0), at + 1)];
+            let back = || put_back((&source, units), &runs, &[(Source(0), &*now, units + 1)]);
+            for alone in [false, true] {
+                let back = crate::xml::with_fields_in_changes(alone, back);
+                assert_eq!(back, [Some(drawn(whole)), None], "{whole} {alone}");
+            }
+        }
+        let cut = [
+            (Source(0), &*drawn("A[x]"), 2),
+            (Inserted(0), &*drawn("[12]B"), 3),
+        ];
+        let runs = [(0..2, Source(0), 0), (2..5, Inserted(0), 0)];
+        let source = drawn("A[x{=]|[12][}]B");
+        let back = || put_back((&source, 5), &runs, &cut);
+        for alone in [false, true] {
+            let back = crate::xml::with_fields_in_changes(alone, back);
+            assert_eq!(back, [None, Some(drawn("[{=]|[12][}]B"))], "{alone}");
+        }
+        // One person alone is shown a field whole that begins in another one of the same change.
+        for (source, now) in [
+            ("A[{=|{=|7][}}]B", "XA[7]B"),
+            ("A[{=|{=|7][8][}}]B", "XA[78]B"),
+        ] {
+            let width = units(source);
+            let (source, now) = (drawn(source), drawn(now));
+            let back = crate::xml::with_fields_in_changes(true, || {
+                let written = [(Source(0), &*now, width + 1)];
+                put_back((&source, width), &[(0..width, Source(0), 1)], &written)
+            });
+            assert_eq!(back, [None, None], "{source}");
+        }
+        let joined = drawn("A[{=][{=|7}|][1}]B").replacen(
+            &drawn("}|"),
+            r#"<w:r><w:fldChar w:fldCharType="end"/><w:fldChar w:fldCharType="separate"/></w:r>"#,
+            1,
+        );
+        let back = crate::xml::with_fields_in_changes(true, || {
+            let now = drawn("XA[71]B");
+            put_back(
+                (&joined, 4),
+                &[(0..4, Source(0), 1)],
+                &[(Source(0), &*now, 5)],
+            )
+        });
+        assert_eq!(back, [None, None]);
+        // The end of a field of another line behind one of this line takes nothing along.
+        let (source, now) = (drawn("A[{=]|[7}}]B"), drawn("XA[7]B"));
+        let back = || {
+            put_back(
+                (&source, 3),
+                &[(0..3, Source(0), 1)],
+                &[(Source(0), &*now, 4)],
+            )
+        };
+        for alone in [false, true] {
+            let back = crate::xml::with_fields_in_changes(alone, back);
+            assert_eq!(back, [Some(drawn("XA[{=]|[7}]B")), None], "{alone}");
+        }
+        // Something deleted in what it shows, one of its changes decided, half a bookmark, and a part
+        // of it in another line.
         for (source, runs, now) in [
-            ("A[{=]|[12][}]B", vec![(0..2, 0), (2..4, 3)], "A[1]X[2]B"),
             ("A[{=]|[12][}]B", vec![(0..1, 0), (2..4, 1)], "A[2]B"),
             ("A[{=]|[1][}]B", vec![(0..1, 0), (2..3, 1)], "AB"),
             ("[A{=][|x}B]", vec![(0..3, 0)], "A[xB]"),
@@ -2221,8 +2373,12 @@ mod tests {
                 .collect();
             let width = |line: &str| units(line) + u32::from(line.contains('_'));
             let written = [(Source(0), &*drawn(now), width(now))];
-            let put = put_back((&drawn(source), width(source)), &runs, &written);
-            assert_eq!(put, [None, None], "{source} {now}");
+            let line = drawn(source);
+            let back = || put_back((&line, width(source)), &runs, &written);
+            for alone in [false, true] {
+                let put = crate::xml::with_fields_in_changes(alone, back);
+                assert_eq!(put, [None, None], "{source} {now} {alone}");
+            }
         }
         // What stands whole beside a part of another field.
         let written = [(Source(0), &*drawn("XAB"), 3)];
