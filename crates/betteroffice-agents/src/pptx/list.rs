@@ -97,8 +97,8 @@ pub struct CommentItem {
 }
 
 /// In points from the top left corner of the slide.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Position {
     #[serde(serialize_with = "number")]
     pub x: f64,

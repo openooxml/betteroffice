@@ -26,7 +26,7 @@ mod render_around;
 mod render_change;
 
 pub use anchor::Anchor;
-pub use comments::CommentPlace;
+pub use comments::{CommentPlace, NewComment};
 pub use compare::Comparison;
 pub use dry_run::DryRun;
 #[cfg(feature = "raster")]

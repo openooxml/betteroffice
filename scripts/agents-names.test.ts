@@ -81,7 +81,7 @@ const formats: Record<string, Format> = {
       ...each(noRead, 'readSlide', 'render', 'preview'),
       ...each(
         noEdit,
-        'edit', 'addComment', 'findReplace', 'replaceText', 'setParagraphs', 'setNotes', 'addSlide', 'deleteSlide',
+        'edit', 'findReplace', 'replaceText', 'setParagraphs', 'setNotes', 'addSlide', 'deleteSlide',
         'duplicateSlide', 'moveSlide', 'setSlideLayout', 'addShape', 'addTextBox', 'addImage', 'insertTableRow',
         'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
       ),

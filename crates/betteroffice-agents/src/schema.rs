@@ -261,6 +261,7 @@ mod tests {
                 read::<DryRunRequest<betteroffice_pptx::EditStep>>,
             ),
             (slides, "comments", read::<CommentOptions>),
+            (slides, "addComment", read::<pptx::NewComment>),
             (slides, "compare", read::<CompareOptions>),
             (slides, "outline", read::<pptx::OutlineOptions>),
             (slides, "list", read::<pptx::ListOptions>),

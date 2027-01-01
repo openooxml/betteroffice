@@ -269,6 +269,8 @@ const COMMENTS_IN_WORD: Alone = (&[], &[]);
 
 const COMMENTS_IN_POWERPOINT: Alone = (
     &[
+        "edit.applied",
+        "edit.results",
         "overview.capabilities",
         "overview.name",
         "overview.workflow",
@@ -370,6 +372,15 @@ fn powerpoint_file(file: &[u8]) -> Asked {
             "reject" => json!(file.reject(id())?),
             "discard" => json!(file.discard(id())?),
             "verify" => json!(file.verify(given.first().and_then(Value::as_str))?),
+            "edit" => {
+                // A step of a batch there is a call of its own here.
+                for step in given[0]["edits"].as_array().unwrap() {
+                    let mut step = step.as_object().unwrap().clone();
+                    assert_eq!(step.remove("op"), Some(json!("add_comment")));
+                    file.add_comment(&serde_json::from_value(json!(step)).unwrap())?;
+                }
+                json!({ "version": file.presentation().version().to_string() })
+            }
             _ => panic!("no method {method}"),
         })
     })

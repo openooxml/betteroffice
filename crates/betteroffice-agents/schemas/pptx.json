@@ -1,5 +1,75 @@
 {
  "requests": {
+  "addComment": {
+   "examples": [
+    {
+     "author": "Ann Lee",
+     "date": "2026-01-31T09:30:00Z",
+     "slide": "slide:0:256",
+     "text": "Is this the final title?"
+    },
+    {
+     "author": "Ann Lee",
+     "date": "2026-01-31T10:30:00+01:00",
+     "initials": "AL",
+     "position": {
+      "x": 120,
+      "y": 80.5
+     },
+     "slide": "slide:1:257",
+     "text": "Please check this number."
+    }
+   ],
+   "schema": {
+    "additionalProperties": false,
+    "properties": {
+     "author": {
+      "type": "string"
+     },
+     "date": {
+      "type": "string"
+     },
+     "initials": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "position": {
+      "additionalProperties": false,
+      "properties": {
+       "x": {
+        "type": "number"
+       },
+       "y": {
+        "type": "number"
+       }
+      },
+      "required": [
+       "x",
+       "y"
+      ],
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "slide": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "slide",
+     "author",
+     "text",
+     "date"
+    ],
+    "type": "object"
+   }
+  },
   "check": {
    "examples": [
     {},
@@ -5288,5 +5358,5 @@
    }
   }
  },
- "version": "932f919e99fe7923"
+ "version": "d5afbe23390a8a7d"
 }
