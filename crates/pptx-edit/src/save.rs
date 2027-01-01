@@ -571,7 +571,7 @@ fn deck_write(
     Ok(DeckWrite {
         slide_size: (slide_size != (baseline.width_emu, baseline.height_emu)).then_some(slide_size),
         slides,
-        comments: comments_write(current, baseline, package, copy_origins),
+        comments: comments_write(current, baseline, package, copy_origins)?,
         notes: notes_write(current, baseline),
     })
 }
@@ -710,7 +710,7 @@ fn comments_write(
     baseline: &DeckSnapshot,
     package: &PptxPackage,
     copy_origins: &HashMap<String, String>,
-) -> Option<CommentsWrite> {
+) -> EditResult<Option<CommentsWrite>> {
     let flavor = current.comment_flavor;
     let source = source_comments(package, flavor);
     let repeated: HashSet<&str> = source
@@ -722,7 +722,7 @@ fn comments_write(
         && current.comments == baseline.comments
         && flavor == baseline.comment_flavor
     {
-        return None;
+        return Ok(None);
     }
     let baseline_live: Vec<&CommentSnapshot> = baseline
         .comments
@@ -740,7 +740,7 @@ fn comments_write(
         && current.comment_flavor == baseline.comment_flavor
         && current.comments.iter().eq(baseline_live)
     {
-        return None;
+        return Ok(None);
     }
     let live: Vec<&CommentSnapshot> = current
         .comments
@@ -808,23 +808,25 @@ fn comments_write(
             .map(|comment| comment.id.as_str())
             .collect(),
     };
-    let mut authors: Vec<CommentAuthorWrite> = if live.is_empty() || sources.by_id.is_empty() {
+    let listed = if live.is_empty() {
         Vec::new()
     } else {
         package
-            .comment_authors
-            .iter()
-            .map(|author| CommentAuthorWrite {
-                id: author.id.clone(),
-                name: author.name.clone(),
-                initials: author.initials.clone(),
-                last_index: author.last_index.unwrap_or_default(),
-                color_index: author.color_index.unwrap_or_default(),
-                user_id: author.user_id.clone(),
-                provider_id: author.provider_id.clone(),
-            })
-            .collect()
+            .listed_authors(flavor)
+            .map_err(|error| EditError::Write(error.to_string()))?
     };
+    let mut authors: Vec<_> = listed
+        .into_iter()
+        .map(|author| CommentAuthorWrite {
+            id: author.id,
+            name: author.name,
+            initials: author.initials,
+            last_index: author.last_index.unwrap_or_default(),
+            color_index: author.color_index.unwrap_or_default(),
+            user_id: author.user_id,
+            provider_id: author.provider_id,
+        })
+        .collect();
     let mut per_slide: Vec<(CommentSlide, Vec<CommentWrite>)> = current
         .slides
         .iter()
@@ -864,7 +866,7 @@ fn comments_write(
         }
     }
 
-    Some(CommentsWrite {
+    Ok(Some(CommentsWrite {
         flavor,
         authors,
         per_slide: per_slide
@@ -886,7 +888,7 @@ fn comments_write(
                 (!unchanged).then_some(entry)
             })
             .collect(),
-    })
+    }))
 }
 
 fn preserved_comment(
@@ -905,7 +907,7 @@ fn preserved_comment(
                 .filter_map(|item| item.id.rsplit_once(':')?.1.parse::<u32>().ok())
                 .fold(author.last_index, u32::max);
         }
-        let mut write = charge_author(authors, flavor, comment, &sources.ids);
+        let mut write = charge_author(authors, flavor, comment, sources);
         if let Some(original) = sources.copies.get(&comment.id) {
             write.source = original.origin();
             if !comment.resolved && original.comment.status.as_deref() == Some("resolved") {
@@ -937,28 +939,27 @@ fn charge_author(
     authors: &mut Vec<CommentAuthorWrite>,
     flavor: CommentFlavor,
     comment: &CommentSnapshot,
-    opened: &HashSet<&str>,
+    sources: &SourceComments<'_>,
 ) -> CommentWrite {
-    let slot = match authors
-        .iter()
-        .position(|known| known.name == comment.author && known.initials == comment.initials)
-    {
+    // An ID that the list has twice means its first author.
+    let open = |at: usize, known: &CommentAuthorWrite| {
+        known.last_index < u32::MAX && authors[..at].iter().all(|other| other.id != known.id)
+    };
+    let find = |wanted: &dyn Fn(&CommentAuthorWrite) -> bool| {
+        let mut all = authors.iter().enumerate();
+        all.position(|(at, known)| wanted(known) && open(at, known))
+    };
+    let original = sources.copies.get(&comment.id);
+    let copied =
+        original.and_then(|original| find(&|known| known.id == original.comment.author_id));
+    let known =
+        || find(&|known| known.name == comment.author && known.initials == comment.initials);
+    let slot = match copied.or_else(known) {
         Some(slot) => slot,
         None => {
             let slot = authors.len();
-            let id = match flavor {
-                CommentFlavor::Legacy => authors
-                    .iter()
-                    .filter_map(|author| author.id.parse::<u32>().ok())
-                    .max()
-                    .map_or(0, |id| id + 1)
-                    .to_string(),
-                CommentFlavor::Modern => {
-                    derived_guid(&format!("author:{}:{}", comment.author, comment.initials))
-                }
-            };
             authors.push(CommentAuthorWrite {
-                id,
+                id: free_author_id(authors, flavor, comment, sources),
                 name: comment.author.clone(),
                 initials: comment.initials.clone(),
                 last_index: 0,
@@ -974,8 +975,44 @@ fn charge_author(
         comment,
         authors[slot].id.clone(),
         authors[slot].last_index,
-        opened,
+        &sources.ids,
     )
+}
+
+/// An ID for the author of `comment` that no author of the list has and no comment of the opened
+/// file names, as its own or as that of the comment it answers.
+fn free_author_id(
+    authors: &[CommentAuthorWrite],
+    flavor: CommentFlavor,
+    comment: &CommentSnapshot,
+    sources: &SourceComments<'_>,
+) -> String {
+    let named = sources.by_id.values().flat_map(|one| {
+        let parent = one.comment.parent_id.as_deref();
+        let parent = parent.and_then(|id| Some(id.rsplit_once(':')?.0));
+        [Some(one.comment.author_id.as_str()), parent]
+    });
+    let taken: HashSet<&str> = (authors.iter().map(|author| author.id.as_str()))
+        .chain(named.flatten())
+        .collect();
+    match flavor {
+        CommentFlavor::Legacy => {
+            let numbers: HashSet<u32> = taken.iter().filter_map(|id| id.parse().ok()).collect();
+            let next = numbers
+                .iter()
+                .max()
+                .map_or(Some(0), |last| last.checked_add(1));
+            let gap = || (0..).find(|number| !numbers.contains(number));
+            next.or_else(gap).unwrap_or_default().to_string()
+        }
+        CommentFlavor::Modern => {
+            let mut seed = format!("author:{}:{}", comment.author, comment.initials);
+            while taken.contains(derived_guid(&seed).as_str()) {
+                seed.push('#');
+            }
+            derived_guid(&seed)
+        }
+    }
 }
 
 fn comment_write(
