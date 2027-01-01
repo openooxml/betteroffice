@@ -907,6 +907,7 @@
       "documentLoading": "文档仍在加载。",
       "noDocument": "未打开文档。",
       "readOnly": "此文档为只读。",
+      "lockedContent": "文档的这一部分已锁定。",
       "viewingMode": "请切换到编辑或修订模式以进行更改。",
       "suggestingUnsupported": "此更改无法记录为修订建议。",
       "selectionRequired": "请先将光标置于文档中。",

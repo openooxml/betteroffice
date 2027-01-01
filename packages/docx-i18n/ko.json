@@ -907,6 +907,7 @@
       "documentLoading": "문서를 아직 불러오는 중입니다.",
       "noDocument": "열린 문서가 없습니다.",
       "readOnly": "읽기 전용 문서입니다.",
+      "lockedContent": "문서의 이 부분은 잠겨 있습니다.",
       "viewingMode": "변경하려면 편집 또는 제안 모드로 전환하세요.",
       "suggestingUnsupported": "이 변경 내용은 제안으로 기록할 수 없습니다.",
       "selectionRequired": "먼저 문서에 커서를 두세요.",

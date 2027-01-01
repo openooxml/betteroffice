@@ -11,7 +11,7 @@ import { planResidentListChanges } from './residentCommandLists';
 import { breakRefusedWhileSuggesting, leadingBlockCount } from './sectionBreak';
 import { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 import { stateVectorClock } from '../collaboration/protocol';
-import type { YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment } from './index';
+import type { YrsFormatReceipt, YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment } from './index';
 import {
   commandSelectionRange, mintCommandSelection, readCommandSelection, registerCommandAnchorState, resolveCommandSelection,
   stickyPositionKey,
@@ -26,7 +26,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, MAX_TABLE_TWIPS, MIN_COLUMN_TWIPS, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
-import { isLockedContentRefusal, storyInsideLockedBlockControl as storyInsideLockedControl } from './lockedControls';
+import { isLockedContentRefusal } from './lockedControls';
 import { footnoteAt, hasOwnMark, hasUnreadFootnotes, insertFootnote } from './residentNotes';
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
@@ -132,13 +132,6 @@ function storyHoldsNestedLockedControl(engine: DocxWorkerCommandEngine, story: s
     });
   };
   return holds(story, false);
-}
-
-function storyInsideLockedBlockControl(engine: DocxWorkerCommandEngine, story: string): boolean {
-  return storyInsideLockedControl({
-    hasStory: (at) => engine.geometryReader.hasStory(at),
-    storySegments: (at) => engine.storySegments(at),
-  }, story);
 }
 
 function selectedTableHasGridBefore(engine: DocxWorkerCommandEngine, story: string): boolean {
@@ -1174,6 +1167,8 @@ export function preflightDocxCommand(
     } };
   }
   if (readOnly) return refuse('read-only');
+  const formatting = PARAGRAPH_FORMATTING.has(command.kind) || INLINE_FORMATTING.has(command.kind);
+  if (!formatting && engine.contentLocked(resolved.range.story)) return refuse('locked-target');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
   if (!context.replayPreviouslyApplied && resolved.range.story === 'body' && resolved.range.start.paraId === resolved.range.end.paraId &&
     (command.kind === 'paragraphBreak' || command.kind === 'insertPageBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
@@ -1193,19 +1188,25 @@ export function preflightDocxCommand(
   // Headers, footers and notes show no selected cells in such a table.
   if (cellRanges !== null && paragraphs && rootOf(resolved.selection.focus.story) !== 'body' &&
     selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
-  if (paragraphs && cellRanges !== null && storyInsideLockedBlockControl(engine, resolved.selection.focus.story)) cellRanges = null;
+  let keepsLocked: true | undefined;
+  const chosen = cellRanges ?? [resolved.range];
+  if (formatting && chosen.some(({ story }) => engine.contentLocked(story))) {
+    // Letters take a format where there are any, a paragraph does without.
+    cellRanges = chosen.flatMap((range) => engine.openParts(range)).filter((part) => paragraphs || !collapsed(part));
+    if (cellRanges.length === 0) return refuse('locked-target');
+    keepsLocked = true;
+  }
   if (paragraphs && cellRanges !== null) {
-    if (!cellRanges.some(({ story }) => story === resolved.range.story)) cellRanges.push(resolved.range);
+    if (!cellRanges.some(({ story }) => story === resolved.range.story) && !engine.contentLocked(resolved.range.story)) cellRanges.push(resolved.range);
     // A cell whose story is missing refuses every write, so it must not stop the command after the first one.
     const stories = new Set(engine.geometryReader.storyIds());
     const writable = cellRanges.filter(({ story }) => stories.has(story));
     cellRanges = writable.length > 0 ? writable : [resolved.range];
   }
   if (cellDelete && cellRanges !== null) {
-    const insideLocked = cellRanges.length > 0 && storyInsideLockedBlockControl(engine, cellRanges[0]!.story);
     return { status: 'ready', prepared: {
       command: structuredClone(command), selection: resolved.selection, range: resolved.range,
-      cellRanges: insideLocked ? [] : cellRanges.filter((range) => !storyHoldsNestedLockedControl(engine, range.story)),
+      cellRanges: cellRanges.filter((range) => !storyHoldsNestedLockedControl(engine, range.story)),
     } };
   }
   if (INLINE_FORMATTING.has(command.kind) &&
@@ -1241,6 +1242,7 @@ export function preflightDocxCommand(
   if (command.kind === 'toggleList' && !ensuresLists(engine)) return refuse('unsupported-command');
   if (command.kind === 'toggleList' || command.kind === 'changeIndent') return { status: 'ready', prepared: {
     command: structuredClone(command), selection: resolved.selection, range: resolved.range, ...(cellRanges ? { cellRanges } : {}),
+    ...(keepsLocked ? { keepsLocked } : {}),
     ...(command.kind === 'changeIndent'
       ? { paragraphChanges: (cellRanges ?? [resolved.range]).flatMap(range => planResidentListChanges(engine, range, command.payload)) } : {}),
   } };
@@ -1307,7 +1309,7 @@ export function preflightDocxCommand(
   }
   const prepared: PreparedDocxCommand = {
     command: structuredClone(command), selection: resolved.selection, range,
-    ...(typedOver ? { typedOver } : {}), ...(cellRanges ? { cellRanges } : {}),
+    ...(typedOver ? { typedOver } : {}), ...(cellRanges ? { cellRanges } : {}), ...(keepsLocked ? { keepsLocked } : {}),
   };
   if (trailing.length) trailingTypedRanges.set(prepared, trailing);
   return { status: 'ready', prepared };
@@ -1860,6 +1862,7 @@ function applyPreparedDocxCommand(
   const caret = (at: YrsLoc) => publish({ anchor: at, focus: at }, true);
   let replacePasteRefused: 'nothing-to-undo' | 'paste-changed' | null = null;
   let pastedOver: YrsStoryRange | null = null;
+  let receipts: YrsFormatReceipt[] = [];
   let pastedMarks: DocxStoredMarks | null = null;
   const ranges = prepared.cellRanges ?? [range];
   switch (command.kind) {
@@ -2045,8 +2048,8 @@ function applyPreparedDocxCommand(
       break;
     }
     case 'toggleStrike':
-      if (prepared.cellRanges) toggleAcross(engine, ranges, 'strike', command.payload.suggesting);
-      else engine.formatRange(range, { strike: engine.selectionContext(range).strike !== true }, command.payload.suggesting);
+      receipts = prepared.cellRanges ? toggleAcross(engine, ranges, 'strike', command.payload.suggesting)
+        : [engine.formatRange(range, { strike: engine.selectionContext(range).strike !== true }, command.payload.suggesting)];
       break;
     case 'pasteFragment': {
       pastedMarks = state.storedMarks ? structuredClone(state.storedMarks) : null;
@@ -2080,14 +2083,14 @@ function applyPreparedDocxCommand(
     case 'toggleMark': {
       const { mark, suggesting } = command.payload;
       if (!prepared.cellRanges || mark.type === 'fontFamily' || mark.type === 'fontSize' || mark.type === 'color') {
-        for (const target of ranges) engine.toggleMark(target, mark, suggesting);
-      } else toggleAcross(engine, ranges, mark.type, suggesting);
+        receipts = ranges.map(target => engine.toggleMark(target, mark, suggesting));
+      } else receipts = toggleAcross(engine, ranges, mark.type, suggesting);
       break;
     }
     case 'formatSelection': case 'formatRange':
-      for (const target of ranges) engine.formatRange(target, command.payload.delta, command.payload.suggesting);
+      receipts = ranges.map(target => engine.formatRange(target, command.payload.delta, command.payload.suggesting));
       break;
-    case 'clearFormatting': for (const target of ranges) engine.clearFormatting(target, command.payload.suggesting); break;
+    case 'clearFormatting': receipts = ranges.map(target => engine.clearFormatting(target, command.payload.suggesting)); break;
     case 'setParagraphAttrs':
       for (const target of ranges) engine.setParagraphAttrs(target, paragraphAttrs(command.payload.attrs), command.payload.suggesting);
       break;
@@ -2104,7 +2107,8 @@ function applyPreparedDocxCommand(
     state.lastPaste = null;
     return { ...result('noop'), status: 'refused', reason: replacePasteRefused };
   }
-  return result(engine.proposalEngine.version() === version ? 'noop' : 'applied');
+  const keepsLocked = prepared.keepsLocked || receipts.some(({ keptUnchanged }) => keptUnchanged.locked);
+  return { ...result(engine.proposalEngine.version() === version ? 'noop' : 'applied'), ...(keepsLocked ? { reason: 'locked-target' } : {}) };
 }
 
 /** Marks the Word ids of the paragraphs as saved, as a save does. */

@@ -680,6 +680,8 @@ export interface PreparedDocxCommand {
    * @internal
    */
   cellRanges?: YrsStoryRange[];
+  /** The command leaves out text that a content control locks. */
+  keepsLocked?: true;
   table?: DocxTableCommandTarget;
   paragraphChanges?: Array<{ range: YrsStoryRange; attrs: YrsParagraphAttrs }>;
   sectionBreakProperties?: SectionProperties;

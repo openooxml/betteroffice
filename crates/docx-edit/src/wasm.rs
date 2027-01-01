@@ -3060,6 +3060,20 @@ impl EditSession {
         self.core.content_locked(story)
     }
 
+    /// `[{"story","start","end"}]`: the parts of a range that no content control locks. @internal
+    pub fn open_parts(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .open_parts_json(story, (start_para, start_offset), (end_para, end_offset))
+            .map_err(JsValue::from)
+    }
+
     /// `{"revision","stories":[…]}`: the current story revision and the sorted
     /// ids of the stories created, edited, or deleted after revision `since`.
     pub fn stories_changed_since(&self, since: f64) -> String {

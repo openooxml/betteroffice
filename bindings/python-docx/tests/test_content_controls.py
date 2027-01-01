@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from betteroffice_docx import Document, ExportError
+from betteroffice_docx import Document, EditError, ExportError
+from conftest import PARTS, W, _package
 
 TEMPLATE = (
     Path(__file__).resolve().parents[3]
@@ -97,3 +98,27 @@ def test_refusals_raise_with_the_failure(template_bytes: bytes) -> None:
         document.find_content_controls({"kind": "name", "name": "x"})
     with pytest.raises(ValueError, match="stories"):
         document.list_content_controls(stories=["pages"])
+
+
+@pytest.mark.parametrize(
+    ("lock", "locked"), [("contentLocked", True), ("sdtContentLocked", True), ("sdtLocked", False)]
+)
+def test_text_in_locked_contents_is_refused_and_the_rest_is_saved(lock: str, locked: bool) -> None:
+    def paragraph(para_id: str, text: str) -> str:
+        return f'<w:p w14:paraId="{para_id}"><w:r><w:t>{text}</w:t></w:r></w:p>'
+
+    body = (
+        f'<w:document xmlns:w="{W}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>'
+        f'<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="{lock}"/></w:sdtPr><w:sdtContent>'
+        f'{paragraph("0A000001", "Terms")}</w:sdtContent></w:sdt>{paragraph("0A000002", "Name")}<w:sectPr/></w:body></w:document>'
+    )
+    document = Document.open(_package({**PARTS, "word/document.xml": body}))
+    if locked:
+        with pytest.raises(EditError, match="locked content control"):
+            document.replace_text("0A000001", "Changed")
+    else:
+        document.replace_text("0A000001", "Changed")
+    document.replace_text("0A000002", "Ada")
+    saved = Document.open(document.save())
+    assert saved.paragraph("0A000001").text == ("Terms" if locked else "Changed")
+    assert saved.paragraph("0A000002").text == "Ada"

@@ -19,9 +19,9 @@ use docx_edit::structured::{
     export_package_markdown, export_package_structured,
 };
 use docx_edit::{
-    EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
+    EditCtx, EditingDoc, OpError, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
     SegmentContent, SessionCheckpoint, SpliceAnchor, StoryRange, StorySegment,
-    seed_from_docx_with_generation_and_limits,
+    control_locks_contents, seed_from_docx_with_generation_and_limits,
 };
 use docx_layout::types::Input as LayoutInput;
 use docx_parse::block::BlockContent;
@@ -536,6 +536,9 @@ impl Document {
                 }
                 (Err(error), _) => return Err(error),
                 (Ok(paragraph), _) => {
+                    if content_locked(&self.model.body.content, locator, false) == Some(true) {
+                        return Err(OpError::LockedSdt.into());
+                    }
                     if let Some(ordinal) = paragraph.source_ordinal
                         && get_paragraph_text(paragraph) != text
                         && self.tracked_mark_ordinals()?.contains(&ordinal)
@@ -1744,6 +1747,25 @@ fn collect_paragraphs<'a>(blocks: &'a [BlockContent], output: &mut Vec<&'a Parag
             BlockContent::RawXml(_) => {}
         }
     }
+}
+
+/// Whether the nearest content control around the paragraph at `locator` locks its contents,
+/// `around` for one that lies in none of these.
+fn content_locked(blocks: &[BlockContent], locator: Locator<'_>, around: bool) -> Option<bool> {
+    blocks.iter().find_map(|block| match block {
+        BlockContent::Paragraph(paragraph) => locator.matches(paragraph).then_some(around),
+        BlockContent::Table(table) => table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .find_map(|cell| content_locked(&cell.content, locator, around)),
+        BlockContent::BlockSdt(control) => {
+            let item = control.properties.repeating_section_item == Some(true);
+            let locked = control_locks_contents(control.properties.lock.as_deref(), item);
+            content_locked(&control.content, locator, locked.unwrap_or(around))
+        }
+        BlockContent::RawXml(_) => None,
+    })
 }
 
 fn collect_tables<'a>(blocks: &'a [BlockContent], output: &mut Vec<&'a Table>) {

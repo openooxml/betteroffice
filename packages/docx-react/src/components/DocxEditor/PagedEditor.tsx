@@ -1197,10 +1197,16 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           ) {
             const resolved = yrsStyleResolver.resolveParagraphStyle(action.value);
             const delta = yrsDeltaForTextFormatting(resolved.runFormatting);
-            yrsCore.session.applyParagraphStyle(selection.range, action.value, structuralAuthor);
+            const targets = yrsCore.session.openParts(selection.range);
+            if (targets.length === 0) return false;
+            for (const target of targets) {
+              yrsCore.session.applyParagraphStyle(target, action.value, structuralAuthor);
+            }
             if (selection.context.hasSelection) {
-              if (Object.keys(delta).length > 0) {
-                yrsCore.session.formatRange(selection.range, delta);
+              for (const target of Object.keys(delta).length > 0 ? targets : []) {
+                if (target.start.paraId !== target.end.paraId || target.start.offset !== target.end.offset) {
+                  yrsCore.session.formatRange(target, delta);
+                }
               }
               yrsInputRef.current?.clearStoredFormatting();
             } else if (Object.keys(delta).length > 0) {
@@ -1224,6 +1230,7 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           yrsInputRef.current?.clearStoredFormatting();
           return syncYrsInputState(true);
         } catch (error) {
+          if (isLockedContentRefusal(error)) return false;
           syncYrsInputState(true);
           throw error;
         }

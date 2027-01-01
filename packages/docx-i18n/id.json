@@ -907,6 +907,7 @@
       "documentLoading": "Dokumen masih dimuat.",
       "noDocument": "Tidak ada dokumen yang terbuka.",
       "readOnly": "Dokumen ini hanya dapat dibaca.",
+      "lockedContent": "Bagian dokumen ini terkunci.",
       "viewingMode": "Beralih ke Mengedit atau Menyarankan untuk membuat perubahan.",
       "suggestingUnsupported": "Perubahan ini tidak dapat dicatat sebagai saran.",
       "selectionRequired": "Tempatkan kursor di dalam dokumen terlebih dahulu.",

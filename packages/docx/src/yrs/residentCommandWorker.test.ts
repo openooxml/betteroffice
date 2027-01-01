@@ -7344,7 +7344,7 @@ test('a locked content control keeps its text and its shape', async () => {
     for (const command of [
       intent(1, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }), intent(2, 0, 'setShape', { id: '41', change: { width: 914400 } } as never),
     ]) {
-      expect((await client.edit(command)).outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: the content control around it is locked' });
+      expect((await client.edit(command)).outcomes[0]).toMatchObject({ status: 'refused', reason: 'locked-target' });
     }
     expect(engine.storySegments(story)).toEqual(before);
   } finally { client.destroy(); }
@@ -7359,7 +7359,7 @@ test('a refused shape leaves the caret and the selected cells where they were', 
     await client.edit(intent(1, 0, 'select', { selection: { anchor: caret, focus: caret } }));
     engine.setCellSelection({ anchor: cell(0), head: cell(1) });
     const refused = (await client.edit(intent(2, 0, 'insertShape', { selection: { anchor: at, focus: at }, shape: FLOATING_SHAPE }))).outcomes[0];
-    expect(refused).toMatchObject({ status: 'refused', reason: 'invalid shape: the content control around it is locked' });
+    expect(refused).toMatchObject({ status: 'refused', reason: 'locked-target' });
     expect(engine.cellSelection()).toMatchObject({ anchor: cell(0), head: cell(1) });
     engine.clearCellSelection();
     expect((await client.edit(intent(3, 0, 'insertText', { text: '!' }))).outcomes[0]?.status).toBe('applied');

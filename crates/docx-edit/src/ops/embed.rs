@@ -186,6 +186,7 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let story = story_ref(&txn, &at.story)?;
         let map = embed_map_at(&story, &txn, at.index)?;
+        self.refuse_locked_embed(&txn, &at.story, &map)?;
         let pilcrow = is_pilcrow(&map, &txn);
         for (key, _) in &entries {
             if key == KIND_KEY || (pilcrow && crate::is_identity_key(key)) {
@@ -210,6 +211,15 @@ impl EditingDoc {
         Ok(Receipt::default())
     }
 
+    /// Refuses to change an embed in locked contents. A content control there stays settable: its
+    /// check mark, date or chosen item is a value of its own.
+    fn refuse_locked_embed<T: ReadTxn>(&self, txn: &T, story: &str, map: &MapRef) -> OpResult<()> {
+        match crate::map_string(map, txn, KIND_KEY).as_deref() {
+            Some("sdt" | "blockSdt") => Ok(()),
+            _ => self.refuse_locked(txn, story),
+        }
+    }
+
     /// Stable-id variant of [`EditingDoc::set_embed_attrs`], used by React
     /// image and SDT commands whose handles survive concurrent story edits.
     /// Every entry is applied in one transaction; [`Any::Null`] removes it.
@@ -226,7 +236,8 @@ impl EditingDoc {
         }
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        let (_, map) = embed_by_id(&txn, embed_id)?;
+        let (story, map) = embed_by_id(&txn, embed_id)?;
+        self.refuse_locked_embed(&txn, &story, &map)?;
         let retyped = guard_embed_write(
             &map,
             &txn,
@@ -366,7 +377,7 @@ impl EditingDoc {
         kind: &str,
         payload: Vec<(String, Any)>,
     ) -> OpResult<Receipt> {
-        self.refuse_cell_write(&at.story)?;
+        self.refuse_content_write(&at.story)?;
         if kind == PILCROW_KIND {
             return Err(OpError::ReservedKey(kind.to_owned()));
         }
