@@ -201,8 +201,8 @@ export type ApplyContext = {
 
 /** @internal Format apply result; noop, refusal, cancellation, and applied with committed: false must preserve the version. */
 export type ApplyResult<S, E> =
-  | { status: 'applied'; committed?: false; selection?: S; editState?: E }
-  | { status: 'noop'; selection?: S; editState?: E }
+  | { status: 'applied'; committed?: false; reason?: string; selection?: S; editState?: E }
+  | { status: 'noop'; reason?: string; selection?: S; editState?: E }
   | { status: 'cancelled'; reason?: string; selection?: S; editState?: E }
   | {
     status: 'refused';

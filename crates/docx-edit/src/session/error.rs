@@ -79,6 +79,7 @@ impl From<crate::EditError> for EngineError {
     fn from(error: crate::EditError) -> Self {
         let kind = match &error {
             crate::EditError::CellHasNoStory(_) => EngineErrorKind::CellHasNoStory,
+            crate::EditError::LockedSdt => EngineErrorKind::LockedContent,
             _ => EngineErrorKind::Message,
         };
         Self {

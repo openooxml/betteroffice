@@ -907,6 +907,7 @@
       "documentLoading": "המסמך עדיין נטען.",
       "noDocument": "אין מסמך פתוח.",
       "readOnly": "מסמך זה לקריאה בלבד.",
+      "lockedContent": "חלק זה של המסמך נעול.",
       "viewingMode": "עבור לעריכה או להצעות כדי לבצע שינויים.",
       "suggestingUnsupported": "לא ניתן לתעד שינוי זה כהצעה.",
       "selectionRequired": "מקם תחילה את הסמן במסמך.",

@@ -394,7 +394,10 @@ test('falls back to the main thread and keeps the keystroke when the worker cras
   }
 });
 
-test('a layout after a worker crash the host cannot absorb as input still renders', async () => {
+for (const [name, refusal] of [
+  ['absorb as input', new Error('resident input state is not ready for this paragraph')],
+  ['write into locked contents', Object.assign(new Error('the target is inside a locked content control'), { code: 'locked-target' })],
+] as const) test(`a layout after a worker crash the host cannot ${name} still renders`, async () => {
   const native = createEditSession(9205);
   native.create_story('body', 'Fallback text', 'Normal', 'left');
   const inputs = JSON.parse(native.layout_document_with_regions_json(JSON.stringify({
@@ -425,8 +428,9 @@ test('a layout after a worker crash the host cannot absorb as input still render
     resetFrameBase: () => native.reset_frame_base(),
     buildDisplayListFrame: (input: string, epoch: number) =>
       native.build_display_list_frame(input, epoch),
+    version: () => '1',
     applyInput: () => {
-      throw new Error('resident input state is not ready for this paragraph');
+      throw refusal;
     },
     encodeStateVector: () => new Uint8Array(),
     residentWorkerProbe: () => ({ layoutRevision: 1 }),

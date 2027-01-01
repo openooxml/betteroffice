@@ -159,6 +159,7 @@ export const editsession_note_separators_state: (a: number) => [number, number, 
 export const editsession_open_docx: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
 export const editsession_open_docx_preview: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_open_docx_preview_with_budget: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+export const editsession_open_parts: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const editsession_outline_glyph_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_page_texts_json: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_paragraph_id_count: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];

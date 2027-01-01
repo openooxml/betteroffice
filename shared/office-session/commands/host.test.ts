@@ -51,6 +51,7 @@ function model(overrides: Partial<Options> = {}) {
       calls.push(command.seq);
       contexts.push(context);
       if (command.kind === 'refuse') return { status: 'refused', reason: 'locked', affectedSeqs: [99] };
+      if (command.kind === 'part') return { status: 'noop', reason: 'locked' };
       if (command.kind === 'noop') return { status: 'noop' };
       version += command.payload.delta;
       return { status: 'applied' };
@@ -416,6 +417,7 @@ describe('command host', () => {
       [3, 'refuse', undefined, 'refused', 11],
       [4, 'insert', 3, 'cancelled', 11],
       [5, 'insert', undefined, 'applied', 12],
+      [6, 'part', undefined, 'noop', 12],
     ] as const) {
       const ack = await edit(s.host, envelope(seq, { kind, afterSeq }));
       expect(ack).toMatchObject({ session: 'document', incarnation: 2, epoch: 3, throughSeq: seq, version });
@@ -423,8 +425,9 @@ describe('command host', () => {
       expect(ack.frame?.coversThroughSeq).toBe(seq);
       if (status === 'refused') expect(ack.outcomes[0]).toEqual({ seq, status, reason: 'locked', committed: false, affectedSeqs: [99] });
       if (status === 'cancelled') expect(ack.outcomes[0]?.reason).toBe('dependency-refused');
+      if (kind === 'part') expect(ack.outcomes[0]).toEqual({ seq, status, reason: 'locked' });
     }
-    expect(s.calls).toEqual([1, 2, 3, 5]);
+    expect(s.calls).toEqual([1, 2, 3, 5, 6]);
   });
 
   it('refuses wrong identity, stale epoch, and strict-version mismatch before format apply', async () => {

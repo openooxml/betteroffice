@@ -90,6 +90,7 @@ function apiFor(viewer = false, pendingReplica = false, settledDisplayList?: Par
   const session = {
     version: () => state.version,
     storyIds: () => ['body'],
+    contentLocked: () => false,
     paragraphs: () => state.viewer ? [] : [{ paraId: 'p', text: 'hello', properties: {} }],
     paragraphIdentities: mock(() => ({ sessionId: 'shell', packageSha256: null, paragraphs: [] })),
     locateParagraph: () => ({ start: 0, end: 5 }),

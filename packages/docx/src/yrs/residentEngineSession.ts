@@ -100,6 +100,7 @@ export type ResidentEngineSession = Pick<
   | 'selectionContext'
   | 'storySegments'
   | 'contentLocked'
+  | 'openParts'
   | 'cellSelection'
   | 'setCellSelection'
   | 'insertRow'
@@ -995,6 +996,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     storySegments: (story) => geometryStory(story).segments,
     selectionContext: (range) => JSON.parse(session.selection_context(...rangeArgs(range))),
     contentLocked: (story) => !LONE_SURROGATE.test(story) && session.content_locked(story),
+    openParts: (range) => JSON.parse(session.open_parts(...rangeArgs(range))),
     cellSelection: () => {
       const version = session.version();
       if (cellSelectionCache?.version !== version) {

@@ -1782,9 +1782,12 @@ export class DocxAgentDocument {
         return outcomes;
       } catch (error) { throw release.failed(error); } finally { release.run(); }
     } catch (error) {
+      const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined;
       const failure = error instanceof DocumentToolError ? error
-        : error instanceof Error && (error as Error & { code?: unknown }).code === 'table-unavailable'
+        : error instanceof Error && code === 'table-unavailable'
           ? new DocumentToolError('TABLE_UNAVAILABLE', error.message)
+        : error instanceof Error && code === 'locked-target'
+          ? new DocumentToolError('PROTECTED_CONTENT', error.message)
           : new DocumentToolError('INVALID_EDIT', error instanceof Error ? error.message : String(error));
       throw new DocumentToolError(failure.code, `${failure.message} No batch edits were applied.`, { ...failure.details, ...(failed === undefined ? {} : { failedIndex: failed }) });
     }
