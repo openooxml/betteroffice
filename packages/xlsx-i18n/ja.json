@@ -164,7 +164,6 @@
       "cellSelectionRequired": "セルを先に選択してください。",
       "imageSelectionRequired": "画像を先に選択してください。",
       "unsupportedSelection": "グラフまたは画像が選択されている間は使用できません。",
-      "imageTooLarge": "画像が 8 MB を超えています。",
       "imageUnsupported": "この画像は挿入できません。",
       "multipleCellsRequired": "複数のセルを選択してください。",
       "multipleColumnsRequired": "複数の列を選択してください。",

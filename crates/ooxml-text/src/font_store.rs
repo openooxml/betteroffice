@@ -5,12 +5,14 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::head::MacStyle;
 use skrifa::raw::tables::os2::SelectionFlags;
+use skrifa::raw::types::Version16Dot16;
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::family_metrics::{
@@ -31,6 +33,23 @@ const MAX_BASE_LATIN_MISSES: usize = 4_096;
 /// Bytes from each end of a font that key the identical-bytes lookup; the
 /// table directory up front carries every table's checksum.
 const FACE_KEY_SPAN: usize = 4 * 1024;
+
+/// Most compiled shaping plans held per store before the plan cache starts
+/// over. Plans are keyed by the segment properties and features they were
+/// built for, so a handful covers a document; a clear is cheap to refill.
+const MAX_SHAPE_PLAN_ENTRIES: usize = 64;
+
+/// Properties a compiled [`harfrust::ShapePlan`] is built for. A plan is
+/// reusable with the font (`font` is the byte owner, so aliases and views
+/// share one) and any of these sets.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct ShapePlanCacheKey {
+    font: FontId,
+    direction: harfrust::Direction,
+    script: Option<harfrust::Script>,
+    language: Option<Vec<u8>>,
+    features: Vec<([u8; 4], u32)>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ShapeCacheKey {
@@ -460,17 +479,18 @@ struct FontEntry {
     /// Entry owning the bytes, for a metrics-only view of another face;
     /// `None` when this entry owns its own.
     bytes_of: Option<usize>,
-    // Declared before `data` so the borrowing parser views drop first.
+    // Declared before `data` so the borrowing parser view drops first.
     //
-    // SAFETY invariants for the `'static` lifetimes below: both views borrow
+    // SAFETY invariants for the `'static` lifetime below: the view borrows
     // `data`'s allocation. `data` is static bytes, an owned Vec or a shared
     // buffer that is never mutated in place and dropped (for a shared one, this
     // entry's reference released) only when the whole entry drops (entries are
     // never removed individually — the store only grows or drops wholesale) or
     // when `FontStore::update_outlines` replaces it, which takes `&mut FontStore`
     // and drops `face` before `data`. Moving `FontEntry` (e.g. a `Vec` realloc)
-    // moves the Vec or Arc pointer, not the heap bytes, so the views stay valid.
-    face: Option<Box<rustybuzz::Face<'static>>>,
+    // moves the Vec or Arc pointer, not the heap bytes, so the view stays valid.
+    /// Shaping font for [`crate::shape`], parsed once at registration.
+    face: Option<Box<harfrust::Font>>,
     data: FontBytes,
     metrics: FontMetrics,
     /// What Word's default line box is measured from: `metrics`, except that a view
@@ -518,6 +538,7 @@ pub struct FontStore {
     faces: HashMap<u64, Vec<usize>>,
     face_count: usize,
     shape_cache: RefCell<ShapeCache>,
+    shape_plans: RefCell<HashMap<ShapePlanCacheKey, Arc<harfrust::ShapePlan>>>,
     missing_base_latin: RefCell<HashSet<u64>>,
     new_base_latin_miss: Cell<bool>,
     #[cfg(feature = "base-latin")]
@@ -610,6 +631,7 @@ impl FontStore {
             faces: HashMap::new(),
             face_count: 0,
             shape_cache: RefCell::default(),
+            shape_plans: RefCell::default(),
             missing_base_latin: RefCell::default(),
             new_base_latin_miss: Cell::new(false),
             #[cfg(feature = "base-latin")]
@@ -625,8 +647,8 @@ impl FontStore {
     }
 
     /// Advances on every [`FontStore::update_outlines`]: outline caches keyed by
-    /// [`FontId`] drop what they hold when it changes. Metrics and shaping never
-    /// change with it.
+    /// [`FontId`] drop what they hold when it changes. Metrics never change with
+    /// it; shaping may, where a mark is placed by its base's outline.
     pub fn outline_revision(&self) -> u64 {
         self.outline_revision
     }
@@ -768,9 +790,12 @@ impl FontStore {
         // `data`'s heap allocation, which outlives it and never moves.
         let pinned: &'static [u8] =
             unsafe { std::slice::from_raw_parts(data.as_ptr(), data.len()) };
-        // A font rustybuzz rejects still registers (skrifa accepted it);
+        // A font the shaper rejects still registers (skrifa accepted it);
         // shaping then reports the parse failure per call, as before.
-        let face = rustybuzz::Face::from_slice(pinned, 0).map(Box::new);
+        let face = shapeable(&font)
+            .then(|| harfrust::Font::new(pinned, 0))
+            .flatten()
+            .map(Box::new);
 
         Ok(FontEntry {
             backstop_style: OnceLock::new(),
@@ -1018,8 +1043,9 @@ impl FontStore {
     /// a face whose every table except `CFF ` is byte-identical (`head` may
     /// differ only in its checksum adjustment), such as a sliced face
     /// reassembled with more outline chunks. Every id sharing those bytes
-    /// (aliases and measurement views) draws the new outlines; ids, metrics,
-    /// cmap and shaping caches stay, since layout tables are unchanged.
+    /// (aliases and measurement views) draws the new outlines; ids, metrics
+    /// and cmap stay, since layout tables are unchanged. Shaped runs do not:
+    /// without anchors in the font, a mark is placed by its base's outline.
     pub fn update_outlines(
         &mut self,
         id: FontId,
@@ -1046,7 +1072,13 @@ impl FontStore {
         // entry keeps its heap allocation.
         let pinned: &'static [u8] =
             unsafe { std::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
-        let face = rustybuzz::Face::from_slice(pinned, 0).map(Box::new);
+        let face = FontRef::new(pinned)
+            .is_ok_and(|font| shapeable(&font))
+            .then(|| harfrust::Font::new(pinned, 0))
+            .flatten()
+            .map(Box::new);
+        self.shape_cache.take();
+        self.shape_plans.take();
         let entry = &mut self.fonts[owner].entry;
         entry.face = None;
         entry.data = FontBytes::Owned(bytes);
@@ -1112,13 +1144,52 @@ impl FontStore {
             && width(first) == width(second)
     }
 
-    /// Parsed shaping face memoized at registration. `None` when rustybuzz
-    /// rejected bytes skrifa accepted.
-    pub(crate) fn shaping_face(
+    /// Parsed harfrust shaping font memoized at registration. `None` when
+    /// harfrust rejected bytes skrifa accepted.
+    pub(crate) fn harfrust_face(&self, id: FontId) -> Result<Option<&harfrust::Font>, FontError> {
+        self.byte_entry(id).map(|e| e.face.as_deref())
+    }
+
+    /// A compiled shaping plan for `id` and these segment properties, reusing
+    /// the resident one when the same properties were planned before.
+    ///
+    /// `direction`, `script` and `language` must be the buffer's resolved
+    /// properties: the plan records them and shaping rejects a mismatch.
+    pub(crate) fn shape_plan(
         &self,
         id: FontId,
-    ) -> Result<Option<&rustybuzz::Face<'_>>, FontError> {
-        self.byte_entry(id).map(|e| e.face.as_deref())
+        direction: harfrust::Direction,
+        script: Option<harfrust::Script>,
+        language: Option<&harfrust::Language>,
+        features: &[harfrust::Feature],
+    ) -> Result<Arc<harfrust::ShapePlan>, FontError> {
+        let key = ShapePlanCacheKey {
+            font: self.byte_owner(id)?,
+            direction,
+            script,
+            language: language.map(|tag| tag.as_bytes().to_vec()),
+            features: features
+                .iter()
+                .map(|feature| (feature.tag.to_be_bytes(), feature.value))
+                .collect(),
+        };
+        if let Some(plan) = self.shape_plans.borrow().get(&key) {
+            return Ok(Arc::clone(plan));
+        }
+        let font = self
+            .harfrust_face(id)?
+            .ok_or_else(|| FontError::Parse("harfrust rejected font bytes".to_string()))?;
+        let plan = Arc::new(harfrust::ShapePlan::new(
+            font, direction, script, language, features,
+        ));
+        if key.features.len() <= MAX_CACHED_SHAPE_FEATURES {
+            let mut plans = self.shape_plans.borrow_mut();
+            if plans.len() >= MAX_SHAPE_PLAN_ENTRIES {
+                plans.clear();
+            }
+            plans.insert(key, Arc::clone(&plan));
+        }
+        Ok(plan)
     }
 
     pub(crate) fn cached_shape(&self, key: &ShapeCacheKeyRef<'_>) -> Option<Vec<ShapedGlyph>> {
@@ -1160,6 +1231,11 @@ impl FontStore {
         cache.hot.entry_count + cache.cold.entry_count
     }
 
+    #[cfg(test)]
+    pub(crate) fn shape_plan_len(&self) -> usize {
+        self.shape_plans.borrow().len()
+    }
+
     /// Memoized cmap (+advance) lookup for one character of one font.
     fn char_entry(&self, id: FontId, ch: char) -> Result<CharEntry, FontError> {
         let id = self.byte_owner(id)?;
@@ -1176,7 +1252,10 @@ impl FontStore {
             return Ok(*cached);
         }
         let font = Self::font_ref(entry);
-        let mapped = font.charmap().map(ch);
+        let mapped = font
+            .charmap()
+            .map(ch)
+            .filter(|glyph| u16::try_from(glyph.to_u32()).is_ok());
         let advance = mapped.and_then(|gid| {
             font.glyph_metrics(
                 skrifa::instance::Size::unscaled(),
@@ -1377,6 +1456,19 @@ impl FontStore {
     fn font_ref(entry: &FontEntry) -> FontRef<'_> {
         FontRef::new(&entry.data).expect("bytes validated at register()")
     }
+}
+
+/// Whether `head` and `maxp` hold values a run can be scaled and mapped with:
+/// an em of 16 to 16,384 units, a known `loca` format and at least one glyph.
+fn shapeable(font: &FontRef<'_>) -> bool {
+    font.head().is_ok_and(|head| {
+        (16..=16_384).contains(&head.units_per_em()) && matches!(head.index_to_loc_format(), 0 | 1)
+    }) && font.maxp().is_ok_and(|maxp| {
+        matches!(
+            maxp.version(),
+            Version16Dot16::VERSION_0_5 | Version16Dot16::VERSION_1_0
+        ) && maxp.num_glyphs() > 0
+    })
 }
 
 fn sfnt_tables(
@@ -1588,7 +1680,7 @@ mod tests {
                 store.advance_width(id, 'A').unwrap(),
                 store.advance_width(ids[0], 'A').unwrap()
             );
-            assert!(store.shaping_face(id).unwrap().is_some());
+            assert!(store.harfrust_face(id).unwrap().is_some());
         }
         let mut distinct = ids.clone();
         distinct.dedup();
@@ -1718,7 +1810,7 @@ mod tests {
     fn shaping_face_is_memoized_at_registration() {
         let mut store = FontStore::new();
         let font = store.register(LIBERATION_SANS.to_vec()).unwrap();
-        assert!(store.shaping_face(font).unwrap().is_some());
+        assert!(store.harfrust_face(font).unwrap().is_some());
     }
 
     #[test]

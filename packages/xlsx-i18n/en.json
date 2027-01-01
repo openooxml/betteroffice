@@ -164,7 +164,6 @@
       "cellSelectionRequired": "Select cells first.",
       "imageSelectionRequired": "Select an image first.",
       "unsupportedSelection": "Not available while a chart or image is selected.",
-      "imageTooLarge": "The image is larger than 8 MB.",
       "imageUnsupported": "This image can't be inserted.",
       "multipleCellsRequired": "Select more than one cell.",
       "multipleColumnsRequired": "Select more than one column.",

@@ -37,6 +37,17 @@ async function insert(page: Page, bytes: Buffer) {
   await expect(selection(page)).toBeVisible();
 }
 
+/** Selects A1 of the sample's long sheet and scrolls it out of sight. */
+async function leaveCell(page: Page) {
+  const scroll = page.getByTestId('xlsx-scroll');
+  await page.getByRole('tab').last().click();
+  await scroll.click({ position: { x: 12, y: 12 } });
+  await expect(page.getByTestId('xlsx-name-box')).toHaveValue('A1');
+  await scroll.evaluate((element) => { element.scrollTop = 2000; });
+  await expect.poll(() => scroll.evaluate(({ scrollTop }) => scrollTop)).toBeGreaterThan(1000);
+  return scroll;
+}
+
 async function save(page: Page) {
   const before = await page.evaluate(() => window.__editorFile.saves.length);
   await page.keyboard.press(`${mod}+s`);
@@ -132,18 +143,96 @@ test('pastes a screenshot with the keyboard and from the menu; undo takes the pi
   await page.evaluate(async (bytes) => {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([Uint8Array.from(bytes)], { type: 'image/png' }) })]);
   }, [...png]);
-  for (const way of ['keyboard', 'menu']) {
-    if (way === 'keyboard') await page.keyboard.press(`${mod}+v`);
+  const scroll = page.getByTestId('xlsx-scroll');
+  for (const way of ['keyboard', 'keyboard, scrolled away', 'menu']) {
+    if (way.endsWith('away')) await leaveCell(page);
+    if (way !== 'menu') {
+      await page.keyboard.down(mod);
+      await page.keyboard.press('v', { delay: 30 });
+      await page.waitForTimeout(100);
+      await page.keyboard.up(mod);
+    }
     else {
       await page.getByTestId('xlsx-scroll').click({ button: 'right', position: { x: 12, y: 12 } });
       await page.getByRole('menuitem', { name: 'Paste', exact: true }).click();
     }
     await expect(selection(page)).toBeVisible();
+    expect((await box(page)).y).toBeLessThan((await scroll.boundingBox())!.y + 100);
     expect((await save(page)).pictures).toBe(before.pictures + 1);
     await page.keyboard.press(`${mod}+z`);
     await expect(selection(page)).toHaveCount(0);
     expect((await save(page)).pictures).toBe(before.pictures);
   }
+});
+
+/** A JPEG in four colours, red and green over blue and yellow, marked to be shown turned as a camera marks it. */
+const photo = async (page: Page, width: number, height: number, orientation = 1) => {
+  const bytes = Buffer.from(await page.evaluate(async ([width, height]) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width!;
+    canvas.height = height!;
+    const context = canvas.getContext('2d')!;
+    for (const [index, color] of ['#f00', '#0f0', '#00f', '#ff0'].entries()) {
+      context.fillStyle = color;
+      context.fillRect(index % 2 * width! / 2, Math.floor(index / 2) * height! / 2, width! / 2, height! / 2);
+    }
+    const blob = await new Promise<Blob>((done) => { canvas.toBlob((value) => done(value!), 'image/jpeg'); });
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  }, [width, height]));
+  const exif = [0xff, 0xe1, 0, 34, ...Buffer.from('Exif\0\0II*\0'), 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0];
+  return Buffer.concat([bytes.subarray(0, 2), Buffer.from(exif), bytes.subarray(2)]);
+};
+
+/** Size and colours of a JPEG as a program shows it that knows nothing of a turn. */
+const stored = (page: Page, bytes: Buffer) => page.evaluate(async (bytes) => {
+  const picture = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: 'image/jpeg' }), { imageOrientation: 'none' } as never);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 4;
+  const context = canvas.getContext('2d')!;
+  context.drawImage(picture, 0, 0, 4, 4);
+  const colors = [[1, 1], [2, 1], [1, 2], [2, 2]].map(([x, y]) => {
+    const [red, green, blue] = context.getImageData(x! === 1 ? 0 : 3, y! === 1 ? 0 : 3, 1, 1).data;
+    return red! > 128 ? green! > 128 ? 'yellow' : 'red' : green! > 128 ? 'green' : blue! > 128 ? 'blue' : 'none';
+  });
+  return { width: picture.width, height: picture.height, colors };
+}, [...bytes]);
+
+test('puts a photo on the sheet upright, and one too large for a workbook as large as it takes', async ({ page }) => {
+  await open(page);
+  const known = (await save(page)).media;
+  const added = async () => (await save(page)).media.find((bytes) => !known.some((other) => other.equals(bytes)))!;
+  const upright = await photo(page, 120, 60);
+  await insert(page, upright);
+  expect((await added()).equals(upright)).toBe(true);
+  await page.keyboard.press(`${mod}+z`);
+  for (const [orientation, width, height, colors] of [
+    [3, 120, 60, ['yellow', 'blue', 'green', 'red']],
+    [6, 60, 120, ['blue', 'red', 'yellow', 'green']],
+    [8, 60, 120, ['green', 'yellow', 'red', 'blue']],
+  ] as const) {
+    await insert(page, await photo(page, 120, 60, orientation));
+    const placed = await box(page);
+    expect([Math.round(placed.width), Math.round(placed.height)]).toEqual([width, height]);
+    expect(await stored(page, await added())).toEqual({ width, height, colors });
+    await page.keyboard.press(`${mod}+z`);
+    await expect(selection(page)).toHaveCount(0);
+  }
+  await insert(page, await photo(page, 6000, 4000));
+  const shown = await box(page);
+  const visible = await page.getByTestId('xlsx-scroll').evaluate(({ clientWidth, clientHeight }) => ({ width: clientWidth, height: clientHeight }));
+  expect(Math.min(visible.width - shown.width, visible.height - shown.height)).toBeCloseTo(0, 0);
+  expect(shown.width / shown.height).toBeCloseTo(1.5, 2);
+  const large = await stored(page, await added());
+  expect(large.width * large.height).toBeGreaterThan(16_000_000);
+  expect(large.width / large.height).toBeCloseTo(1.5, 2);
+  expect(large.colors).toEqual(['red', 'green', 'blue', 'yellow']);
+  await page.keyboard.press(`${mod}+z`);
+  await expect(selection(page)).toHaveCount(0);
+  const scroll = await leaveCell(page);
+  await insert(page, upright);
+  const [inside, found] = [(await scroll.boundingBox())!, await box(page)];
+  expect(found.y).toBeGreaterThanOrEqual(inside.y - 2);
+  expect(found.y + found.height).toBeLessThanOrEqual(inside.y + inside.height);
 });
 
 test('says that a file is no image and leaves the sheet as it is', async ({ page }) => {
