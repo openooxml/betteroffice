@@ -925,7 +925,8 @@ for (const [name, upTo, kept] of [['a merged section delete', 2, false], ["a mer
       expect(deleted.sections).toHaveLength(before.sections.length - (kept ? 0 : 1));
       expect(deleted.body).not.toBe(before.body);
       expect(await sectionView(b)).toEqual(deleted);
-      if (kept) expect(projectedSections(b)).toEqual(projectedSections(a));
+      // A section that goes with its last line leaves the list of the one who deletes it alone.
+      expect(Bun.deepEquals(projectedSections(b), projectedSections(a))).toBe(kept);
     } finally { a.session.dispose(); b?.session.dispose(); }
   }, TIMEOUT);
 }
