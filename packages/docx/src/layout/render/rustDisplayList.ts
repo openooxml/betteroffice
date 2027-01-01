@@ -23,6 +23,12 @@
 import type { Layout } from '../pagination/types';
 import type { MeasuredBlock } from '../pagination/measuredBlock';
 import type { DisplayList, DisplayPage } from './displayList';
+import type {
+  DisplayListPagesUpdate,
+  DisplayListRect,
+  DisplayListRegionHit,
+  DisplayListVerticalMove,
+} from './displayListQueries';
 import { applyFrameDelta, decodeFrameDelta, type RetainedFrame } from './frameDelta';
 
 /**
@@ -368,6 +374,36 @@ export interface RustDisplayListQueryEngine {
     from: number,
     to: number
   ): string;
+}
+
+/** @internal The display lists an engine stores, with data in and out: `data` on a function of {@link RustDisplayListQueryEngine}. */
+export interface DisplayListDataEngine {
+  /** `apart` stores the list for one question: it evicts no other, and the caller closes it. */
+  openDisplayList(list: DisplayList, apart?: boolean): number;
+  closeDisplayList(handle: number): void;
+  updateDisplayList(handle: number, update: DisplayListPagesUpdate): void;
+  hitTestRegionsByHandle(handle: number, pageIndex: number, x: number, y: number): DisplayListRegionHit | null;
+  verticalMoveByHandle(
+    handle: number,
+    position: number,
+    direction: 'up' | 'down',
+    goalX: number
+  ): DisplayListVerticalMove | null;
+  rangeRectsByHandle(handle: number, from: number, to: number): DisplayListRect[];
+  rangeRectsOnPagesByHandle(
+    handle: number,
+    from: number,
+    to: number,
+    firstPage: number,
+    lastPage: number
+  ): DisplayListRect[];
+  rangeRectsRegionByHandle(
+    handle: number,
+    region: string,
+    partId: string,
+    from: number,
+    to: number
+  ): DisplayListRect[];
 }
 
 let enginePromise: Promise<RustDisplayListEngine & RustDisplayListQueryEngine> | null = null;

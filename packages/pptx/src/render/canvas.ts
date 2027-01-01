@@ -16,7 +16,9 @@ import type {
   TextBoxPrimitive,
 } from '../types';
 import type { ProposalShapeChange, ProposalTextChange } from '../proposals';
+import { drawStored, keepQuarterTurn, quarterTurnOf } from '../../../../shared/cameraTag';
 import { rasterSurfaceSize } from '../../../../shared/office-session/render/pptxSlideRaster';
+import { mixedLetters } from '../../../../shared/pptxLineLetters';
 import { imageDecodeScale, setImageDecodeScale } from './browserImage';
 import { fontMark } from './fontMark';
 
@@ -461,22 +463,14 @@ function drawCropped(
   const width = sourceWidth(source);
   const height = sourceHeight(source);
   const decodeScale = imageDecodeScale(source);
-  const destination = image.destination ?? image;
-  if (width > 0 && height > 0 && decodeScale.x > 0 && decodeScale.y > 0) {
-    ctx.drawImage(
-      source,
-      left * width,
-      top * height,
-      keptX * width,
-      keptY * height,
-      destination.x,
-      destination.y,
-      destination.w,
-      destination.h
-    );
-  } else {
-    ctx.drawImage(source, destination.x, destination.y, destination.w, destination.h);
-  }
+  const sized = width > 0 && height > 0 && decodeScale.x > 0 && decodeScale.y > 0;
+  drawStored(ctx, sized ? quarterTurnOf(source) : undefined, image.destination ?? image,
+    { left, top, right: clampCrop(crop?.right), bottom: clampCrop(crop?.bottom) },
+    ({ x, y, w, h }, kept = {}) => {
+      if (!sized) return ctx.drawImage(source, x, y, w, h);
+      const { left = 0, top = 0, right = 0, bottom = 0 } = kept;
+      ctx.drawImage(source, left * width, top * height, (1 - left - right) * width, (1 - top - bottom) * height, x, y, w, h);
+    });
   if (masked) ctx.restore();
 }
 
@@ -680,7 +674,10 @@ async function paintImage(
   let source: CanvasImageSource | undefined;
   if (image.assetId && resolver) {
     const resolved = await resolveSource(resolver, image.assetId);
-    if (resolved) source = image.effects?.length ? recolourImage(resolved, image.effects) : resolved;
+    if (resolved) {
+      source = image.effects?.length
+        ? keepQuarterTurn(recolourImage(resolved, image.effects), quarterTurnOf(resolved)) : resolved;
+    }
   }
   if (image.shadow && (source || image.stroke || image.shadow.paths?.some((part) => part.stroke))) {
     const parts = image.shadow.paths?.length
@@ -997,14 +994,17 @@ function paintTextChanges(
 ): void {
   if (changes.length === 0) return;
   for (const line of textBox.lines) {
+    const letters = mixedLetters(line);
     for (const run of line.runs) {
       for (const change of changes) {
         const start = Math.max(run.start, change.start);
         const end = Math.min(run.end, change.end);
         if (start >= end) continue;
-        const stops = line.caretStops.filter((stop) => stop.position >= start && stop.position <= end);
-        const left = stops.length > 1 ? Math.max(run.x, Math.min(...stops.map((stop) => stop.x))) : run.x;
-        const right = stops.length > 1 ? Math.min(run.x + run.width, Math.max(...stops.map((stop) => stop.x))) : run.x + run.width;
+        const inside = letters?.filter((letter) => letter.start < end && letter.end > start);
+        const edges = inside ? inside.flatMap((letter) => [letter.left, letter.right])
+          : line.caretStops.filter((stop) => stop.position >= start && stop.position <= end).map((stop) => stop.x);
+        const left = edges.length > 1 ? Math.max(run.x, Math.min(...edges)) : run.x;
+        const right = edges.length > 1 ? Math.min(run.x + run.width, Math.max(...edges)) : run.x + run.width;
         if (right <= left) continue;
         const inserted = change.kind === 'insertion';
         if (foreground) {

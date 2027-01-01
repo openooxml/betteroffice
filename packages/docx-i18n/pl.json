@@ -340,6 +340,8 @@
       "widthType": "Typ szerokości",
       "widthLabel": "Szerokość",
       "alignmentLabel": "Wyrównanie",
+      "cellMargins": "Marginesy komórki",
+      "cellMarginRange": "Podaj marginesy komórki od 0 do {max} twips.",
       "widthTypes": {
         "auto": "Automatyczna",
         "fixed": "Stała (twips)",
@@ -354,6 +356,12 @@
         "center": "Do środka",
         "right": "Do prawej"
       },
+      "indentFromLeft": "Wcięcie z lewej",
+      "indentRange": "Podaj wcięcie od {min} do {max} twips.",
+      "altText": {
+        "title": "Tytuł",
+        "description": "Opis"
+      },
       "rowHeight": "Wysokość wiersza",
       "heightRules": {
         "atLeast": "Co najmniej",
@@ -361,6 +369,25 @@
       },
       "allowRowBreak": "Zezwalaj na dzielenie wiersza między strony",
       "columnWidth": "Szerokość kolumny"
+    },
+    "tableSort": {
+      "title": "Sortowanie tabeli",
+      "sortBy": "Sortuj według",
+      "thenBy": "Następnie według",
+      "none": "(brak)",
+      "column": "Kolumna {number}",
+      "type": "Typ",
+      "types": {
+        "automatic": "Automatycznie",
+        "text": "Tekst",
+        "number": "Liczba",
+        "date": "Data"
+      },
+      "order": "Kolejność",
+      "ascending": "Rosnąco",
+      "descending": "Malejąco",
+      "headerRow": "Pierwszy wiersz to nagłówek",
+      "selectedRows": "Tylko zaznaczone wiersze"
     },
     "footnoteProperties": {
       "title": "Właściwości przypisów dolnych i końcowych",
@@ -606,6 +633,7 @@
     "failedToLoad": "Nie udało się załadować dokumentu",
     "failedToLoadDescription": "Plik może być uszkodzony albo zawiera elementy, których ten edytor jeszcze nie potrafi odczytać.",
     "recoveryFailedDescription": "Edytor przestał działać i nie udało się przywrócić ostatnich zmian. Sam plik nie jest uszkodzony.",
+    "changesNotRestored": "Edytor został uruchomiony ponownie. Nie udało się przywrócić niektórych ostatnich zmian.",
     "failedToLoadDamaged": "Plik jest uszkodzony lub nie jest kompletnym dokumentem Word.",
     "failedToLoadUnsupported": "Ten dokument zawiera element, którego ten edytor nie potrafi jeszcze odczytać.",
     "editorUnavailable": "Nie udało się załadować edytora",
@@ -647,6 +675,11 @@
     "selectTable": "Zaznacz całą tabelę",
     "mergeCells": "Scal komórki",
     "splitCell": "Podziel komórki",
+    "sort": {
+      "ascending": "Sortuj rosnąco",
+      "descending": "Sortuj malejąco",
+      "more": "Sortuj..."
+    },
     "editingTools": "Narzędzia edycji tabeli",
     "label": "Tabela:",
     "cellFillColor": "Kolor wypełnienia komórki",
@@ -855,6 +888,8 @@
     "deleteFootnote": "Usuń przypis dolny",
     "paragraphStyle": "Styl akapitu",
     "fontFamily": "Czcionka",
+    "insertShape": "Wstaw kształt",
+    "setShape": "Zmień kształt",
     "imageWrap": "Zawijanie tekstu",
     "editingMode": "Tryb edycji",
     "review": "Recenzja",
@@ -872,6 +907,7 @@
       "documentLoading": "Dokument jest jeszcze wczytywany.",
       "noDocument": "Nie otwarto żadnego dokumentu.",
       "readOnly": "Ten dokument jest tylko do odczytu.",
+      "lockedContent": "Ta część dokumentu jest zablokowana.",
       "viewingMode": "Przełącz do trybu Edytowanie lub Sugerowanie, aby wprowadzać zmiany.",
       "suggestingUnsupported": "Tej zmiany nie można zarejestrować jako sugestii.",
       "selectionRequired": "Najpierw umieść kursor w dokumencie.",
@@ -886,6 +922,14 @@
       "cannotSplitCell": "Tej komórki nie można podzielić.",
       "lastRow": "Tabela musi mieć co najmniej jeden wiersz.",
       "lastColumn": "Tabela musi mieć co najmniej jedną kolumnę.",
+      "mergedCells": "Tabela ma scalone komórki. Najpierw je podziel.",
+      "pendingRevisions": "Tabela ma śledzone zmiany. Najpierw je zaakceptuj lub odrzuć.",
+      "tooFewRows": "Do sortowania potrzebne są co najmniej dwa wiersze poza nagłówkiem.",
+      "rangeAcrossRows": "Zakładka, komentarz, pole lub uprawnienie do edycji obejmuje kilka wierszy.",
+      "notANumber": "Niektórych wartości nie można odczytać jako liczb.",
+      "ambiguousNumber": "Niektóre liczby, na przykład 1,250, mogą oznaczać tysiące albo ułamki. Zapisz tysiące bez separatora.",
+      "notADate": "Niektórych wartości nie można odczytać jako dat.",
+      "mixedUnits": "Wartości mają różne jednostki lub waluty.",
       "revisionRequired": "Umieść kursor w śledzonej zmianie.",
       "revisionNotFound": "Ta śledzona zmiana już nie istnieje.",
       "noRevisions": "Dokument nie ma śledzonych zmian.",

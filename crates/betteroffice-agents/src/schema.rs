@@ -240,7 +240,7 @@ mod tests {
             (excel, "compare", read::<CompareOptions>),
             (excel, "outline", read::<xlsx::OutlineOptions>),
             (excel, "grep", read::<GrepOptions>),
-            (excel, "read", read::<ReadOptions>),
+            (excel, "read", read::<xlsx::ReadOptions>),
             (excel, "readFrom", read::<xlsx::ReadFrom>),
             (excel, "check", read::<CheckRequest<xlsx::Anchor>>),
             (excel, "renderAround", read::<xlsx::RenderAround>),
@@ -406,13 +406,16 @@ mod tests {
             ("expect", json!(null)),
             ("suggest", json!(null)),
             ("copyFrom", copied),
+            ("match", json!("m1")),
         ];
         let Some(step) = value["edits"][0].as_object() else {
             return Vec::new();
         };
+        // Beside another short edit, which has no kind, the fields of that one are refused.
+        let kind = step.contains_key("op") || step.contains_key("type");
         let new = named
             .into_iter()
-            .filter(|(name, _)| !step.contains_key(*name));
+            .filter(|(name, _)| !step.contains_key(*name) && (kind || *name != "match"));
         let with = new.map(|(name, held)| {
             let mut value = value.clone();
             value["edits"][0][name] = held;

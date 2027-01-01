@@ -1,6 +1,6 @@
 mod drawing;
 pub mod language;
-mod lower;
+pub(super) mod lower;
 mod properties;
 mod text;
 mod verify;
@@ -377,6 +377,7 @@ fn patch_inner(
     context: &PatchContext,
     preview: Option<&mut Option<Preview>>,
 ) -> Result<String, Failure> {
+    let source = &*lower::cdata_as_text(source);
     let language_only = properties::language_only(patch) && !text::sets_boxes(patch);
     let mut lowered = lower::lower(source, context, &patch.seed.units, language_only)?;
     drawing::bind(source, &lowered, &patch.seed.units, context.package_depth)?;
@@ -389,6 +390,11 @@ fn patch_inner(
             PatchErrorCode::SeedMismatch,
             "source units differ from seed",
         ));
+    }
+    if !patch.atom_edits.is_empty() {
+        let (source, patch) =
+            drawing::apply_atom_edits(source, &lowered, patch, context.package_depth)?;
+        return patch_inner(&source, &patch, context, preview);
     }
     verify::markers(
         source,

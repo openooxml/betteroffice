@@ -150,6 +150,13 @@ fn inputs(sheet: &str, a1: &str, values: Value) -> Value {
     json!({ "op": "setCellInputs", "target": target(sheet, a1), "inputs": values })
 }
 
+fn copy(source: &str, destination: &str) -> Value {
+    json!({
+        "op": "copyRange", "source": target("sheet:0", source),
+        "target": target("sheet:0", destination)
+    })
+}
+
 fn input(workbook: &Workbook, sheet: u32, address: &str) -> String {
     workbook.cell(SheetId(sheet), cell(address)).unwrap().input
 }
@@ -1372,6 +1379,11 @@ fn protected_fixture(protection: &str) -> Vec<u8> {
     });
     let mut form = Sheet::new("Instructions");
     put(&mut form, "B13", text("Name"), None, None);
+    model.styles.cell_xfs.push(Xf {
+        num_fmt_id: Some(2),
+        ..Xf::default()
+    });
+    put(&mut form, "C13", number(1.5), None, Some(2));
     for address in ["J13", "K13", "B15"] {
         put(&mut form, address, CellValue::Empty, None, Some(1));
     }
@@ -1802,6 +1814,622 @@ fn protected_filter_requires_permission_but_freeze_panes_do_not() {
 }
 
 #[test]
+fn copy_tiles_formats_blanks_and_contained_merges_across_sheets() {
+    use xlsx_model::{BorderEdge, BorderStyle, CellFormat, Color, Fill, NumberFormat};
+
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let mut model = WorkbookModel::default();
+    let mut data = Sheet::new("Data");
+    let mut destination = Sheet::new("Other");
+    let mut formats = vec![CellFormat::default(); 5];
+    formats[0].font.bold = true;
+    formats[1].fill = Fill::Solid(Color::Rgb("#ffcc00".into()));
+    formats[2].number_format = NumberFormat::Builtin { id: 2 };
+    formats[3].border.bottom = Some(BorderEdge {
+        style: BorderStyle::Thin,
+        color: None,
+    });
+    formats[4].alignment.wrap_text = true;
+    for (a1, format) in ["A1", "B1", "C1", "D1", "E1"].into_iter().zip(formats) {
+        let style = model.styles.intern_cell_format(&format).unwrap();
+        let value = if a1 == "A1" {
+            number(7.0)
+        } else {
+            CellValue::Empty
+        };
+        put(&mut data, a1, value, None, style);
+    }
+    data.merges.extend([range("C1:D1"), range("F1:G1")]);
+    destination.merges.push(range("B3:C3"));
+    put(&mut destination, "C3", text("old"), None, None);
+    model.sheets.extend([data, destination]);
+    let bytes = ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap();
+    for mut book in [
+        Workbook::open(&bytes).unwrap(),
+        Workbook::open_collaborative(&bytes, 451).unwrap(),
+    ] {
+        let mut step = copy("A1:F1", "B3:M4");
+        step["target"] = target("sheet:1", "B3:M4");
+        let batch = steps(&book, json!([step]));
+        let before = book.sheet(SheetId(1)).unwrap().clone();
+        let preview = book.validate_edits(&batch).unwrap().unwrap();
+        assert!(preview.would_apply);
+        assert_eq!(book.sheet(SheetId(1)).unwrap(), &before);
+        let result = book.apply_edits(&batch).unwrap().unwrap();
+        assert_eq!(result.changed_sheets, ["sheet:1"]);
+        assert_eq!(book.history_state().undo_depth, 1);
+        let check = |book: &Workbook| {
+            let sheet = book.sheet(SheetId(1)).unwrap();
+            assert_eq!(sheet.merges.len(), 4);
+            for a1 in ["D3:E3", "J3:K3", "D4:E4", "J4:K4"] {
+                assert!(sheet.merges.contains(&range(a1)));
+            }
+            for row in 2..4 {
+                for col in 1..13 {
+                    let origin = CellRef::new(0, (col - 1) % 6);
+                    let at = CellRef::new(row, col);
+                    let source = book.sheet(SheetId(0)).unwrap();
+                    let styles = &book.model().styles;
+                    assert_eq!(
+                        styles.cell_format(sheet.effective_style(at)),
+                        styles.cell_format(source.effective_style(origin)),
+                    );
+                    assert_eq!(
+                        sheet.cell(at).map(|cell| &cell.value),
+                        source.cell(origin).map(|cell| &cell.value)
+                    );
+                }
+            }
+        };
+        check(&book);
+        check(&Workbook::open(&book.save().unwrap()).unwrap());
+        book.undo(CalculationOptions::default()).unwrap();
+        assert_eq!(book.sheet(SheetId(1)).unwrap(), &before);
+        book.redo(CalculationOptions::default()).unwrap();
+        check(&book);
+    }
+}
+
+#[test]
+fn copy_number_format_recalculates_the_target_and_its_readers_only() {
+    let mut model = WorkbookModel {
+        full_precision: false,
+        ..Default::default()
+    };
+    let mut data = Sheet::new("Data");
+    let format = xlsx_model::CellFormat {
+        number_format: xlsx_model::NumberFormat::Builtin { id: 2 },
+        ..Default::default()
+    };
+    let style = model.styles.intern_cell_format(&format).unwrap();
+    put(&mut data, "A1", number(1.23), Some("1.234"), style);
+    put(&mut data, "B1", number(1.234), Some("1.234"), None);
+    put(&mut data, "C1", number(2.468), Some("B1*2"), None);
+    put(&mut data, "H1", number(999.0), Some("2+3"), None);
+    model.sheets.push(data);
+    let bytes = ooxml_opc::rezip_parts(&xlsx_parse::serialize_workbook(&model).unwrap()).unwrap();
+    let mut book = Workbook::open(&bytes).unwrap();
+    let mut step = copy("A1", "B1");
+    step["expect"] = json!({"sourceInputs": [["=1.234"]]});
+    applied(&mut book, json!([step]));
+    assert_eq!(value(&book, 0, "B1"), number(1.23));
+    assert_eq!(value(&book, 0, "C1"), number(2.46));
+    assert_eq!(value(&book, 0, "H1"), number(999.0));
+}
+
+#[test]
+fn copy_freezes_overlaps_and_translates_each_tile_from_its_origin() {
+    let mut book = standalone();
+    applied(&mut book, json!([copy("A1:C1", "B1:D1")]));
+    assert_eq!(input(&book, 0, "B1"), "10");
+    assert_eq!(input(&book, 0, "C1"), "=SUM(B1:B2)");
+    assert_eq!(input(&book, 0, "D1"), "hello");
+    let mut step = copy("B2", "C3:D4");
+    step["expect"] = json!({"sourceInputs": [["=A1+$A1+A$1+$A$1+Totals!A1"]]});
+    applied(
+        &mut book,
+        json!([inputs(
+            "sheet:0",
+            "B2",
+            step["expect"]["sourceInputs"].clone()
+        )]),
+    );
+    applied(&mut book, json!([step]));
+    assert_eq!(input(&book, 0, "C3"), "=B2+$A2+B$1+$A$1+Totals!B2");
+    assert_eq!(input(&book, 0, "D4"), "=C3+$A3+C$1+$A$1+Totals!C3");
+}
+
+fn sync_peer(from: &Workbook, to: &mut Workbook) {
+    let update = from.encode_diff_v1(&to.encode_state_vector_v1()).unwrap();
+    to.apply_update_v1(&update, CalculationOptions::default())
+        .unwrap();
+}
+
+#[test]
+fn concurrent_copies_converge_through_each_peers_undo() {
+    let mut left = collaborative(456);
+    let mut right = collaborative(457);
+    left.edit_cell(
+        SheetId(0),
+        cell("H1"),
+        "second",
+        CalculationOptions::default(),
+    )
+    .unwrap();
+    applied(
+        &mut left,
+        json!([
+            {"op": "patchStyle", "target": target("sheet:0", "H1"), "patch": {"bold": true}},
+            {"op": "mergeCells", "target": target("sheet:0", "H1:I1")}
+        ]),
+    );
+    sync_peer(&left, &mut right);
+    applied(&mut left, json!([copy("F1:G1", "J1:K1")]));
+    applied(&mut right, json!([copy("H1:I1", "J1:K1")]));
+    assert_eq!(input(&left, 0, "J1"), "merged");
+    assert_eq!(input(&right, 0, "J1"), "second");
+    sync_peer(&left, &mut right);
+    sync_peer(&right, &mut left);
+    assert_eq!(left.model(), right.model());
+    left.undo(CalculationOptions::default()).unwrap();
+    sync_peer(&left, &mut right);
+    assert_eq!(left.model(), right.model());
+    right.undo(CalculationOptions::default()).unwrap();
+    sync_peer(&right, &mut left);
+    assert_eq!(left.model(), right.model());
+    assert_eq!(input(&left, 0, "J1"), "");
+}
+
+#[test]
+fn copy_commits_a_peers_current_format_and_merge_once_when_inputs_match() {
+    let mut local = collaborative(452);
+    let mut other = collaborative(453);
+    let captured = input(&local, 0, "C1");
+    let range = |a1| CellRange::parse_a1(a1).unwrap();
+    other
+        .apply_ops(
+            vec![
+                Op::PatchRangeStyle {
+                    sheet: SheetId(0),
+                    range: range("C1"),
+                    patch: betteroffice_xlsx::StylePatch {
+                        bold: Some(true),
+                        ..Default::default()
+                    },
+                },
+                Op::MergeCells {
+                    sheet: SheetId(0),
+                    range: range("C2:D2"),
+                },
+            ],
+            CalculationOptions::default(),
+        )
+        .unwrap();
+    sync_peer(&other, &mut local);
+    let (events, _subscription) = recorded_updates(&local);
+    let mut step = copy("C1:D2", "J1:K2");
+    step["expect"] = json!({"sourceInputs": [[captured, "1.5"], ["shell", ""]]});
+    applied(&mut local, json!([step]));
+    assert_eq!(*events.lock().unwrap(), [UpdateOrigin::Local]);
+    sync_peer(&local, &mut other);
+    assert_eq!(other.model(), local.model());
+    assert_eq!(input(&other, 0, "C1"), "hello");
+    assert_eq!(input(&other, 0, "J1"), "hello");
+    let style = other.selection_formatting(SheetId(0), range("J1")).unwrap();
+    assert_eq!(style.bold, Some(true));
+    assert!(
+        other
+            .sheet(SheetId(0))
+            .unwrap()
+            .merges
+            .contains(&range("J2:K2"))
+    );
+}
+
+/// A replica reads a bounded number of merge edits for a sheet, so copies made apart must fit
+/// together, however many each person makes.
+#[test]
+fn merges_four_people_copy_apart_join_into_one_workbook() {
+    let mut people = [456, 457, 458, 459].map(collaborative);
+    let merge = json!({ "op": "mergeCells", "target": target("sheet:0", "J1:K1") });
+    applied(&mut people[0], json!([merge]));
+    let (first, rest) = people.split_first_mut().unwrap();
+    for person in rest {
+        sync_peer(first, person);
+    }
+    let columns = [["L", "M"], ["N", "O"], ["P", "Q"], ["R", "S"]];
+    for (person, [left, right]) in people.iter_mut().zip(columns) {
+        let mut row = 1;
+        let mut paste = |steps_of: &[u32]| {
+            let mut next = row;
+            let copies = steps_of
+                .iter()
+                .map(|rows| {
+                    let to = format!("{left}{next}:{right}{}", next + rows - 1);
+                    next += rows;
+                    copy("J1:K1", &to)
+                })
+                .collect::<Vec<_>>();
+            let refusal = apply(person, json!(copies)).err();
+            if refusal.is_none() {
+                row = next;
+            }
+            refusal.map(|refusal| refusal.failure.code)
+        };
+        let full = Some(EditFailureCode::LimitExceeded);
+        assert_eq!(paste(&[2100]), full);
+        assert_eq!(paste(&[256; 4]), full);
+        assert_eq!(paste(&[256, 256]), None);
+        assert_eq!(paste(&[256]), None);
+        assert_eq!(paste(&[256]), full);
+        assert_eq!(paste(&[255]), None);
+        assert_eq!(paste(&[1]), full);
+    }
+    for from in 0..people.len() {
+        for to in 0..people.len() {
+            if from != to {
+                let update = people[from]
+                    .encode_diff_v1(&people[to].encode_state_vector_v1())
+                    .unwrap();
+                people[to]
+                    .apply_update_v1(&update, CalculationOptions::default())
+                    .unwrap();
+            }
+        }
+    }
+    let merges = |book: &Workbook| book.sheet(SheetId(0)).unwrap().merges.len();
+    let alone = merges(&collaborative(460));
+    assert_eq!(merges(&people[0]), alone + 1 + 4 * 1023);
+    for person in &people[1..] {
+        assert_eq!(person.model(), people[0].model());
+    }
+}
+
+#[test]
+fn copy_refuses_changed_source_inputs_before_writing_any_tiles() {
+    let mut local = collaborative(454);
+    let mut other = collaborative(455);
+    let mut step = copy("C1:D1", "J1:M2");
+    step["expect"] = json!({"sourceInputs": [["hello", "1.5"]]});
+    applied(
+        &mut other,
+        json!([
+            inputs("sheet:0", "D1", json!([["later"]])),
+            { "op": "patchStyle", "target": target("sheet:0", "D1"), "patch": { "bold": true } }
+        ]),
+    );
+    let update = other
+        .encode_diff_v1(&local.encode_state_vector_v1())
+        .unwrap();
+    local
+        .apply_update_v1(&update, CalculationOptions::default())
+        .unwrap();
+    assert_copy_refusal(&mut local, step, EditFailureCode::ContentMismatch);
+}
+
+fn assert_copy_refusal(book: &mut Workbook, step: Value, code: EditFailureCode) {
+    let state = book.encode_state_as_update_v1();
+    let before = book.save().unwrap();
+    let batch = steps(book, json!([step]));
+    assert_layout_refusal(book, &batch, code);
+    assert_eq!(book.encode_state_as_update_v1(), state);
+    assert_eq!(book.save().unwrap(), before);
+}
+
+#[test]
+fn copy_matches_numeric_inputs_by_bits_only_for_stored_numbers() {
+    let mut book = standalone();
+    let mut step = copy("A2", "J1");
+    step["expect"] = json!({"sourceInputs": [["5.0"]]});
+    assert!(applied(&mut book, json!([step])).applied);
+    let mut formula = copy("B1", "J1");
+    formula["expect"] = json!({"sourceInputs": [["15"]]});
+    assert_copy_refusal(&mut book, formula, EditFailureCode::ContentMismatch);
+    applied(
+        &mut book,
+        json!([inputs("sheet:0", "A2:B2", json!([["'5", "0"]]))]),
+    );
+    step["expect"] = json!({"sourceInputs": [["5"]]});
+    assert_copy_refusal(&mut book, step, EditFailureCode::ContentMismatch);
+    let mut zero = copy("B2", "J1");
+    zero["expect"] = json!({"sourceInputs": [["-0"]]});
+    assert_copy_refusal(&mut book, zero, EditFailureCode::ContentMismatch);
+}
+
+#[test]
+fn copy_does_not_take_an_error_for_the_text_that_spells_it() {
+    let mut book = standalone();
+    applied(
+        &mut book,
+        json!([
+            inputs("sheet:0", "J1", json!([["'#N/A"]])),
+            { "op": "setCellValues", "target": target("sheet:0", "J2"),
+              "values": [[{ "kind": "error", "value": "#N/A" }]] }
+        ]),
+    );
+    assert_eq!(value(&book, 0, "J1"), text("#N/A"));
+    assert_ne!(value(&book, 0, "J2"), text("#N/A"));
+    let mut from_error = copy("J2", "K1");
+    assert!(applied(&mut book, json!([from_error.clone()])).applied);
+    assert_eq!(value(&book, 0, "K1"), value(&book, 0, "J2"));
+    let mut from_text = copy("J1", "K2");
+    for (step, shown, other) in [
+        (&mut from_error, "#N/A", "'#N/A"),
+        (&mut from_text, "'#N/A", "#N/A"),
+    ] {
+        step["expect"] = json!({"sourceInputs": [[other]]});
+        assert_copy_refusal(&mut book, step.clone(), EditFailureCode::ContentMismatch);
+        step["expect"] = json!({"sourceInputs": [[shown]]});
+    }
+    from_error["target"] = target("sheet:0", "K3");
+    assert!(applied(&mut book, json!([from_error, from_text])).applied);
+    assert_eq!(value(&book, 0, "K2"), text("#N/A"));
+    assert_eq!(value(&book, 0, "K3"), value(&book, 0, "J2"));
+}
+
+#[test]
+fn copy_into_a_counted_column_recalculates_it_past_the_used_range() {
+    let mut model = WorkbookModel::default();
+    let mut data = Sheet::new("Data");
+    put(&mut data, "B1", number(3.0), None, None);
+    let blanks = r#"SUMPRODUCT((B:B="")*1)"#;
+    put(&mut data, "C1", number(0.0), Some(blanks), None);
+    model.sheets.push(data);
+    let mut book = Workbook::from_model(model).unwrap();
+    applied(&mut book, json!([copy("B1", "B4")]));
+    assert_eq!(value(&book, 0, "C1"), number(2.0));
+    book.recalculate_all(CalculationOptions::default());
+    assert_eq!(value(&book, 0, "C1"), number(2.0));
+    book.undo(CalculationOptions::default()).unwrap();
+    assert_eq!(value(&book, 0, "C1"), number(0.0));
+}
+
+#[test]
+fn copy_limits_tiled_text_by_bytes() {
+    let mut book = standalone();
+    let long = "é".repeat(16_384);
+    let tiles = MAX_REQUEST_BYTES / long.len();
+    assert_eq!(tiles * long.len(), MAX_REQUEST_BYTES);
+    applied(&mut book, json!([inputs("sheet:0", "C1", json!([[long]]))]));
+    assert_copy_refusal(
+        &mut book,
+        copy("C1", &format!("J1:J{}", tiles + 1)),
+        EditFailureCode::LimitExceeded,
+    );
+    let target = format!("J1:J{tiles}");
+    assert!(applied(&mut book, json!([copy("C1", &target)])).applied);
+    assert_eq!(input(&book, 0, &format!("J{tiles}")), long);
+}
+
+#[test]
+fn copy_counts_a_formula_and_not_its_result() {
+    let mut book = standalone();
+    let formula = r#"=REPT("x",32767)"#;
+    applied(
+        &mut book,
+        json!([inputs("sheet:0", "C1", json!([[formula]]))]),
+    );
+    assert!(applied(&mut book, json!([copy("C1", "J1:J600")])).applied);
+    assert_eq!(input(&book, 0, "J600"), formula);
+}
+
+#[test]
+fn copy_keeps_merges_as_excel_does() {
+    let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
+    let open = |merges: &[&str]| {
+        let mut data = Sheet::new("Data");
+        put(&mut data, "B2", text("title"), None, None);
+        put(&mut data, "E2", number(5.0), None, None);
+        put(&mut data, "H8", text("old"), None, None);
+        data.merges.extend(merges.iter().map(|merge| range(merge)));
+        let mut model = WorkbookModel::default();
+        model.sheets.push(data);
+        Workbook::from_model(model).unwrap()
+    };
+    for (name, merges, source, destination, after) in [
+        (
+            "whole block",
+            &["B2:C3"][..],
+            "B2:C3",
+            "G7:H8",
+            &["B2:C3", "G7:H8"][..],
+        ),
+        (
+            "block with its neighbours",
+            &["B2:C3"],
+            "A1:E4",
+            "G7:K10",
+            &["B2:C3", "H8:I9"],
+        ),
+        (
+            "over other merges",
+            &["B2:C3", "G7:G8", "H7:H8"],
+            "B2:C3",
+            "G7:H8",
+            &["B2:C3", "G7:H8"],
+        ),
+        (
+            "plain cells over a merge",
+            &["G7:H8"],
+            "D2:E3",
+            "G7:H8",
+            &[],
+        ),
+        (
+            "several targets",
+            &["B2:C3"],
+            "B2:C3",
+            "G7:J10",
+            &["B2:C3", "G7:H8", "I7:J8", "G9:H10", "I9:J10"],
+        ),
+    ] {
+        let mut book = open(merges);
+        let before = book.model().clone();
+        applied(&mut book, json!([copy(source, destination)]));
+        let sorted = |book: &Workbook| {
+            let mut merges = book.sheet(SheetId(0)).unwrap().merges.clone();
+            merges.sort_by_key(|merge| (merge.start.row, merge.start.col));
+            merges
+        };
+        let expected = after.iter().map(|merge| range(merge)).collect::<Vec<_>>();
+        assert_eq!(sorted(&book), expected, "{name}");
+        let saved = Workbook::open(&book.save().unwrap()).unwrap();
+        assert_eq!(sorted(&saved), expected, "{name}, saved");
+        book.undo(CalculationOptions::default()).unwrap();
+        assert_eq!(book.model(), &before, "{name}, undone");
+    }
+    let mut book = open(&["B2:C3"]);
+    let before = book.model().clone();
+    applied(&mut book, json!([copy("B2:B3", "G7:G8")]));
+    assert_eq!(input(&book, 0, "G7"), "title");
+    assert_eq!(book.sheet(SheetId(0)).unwrap().merges, [range("B2:C3")]);
+    book.undo(CalculationOptions::default()).unwrap();
+    assert_eq!(book.model(), &before);
+    assert_copy_refusal(
+        &mut book,
+        copy("D7:E8", "C3:D4"),
+        EditFailureCode::InvalidStep,
+    );
+}
+
+#[test]
+fn copy_accepts_the_plain_cell_limit_and_checks_the_destination() {
+    let mut data = Sheet::new("Data");
+    let mut captured = Vec::new();
+    for row in 0..100_000 {
+        let value = format!("copied {row:06}");
+        data.set_cell(
+            CellRef::new(row, 0),
+            Cell {
+                value: text(&value),
+                ..Default::default()
+            },
+        );
+        captured.push(vec![value]);
+    }
+    let mut book = Workbook::from_model(WorkbookModel {
+        sheets: vec![data],
+        ..Default::default()
+    })
+    .unwrap();
+    let mut step = copy("A1:A100000", "J1:J100000");
+    step["expect"] = json!({"sourceInputs": captured});
+    let batch = steps(&book, json!([step]));
+    let result = book.apply_edits(&batch).unwrap().unwrap();
+    assert!(result.applied);
+    assert!(result.receipts[0].changed);
+    assert!(result.receipts[0].changed_cells.is_empty());
+    let sheet = book.sheet(SheetId(0)).unwrap();
+    for row in 0..100_000 {
+        assert_eq!(
+            sheet.cell(CellRef::new(row, 9)),
+            sheet.cell(CellRef::new(row, 0))
+        );
+    }
+}
+
+#[test]
+fn copy_checks_destination_and_source_claims() {
+    let mut book = standalone();
+    for earlier in [
+        inputs("sheet:0", "C1", json!([["new"]])),
+        json!({"op": "patchStyle", "target": target("sheet:0", "C1"), "patch": {"bold": true}}),
+        json!({"op": "mergeCells", "target": target("sheet:0", "C1:D1")}),
+    ] {
+        let mut step = copy("C1:D1", "J1:K1");
+        step["target"] = target("sheet:1", "J1:K1");
+        let batch = steps(&book, json!([earlier, step]));
+        assert_layout_refusal(&mut book, &batch, EditFailureCode::OverlappingSteps);
+        let failure = book.validate_edits(&batch).unwrap().unwrap_err().failure;
+        assert_eq!(failure.conflicting_step_index, Some(0));
+        assert_eq!(
+            serde_json::to_value(failure.target).unwrap(),
+            target("sheet:0", "C1:D1")
+        );
+    }
+    let mut guarded = copy("A1", "C1");
+    guarded["expect"] = json!({"cells": [[{"displayText": "changed"}]]});
+    assert_copy_refusal(&mut book, guarded, EditFailureCode::ContentMismatch);
+    for edit in [
+        inputs("sheet:0", "J1", json!([["other"]])),
+        json!({"op": "patchStyle", "target": target("sheet:0", "J1"), "patch": {"bold": true}}),
+        json!({"op": "mergeCells", "target": target("sheet:0", "J1:K1")}),
+    ] {
+        let batch = steps(&book, json!([copy("A1", "J1"), edit]));
+        assert_layout_refusal(&mut book, &batch, EditFailureCode::OverlappingSteps);
+    }
+    let mut batch = steps(&book, json!([copy("A1", "J1")]));
+    batch.history = betteroffice_xlsx::EditHistory::None;
+    assert_layout_refusal(&mut book, &batch, EditFailureCode::InvalidStep);
+}
+
+#[test]
+fn copy_refusals_leave_the_workbook_unchanged() {
+    use EditFailureCode::{InvalidStep, LimitExceeded, LockedTarget};
+    let mut wrong_shape = copy("A1:B1", "J1:K1");
+    wrong_shape["expect"] = json!({"sourceInputs": [["one"]]});
+    let mut empty_guard = copy("A1", "J1");
+    empty_guard["expect"] = json!({});
+    let mut elsewhere = inputs("sheet:0", "J1", json!([["1"]]));
+    elsewhere["expect"] = json!({"sourceInputs": [["one"]]});
+    let mut moving = json!({
+        "op": "moveRange", "source": target("sheet:0", "A1"), "target": target("sheet:0", "J1")
+    });
+    moving["expect"] = json!({"sourceInputs": [["10"]]});
+    let mut locked = copy("A1", "A1");
+    locked["target"] = target("sheet:2", "A1");
+    let mut book = standalone();
+    for (step, code) in [
+        (copy("A1:B1", "J1:L1"), InvalidStep),
+        (copy("A1:A2", "J1:J3"), InvalidStep),
+        (wrong_shape, InvalidStep),
+        (empty_guard, InvalidStep),
+        (elsewhere, InvalidStep),
+        (moving, InvalidStep),
+        (locked, LockedTarget),
+        (copy("A1", "G1:H1"), InvalidStep),
+        (copy("A1", "E4"), LockedTarget),
+        (copy("E3", "J1"), LockedTarget),
+        (copy("E4", "J1"), LockedTarget),
+        (copy("A1", "J1:J100001"), LimitExceeded),
+    ] {
+        assert_copy_refusal(&mut book, step, code);
+    }
+    let mut form = Workbook::open(&protected_fixture(r#"sheet="1""#)).unwrap();
+    assert_copy_refusal(&mut form, copy("C13", "J13"), LockedTarget);
+    let mut form = Workbook::open(&protected_fixture(r#"sheet="1" formatCells="0""#)).unwrap();
+    assert_copy_refusal(&mut form, copy("B15:I15", "A20:H20"), LockedTarget);
+}
+
+#[test]
+fn copy_compares_only_copied_facets_and_keeps_target_protection() {
+    for (protection, source, expected) in [
+        (r#"sheet="1""#, "B13", "Name"),
+        (r#"sheet="1" formatCells="0""#, "C13", "1.50"),
+    ] {
+        let mut form = Workbook::open(&protected_fixture(protection)).unwrap();
+        applied(&mut form, json!([copy(source, "J13")]));
+        assert_eq!(display(&form, "sheet:0", "J13"), expected);
+        applied(
+            &mut form,
+            json!([inputs("sheet:0", "J13", json!([["still unlocked"]]))]),
+        );
+        assert_eq!(input(&form, 0, "J13"), "still unlocked");
+    }
+    let mut data = Sheet::new("Data");
+    put(&mut data, "A1", number(1.0), None, Some(0));
+    put(&mut data, "B1", number(1.0), None, None);
+    let mut model = WorkbookModel::default();
+    model.styles.cell_xfs.push(Xf::default());
+    model.sheets.push(data);
+    let mut book = Workbook::from_model(model).unwrap();
+    let result = applied(&mut book, json!([copy("A1", "B1")]));
+    assert!(!result.applied);
+    assert!(!result.receipts[0].changed);
+    assert!(result.receipts[0].changed_cells.is_empty());
+}
+
+#[test]
 fn merge_steps_refuse_partial_merges_and_tables() {
     let range = |a1: &str| CellRange::parse_a1(a1).unwrap();
     let mut model = WorkbookModel::default();
@@ -1819,6 +2447,9 @@ fn merge_steps_refuse_partial_merges_and_tables() {
         created: None,
     });
     let mut workbook = Workbook::from_model(model).unwrap();
+    for step in [copy("K2", "A2"), copy("A2", "K2")] {
+        assert_copy_refusal(&mut workbook, step, EditFailureCode::Unsupported);
+    }
     for (a1, across) in [("G1:H1", false), ("G1:H2", true), ("K2:L2", false)] {
         let batch = steps(
             &workbook,

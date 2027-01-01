@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ooxml_drawingml::GeometryPathCommand;
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_pdf::{
     Affine as PdfAffine, Cluster, Color, Dash, Document, FillRule, Font as PdfFont,
     FontId as PdfFontId, Glyph, GlyphRun, ImageData, ImageId, LineJoin, LinearGradient, LinkTarget,
@@ -529,11 +530,14 @@ impl SlidePaint<'_> {
             return entry;
         }
         let entry = (self.media)(asset).map(|bytes| {
-            let index = self.builder.document.images.len() as u32;
+            let id = ImageId(self.builder.document.images.len() as u32);
+            if let Some(turn) = QuarterTurn::read(&bytes) {
+                self.builder.pictures.quarter_turns.insert(id, turn);
+            }
             self.builder.document.images.push(ImageData {
                 source: ImageSource::Encoded(Arc::from(bytes)),
             });
-            ImageId(index)
+            id
         });
         self.builder.images.insert(asset.to_owned(), entry);
         entry
@@ -816,12 +820,40 @@ impl SlidePaint<'_> {
                                 rule: FillRule::NonZero,
                             });
                         }
-                        self.ops.push(Op::Image {
-                            image,
-                            rect,
-                            opacity,
-                            alt: None,
-                        });
+                        let upright = self
+                            .builder
+                            .pictures
+                            .quarter_turns
+                            .get(&image)
+                            .filter(|_| tile.is_none())
+                            .and_then(|turn| {
+                                let whole = [rect.x, rect.y, rect.width, rect.height];
+                                turn.upright(whole, [0.0; 4])
+                            });
+                        if let Some(photo) = upright {
+                            let [x, y, width, height] = photo.rect;
+                            self.ops.push(Op::PushState);
+                            self.ops.push(Op::Transform(PdfAffine(photo.matrix)));
+                            self.ops.push(Op::Image {
+                                image,
+                                rect: PdfRect {
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                },
+                                opacity,
+                                alt: None,
+                            });
+                            self.ops.push(Op::PopState);
+                        } else {
+                            self.ops.push(Op::Image {
+                                image,
+                                rect,
+                                opacity,
+                                alt: None,
+                            });
+                        }
                         if bounded {
                             self.ops.push(Op::PopState);
                         }
@@ -2242,6 +2274,56 @@ mod tests {
                     _ => panic!("unexpected {kind} end"),
                 };
                 assert_eq!(path.0.len(), count);
+            }
+        }
+    }
+
+    #[test]
+    fn a_photo_is_turned_by_its_box_and_not_by_its_camera_tag() {
+        let fonts = FontStore::new();
+        for (orientation, w, h, rotation, upright) in [
+            (6, 40.0, 20.0, 0.0, false),
+            (6, 40.0, 20.0, 90.0, false),
+            (6, 30.0, 25.0, 0.0, false),
+            (3, 20.0, 40.0, 0.0, false),
+            (6, 20.0, 40.0, 0.0, true),
+            (6, 20.0, 40.0, 90.0, true),
+        ] {
+            let media = |_: &str| {
+                let photo = include_bytes!("../../ooxml-raster/tests/fixtures/quarters.jpg");
+                let mut photo = photo.to_vec();
+                photo[30] = orientation;
+                Some(photo)
+            };
+            let mut builder = PdfBuilder::new();
+            let mut paint = paint(&mut builder, &fonts);
+            paint.media = &media;
+            let primitive = serde_json::from_value(serde_json::json!({
+                "kind": "image", "objectId": 1, "name": "photo", "assetId": "photo",
+                "x": 10, "y": 10, "w": w, "h": h, "transform": {"rotationDeg": rotation}
+            }))
+            .unwrap();
+            paint.primitive(&primitive, None).unwrap();
+            let ops = &paint.ops;
+            let at = ops
+                .iter()
+                .position(|op| matches!(op, Op::Image { .. }))
+                .unwrap();
+            let Op::Image { rect, .. } = &ops[at] else {
+                unreachable!()
+            };
+            let (w, h) = (w * PT, h * PT);
+            if upright {
+                let Op::Transform(PdfAffine([a, b, c, d, ..])) = ops[at - 1] else {
+                    panic!("{ops:?}")
+                };
+                assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+                assert_eq!([rect.width, rect.height], [h, w]);
+                assert_eq!(rect.x + h / 2.0, 10.0 * PT + w / 2.0);
+                assert_eq!(rect.y + w / 2.0, 10.0 * PT + h / 2.0);
+            } else {
+                assert_eq!([rect.width, rect.height], [w, h]);
+                assert_eq!([rect.x, rect.y], [10.0 * PT; 2]);
             }
         }
     }

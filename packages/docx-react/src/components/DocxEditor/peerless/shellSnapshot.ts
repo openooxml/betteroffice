@@ -40,12 +40,12 @@ function sameGeometry(first: PeerlessFrameGeometry | null, second: PeerlessFrame
   });
 }
 
-/** @internal Compares the view fields the React shell observes, excluding paint epochs and page content. */
+/** @internal Compares the view fields the React shell observes, excluding paint epochs, page content and the caret a click shows before its answer. */
 export function sameShellView(first: PeerlessViewSnapshot | null, second: PeerlessViewSnapshot | null): boolean {
   return first === second || !!first && !!second && sameShellValue(first.identity, second.identity) &&
     first.version === second.version && first.throughSeq === second.throughSeq &&
     first.versionSinceSeq === second.versionSinceSeq && first.presentedThroughSeq === second.presentedThroughSeq &&
     sameShellValue(first.workerSelection, second.workerSelection) && sameShellValue(first.anchors, second.anchors) &&
-    sameShellValue(first.editState, second.editState) && sameShellValue(first.provisionalCaret, second.provisionalCaret) &&
+    sameShellValue(first.editState, second.editState) &&
     sameGeometry(first.geometry, second.geometry);
 }

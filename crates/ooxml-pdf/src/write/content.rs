@@ -4,12 +4,14 @@ use std::ops::Range;
 
 use crate::font::FontSet;
 use crate::page::{
-    Artifact, ArtifactKind, Cluster, Color, FillRule, GlyphRun, GradientStop, LineCap, LineJoin,
-    Op, Page, Paint, Path, PathSeg, Stroke, TextMode,
+    ArtifactKind, Cluster, Color, ElementId, FillRule, GlyphRun, GradientStop, Language, LineCap,
+    LineJoin, Op, Page, Paint, Path, PathSeg, Stroke, TextMode,
 };
 
-use super::document::ResourceWriter;
+use super::document::{ResourceWriter, too_many_objects};
 use super::gradient::{self, Geometry, GradientRef, Pattern};
+use super::navigation::LinkGoal;
+use super::structure::{Mark, PageMarks};
 use super::validate::ordered_artifacts;
 use super::{MemoryBudget, PdfError, canonical_number};
 
@@ -19,7 +21,16 @@ const MAX_TJ_ARRAY_ELEMENTS: usize = 4096;
 const IDENTITY_MATRIX: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// The uncompressed content and resources for one page.
+/// A numbered marked-content sequence: the mark of the page it is a part of and, for words in
+/// another language, which.
+pub(super) struct Numbered {
+    pub(super) mark: usize,
+    pub(super) language: Option<usize>,
+}
+
 pub(super) struct PageContent {
+    /// The numbered sequences by their number.
+    pub(super) numbers: Vec<Numbered>,
     pub(super) stream: Stream,
     pub(super) resources: Vec<Resource>,
     pub(super) unsupported: bool,
@@ -74,6 +85,7 @@ struct Renderer<'a, 'writer, 'doc> {
     page_size: [f64; 2],
     unsupported: bool,
     bad_images: BTreeSet<u32>,
+    numbers: Vec<Numbered>,
 }
 
 /// A stream sink that charges the memory budget as operators are written.
@@ -237,6 +249,7 @@ pub(super) fn render<'doc>(
     fonts: &mut FontSet<'doc>,
     budget: &MemoryBudget,
     writer: &mut ResourceWriter<'_, 'doc>,
+    marks: Option<PageMarks<'_>>,
 ) -> Result<PageContent, PdfError> {
     let mut stream = Stream::default();
     Operators {
@@ -255,6 +268,7 @@ pub(super) fn render<'doc>(
         page_size: [f64::from(page.width), f64::from(page.height)],
         unsupported: false,
         bad_images: BTreeSet::new(),
+        numbers: Vec::new(),
     };
     let space = DrawSpace {
         page_to_local: Some(PageToLocal::IDENTITY),
@@ -266,15 +280,104 @@ pub(super) fn render<'doc>(
         .iter()
         .filter(|artifact| !artifact.ops.is_empty())
         .count();
-    let _artifact_refs = budget.reserve((artifact_count * size_of::<&Artifact>()) as u64)?;
-    let artifacts = ordered_artifacts(page);
-    renderer.ops(&page.ops, &mut stream, budget, space, &artifacts)?;
+    let links = marks.map_or(&[][..], |marks| marks.links);
+    let languages = marks.map_or(&[][..], |marks| marks.languages);
+    let marks = marks.map(|marks| marks.content);
+    let range_count = artifact_count + marks.map_or(0, <[Mark]>::len);
+    let _ranges = budget.reserve((range_count * size_of::<MarkedRange<'_>>()) as u64)?;
+    let mut ranges: Vec<_> = ordered_artifacts(page)
+        .into_iter()
+        .map(|artifact| MarkedRange {
+            ops: &artifact.ops,
+            begin: Begin::Artifact(&artifact.kind),
+        })
+        .collect();
+    let marks_by_index = marks.into_iter().flatten().enumerate();
+    ranges.extend(marks_by_index.map(|(index, mark)| MarkedRange {
+        ops: &mark.ops,
+        begin: Begin::Content(Holder {
+            mark: index,
+            tag: mark.tag,
+        }),
+    }));
+    ranges.sort_unstable_by_key(|range| range.ops.start);
+    let marked = MarkedRanges {
+        ranges: &ranges,
+        tagged: marks.is_some(),
+        links,
+        languages,
+        in_mark: false,
+    };
+    renderer.ops(&page.ops, &mut stream, budget, space, marked)?;
     Ok(PageContent {
         stream,
         resources: renderer.resources,
         unsupported: renderer.unsupported,
         bad_images: renderer.bad_images,
+        numbers: renderer.numbers,
     })
+}
+
+/// A range of operations written as one marked-content sequence.
+struct MarkedRange<'a> {
+    ops: &'a Range<usize>,
+    begin: Begin<'a>,
+}
+
+enum Begin<'a> {
+    Artifact(&'a ArtifactKind),
+    Content(Holder),
+}
+
+/// The mark of a page, by its index, that numbered sequences are written for.
+#[derive(Clone, Copy)]
+struct Holder {
+    mark: usize,
+    tag: &'static str,
+}
+
+/// A glyph run with its codes, cut where a reader needs to be told something.
+struct PreparedRun {
+    codes: Vec<u16>,
+    segments: Vec<Segment>,
+    /// Where each segment is a numbered sequence of its own.
+    holder: Option<Holder>,
+}
+
+/// A part of a run that is written in one go.
+struct Segment {
+    glyphs: Range<usize>,
+    clusters: Range<usize>,
+    /// Whether the text is written beside the glyphs, which do not give it.
+    is_replaced: bool,
+    /// The part in another language, by its index in the page's languages.
+    language: Option<usize>,
+}
+
+/// The marked ranges of a list of operations, in order.
+#[derive(Clone, Copy, Default)]
+struct MarkedRanges<'a> {
+    ranges: &'a [MarkedRange<'a>],
+    /// The link operations that an element holds.
+    links: &'a [(usize, ElementId)],
+    languages: &'a [&'a Language],
+    /// Whether what is painted outside the ranges is written as an artifact.
+    tagged: bool,
+    /// Whether these are operations of a group in a mark, which carries their text.
+    in_mark: bool,
+}
+
+impl MarkedRanges<'_> {
+    fn element_of(&self, link: usize) -> Option<ElementId> {
+        let at = self.links.binary_search_by_key(&link, |&(op, _)| op);
+        at.ok().map(|at| self.links[at].1)
+    }
+
+    /// The indexes of the languages of a glyph run.
+    fn languages_of(&self, run: usize) -> Range<usize> {
+        let start = self.languages.partition_point(|part| part.op < run);
+        start..self.languages.partition_point(|part| part.op <= run)
+    }
 }
 
 /// Maps top-left page coordinates back into the current drawing space.
@@ -356,6 +459,18 @@ impl DrawSpace {
     }
 }
 
+/// Whether an operation leaves something on the page.
+fn paints(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::FillPath { .. }
+            | Op::StrokePath { .. }
+            | Op::Image { .. }
+            | Op::GlyphRun(_)
+            | Op::Group { .. }
+    )
+}
+
 fn concatenate([a, b, c, d, e, f]: [f64; 6], transform: [f32; 6]) -> [f64; 6] {
     let [g, h, i, j, k, l] = transform.map(f64::from);
     [
@@ -405,35 +520,85 @@ impl<'doc> Renderer<'_, '_, 'doc> {
         stream: &mut Stream,
         budget: &MemoryBudget,
         mut space: DrawSpace,
-        artifacts: &[&Artifact],
+        marked: MarkedRanges<'_>,
     ) -> Result<(), PdfError> {
         let mut saved = Vec::new();
-        let mut artifacts = artifacts.iter().peekable();
-        let mut artifact_end = None;
+        let mut ranges = marked.ranges.iter().peekable();
+        let mut open_end = None;
         let mut link_end = 0;
+        // Marks stand side by side, never in one another: some readers leave a paragraph where a
+        // mark inside it ends. A block with text that needs marks of its own stands apart.
+        let mut holder: Option<Holder> = None;
+        let mut is_open = false;
+        let mut is_apart = false;
+        let mut is_single = false;
+        let mut block_end = 0;
+        let mut prepared = BTreeMap::new();
         for (index, op) in ops.iter().map(Some).chain([None]).enumerate() {
             let mut out = Operators {
                 text: &mut stream.text,
                 budget,
             };
-            if artifact_end == Some(index) {
+            if std::mem::take(&mut is_single) {
                 out.emit(format_args!("EMC\n"))?;
-                artifact_end = None;
             }
-            if let Some(artifact) = artifacts.next_if(|artifact| artifact.ops.start == index) {
-                let begin = match artifact.kind {
-                    ArtifactKind::Header => {
-                        "/Artifact << /Type /Pagination /Subtype /Header >> BDC"
+            if open_end == Some(index) {
+                if holder.take().is_none() || std::mem::take(&mut is_open) {
+                    out.emit(format_args!("EMC\n"))?;
+                }
+                open_end = None;
+            }
+            if let Some(range) = ranges.next_if(|range| range.ops.start == index) {
+                match range.begin {
+                    Begin::Artifact(ArtifactKind::Header) => out.emit(format_args!(
+                        "/Artifact << /Type /Pagination /Subtype /Header >> BDC\n"
+                    ))?,
+                    Begin::Artifact(ArtifactKind::Footer) => out.emit(format_args!(
+                        "/Artifact << /Type /Pagination /Subtype /Footer >> BDC\n"
+                    ))?,
+                    Begin::Artifact(ArtifactKind::PageNumber | ArtifactKind::Other) => {
+                        out.emit(format_args!("/Artifact BMC\n"))?;
                     }
-                    ArtifactKind::Footer => {
-                        "/Artifact << /Type /Pagination /Subtype /Footer >> BDC"
+                    Begin::Content(content) => {
+                        holder = Some(content);
+                        block_end = index;
                     }
-                    ArtifactKind::PageNumber | ArtifactKind::Other => "/Artifact BMC",
-                };
-                out.emit(format_args!("{begin}\n"))?;
-                artifact_end = Some(artifact.ops.end);
+                }
+                open_end = Some(range.ops.end);
             }
             let Some(op) = op else { break };
+            if let Some(holder) = holder {
+                if index >= block_end {
+                    block_end = end_of_block(ops, index);
+                    is_apart =
+                        self.prepare_block(ops, index..block_end, marked, holder, &mut prepared)?;
+                    if is_apart && std::mem::take(&mut is_open) {
+                        out.emit(format_args!("EMC\n"))?;
+                    }
+                }
+                is_single = is_apart && paints(op) && !matches!(op, Op::GlyphRun(_));
+                if is_single || (!is_apart && !is_open) {
+                    let number = self.number(holder, None, budget)?;
+                    let mut texts = Vec::new();
+                    if let (Op::Group { ops, .. }, Some(local)) = (op, space.page_to_local) {
+                        group_texts(ops, local, &mut texts);
+                    }
+                    if texts.is_empty() {
+                        out.emit(format_args!("/{} <</MCID {number}>> BDC\n", holder.tag))?;
+                    } else {
+                        out.emit(format_args!("/Span << /MCID {number} /ActualText <FEFF"))?;
+                        for text in texts {
+                            out.actual_text(text)?;
+                        }
+                        out.emit(format_args!("> >> BDC\n"))?;
+                    }
+                    is_open = !is_single;
+                }
+            }
+            if marked.tagged && open_end.is_none() && paints(op) {
+                out.emit(format_args!("/Artifact BMC\n"))?;
+                open_end = Some(index + 1);
+            }
             match op {
                 Op::PushState => {
                     saved.push(space);
@@ -518,18 +683,32 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                         budget,
                     }
                     .emit(format_args!("/{reset_name} gs\n"))?;
-                    self.ops(ops, &mut child, budget, space.in_form(), &[])?;
+                    self.ops(
+                        ops,
+                        &mut child,
+                        budget,
+                        space.in_form(),
+                        MarkedRanges {
+                            in_mark: holder.is_some() || marked.in_mark,
+                            ..MarkedRanges::default()
+                        },
+                    )?;
                     self.resources[form] = Resource::Form {
                         stream: child,
                         bbox,
                     };
                 }
                 Op::GlyphRun(run) => {
+                    let prepared = match prepared.remove(&index) {
+                        Some(prepared) => prepared,
+                        None => self.prepare(run, marked, 0..0)?,
+                    };
                     self.text(
                         &mut out,
                         &mut stream.resources,
                         &mut stream.fonts,
                         run,
+                        prepared,
                         space,
                     )?;
                 }
@@ -557,9 +736,6 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                         let top = f64::from(y) + f64::from(height);
                         let flip = canonical_number(-height);
                         out.emit(format_args!("{width} 0 0 {flip} {x} {top} cm\n"))?;
-                        if let Some([a, b, c, d, e, f]) = reference.transform() {
-                            out.emit(format_args!("{a} {b} {c} {d} {e} {f} cm\n"))?;
-                        }
                         out.emit(format_args!("/Im{} Do\n", reference.object))?;
                     } else {
                         self.bad_images.insert(image.0);
@@ -570,17 +746,19 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                 Op::Link { target, .. } => {
                     if index >= link_end && space.page_to_local.is_some() {
                         link_end = index;
+                        let element = marked.element_of(index);
                         let rects = ops[index..].iter().map_while(|op| match op {
                             Op::Link {
                                 rects,
                                 target: next,
-                            } if next == target => {
+                            } if next == target && marked.element_of(link_end) == element => {
                                 link_end += 1;
                                 Some(rects.as_slice())
                             }
                             _ => None,
                         });
-                        self.writer.links(rects, target, space.page_matrix)?;
+                        let goal = LinkGoal { target, element };
+                        self.writer.links(rects, goal, space.page_matrix)?;
                     }
                 }
                 Op::Dest { name, point } => {
@@ -596,6 +774,77 @@ impl<'doc> Renderer<'_, '_, 'doc> {
             out.emit(format_args!("Q\n"))?;
         }
         Ok(())
+    }
+
+    /// Takes the next number of the page for a part of a mark.
+    fn number(
+        &mut self,
+        holder: Holder,
+        language: Option<usize>,
+        budget: &MemoryBudget,
+    ) -> Result<i32, PdfError> {
+        let number = i32::try_from(self.numbers.len()).map_err(|_| too_many_objects())?;
+        budget.charge(size_of::<Numbered>() as u64)?;
+        self.numbers.push(Numbered {
+            mark: holder.mark,
+            language,
+        });
+        Ok(number)
+    }
+
+    /// Prepares the glyph runs of a block. Whether any of its text needs marks of its own.
+    fn prepare_block(
+        &mut self,
+        ops: &[Op],
+        block: Range<usize>,
+        marked: MarkedRanges<'_>,
+        holder: Holder,
+        prepared: &mut BTreeMap<usize, PreparedRun>,
+    ) -> Result<bool, PdfError> {
+        let mut is_apart = false;
+        for index in block.clone() {
+            match &ops[index] {
+                Op::GlyphRun(run) => {
+                    let run = self.prepare(run, marked, marked.languages_of(index))?;
+                    let needs_marks =
+                        |segment: &Segment| segment.is_replaced || segment.language.is_some();
+                    is_apart |= run.segments.iter().any(needs_marks);
+                    prepared.insert(index, run);
+                }
+                Op::Group { .. } => is_apart = true,
+                _ => {}
+            }
+        }
+        if is_apart {
+            for (_, run) in prepared.range_mut(block) {
+                run.holder = Some(holder);
+            }
+        }
+        Ok(is_apart)
+    }
+
+    fn prepare(
+        &mut self,
+        run: &GlyphRun,
+        marked: MarkedRanges<'_>,
+        languages: Range<usize>,
+    ) -> Result<PreparedRun, PdfError> {
+        let codes = if run.glyphs.is_empty() {
+            Vec::new()
+        } else {
+            self.fonts.use_run(run)?
+        };
+        let mut segments = segments(run, &codes, self.fonts, marked.languages, languages);
+        if marked.in_mark {
+            segments
+                .iter_mut()
+                .for_each(|segment| segment.is_replaced = false);
+        }
+        Ok(PreparedRun {
+            segments,
+            codes,
+            holder: None,
+        })
     }
 
     fn singular_destinations(
@@ -627,12 +876,12 @@ impl<'doc> Renderer<'_, '_, 'doc> {
         resources: &mut StreamResources,
         fonts: &mut BTreeSet<u32>,
         run: &GlyphRun,
+        prepared: PreparedRun,
         space: DrawSpace,
     ) -> Result<(), PdfError> {
         if run.glyphs.is_empty() {
             return Ok(());
         }
-        let codes = self.fonts.use_run(run)?;
         fonts.insert(run.font.0);
         let (mode, fill, stroke) = match &run.mode {
             TextMode::Fill => (0, true, None),
@@ -663,22 +912,40 @@ impl<'doc> Renderer<'_, '_, 'doc> {
             pen: None,
             array_elements: 0,
         };
-        if run.level & 1 != 0 {
-            let tagged = !glyphs_name_their_text(run, &codes, self.fonts);
-            if tagged {
-                out.emit(format_args!("/Span << /ActualText <FEFF"))?;
-                out.actual_text(&run.text)?;
-                out.emit(format_args!("> >> BDC\n"))?;
+        let is_replaced = |segment: &Segment| segment.is_replaced;
+        let uncovered = prepared
+            .segments
+            .iter()
+            .any(is_replaced)
+            .then(|| uncovered_text(run));
+        for segment in &prepared.segments {
+            let number = match prepared.holder {
+                Some(holder) => Some(self.number(holder, segment.language, out.budget)?),
+                None => None,
+            };
+            let is_marked = segment.is_replaced || number.is_some();
+            if is_marked {
+                text.end_array(out)?;
+                out.emit(format_args!("/Span <<"))?;
+                if let Some(number) = number {
+                    out.emit(format_args!(" /MCID {number}"))?;
+                }
+                if segment.is_replaced
+                    && let Some((leading, gaps)) = &uncovered
+                {
+                    out.emit(format_args!(" /ActualText <FEFF"))?;
+                    replacement(out, run, segment, leading, gaps)?;
+                    out.emit(format_args!(">"))?;
+                }
+                out.emit(format_args!(" >> BDC\n"))?;
             }
-            text.glyphs(out, 0..run.glyphs.len(), &codes, self.fonts)?;
-            text.end_array(out)?;
-            if tagged {
+            text.glyphs(out, segment.glyphs.clone(), &prepared.codes, self.fonts)?;
+            if is_marked {
+                text.end_array(out)?;
                 out.emit(format_args!("EMC\n"))?;
             }
-        } else {
-            ltr_text(out, &mut text, &codes, self.fonts)?;
-            text.end_array(out)?;
         }
+        text.end_array(out)?;
         out.emit(format_args!("ET\nQ\n"))
     }
 
@@ -817,13 +1084,25 @@ fn set_color(out: &mut Operators<'_>, color: Color, stroke: bool) -> Result<(), 
     out.emit(format_args!("{r} {g} {b} {operator}\n"))
 }
 
-fn ltr_text(
-    out: &mut Operators<'_>,
-    text: &mut RunText<'_>,
+fn segments(
+    run: &GlyphRun,
     codes: &[u16],
-    fonts: &mut FontSet<'_>,
-) -> Result<(), PdfError> {
-    let run = text.run;
+    fonts: &FontSet<'_>,
+    languages: &[&Language],
+    own_languages: Range<usize>,
+) -> Vec<Segment> {
+    if run.glyphs.is_empty() {
+        return Vec::new();
+    }
+    if run.level & 1 != 0 {
+        return vec![Segment {
+            glyphs: 0..run.glyphs.len(),
+            clusters: 0..run.clusters.len(),
+            is_replaced: !glyphs_name_their_text(run, codes, fonts),
+            language: None,
+        }];
+    }
+    let mut segments: Vec<Segment> = Vec::new();
     let (leading, gaps) = uncovered_text(run);
     let mut visible = run
         .clusters
@@ -831,19 +1110,27 @@ fn ltr_text(
         .enumerate()
         .filter(|(_, cluster)| !cluster.glyphs.is_empty())
         .peekable();
+    let parts = &languages[own_languages.clone()];
+    let language_of = |cluster: &Cluster| {
+        let at = cluster.text.start;
+        let part = parts.partition_point(|part| part.text.end <= at);
+        let is_foreign = parts.get(part).is_some_and(|part| part.text.start <= at);
+        is_foreign.then(|| own_languages.start + part)
+    };
     let mut first = 0;
     while let Some((mut index, cluster)) = visible.next() {
         let start = cluster.glyphs.start as usize;
-        while let Some((next, _)) =
-            visible.next_if(|&(next, _)| unspaced_gap(run, &gaps, index, next))
-        {
+        let language = language_of(cluster);
+        while let Some((next, _)) = visible.next_if(|&(next, cluster)| {
+            language_of(cluster) == language && unspaced_gap(run, &gaps, index, next)
+        }) {
             index = next;
         }
         let end = run.clusters[index].glyphs.end as usize;
         let next = visible
             .peek()
             .map_or(run.clusters.len(), |&(index, _)| index);
-        let marked = end - start > 1
+        let is_replaced = end - start > 1
             || next - first > 1
             || (first == 0 && leading.contains(char::is_whitespace))
             || gaps[index].contains(char::is_whitespace)
@@ -853,26 +1140,80 @@ fn ltr_text(
                 codes[start],
                 cluster_text(&run.text, cluster),
             );
-        if marked {
-            text.end_array(out)?;
-            out.emit(format_args!("/Span << /ActualText <FEFF"))?;
-            if first == 0 {
-                out.actual_whitespace(leading)?;
+        match segments.last_mut() {
+            Some(last) if !is_replaced && !last.is_replaced && last.language == language => {
+                last.glyphs.end = end;
+                last.clusters.end = next;
             }
-            for (cluster, gap) in run.clusters[first..next].iter().zip(&gaps[first..next]) {
-                out.actual_text(cluster_text(&run.text, cluster))?;
-                out.actual_whitespace(gap)?;
-            }
-            out.emit(format_args!("> >> BDC\n"))?;
-        }
-        text.glyphs(out, start..end, codes, fonts)?;
-        if marked {
-            text.end_array(out)?;
-            out.emit(format_args!("EMC\n"))?;
+            _ => segments.push(Segment {
+                glyphs: start..end,
+                clusters: first..next,
+                is_replaced,
+                language,
+            }),
         }
         first = next;
     }
+    segments
+}
+
+/// Writes the text of a segment that its glyphs do not give.
+fn replacement(
+    out: &mut Operators<'_>,
+    run: &GlyphRun,
+    segment: &Segment,
+    leading: &str,
+    gaps: &[&str],
+) -> Result<(), PdfError> {
+    if run.level & 1 != 0 {
+        return out.actual_text(&run.text);
+    }
+    if segment.clusters.start == 0 {
+        out.actual_whitespace(leading)?;
+    }
+    let clusters = &run.clusters[segment.clusters.clone()];
+    for (cluster, gap) in clusters.iter().zip(&gaps[segment.clusters.clone()]) {
+        out.actual_text(cluster_text(&run.text, cluster))?;
+        out.actual_whitespace(gap)?;
+    }
     Ok(())
+}
+
+/// Adds the texts that a group draws. A group in it that has no size is left out, as it is when
+/// the group is written.
+fn group_texts<'a>(ops: &'a [Op], mut local: PageToLocal, texts: &mut Vec<&'a str>) {
+    let mut saved = Vec::new();
+    let mut has_size = true;
+    for op in ops {
+        match op {
+            Op::GlyphRun(run) if !run.text.is_empty() => texts.push(&run.text),
+            Op::Group { ops, .. } if has_size => group_texts(ops, local, texts),
+            Op::PushState => saved.push((local, has_size)),
+            Op::PopState => (local, has_size) = saved.pop().unwrap_or((local, has_size)),
+            Op::Transform(affine) => match local.after_transform(affine.0) {
+                Some(next) => local = next,
+                None => has_size = false,
+            },
+            _ => {}
+        }
+    }
+}
+
+/// The end of the block of operations that begins at `start`: up to the end of the graphics state
+/// it opens, or that one operation.
+fn end_of_block(ops: &[Op], start: usize) -> usize {
+    let mut depth = 0usize;
+    for (index, op) in ops.iter().enumerate().skip(start) {
+        match op {
+            Op::PushState => depth += 1,
+            Op::PopState => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 {
+            return index + 1;
+        }
+    }
+    ops.len()
 }
 
 /// Whether the font's own table gives back all of the run's text, one glyph a

@@ -23,6 +23,8 @@ export interface DocxTableCommandTarget {
     range: YrsTableRange;
     table: YrsTableLoc;
     near: YrsLoc | null;
+    /** Current row indexes in their sorted order. */
+    order?: number[];
     /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
     fittedColumns?: number[] | null;
 }
@@ -41,7 +43,13 @@ export declare function preflightTableCommand(engine: DocxWorkerCommandEngine, c
 } | {
     reason: string;
 };
-/** @internal `range` widened to hold whole every cell it touches, as the engine widens it. One slot stays one slot. */
+/** @internal The last row a cell of `range` starts in. Word gives no height to the rows below it and leaves their page breaks alone. */
+export declare function lastStartingRow(anchors: readonly TableCellAnchor[], range: YrsTableRange): number;
+/**
+ * @internal `range` widened to hold whole every cell it touches, as the engine widens it. One slot
+ * stays in its row and takes every column of its cell: Word gives a width to all of them and a
+ * height to the first row alone.
+ */
 export declare function wholeCellRange(anchors: readonly TableCellAnchor[], range: YrsTableRange): YrsTableRange;
 export declare function syncCellSelectionWithCaret(engine: DocxWorkerCommandEngine, story: string): void;
 export interface TableCommandSink {

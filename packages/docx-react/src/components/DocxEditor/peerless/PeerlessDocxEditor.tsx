@@ -38,6 +38,7 @@ import { createDocxPluginHost, type DocxPluginHost } from '../../../plugins/crea
 import { usePluginReservations } from '../../../plugins/reservations';
 import { DocxCommandProvider } from '../../../commands/DocxCommandProvider';
 import { DocxEditorShell } from '../DocxEditorShell';
+import { tellOutcome } from '../../commandNotice';
 import { tellRefusedReview } from '../../reviewNotice';
 import { DocxEditorToolbar } from '../DocxEditorToolbar';
 import { EditorChromeContext } from '../../EditorToolbarContext';
@@ -187,6 +188,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const worker = useRef<ResidentEngineWorkerClient | null>(null);
   const releaseResident = useRef<(() => void) | null>(null);
   const openContext = useRef<{ signal: AbortSignal; getRasterScale?: () => number } | null>(null);
+  /** What names all that a worker makes in the document: the worker that takes over from a lost one names it the same. */
+  const openedAs = useRef<{ generation: string; clientId?: number }>({ generation: '' });
   const sourceComments = useRef<NonNullable<DocxEditorProps['comments']>>([]);
   const [zoom, setZoom] = useState(() => clampZoom(initialZoom ?? 1));
   const { t } = useTranslation();
@@ -278,6 +281,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       toggle: () => { setCommentsOpen(open => !open); setExpandedSidebarItem(null); } },
     tableGridlines, onTableGridlines: setTableGridlines,
     onTableChangeRefused: () => { toast(t('editor.tableChangeFailed')); },
+    onSectionEndRefused: () => { toast(t('commands.reasons.unsupportedCommand')); },
     layoutRequest: () => {
       const opened = fontSource.current;
       const current = active.current;
@@ -362,7 +366,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     navigation.scrollToBookmark(name).then(() => focus(), error => reportRecoverableError(error instanceof Error ? error : new Error(String(error))));
   };
   const inputCommand = useRef<ReturnType<typeof useWorkerContextMenu>['input']>(async () => ({ ok: false, failure: { code: 'editor-unavailable', message: '' } }));
-  useLayoutEffect(() => controller.update({ ...controllerOptions, imagePropertiesAvailable: propertyDialogs.imagePropertiesAvailable, image: propertyDialogs.imageState, onImageWrap: propertyDialogs.applyImageWrap, onImageTransform: propertyDialogs.applyImageTransform, search: search.host, pickImage: fileIO.pickImage, openSplitCell: propertyDialogs.openSplitCell, openTableProperties: propertyDialogs.openTableProperties, pasteMerged: () => inputCommand.current('paste', undefined, true), perform: async (id, _args, clipboardText) => {
+  useLayoutEffect(() => controller.update({ ...controllerOptions, imagePropertiesAvailable: propertyDialogs.imagePropertiesAvailable, image: propertyDialogs.imageState, onImageWrap: propertyDialogs.applyImageWrap, onImageTransform: propertyDialogs.applyImageTransform, search: search.host, pickImage: fileIO.pickImage, openSplitCell: propertyDialogs.openSplitCell, openTableProperties: propertyDialogs.openTableProperties, openTableSort: propertyDialogs.openTableSort, pasteMerged: () => inputCommand.current('paste', undefined, true), perform: async (id, _args, clipboardText) => {
     if (id === 'cut' || id === 'copy' || id === 'paste' || id === 'pasteAsPlainText' || id === 'selectAll') return inputCommand.current(id, clipboardText);
     if (id === 'pageSetup') return propertyDialogs.openPageSetup();
     if (id === 'paragraphSpacingDialog') return propertyDialogs.openParagraphSpacing();
@@ -405,7 +409,11 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   useEffect(() => {
     let current = true;
     if (shellState.status === 'ready' && (props.plugins?.length || props.showHostProposalsInSidebar) && shellState.view?.geometry && shellState.view.editState?.review) {
-      void controller.review().catch(error => { if (current) reportRecoverableError(error instanceof Error ? error : new Error(String(error))); });
+      void controller.review().catch(error => {
+        // The view of the worker that takes over reads it again.
+        const given = error instanceof Error ? error : new Error(String(error));
+        if (current && (given as { code?: unknown }).code !== 'disposed') reportRecoverableError(given);
+      });
     }
     return () => { current = false; };
   }, [controller, shellState.status, shellState.view, props.plugins?.length, props.showHostProposalsInSidebar, reportRecoverableError]);
@@ -648,6 +656,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     }
     releaseResident.current?.();
     const client = (resume ? null : takePreloadedResidentEngineWorker()) ?? new ResidentEngineWorkerClient();
+    if (!resume) openedAs.current = { generation: crypto.randomUUID() };
     const collaboration = workerCollaboration.begin(client);
     worker.current = client;
     const stopFonts = client.onFontEnvironment(event => {
@@ -819,6 +828,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       try {
         opened = await client.openSource({ ...(input instanceof Uint8Array
           ? { bytes: input, fieldsInChanges: !collaboration, ...(resume?.checkpoint ? { state: resume.checkpoint.state } : {}) } : { document: input }),
+          ...(collaboration ? {} : { generation: openedAs.current.generation, clientId: openedAs.current.clientId }),
           heapLimitBytes: settings.current.workerLimitBytes, mediaTokens: settings.current.mediaTokens === true,
           collaboration });
       } catch (error) {
@@ -832,6 +842,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       signal.throwIfAborted();
       svgImages = decodeSvgMedia(opened.svgMedia);
       if (collaboration) workerCollaboration.opened(client, opened);
+      openedAs.current.clientId = opened.clientId;
       const metadata = opened.document;
       sourceComments.current = metadata.package.document.comments ?? [];
       const opening = await measured(metadata);
@@ -847,7 +858,8 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const initial = await client.commandInit({
         session: resume?.session ?? crypto.randomUUID(), incarnation: resume?.incarnation ?? 1, epoch: resume?.epoch ?? 1,
         ...(resume ? { version: resume.checkpoint?.version ?? 0, throughSeq: resume.checkpoint?.throughSeq ?? 0,
-          refusedSeqs: resume.refusedSeqs, replayAppliedSeqs: resume.replayAppliedSeqs,
+          refusedSeqs: resume.refusedSeqs, replayAppliedSeqs: resume.replayAppliedSeqs, replayNoopSeqs: resume.replayNoopSeqs,
+          lostVersion: resume.lostVersion,
           recoveryState: checkpoint?.recoveryState } : {}),
         readOnly: settings.current.readOnly,
         fonts: fonts.slice(),
@@ -1200,7 +1212,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const sessionOptions = useMemo<UsePeerlessEditSessionOptions | null>(() => source ? {
     source, openConnection, recovery: workerCollaboration.openOptions ? undefined : recovery, canvasForPage, prepareGeometry, rescaleGeometry, onError: reportError,
     onRecoverableError: error => { controller.stalled(error); reportRecoverableError(error); },
-  } : null, [source, openConnection, recovery, workerCollaboration.openOptions, canvasForPage, prepareGeometry, rescaleGeometry, reportError, reportRecoverableError, controller]);
+    onLeftOut: () => { toast(t('errors.changesNotRestored')); },
+    onOutcome: (kind, outcome) => tellOutcome(kind, outcome, t),
+  } : null, [source, openConnection, recovery, workerCollaboration.openOptions, canvasForPage, prepareGeometry, rescaleGeometry, reportError, reportRecoverableError, controller, t]);
   useEffect(() => {
     if (shellState.status !== 'ready' || !previewJob) return;
     setPreviewJob(null);
@@ -1556,13 +1570,35 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       const nativeIds = new Map(snapshot?.revisions.map(revision => [yrsIdToNumericId(revision.revisionId), revision.revisionId]));
       const revisions = shown.filter(item => !item.review!.proposalId);
       const unresolved = revisions.filter(item => !reviewRevisionIds(item.review!.change).some(id => nativeIds.has(id)));
+      const settled = (result: DocxCommandResult) => {
+        // One decision can take a later one along, such as the rows of a deleted table.
+        if (!result.ok && result.failure.code !== 'revision-not-found') throw new Error(result.failure.message);
+      };
       for (const id of new Set(revisions.flatMap(item => reviewRevisionIds(item.review!.change)))) {
         const revisionId = nativeIds.get(id);
-        if (revisionId) {
-          const result = await controller.commands.store.execute('reviewAccept', { revisionId });
-          // One decision can take a later one along, such as the rows of a deleted table.
-          if (!result.ok && result.failure.code !== 'revision-not-found') throw new Error(result.failure.message);
+        if (revisionId) settled(await controller.commands.store.execute('reviewAccept', { revisionId }));
+      }
+      // What somebody else wrote in a new fraction of an equation is listed once that one is accepted,
+      // before the list on the page shows it. A change of the file has a plain number, one just made
+      // in an editor has not. A list read while somebody types is read again, and one that cannot be
+      // read is told once the proposals are accepted.
+      const known = new Set(snapshot?.revisions.map(revision => revision.revisionId));
+      let unread: unknown;
+      for (let more = revisions.length > 0, tries = 0; more;) {
+        const listed = await controller.query<'reviewSnapshot'>({ kind: 'reviewSnapshot' }, { selectionIndependent: true })
+          .catch(error => { unread = error; });
+        if (!listed?.value) {
+          more = (tries += 1) < 10;
+          if (!more) unread ??= new Error('The changes that are left could not be listed.');
+          continue;
         }
+        unread = undefined;
+        const next = listed.value.revisions.filter(({ revisionId }) => /^\d+$/.test(revisionId) && !known.has(revisionId));
+        for (const { revisionId } of next) {
+          known.add(revisionId);
+          settled(await controller.submit({ kind: 'acceptRevision', payload: { revisionId } }));
+        }
+        more = next.length > 0;
       }
       const proposals = [...new Set(shown.flatMap(item => item.review!.proposalId ? [item.review!.proposalId] : []))];
       if (proposals.length) {
@@ -1572,6 +1608,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
         if (!result.ok) throw new Error(result.failure.message ?? result.failure.code);
       }
       if (unresolved.length) throw new Error(`Accept all could not resolve revisions ${unresolved.map(item => item.review!.change.revisionId).join(', ')}`);
+      if (unread) throw unread;
     })().catch(reportRecoverableError);
   }, [reviewItems, controller, reportRecoverableError]);
   const showOutlineButton = props.showOutlineButton ?? true;

@@ -2430,13 +2430,14 @@ impl Workbook {
             return Vec::new();
         }
         let limit = limit.unwrap_or(DEFAULT_TEXT_SEARCH_LIMIT);
-        let folded_query = (!case_sensitive).then(|| query.to_lowercase());
+        let folded_query: Option<String> =
+            (!case_sensitive).then(|| query.chars().flat_map(caseless).collect());
         let mut matches = Vec::new();
         for (sheet_index, sheet) in self.model.sheets.iter().enumerate() {
             for (cell_ref, cell) in sheet.iter_cells() {
                 let text = display_text(&self.model.styles, self.model.date_system, cell);
                 let found = match &folded_query {
-                    Some(needle) => contains_lowercased(&text, needle),
+                    Some(needle) => contains_caseless(&text, needle),
                     None => text.contains(query),
                 };
                 if !found {
@@ -5070,11 +5071,11 @@ impl Workbook {
             .map(|(asset_id, bytes)| (*asset_id, bytes.as_slice()))
             .collect();
         #[cfg(feature = "fonts")]
-        let (bytes, substitutions) = match faces {
+        let (rendered, substitutions) = match faces {
             Some(faces) => {
                 let report = crate::font::supplied_report(display_list, faces, policy)?;
                 (
-                    xlsx_raster::render_png_with_fonts_and_images(
+                    xlsx_raster::render_png_report(
                         display_list,
                         &crate::font::supplied_fonts(display_list, faces)?,
                         &images,
@@ -5085,34 +5086,36 @@ impl Workbook {
             None => {
                 let fonts = self.raster_fonts_with(display_list, policy)?;
                 (
-                    xlsx_raster::render_png_with_fonts_and_images(
-                        display_list,
-                        fonts.fonts(),
-                        &images,
-                    ),
+                    xlsx_raster::render_png_report(display_list, fonts.fonts(), &images),
                     fonts.substitutions(),
                 )
             }
         };
         #[cfg(feature = "fonts")]
-        let bytes = bytes.map_err(Error::Raster)?;
+        let rendered = rendered.map_err(Error::Raster)?;
         #[cfg(not(feature = "fonts"))]
         let substitutions =
             crate::embedded_report::embedded_report(display_list, policy, |_, _, _, _| false)?;
         #[cfg(not(feature = "fonts"))]
-        let bytes = {
+        let rendered = {
             if let Some(face) = faces.and_then(<[_]>::first) {
                 return Err(Error::FontUnavailable {
                     family: face.family.to_owned(),
                 });
             }
-            xlsx_raster::render_png_with_images(display_list, &images).map_err(Error::Raster)?
+            xlsx_raster::render_png_report(display_list, &images).map_err(Error::Raster)?
         };
         Ok(RenderedPng {
-            bytes,
+            bytes: rendered.bytes,
             width,
             height,
             substitutions,
+            skipped_images: rendered.skipped_pictures.len(),
+            skipped_pictures: rendered
+                .skipped_pictures
+                .into_iter()
+                .map(|picture| (picture.id, picture.reason.as_str()))
+                .collect(),
         })
     }
 
@@ -8780,11 +8783,22 @@ fn written_cell_style(
     clears: bool,
 ) -> Option<u32> {
     let sheet = workbook.sheet(sheet);
-    let inherited = sheet.and_then(|sheet| sheet.inherited_style(cell));
-    match sheet.and_then(|sheet| sheet.cell(cell)) {
+    written_style(
+        sheet.and_then(|sheet| sheet.cell(cell)),
+        || sheet.and_then(|sheet| sheet.inherited_style(cell)),
+        clears,
+    )
+}
+
+fn written_style(
+    existing: Option<&xlsx_model::Cell>,
+    inherited: impl FnOnce() -> Option<u32>,
+    clears: bool,
+) -> Option<u32> {
+    match existing {
         None if clears => None,
-        None => inherited,
-        Some(existing) if clears && existing.style.is_none() => inherited
+        None => inherited(),
+        Some(existing) if clears && existing.style.is_none() => inherited()
             .is_some_and(|inherited| inherited != 0)
             .then_some(0),
         Some(existing) => existing.style,
@@ -9107,9 +9121,16 @@ fn display_text_at(workbook: &WorkbookModel, sheet: SheetId, cell: CellRef) -> R
     })
 }
 
-/// `text.to_lowercase().contains(needle)` without allocating.
-/// `needle` must already be lowercase.
-fn contains_lowercased(text: &str, needle: &str) -> bool {
+/// a character in small letters, wherever in a word it stands: a word written in small
+/// letters ends in `ς`, where its capitals and its middle have the same sigma.
+fn caseless(character: char) -> impl Iterator<Item = char> + Clone {
+    let lower = character.to_lowercase();
+    lower.map(|lower| if lower == 'ς' { 'σ' } else { lower })
+}
+
+/// Whether `needle` occurs in `text` without regard to case, without allocating.
+/// `needle` must already be [`caseless`].
+fn contains_caseless(text: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
@@ -9120,22 +9141,11 @@ fn contains_lowercased(text: &str, needle: &str) -> bool {
                 .windows(needle.len())
                 .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()));
     }
-    // 'Σ' is the only char whose lowercase is context-sensitive (final sigma);
-    // that rule needs std internals, so keep the allocating path for it.
-    if text.contains('Σ') {
-        return text.to_lowercase().contains(needle);
-    }
-    lowered_contains(text, needle)
-}
-
-/// Whether `needle` occurs in `text.chars().flat_map(char::to_lowercase)`.
-/// Matches `text.to_lowercase().contains(needle)` when `text` has no 'Σ'.
-fn lowered_contains(text: &str, needle: &str) -> bool {
     let mut needle_chars = needle.chars();
     let Some(first) = needle_chars.next() else {
         return true;
     };
-    let mut stream = text.chars().flat_map(char::to_lowercase);
+    let mut stream = text.chars().flat_map(caseless);
     while let Some(c) = stream.next() {
         if c != first {
             continue;
@@ -9299,6 +9309,17 @@ fn shown_input_with_separators(
     names: FormulaNames<'_>,
     conventions: Option<&FormatConventions>,
 ) -> (String, bool) {
+    let (input, formula) = shown_input_ref(model, sheet, cell, names, conventions);
+    (input.into_owned(), formula)
+}
+
+fn shown_input_ref<'a>(
+    model: &'a WorkbookModel,
+    sheet: SheetId,
+    cell: CellRef,
+    names: FormulaNames<'_>,
+    conventions: Option<&FormatConventions>,
+) -> (Cow<'a, str>, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
             Some(formula) => {
@@ -9306,24 +9327,24 @@ fn shown_input_with_separators(
                     Some(locale) => localized_input(formula, locale, names),
                     None => format!("={}", display_formula(formula, names)),
                 };
-                (shown, true)
+                (shown.into(), true)
             }
             None => (
                 value_to_input(model, sheet, cell, &stored.value, conventions),
                 false,
             ),
         },
-        None => (String::new(), false),
+        None => (Cow::Borrowed(""), false),
     }
 }
 
-fn value_to_input(
+fn value_to_input<'a>(
     workbook: &WorkbookModel,
     sheet: SheetId,
     cell: CellRef,
-    value: &CellValue,
+    value: &'a CellValue,
     conventions: Option<&FormatConventions>,
-) -> String {
+) -> Cow<'a, str> {
     let number_format = || {
         let style = workbook
             .sheet(sheet)
@@ -9331,20 +9352,24 @@ fn value_to_input(
         workbook.styles.format_code_for(style.unwrap_or(0))
     };
     match value {
-        CellValue::Empty => String::new(),
-        CellValue::Number { value } => match conventions {
+        CellValue::Empty => Cow::Borrowed(""),
+        CellValue::Number { value } => Cow::Owned(match conventions {
             Some(conventions) => {
                 xlsx_ops::date_input(*value, number_format(), workbook.date_system, conventions)
                     .unwrap_or_else(|| conventions.separators.decimal_text(value.to_string()))
             }
             None => value.to_string(),
-        },
-        CellValue::Bool { value } => if *value { "TRUE" } else { "FALSE" }.to_string(),
+        }),
+        CellValue::Bool { value } => Cow::Borrowed(if *value { "TRUE" } else { "FALSE" }),
         CellValue::Text { value } => {
             let default = FormatConventions::default();
             let conventions = conventions.unwrap_or(&default);
-            let stays_text = [number_format(), xlsx_model::FormatCode::Builtin(0)]
+            let general = xlsx_model::FormatCode::Builtin(0);
+            let format = number_format();
+            let stays_text = (format != general)
+                .then_some(format)
                 .into_iter()
+                .chain([general])
                 .all(|format| {
                     [None, Some(LEAP_YEAR_SERIAL)].into_iter().all(|now| {
                         matches!(
@@ -9360,12 +9385,12 @@ fn value_to_input(
                     })
                 });
             if stays_text && typed_error(value).is_none() {
-                value.clone()
+                Cow::Borrowed(value)
             } else {
-                format!("'{value}")
+                Cow::Owned(format!("'{value}"))
             }
         }
-        CellValue::Error { value } => value.as_str().to_string(),
+        CellValue::Error { value } => Cow::Borrowed(value.as_str()),
     }
 }
 
@@ -9383,7 +9408,7 @@ fn entered_text(
     let input = value_to_input(workbook, sheet, cell, &stored.value, None);
     match input.strip_prefix('\'') {
         Some(text) if matches!(stored.value, CellValue::Text { .. }) => ("'", text.to_owned()),
-        _ => ("", input),
+        _ => ("", input.into_owned()),
     }
 }
 
@@ -11253,7 +11278,7 @@ mod tests {
     }
 
     #[test]
-    fn contains_lowercased_matches_std_lowercase_semantics() {
+    fn contains_caseless_matches_folded_texts() {
         let texts = [
             "Hello World",
             "ALPHA",
@@ -11320,23 +11345,24 @@ mod tests {
         ];
         for text in texts {
             for query in queries {
-                let needle = query.to_lowercase();
-                let expected = text.to_lowercase().contains(&needle);
-                let actual = contains_lowercased(text, &needle);
+                let folded = |text: &str| text.to_lowercase().replace('ς', "σ");
+                let needle = folded(query);
+                let expected = folded(text).contains(&needle);
+                let actual = contains_caseless(text, &needle);
                 assert_eq!(actual, expected, "text={text:?} query={query:?}");
             }
         }
     }
 
     #[test]
-    fn contains_lowercased_handles_edge_cases() {
+    fn contains_caseless_handles_edge_cases() {
         // ASCII haystack vs non-ASCII needle can never match.
-        assert!(!contains_lowercased("Hello World", "wörld"));
+        assert!(!contains_caseless("Hello World", "wörld"));
         // Kelvin sign 'K' (U+212A) lowercases to ASCII 'k'.
-        assert!(contains_lowercased("10\u{212a} run", "10k"));
-        // Word-final 'Σ' lowercases to 'ς' (U+03C2), not 'σ' (U+03C3).
-        assert!(contains_lowercased("ΟΔΟΣ", "ο\u{3c2}"));
-        assert!(!contains_lowercased("ΟΔΟΣ", "ο\u{3c3}"));
+        assert!(contains_caseless("10\u{212a} run", "10k"));
+        // A sigma is found at the end of a word as inside it.
+        assert!(contains_caseless("ΟΔΟΣ", "ο\u{3c3}"));
+        assert!(contains_caseless("οδο\u{3c2}", "ο\u{3c3}"));
     }
 }
 

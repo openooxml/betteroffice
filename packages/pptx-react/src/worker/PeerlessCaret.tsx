@@ -2,6 +2,7 @@ import { findLine, indexGeometry, transformedRect } from '@betteroffice/pptx/wor
 import type { SlidePrimitive } from '@betteroffice/pptx';
 import type { CommandRect } from '@betteroffice/pptx/worker';
 import { useMemo, useSyncExternalStore, type RefObject } from 'react';
+import { caretAfterLetter, mixedLetters } from '../../../../shared/pptxLineLetters';
 import { useCaretBlink } from '../useCaretBlink';
 import { echoLineClip, measureEchoPosition } from './localEchoPainter';
 import { paintedCaretInk, pptxCaretColors } from './caretColor';
@@ -31,9 +32,11 @@ export function PeerlessCaret({ store, canvas, scale }: { store: PeerlessVisualS
     const stop = first && active.line.caretStops.reduce((best, candidate) =>
       Math.abs(candidate.position - position) < Math.abs(best.position - position)
         ? candidate : best, first);
+    const behind = view.selection.kind === 'object' ? null
+      : caretAfterLetter(mixedLetters(active.line), position, view.selection.affinity);
     const localX = view.echo && view.activeLine
       ? measureEchoPosition(view.activeLine, view.echo, view.echo.caretPosition) ?? stop?.x ?? active.line.x
-      : stop?.x ?? active.line.x;
+      : behind ?? stop?.x ?? active.line.x;
     const point = (dx: number, dy: number) => transformedRect(active.transforms,
       { x: localX + dx, y: active.line.y + dy, width: 0, height: 0 });
     const origin = point(0, 0);

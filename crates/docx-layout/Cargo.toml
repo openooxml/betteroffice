@@ -26,7 +26,7 @@ pdf = [
     "ooxml-drawingml/tiff",
 ]
 test-support = ["ooxml-drawingml/tape-counter"]
-wasm-query = []
+wasm-query = ["dep:hyperfly-core"]
 
 # wasm-pack runs a wasm-opt post-pass after rustc/LLVM codegen. Pin it to -O3
 # (speed) here so the layout wasm — the per-keystroke display-list hot path — is
@@ -39,6 +39,7 @@ wasm-opt = ['-O3']
 [dependencies]
 base64 = { version = "0.22", optional = true }
 foldhash = { version = "0.2", default-features = false }
+hyperfly-core = { version = "=1.1.0", default-features = false, features = ["derive", "serde_json"], optional = true }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"], optional = true }
 libm.workspace = true
 ooxml-drawingml = { workspace = true, features = ["chart", "tape"] }

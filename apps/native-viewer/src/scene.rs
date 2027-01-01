@@ -11,7 +11,7 @@ use vello::peniko::{Color, Fill, ImageBrush};
 use vello::{Glyph, Scene};
 
 use crate::fonts::FontRegistry;
-use crate::images::ImageRegistry;
+use crate::images::{ImageRegistry, Picture};
 use crate::scene_shared::{
     PageScene, SkipStats, color, draw_placeholder, with_clip_layers, with_dashes,
 };
@@ -490,7 +490,10 @@ fn draw_image(
             primitive.filter.as_deref().unwrap_or_default()
         ));
     }
-    let image = images
+    let Picture {
+        image,
+        quarter_turn,
+    } = images
         .get(scope, &primitive.rel_id)
         .ok_or_else(|| format!("image {} is missing or undecodable", primitive.rel_id))?;
     let target = image_frame(primitive)?;
@@ -544,9 +547,26 @@ fn draw_image(
     if let Some(rotation) = &primitive.rotation_deg {
         visual = Affine::rotate_about(number(rotation)?.to_radians(), center) * visual;
     }
-    let mapping = Affine::translate((target.x0, target.y0))
-        * Affine::scale_non_uniform(target.width() / crop_width, target.height() / crop_height)
-        * Affine::translate((-crop_x, -crop_y));
+    let (scale_x, scale_y) = (target.width() / crop_width, target.height() / crop_height);
+    let whole = Rect::from_origin_size(
+        (target.x0 - crop_x * scale_x, target.y0 - crop_y * scale_y),
+        (source_width * scale_x, source_height * scale_y),
+    );
+    let upright = quarter_turn.and_then(|turn| {
+        let whole = [whole.x0, whole.y0, whole.width(), whole.height()].map(|value| value as f32);
+        turn.upright(whole, [0.0; 4])
+    });
+    let mapping = match upright {
+        Some(photo) => {
+            let [x, y, w, h] = photo.rect.map(f64::from);
+            Affine::new(photo.matrix.map(f64::from))
+                * Affine::translate((x, y))
+                * Affine::scale_non_uniform(w / source_width, h / source_height)
+        }
+        None => {
+            Affine::translate((whole.x0, whole.y0)) * Affine::scale_non_uniform(scale_x, scale_y)
+        }
+    };
     scene.push_clip_layer(Fill::NonZero, visual, &target);
     let brush = ImageBrush::new(image).with_alpha(opacity);
     scene.draw_image(&brush, visual * mapping);

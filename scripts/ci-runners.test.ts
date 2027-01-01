@@ -601,7 +601,9 @@ exit 2`,
       'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
       'Test JavaScript-free WebAssembly',
       'Check DOCX PDF text with PDFium',
+      'Remove the build folder before the cache export',
     ]);
+    expect(xlsxWasm.steps.at(-1)).toEqual(integration.steps.at(-1));
     expect(xlsxWasm.env).toEqual(features.env);
     const nodeSetup = (job: any) => job.steps.find((step: any) => step.uses?.startsWith('actions/setup-node@'));
     expect(nodeSetup(integration)).toEqual(nodeSetup(xlsxWasm));
@@ -668,6 +670,7 @@ exit 2`,
       'cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::',
       'cargo test -p betteroffice-docx-layout --no-default-features --test without_base_latin',
       'cargo test -p betteroffice-docx-layout --features base-latin --test base_latin',
+      'cargo test -p betteroffice-docx-layout --features wasm-query,test-support',
       'cargo test -p betteroffice-docx-edit --features base-latin --test base_latin',
       'cargo test -p betteroffice-fonts --features build',
       'cargo test -p betteroffice-fonts --features woff2',

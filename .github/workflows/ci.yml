@@ -695,6 +695,7 @@ jobs:
           cargo test -p betteroffice-docx-edit --features wasm --lib -- wasm:: wasm_memory::
           cargo test -p betteroffice-docx-layout --no-default-features --test without_base_latin
           cargo test -p betteroffice-docx-layout --features base-latin --test base_latin
+          cargo test -p betteroffice-docx-layout --features wasm-query,test-support
           cargo test -p betteroffice-docx-edit --features base-latin --test base_latin
           cargo test -p betteroffice-fonts --features build
           cargo test -p betteroffice-fonts --features woff2
@@ -806,6 +807,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/pdfium-venv"
           "$RUNNER_TEMP/pdfium-venv/bin/python" -m pip install --only-binary=:all: --require-hashes --no-deps -r scripts/office-quality/requirements-pdfium.txt
           "$RUNNER_TEMP/pdfium-venv/bin/python" scripts/office-quality/check_ooxml_pdf.py "$out"
+
+      - name: Remove the build folder before the cache export
+        if: always() && steps.ws.outputs.present == 'true'
+        run: rm -rf target
 
   rust-gate:
     name: Rust gate

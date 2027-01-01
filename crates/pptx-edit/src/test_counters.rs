@@ -14,6 +14,7 @@ thread_local! {
     static WORK: Cell<AttachWork> = Cell::new(AttachWork::default());
     static SLIDES_READ: Cell<usize> = const { Cell::new(0) };
     static SOURCE_SLIDES_READ: Cell<usize> = const { Cell::new(0) };
+    static PACKAGES_READ: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The work counted on this thread since the last call, which resets it.
@@ -29,6 +30,15 @@ pub fn take_slides_read() -> usize {
 /// The slides of the source read on this thread since the last call, which resets the count.
 pub fn take_source_slides_read() -> usize {
     SOURCE_SLIDES_READ.take()
+}
+
+/// The stored packages read on this thread since the last call, which resets the count.
+pub fn take_packages_read() -> usize {
+    PACKAGES_READ.take()
+}
+
+pub(crate) fn note_package_read() {
+    PACKAGES_READ.set(PACKAGES_READ.get() + 1);
 }
 
 pub(crate) fn note_slide_read() {

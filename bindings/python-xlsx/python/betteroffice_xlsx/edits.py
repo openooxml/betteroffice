@@ -77,8 +77,11 @@ class CellGuard(TypedDict, total=False):
     displayText: str
 
 
-class StepGuard(TypedDict):
+class StepGuard(TypedDict, total=False):
+    """``cells`` has the target's shape; ``sourceInputs``, for ``copyRange`` alone, the source's."""
+
     cells: List[List[CellGuard]]
+    sourceInputs: List[List[str]]
 
 
 class _Step(TypedDict):
@@ -113,6 +116,13 @@ class SetNumberFormat(_Guarded):
 class PatchStyle(_Guarded):
     op: Literal["patchStyle"]
     patch: dict
+
+
+class CopyRange(_Guarded):
+    """Copies stored contents, shifting formulas, with formats and contained merges."""
+
+    op: Literal["copyRange"]
+    source: RangeTarget
 
 
 class ReplaceText(_Step, total=False):
@@ -201,6 +211,7 @@ EditStep = Union[
     SetFormulas,
     SetNumberFormat,
     PatchStyle,
+    CopyRange,
     ReplaceText,
     AddTable,
     AddDataValidation,

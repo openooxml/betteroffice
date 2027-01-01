@@ -319,11 +319,18 @@
          "type": "array"
         },
         "type": "array"
+       },
+       "sourceInputs": {
+        "items": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "type": "array"
        }
       },
-      "required": [
-       "cells"
-      ],
+      "required": [],
       "type": [
        "object",
        "null"
@@ -999,6 +1006,29 @@
           },
           "op": {
            "const": "moveRange"
+          },
+          "source": {
+           "$ref": "#/$defs/target"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "source",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "copyRange"
           },
           "source": {
            "$ref": "#/$defs/target"
@@ -1911,11 +1941,13 @@
          "type": "string"
         },
         "sheet": {
-         "type": "string"
+         "type": [
+          "string",
+          "null"
+         ]
         }
        },
        "required": [
-        "sheet",
         "cell",
         "input"
        ],
@@ -1941,6 +1973,7 @@
    "examples": [
     {},
     {
+     "field": "formula",
      "length": 200,
      "start": 0
     }
@@ -1948,6 +1981,14 @@
    "schema": {
     "additionalProperties": false,
     "properties": {
+     "field": {
+      "enum": [
+       "displayText",
+       "formula",
+       "value"
+      ],
+      "type": "string"
+     },
      "length": {
       "minimum": 0,
       "type": [
@@ -2126,7 +2167,7 @@
        "sheet": "Budget"
       }
      },
-     "proposal": "proposal1"
+     "proposal": "8c3e51f0:proposal1"
     },
     {
      "around": {
@@ -2140,7 +2181,7 @@
       },
       "scale": 2
      },
-     "proposal": "proposal1",
+     "proposal": "8c3e51f0:proposal1",
      "view": "stacked"
     }
    ],
@@ -2283,5 +2324,5 @@
    }
   }
  },
- "version": "4b845d67ac055e32"
+ "version": "ad5afc0a3a95bd3f"
 }

@@ -4734,6 +4734,22 @@
           "transition"
          ],
          "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "match": {
+           "type": "string"
+          },
+          "newText": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "match",
+          "newText"
+         ],
+         "type": "object"
         }
        ]
       },
@@ -5041,7 +5057,7 @@
        "slideId": "slide:0:256"
       }
      },
-     "proposal": "proposal1"
+     "proposal": "8c3e51f0:proposal1"
     },
     {
      "around": {
@@ -5056,7 +5072,7 @@
       },
       "scale": 2
      },
-     "proposal": "proposal1",
+     "proposal": "8c3e51f0:proposal1",
      "view": "stacked"
     }
    ],
@@ -5237,5 +5253,5 @@
    }
   }
  },
- "version": "6ee010978d94b8fe"
+ "version": "18b5b41624ad4148"
 }

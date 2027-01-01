@@ -239,8 +239,11 @@ Pass locale strings through `i18n`; strings and translation types are published 
 threshold crossings; `memoryBudget` defaults to warning at 75% and critical at 90% of 4 GiB.
 `memoryBudget.workerLimitBytes` caps worker editing-core allocations.
 
-A failed worker can be replaced once per editor, reopening the source and replaying edits.
-For byte sources, recovery uses the last checkpoint, so undo history reaches back to that checkpoint.
+A failed worker is replaced, reopening the source and replaying edits: again once the new worker has
+made a checkpoint, and at most three times in ten minutes. For byte sources, recovery uses the last
+checkpoint, so undo history reaches back to that checkpoint. An edit that cannot be replayed is left
+out with the edits behind it and those made while the worker restarts, and the editor shows the text
+typed in them so that it can be copied.
 If recovery fails, `onError` reports the failure and editing stops. Collaboration sessions report
 worker failure without automatic replacement.
 

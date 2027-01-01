@@ -4,10 +4,7 @@
 mod common;
 
 use betteroffice_docx::{Document, get_paragraph_text};
-use common::{
-    MC, W, W14, assert_only_parts_changed, compare, fidelity_docx, parts_of,
-    pinned_structure_losses,
-};
+use common::{MC, W, W14, assert_only_parts_changed, compare, fidelity_docx, parts_of};
 use ooxml_fidelity::{PartStatus, element_census};
 
 const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
@@ -132,7 +129,7 @@ fn a_plain_paragraph_edit_changes_only_the_main_part() {
     assert_only_parts_changed(&package, &saved, &[MAIN]);
     let comparison = compare(&package, &saved);
     assert_eq!(comparison.status(MAIN), Some(PartStatus::Changed));
-    assert_eq!(comparison.losses, pinned_structure_losses());
+    assert!(comparison.losses.is_empty(), "{:?}", comparison.losses);
     let reopened = Document::open(&saved).unwrap();
     assert_eq!(
         get_paragraph_text(reopened.paragraph(PLAIN_PARAGRAPH).unwrap()),
@@ -141,19 +138,12 @@ fn a_plain_paragraph_edit_changes_only_the_main_part() {
 }
 
 #[test]
-fn a_plain_paragraph_edit_reports_the_collapsed_fallback_but_not_the_text_fill() {
+fn a_plain_paragraph_edit_reports_no_dropped_structure() {
     let mut document = Document::open(&fidelity_docx()).unwrap();
     document
         .replace_paragraph_text(PLAIN_PARAGRAPH, "Edited natively.")
         .unwrap();
     let report = document.save_report().unwrap();
     assert!(!report.whole_model_write);
-    let dropped = report
-        .structure_dropped
-        .expect("the report itemises the drops");
-    assert_eq!(dropped.len(), 1);
-    assert_eq!(
-        dropped[0].dropped,
-        ["w:pict", "mc:AlternateContent", "mc:Fallback"]
-    );
+    assert!(report.structure_dropped.is_none());
 }

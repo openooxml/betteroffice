@@ -6,7 +6,6 @@ use std::sync::Arc;
 use ooxml_opc::PackageBytes;
 use serde_json::{Value, json};
 
-use super::args::writable_story;
 use super::{EditSessionCore, EngineError, EngineResult, UpdateEventObserver};
 use crate::engine::RelayoutTrigger;
 use crate::presence::apply_update_with_typing_inference;
@@ -47,6 +46,7 @@ impl EditSessionCore {
             .doc()
             .load_state_v1(update)
             .map_err(EngineError::message)?;
+        self.engine.doc().continue_ids_from_state();
         if self.engine.doc().session_id() != session_id {
             self.engine.set_relayout_trigger(RelayoutTrigger::Open);
         }
@@ -367,7 +367,7 @@ impl EditSessionCore {
                 .iter()
                 .filter_map(|entry| entry.get("storyId").and_then(Value::as_str))
             {
-                writable_story(self.engine.doc(), story_id)?;
+                self.engine.doc().refuse_cell_write(story_id)?;
             }
             let mut receipt = serde_json::Map::new();
             for entry in entries {
@@ -422,6 +422,7 @@ impl EditSessionCore {
     /// The full document state as one yrs v1 update. Hand it to
     /// [`EditSessionCore::load`] on a fresh replica to reproduce this document.
     pub fn encode_state(&self) -> Vec<u8> {
+        self.engine.doc().continue_ids_from_state();
         self.engine.doc().encode_state_as_update_v1()
     }
 

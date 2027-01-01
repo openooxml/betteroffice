@@ -254,7 +254,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     }
     const proposal = this.handle.propose(input.author, input.note ?? null, edits);
     const value: AgentProposal<SlideTextChange> = {
-      id: `slide:${proposal.id}`, author: input.author, note: input.note ?? '', status: 'pending', version,
+      id: `${this.prefix}:proposal${this.nextId++}`, author: input.author, note: input.note ?? '', status: 'pending', version,
       changes: this.slideChanges(proposal), stale: false,
     };
     this.slideProposals.set(value.id, { engineId: proposal.id, value, edits: structuredClone(edits) });

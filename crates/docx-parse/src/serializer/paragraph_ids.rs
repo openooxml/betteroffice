@@ -67,6 +67,31 @@ pub struct S13StayedUnits {
     /// Whether the paragraph that stood behind it goes on in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined_behind: bool,
+    /// Whether somebody decided on its mark that it goes, where the mark had to stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
+    /// Whether this is known for the markers beside passages alone: nothing is put back by it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub markers_only: bool,
+    /// Whether one person has the document open, and all changes the paragraph showed are decided.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decided: bool,
+}
+
+impl S13StayedUnits {
+    /// Whether nothing of the paragraph went to another one and none was joined to it.
+    pub(crate) fn alone(&self) -> bool {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        !self.joined_ahead
+            && !self.joined_behind
+            && self.runs.iter().all(|run| run.paragraph == own)
+    }
+
+    /// The paragraphs its units stand in, and the one that is its own.
+    pub(crate) fn paragraphs(&self) -> impl Iterator<Item = S13WrittenParagraph> {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        self.runs.iter().map(|run| run.paragraph).chain([own])
+    }
 }
 
 /// The units `from..to` of a source paragraph, side by side at `at` in a paragraph this save
@@ -175,6 +200,22 @@ pub struct S13SplicedPart {
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stayed: Vec<S13StayedUnits>,
+    /// Where the document says whose each page and column break is.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<S13ToldBreaks>,
+}
+
+/// What a document says of the page and column breaks of a part.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct S13ToldBreaks {
+    /// For a paragraph of the body kept as its source the numbers of its own that are gone, and
+    /// whether each that now belongs in front of it is a page break.
+    pub lines: Vec<(u32, Vec<u32>, Vec<bool>)>,
+    /// The paragraphs of tables and controls where one of them holds a break or held one. Nothing is
+    /// said of those, so they are counted.
+    pub counted: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

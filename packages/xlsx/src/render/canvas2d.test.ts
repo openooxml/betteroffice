@@ -1,7 +1,7 @@
 import { describe, expect, it, spyOn } from 'bun:test';
 import fixture from '../../test-fixtures/path-backend-agreement.json';
-import type { DisplayList, GeometryPathCommand, PatternType, TextCmd } from '../display-list/types';
-import { paintDisplayList } from './canvas2d';
+import type { DisplayList, GeometryPathCommand, ImageCmd, PatternType, TextCmd } from '../display-list/types';
+import { paintDisplayList, type PaintOptions } from './canvas2d';
 import { PATTERN_MASKS } from './patterns';
 import wrapFixture from '../../../../crates/xlsx-render/tests/fixtures/text-wrap-agreement.json';
 import richWrapFixture from '../../../../crates/xlsx-render/tests/fixtures/rich-text-wrap-agreement.json';
@@ -1109,6 +1109,51 @@ describe('Canvas2D images', () => {
       ['rect', 0, 0, 50, 300],
       ['drawImage', bitmap, 50, 0, 150, 50, 10, 20, 80, 40],
     ]);
+  });
+
+  it('mirrors a picture, then turns it about the middle of its rect', () => {
+    const calls: unknown[][] = [];
+    const record = (name: string) => (...args: unknown[]) => { calls.push([name, ...args]); };
+    const context = {
+      setTransform() {}, clearRect() {}, beginPath() {}, clip() {}, rect() {},
+      save: record('save'), restore: record('restore'), translate: record('translate'),
+      rotate: record('rotate'), scale: record('scale'), drawImage: record('drawImage'),
+    };
+    const bitmap = { width: 200, height: 100 } as ImageBitmap;
+    const paint = (turn: ImageCmd['turn']) => {
+      calls.length = 0;
+      const command = { op: 'image', x: 10, y: 20, w: 80, h: 40, assetId: 'a', crop: { left: 0.5 }, turn };
+      paintDisplayList(context as unknown as CanvasRenderingContext2D,
+        { width: 400, height: 300, commands: [command] } as DisplayList, 1, undefined, { resolveImage: () => bitmap });
+      const at = calls.findIndex(([name]) => name === 'translate');
+      return calls.slice(at, at + 5);
+    };
+    expect(paint({ rotationDeg: 90, flipH: true })).toEqual([
+      ['translate', 50, 40], ['rotate', Math.PI / 2], ['scale', -1, 1],
+      ['drawImage', bitmap, 100, 0, 100, 100, -40, -20, 80, 40], ['restore'],
+    ]);
+    expect(paint({ flipV: true }).slice(1, 3)).toEqual([['rotate', 0], ['scale', 1, -1]]);
+  });
+
+  it('gives the host the size of the whole picture, and paints the same for a host that reads only the asset', () => {
+    const paint = (resolveImage: NonNullable<PaintOptions['resolveImage']>) => {
+      const calls: unknown[][] = [];
+      const context = {
+        save() {}, restore() {}, setTransform() {}, clearRect() {}, beginPath() {}, clip() {}, rect() {},
+        drawImage(...args: unknown[]) { calls.push(args); },
+      };
+      paintDisplayList(context as unknown as CanvasRenderingContext2D, { width: 400, height: 300, commands: [
+        { op: 'image', x: 10, y: 20, w: 80, h: 40, assetId: 'a.png' },
+        { op: 'image', x: 10, y: 20, w: 80, h: 40, assetId: 'b.png', crop: { left: 0.25, right: 0.25, bottom: 0.5 } },
+      ] } as DisplayList, 2, undefined, { resolveImage });
+      return calls;
+    };
+    const bitmap = { width: 200, height: 100 } as ImageBitmap;
+    const sizes: unknown[] = [];
+    const sized = paint((assetId, drawn) => { sizes.push([assetId, drawn]); return bitmap; });
+    expect(sizes).toEqual([['a.png', { width: 160, height: 80 }], ['b.png', { width: 320, height: 160 }]]);
+    expect(sized).toHaveLength(2);
+    expect(paint((_assetId) => bitmap)).toEqual(sized);
   });
 
   it('skips images when the host resolves none', () => {

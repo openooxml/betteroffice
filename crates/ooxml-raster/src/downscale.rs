@@ -3,11 +3,12 @@
 //! never allocated; a PNG is box filtered row by row as it streams. Either
 //! way the result fits the cap, or there is no result.
 
+use std::borrow::Cow;
 use std::io::Cursor;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use image::{DynamicImage, ImageDecoder, RgbaImage};
+use image::{ExtendedColorType, ImageDecoder as _, ImageEncoder as _, RgbaImage};
 
 /// Pictures decoded through [`decode_reduced`], for tests.
 #[doc(hidden)]
@@ -18,9 +19,12 @@ pub static REDUCED_DECODE_COUNT: AtomicU64 = AtomicU64::new(0);
 /// same resolution.
 pub const REDUCED_MAX_SIDE: u32 = 4096;
 
-/// How many times `max_pixels` a source may declare and still be reduced.
-/// Reducing reads the whole source, so a larger one is refused as before.
-pub const MAX_SOURCE_FACTOR: u64 = 2;
+/// How many times `max_pixels` a source may declare and still be reduced:
+/// reducing reads the whole source.
+pub const MAX_SOURCE_FACTOR: u64 = 8;
+
+/// The quality a reduced JPEG is encoded with.
+const REDUCED_JPEG_QUALITY: u8 = 90;
 
 /// The longest side a reduced source may declare, JPEG's own limit. A PNG
 /// row buffer grows with its width, so a wider source is refused.
@@ -50,6 +54,67 @@ pub fn decode_reduced(bytes: &[u8], max_pixels: u64) -> Option<(Vec<u8>, u32, u3
         return None;
     }
     Some((image.into_raw(), width, height))
+}
+
+/// A JPEG or PNG past `max_pixels` as a smaller one of its kind, a JPEG with
+/// its color profile. Any other picture, and one that cannot be reduced within
+/// `max_bytes` of memory, as it is.
+pub fn within_pixels(bytes: &[u8], max_pixels: u64, max_bytes: u64) -> Cow<'_, [u8]> {
+    reduced_picture(bytes, max_pixels, max_bytes).map_or(Cow::Borrowed(bytes), Cow::Owned)
+}
+
+fn reduced_picture(bytes: &[u8], max_pixels: u64, max_bytes: u64) -> Option<Vec<u8>> {
+    let (width, height) = declared_size(bytes)?;
+    if u64::from(width) * u64::from(height) <= max_pixels {
+        return None;
+    }
+    if reduced_cost(bytes, width, height, max_pixels)?.1 > max_bytes {
+        return None;
+    }
+    let (mut pixels, width, height) = decode_reduced(bytes, max_pixels)?;
+    let mut reduced = Vec::new();
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        let decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes)).ok();
+        let gray = decoder
+            .as_ref()
+            .is_some_and(|decoder| decoder.color_type() == image::ColorType::L8);
+        let samples = if gray { 1 } else { 3 };
+        for at in 0..pixels.len() / 4 {
+            pixels.copy_within(at * 4..at * 4 + samples, at * samples);
+        }
+        pixels.truncate(pixels.len() / 4 * samples);
+        let mut encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut reduced, REDUCED_JPEG_QUALITY);
+        if let Some(profile) = decoder.and_then(|mut decoder| decoder.icc_profile().ok()?) {
+            encoder.set_icc_profile(profile).ok()?;
+        }
+        let color = if gray {
+            ExtendedColorType::L8
+        } else {
+            ExtendedColorType::Rgb8
+        };
+        encoder.write_image(&pixels, width, height, color).ok()?;
+    } else {
+        image::codecs::png::PngEncoder::new(&mut reduced)
+            .write_image(&pixels, width, height, ExtendedColorType::Rgba8)
+            .ok()?;
+    }
+    Some(reduced)
+}
+
+/// The size a JPEG or PNG declares, read from its header.
+fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.starts_with(&[0xFF, 0xD8]) {
+        return jpeg_frame(bytes).map(|frame| (frame.width, frame.height));
+    }
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let (width, rest) = bytes.get(16..)?.split_first_chunk()?;
+    Some((
+        u32::from_be_bytes(*width),
+        u32::from_be_bytes(*rest.first_chunk()?),
+    ))
 }
 
 /// The size a `width` x `height` picture is reduced to: the canvas engine's
@@ -87,35 +152,32 @@ pub fn reduced_size(width: u32, height: u32, max_pixels: u64) -> Option<(u32, u3
 
 /// What [`decode_reduced`] costs for a `width` x `height` source: the source
 /// pixels it reads, charged as decode work the way a whole decode is, and the
-/// bytes it may hold. Those are the reduced raster and one rotated copy of it,
-/// the box filter's row of sums and counts, an IDCT intermediate of at most
-/// four times its pixels (one scale step above it) and never past
-/// `max_pixels`, and what the source format holds at its own size: a
-/// progressive JPEG's coefficients, collected before any IDCT, a baseline
-/// JPEG's row of MCU coefficients, or a PNG's raw, previous and expanded rows.
+/// most bytes it holds at a time. A PNG holds its raw, previous and expanded
+/// rows beside the reduced raster with the box filter's row of sums and counts.
+/// A JPEG first holds its coefficients, all of a progressive one and a row of
+/// MCUs of a baseline one, and its pixels at the IDCT scale twice, as planes
+/// and as one picture; then that picture beside the raster.
 pub fn reduced_cost(bytes: &[u8], width: u32, height: u32, max_pixels: u64) -> Option<(u64, u64)> {
     let (target_width, target_height) = reduced_size(width, height, max_pixels)?;
-    let pixels = u64::from(target_width) * u64::from(target_height);
-    let intermediate = pixels.saturating_mul(4).min(max_pixels);
-    let source = if bytes.starts_with(&[0xFF, 0xD8]) {
+    let raster =
+        (u64::from(target_width) * u64::from(target_height) + u64::from(target_width) * 9) * 4;
+    let held = if bytes.starts_with(&[0xFF, 0xD8]) {
         let frame = jpeg_frame(bytes)?;
-        let held = if frame.progressive {
+        let mut decoder = jpeg_decoder::Decoder::new(bytes);
+        decoder.read_info().ok()?;
+        let (width, height) = idct_size(&mut decoder, target_width, target_height, max_pixels)?;
+        let decoded = u64::from(width) * u64::from(height) * frame.sampling.len() as u64;
+        let coefficients = if frame.progressive {
             frame.coefficient_bytes()
         } else {
             frame.mcu_row_bytes()
         };
-        held.saturating_add(u64::from(width) * JPEG_DECODER_COLUMN_BYTES)
+        let columns = u64::from(frame.width) * JPEG_DECODER_COLUMN_BYTES;
+        (coefficients + columns + 2 * decoded).max(decoded + raster)
     } else {
-        png_row_bytes(bytes, width)?
+        png_row_bytes(bytes, width)? + raster
     };
-    Some((
-        u64::from(width) * u64::from(height),
-        pixels
-            .saturating_mul(8)
-            .saturating_add(u64::from(target_width) * 36)
-            .saturating_add(intermediate.saturating_mul(3))
-            .saturating_add(source),
-    ))
+    Some((u64::from(width) * u64::from(height), held))
 }
 
 /// The bytes a streaming PNG decode holds at the source width: the raw row
@@ -206,8 +268,16 @@ fn jpeg_frame(bytes: &[u8]) -> Option<JpegFrame> {
             at += 2;
             continue;
         }
+        // No marker: the decoder reads on right behind it, so that it may find another frame.
+        if marker == 0x00 {
+            return None;
+        }
         let length = usize::from(u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]));
         if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            // A lossless picture is decoded whole, whatever scale is asked for.
+            if matches!(marker, 0xC3 | 0xC7 | 0xCB | 0xCF) {
+                return None;
+            }
             let frame = bytes.get(at + 4..at + 2 + length)?;
             let count = usize::from(*frame.get(5)?);
             let sampling = (0..count)
@@ -231,14 +301,16 @@ fn jpeg_frame(bytes: &[u8]) -> Option<JpegFrame> {
     None
 }
 
-fn jpeg(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
-    let mut decoder = jpeg_decoder::Decoder::new(bytes);
-    decoder.read_info().ok()?;
-    let info = decoder.info()?;
-    let (target_width, target_height) =
-        reduced_size(u32::from(info.width), u32::from(info.height), max_pixels)?;
+/// The size a JPEG is decoded at: the smallest IDCT scale that covers the
+/// target, or a smaller one where that is past `max_pixels`.
+fn idct_size<R: std::io::Read>(
+    decoder: &mut jpeg_decoder::Decoder<R>,
+    target_width: u32,
+    target_height: u32,
+    max_pixels: u64,
+) -> Option<(u32, u32)> {
     let mut request = (target_width, target_height);
-    let (width, height) = loop {
+    loop {
         let (width, height) = decoder
             .scale(
                 u16::try_from(request.0).ok()?,
@@ -246,22 +318,29 @@ fn jpeg(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
             )
             .ok()?;
         if u64::from(width) * u64::from(height) <= max_pixels {
-            break (u32::from(width), u32::from(height));
+            return Some((u32::from(width), u32::from(height)));
         }
         if request == (1, 1) {
             return None;
         }
         request = ((request.0 / 2).max(1), (request.1 / 2).max(1));
-    };
+    }
+}
+
+fn jpeg(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
+    let mut decoder = jpeg_decoder::Decoder::new(bytes);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    let (target_width, target_height) =
+        reduced_size(u32::from(info.width), u32::from(info.height), max_pixels)?;
+    let (width, height) = idct_size(&mut decoder, target_width, target_height, max_pixels)?;
     let samples = match decoder.info()?.pixel_format {
         jpeg_decoder::PixelFormat::RGB24 => 3,
         jpeg_decoder::PixelFormat::L8 => 1,
         _ => return None,
     };
-    let orientation = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes))
-        .and_then(|mut header| header.orientation())
-        .ok()?;
     let pixels = decoder.decode().ok()?;
+    drop(decoder);
     let (out_width, out_height) = (target_width.min(width), target_height.min(height));
     let mut reducer = BoxReducer::new(width, height, out_width, out_height);
     let stride = width as usize * samples;
@@ -272,9 +351,7 @@ fn jpeg(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
         reducer.push_row(row, samples)?;
     }
     drop(pixels);
-    let mut reduced = DynamicImage::ImageRgba8(reducer.finish()?);
-    reduced.apply_orientation(orientation);
-    Some(reduced.into_rgba8())
+    reducer.finish()
 }
 
 fn png(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
@@ -474,6 +551,56 @@ mod tests {
     }
 
     #[test]
+    fn a_lossless_jpeg_is_not_reduced() {
+        let photo = jpeg_of(1600, 1200);
+        assert!(matches!(
+            within_pixels(&photo, 300_000, u64::MAX),
+            Cow::Owned(_)
+        ));
+        let frame = photo.windows(2).position(|pair| pair == [0xFF, 0xC0]);
+        for marker in [0xC3, 0xC7, 0xCB, 0xCF] {
+            let mut lossless = photo.clone();
+            lossless[frame.unwrap() + 1] = marker;
+            assert_eq!(reduced_cost(&lossless, 1600, 1200, 300_000), None);
+            assert!(matches!(
+                within_pixels(&lossless, 300_000, u64::MAX),
+                Cow::Borrowed(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_jpeg_that_hides_a_frame_from_the_estimate_is_not_reduced() {
+        let photo = jpeg_of(1600, 1200);
+        let frame = [
+            0xFF, 0xC3, 0, 17, 8, 0x40, 0, 0x40, 0, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0,
+        ];
+        let mut hidden = vec![0xFF, 0xD8, 0xFF, 0x00, 0, 2 + frame.len() as u8];
+        hidden.extend(frame);
+        hidden.extend(&photo[2..]);
+        assert!(jpeg_frame(&photo).is_some());
+        assert!(jpeg_frame(&hidden).is_none());
+        assert!(matches!(
+            within_pixels(&hidden, 300_000, u64::MAX),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn a_reduced_jpeg_is_charged_what_it_holds_at_a_time() {
+        let photo = jpeg_of(1600, 1200);
+        let (width, height) = reduced_size(1600, 1200, 300_000).unwrap();
+        let raster = u64::from(width) * u64::from(height) * 4 + u64::from(width) * 36;
+        let frame = jpeg_frame(&photo).unwrap();
+        let decoded = 400 * 300 * 3;
+        let decoding = frame.mcu_row_bytes() + 1600 * JPEG_DECODER_COLUMN_BYTES + 2 * decoded;
+        assert_eq!(
+            reduced_cost(&photo, 1600, 1200, 300_000),
+            Some((1_920_000, decoding.max(decoded + raster)))
+        );
+    }
+
+    #[test]
     fn a_source_wider_than_a_jpeg_may_be_is_refused_from_its_header() {
         assert_eq!(reduced_size(MAX_SOURCE_SIDE + 1, 1, CAP), None);
         assert!(reduced_size(MAX_SOURCE_SIDE, 2, CAP).is_some());
@@ -486,5 +613,106 @@ mod tests {
         let (whole, rest) = pixels.as_chunks::<4>();
         assert!(rest.is_empty());
         assert!(whole.iter().all(|pixel| *pixel == [0x11, 0x66, 0xcc, 0xff]));
+    }
+
+    #[test]
+    fn a_photo_is_reduced_as_its_pixels_are_stored() {
+        let mut photo = include_bytes!("../tests/fixtures/quarters.jpg").to_vec();
+        photo[30] = 6;
+        let (pixels, width, height) = decode_reduced(&photo, 20_000).expect("reduced");
+        assert!(width > height);
+        let corner = |x: u32, y: u32| {
+            let at = ((y * width + x) * 4) as usize;
+            [pixels[at] > 128, pixels[at + 1] > 128, pixels[at + 2] > 128]
+        };
+        assert_eq!(corner(4, 4), [true, false, false]);
+        assert_eq!(corner(width - 5, 4), [false, true, false]);
+        assert_eq!(corner(4, height - 5), [false, false, true]);
+    }
+
+    const QUARTERS: &[u8] = include_bytes!("../tests/fixtures/quarters.jpg");
+
+    #[test]
+    fn a_picture_within_the_cap_and_any_other_kind_stay_as_they_are() {
+        for (bytes, cap) in [
+            (QUARTERS, CAP),
+            (b"GIF89a\x40\x1f\x40\x1f\0\0\0".as_slice(), 1),
+            (b"\xff\xd8\xff", 1),
+            (b"", 1),
+        ] {
+            let kept = within_pixels(bytes, cap, u64::MAX);
+            assert!(matches!(kept, Cow::Borrowed(same) if same == bytes));
+        }
+    }
+
+    #[test]
+    fn a_photo_past_the_cap_stays_a_photo_of_its_colors() {
+        let profile = b"ICC_PROFILE\0\x01\x01the profile of a phone";
+        let mut photo = QUARTERS[..2].to_vec();
+        photo.extend([0xff, 0xe2, 0, profile.len() as u8 + 2]);
+        photo.extend(profile);
+        photo.extend(&QUARTERS[2..]);
+        let orientation = photo.len() - QUARTERS.len() + 30;
+        photo[orientation] = 6;
+        let reduced = within_pixels(&photo, 20_000, u64::MAX);
+        let frame = jpeg_frame(&reduced).unwrap();
+        assert!(frame.width > frame.height && frame.width * frame.height <= 20_000);
+        assert!(reduced.windows(profile.len()).any(|part| part == profile));
+        assert!(!reduced.windows(4).any(|part| part == b"Exif"));
+        let pixels = image::load_from_memory(&reduced).unwrap().into_rgb8();
+        let corner = |x: u32, y: u32| pixels.get_pixel(x, y).0.map(|sample| sample > 128);
+        let (right, bottom) = (frame.width - 5, frame.height - 5);
+        assert_eq!(corner(4, 4), [true, false, false]);
+        assert_eq!(corner(right, 4), [false, true, false]);
+        assert_eq!(corner(4, bottom), [false, false, true]);
+    }
+
+    #[test]
+    fn a_gray_photo_past_the_cap_stays_gray() {
+        let mut gray = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut gray)
+            .encode_image(&image::GrayImage::from_pixel(200, 100, image::Luma([90])))
+            .unwrap();
+        let reduced = within_pixels(&gray, 5_000, u64::MAX);
+        assert_eq!(jpeg_frame(&reduced).unwrap().sampling.len(), 1);
+        let reduced = image::load_from_memory(&reduced).unwrap().into_luma8();
+        assert!(reduced.pixels().all(|pixel| pixel.0[0].abs_diff(90) < 3));
+    }
+
+    #[test]
+    fn a_png_past_the_cap_stays_lossless_and_see_through() {
+        let mut deep = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut deep, 200, 100);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Sixteen);
+            let pixel = [0x11, 0, 0x66, 0, 0xcc, 0, 0x80, 0];
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&pixel.repeat(20_000)).unwrap();
+        }
+        let mut see_through = png_of(200, 100);
+        for (picture, color) in [
+            (deep.as_slice(), [0x11, 0x66, 0xcc, 0x80]),
+            (see_through.as_mut_slice(), [0x11, 0x66, 0xcc, 0xff]),
+        ] {
+            let reduced = within_pixels(picture, 5_000, u64::MAX);
+            assert!(reduced.starts_with(b"\x89PNG"));
+            let reduced = image::load_from_memory(&reduced).unwrap().into_rgba8();
+            assert!(reduced.width() * reduced.height() <= 5_000);
+            assert!(reduced.pixels().all(|pixel| pixel.0 == color));
+        }
+    }
+
+    #[test]
+    fn a_picture_past_the_cap_that_cannot_be_reduced_stays_as_it_is() {
+        let cmyk = include_bytes!("../tests/fixtures/cmyk.jpg").as_slice();
+        for (picture, max_bytes) in [
+            (cmyk, u64::MAX),
+            (QUARTERS, 1_000),
+            (&QUARTERS[..400], u64::MAX),
+        ] {
+            assert!(declared_size(picture).is_some());
+            assert_eq!(&*within_pixels(picture, 20_000, max_bytes), picture);
+        }
     }
 }

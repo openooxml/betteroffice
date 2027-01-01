@@ -69,34 +69,34 @@ test.skipIf(engineKind === 'native')('main-thread queries use only query wasm wi
       expect(editWasmState.status()).toBe('ready');
       expect(engine.hitTestRegionsByHandle!(handle, 0, 15, 15)).toBe(hit);
       expect(engine.rangeRectsByHandle!(handle, 1, 3)).toBe(rects);
-      expect(engine.hitTestRegionsJson(displayList, 0, 15, 15))
-        .toBe(editGlue.hit_test_regions_json(displayList, 0, 15, 15));
-      expect(engine.rangeRectsJson(displayList, 1, 3)).toBe(editGlue.range_rects_json(displayList, 1, 3));
-      expect(engine.verticalMoveJson!(displayList, 2, 'down', 20))
-        .toBe(editGlue.vertical_move_json(displayList, 2, 'down', 20));
-      expect(engine.rangeRectsOnPagesJson!(displayList, 1, 3, 0, 0))
-        .toBe(editGlue.range_rects_on_pages_json(displayList, 1, 3, 0, 0));
-      expect(engine.rangeRectsRegionJson!(displayList, 'body', '', 1, 3))
-        .toBe(editGlue.range_rects_region_json(displayList, 'body', '', 1, 3));
+      expect(JSON.parse(engine.hitTestRegionsJson(displayList, 0, 15, 15)))
+        .toEqual(JSON.parse(editGlue.hit_test_regions_json(displayList, 0, 15, 15)));
+      expect(JSON.parse(engine.rangeRectsJson(displayList, 1, 3))).toEqual(JSON.parse(editGlue.range_rects_json(displayList, 1, 3)));
+      expect(JSON.parse(engine.verticalMoveJson!(displayList, 2, 'down', 20)))
+        .toEqual(JSON.parse(editGlue.vertical_move_json(displayList, 2, 'down', 20)));
+      expect(JSON.parse(engine.rangeRectsOnPagesJson!(displayList, 1, 3, 0, 0)))
+        .toEqual(JSON.parse(editGlue.range_rects_on_pages_json(displayList, 1, 3, 0, 0)));
+      expect(JSON.parse(engine.rangeRectsRegionJson!(displayList, 'body', '', 1, 3)))
+        .toEqual(JSON.parse(editGlue.range_rects_region_json(displayList, 'body', '', 1, 3)));
       const residentHandle = editGlue.open_display_list(displayList);
       try {
-        expect(engine.hitTestRegionsByHandle!(handle, 0, 15, 15))
-          .toBe(editGlue.hit_test_regions_by_handle(residentHandle, 0, 15, 15));
-        expect(engine.verticalMoveByHandle!(handle, 2, 'down', 20))
-          .toBe(editGlue.vertical_move_by_handle(residentHandle, 2, 'down', 20));
-        expect(engine.rangeRectsByHandle!(handle, 1, 3))
-          .toBe(editGlue.range_rects_by_handle(residentHandle, 1, 3));
-        expect(engine.rangeRectsOnPagesByHandle!(handle, 1, 3, 0, 0))
-          .toBe(editGlue.range_rects_on_pages_by_handle(residentHandle, 1, 3, 0, 0));
-        expect(engine.rangeRectsRegionByHandle!(handle, 'body', '', 1, 3))
-          .toBe(editGlue.range_rects_region_by_handle(residentHandle, 'body', '', 1, 3));
+        expect(JSON.parse(engine.hitTestRegionsByHandle!(handle, 0, 15, 15)))
+          .toEqual(JSON.parse(editGlue.hit_test_regions_by_handle(residentHandle, 0, 15, 15)));
+        expect(JSON.parse(engine.verticalMoveByHandle!(handle, 2, 'down', 20)))
+          .toEqual(JSON.parse(editGlue.vertical_move_by_handle(residentHandle, 2, 'down', 20)));
+        expect(JSON.parse(engine.rangeRectsByHandle!(handle, 1, 3)))
+          .toEqual(JSON.parse(editGlue.range_rects_by_handle(residentHandle, 1, 3)));
+        expect(JSON.parse(engine.rangeRectsOnPagesByHandle!(handle, 1, 3, 0, 0)))
+          .toEqual(JSON.parse(editGlue.range_rects_on_pages_by_handle(residentHandle, 1, 3, 0, 0)));
+        expect(JSON.parse(engine.rangeRectsRegionByHandle!(handle, 'body', '', 1, 3)))
+          .toEqual(JSON.parse(editGlue.range_rects_region_by_handle(residentHandle, 'body', '', 1, 3)));
         const update = JSON.stringify({ total: 1, keep: true, replace: [[0, {
           pageIndex: 0, width: 100, height: 100, primitives: [],
         }]] });
         engine.updateDisplayList!(handle, update);
         editGlue.update_display_list(residentHandle, update);
-        expect(engine.hitTestRegionsByHandle!(handle, 0, 15, 15))
-          .toBe(editGlue.hit_test_regions_by_handle(residentHandle, 0, 15, 15));
+        expect(JSON.parse(engine.hitTestRegionsByHandle!(handle, 0, 15, 15)))
+          .toEqual(JSON.parse(editGlue.hit_test_regions_by_handle(residentHandle, 0, 15, 15)));
         expect(engine.rangeRectsByHandle!(handle, 1, 3)).toBe('[]');
         expect(parseWasmState.status()).toBe('idle');
       } finally {

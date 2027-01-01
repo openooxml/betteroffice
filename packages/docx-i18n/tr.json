@@ -340,6 +340,8 @@
       "widthType": "Genişlik tipi",
       "widthLabel": "Genişlik",
       "alignmentLabel": "Hizalama",
+      "cellMargins": "Hücre kenar boşlukları",
+      "cellMarginRange": "Hücre kenar boşluklarını 0 ile {max} twip arasında girin.",
       "widthTypes": {
         "auto": "Otomatik",
         "fixed": "Sabit (twip)",
@@ -354,6 +356,12 @@
         "center": "Orta",
         "right": "Sağ"
       },
+      "indentFromLeft": "Soldan girinti",
+      "indentRange": "Girintiyi {min} ile {max} twip arasında girin.",
+      "altText": {
+        "title": "Başlık",
+        "description": "Açıklama"
+      },
       "rowHeight": "Satır yüksekliği",
       "heightRules": {
         "atLeast": "En az",
@@ -361,6 +369,25 @@
       },
       "allowRowBreak": "Satırın sayfalar arasında bölünmesine izin ver",
       "columnWidth": "Sütun genişliği"
+    },
+    "tableSort": {
+      "title": "Tabloyu sırala",
+      "sortBy": "Sıralama ölçütü",
+      "thenBy": "Sonraki ölçüt",
+      "none": "(yok)",
+      "column": "Sütun {number}",
+      "type": "Tür",
+      "types": {
+        "automatic": "Otomatik",
+        "text": "Metin",
+        "number": "Sayı",
+        "date": "Tarih"
+      },
+      "order": "Düzen",
+      "ascending": "Artan",
+      "descending": "Azalan",
+      "headerRow": "İlk satır başlıktır",
+      "selectedRows": "Yalnızca seçili satırlar"
     },
     "footnoteProperties": {
       "title": "Dipnot ve son not özellikleri",
@@ -606,6 +633,7 @@
     "failedToLoad": "Belge yüklenemedi",
     "failedToLoadDescription": "Dosya hasarlı olabilir veya bu düzenleyicinin henüz okuyamadığı bir şey kullanıyor olabilir.",
     "recoveryFailedDescription": "Düzenleyici durdu ve son değişikliklerinizi geri yükleyemedi. Dosyanın kendisi zarar görmedi.",
+    "changesNotRestored": "Düzenleyici yeniden başlatıldı. Son değişikliklerinizden bazıları geri yüklenemedi.",
     "failedToLoadDamaged": "Dosya hasarlı veya eksiksiz bir Word belgesi değil.",
     "failedToLoadUnsupported": "Bu belge, bu düzenleyicinin henüz okuyamadığı bir şey kullanıyor.",
     "editorUnavailable": "Düzenleyici yüklenemedi",
@@ -647,6 +675,11 @@
     "selectTable": "Tablonun tamamını seç",
     "mergeCells": "Hücreleri birleştir",
     "splitCell": "Hücreleri Böl",
+    "sort": {
+      "ascending": "Artan düzende sırala",
+      "descending": "Azalan düzende sırala",
+      "more": "Sırala..."
+    },
     "editingTools": "Tablo düzenleme araçları",
     "label": "Tablo:",
     "cellFillColor": "Hücre dolgu rengi",
@@ -855,6 +888,8 @@
     "deleteFootnote": "Dipnotu kaldır",
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
+    "insertShape": "Şekil ekle",
+    "setShape": "Şekli değiştir",
     "imageWrap": "Metin Kaydırma",
     "editingMode": "Düzenleme modu",
     "review": "Gözden Geçir",
@@ -872,6 +907,7 @@
       "documentLoading": "Belge hâlâ yükleniyor.",
       "noDocument": "Açık belge yok.",
       "readOnly": "Bu belge salt okunur.",
+      "lockedContent": "Belgenin bu bölümü kilitli.",
       "viewingMode": "Değişiklik yapmak için Düzenleme veya Önerme moduna geçin.",
       "suggestingUnsupported": "Bu değişiklik öneri olarak kaydedilemez.",
       "selectionRequired": "Önce imleci belgeye yerleştirin.",
@@ -886,6 +922,14 @@
       "cannotSplitCell": "Bu hücre bölünemez.",
       "lastRow": "Bir tabloda en az bir satır olmalıdır.",
       "lastColumn": "Bir tabloda en az bir sütun olmalıdır.",
+      "mergedCells": "Tabloda birleştirilmiş hücreler var. Önce bunları bölün.",
+      "pendingRevisions": "Tabloda izlenen değişiklikler var. Önce bunları kabul edin veya reddedin.",
+      "tooFewRows": "Sıralamak için başlık dışında en az iki satır gerekir.",
+      "rangeAcrossRows": "Bir yer işareti, açıklama, alan veya düzenleme izni birden çok satıra yayılıyor.",
+      "notANumber": "Bazı değerler sayı olarak okunamıyor.",
+      "ambiguousNumber": "1,250 gibi bazı sayılar binlik veya ondalık olabilir. Binlikleri ayırıcı kullanmadan yazın.",
+      "notADate": "Bazı değerler tarih olarak okunamıyor.",
+      "mixedUnits": "Değerlerin birimleri veya para birimleri farklı.",
       "revisionRequired": "İmleci izlenen bir değişikliğe yerleştirin.",
       "revisionNotFound": "Bu izlenen değişiklik artık yok.",
       "noRevisions": "Belgede izlenen değişiklik yok.",

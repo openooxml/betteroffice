@@ -141,6 +141,7 @@ export declare class EditSession {
   has_pending_update(): boolean
   has_story(story: string): boolean
   content_locked(story: string): boolean
+  open_parts(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number): string
   header_footer_aliases_json(): string
   headings_json(story: string): string
   history_stories(): string[]
@@ -150,6 +151,7 @@ export declare class EditSession {
   insert_page_break(story: string, paraId: string, offset: number): void
   insert_row(atJson: string, after: boolean, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_section_break(story: string, paraId: string, offset: number, breakType: string): void
+  insert_shape(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, shapeJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_table(story: string, paraId: string, offset: number, rows: number, columns: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_table_fragment(story: string, paraId: string, offset: number, fragmentJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   insert_text(story: string, paraId: string, offset: number, text: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
@@ -227,6 +229,7 @@ export declare class EditSession {
   set_cell_selection(rangeJson: string): void
   set_cell_shading(rangeJson: string, color?: string | undefined | null): string
   set_cell_text_format(rangeJson: string, patchJson: string): string
+  style_no_wrap(atJson: string): boolean
   set_column_width(atJson: string, widthTwips: number): string
   set_column_widths(tableJson: string, widthsJson: string): string
   set_row_formats(tableJson: string, formatsJson: string): string
@@ -248,6 +251,10 @@ export declare class EditSession {
   set_hyperlink(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, hyperlinkJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): void
   set_image_geometry_at(story: string, paraId: string, offset: number, geometryJson: string): void
   set_image_geometry(embedId: string, geometryJson: string): void
+  set_shape(shapeId: string, changeJson: string): void
+  set_shape_at(story: string, paraId: string, offset: number, changeJson: string): void
+  shape_properties(shapeId: string): string
+  shape_properties_at(story: string, paraId: string, offset: number): string
   set_media_tokens(enabled: boolean): void
   set_paragraph_attr(paraId: string, key: string, valueJson: string): void
   set_paragraph_attrs(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, attrsJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): void
@@ -257,6 +264,9 @@ export declare class EditSession {
   set_selection(story: string, anchorPara: string, anchorOffset: number, headPara: string, headOffset: number): void
   set_table_properties(tableJson: string, patchJson: string): string
   set_table_header_rows(tableJson: string, count: number): string
+  table_has_header_row(tableJson: string): boolean
+  table_rows_sharing_ranges(tableJson: string): Uint32Array
+  reorder_rows(tableJson: string, order: Uint32Array): string
   set_table_width(tableJson: string, widthTwips: number): string
   set_undo_capture_mode(mode: string): void
   set_undo_input_time(first: number, last: number): void
@@ -289,6 +299,7 @@ export declare class EditSession {
   toggle_mark(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, markJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   track_undo(): void
   undo_capture_mode(): string
+  undo_steps(): number
   undo(): boolean
   update_comment_metadata_json(commentId: string, patchJson: string): void
   validate_edits_json(request: string): string
