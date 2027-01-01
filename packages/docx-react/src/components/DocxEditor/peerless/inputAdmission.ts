@@ -993,7 +993,7 @@ export function submitFormattingIntent(
 type AdmissionIntent = PeerlessInputIntent | PeerlessFormattingIntent;
 
 const REPLACES_SELECTION: ReadonlySet<AdmissionIntent['kind']> = new Set(['insertText', 'replaceSelection', 'paragraphBreak', 'lineBreak',
-  'pasteFragment', 'insertImage', 'insertShape', 'insertTable', 'insertPageBreak', 'insertSectionBreak'] as const);
+  'pasteFragment', 'insertImage', 'insertEquation', 'insertShape', 'insertTable', 'insertPageBreak', 'insertSectionBreak'] as const);
 const KEEPS_SELECTION: ReadonlySet<AdmissionIntent['kind']> = new Set(['toggleMark', 'formatRange', 'clearFormatting', 'setParagraphAttrs',
   'applyParagraphStyle', 'formatSelection', 'toggleStrike', 'toggleList', 'changeIndent'] as const);
 

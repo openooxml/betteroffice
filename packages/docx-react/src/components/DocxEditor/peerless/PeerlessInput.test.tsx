@@ -1560,6 +1560,7 @@ test('words that the clipboard did not take stay, whatever was pressed behind th
     'Right, letter': [[key('ArrowRight'), z], [end, typed]],
     Enter: [[key('Enter')], [end, ['paragraphBreak', {}]]],
     paste: [[paste], [end, ['replaceSelection', { text: 'P' }]]],
+    'an equation': [[(input) => void admitIntent(input.admission, { kind: 'insertEquation', payload: { omml: '<m:oMath/>' } })], [end, ['insertEquation', { omml: '<m:oMath/>' }]]],
     // Undo leaves a selection of its own.
     'Ctrl+Z, letter': [[key('z', { ctrlKey: true }), z], [['undo', {}], typed]],
   };
