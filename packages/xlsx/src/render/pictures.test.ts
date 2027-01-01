@@ -109,6 +109,28 @@ test('decodes large pictures one at a time until the bitmap budget is used', asy
   } finally { pictures.dispose(); }
 });
 
+/** The head of a photo of this size, its camera tag set. */
+function photoOf(width: number, height: number, orientation: number): Uint8Array {
+  const exif = [0xff, 0xe1, 0, 34, ...new TextEncoder().encode('Exif\0\0MM'), 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0];
+  const frame = [0xff, 0xc0, 0, 11, 8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0];
+  return new Uint8Array([0xff, 0xd8, ...exif, ...frame, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0xff, 0xd9]);
+}
+
+test.each([[5000, 4000, 3662, 2930], [4000, 5000, 2930, 3662]])(
+  'photos of %d x %d stored a quarter turn off take no more memory than upright ones',
+  async (width, height, decodedWidth, decodedHeight) => {
+    stubDecoder(async (_blob: Blob, options?: ImageBitmapOptions) => ({ ...decodedSize(width, height, options), close() {} }));
+    const pictures = createSheetPictures(() => photoOf(width, height, 6));
+    const assetIds = Array.from({ length: 8 }, (_, index) => `photo${index}.jpeg`);
+    try {
+      const four = await pictures.loadAll(assetIds.slice(0, 4));
+      for (const assetId of assetIds.slice(0, 4)) expect(four(assetId)).toMatchObject({ width: decodedWidth, height: decodedHeight });
+      const all = await pictures.loadAll(assetIds);
+      expect(assetIds.map((assetId) => all(assetId) !== null)).toEqual([true, true, true, true, false, false, false, false]);
+    } finally { pictures.dispose(); }
+  },
+);
+
 test('large pictures leave room for an ordinary one', async () => {
   stubDecoder(async (_blob: Blob, options?: ImageBitmapOptions) => {
     const size = options ? decodedSize(8064, 6048, options) : { width: 4096, height: 4096 };

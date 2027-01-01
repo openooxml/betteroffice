@@ -94,15 +94,12 @@ for (const ids of [true, false]) {
       expect(read(saved)).toEqual(all);
     });
 
-    test('is named when it is lost with an edit of its own paragraph', async () => {
+    test('stays with an edit of its own paragraph', async () => {
       const session = await open(source);
       typeIn('One')(session);
       const { bytes, structureDropped } = await saveYrsDocx(session);
-      expect(held(documentXml(bytes))).toEqual([POE, POE].flatMap(read));
-      const lost = structureDropped?.filter(({ dropped }) => dropped.includes('w:fldData'));
-      expect(lost?.map(({ part, paragraphs }) => [part, paragraphs.map(({ ordinal }) => ordinal)])).toEqual([
-        ['word/document.xml', [2]],
-      ]);
+      expect(read(documentXml(bytes))).toEqual(all);
+      expect(structureDropped?.some(({ dropped }) => dropped.includes('w:fldData')) ?? false).toBe(false);
     });
 
     test('stays through further saves of the same session, and after an undo', async () => {
@@ -126,7 +123,7 @@ for (const ids of [true, false]) {
       expect(twice.replace('LYast', 'Last')).toBe(documentXml(once.bytes));
     });
 
-    test('stays alike for everyone who shares the document', async () => {
+    test('stays for the one who opened the file, and is alike for everyone who joined', async () => {
       const opener = await open(source);
       const join = async () => {
         const session = await createYrsSession();
@@ -140,10 +137,11 @@ for (const ids of [true, false]) {
       typeIn('Last')(early);
       opener.applyUpdate(early.encodeStateAsUpdate(opener.encodeStateVector()));
       const [first, ...others] = await Promise.all([opener, early, await join()].map((session) => saveYrsDocx(session)));
-      expect(held(documentXml(first!.bytes))).toEqual([POE, POE].flatMap(read));
+      expect(read(documentXml(first!.bytes))).toEqual(all);
       for (const other of others) {
-        expect(documentXml(other.bytes)).toBe(documentXml(first!.bytes));
-        expect(other.structureDropped).toEqual(first!.structureDropped);
+        expect(documentXml(other.bytes)).toBe(documentXml(others[0]!.bytes));
+        expect(held(documentXml(other.bytes))).toEqual([POE, POE].flatMap(read));
+        expect(JSON.stringify(other.structureDropped)).toContain('w:fldData');
       }
     });
 
@@ -215,7 +213,7 @@ describe('field data through the saves of one editor, each over the file it wrot
     expect(await save()).toEqual({ data: [[...doe!, ...roe!], poe!], lost: [] });
     // Its place in the source is that of the first citation in the file written now.
     typeIn('Two')(session);
-    expect(await save()).toEqual({ data: [doe!, poe!], lost: ['word/document.xml'] });
+    expect(await save()).toEqual({ data: [[...doe!, ...roe!], poe!], lost: [] });
   });
 
   test('stays through the saves of the document worker', async () => {
@@ -241,21 +239,21 @@ describe('field data through the saves of one editor, each over the file it wrot
     }
   });
 
-  test('stays when the file it wrote comes back as a copy, and only then', async () => {
+  test('stays when the file it wrote comes back as a copy, or another one does', async () => {
     const other = unzipContainer(source());
     other['word/document.xml'] = toBytes(new TextDecoder().decode(other['word/document.xml']).replaceAll(DOE, POE));
     const foreign = rezipPartsToArrayBuffer(new Map(Object.entries(other)));
-    for (const [change, kept] of [[(file: ArrayBuffer) => file.slice(0), doe!], [() => foreign, []]] as const) {
+    for (const change of [(file: ArrayBuffer) => file.slice(0), () => foreign]) {
       const session = await open(source()), save = editorOf(session);
       margin(session, 1800);
       await save();
       margin(session, 1440);
       const { data } = await save(change);
-      expect(data[0]!.slice(0, 2)).toEqual([...kept]);
+      expect(data[0]!.slice(0, 2)).toEqual([...doe!]);
     }
   });
 
-  test('knows an edited paragraph by an ID in single quotes', async () => {
+  test('stays in an edited paragraph with an ID in single quotes', async () => {
     const parts = unzipContainer(source());
     parts['word/document.xml'] = toBytes(new TextDecoder().decode(parts['word/document.xml']).replace(/w14:paraId="(\w+)"/g, "w14:paraId='$1'"));
     const session = await open(new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts))))), save = editorOf(session);
@@ -265,15 +263,15 @@ describe('field data through the saves of one editor, each over the file it wrot
     margin(session, 1440);
     const { paraId } = session.paragraphs('body').find((paragraph) => paragraph.text.startsWith('One'))!;
     session.insertLineBreak({ story: 'body', paraId, offset: 4 });
-    expect(await save()).toEqual({ data: [roe!, poe!], lost: ['word/document.xml'] });
+    expect(await save()).toEqual({ data: [[...doe!, ...roe!], poe!], lost: [] });
   });
 
-  test('is named when the file it wrote has no paragraph IDs to find it by', async () => {
+  test('stays when the file it wrote has no paragraph IDs to find it by, and is named all the same', async () => {
     const session = await open(source(false)), save = editorOf(session);
     margin(session, 1800);
     expect((await save()).data[0]).toEqual([...doe!, ...roe!]);
     margin(session, 1440);
-    expect(await save()).toEqual({ data: [[], poe!], lost: ['word/document.xml'] });
+    expect(await save()).toEqual({ data: [[...doe!, ...roe!], poe!], lost: ['word/document.xml'] });
   });
 });
 
@@ -301,18 +299,18 @@ describe('a save that does not know what was edited', () => {
     expect(held(documentXml(new Uint8Array(buffer)))).toEqual([]);
   });
 
-  test('puts no data of another file into the document an editor saves over it', async () => {
+  test('puts its own data, not that of the file an editor saves it over', async () => {
     const session = await open(new Uint8Array(source));
     typeIn('Plain')(session);
     const document = projected(session);
     const other = documentOf(true, ...lines('Plain paragraph.', ROE)).slice().buffer;
     const saved = documentXml(new Uint8Array(await saveEditorDocument(session, { ...document, originalBuffer: other }, [])));
     expect(saved).toContain('PXlain');
-    expect(held(saved)).toEqual([]);
+    expect(held(saved)).toEqual([DOE, DOE].flatMap(read));
     expect(named(editorSaveStructureDropped(session))).toEqual([]);
     const direct = await writeSessionSave(session, document, captureSessionSave(session), other, {}, () => false);
     expect(documentXml(direct.bytes)).toContain('PXlain');
-    expect(held(documentXml(direct.bytes))).toEqual([]);
+    expect(held(documentXml(direct.bytes))).toEqual([DOE, DOE].flatMap(read));
     expect(named(direct.structureDropped)).toEqual([]);
   });
 
@@ -437,7 +435,7 @@ describe('two citations that read the same and hold other data', () => {
   const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p>${text('Cell')}</w:p></w:tc></w:tr></w:tbl>`;
   for (const [form, cite] of Object.entries({ simple, complex })) for (const upper of [true, false]) {
     if (upper && form === 'simple') continue;
-    test(`behind a table the ${form} one left ${upper ? 'does not get the data of the one deleted before it' : 'keeps its data when the one behind it goes'}`, async () => {
+    test(`behind a table the ${form} one left keeps its own data when the one ${upper ? 'before' : 'behind'} it goes`, async () => {
       const parts = unzipContainer(documentOf(true, text('Shown by ') + cite('(1)', DOE), text('Also in ') + cite('(1)', ROE), text('Last')));
       parts['word/document.xml'] = toBytes(new TextDecoder().decode(parts['word/document.xml']!).replace('<w:body>', `<w:body>${table}`));
       const session = await open(new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries(parts)))));
@@ -449,8 +447,7 @@ describe('two citations that read the same and hold other data', () => {
       typeIn('Last')(session);
       const xml = documentXml(new Uint8Array((await saveYrsDocx(session, { updateModifiedDate: false })).bytes));
       expect(xml.split('>(1)<')).toHaveLength(2);
-      if (upper) expect(read(xml)).toEqual([]);
-      else expect(read(xml)).toEqual(read(DOE));
+      expect(read(xml)).toEqual(read(upper ? ROE : DOE));
     });
     test(`a guest who comes late saves the ${form} one left ${upper ? 'without the data of the one deleted before it' : 'with its data when the one behind it is gone'}`, async () => {
       const source = documentOf(true, text('Shown by ') + cite('(1)', DOE), text('Also in ') + cite('(1)', ROE), text('Last'));
@@ -476,16 +473,14 @@ describe('two citations that read the same and hold other data', () => {
   const linked = (shown: string, held: string) => complex('LINK', held).replace(text('LINK'), text('[') + `<w:hyperlink w:anchor="_ENREF_${shown}">${text(shown)}</w:hyperlink>` + text(']'));
   const control = `<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:fldSimple w:instr=" PAGE ">${text('1')}</w:fldSimple></w:sdtContent></w:sdt>`;
   const moved: Array<[string, (cite: Cite) => string[], Array<[number, number, number, number]>, string[]]> = [
-    ['one that moved up beside one that came does not get the data of the one that went', (cite) => [cite('(1)', DOE) + cite('(1)', ROE), cite('(1)', POE)], [[0, 0, 0, 1], [0, 1, 1, 0]], []],
-    ['two that came keep their data where one of them is not known', (cite) => [cite('(1)', ROE) + text(' ') + cite('(1)', DOE), control + cite('(1)', ROE), text(' ') + cite('(1)', DOE)], [[0, 0, 1, 1], [0, 1, 1, 0]], [ROE, DOE]],
+    ['one that moved up beside one that came keeps its data, not that of the one that went', (cite) => [cite('(1)', DOE) + cite('(1)', ROE), cite('(1)', POE)], [[0, 0, 0, 1], [0, 1, 1, 0]], [ROE, POE]],
+    ['beside a control none gets the data of another', (cite) => [cite('(1)', ROE) + text(' ') + cite('(1)', DOE), control + cite('(1)', ROE), text(' ') + cite('(1)', DOE)], [[0, 0, 1, 1], [0, 1, 1, 0]], [ROE, DOE]],
     ['beside one of another kind both keep their data', () => [simple('(1)', '') + complex('(1)', DOE) + complex('(1)', ROE), complex('(1)', ROE)], [[0, 2, 1, 0]], [DOE, ROE]],
-    ['beside one of another kind it does not get the data of the one that went', () => [simple('(1)', '') + complex('(1)', DOE), complex('(1)', ROE)], [[0, 1, 1, 0]], []],
+    ['beside one of another kind it keeps its data, not that of the one that went', () => [simple('(1)', '') + complex('(1)', DOE), complex('(1)', ROE)], [[0, 1, 1, 0]], [ROE]],
     ['linked to the bibliography each keeps its data', () => [linked('1', POE) + text(' ') + linked('2', DOE) + text(' ') + linked('2', ROE), linked('1', POE) + text(' ') + linked('2', POE) + text(' ') + linked('2', ROE)], [[0, 5, 1, 5]], [POE, DOE, ROE]],
-    ['neither of two lines apart gets the data of one that went', (cite) => [cite('(1)', DOE), cite('(1)', ROE), text('Between'), cite('(1)', DOE) + cite('(1)', ROE), cite('(1)', POE)], [[0, 0, 1, 0], [2, 0, 2, 1], [2, 1, 3, 0]], []],
+    ['two lines apart keep their data, not that of one that went', (cite) => [cite('(1)', DOE), cite('(1)', ROE), text('Between'), cite('(1)', DOE) + cite('(1)', ROE), cite('(1)', POE)], [[0, 0, 1, 0], [2, 0, 2, 1], [2, 1, 3, 0]], [ROE, ROE, POE]],
   ];
   for (const [form, cite] of Object.entries({ simple, complex })) for (const [what, lines, cuts, kept] of moved) for (const typed of [true, false]) {
-    // With nothing else edited, the whole text is written from the model.
-    if (!typed && kept.length > 0) continue;
     test(`${form}: ${what}${typed ? ', a letter typed elsewhere' : ''}`, async () => {
       const session = await open(documentOf(true, ...lines(cite), text('Last')));
       for (const [first, from, last, to] of cuts) {
@@ -494,19 +489,24 @@ describe('two citations that read the same and hold other data', () => {
       }
       if (typed) typeIn('Last')(session);
       const { bytes, structureDropped } = await saveYrsDocx(session, { updateModifiedDate: false });
-      expect(read(documentXml(new Uint8Array(bytes)))).toEqual(kept.flatMap(read));
-      expect(JSON.stringify(structureDropped ?? []).includes('w:fldData')).toBe(kept.length === 0);
+      const left = read(documentXml(new Uint8Array(bytes))), all = kept.flatMap(read);
+      if (what.startsWith('beside a control')) expect(all.filter((each) => left.includes(each))).toEqual(left);
+      else expect(left).toEqual(all);
+      expect(JSON.stringify(structureDropped ?? []).includes('w:fldData')).toBe(left.length < all.length);
     });
   }
   // Where nothing else is edited, a line that is told does not change how the others are written.
   for (const [form, cite] of Object.entries({ simple, complex })) {
-    test(`${form}: one that cannot be told holds no other data beside one that is told`, async () => {
+    test(`${form}: one behind a control does not get the data of another beside one that is told`, async () => {
       const session = await open(documentOf(true, cite('(1)', DOE), cite('(1)', ROE), text('Between'), control + cite('(1)', DOE), control + cite('(1)', ROE), text('Last')));
       for (const [first, last] of [[0, 1], [2, 3]] as const) {
         const all = session.paragraphs('body');
         session.deleteRange({ story: 'body', start: { paraId: all[first]!.paraId, offset: 0 }, end: { paraId: all[last]!.paraId, offset: 0 } });
       }
-      expect(read(documentXml(new Uint8Array((await saveYrsDocx(session, { updateModifiedDate: false })).bytes)))).toEqual([]);
+      const { bytes, structureDropped } = await saveYrsDocx(session, { updateModifiedDate: false });
+      const left = read(documentXml(new Uint8Array(bytes)));
+      expect([ROE, ROE].flatMap(read).slice(0, left.length)).toEqual(left);
+      expect(left.length > 1 || JSON.stringify(structureDropped).includes('w:fldData')).toBe(true);
     });
     // In the short form the others are copied, and the break that stood behind the line goes.
     if (form === 'complex') test(`${form}: a page break behind the line that is told stays`, async () => {
@@ -516,7 +516,7 @@ describe('two citations that read the same and hold other data', () => {
       session.deleteRange({ story: 'body', start: { paraId: first!.paraId, offset: 0 }, end: { paraId: second!.paraId, offset: 0 } });
       const xml = documentXml(new Uint8Array((await saveYrsDocx(session, { updateModifiedDate: false })).bytes));
       expect(xml.split('w:type="page"')).toHaveLength(3);
-      expect(read(xml).join().includes(read(DOE).join())).toBe(false);
+      expect(read(xml)).toEqual([ROE, POE].flatMap(read));
     });
   }
   // The break stands behind the first line in the file and before the second in the document.
@@ -546,6 +546,21 @@ describe('two citations that read the same and hold other data', () => {
       session.deleteRange({ story: 'body', start: { paraId: second!.paraId, offset: 1 }, end: { paraId: third!.paraId, offset: 0 } });
       if (typed) typeIn('Last')(session);
       const xml = documentXml(new Uint8Array((await saveYrsDocx(session, { updateModifiedDate: false })).bytes));
+      expect(xml.split('w:type="page"')).toHaveLength(2);
+      expect(xml.split('>(1)<')).toHaveLength(2);
+    });
+  }
+  // With a long citation and nothing else edited, the whole text is written from the model.
+  for (const [form, cite] of Object.entries({ simple, complex })) for (const typed of [false, true]) {
+    if (form === 'complex' && !typed) continue;
+    test(`${form}: at a page break the lines nobody touched stay as they were written${typed ? ', a letter typed elsewhere' : ''}`, async () => {
+      const kept = [text('Kept ') + `<w:smartTag w:uri="urn:x" w:element="place">${text('Paris')}</w:smartTag>`, titles['two lines of words'] + pageBreak];
+      const session = await open(documentOf(true, ...kept, cite('(1)', DOE), cite('(1)', ROE), text('Last')));
+      const [, , third, fourth] = session.paragraphs('body');
+      session.deleteRange({ story: 'body', start: { paraId: third!.paraId, offset: 1 }, end: { paraId: fourth!.paraId, offset: 0 } });
+      if (typed) typeIn('Last')(session);
+      const xml = documentXml(new Uint8Array((await saveYrsDocx(session, { updateModifiedDate: false })).bytes));
+      for (const line of kept) expect(xml).toContain(line);
       expect(xml.split('w:type="page"')).toHaveLength(2);
       expect(xml.split('>(1)<')).toHaveLength(2);
     });
@@ -618,7 +633,7 @@ describe('two citations that read the same and hold other data', () => {
     });
   }
   // Copied raw, a line shows the data of its first like citation at the first, of its second at the second.
-  for (const [form, cite] of Object.entries({ simple, complex })) for (const [what, next, kept] of [['the same two', [DOE, ROE], [DOE, ROE]], ['one without data second', [DOE, ''], [DOE]]] as const) {
+  for (const [form, cite] of Object.entries({ simple, complex })) for (const [what, next, kept] of [['the same two', [DOE, ROE], [DOE, ROE]], ['one without data second', [DOE, ''], [DOE, ROE]]] as const) {
     test(`two like ${form} ones in a line keep what the next line brings: ${what}`, async () => {
       const line = (first: string, second: string) => cite('(1)', first) + text(' and ') + cite('(1)', second);
       const session = await open(documentOf(true, line(DOE, next[1]), line(DOE, ROE), text('Last')));

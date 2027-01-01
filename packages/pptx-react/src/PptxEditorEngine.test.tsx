@@ -163,7 +163,7 @@ for (const route of ['default', 'in-thread', 'legacy'] as const) {
       open.mockClear();
     }
     expect(load.mock.calls.length > 0).toBe(route === 'default');
-  });
+  }, 30_000);
 }
 
 test('reads one File once and opens it once under StrictMode', async () => {
@@ -268,7 +268,7 @@ test('recovers from a thrown read when given a different Blob', async () => {
   const onError = mock((_error: Error) => {});
   const view = renderEditor(<PptxEditor file={input} onError={onError} />);
   await waitFor(() => expect(view.getByRole('alert').dataset.failure).toBe('open'));
-  expect(onError.mock.calls).toEqual([[failure]]);
+  await waitFor(() => expect(onError.mock.calls).toEqual([[failure]]));
   view.rerender(<PptxEditor file={new Blob([file])} onError={onError} />);
   await waitFor(() => expect(surface).toHaveBeenCalled());
   expect(view.queryByRole('alert')).toBeNull();

@@ -7,6 +7,7 @@ import { isHostMessage } from '../../../../shared/office-session/protocol';
 import { xlsxSessionPaint, xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import type { XlsxExportResult } from '../exports';
 import { engineKind } from '../wasm/engine';
+import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
 import * as wasm from '../wasm/loader';
 import { createWorkbookSession } from './client';
 import { createWorkbookSessionHost } from './host';
@@ -405,6 +406,31 @@ test.skipIf(engineKind === 'native')('workbook range PNG rejects an unavailable 
     unavailable.mockRestore();
     handle.dispose();
   }
+});
+
+test('a session passes on which pictures a PNG leaves out', async () => {
+  const diagnostic = { code: 'picture-unavailable' as const, pictures: [{ id: 'xl/media/image1.png', reason: 'decode-failed' as const }] };
+  const open = wasm.openWorkbook;
+  const available = spyOn(wasm, 'isPngExportAvailable').mockReturnValue(true);
+  const opening = spyOn(wasm, 'openWorkbook').mockImplementation((...args) => Object.assign(open(...args), {
+    async renderPng(target: XlsxPngTarget, options?: XlsxPngOptions) {
+      if (target.sheet === 1) options?.onDiagnostic?.(diagnostic);
+      return new Uint8Array([1, 2, 3]);
+    },
+  }));
+  try {
+    const { session, transferred } = await opened();
+    try {
+      const told: unknown[] = [];
+      const onDiagnostic = (given: unknown) => { told.push(given); };
+      for (const sheet of [0, 1]) {
+        expect(await session.call.renderPng({ sheet, range: 'A1' }, { onDiagnostic })).toEqual(new Uint8Array([1, 2, 3]));
+        expect(told).toEqual(sheet ? [diagnostic] : []);
+      }
+      expect(await session.call.renderPng({ sheet: 1, range: 'A1' })).toEqual(new Uint8Array([1, 2, 3]));
+      expect(transferred.every((buffer) => buffer.byteLength === 0)).toBe(true);
+    } finally { await session.dispose(); }
+  } finally { opening.mockRestore(); available.mockRestore(); }
 });
 
 test('PNG unavailability is typed and leaves the session usable', async () => {

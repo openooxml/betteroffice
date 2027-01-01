@@ -591,6 +591,7 @@ fn write_package(
         let patched =
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
+        keep_marks_once(&mut package, &mut context);
         update_core_part(&request.options, &mut package, context.now());
         let bytes = rezip_package(&package, source)?;
         return Ok((bytes, context.take_report(), context.patched_paragraphs));
@@ -765,6 +766,13 @@ fn write_package(
 
     let mut context = SerializerContext::new(&request.determinism)?;
     context.package_depth = depth;
+    for (path, xml) in &paragraph_ids.opened_fields {
+        let source = || std::str::from_utf8(package.original_bytes(path)?).ok();
+        let xml = xml.as_deref().or_else(source);
+        if let Some(opened) = xml.and_then(super::field_data::OpenedFields::new) {
+            context.opened_fields.insert(path.clone(), opened);
+        }
+    }
     context.set_document_source(
         package
             .original_bytes(&package.document_path)
@@ -1096,6 +1104,7 @@ fn write_package(
         }
     }
     number_copied_groups(&mut package);
+    keep_marks_once(&mut package, &mut context);
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
     Ok((bytes, context.take_report(), context.patched_paragraphs))
@@ -1159,6 +1168,36 @@ fn restore_field_data<'a>(
         }
     }
     lost
+}
+
+/// Takes every second mark of a comment or note out of the parts this save writes with text (see
+/// [`super::single_marks`]) and reports those of notes.
+fn keep_marks_once(package: &mut Package, context: &mut SerializerContext) {
+    fn text(bytes: &[u8]) -> Option<&str> {
+        std::str::from_utf8(bytes).ok()
+    }
+
+    let links = document_relationships(package);
+    let document = package.document_path.clone();
+    let notes = ["/footnotes", "/endnotes"]
+        .map(|kind| part_links::related_part(&links, &document, kind, package.paths()));
+    for path in [Some(document)].into_iter().chain(notes).flatten() {
+        let source = package.original_bytes(&path).and_then(text);
+        let written = package.bytes(&path).and_then(text);
+        let Some((xml, lost)) = written.and_then(|written| {
+            super::single_marks::marks_once(written, source.unwrap_or_default())
+        }) else {
+            continue;
+        };
+        if !lost.is_empty() {
+            context.add_structure_dropped(super::context::DroppedStructure {
+                part: path.clone(),
+                dropped: lost.into_iter().map(str::to_owned).collect(),
+                paragraphs: Vec::new(),
+            });
+        }
+        package.set_text(path, xml);
+    }
 }
 
 /// Gives a copied group, canvas or text box, as an added item of a repeating section brings along,
@@ -1262,6 +1301,7 @@ fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
     context.set_group_drawings(groups);
     context.set_text_box_wrappers(text_boxes);
     context.svg_blips = svg_blips_in_part(xml);
+    context.holds_passages = super::permissions::has_markers(xml);
 }
 
 /// The SVG relationship of each PNG relationship whose every use in the part carries that SVG.
@@ -2664,6 +2704,14 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
+        for told in part.breaks.iter().flat_map(|told| &told.lines) {
+            // One whose breaks the patch moved is written from the model.
+            if let Some(line) = patched.remove(&told.0)
+                && let Some(line) = super::splice::line_with_told_breaks(&line, told)
+            {
+                patched.insert(told.0, line);
+            }
+        }
         let carried = &context.field_spans.carried;
         let extended = (!carried.is_empty()).then(|| {
             let mut part = part.clone();
@@ -2678,11 +2726,16 @@ impl StoryParts<'_> {
             part
         });
         let part = extended.as_ref().unwrap_or(part);
+        let counted = |ordinal| {
+            let told = part.breaks.as_ref();
+            told.is_none_or(|told| told.counted.contains(&ordinal))
+        };
         let model_only = part.table_patches.is_empty()
             && part.legacy_paragraphs.iter().any(|legacy| {
                 legacy.detail.starts_with("marker:")
-                    || legacy.detail.starts_with("key:pageBreak")
-                    || legacy.detail.starts_with("key:columnBreak")
+                    || counted(legacy.ordinal)
+                        && (legacy.detail.starts_with("key:pageBreak")
+                            || legacy.detail.starts_with("key:columnBreak"))
             });
         let token_prefix = source
             .filter(|source| super::permissions::has_markers(source))
@@ -2731,7 +2784,7 @@ impl StoryParts<'_> {
                 modeled: false,
             });
         };
-        super::permissions::keep(source, part, &mut written, &mut serialized);
+        super::permissions::keep(source, part, &mut written, &mut serialized, &mut patched);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
         super::unread::keep(source, part, &mut written, &mut serialized);
         if context.keeps_picture {
@@ -2839,6 +2892,9 @@ impl StoryParts<'_> {
             })
         };
         let part = original;
+        let joined = |xml: String| {
+            super::permissions::marks_at_joints(source, part, &written, &xml).unwrap_or(xml)
+        };
         let kept = KeptSource::new(source);
         if let Some(spliced) = spliced {
             for paragraph in unplaced.into_iter().filter(|_| !model_only) {
@@ -2866,7 +2922,7 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: spliced,
+                xml: joined(spliced),
                 spliced: true,
                 whole: false,
                 modeled: false,
@@ -2930,7 +2986,7 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: replaced,
+                xml: joined(replaced),
                 spliced: false,
                 whole: false,
                 modeled: false,
@@ -2993,7 +3049,7 @@ impl StoryParts<'_> {
             );
             if let Some(xml) = short.filter(|_| reasons.is_empty()) {
                 return Ok(StoryWrite {
-                    xml,
+                    xml: joined(xml),
                     spliced: true,
                     whole: false,
                     modeled: true,
@@ -3006,7 +3062,8 @@ impl StoryParts<'_> {
             let (whole, written) = record(context)?;
             serialized = whole;
             if let Some(mut written) = written {
-                super::permissions::keep(source, part, &mut written, &mut serialized);
+                let mut unused = BTreeMap::new();
+                super::permissions::keep(source, part, &mut written, &mut serialized, &mut unused);
                 super::paragraph_settings::keep(source, &mut written, &mut serialized);
                 super::unread::keep(source, part, &mut written, &mut serialized);
             }

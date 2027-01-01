@@ -1,0 +1,279 @@
+{
+  "file": "crates/betteroffice-agents/tests/npm/order.xlsx",
+  "calls": [
+    {
+      "method": "outline",
+      "with": [
+        {}
+      ],
+      "answer": {
+        "version": "…1",
+        "items": [
+          {
+            "sheetId": "sheet:0",
+            "autoFilter": null,
+            "name": "Sheet",
+            "index": 0,
+            "kind": "worksheet",
+            "editable": true,
+            "visibility": "visible",
+            "usedRange": "A1:D4",
+            "dimensions": {
+              "rows": 4,
+              "columns": 4,
+              "width": 320,
+              "height": 100
+            },
+            "tables": [],
+            "tableCount": 0,
+            "metadataTruncated": false,
+            "nextTableOffset": null
+          }
+        ],
+        "total": 1,
+        "nextOffset": null,
+        "definedNames": [],
+        "definedNameCount": 0,
+        "nextNameOffset": null,
+        "metadataTruncated": false
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "358"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!D2",
+            "sheet": "sheet:0",
+            "a1": "D2",
+            "text": "358",
+            "length": 3,
+            "cell": "…2"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/1/matches/0/ref"
+        },
+        {}
+      ],
+      "answer": {
+        "ref": "sheet:0!D2",
+        "cell": "…3",
+        "sheet": "sheet:0",
+        "a1": "D2",
+        "version": "…1",
+        "value": {
+          "kind": "number",
+          "value": 358
+        },
+        "formula": "B2*C2",
+        "displayText": "358",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 358
+        },
+        "truncated": false,
+        "field": "displayText",
+        "text": "358",
+        "start": 0,
+        "end": 3,
+        "length": 3,
+        "nextStart": null
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "838"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!D4",
+            "sheet": "sheet:0",
+            "a1": "D4",
+            "text": "838",
+            "length": 3,
+            "cell": "…4"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/3/matches/0/ref"
+        },
+        {
+          "field": "value"
+        }
+      ],
+      "answer": {
+        "ref": "sheet:0!D4",
+        "cell": "…5",
+        "sheet": "sheet:0",
+        "a1": "D4",
+        "version": "…1",
+        "value": {
+          "kind": "number",
+          "value": 838
+        },
+        "formula": "SUM(D2:D3)",
+        "displayText": "838",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 838
+        },
+        "truncated": false,
+        "field": "value",
+        "text": "838",
+        "start": 0,
+        "end": 3,
+        "length": 3,
+        "nextStart": null
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "240"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "sheet:0!B3",
+            "sheet": "sheet:0",
+            "a1": "B3",
+            "text": "240",
+            "length": 3,
+            "cell": "…6"
+          }
+        ],
+        "nextCursor": null,
+        "version": "…1",
+        "truncated": false
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": {
+                "$": "/5/matches/0/cell"
+              },
+              "input": "250"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…7",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…1",
+        "changes": [
+          {
+            "ref": "sheet:0!B3",
+            "sheet": "sheet:0",
+            "a1": "B3",
+            "before": {
+              "a1": "B3",
+              "displayText": "240",
+              "formula": null,
+              "value": {
+                "kind": "number",
+                "value": 240
+              }
+            },
+            "input": "250"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/6/id"
+        }
+      ],
+      "answer": {
+        "id": "…7",
+        "status": "accepted",
+        "receipt": {
+          "applied": true,
+          "version": "…8",
+          "changedSheets": 1,
+          "calculation": {
+            "changedCells": 2,
+            "cycleCells": 0,
+            "limitedCells": 0,
+            "truncated": false
+          }
+        }
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/3/matches/0/ref"
+        },
+        {}
+      ],
+      "answer": {
+        "ref": "sheet:0!D4",
+        "cell": "…9",
+        "sheet": "sheet:0",
+        "a1": "D4",
+        "version": "…8",
+        "value": {
+          "kind": "number",
+          "value": 858
+        },
+        "formula": "SUM(D2:D3)",
+        "displayText": "858",
+        "numberFormat": "General",
+        "computed": {
+          "kind": "number",
+          "value": 858
+        },
+        "truncated": false,
+        "field": "displayText",
+        "text": "858",
+        "start": 0,
+        "end": 3,
+        "length": 3,
+        "nextStart": null
+      }
+    }
+  ]
+}

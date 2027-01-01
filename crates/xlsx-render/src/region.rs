@@ -4,11 +4,11 @@
 use ooxml_drawingml::chart::PlotRect;
 use xlsx_model::styles::Stylesheet;
 use xlsx_model::workbook::Sheet;
-use xlsx_model::{CellRange, CellRef, ChartAnchor};
+use xlsx_model::{CellRange, CellRef};
 
 use crate::Viewport;
-use crate::chart::resolve_chart_anchor;
 use crate::geometry::GridGeometry;
+use crate::picture::{TurnedAnchor, resolve_reach};
 
 /// content-pixel rectangle spanning an inclusive cell range, with the viewport
 /// origin at the range's top-left.
@@ -65,7 +65,10 @@ pub fn viewport_for_used_range_with_geometry(
     grow_to_drawings(
         &mut viewport,
         geometry,
-        sheet.charts.iter().map(|chart| chart.anchor),
+        sheet
+            .charts
+            .iter()
+            .map(|chart| (chart.anchor, Default::default())),
         sheet
             .freeze_pane
             .map_or((0, 0), |pane| (pane.rows, pane.cols)),
@@ -81,14 +84,15 @@ pub(crate) fn empty_sheet_range() -> CellRange {
 pub(crate) fn grow_to_drawings(
     viewport: &mut Option<Viewport>,
     geometry: &GridGeometry,
-    anchors: impl IntoIterator<Item = ChartAnchor>,
-    (frozen_rows, frozen_cols): (u32, u32),
+    anchors: impl IntoIterator<Item = TurnedAnchor>,
+    frozen: (u32, u32),
     mut fits: impl FnMut(&Viewport) -> bool,
 ) {
     for anchor in anchors {
-        let Ok(anchor) = resolve_chart_anchor(anchor, geometry, frozen_rows, frozen_cols) else {
+        let Ok(mut anchor) = resolve_reach(anchor, geometry, frozen) else {
             continue;
         };
+        anchor.rect = on_sheet(anchor.rect);
         let grown = viewport.map_or_else(
             || Viewport {
                 x: anchor.rect.x as f32,
@@ -101,6 +105,18 @@ pub(crate) fn grow_to_drawings(
         if fits(&grown) {
             *viewport = Some(grown);
         }
+    }
+}
+
+/// What of `rect` the sheet shows: a turned picture may reach above its first row or left of its
+/// first column.
+pub(crate) fn on_sheet(rect: PlotRect) -> PlotRect {
+    let (x, y) = (rect.x.max(0.0), rect.y.max(0.0));
+    PlotRect {
+        x,
+        y,
+        w: rect.x + rect.w - x,
+        h: rect.y + rect.h - y,
     }
 }
 

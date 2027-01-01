@@ -20,6 +20,7 @@ import {
 } from './evaluate';
 import { XLSX_COMMAND_DESCRIPTORS } from './descriptors';
 import { REFUSAL_CAUSE_KEYS } from './refusalCause';
+import { SheetPictureRefusal } from '../worker/sheetPicture';
 
 import {
   PeerlessWorkerCommandRefusal, type PeerlessWorkerCommandInput, type PeerlessWorkerCommandSession,
@@ -46,6 +47,8 @@ const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'copy',
   'paste',
   'pastePlainText',
+  'insertImage',
+  'removeImage',
 ]);
 
 export interface PeerlessWorkerXlsxEditorBridge extends Omit<WorkerXlsxEditorBridge,
@@ -54,6 +57,10 @@ export interface PeerlessWorkerXlsxEditorBridge extends Omit<WorkerXlsxEditorBri
     WorkbookSession, 'editState' | 'selection'
   > & Partial<Pick<WorkbookSession, 'call' | 'pngExport'>>) | null;
   deliverPng?(bytes: Uint8Array): void;
+  /** Opens the file picker for an image. */
+  openPicture?(): void;
+  /** Removes the selected image; nothing when none is selected. */
+  removePicture?(): Promise<unknown> | undefined;
   /** Tells the host about a save or a print that failed in a session that goes on. */
   outputFailed?(error: unknown): void;
   /** A print worked: an earlier notice that the sheet could not be drawn goes. */
@@ -219,6 +226,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
       status: current.status(), readOnly: current.readOnly() || current.coordinator.readOnly || state.readOnly === true,
       allowHostProposals: current.allowHostProposals?.(),
       collaborative: current.collaborative(),
+      pictureSelected: view.pictureSelected,
       selection: view.chartSelected ? 'chart' : range ? {
         sheet, ...range, merged: state.mergedRanges ?? [],
         formatting: state.formattingAvailable === false ? null : state.formatting ?? null,
@@ -321,6 +329,16 @@ export function createPeerlessWorkerXlsxCommandBinding(
         if (!drawn) return fail('render-failed');
         window.print();
         current.printed?.();
+        return done();
+      }
+      if (id === 'insertImage') {
+        if (!current.openPicture) return fail('unsupported-command');
+        current.openPicture();
+        return done();
+      }
+      if (id === 'removeImage') {
+        if (!current.removePicture) return fail('unsupported-command');
+        await current.removePicture();
         return done();
       }
       if (id === 'exportPng') {
@@ -497,6 +515,7 @@ export function createPeerlessWorkerXlsxCommandBinding(
         current.outputFailed?.(error);
         return { ok: false, failure: { code: 'command-failed', message: env.translate('editor.failedToSave' as string as TranslationKey) } };
       }
+      if (error instanceof SheetPictureRefusal) return { ok: false, failure: { code: 'command-failed', message: env.translate(error.messageKey) } };
       if (error instanceof Error && error.name === 'WorkbookPngUnavailableError') return fail('png-unavailable');
       if (deniedClipboard(error)) return fail('clipboard-denied');
       return fail('command-failed');

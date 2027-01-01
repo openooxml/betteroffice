@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use docx_parse::BlockContent;
 use docx_parse::inline::{
-    ComplexField, InlineNode, MathEquation, MathType, Run, RunContent, field_run_digest,
+    ComplexField, InlineNode, MathEquation, MathType, Run, RunContent, RunType, field_run_digest,
 };
 use docx_parse::paragraph::{Paragraph, ParagraphContent, TrackedChangeInfo, TrackedInline};
 use docx_parse::s9::S9DocumentBodyWire;
+use docx_parse::serializer::shape_edit::shape_from_json;
 use docx_parse::serializer::xml_writer::js_number;
+use docx_parse::shape::Shape;
 use docx_parse::xml::{ParseBudget, ParseLimits, parse_xml};
 use yrs::branch::{Branch, BranchID};
 use yrs::{Any, Assoc};
@@ -619,6 +621,9 @@ fn lower_items(
             }
             SegmentContent::OtherEmbed { kind, payload } => {
                 let hook = embed_hook(kind, payload);
+                let equation = (context.native_save && kind == "math")
+                    .then(|| equation(item, payload))
+                    .flatten();
                 match hook.lower(
                     context,
                     story,
@@ -628,6 +633,9 @@ fn lower_items(
                         segment: item,
                     },
                 )? {
+                    Lowered::Deferred if equation.is_some() => {
+                        Lowered::Inline(equation.into_iter().collect())
+                    }
                     Lowered::Deferred
                         if context.native_save
                             && story.id == "body"
@@ -657,21 +665,46 @@ fn lower_items(
                     Lowered::Deferred
                         if context.native_save && story.id == "body" && kind == "math" =>
                     {
-                        let Some(equation) = equation(payload) else {
-                            story.defer_here(hook.family(), kind);
-                            index += 1;
-                            continue;
-                        };
-                        if let Some((node_type, info)) = tracked_mark(context, story, item) {
+                        let tracked = math(payload)
+                            .and_then(|math| Some((math, tracked_mark(context, story, item)?)));
+                        if let Some((math, (node_type, info))) = tracked {
                             content.push(ParagraphContent::Tracked(TrackedInline {
                                 node_type: node_type.to_owned(),
                                 info,
-                                content: vec![equation],
+                                content: vec![math],
                             }));
                             index += 1;
                             continue;
                         }
-                        Lowered::Inline(vec![ParagraphContent::Inline(equation)])
+                        let source = fallback.take(story, hook.family(), kind, payload);
+                        Lowered::Inline(source.into_iter().collect())
+                    }
+                    Lowered::Deferred
+                        if context.native_save
+                            && story.id == "body"
+                            && kind == "shape"
+                            && let Some(shape) = inserted_shape(payload) =>
+                    {
+                        let run = InlineNode::Run(Run {
+                            node_type: RunType::Run,
+                            formatting: None,
+                            property_changes: None,
+                            content: vec![RunContent::Shape {
+                                shape: Box::new(shape),
+                                drawing_properties: None,
+                            }],
+                            direction_scopes: Vec::new(),
+                        });
+                        if let Some((node_type, info)) = tracked_mark(context, story, item) {
+                            content.push(ParagraphContent::Tracked(TrackedInline {
+                                node_type: node_type.to_owned(),
+                                info,
+                                content: vec![run],
+                            }));
+                            index += 1;
+                            continue;
+                        }
+                        Lowered::Inline(vec![ParagraphContent::Inline(run)])
                     }
                     Lowered::Deferred => {
                         let mut source = fallback.take(story, hook.family(), kind, payload);
@@ -702,8 +735,31 @@ fn lower_items(
     Ok(content)
 }
 
-/// The wrapper type and info of a segment's insertion or deletion, when nothing else marks it; a
-/// deletion inside an insertion is deferred, and so is text that was tracked in the file.
+/// The equation `payload` holds, as a save writes it; `None` in a link or a tracked change, where
+/// it is not written.
+fn equation(item: &StorySegment, payload: &Attrs) -> Option<ParagraphContent> {
+    let marks = fields_dispatch::MARKS.iter().chain(&["ins", "del"]);
+    let plain = !marks.into_iter().any(|kind| has_mark(item, kind));
+    math(payload)
+        .filter(|_| plain)
+        .map(ParagraphContent::Inline)
+}
+
+/// The equation `payload` holds, whatever marks it.
+fn math(payload: &Attrs) -> Option<InlineNode> {
+    let omml_xml = attr_string(payload, "ommlXml")?;
+    Some(InlineNode::Math(MathEquation {
+        node_type: MathType::MathEquation,
+        display: attr_string(payload, "display")
+            .unwrap_or("inline")
+            .to_owned(),
+        omml_xml: omml_xml.to_owned(),
+        plain_text: attr_string(payload, "plainText").map(str::to_owned),
+    }))
+}
+
+/// The wrapper type and info of a text segment's insertion or deletion, when nothing else marks it;
+/// a deletion inside an insertion is deferred.
 fn tracked_mark(
     context: &mut ProjectionContext<'_, '_>,
     story: &mut StoryPosition<'_>,
@@ -720,10 +776,7 @@ fn tracked_mark(
         _ => return None,
     };
     let stamp = item.attributes.get(key);
-    if context.save_revision_ids.is_some()
-        && matches!(item.content, SegmentContent::Text(_))
-        && !markers_dispatch::is_session_revision(stamp)
-    {
+    if context.save_revision_ids.is_some() && !markers_dispatch::is_session_revision(stamp) {
         return None;
     }
     if key == "ins" && has_mark(item, "del") {
@@ -825,19 +878,15 @@ fn native_inline(
     source.map(|source| (source, own.is_none()))
 }
 
-/// The equation an embed holds whole; `None` when its `m` prefix is not the usual one.
-fn equation(payload: &Attrs) -> Option<InlineNode> {
-    let omml = attr_string(payload, "ommlXml").filter(|omml| omml.starts_with("<m:oMath"))?;
-    Some(InlineNode::Math(MathEquation {
-        node_type: MathType::MathEquation,
-        display: attr_string(payload, "display")
-            .unwrap_or("inline")
-            .to_owned(),
-        omml_xml: omml.to_owned(),
-        plain_text: attr_string(payload, "plainText")
-            .filter(|text| !text.is_empty())
-            .map(str::to_owned),
-    }))
+/// The shape an embed holds whole; `None` for one read from a file, which the model does not
+/// hold whole. Those have an id and a name; an inserted one gets them when it is written.
+fn inserted_shape(payload: &Attrs) -> Option<Shape> {
+    let shape: serde_json::Value = serde_json::from_str(attr_string(payload, "shapeJson")?).ok()?;
+    ["id", "name", "drawingRunXml", "drawingXml"]
+        .iter()
+        .all(|key| shape[key].is_null())
+        .then(|| shape_from_json(&shape).ok())
+        .flatten()
 }
 
 fn can_replay_field_run(field: &ComplexField) -> bool {

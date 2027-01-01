@@ -106,6 +106,13 @@ export interface PeerlessInputAdmissionOptions {
   viewStore: PeerlessViewStore;
   echoPainter: PeerlessEchoPainter;
   onDeferredPasteChoice?(ack: Promise<unknown>): void;
+  /**
+   * The page input is meant for: another number once a restart of the worker left something out, and below 0 until the page without it
+   * is shown. Input for a page that is gone would land where nobody pointed, so it is not sent.
+   */
+  page?(): number;
+  /** Told of input that was never sent; `gone` when its page is. */
+  onUnsent?(command: { kind: string; payload: object }, gone: boolean): void;
 }
 
 export async function flushAdmittedInput(binding: {
@@ -151,7 +158,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   let attachingEcho = false;
   let compositionSlot: number | null = null;
   /** The text the composition's steps have typed into the document, and the last step's ticket. */
-  let composed: { target: PeerlessAdmissionTarget; text: string; ticket?: CommandTicket; startTime?: number;
+  let composed: { target: PeerlessAdmissionTarget; page: number; text: string; ticket?: CommandTicket; startTime?: number;
     failed?: CommandTicket; modeRemoval?: CommandTicket } | null = null;
   let nextSlot = 0;
   let nextTicket = 0;
@@ -209,6 +216,22 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     resetIdle();
     notifySelectionActivity(session);
   };
+  const pageNow = () => _options.page?.() ?? 0;
+  const isGone = (page: number) => page < 0 || page !== pageNow();
+  const isLeftOut = ({ status, reason }: TicketOutcome) => status === 'cancelled' && reason === 'left-out';
+  const leftOutTickets = new WeakSet<CommandTicket>();
+  const leftOut = (): CommandTicket => {
+    const ticket: CommandTicket = { id: --nextTicket, seq: undefined, ack: Promise.resolve({ status: 'cancelled', reason: 'left-out' }),
+      presented: Promise.resolve('dropped') };
+    leftOutTickets.add(ticket);
+    return ticket;
+  };
+  /** Tells of a command whose ticket ends before it was sent. */
+  const watchUnsent = (ticket: CommandTicket, command: () => { kind: string; payload: object }) => {
+    void ticket.ack.then((outcome) => {
+      if (outcome.status === 'cancelled' && ticket.seq === undefined) _options.onUnsent?.(command(), isLeftOut(outcome));
+    }, () => {});
+  };
   const readOnly = () => requestedReadOnly ?? viewStore.getSnapshot().editState?.readOnly ?? session.state.editState?.readOnly ?? false;
   const workerSelection = () => latestSelection(session, viewStore);
   const latestEditState = () => (session.state.throughSeq >= viewStore.getSnapshot().throughSeq ? session.state.editState : undefined) ??
@@ -223,7 +246,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const track = (ticket: CommandTicket, review = false, recover = false) => {
     const prefix = tail && !recover ? prefixes.get(tail) ?? Promise.resolve(true) : Promise.resolve(true);
     prefixes.set(ticket, Promise.all([prefix, ticket.ack]).then(([ok, outcome]) =>
-      ok && (review || (outcome.status !== 'refused' && outcome.status !== 'cancelled')), () => false));
+      ok && (review || isLeftOut(outcome) || (outcome.status !== 'refused' && outcome.status !== 'cancelled')), () => false));
     tail = ticket;
     pending.set(ticket, 1);
     const settle = (outcome?: TicketOutcome) => {
@@ -305,6 +328,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     const dependency = after ? deferred.get(after) ?? Promise.resolve({ ticket: after }) : Promise.resolve({});
     void dependency.then(async (value: { ticket?: CommandTicket; blocked?: boolean }) => {
       if (disposed) return cancel();
+      // Whether what waited behind it is still sent hangs on its own page.
+      if (value.ticket && leftOutTickets.has(value.ticket)) value = {};
       let failed = value.blocked && !barrier;
       if (waitForSelection && value.ticket && !failed) {
         const ok = after && prefixes.has(after) ? await prefixes.get(after)! :
@@ -346,7 +371,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     counted = false,
     target?: PeerlessAdmissionTarget,
     deletionExtension = false,
-    outdated = false
+    outdated = false,
+    page = pageNow()
   ): PeerlessAdmissionResult => {
     if (disposed) throw disposedError();
     const environment = intent.kind === 'setRenderEnvironment' || intent.kind === 'setFontEnvironment';
@@ -380,13 +406,13 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const captured = target?.kind === 'worker-selection' ? target.snapshot.workerSelection
         : 'selection' in intent.payload ? intent.payload.selection : undefined;
       // A place in numbers holds for the version it was read at, and the decision changes that.
-      if (tail && (waiting.has(tail) || movedByEquation(tail)) && captured && !(captured.anchor.sticky && captured.focus.sticky)) outdated = true;
+      if (tail && (waiting.has(tail) || movedByEquation(tail)) && captured && !(captured.anchor?.sticky && captured.focus?.sticky) && !('found' in intent.payload && intent.payload.found)) outdated = true;
       if (compositionSlot !== null && !target) {
         let release!: (result: PeerlessAdmissionResult) => void;
         let drop!: (error: Error) => void;
         const released = new Promise<PeerlessAdmissionResult>((resolve, reject) => { release = resolve; drop = reject; });
         released.catch(() => {});
-        held.push({ run: () => submit(intent, options, true, undefined, deletionExtension, outdated), release, drop });
+        held.push({ run: () => submit(intent, options, true, undefined, deletionExtension, outdated, page), release, drop });
         return { status: 'held', slot: compositionSlot, echoEnabled: false, released };
       }
       const fence = tabDirection !== undefined || 'suggesting' in intent.payload || metadata.fence || isSelection(intent) || !isText(intent) ||
@@ -410,6 +436,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         ? intent.payload.direction : undefined;
       const send = (predecessor: CommandTicket | undefined, goalX?: number,
         { recoverTab = false, cutSelection, taken = false }: { recoverTab?: boolean; cutSelection?: DocxCommandSelection; taken?: boolean } = {}) => {
+        if (!environment && isGone(page)) return leftOut();
         const selection = workerSelection();
         if (tabDirection && latestEditState()?.tableContext) {
           const suggesting = 'suggesting' in intent.payload ? intent.payload.suggesting : undefined;
@@ -475,7 +502,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         return ticket;
       };
       const sendShiftDelete = shiftDelete && ((predecessor: CommandTicket | undefined) => {
-        const isCurrent = () => !disposed && !readOnly() && shiftDelete.isCurrent();
+        if (isGone(page)) return leftOut();
+        const isCurrent = () => !disposed && !readOnly() && !isGone(page) && shiftDelete.isCurrent();
         if (!isCurrent()) return predecessor;
         const selection = workerSelection();
         if (!latestEditState()?.tableContext?.hasMultiCellSelection && (!selection || isCollapsed(selection))) {
@@ -530,6 +558,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           if (outcome.status === 'refused' || outcome.status === 'cancelled') drop();
         }, drop);
       }
+      // A composition gives its text back by itself.
+      if (!environment && source !== 'composition') watchUnsent(ticket, () => intent);
       track(ticket, isRevision(intent) || intent.kind === 'insertEquation', tabDirection !== undefined);
       if (!environment) {
         pendingInputs += 1;
@@ -553,7 +583,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const deferPaste = (
     pasteOptions: PeerlessDeferredPasteOptions,
     counted = false,
-    capturedSuggesting?: YrsAuthor | null
+    capturedSuggesting?: YrsAuthor | null,
+    page = pageNow()
   ): PeerlessAdmissionResult => {
     if (disposed) throw disposedError();
     if (readOnly()) {
@@ -572,7 +603,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         let drop!: (error: Error) => void;
         const released = new Promise<PeerlessAdmissionResult>((resolve, reject) => { release = resolve; drop = reject; });
         released.catch(() => {});
-        held.push({ run: () => deferPaste(pasteOptions, true, author ?? null), release, drop });
+        held.push({ run: () => deferPaste(pasteOptions, true, author ?? null, page), release, drop });
         return { status: 'held', slot: compositionSlot, echoEnabled: false, released };
       }
       abortEchoFence(echoFence, true);
@@ -583,7 +614,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const metadata = pasteOptions.inputTime === undefined ? {} : { inputTime: pasteOptions.inputTime };
       let ticket!: CommandTicket;
       ticket = defer(after, after !== undefined && equations.has(after), async (predecessor) => {
-        const isCurrent = () => !disposed && !readOnly() && pasteOptions.isCurrent();
+        const isCurrent = () => !disposed && !readOnly() && !isGone(page) && pasteOptions.isCurrent();
         let submitted: CommandTicket | undefined;
         let used = false;
         const queuedPaste: PeerlessQueuedPaste = {
@@ -598,7 +629,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
               ...metadata, after: dependencyOf(predecessor), fence: true,
             });
             submitted = backing;
-            void backing.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(); }, () => {});
+            void backing.ack.then((outcome) => { if (isUntoldRefusal(outcome)) onRefused(); }, () => {});
             return { status: 'submitted', ticket, echoEnabled: false };
           },
         };
@@ -609,6 +640,10 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
             return undefined;
           }
           if (submitted) return submitted;
+          if (isGone(page)) {
+            abortEchoFence(barrier);
+            return leftOut();
+          }
           if (used || !isCurrent() || fallbackIntents.length === 0) {
             abortEchoFence(barrier);
             return { passthrough: predecessor };
@@ -633,6 +668,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         }
       });
       barrier.ticket = ticket;
+      watchUnsent(ticket, () => ({ kind: 'pasteFragment', payload: {} }));
       track(ticket);
       pendingInputs += 1;
       const done = () => {
@@ -661,7 +697,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     const result = submit(intent, {
       source: 'composition', fence: true,
       ...(start === undefined ? {} : { inputTime: start, lastInputTime: Math.max(start, inputTime ?? start) }),
-    }, false, target);
+    }, false, target, false, false, current.page);
     if (result.status === 'submitted') {
       current.ticket = result.ticket;
       current.text = text;
@@ -776,7 +812,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const target: PeerlessAdmissionTarget = tail
         ? { kind: 'predecessor', ticket: tail, suggesting: suggesting === null ? undefined : { name: suggesting, date: new Date().toISOString() } }
         : { kind: 'worker-selection', snapshot: viewStore.getSnapshot(), suggesting: suggesting === null ? undefined : { name: suggesting, date: new Date().toISOString() } };
-      composed = { target, text: '', ...(inputTime === undefined ? {} : { startTime: inputTime }) };
+      composed = { target, page: pageNow(), text: '', ...(inputTime === undefined ? {} : { startTime: inputTime }) };
       const fence = () => { void session.flush().catch(() => {}); return undefined; };
       if (tail && deferred.has(tail)) defer(tail, false, fence, undefined, true);
       else fence();
@@ -856,6 +892,11 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   return admission;
 }
 
+/** Whether a paste was refused for a reason that no notice tells. */
+function isUntoldRefusal({ status, reason }: TicketOutcome): boolean {
+  return status === 'refused' && reason !== 'locked-target';
+}
+
 /**
  * Submits a clipboard fragment paste, returns its submission and calls `onRefused` when the worker
  * refuses it, so a paste that does not land is never silent.
@@ -870,7 +911,7 @@ export function submitPasteFragment(
 ): PeerlessAdmissionResult {
   const watch = (result: PeerlessAdmissionResult): void => {
     if (result.status === 'submitted') {
-      void result.ticket.ack.then((outcome) => { if (outcome.status === 'refused') onRefused(); }, () => {});
+      void result.ticket.ack.then((outcome) => { if (isUntoldRefusal(outcome)) onRefused(); }, () => {});
     } else if (result.status === 'held') {
       void result.released.then(watch, () => {});
     }
@@ -955,7 +996,7 @@ const SUGGESTED = {
   insertText: true, replaceSelection: true, deleteBackward: true, deleteForward: true, paragraphBreak: true, lineBreak: true,
   pasteFragment: true,
   replacePasteFragment: true,
-  applyEdits: true, replaceMatches: true, insertImage: true, insertEquation: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
+  applyEdits: true, replaceMatches: true, insertImage: true, insertEquation: true, insertShape: true, insertFootnote: true, deleteFootnote: true, insertTable: true, insertPageBreak: true, insertSectionBreak: true,
   toggleMark: true, formatRange: true, clearFormatting: true, setParagraphAttrs: true, applyParagraphStyle: true,
   formatSelection: true, toggleStrike: true, toggleList: true, changeIndent: true, navigateCell: true,
   insertTableRow: true, insertTableColumn: true, deleteTableRow: true, deleteTableColumn: true,
@@ -963,7 +1004,7 @@ const SUGGESTED = {
   deleteTable: true, mergeTableCells: true, splitTableCell: true, setTableCellShading: true, setTableBorders: true, setTableProperties: true, setTableHeaderRows: true,
   selectTableCells: false,
   addComment: false, updateComment: false, removeComment: false, resizeObject: false, moveObject: false, moveEmbed: true,
-  setHyperlink: true, setObjectProperties: false, setSectionProperties: false, setNoteProperties: false, setWatermark: false,
+  setHyperlink: true, setShape: false, setObjectProperties: false, setSectionProperties: false, setNoteProperties: false, setWatermark: false,
   setSectionMargins: false, setTabStops: false, removeTabStop: false,
   setContentControlValue: false, addRepeatingItem: false, removeRepeatingItem: false,
   openPart: false, ensurePart: false, removePart: false,

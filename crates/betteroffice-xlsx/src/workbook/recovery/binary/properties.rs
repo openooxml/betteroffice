@@ -820,6 +820,12 @@ fn op(tag: u8) -> S<Op> {
                     ]),
                     rule: opt(validation(Just("Yes".to_owned()).boxed())),
                     source: opt(select(vec![0, 7])),
+                })
+                .prop_map(|mut edit| {
+                    if edit.only_holds() {
+                        edit.range = CellRange::parse_a1("A1").unwrap();
+                    }
+                    edit
                 }),
                 0..4
             )

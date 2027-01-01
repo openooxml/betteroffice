@@ -129,6 +129,47 @@ impl EditingDoc {
         Ok(crate::map_string(&map, &txn, KIND_KEY))
     }
 
+    /// The model of the shape at `at`, or `None` when text or another embed is there.
+    pub(crate) fn shape_json(&self, at: &Position) -> OpResult<Option<String>> {
+        match self.embed_kind(at) {
+            Ok(Some(kind)) if kind == "shape" => {}
+            Ok(_) | Err(OpError::OutOfBounds { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        }
+        let txn = self.yrs_doc().transact();
+        let map = embed_map_at(&story_ref(&txn, &at.story)?, &txn, at.index)?;
+        Ok(crate::map_string(&map, &txn, "shapeJson"))
+    }
+
+    /// Every shape, with its place and model, in story order.
+    pub(crate) fn shapes(&self) -> Vec<(Position, String)> {
+        let txn = self.yrs_doc().transact();
+        let Some(stories) = txn.get_map(crate::STORIES) else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = crate::live_stories(&stories, &txn)
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        ids.sort();
+        let mut shapes = Vec::new();
+        for id in ids {
+            let Some(Out::YText(story)) = stories.get(&txn, &id) else {
+                continue;
+            };
+            let mut offset = 0;
+            for diff in story.diff(&txn, YChange::identity) {
+                if let Out::YMap(map) = &diff.insert
+                    && crate::map_string(map, &txn, KIND_KEY).as_deref() == Some("shape")
+                    && let Some(json) = crate::map_string(map, &txn, "shapeJson")
+                {
+                    shapes.push((Position::new(&id, offset), json));
+                }
+                offset += out_len(&diff.insert);
+            }
+        }
+        shapes
+    }
+
     /// Sets (or, with [`Any::Null`], removes) payload entries on the map-backed
     /// embed at `at` in ONE transaction — the mutation behind image geometry
     /// commits and content-control state changes. The `_kind` discriminator is
@@ -146,6 +187,7 @@ impl EditingDoc {
         let mut txn = self.transact_for(ctx);
         let story = story_ref(&txn, &at.story)?;
         let map = embed_map_at(&story, &txn, at.index)?;
+        self.refuse_locked_embed(&txn, &at.story, &map)?;
         let pilcrow = is_pilcrow(&map, &txn);
         for (key, _) in &entries {
             if key == KIND_KEY || (pilcrow && crate::is_identity_key(key)) {
@@ -170,6 +212,15 @@ impl EditingDoc {
         Ok(Receipt::default())
     }
 
+    /// Refuses to change an embed in locked contents. A content control there stays settable: its
+    /// check mark, date or chosen item is a value of its own.
+    fn refuse_locked_embed<T: ReadTxn>(&self, txn: &T, story: &str, map: &MapRef) -> OpResult<()> {
+        match crate::map_string(map, txn, KIND_KEY).as_deref() {
+            Some("sdt" | "blockSdt") => Ok(()),
+            _ => self.refuse_locked(txn, story),
+        }
+    }
+
     /// Stable-id variant of [`EditingDoc::set_embed_attrs`], used by React
     /// image and SDT commands whose handles survive concurrent story edits.
     /// Every entry is applied in one transaction; [`Any::Null`] removes it.
@@ -186,7 +237,8 @@ impl EditingDoc {
         }
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
-        let (_, map) = embed_by_id(&txn, embed_id)?;
+        let (story, map) = embed_by_id(&txn, embed_id)?;
+        self.refuse_locked_embed(&txn, &story, &map)?;
         let retyped = guard_embed_write(
             &map,
             &txn,
@@ -326,7 +378,7 @@ impl EditingDoc {
         kind: &str,
         payload: Vec<(String, Any)>,
     ) -> OpResult<Receipt> {
-        self.refuse_cell_write(&at.story)?;
+        self.refuse_content_write(&at.story)?;
         if kind == PILCROW_KIND {
             return Err(OpError::ReservedKey(kind.to_owned()));
         }
@@ -344,13 +396,14 @@ impl EditingDoc {
         self.insert_embed_in(&mut txn, ctx, at, kind, payload, None)
     }
 
-    /// Puts an equation in place of `range`, in one transaction; as a suggestion it follows the
+    /// Puts one embed in place of `range`, in one transaction; as a suggestion it follows the
     /// struck-out content. `range` may be empty.
-    pub fn insert_equation(
+    pub(crate) fn insert_embed_over(
         &self,
         ctx: &EditCtx,
         range: StoryRange,
-        equation: &Equation,
+        kind: &str,
+        payload: Vec<(String, Any)>,
     ) -> OpResult<Receipt> {
         self.refuse_cell_write(&range.story)?;
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
@@ -365,19 +418,28 @@ impl EditingDoc {
                 at.index = global_of_loc(&story, &txn, &removed.end)?;
             }
         }
-        let payload = vec![
-            (
-                "display".to_owned(),
-                Any::from(if equation.is_display() {
-                    "block"
-                } else {
-                    "inline"
-                }),
-            ),
-            ("ommlXml".to_owned(), Any::from(equation.omml())),
-            ("plainText".to_owned(), Any::from(equation.plain_text())),
-        ];
-        self.insert_embed_in(&mut txn, ctx, at, "math", payload, revision_id)
+        self.insert_embed_in(&mut txn, ctx, at, kind, payload, revision_id)
+    }
+
+    /// Puts an equation in place of `range`, as [`Self::insert_embed_over`] does.
+    pub fn insert_equation(
+        &self,
+        ctx: &EditCtx,
+        range: StoryRange,
+        equation: &Equation,
+    ) -> OpResult<Receipt> {
+        let display = if equation.is_display() {
+            "block"
+        } else {
+            "inline"
+        };
+        let payload = [
+            ("display", display),
+            ("ommlXml", equation.omml()),
+            ("plainText", equation.plain_text()),
+        ]
+        .map(|(key, value)| (key.to_owned(), Any::from(value)));
+        self.insert_embed_over(ctx, range, "math", payload.into())
     }
 
     fn insert_embed_in(

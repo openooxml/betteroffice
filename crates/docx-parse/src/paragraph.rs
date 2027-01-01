@@ -167,6 +167,11 @@ pub struct Paragraph {
     /// source ordinals.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_ordinal: Option<u32>,
+    /// Which fields of the opened file its fields are, set by a session's save for a line it writes
+    /// anew.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_origins: Option<crate::serializer::FieldOrigins>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_id: Option<String>,
     /// Attributes the model does not type, kept in authored form so a save
@@ -344,6 +349,7 @@ pub(crate) fn parse_paragraph_with_story_context(
         source_ordinal: element
             .paragraph_ordinal
             .filter(|_| budget.records_source_ordinals()),
+        field_origins: None,
         text_id: paragraph_text_id(element, ids),
         formatting: None,
         property_changes: None,
@@ -542,19 +548,21 @@ fn parse_paragraph_mark_change(element: &XmlElement) -> Option<TrackedChangeInfo
 }
 
 pub(crate) fn parse_tracked_change_info(element: &XmlElement) -> TrackedChangeInfo {
-    let parsed = element
-        .attribute(Some("w"), "id")
+    let value = |name| element.attribute(Some("w"), name);
+    let (author, date) = (value("author"), value("date"));
+    tracked_change_info(
+        value("id"),
+        author.unwrap_or_default(),
+        date.unwrap_or_default(),
+    )
+}
+
+pub(crate) fn tracked_change_info(id: Option<&str>, author: &str, date: &str) -> TrackedChangeInfo {
+    let parsed = id
         .and_then(parse_javascript_integer_prefix)
         .filter(|id| id.fract() == 0.0 && *id >= crate::MIN_TRACKED_CHANGE_ID)
         .unwrap_or(0.0);
-    let author = element
-        .attribute(Some("w"), "author")
-        .unwrap_or_default()
-        .trim();
-    let date = element
-        .attribute(Some("w"), "date")
-        .unwrap_or_default()
-        .trim();
+    let (author, date) = (author.trim(), date.trim());
     TrackedChangeInfo {
         id: parsed,
         author: if author.is_empty() { "Unknown" } else { author }.to_owned(),

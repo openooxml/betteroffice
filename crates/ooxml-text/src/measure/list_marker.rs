@@ -74,6 +74,7 @@ pub(super) fn measure_inline_list_marker(
         Ok((width, _)) => width,
         Err(_) if allow_metric_fallback => {
             runs.clear();
+            let marker = attrs.list_marker.as_deref().unwrap_or(marker);
             marker.chars().count() as f32 * size_px
         }
         Err(error) => return Err(error),
@@ -161,12 +162,13 @@ pub(super) fn list_marker_tab_overrun(
     })
 }
 
-/// Returns nonempty marker text only when the marker is visible.
+/// Returns nonempty marker text, in the form it is shaped, only when the marker is visible.
 pub(super) fn visible_marker(attrs: &AttrsIn) -> Option<&str> {
-    attrs
+    let marker = attrs
         .list_marker
         .as_deref()
-        .filter(|marker| !attrs.list_marker_hidden && !marker.is_empty())
+        .filter(|marker| !attrs.list_marker_hidden && !marker.is_empty())?;
+    Some(attrs.list_marker_drawn.as_deref().unwrap_or(marker))
 }
 
 pub(super) fn marker_ascent(store: &FontStore, input: &MeasureRequest<'_>) -> Option<f32> {

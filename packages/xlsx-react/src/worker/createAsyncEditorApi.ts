@@ -342,7 +342,7 @@ export function createAsyncEditorApi(
       }
     },
     renderPng: (target, options = {}) => exported(() => {
-      const { signal, ...rest } = options;
+      const { signal, onDiagnostic, ...rest } = options;
       const captured = structuredClone(target);
       const wire = structuredClone(rest);
       const defaultFonts = bridge().defaultFonts?.();
@@ -354,7 +354,7 @@ export function createAsyncEditorApi(
           signal?.throwIfAborted();
           return exportFonts(requests);
         }) : await editorExportFaces(await call.renderPngFonts(captured, wire), call.decodeFontFace, defaultFonts));
-        return call.renderPng(captured, { ...wire, fonts, signal });
+        return call.renderPng(captured, { ...wire, fonts, signal, ...onDiagnostic && { onDiagnostic } });
       };
     }),
     exportStructured: (options) => exported(() => {

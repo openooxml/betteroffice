@@ -7,6 +7,7 @@
  * no allocation of app state and no reads back from the canvas.
  */
 
+import { drawStored, quarterTurnOf } from '../../../../shared/cameraTag';
 import type { CellScriptFamilies, ScriptFontDisplayList } from '../../../../shared/office-session/xlsxScriptFonts';
 import type {
   DisplayList,
@@ -173,11 +174,22 @@ function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, options: Paint
   const image = options.resolveImage?.(cmd.assetId);
   if (!image) return;
   const [width, height] = 'naturalWidth' in image ? [image.naturalWidth, image.naturalHeight] : [image.width, image.height];
-  const { left = 0, top = 0, right = 0, bottom = 0 } = cmd.crop ?? {};
-  const sw = width * (1 - left - right);
-  const sh = height * (1 - top - bottom);
-  if (!(sw > 0 && sh > 0 && cmd.w > 0 && cmd.h > 0)) return;
-  ctx.drawImage(image, width * left, height * top, sw, sh, cmd.x, cmd.y, cmd.w, cmd.h);
+  const { turn } = cmd;
+  if (turn) {
+    ctx.save();
+    ctx.translate(cmd.x + cmd.w / 2, cmd.y + cmd.h / 2);
+    ctx.rotate(((turn.rotationDeg ?? 0) * Math.PI) / 180);
+    ctx.scale(turn.flipH ? -1 : 1, turn.flipV ? -1 : 1);
+  }
+  const box = turn ? { x: -cmd.w / 2, y: -cmd.h / 2, w: cmd.w, h: cmd.h } : cmd;
+  drawStored(ctx, quarterTurnOf(image), box, cmd.crop, ({ x, y, w, h }, crop = {}) => {
+    const { left = 0, top = 0, right = 0, bottom = 0 } = crop;
+    const sw = width * (1 - left - right);
+    const sh = height * (1 - top - bottom);
+    if (!(sw > 0 && sh > 0 && w > 0 && h > 0)) return;
+    ctx.drawImage(image, width * left, height * top, sw, sh, x, y, w, h);
+  });
+  if (turn) ctx.restore();
 }
 
 function paintClipped(

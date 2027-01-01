@@ -403,7 +403,7 @@ export function createCommandHost<P, S, E, F>(
         ? { seq: command.seq, status: 'cancelled', committed: false, ...(result.reason === undefined ? {} : { reason: result.reason }) }
         : result.status === 'applied' && result.committed === false
           ? { seq: command.seq, status: 'applied', committed: false }
-          : { seq: command.seq, status: result.status };
+          : { seq: command.seq, status: result.status, ...(result.reason === undefined ? {} : { reason: result.reason }) };
     const reply = ack(settle(outcome), result);
     return result.status === 'noop' && options.deferFrame?.(command, result) ? reply : withFrame(reply);
   }

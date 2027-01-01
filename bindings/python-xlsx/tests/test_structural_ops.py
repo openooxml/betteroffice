@@ -157,6 +157,13 @@ def test_a_picture_is_inserted_saved_and_undone(sample_bytes):
     with zipfile.ZipFile(io.BytesIO(workbook.save())) as package:
         part = next(name for name in package.namelist() if name.startswith("xl/media/"))
         assert package.read(part) == base64.b64decode(PIXEL)
+    assert workbook.render_png({"sheet": 0, "range": "A1:D8"}).skipped_images == 0
+    broken = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(workbook.save())) as package, zipfile.ZipFile(broken, "w") as target:
+        for name in package.namelist():
+            target.writestr(name, b"no picture" if name == part else package.read(name))
+    png = bo.Workbook.open(broken.getvalue()).render_png({"sheet": 0, "range": "A1:D8"})
+    assert png.skipped_images == 1
     assert workbook.undo().applied is True
     assert saved()[0] == 0
 

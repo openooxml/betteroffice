@@ -210,6 +210,20 @@ test('a place read after a decision was refused is used behind the arrow key tha
   } finally { h.admission.dispose(); }
 });
 
+test.each([['undefined', undefined, false], ['the words', { text: 'cat', version: 'v' }, true]] as const)('a place behind a decision with %s as the words found', async (_name, found, sent) => {
+  const h = lane();
+  try {
+    const at = (offset: number) => ({ story: 'body', paraId: 'old', offset });
+    admitIntent(h.admission, { kind: 'rejectRevision', payload: { revisionId: '7', expectVersion: 'v1' } });
+    admitIntent(h.admission, { kind: 'navigate', payload: { unit: 'character', direction: 'forward', extend: false } });
+    admitIntent(h.admission, { kind: 'select', payload: { selection: { anchor: at(1), focus: at(4) }, found } });
+    h.submitted[0]!.settle({ status: 'applied', seq: 1 });
+    await h.waitForSubmitted(2);
+    for (let turn = 0; turn < 40; turn++) await Promise.resolve();
+    expect(h.submitted.map(({ kind }) => kind)).toEqual(['rejectRevision', 'navigate', ...(sent ? ['select'] : [])]);
+  } finally { h.admission.dispose(); }
+});
+
 test.each([
   ['gridlines', { kind: 'setRenderEnvironment', payload: { themeColors: {}, showHiddenText: false, showTableGridlines: true } }],
   ['a font that arrives', { kind: 'setFontEnvironment', payload: { faces: [], chains: {}, families: [] } }],
@@ -1314,6 +1328,11 @@ test('a refused paste fragment is reported, an applied one is not, and a held on
   admission.settleComposition(reservation.slot, { text: 'typed', target: reservation.target });
   const pasted = submitted.find((entry, index) => index > 1 && entry.kind === 'pasteFragment')!;
   pasted.settle({ status: 'refused', seq: 4, reason: 'stale-anchor' });
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+  expect(refused).toBe(2);
+  // Another notice tells this one.
+  submitPasteFragment(admission, fragment, { source: 'paste', fence: true }, () => { refused += 1; });
+  submitted.at(-1)!.settle({ status: 'refused', seq: 5, reason: 'locked-target' });
   for (let turn = 0; turn < 10; turn++) await Promise.resolve();
   expect(refused).toBe(2);
   admission.dispose();

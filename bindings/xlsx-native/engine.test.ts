@@ -165,6 +165,22 @@ function runScript(doc: EngineDocument) {
 }
 
 describe('xlsx native engine parity', () => {
+  test('renderPng tells which pictures it leaves out', async () => {
+    const entry = await import('./dist/index.js') as typeof import('../../packages/xlsx/src/index');
+    await entry.initWasm();
+    const zip = await JSZip.loadAsync(readFileSync(new URL('../../crates/betteroffice-xlsx/tests/fixtures/every-part.xlsx', import.meta.url)));
+    const told = async () => {
+      const diagnostics: unknown[] = [];
+      const workbook = entry.openWorkbook(await zip.generateAsync({ type: 'uint8array' }));
+      try { await workbook.renderPng({ sheet: 0, range: 'A1:P30' }, { onDiagnostic: (given) => { diagnostics.push(given); } }); } finally { workbook.dispose(); }
+      return diagnostics;
+    };
+    zip.file('xl/media/image1.png', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQcEgAAAFEAMELjZZCAAAAAElFTkSuQmCC', { base64: true });
+    expect(await told()).toEqual([]);
+    zip.file('xl/media/image1.png', 'no picture');
+    expect(await told()).toEqual([{ code: 'picture-unavailable', pictures: [{ id: 'xl/media/image1.png', reason: 'decode-failed' }] }]);
+  });
+
   describe('renderPng fonts option', () => {
     test('follows the outcome table shared with the browser engine', async () => {
       const entry = await import('./dist/index.js') as typeof import('../../packages/xlsx/src/index');

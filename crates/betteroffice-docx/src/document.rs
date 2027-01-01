@@ -19,9 +19,9 @@ use docx_edit::structured::{
     export_package_markdown, export_package_structured,
 };
 use docx_edit::{
-    EditCtx, EditingDoc, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
+    EditCtx, EditingDoc, OpError, ParagraphIdentities, ParagraphRef, ParagraphSavePlan, Receipt,
     SegmentContent, SessionCheckpoint, SpliceAnchor, StoryRange, StorySegment,
-    seed_from_docx_with_generation_and_limits,
+    control_locks_contents, seed_from_docx_with_generation_and_limits,
 };
 use docx_layout::types::Input as LayoutInput;
 use docx_parse::block::BlockContent;
@@ -41,8 +41,8 @@ use docx_parse::s9::{
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::write_docx_s13_parts_with_used_patches;
 use docx_parse::serializer::{
-    S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    FieldOrigins, S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport,
+    S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
 };
 use docx_parse::table::Table;
@@ -107,6 +107,8 @@ pub struct Document {
     pub(crate) font_manager: Arc<FontManager>,
     #[cfg(feature = "raster")]
     pub(crate) images: crate::render::ImageRegistry,
+    #[cfg(feature = "raster")]
+    pub(crate) kept_layouts: Mutex<crate::kept_layout::KeptLayouts>,
 }
 
 #[derive(Clone)]
@@ -252,6 +254,8 @@ impl Document {
                 font_manager: Arc::new(font_manager),
                 #[cfg(feature = "raster")]
                 images: crate::render::ImageRegistry::default(),
+                #[cfg(feature = "raster")]
+                kept_layouts: Mutex::default(),
             };
             let mut document = document;
             document.version_nonce = session::version_nonce(&document.seed);
@@ -281,7 +285,7 @@ impl Document {
         }
         self.dirty = Dirty::ModelChanged;
         self.client_id = None;
-        self.generation += 1;
+        self.changed();
         self.nesting_depth = self
             .nesting_depth
             .max(docx_parse::nesting::MAX_NESTING_CEILING);
@@ -327,6 +331,8 @@ impl Document {
             font_manager: Arc::clone(&self.font_manager),
             #[cfg(feature = "raster")]
             images: self.images.fork(),
+            #[cfg(feature = "raster")]
+            kept_layouts: Mutex::default(),
         })
     }
 
@@ -347,6 +353,15 @@ impl Document {
 
     pub fn into_model(mut self) -> DocumentModel {
         self.model.0.take().unwrap()
+    }
+
+    /// Moves the document on to its next version and lets go of what was laid out before.
+    pub(crate) fn changed(&mut self) {
+        self.generation += 1;
+        #[cfg(feature = "raster")]
+        {
+            self.kept_layouts = Mutex::default();
+        }
     }
 
     /// Whether the model is unchanged since an open under the default limits.
@@ -521,6 +536,9 @@ impl Document {
                 }
                 (Err(error), _) => return Err(error),
                 (Ok(paragraph), _) => {
+                    if content_locked(&self.model.body.content, locator, false) == Some(true) {
+                        return Err(OpError::LockedSdt.into());
+                    }
                     if let Some(ordinal) = paragraph.source_ordinal
                         && get_paragraph_text(paragraph) != text
                         && self.tracked_mark_ordinals()?.contains(&ordinal)
@@ -539,7 +557,7 @@ impl Document {
             if self.dirty == Dirty::Clean {
                 self.dirty = Dirty::LoggedEdits;
             }
-            self.generation += 1;
+            self.changed();
             self.authored_ids
                 .retain(|_, (fresh, _)| edited_id.as_ref() != Some(&*fresh));
             let mirrored = match (&mut self.session_baseline, replacement.source_ordinal) {
@@ -868,10 +886,17 @@ impl Document {
                     whole_model_write: false,
                 });
             }
-            let paragraph_ids = self.session_save_plan()?;
+            let (paragraph_ids, origins) = self.session_save_plan()?.unzip();
             let whole_model_write = paragraph_ids.is_none();
+            let mut body = Self::with_authored_ids(self.model.body.clone(), &self.authored_ids);
+            for (ordinal, origins) in origins.into_iter().flatten() {
+                let line = find_paragraph_mut(&mut body.content, Locator::Ordinal(ordinal));
+                if let Some(line) = line {
+                    line.field_origins = Some(origins);
+                }
+            }
             let request = self.save_request(
-                Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
+                body,
                 determinism,
                 options.update_modified_date,
                 options.modified_by,
@@ -918,8 +943,9 @@ impl Document {
     }
 
     /// The editing session's paragraph save plan for the current model, as the
-    /// product's session save writes it; `None` saves the whole model.
-    fn session_save_plan(&self) -> Result<Option<S13ParagraphIds>> {
+    /// product's session save writes it, with which opened fields those of the lines it writes anew
+    /// are, by the ordinals of the lines; `None` saves the whole model.
+    fn session_save_plan(&self) -> Result<Option<(S13ParagraphIds, LineOrigins)>> {
         if self.dirty == Dirty::ModelChanged {
             return Ok(None);
         }
@@ -964,7 +990,22 @@ impl Document {
             Some(replayed) if self.session_agrees(baseline, &seeded, &replayed) => {}
             _ => return Ok(None),
         }
-        let mut plan = session_paragraph_ids(session.paragraph_save_plan());
+        let mut plan = session.paragraph_save_plan();
+        let mut origins: BTreeMap<_, _> = std::mem::take(&mut plan.field_origins)
+            .into_iter()
+            .collect();
+        let lines = plan
+            .spliced_parts
+            .iter()
+            .filter(|part| part.part == body_part);
+        let lines = lines.flat_map(|part| &part.paragraphs);
+        let origins: Vec<_> = lines
+            .filter_map(|(ordinal, key)| Some((*ordinal, origins.remove(key)?)))
+            .collect();
+        let mut plan = session_paragraph_ids(plan);
+        if !origins.is_empty() {
+            plan.opened_fields.push((body_part.clone(), None));
+        }
         if !reassigned.is_empty() {
             if let Some(patched) = plan
                 .patched_parts
@@ -995,7 +1036,7 @@ impl Document {
                 return Ok(None);
             }
         }
-        Ok(Some(plan))
+        Ok(Some((plan, origins)))
     }
 
     /// Whether each changed body paragraph saves from the session as the model holds it.
@@ -1373,6 +1414,9 @@ fn body_part(identities: &ParagraphIdentities) -> String {
         .unwrap_or_else(|| "word/document.xml".to_owned())
 }
 
+/// Which opened fields those of a line are, by the ordinals of the lines.
+type LineOrigins = Vec<(u32, FieldOrigins)>;
+
 /// `plan` as the package writer's request field, every planned part kept.
 fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
     S13ParagraphIds {
@@ -1419,6 +1463,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                 table_patches: part.table_patches,
                 format_only: part.format_only,
                 stayed: part.stayed,
+                breaks: part.breaks,
             })
             .collect(),
         whole_parts: plan
@@ -1446,6 +1491,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
             .collect(),
         page_numbers: None,
         opened_watermarks: Vec::new(),
+        opened_fields: Vec::new(),
     }
 }
 
@@ -1701,6 +1747,25 @@ fn collect_paragraphs<'a>(blocks: &'a [BlockContent], output: &mut Vec<&'a Parag
             BlockContent::RawXml(_) => {}
         }
     }
+}
+
+/// Whether the nearest content control around the paragraph at `locator` locks its contents,
+/// `around` for one that lies in none of these.
+fn content_locked(blocks: &[BlockContent], locator: Locator<'_>, around: bool) -> Option<bool> {
+    blocks.iter().find_map(|block| match block {
+        BlockContent::Paragraph(paragraph) => locator.matches(paragraph).then_some(around),
+        BlockContent::Table(table) => table
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .find_map(|cell| content_locked(&cell.content, locator, around)),
+        BlockContent::BlockSdt(control) => {
+            let item = control.properties.repeating_section_item == Some(true);
+            let locked = control_locks_contents(control.properties.lock.as_deref(), item);
+            content_locked(&control.content, locator, locked.unwrap_or(around))
+        }
+        BlockContent::RawXml(_) => None,
+    })
 }
 
 fn collect_tables<'a>(blocks: &'a [BlockContent], output: &mut Vec<&'a Table>) {

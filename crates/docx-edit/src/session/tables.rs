@@ -192,6 +192,14 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn style_no_wrap(&self, at_json: &str) -> EngineResult<bool> {
+        let at: CellLoc = serde_json::from_str(at_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .style_no_wrap(&at)
+            .map_err(EngineError::message)
+    }
+
     pub fn set_cell_borders(&self, range_json: &str, borders_json: &str) -> EngineResult<String> {
         let range: TableRange = serde_json::from_str(range_json).map_err(EngineError::message)?;
         let borders = parse_any_object(borders_json, "cell borders")?;
@@ -224,6 +232,32 @@ impl EditSessionCore {
             .engine
             .doc()
             .set_row_height(&EditCtx::local("", ""), &at, height_twips, rule)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn table_has_header_row(&self, table_json: &str) -> EngineResult<bool> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .table_has_header_row(&table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn table_rows_sharing_ranges(&self, table_json: &str) -> EngineResult<Vec<u32>> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .table_rows_sharing_ranges(&table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn reorder_rows(&self, table_json: &str, order: &[u32]) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .reorder_rows(&EditCtx::local("", ""), &table, order)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }

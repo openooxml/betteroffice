@@ -47,11 +47,11 @@ const body = paragraph('Before') +
   `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2340"/><w:gridCol w:w="2340"/></w:tblGrid><w:tr>${cell('A')}${cell('B')}</w:tr></w:tbl>` +
   paragraph('After');
 
-function docx(): Uint8Array {
+function docx(content = body): Uint8Array {
   const parts: PartsMap = new Map();
   parts.set('[Content_Types].xml', toBytes('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'));
   parts.set('_rels/.rels', toBytes('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdPkg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'));
-  parts.set('word/document.xml', toBytes(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`));
+  parts.set('word/document.xml', toBytes(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${content}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`));
   return new Uint8Array(rezipPartsToArrayBuffer(parts));
 }
 
@@ -106,9 +106,18 @@ async function danglingHost(base: number, order: 'synced' | 'concurrent'): Promi
   return { host, story: story! };
 }
 
-for (const [index, order] of (['synced', 'concurrent'] as const).entries()) {
-  test(`${order}: typing in a real missing cell through the hook and a real worker is declined without an error, a fallback or a new worker`, async () => {
-    const { host, story } = await danglingHost(9300 + index * 10, order);
+/** A host replica with the caret's words in a content control that locks its contents. */
+async function lockedHost(): Promise<{ host: YrsSession; story: string }> {
+  const host = await createYrsSession({ clientId: 9320 });
+  sessions.push(host);
+  host.openDocx(docx(`${paragraph('Before')}<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>${paragraph('Locked')}</w:sdtContent></w:sdt>${paragraph('After')}`), true);
+  host.registerFont(new Uint8Array(readFileSync(FONT)));
+  return { host, story: host.storyIds().find((id) => host.paragraphs(id).some((entry) => entry.text === 'Locked'))! };
+}
+
+for (const [index, order] of (['synced', 'concurrent', 'locked'] as const).entries()) {
+  test(`${order}: typing in a real missing cell or in locked contents through the hook and a real worker is declined without an error, a fallback or a new worker`, async () => {
+    const { host, story } = order === 'locked' ? await lockedHost() : await danglingHost(9300 + index * 10, order);
     const inputs = JSON.parse(host.layoutDocumentWithRegionsJson(LAYOUT));
     let created = 0;
     globalThis.Worker = class {
@@ -129,7 +138,7 @@ for (const [index, order] of (['synced', 'concurrent'] as const).entries()) {
         expect(result.current.frame).not.toBeNull();
         expect(result.current.workerSurfacesActive).toBe(true);
       }, { timeout: 20_000 });
-      const caret = { story, paraId: host.paragraphSpans(story)[0]!.paraId, offset: 0 };
+      const caret = { story, paraId: host.paragraphSpans(story)[0]!.paraId, offset: order === 'locked' ? 2 : 0 };
       host.setSelection(caret, caret);
       const before = stateBytes(host);
       let typed: ResidentFrameApplyResult | null | undefined;
@@ -144,7 +153,7 @@ for (const [index, order] of (['synced', 'concurrent'] as const).entries()) {
       expect(result.current.error).toBeNull();
       expect(result.current.workerSurfacesActive).toBe(true);
       expect(created).toBe(1);
-      expect(danglingCells(host)).toContain(story);
+      if (order !== 'locked') expect(danglingCells(host)).toContain(story);
 
       const after = host.paragraphSpans('body').at(-1)!;
       host.setSelection({ story: 'body', paraId: after.paraId, offset: after.length });

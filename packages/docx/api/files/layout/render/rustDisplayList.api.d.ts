@@ -24,6 +24,7 @@
 import type { Layout } from '../pagination/types';
 import type { MeasuredBlock } from '../pagination/measuredBlock';
 import type { DisplayList, DisplayPage } from './displayList';
+import type { DisplayListPagesUpdate, DisplayListRect, DisplayListRegionHit, DisplayListVerticalMove } from './displayListQueries';
 import { type RetainedFrame } from './frameDelta';
 /**
  * One header/footer part in the `headersFooters` envelope field: the measured
@@ -301,6 +302,18 @@ export interface RustDisplayListQueryEngine {
     rangeRectsOnPagesByHandle?(handle: number, from: number, to: number, firstPage: number, lastPage: number): string;
     /** region-aware document range against a stored display list (by handle) */
     rangeRectsRegionByHandle?(handle: number, region: string, partId: string, from: number, to: number): string;
+}
+/** @internal The display lists an engine stores, with data in and out: `data` on a function of {@link RustDisplayListQueryEngine}. */
+export interface DisplayListDataEngine {
+    /** `apart` stores the list for one question: it evicts no other, and the caller closes it. */
+    openDisplayList(list: DisplayList, apart?: boolean): number;
+    closeDisplayList(handle: number): void;
+    updateDisplayList(handle: number, update: DisplayListPagesUpdate): void;
+    hitTestRegionsByHandle(handle: number, pageIndex: number, x: number, y: number): DisplayListRegionHit | null;
+    verticalMoveByHandle(handle: number, position: number, direction: 'up' | 'down', goalX: number): DisplayListVerticalMove | null;
+    rangeRectsByHandle(handle: number, from: number, to: number): DisplayListRect[];
+    rangeRectsOnPagesByHandle(handle: number, from: number, to: number, firstPage: number, lastPage: number): DisplayListRect[];
+    rangeRectsRegionByHandle(handle: number, region: string, partId: string, from: number, to: number): DisplayListRect[];
 }
 /** Load synchronous display-list queries. */
 export declare function loadRustDisplayListQueryEngine(): Promise<RustDisplayListQueryEngine>;

@@ -26,8 +26,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::display_list::{DisplayList, DisplayPage};
 use crate::hit::{
-    RegionScope, VerticalDirection, body_range_span, hit_test_regions, parse_region_scope,
-    range_rects_in_region, range_rects_on_pages, vertical_move,
+    RangeRect, RegionHit, RegionScope, VerticalDirection, VerticalMove, body_range_span,
+    hit_test_regions, parse_region_scope, range_rects_in_region, range_rects_on_pages,
+    vertical_move,
 };
 
 /// Upper bound on concurrently-open handles. The facade keeps exactly one live,
@@ -104,11 +105,6 @@ impl Sessions {
     }
 
     fn open(&mut self, dl: DisplayList) -> u32 {
-        let id = self.next_id;
-        // wrap back to 1 (skip 0) after u32::MAX opens — collisions with a live
-        // handle are impossible in practice given the small cap
-        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
-
         // leak backstop: evict oldest handles until there is room for this one
         while self.order.len() >= MAX_SESSIONS {
             match self.order.pop_front() {
@@ -118,11 +114,23 @@ impl Sessions {
                 None => break,
             }
         }
-        self.map.insert(id, Stored::new(dl));
+        let id = self.open_apart(dl);
         self.order.push_back(id);
         id
     }
 
+    /// Stores a list that neither counts toward the cap nor evicts another: its caller asks one
+    /// question and closes it.
+    fn open_apart(&mut self, dl: DisplayList) -> u32 {
+        let id = self.next_id;
+        // wrap back to 1 (skip 0) after u32::MAX opens — collisions with a live
+        // handle are impossible in practice given the small cap
+        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
+        self.map.insert(id, Stored::new(dl));
+        id
+    }
+
+    #[cfg(test)]
     fn get(&self, handle: u32) -> Option<&DisplayList> {
         self.map.get(&handle).map(|stored| &stored.list)
     }
@@ -145,6 +153,8 @@ thread_local! {
 /// JSON-arg exports), so the caller can fall back to the JSON-arg path.
 pub fn open_display_list(json: &str) -> Result<u32, String> {
     let dl: DisplayList = serde_json::from_str(json).map_err(|e| format!("parse: {e}"))?;
+    #[cfg(all(feature = "wasm-query", any(test, feature = "test-support")))]
+    let dl = crate::query_wire::as_sent(&dl);
     Ok(SESSIONS.with(|s| s.borrow_mut().open(dl)))
 }
 
@@ -152,6 +162,43 @@ pub fn open_display_list(json: &str) -> Result<u32, String> {
 /// unknown/already-closed handle is a no-op.
 pub fn close_display_list(handle: u32) {
     SESSIONS.with(|s| s.borrow_mut().close(handle));
+}
+
+/// Stores the pages of an update that builds a list from nothing, `apart` for one question.
+#[cfg(feature = "wasm-query")]
+pub(crate) fn open_with(update: DisplayListUpdate, apart: bool) -> Result<u32, String> {
+    let mut stored = Stored::new(DisplayList {
+        contract_version: None,
+        pages: Vec::new(),
+    });
+    apply_display_list_update(&mut stored.list, stored.spans.get_mut(), update)?;
+    Ok(SESSIONS.with(|s| {
+        let mut sessions = s.borrow_mut();
+        if apart {
+            sessions.open_apart(stored.list)
+        } else {
+            sessions.open(stored.list)
+        }
+    }))
+}
+
+/// Runs `read` on the list stored behind `handle`.
+fn with_stored<T>(
+    handle: u32,
+    read: impl FnOnce(&Stored) -> Result<T, String>,
+) -> Result<T, String> {
+    SESSIONS.with(|s| {
+        let sessions = s.borrow();
+        let stored = sessions
+            .map
+            .get(&handle)
+            .ok_or_else(|| format!("unknown display-list handle {handle}"))?;
+        read(stored)
+    })
+}
+
+fn to_json(answer: &impl serde::Serialize) -> Result<String, String> {
+    serde_json::to_string(answer).map_err(|e| format!("serialize: {e}"))
 }
 
 /// Page-delta update payload for [`update_display_list`]: the next page array
@@ -162,16 +209,16 @@ pub fn close_display_list(handle: u32) {
 /// `replace` lists distinct slots, and every other slot keeps its page.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DisplayListUpdate {
-    total: usize,
+pub(crate) struct DisplayListUpdate {
+    pub total: usize,
     #[serde(default)]
-    contract_version: Option<u32>,
+    pub contract_version: Option<u32>,
     #[serde(default)]
-    keep: bool,
+    pub keep: bool,
     #[serde(default)]
-    reuse: Vec<(usize, usize)>,
+    pub reuse: Vec<(usize, usize)>,
     #[serde(default)]
-    replace: Vec<(usize, DisplayPage)>,
+    pub replace: Vec<(usize, DisplayPage)>,
     /// Retained pages whose doc positions moved: `[next_index, previous_index,
     /// run_lists, anchor_lists?]`, where each run list is applied in order and a run is
     /// `[start, count, mask, delta]` over the canonical primitive order (body,
@@ -181,18 +228,18 @@ struct DisplayListUpdate {
     /// present, holds one list per run list of `[area, note, start, end]` note
     /// anchors, each set after its run list.
     #[serde(default)]
-    shift: Vec<ShiftEntry>,
+    pub shift: Vec<ShiftEntry>,
 }
 
-type ShiftRun = (usize, usize, u8, i64);
-type NoteAnchor = (usize, usize, Option<i64>, Option<i64>);
+pub(crate) type ShiftRun = (usize, usize, u8, i64);
+pub(crate) type NoteAnchor = (usize, usize, Option<i64>, Option<i64>);
 
 #[derive(serde::Deserialize)]
-struct ShiftEntry(
-    usize,
-    usize,
-    Vec<Vec<ShiftRun>>,
-    #[serde(default)] Vec<Vec<NoteAnchor>>,
+pub(crate) struct ShiftEntry(
+    pub usize,
+    pub usize,
+    pub Vec<Vec<ShiftRun>>,
+    #[serde(default)] pub Vec<Vec<NoteAnchor>>,
 );
 
 /// Apply a page-delta update to a stored display list, so an incremental
@@ -200,18 +247,28 @@ struct ShiftEntry(
 /// inconsistency the handle is CLOSED before returning `Err`, so a caller's
 /// fallback path can never query a half-updated list.
 pub fn update_display_list(handle: u32, update_json: &str) -> Result<(), String> {
-    let result = serde_json::from_str::<DisplayListUpdate>(update_json)
-        .map_err(|e| format!("parse: {e}"))
-        .and_then(|update| {
-            SESSIONS.with(|s| {
-                let mut sessions = s.borrow_mut();
-                let stored = sessions
-                    .map
-                    .get_mut(&handle)
-                    .ok_or_else(|| format!("unknown display-list handle {handle}"))?;
-                apply_display_list_update(&mut stored.list, stored.spans.get_mut(), update)
-            })
-        });
+    let update =
+        serde_json::from_str::<DisplayListUpdate>(update_json).map_err(|e| format!("parse: {e}"));
+    #[cfg(all(feature = "wasm-query", any(test, feature = "test-support")))]
+    let update = update.map(crate::query_wire::update_as_sent);
+    update_with(handle, update)
+}
+
+/// [`update_display_list`] with an update that has been read, or the reason it could not be.
+pub(crate) fn update_with(
+    handle: u32,
+    update: Result<DisplayListUpdate, String>,
+) -> Result<(), String> {
+    let result = update.and_then(|update| {
+        SESSIONS.with(|s| {
+            let mut sessions = s.borrow_mut();
+            let stored = sessions
+                .map
+                .get_mut(&handle)
+                .ok_or_else(|| format!("unknown display-list handle {handle}"))?;
+            apply_display_list_update(&mut stored.list, stored.spans.get_mut(), update)
+        })
+    });
     // Any failure (including a malformed payload) closes the handle: the
     // caller has already assumed ownership transfer, and its fallback is a
     // fresh open — never a query against this possibly-stale handle.
@@ -501,25 +558,77 @@ fn widened(span: BodySpan, run_lists: &[Vec<(usize, usize, u8, i64)>]) -> BodySp
     BodySpan::Widened(start, end)
 }
 
-/// Region-aware hit test against a stored display list — the by-handle twin of
-/// [`crate::hit::hit_test_regions_json`]. `Err` when the handle is unknown
-/// (closed or evicted); the caller falls back to the JSON-arg export.
+/// Region-aware hit test against a stored display list. `Err` when the handle is unknown
+/// (closed or evicted).
+pub(crate) fn hit_test_regions_on(
+    handle: u32,
+    page_index: usize,
+    x: f64,
+    y: f64,
+) -> Result<Option<RegionHit>, String> {
+    with_stored(handle, |stored| {
+        Ok(hit_test_regions(&stored.list, page_index, x, y))
+    })
+}
+
+pub(crate) fn vertical_move_on(
+    handle: u32,
+    position: i64,
+    direction: &str,
+    goal_x: f64,
+) -> Result<Option<VerticalMove>, String> {
+    with_stored(handle, |stored| {
+        let direction = VerticalDirection::parse(direction)?;
+        let goal_x = goal_x.is_finite().then_some(goal_x);
+        Ok(vertical_move(&stored.list, position, direction, goal_x))
+    })
+}
+
+/// Range rects of the body against a stored display list.
+pub(crate) fn range_rects_on(handle: u32, from: i64, to: i64) -> Result<Vec<RangeRect>, String> {
+    with_stored(handle, |stored| Ok(stored.body_range_rects(from, to)))
+}
+
+pub(crate) fn range_rects_on_pages_on(
+    handle: u32,
+    from: i64,
+    to: i64,
+    first_page: usize,
+    last_page: usize,
+) -> Result<Vec<RangeRect>, String> {
+    with_stored(handle, |stored| {
+        let pages = first_page..last_page.saturating_add(1).min(stored.list.pages.len());
+        Ok(range_rects_on_pages(&stored.list, pages, from, to))
+    })
+}
+
+/// Region-aware range rects against a stored display list. `region` is
+/// `"body" | "header" | "footer" | "footnote" | "endnote"`; `part_id` scopes
+/// header/footer to one HF part (empty ⇒ match any) and names the note id for
+/// a note region. `Err` on an unknown handle or an unparseable region.
+pub(crate) fn range_rects_region_on(
+    handle: u32,
+    region: &str,
+    part_id: &str,
+    from: i64,
+    to: i64,
+) -> Result<Vec<RangeRect>, String> {
+    with_stored(handle, |stored| {
+        Ok(match parse_region_scope(region, part_id)? {
+            RegionScope::Body => stored.body_range_rects(from, to),
+            scope => range_rects_in_region(&stored.list, scope, from, to),
+        })
+    })
+}
+
+/// The by-handle twin of [`crate::hit::hit_test_regions_json`].
 pub fn hit_test_regions_by_handle(
     handle: u32,
     page_index: usize,
     x: f64,
     y: f64,
 ) -> Result<String, String> {
-    SESSIONS.with(|s| {
-        let sessions = s.borrow();
-        let dl = sessions
-            .get(handle)
-            .ok_or_else(|| format!("unknown display-list handle {handle}"))?;
-        match hit_test_regions(dl, page_index, x, y) {
-            Some(hit) => serde_json::to_string(&hit).map_err(|e| format!("serialize: {e}")),
-            None => Ok("null".to_string()),
-        }
-    })
+    to_json(&hit_test_regions_on(handle, page_index, x, y)?)
 }
 
 pub fn vertical_move_by_handle(
@@ -528,38 +637,12 @@ pub fn vertical_move_by_handle(
     direction: &str,
     goal_x: f64,
 ) -> Result<String, String> {
-    SESSIONS.with(|s| {
-        let sessions = s.borrow();
-        let dl = sessions
-            .get(handle)
-            .ok_or_else(|| format!("unknown display-list handle {handle}"))?;
-        let direction = match direction {
-            "up" => VerticalDirection::Up,
-            "down" => VerticalDirection::Down,
-            other => return Err(format!("unknown vertical direction {other:?}")),
-        };
-        serde_json::to_string(&vertical_move(
-            dl,
-            position,
-            direction,
-            goal_x.is_finite().then_some(goal_x),
-        ))
-        .map_err(|e| format!("serialize: {e}"))
-    })
+    to_json(&vertical_move_on(handle, position, direction, goal_x)?)
 }
 
-/// Range rects against a stored display list — the by-handle twin of
-/// [`crate::hit::range_rects_json`]. `Err` on an unknown handle.
+/// The by-handle twin of [`crate::hit::range_rects_json`].
 pub fn range_rects_by_handle(handle: u32, from: i64, to: i64) -> Result<String, String> {
-    SESSIONS.with(|s| {
-        let sessions = s.borrow();
-        let stored = sessions
-            .map
-            .get(&handle)
-            .ok_or_else(|| format!("unknown display-list handle {handle}"))?;
-        serde_json::to_string(&stored.body_range_rects(from, to))
-            .map_err(|e| format!("serialize: {e}"))
-    })
+    to_json(&range_rects_on(handle, from, to)?)
 }
 
 pub fn range_rects_on_pages_by_handle(
@@ -569,22 +652,12 @@ pub fn range_rects_on_pages_by_handle(
     first_page: usize,
     last_page: usize,
 ) -> Result<String, String> {
-    SESSIONS.with(|s| {
-        let sessions = s.borrow();
-        let dl = sessions
-            .get(handle)
-            .ok_or_else(|| format!("unknown display-list handle {handle}"))?;
-        let pages = first_page..last_page.saturating_add(1).min(dl.pages.len());
-        serde_json::to_string(&range_rects_on_pages(dl, pages, from, to))
-            .map_err(|e| format!("serialize: {e}"))
-    })
+    to_json(&range_rects_on_pages_on(
+        handle, from, to, first_page, last_page,
+    )?)
 }
 
-/// Region-aware range rects against a stored display list — the by-handle twin
-/// of [`crate::hit::range_rects_region_json`]. `region` is
-/// `"body" | "header" | "footer" | "footnote" | "endnote"`; `part_id` scopes
-/// header/footer to one HF part (empty ⇒ match any) and names the note id for
-/// a note region. `Err` on an unknown handle or an unparseable region.
+/// The by-handle twin of [`crate::hit::range_rects_region_json`].
 pub fn range_rects_region_by_handle(
     handle: u32,
     region: &str,
@@ -592,18 +665,7 @@ pub fn range_rects_region_by_handle(
     from: i64,
     to: i64,
 ) -> Result<String, String> {
-    SESSIONS.with(|s| {
-        let sessions = s.borrow();
-        let stored = sessions
-            .map
-            .get(&handle)
-            .ok_or_else(|| format!("unknown display-list handle {handle}"))?;
-        let rects = match parse_region_scope(region, part_id)? {
-            RegionScope::Body => stored.body_range_rects(from, to),
-            scope => range_rects_in_region(&stored.list, scope, from, to),
-        };
-        serde_json::to_string(&rects).map_err(|e| format!("serialize: {e}"))
-    })
+    to_json(&range_rects_region_on(handle, region, part_id, from, to)?)
 }
 
 /// Number of currently-open handles (test/observability helper).
@@ -1071,6 +1133,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "wasm-query", ignore = "no message holds these positions")]
     fn a_span_widened_to_the_position_limits_still_covers_its_page() {
         drain();
         let handle = open_display_list(SAMPLE).expect("opens");
@@ -1110,6 +1173,25 @@ mod tests {
             hit_test_regions_by_handle(handle, 0, 120.0, 195.0).is_err(),
             "a failed update closes the handle so callers fall back"
         );
+    }
+
+    #[test]
+    fn a_list_stored_apart_evicts_no_handle() {
+        drain();
+        let handles: Vec<u32> = (0..MAX_SESSIONS)
+            .map(|_| open_display_list(SAMPLE).unwrap())
+            .collect();
+        let list = serde_json::from_str(SAMPLE).unwrap();
+        let apart = SESSIONS.with(|s| s.borrow_mut().open_apart(list));
+        for handle in handles.iter().chain([&apart]) {
+            assert!(hit_test_regions_by_handle(*handle, 0, 120.0, 195.0).is_ok());
+        }
+        close_display_list(apart);
+        assert!(hit_test_regions_by_handle(apart, 0, 120.0, 195.0).is_err());
+        for handle in handles {
+            close_display_list(handle);
+        }
+        assert_eq!(open_count(), 0);
     }
 
     #[test]

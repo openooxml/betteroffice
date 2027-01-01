@@ -187,6 +187,8 @@ pub struct SerializerContext {
     group_drawings: HashMap<String, String>,
     text_box_wrappers: Arc<HashMap<String, TextBoxSource>>,
     pub(crate) svg_blips: HashMap<String, String>,
+    /// Whether the part being written holds passages only some may edit.
+    pub(crate) holds_passages: bool,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
     kept_unchanged: BTreeMap<String, u32>,
@@ -197,6 +199,8 @@ pub struct SerializerContext {
     pub(crate) deletion: bool,
     pub(crate) in_control: bool,
     pub(super) field_spans: super::field_spans::FieldSpans,
+    /// The opened parts that the lines written name the fields of.
+    pub(super) opened_fields: HashMap<String, super::field_data::OpenedFields>,
     pub(super) in_spanning_result: bool,
     /// Whether the header that is written still has the picture watermark its source shows.
     pub(super) keeps_picture: bool,
@@ -263,6 +267,7 @@ impl SerializerContext {
             group_drawings: HashMap::new(),
             text_box_wrappers: Arc::default(),
             svg_blips: HashMap::new(),
+            holds_passages: false,
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),
             kept_unchanged: BTreeMap::new(),
@@ -273,6 +278,7 @@ impl SerializerContext {
             deletion: false,
             in_control: false,
             field_spans: super::field_spans::FieldSpans::default(),
+            opened_fields: HashMap::new(),
             in_spanning_result: false,
             keeps_picture: false,
             in_revision: false,

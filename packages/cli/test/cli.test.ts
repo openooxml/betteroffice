@@ -258,6 +258,29 @@ test('DOCX decisions on all changes pass over those that went with an earlier on
   });
 }, timeout);
 
+test('DOCX decisions on all changes go on with what somebody else wrote in a new root of an equation', async () => {
+  const zip = await JSZip.loadAsync(await fixture());
+  const xml = await zip.file('word/document.xml')!.async('string');
+  const mark = (id: number, author: string, content = '') => `<w:ins w:id="${id}" w:author="${author}" w:date="2026-01-01T10:00:00Z">${content}</w:ins>`;
+  const letter = (id: number, author: string, value: string) => `<m:r>${mark(id, author, `<m:t>${value}</m:t>`)}</m:r>`;
+  const equation = `<w:p><w:r><w:t>Sum </w:t></w:r><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:rad><m:radPr><m:ctrlPr>${mark(71, 'Ada')}</m:ctrlPr></m:radPr><m:deg/><m:e>${letter(72, 'Ada', 'x')}${letter(73, 'Ben', 'y')}</m:e></m:rad></m:oMath></w:p>`;
+  zip.file('word/document.xml', xml.replace('<w:sectPr>', () => `${equation}<w:sectPr>`));
+  await withFile('docx', await zip.generateAsync({ type: 'uint8array' }), async (file, directory) => {
+    const [{ id }] = readJson<{ items: [{ id: string }] }>(['review', file]).items;
+    const one = join(directory, 'one.docx');
+    edited(['accept', file, '--id', id, '-o', one], 'Accepted 1 tracked change. 1 more is listed now.');
+    expect(readJson<{ items: unknown[] }>(['review', one]).items).toHaveLength(1);
+    for (const [command, summary, left] of [['accept', 'Accepted 2 tracked changes.', true], ['reject', 'Rejected 1 tracked change.', false]] as const) {
+      const output = join(directory, `${command}.docx`);
+      edited([command, file, '--all', '-o', output], summary);
+      expect(readJson<{ items: unknown[] }>(['review', output]).items).toHaveLength(0);
+      const saved = await (await JSZip.loadAsync(await readFile(output))).file('word/document.xml')!.async('string');
+      expect(saved).not.toContain('<w:ins');
+      expect([saved.includes('<m:t>x</m:t>'), saved.includes('<m:t>y</m:t>')]).toEqual([left, left]);
+    }
+  });
+}, timeout);
+
 test('DOCX decisions on all changes fail when one is refused or still open', async () => {
   const decide = (command: 'accept' | 'reject', settle: (revisionId: string, open: Set<string>) => string[]) => {
     const open = new Set(['1', '2', '3']);

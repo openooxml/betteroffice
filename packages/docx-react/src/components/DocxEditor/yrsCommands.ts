@@ -1,5 +1,7 @@
 import type {
   DocxClipboardSlice,
+  DocxShapeChange,
+  ShapeDraft,
   TablePayload,
   TablePayloadRow,
   YrsCellBorders,
@@ -13,7 +15,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyInsideLockedBlockControl, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -33,6 +35,8 @@ export type YrsEditorCommand =
       action: 'rotateCW' | 'rotateCCW' | 'flipH' | 'flipV';
     }
   | { type: 'insertImage'; image: Readonly<Record<string, unknown>> }
+  | { type: 'insertShape'; shape: ShapeDraft }
+  | { type: 'setShape'; id?: string; change: DocxShapeChange }
   | { type: 'insertEquation'; omml: string }
   | {
       type: 'contentControlValue';
@@ -72,6 +76,9 @@ export type YrsEditorCommand =
         width?: number | null;
         widthType?: string | null;
         justification?: 'left' | 'center' | 'right' | null;
+        indent?: number | null;
+        caption?: string | null;
+        description?: string | null;
       };
     }
   | { type: 'tableToggleHeaderRow' }
@@ -358,10 +365,19 @@ export function currentYrsTableTarget(session: YrsSession): YrsTableTarget | nul
   return resolveYrsTableTarget(session)?.target ?? null;
 }
 
+/** The selected cells, null without any and when their table is gone. */
+export function selectedYrsCells(session: YrsSession): YrsTableRange | null {
+  try {
+    return session.cellSelection();
+  } catch {
+    return null;
+  }
+}
+
 /** Turns the text of the selected cells; `false` outside a table and in a control that locks its contents. */
 export function setYrsCellTextDirection(session: YrsSession, direction: 'btLr' | 'tbRl' | null): boolean {
   const target = currentYrsTableTarget(session);
-  if (!target || storyInsideLockedBlockControl(session, target.focused.story)) return false;
+  if (!target || session.contentLocked(target.focused.story)) return false;
   session.setCellTextFormat(target.range, { textDirection: direction });
   return true;
 }
@@ -536,42 +552,6 @@ export function yrsTableSelectionRange(
     anchor: { ...focused, row: 0, column: 0 },
     head: { ...focused, row: endRow, column: endColumn },
   };
-}
-
-/** Author a table-wide property directly on its structural yrs embed. */
-export function setYrsTableProperty(
-  session: YrsSession,
-  table: YrsTableLoc,
-  key: string,
-  value: unknown
-): boolean {
-  let offset = 0;
-  let tableIndex = 0;
-  for (const segment of session.storySegments(table.story)) {
-    if (segment.kind === 'text') {
-      offset += segment.text.length;
-      continue;
-    }
-    if (segment.kind === 'pilcrow') {
-      offset += 1;
-      continue;
-    }
-    if (segment.embedKind === 'table') {
-      if (tableIndex === table.tableIndex) {
-        const current =
-          segment.payload[key] && typeof segment.payload[key] === 'object'
-            ? (segment.payload[key] as Record<string, unknown>)
-            : {};
-        session.applyRawOps(table.story, [
-          { op: 'setEmbedAttr', index: offset, key, value: { ...current, ...(value as object) } },
-        ]);
-        return true;
-      }
-      tableIndex += 1;
-    }
-    offset += 1;
-  }
-  return false;
 }
 
 /** Move the sticky text caret into a currently resolved table cell. */

@@ -14,7 +14,7 @@ use pptx_parse::{
 };
 
 use self::differences::{Link, differences, links};
-use super::{Anchor, PptxAgentPresentation, ProposalEdit, ProposeRequest};
+use super::{Anchor, Edit, PptxAgentPresentation, ProposalEdit, ProposeRequest};
 use crate::proposals::validate;
 use crate::{CompareOptions, DocumentToolError, Result};
 
@@ -66,7 +66,7 @@ impl PptxAgentPresentation {
             let requests = taken.chunks(EDITS).map(|edits| ProposeRequest {
                 author: options.author.clone(),
                 note: options.note.clone(),
-                edits: edits.to_vec(),
+                edits: edits.iter().cloned().map(Edit::Typed).collect(),
             });
             found.requests = requests.collect();
             old = Side::read(deck, &session)?;

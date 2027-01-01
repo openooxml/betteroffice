@@ -292,7 +292,7 @@ fn fitted_pieces(
                     placed.push(FittedGlyph {
                         glyph_id: glyph.glyph_id,
                         x: pen + glyph.x_offset * stretch,
-                        y: baseline + glyph.y_offset,
+                        y: baseline - glyph.y_offset,
                         stretch,
                         #[cfg(feature = "pdf")]
                         source: GlyphSource {
@@ -888,7 +888,7 @@ mod tests {
         .unwrap();
         assert_eq!(placed.len(), 3, "{placed:?}");
         assert_eq!(placed[1].glyph_id, 900, "{placed:?}");
-        assert_eq!(placed[1].y, 66.0, "{placed:?}");
+        assert_eq!(placed[1].y, 70.0, "{placed:?}");
         let fit = placed[1].stretch;
         assert!((fit - 20.0 / 14.0).abs() < 1e-4 || fit == 1.0, "{placed:?}");
         assert!(

@@ -173,11 +173,13 @@ files/yrs/sectionBreak.api.d.ts
 files/yrs/sections.api.d.ts
 files/yrs/selectionChanges.api.d.ts
 files/yrs/sessionInternals.api.d.ts
+files/yrs/shapeDraft.api.d.ts
 files/yrs/sidebarReads.api.d.ts
 files/yrs/stories.api.d.ts
 files/yrs/storyPlainText.api.d.ts
 files/yrs/structuredExport.api.d.ts
 files/yrs/tableBoundaryDelete.api.d.ts
+files/yrs/tableSort.api.d.ts
 files/yrs/viewerSelection.api.d.ts
 files/yrs/wasm/index.api.d.ts
 files/yrs/yrsPositionProjection.api.d.ts

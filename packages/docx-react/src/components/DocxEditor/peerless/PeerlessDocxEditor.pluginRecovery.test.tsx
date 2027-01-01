@@ -34,6 +34,8 @@ const workers: FakeWorker[] = [];
 let binding: PeerlessEditSessionBinding | undefined;
 let holdOpen = false;
 let failReopen = false;
+/** A worker that takes over ends commands otherwise than the first one did. */
+let endsOtherwise = false;
 
 const hostJson = JSON.stringify({
   referencedFonts: [] as string[],
@@ -163,12 +165,13 @@ class FakeWorker {
       const command = message.command;
       const state = this.initial;
       const readOnly = command.kind === 'setReadOnly' ? (command.payload as { readOnly: boolean }).readOnly : state.editState.readOnly;
-      if (command.kind === 'insertText') this.text += (command.payload as { text: string }).text;
+      const applied = (command.kind === 'insertText' || command.kind === 'deleteForward') && !(command.replay && endsOtherwise);
+      if (applied) this.text += (command.payload as { text?: string }).text ?? '';
       const documentVersion = this.documentVersion();
       const ack = {
         session: state.session, incarnation: state.incarnation, epoch: state.epoch,
-        version: state.version + (command.kind === 'insertText' ? 1 : 0), throughSeq: command.seq,
-        outcomes: [{ seq: command.seq, status: command.kind === 'insertText' ? 'applied' as const : 'noop' as const }],
+        version: state.version + (applied ? 1 : 0), throughSeq: command.seq,
+        outcomes: [{ seq: command.seq, status: applied ? 'applied' as const : 'noop' as const }],
         editState: { ...state.editState, readOnly, documentVersion, review: { version: documentVersion, previewVersion: 0 } },
         frame: this.frame(command.seq),
       };
@@ -188,6 +191,7 @@ class FakeWorker {
 beforeEach(() => {
   holdOpen = false;
   failReopen = false;
+  endsOtherwise = false;
   workers.length = 0;
   binding = undefined;
   setMissingWorkerCapabilitiesForTests([]);
@@ -300,4 +304,25 @@ test('an editor with a plugin whose worker cannot reopen after a crash reports t
   await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'Replacement worker failed to open' })));
   expect(workers).toHaveLength(2);
   expect(view.getByRole('alert')).toBeDefined();
+});
+
+for (const deleted of [false, true]) test(`text that cannot be played again is given back${deleted ? ', and that more is missing is told' : ''}`, async () => {
+  const { view, onError } = await openWithPlugin();
+  if (deleted) await act(async () => {
+    const submitted = binding!.commands.submit({ kind: 'deleteForward', payload: {} });
+    if (submitted.status !== 'submitted') throw new Error('edit not submitted');
+    await submitted.ticket.ack;
+  });
+  endsOtherwise = true;
+  await act(async () => {
+    workers[0]!.onerror?.({ message: 'Worker crashed' } as ErrorEvent);
+    for (const text of [' and', ' more']) binding!.commands.submit({ kind: 'insertText', payload: { text } });
+  });
+  await waitFor(() => expect(view.queryAllByRole('textbox', { name: 'Recoverable document text' }).map(box => (box as HTMLTextAreaElement).value)).toEqual(['kept and more']));
+  await waitFor(() => expect(binding!.viewStore.getSnapshot().identity.incarnation).toBe(3));
+  const notice = () => view.queryByText('The editor restarted. A few of your last changes could not be restored.');
+  if (deleted) await waitFor(() => expect(notice()).not.toBeNull());
+  else expect(notice()).toBeNull();
+  expect(workers.at(-1)!.text).toBe('');
+  expect(onError).not.toHaveBeenCalled();
 });

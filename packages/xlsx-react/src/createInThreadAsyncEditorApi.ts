@@ -167,13 +167,13 @@ export function createInThreadAsyncEditorApi(
     } : null,
     focus: api.focus,
     async renderPng(target, options = {}) {
-      const { signal, ...rest } = options;
+      const { signal, onDiagnostic, ...rest } = options;
       const captured = structuredClone(target);
       const wire = structuredClone(rest);
       const defaults = defaultFonts();
       return await read(async () => {
         const fonts = wire.fonts ?? await inThreadExportFaces(openedFonts(), handle.renderPngFonts(captured, wire), defaults, captured);
-        return handle.renderPng(captured, { ...wire, fonts, signal });
+        return handle.renderPng(captured, { ...wire, fonts, signal, ...onDiagnostic && { onDiagnostic } });
       });
     },
     exportStructured(options) {

@@ -80,6 +80,8 @@ export type FontScript = 'cjk-sc' | 'cjk-tc' | 'cjk-jp' | 'cjk-kr' | 'arabic' | 
 export interface BundledFontProvider {
   /** @internal */
   resolveBaseLatin?(bold: boolean, italic: boolean): BundledFontLoader | undefined;
+  /** @internal Whether nothing but the lack of the family leads to its last-resort face. Without an answer no other family draws it. */
+  isGeneralFallback?(family: string, bold: boolean, italic: boolean): boolean;
   /** Resolve a Word family to bundled metric-compatible face byte loaders, or undefined. */
   resolve(family: string, bold: boolean, italic: boolean): BundledFontLoader | undefined;
   /** Like {@link BundledFontProvider.resolve}, but also accepts bundled family names such as `"Gelasio"`, and leaves missing styles for browser synthesis. */
@@ -164,8 +166,12 @@ function familyKey(family: string): string {
   return family.trim().toLowerCase();
 }
 
-function chainKey(family: string, bold: boolean, italic: boolean): string {
-  return `${familyKey(family)}|${bold ? 1 : 0}|${italic ? 1 : 0}`;
+/** An alternate uses only its own face. A supplied face must come from the document or app. */
+type AlternateFace = 'own' | 'supplied';
+
+function chainKey(family: string, bold: boolean, italic: boolean, alternate?: AlternateFace): string {
+  const key = `${familyKey(family)}|${bold ? 1 : 0}|${italic ? 1 : 0}`;
+  return alternate ? `${key}|${alternate}` : key;
 }
 
 function scriptKey(script: FontScript, family: string | undefined): string {
@@ -182,6 +188,8 @@ interface ChainResolution {
   retryable: boolean;
   /** The head of `ids` when it is the family's own face: an embedded or app face, or the face the provider resolves it to. */
   own?: number;
+  /** Whether the family is missing in every style and `ids` holds only general fallbacks for it. */
+  general?: boolean;
 }
 
 interface ScriptResolution {
@@ -340,14 +348,14 @@ export class TextMeasureFontRegistry {
    * Lazily resolves and registers a font chain. Concurrent calls share work;
    * failed registrations remain retryable.
    */
-  getFontIdChain(family: string, bold: boolean, italic: boolean): Promise<number[]> {
-    const key = chainKey(family, bold, italic);
+  getFontIdChain(family: string, bold: boolean, italic: boolean, alternate?: AlternateFace): Promise<number[]> {
+    const key = chainKey(family, bold, italic, alternate);
     let chain = this.chains.get(key);
     if (!chain) {
       const chains = this.chains;
       const results = this.chainResults;
       const generation = this.generation;
-      const pending = this.resolveChain(family, bold, italic);
+      const pending = this.resolveChain(family, bold, italic, alternate);
       pending.then(
         (resolution) => {
           if (generation !== this.generation) return;
@@ -369,9 +377,10 @@ export class TextMeasureFontRegistry {
     family: string,
     bold: boolean,
     italic: boolean,
-    consumeRetryable = true
+    consumeRetryable = true,
+    alternate?: AlternateFace
   ): readonly number[] | undefined {
-    const key = chainKey(family, bold, italic);
+    const key = chainKey(family, bold, italic, alternate);
     const resolution = this.chainResults.get(key);
     if (consumeRetryable && resolution?.retryable) {
       const results = this.chainResults;
@@ -385,6 +394,11 @@ export class TextMeasureFontRegistry {
   /** The settled head of a family's chain when it is the family's own face: an embedded or app face, or the face the provider resolves it to; never a last-resort or glyph fallback face. */
   getCachedFamilyFace(family: string, bold: boolean, italic: boolean): number | undefined {
     return this.chainResults.get(chainKey(family, bold, italic))?.own;
+  }
+
+  /** @internal Whether the settled chain has nothing but a general fallback: no style of the family is there, and its name leads the provider to no other face. */
+  fallsBack(family: string, bold: boolean, italic: boolean): boolean {
+    return this.chainResults.get(chainKey(family, bold, italic))?.general === true;
   }
 
   coverageOf(id: number): FontCoverage | undefined {
@@ -560,7 +574,8 @@ export class TextMeasureFontRegistry {
   private async resolveChain(
     family: string,
     bold: boolean,
-    italic: boolean
+    italic: boolean,
+    alternate?: AlternateFace
   ): Promise<ChainResolution> {
     const key = chainKey(family, bold, italic);
     const ids: number[] = [];
@@ -573,14 +588,16 @@ export class TextMeasureFontRegistry {
     });
 
     for (const byFamily of [this.facesByFamily, this.appFacesByFamily]) {
-      const face = this.pickEmbeddedFace(family, bold, italic, byFamily);
+      const face = this.pickEmbeddedFace(family, bold, italic, byFamily, alternate === 'supplied');
       if (face) {
         const id = await this.registerFace(face);
+        if (alternate && id !== null) return { ids: [id], retryable };
         if (id !== null && !ids.includes(id)) ids.push(id);
         else if (id === null) retryable = true;
       }
     }
 
+    if (alternate === 'supplied') return { ids, retryable };
     const bundled = await this.bundled();
     if (bundled === undefined && typeof this.bundledSource === 'function') retryable = true;
     let loader: BundledFontLoader | undefined;
@@ -600,6 +617,7 @@ export class TextMeasureFontRegistry {
       if (id === null) retryable = true;
       primaryRegistered = id !== null;
     }
+    if (alternate) return { ids, retryable };
     const own = ids[0];
 
     // Terminal link: the always-available last-resort base face. Appended after
@@ -622,6 +640,8 @@ export class TextMeasureFontRegistry {
           `${error instanceof Error ? error.message : String(error)}`
       );
     }
+    const general = noOtherFace && !loader && ![this.facesByFamily, this.appFacesByFamily].some(faces => faces.has(familyKey(family))) &&
+      (!lastResort || bundled?.isGeneralFallback?.(family, bold, italic) === true);
     if (lastResort && !(lastResort.onlyIfPrimaryFails && primaryRegistered)) {
       const id = await fromCdn(this.registerLastResort(key, lastResort, family));
       if (id !== null && !ids.includes(id)) ids.push(id);
@@ -661,7 +681,7 @@ export class TextMeasureFontRegistry {
       );
     }
 
-    return own === undefined ? { ids, retryable } : { ids, retryable, own };
+    return { ids, retryable, ...(own !== undefined && { own }), ...(general && { general }) };
   }
 
   private warnStandIn(family: string): void {
@@ -706,6 +726,7 @@ export class TextMeasureFontRegistry {
     bold: boolean,
     italic: boolean,
     byFamily: ReadonlyMap<string, EmbeddedFaceInput[]>,
+    exact = false,
   ): EmbeddedFaceInput | undefined {
     const faces = byFamily.get(familyKey(family));
     if (!faces) return undefined;
@@ -713,7 +734,7 @@ export class TextMeasureFontRegistry {
     const style = italic ? 'italic' : 'normal';
     return (
       faces.find((f) => f.weight === weight && f.style === style) ??
-      faces.find((f) => f.weight === 'normal' && f.style === 'normal')
+      (exact ? undefined : faces.find((f) => f.weight === 'normal' && f.style === 'normal'))
     );
   }
 

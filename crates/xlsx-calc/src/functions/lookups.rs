@@ -82,7 +82,7 @@ fn over_written_list(
 
 /// whether `arg` is one value: a constant, one cell, or what operators and
 /// functions make of these value by value.
-fn one_value(arg: &Expr) -> bool {
+pub(crate) fn one_value(arg: &Expr) -> bool {
     match arg {
         Expr::Number(_)
         | Expr::Literal(_)
@@ -434,7 +434,7 @@ pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
     let area = match crate::eval::required_area(&args[0], ctx) {
         Ok(a) => a,
-        Err(error) => return err(error),
+        Err(error) => return picked_from_a_list(args, ctx).unwrap_or(err(error)),
     };
     let first = match nth_int_lifted(args, ctx, 1) {
         Ok(n) => n,
@@ -466,6 +466,41 @@ pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         Ok(value) => value,
         Err(error) => err(error),
     }
+}
+
+/// the value `INDEX` picks from a list in braces, whose size the formula tells. only
+/// with indexes that are a number, one cell or an operation on these, and give 1 or
+/// more; `None` for any other.
+fn picked_from_a_list(args: &[Expr], ctx: &EvalContext<'_>) -> Option<CellValue> {
+    let Expr::ArrayLiteral { cols, values } = &args[0] else {
+        return None;
+    };
+    if !args[1..].iter().all(crate::eval::single) {
+        return None;
+    }
+    let index = |arg: &Expr| {
+        let unsupported = ctx.unsupported_checkpoint();
+        match evaluate(arg, ctx) {
+            CellValue::Number { value } if value >= 1.0 => Some(value.trunc()),
+            _ => {
+                ctx.handle_unsupported_since(unsupported);
+                None
+            }
+        }
+    };
+    let (rows, cols) = (values.len().checked_div(*cols)?, *cols);
+    let first = index(&args[1])?;
+    let (row, col) = match args.get(2) {
+        Some(second) => (first, index(second)?),
+        None if rows == 1 => (1.0, first),
+        None if cols == 1 => (first, 1.0),
+        None => return None,
+    };
+    if row > rows as f64 || col > cols as f64 {
+        return Some(err(ErrorValue::Ref));
+    }
+    let picked = values.get((row as usize - 1) * cols + col as usize - 1)?;
+    Some(evaluate(picked, ctx))
 }
 
 /// `INDEX` used where a reference is expected: a zero or omitted index keeps

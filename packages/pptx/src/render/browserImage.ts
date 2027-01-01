@@ -1,4 +1,5 @@
 import { isTiff } from '../../../../shared/media';
+import { keepQuarterTurn, quarterTurnOf, storedPicture } from '../../../../shared/cameraTag';
 import { rasterImageSize, type ImageSize } from './imageSize';
 
 /** @internal */
@@ -64,8 +65,18 @@ export async function decodeBrowserImageBlob(
 ): Promise<CanvasImageSource> {
   const maximum = options.maxDimension ?? MAX_IMAGE_DIMENSION;
   if (!Number.isSafeInteger(maximum) || maximum < 1) throw new Error('invalid image dimension limit');
-  if (typeof createImageBitmap === 'function' && !needsElementDecode(blob)) {
-    const original = rasterImageSize(new Uint8Array(await blob.arrayBuffer()));
+  if (needsElementDecode(blob)) {
+    const source = await decodeImageElement(blob, errorMessage);
+    return boundImage(source, { width: source.naturalWidth, height: source.naturalHeight }, maximum);
+  }
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const stored = storedPicture(bytes, blob.type);
+  return keepQuarterTurn(await decodeRaster(stored?.blob ?? blob, bytes, errorMessage, maximum), stored?.quarterTurn);
+}
+
+async function decodeRaster(blob: Blob, bytes: Uint8Array, errorMessage: string, maximum: number): Promise<CanvasImageSource> {
+  if (typeof createImageBitmap === 'function') {
+    const original = rasterImageSize(bytes);
     if (original && Math.max(original.width, original.height) > maximum) {
       const factor = maximum / Math.max(original.width, original.height);
       const source = await createImageBitmap(blob, {
@@ -134,6 +145,7 @@ export function rasterizeImage(source: CanvasImageSource, width: number, height:
 export function rasterizeAndCloseBitmap(bitmap: ImageBitmap): OffscreenCanvas | HTMLCanvasElement | undefined {
   try {
     const canvas = rasterizeImage(bitmap, bitmap.width, bitmap.height);
+    if (canvas) keepQuarterTurn(canvas, quarterTurnOf(bitmap));
     if (canvas) setImageDecodeScale(canvas, imageDecodeScale(bitmap));
     return canvas;
   } finally {
