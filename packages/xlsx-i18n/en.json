@@ -180,6 +180,7 @@
       "editUnsupportedTable": "This edit can't be applied: a table uses cells it would move. The workbook is unchanged.",
       "editUnsupportedPivot": "This edit can't be applied: a pivot table uses cells it would move. The workbook is unchanged.",
       "editUnsupportedFill": "This fill can't be applied: it would change cells with links, notes or rules. The workbook is unchanged.",
+      "editUnsupportedCellPicture": "Cells with pictures stay where they are.",
       "sheetProtected": "This cell is on a protected sheet.",
       "hostRefused": "This edit is not allowed.",
       "tooManyToCheck": "Too many cells for plugins to check (limit {limit}).",

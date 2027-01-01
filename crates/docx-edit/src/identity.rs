@@ -488,6 +488,12 @@ struct SourcePart {
     simple_tables: OnceLock<BTreeSet<u32>>,
     #[serde(skip)]
     holds_change: OnceLock<bool>,
+    #[serde(skip)]
+    holds_permission: OnceLock<bool>,
+}
+
+fn holds_permission(xml: &str) -> bool {
+    xml.contains("<w:permStart") || xml.contains("<w:permEnd")
 }
 
 impl SourcePart {
@@ -495,6 +501,12 @@ impl SourcePart {
     fn holds_change<'x>(&self, xml: impl FnOnce() -> Option<&'x str>) -> bool {
         let holds = || xml().is_none_or(docx_parse::serializer::holds_change);
         *self.holds_change.get_or_init(holds)
+    }
+
+    /// Whether the part holds a passage only some may edit; `xml` as in [`Self::holds_change`].
+    fn holds_permission<'x>(&self, xml: impl FnOnce() -> Option<&'x str>) -> bool {
+        let holds = || xml().is_some_and(holds_permission);
+        *self.holds_permission.get_or_init(holds)
     }
 
     fn story(&self, item_id: Option<&str>) -> SourceStory {
@@ -621,6 +633,7 @@ impl SourceIndex {
                 let same = |own: &&SourcePart| own.uri == part.uri && own.sha256 == part.sha256;
                 if let Some(own) = local.parts.iter().find(same) {
                     part.holds_change = own.holds_change.clone();
+                    part.holds_permission = own.holds_permission.clone();
                 }
             }
         }
@@ -986,6 +999,7 @@ impl SourceIndex {
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
                 holds_change: docx_parse::serializer::holds_change(&input.xml).into(),
+                holds_permission: holds_permission(&input.xml).into(),
             };
             for (root, item_id) in &input.roots {
                 roots.insert(root.clone(), part.story(item_id.as_deref()));
@@ -5283,11 +5297,11 @@ impl EditingDoc {
             };
             // Which units of the source paragraph are left, and where, by the names `name` gives
             // the paragraphs of a story.
-            let stayed_in = |ordinal: u32, name: &NameParagraph<'_>| {
-                part.holds_change(load_xml).then_some(())?;
+            let stayed_in = |ordinal: u32, name: &NameParagraph<'_>, every: bool| {
+                (every || part.holds_change(load_xml)).then_some(())?;
                 let start = part.occurrence(ordinal)?.tag.start;
                 let xml = load_source()?.paragraph_xml(start)?;
-                docx_parse::serializer::holds_change(xml).then_some(())?;
+                (every || docx_parse::serializer::holds_change(xml)).then_some(())?;
                 let [key] = part.backed.get(&ordinal)?.as_slice() else {
                     return None;
                 };
@@ -5837,12 +5851,13 @@ impl EditingDoc {
                             Err(legacy) => spliced.legacy_paragraphs.push(legacy),
                         }
                     }
-                    if !source.fields_in_changes {
+                    let every = part.holds_permission(load_xml);
+                    if every || !source.fields_in_changes {
                         let name = |units: &[UnitState], at: usize| {
                             written_as(&source, index, &spliced, &by_key, units, at)
                         };
                         let edited = spliced.changed.iter().chain(&spliced.removed);
-                        let stayed = edited.filter_map(|&ordinal| stayed_in(ordinal, &name));
+                        let stayed = edited.filter_map(|&ordinal| stayed_in(ordinal, &name, every));
                         spliced.stayed = stayed.collect::<Vec<_>>();
                     }
                     let rewritten: Vec<u32> = spliced
@@ -5861,9 +5876,31 @@ impl EditingDoc {
                         && spliced.inserted.is_empty()
                         && spliced.removed.is_empty()
                         && spliced.table_patches.is_empty();
+                    let only_decided = spliced.format_only.is_empty()
+                        && spliced
+                            .legacy_paragraphs
+                            .iter()
+                            .all(|legacy| legacy.detail.starts_with("tc:"))
+                        && spliced.paragraph_patches.iter().all(|patch| {
+                            patch.run_edits.is_empty() && patch.para_deltas.is_empty()
+                        });
+                    // Behind the last line stands no other that could hold its break too.
+                    let before_last = || -> Vec<u32> {
+                        let others = spliced.paragraphs.iter().rev().skip(1);
+                        others.map(|(ordinal, _)| *ordinal).collect()
+                    };
+                    let loses = if only_decided
+                        && inline_tail
+                        && rewrite_loses_source_runs(&rewritten, rewriting_loses_source_runs)
+                        && !rewrite_loses_source_runs(&before_last(), holds_break)
+                    {
+                        deciding_loses_source_runs
+                    } else {
+                        rewriting_loses_source_runs
+                    };
                     if formatting_alone
                         || !inline_tail
-                        || (!rewrite_loses_source_runs(&rewritten, rewriting_loses_source_runs)
+                        || (!rewrite_loses_source_runs(&rewritten, loses)
                             && !rewrite_loses_source_runs(&reformatted, reformatting_loses_fields))
                     {
                         for patch in equal_patches {
@@ -5983,7 +6020,7 @@ impl EditingDoc {
                     };
                     let mut stayed: Vec<S13StayedUnits> = Vec::new();
                     for &ordinal in &touched {
-                        let Some(units) = stayed_in(ordinal, &name) else {
+                        let Some(units) = stayed_in(ordinal, &name, false) else {
                             continue;
                         };
                         // Its own paragraph takes what stood in it alone.
@@ -7213,7 +7250,15 @@ fn reformatting_loses_fields(xml: &str) -> bool {
 /// such a paragraph would be rewritten from the model (a legacy paragraph) is written whole, as
 /// a part that cannot splice is.
 fn rewriting_loses_source_runs(xml: &str) -> bool {
-    source_rewrite_loss(xml, false).is_some()
+    source_rewrite_loss(xml, false, true).is_some()
+}
+
+/// [`rewriting_loses_source_runs`] for a paragraph whose changes were decided: a field nested in
+/// another or inside a hyperlink does not count. A part written whole writes that paragraph from
+/// the model too, and every other one with it. Not for a part where a line before the last holds a
+/// page or column break: the model can keep it with the next line, and both would hold it.
+fn deciding_loses_source_runs(xml: &str) -> bool {
+    source_rewrite_loss(xml, false, false).is_some()
 }
 
 /// The source paragraphs of a package, each part read once.
@@ -7257,7 +7302,7 @@ impl SourceParagraphs {
             .get(start..)
             .and_then(|rest| Some(&rest[docx_parse::serializer::element_span(rest, &[])?]));
         match paragraph {
-            Some(paragraph) => source_rewrite_loss(paragraph, true),
+            Some(paragraph) => source_rewrite_loss(paragraph, true, true),
             None => Some(KeptReason::Unreadable),
         }
     }
@@ -7308,7 +7353,11 @@ fn cell_control_spans(xml: &str) -> Option<Vec<std::ops::Range<usize>>> {
     open.is_empty().then_some(spans)
 }
 
-fn source_rewrite_loss(xml: &str, content_controls: bool) -> Option<KeptReason> {
+fn source_rewrite_loss(
+    xml: &str,
+    content_controls: bool,
+    nested_fields: bool,
+) -> Option<KeptReason> {
     let mut hyperlinks = 0usize;
     let mut fields = 0usize;
     let mut rest = xml;
@@ -7352,7 +7401,7 @@ fn source_rewrite_loss(xml: &str, content_controls: bool) -> Option<KeptReason> 
             "bookmarkStart" | "bookmarkEnd" | "permStart" | "permEnd" if hyperlinks > 0 => {
                 return Some(KeptReason::HyperlinkMarker);
             }
-            "fldChar" if !closing => {
+            "fldChar" if nested_fields && !closing => {
                 if hyperlinks > 0 {
                     return Some(KeptReason::Field);
                 }
@@ -7747,8 +7796,29 @@ mod tests {
                 let xml = format!(
                     r#"<w:p><w:r><w:br w:label="{double}" w:other='{single}' w:type="{kind}"/></w:r></w:p>"#
                 );
-                assert_eq!(source_rewrite_loss(&xml, false), expected);
+                assert_eq!(source_rewrite_loss(&xml, false, true), expected);
             }
+        }
+    }
+
+    #[test]
+    fn deciding_a_nested_field_does_not_hide_what_stands_behind_it() {
+        let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+        let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+        for fields in [
+            format!("{begin}{begin}{end}{end}"),
+            format!(r#"<w:hyperlink w:anchor="a">{begin}{end}</w:hyperlink>"#),
+        ] {
+            let alone = format!("<w:p>{fields}</w:p>");
+            assert_eq!(
+                source_rewrite_loss(&alone, true, true),
+                Some(KeptReason::Field)
+            );
+            assert!(rewriting_loses_source_runs(&alone));
+            assert!(!deciding_loses_source_runs(&alone));
+            let with_break = format!("<w:p>{fields}{page}</w:p>");
+            assert!(deciding_loses_source_runs(&with_break));
         }
     }
 

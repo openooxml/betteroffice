@@ -6,6 +6,7 @@ use pptx_edit::{
     SlideTransition, TextStyle, TextStylePatch, TransitionDirection, TransitionEffect,
     TransitionMotion, TransitionOrientation, TransitionSpeed,
 };
+use pptx_parse::Bullet;
 use yrs::{Map, MapRef, ReadTxn, Transact};
 
 const FIXTURE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
@@ -1164,6 +1165,410 @@ fn instantiated_rotated_flipped_placeholder_round_trips_on_save() {
             .and_then(|ph| ph.placeholder_type.as_deref()),
         Some("title")
     );
+}
+
+fn text_box(session: &DeckSession, text: &str) -> (String, String) {
+    let slide_id = session.snapshot().unwrap().slides[0].id.clone();
+    let receipt = session
+        .add_text_box(
+            &context(),
+            &slide_id,
+            &ShapeDraft {
+                name: "List".to_owned(),
+                rect: ShapeRect {
+                    x: 914_400,
+                    y: 914_400,
+                    width: 4_572_000,
+                    height: 1_828_800,
+                },
+                text: text.replace('\n', ""),
+                style: TextStyle::default(),
+                text_anchor: None,
+                autofit: None,
+                text_insets: None,
+            },
+        )
+        .unwrap();
+    let story_id = session.snapshot().unwrap().slides[0]
+        .shapes
+        .iter()
+        .find(|shape| shape.id == receipt.shape_id)
+        .unwrap()
+        .text_stories[0]
+        .id
+        .clone();
+    for (index, _) in text.match_indices('\n') {
+        session
+            .insert_paragraph_break(&context(), &story_id, index as u32)
+            .unwrap();
+    }
+    (slide_id, story_id)
+}
+
+fn numbers(start_at: u32) -> Bullet {
+    Bullet::AutoNumber {
+        scheme: "arabicPeriod".to_owned(),
+        start_at,
+        restart: false,
+    }
+}
+
+fn first_slide_xml(session: &DeckSession) -> String {
+    String::from_utf8(parts(&session.save().unwrap())["ppt/slides/slide1.xml"].clone()).unwrap()
+}
+
+#[test]
+fn a_numbered_list_gets_room_for_its_markers_and_survives_reopen() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One\nTwo\nThree");
+    session
+        .set_paragraph_bullet(&context(), &story_id, 0, 5, Some(&numbers(1)))
+        .unwrap();
+
+    let story = session.story(&story_id).unwrap();
+    assert!(story.paragraphs[0].bullet_json.is_some());
+    assert!(story.paragraphs[1].bullet_json.is_some());
+    assert_eq!(story.paragraphs[2].bullet_json, None);
+    let room = story.paragraphs[0].margin_left.unwrap();
+    assert!(room > 0);
+    assert_eq!(story.paragraphs[0].indent, Some(-room));
+
+    let xml = first_slide_xml(&session);
+    let properties = format!(
+        "indent=\"-{room}\" marL=\"{room}\"><a:buFont typeface=\"+mj-lt\"/><a:buAutoNum type=\"arabicPeriod\"/></a:pPr>"
+    );
+    assert_eq!(xml.matches(&properties).count(), 2, "{xml}");
+    let reopened = reopen(&session);
+    let snapshot = reopened.snapshot().unwrap();
+    let story = snapshot.slides[0]
+        .shapes
+        .iter()
+        .flat_map(shape_stories)
+        .find(|story| story_text(&snapshot, &story.id).starts_with("One"))
+        .unwrap();
+    assert!(
+        story.paragraphs[1]
+            .bullet_json
+            .as_deref()
+            .unwrap()
+            .contains("arabicPeriod")
+    );
+}
+
+#[test]
+fn enter_continues_a_list_and_undo_takes_it_away() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One");
+    let before = session.story(&story_id).unwrap();
+    session.add_undo_barrier();
+    session
+        .set_paragraph_bullet(&context(), &story_id, 0, 0, Some(&numbers(3)))
+        .unwrap();
+    session.add_undo_barrier();
+    session
+        .insert_paragraph_break(&context(), &story_id, 3)
+        .unwrap();
+    let story = session.story(&story_id).unwrap();
+    assert_eq!(
+        story.paragraphs[0].bullet_json,
+        story.paragraphs[1].bullet_json
+    );
+    assert_eq!(
+        story.paragraphs[0].margin_left,
+        story.paragraphs[1].margin_left
+    );
+    let xml = first_slide_xml(&session);
+    assert_eq!(
+        xml.matches("<a:buAutoNum startAt=\"3\" type=\"arabicPeriod\"/>")
+            .count(),
+        2,
+        "{}",
+        &xml[xml.find("name=\"List\"").unwrap()..]
+    );
+
+    assert!(session.undo());
+    assert!(session.undo());
+    assert_eq!(session.story(&story_id).unwrap(), before);
+}
+
+#[test]
+fn removing_a_list_restores_the_paragraph() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One\nTwo");
+    let before = first_slide_xml(&session);
+    for bullet in [None, Some(&Bullet::None)] {
+        session
+            .set_paragraph_bullet(&context(), &story_id, 0, 7, Some(&numbers(1)))
+            .unwrap();
+        session
+            .set_paragraph_bullet(&context(), &story_id, 0, 7, bullet)
+            .unwrap();
+        let paragraph = &session.story(&story_id).unwrap().paragraphs[0];
+        assert_eq!((paragraph.margin_left, paragraph.indent), (None, None));
+        let xml = first_slide_xml(&session);
+        assert!(!xml.contains("buAutoNum"));
+        assert_eq!(bullet.is_none(), xml == before);
+    }
+}
+
+#[test]
+fn a_numbered_line_keeps_the_indent_it_has_in_the_file() {
+    let deck = deck_of(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr sz="2000"/><a:t>One</a:t></a:r></a:p><a:p><a:pPr marL="342900" indent="-342900"/><a:r><a:rPr sz="2000"/><a:t>Two</a:t></a:r></a:p></p:txBody></p:sp>"#,
+    );
+    const ROOM: Option<i64> = Some(381_000);
+    for added_above in [false, true] {
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let (_, _, story) = first_story(&session.snapshot().unwrap());
+        if added_above {
+            session
+                .insert_paragraph_break(&context(), &story, 0)
+                .unwrap();
+        }
+        let first = u32::from(added_above);
+        session
+            .set_paragraph_bullet(&context(), &story, first, first + 7, Some(&numbers(1)))
+            .unwrap();
+        let lines = session.story(&story).unwrap().paragraphs;
+        let margins: Vec<_> = lines[first as usize..]
+            .iter()
+            .map(|line| (line.margin_left, line.indent))
+            .collect();
+        assert_eq!(
+            margins,
+            [(ROOM, ROOM.map(|room| -room)), (None, None)],
+            "added above: {added_above}"
+        );
+    }
+}
+
+#[test]
+fn a_new_sign_leaves_the_symbol_font_of_the_old_one() {
+    let deck = deck_of(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr marL="457200" indent="-457200"><a:buFont typeface="Wingdings"/><a:buChar char="§"/></a:pPr><a:r><a:t>Point</a:t></a:r></a:p></p:txBody></p:sp>"#,
+    );
+    const OLD: &str = r#"<a:buFont typeface="Wingdings"/><a:buChar char="§"/>"#;
+    const NEW: &str = r#"<a:buFont typeface="Arial"/><a:buChar char="-"/>"#;
+    let sign = |value: &str| Bullet::Character {
+        value: value.to_owned(),
+    };
+    type Edit = fn(&DeckSession, &str, &Bullet);
+    let mark: Edit = |session, story, bullet| {
+        session
+            .set_paragraph_bullet(&context(), story, 0, 0, Some(bullet))
+            .unwrap();
+    };
+    let split: Edit = |session, story, _| {
+        session
+            .insert_paragraph_break(&context(), story, 5)
+            .unwrap();
+    };
+    let center: Edit = |session, story, _| {
+        session
+            .set_paragraph_alignment(&context(), story, 0, 0, Some("ctr"))
+            .unwrap();
+    };
+    for (edits, bullet, expected) in [
+        (&[center][..], "-", (1, 0)),
+        (&[split], "-", (2, 0)),
+        (&[mark], "§", (1, 0)),
+        (&[mark], "-", (0, 1)),
+        (&[mark, split], "-", (0, 2)),
+    ] {
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let (_, _, story) = first_story(&session.snapshot().unwrap());
+        for edit in edits {
+            edit(&session, &story, &sign(bullet));
+        }
+        let xml = first_slide_xml(&session);
+        let found = (xml.matches(OLD).count(), xml.matches(NEW).count());
+        assert_eq!(found, expected, "{xml}");
+        assert_eq!(xml.matches("<a:buFont").count(), found.0 + found.1, "{xml}");
+    }
+}
+
+#[test]
+fn a_marker_never_costs_a_field() {
+    for (cached, kept) in [("", false), ("12", true)] {
+        let deck = deck_of(&format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>A</a:t></a:r><a:fld id="{{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}}" type="slidenum"><a:t>{cached}</a:t></a:fld><a:r><a:t>B</a:t></a:r></a:p></p:txBody></p:sp>"#
+        ));
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let (_, _, story) = first_story(&session.snapshot().unwrap());
+        let version = session.version();
+        let numbered = session.set_paragraph_bullet(&context(), &story, 0, 1, Some(&numbers(1)));
+        assert_eq!(numbered.is_ok(), kept, "{numbered:?}");
+        assert_eq!(session.version() == version, !kept);
+        let xml = first_slide_xml(&session);
+        assert_eq!(xml.matches(r#"type="slidenum""#).count(), 1, "{xml}");
+        assert_eq!(xml.contains("buAutoNum"), kept, "{xml}");
+    }
+}
+
+#[test]
+fn a_marker_taken_back_takes_its_font_colour_and_size_along() {
+    let deck = deck_of(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr><a:buFont typeface="Arial"/><a:buChar char="§"/></a:lvl1pPr></a:lstStyle><a:p><a:pPr indent="-342900" marL="342900"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc><a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buSzPct val="150000"/><a:buFont typeface="Wingdings"/><a:buChar char="ü"/></a:pPr><a:r><a:t>One</a:t></a:r></a:p></p:txBody></p:sp>"#,
+    );
+    for (bullet, expected) in [
+        (None, ""),
+        (
+            Some(Bullet::Character {
+                value: "-".to_owned(),
+            }),
+            r#"<a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buSzPct val="150000"/><a:buFont typeface="Arial"/><a:buChar char="-"/>"#,
+        ),
+    ] {
+        let session = DeckSession::open(&deck, 7).unwrap();
+        let (_, _, story) = first_story(&session.snapshot().unwrap());
+        session
+            .set_paragraph_bullet(&context(), &story, 0, 0, bullet.as_ref())
+            .unwrap();
+        let xml = first_slide_xml(&session);
+        let expected = format!(
+            r#"<a:pPr indent="-342900" marL="342900"><a:lnSpc><a:spcPct val="90000"/></a:lnSpc>{expected}</a:pPr>"#
+        );
+        assert!(xml.contains(&expected), "{xml}");
+    }
+}
+
+#[test]
+fn new_text_without_a_marker_gives_the_room_back() {
+    let session = open_fixture();
+    let (_, story) = text_box(&session, "One\nTwo");
+    session
+        .set_paragraph_bullet(&context(), &story, 0, 7, Some(&numbers(1)))
+        .unwrap();
+    let draft = |text: &str, bullet: Option<bool>| {
+        serde_json::from_value(serde_json::json!({"runs": [{"text": text}], "bullet": bullet}))
+            .unwrap()
+    };
+    let lines = session
+        .set_story_paragraphs(
+            &context(),
+            &story,
+            &[draft("One", Some(false)), draft("Two", Some(true))],
+        )
+        .unwrap()
+        .paragraphs;
+    assert_eq!((lines[0].margin_left, lines[0].indent), (None, None));
+    let room = lines[1].margin_left.unwrap();
+    assert!(room > 0);
+    assert_eq!(lines[1].indent, Some(-room));
+}
+
+#[test]
+fn a_marker_that_changes_nothing_keeps_the_version_and_the_history() {
+    let session = open_fixture();
+    let (_, _, story) = first_story(&session.snapshot().unwrap());
+    session
+        .insert_text(&context(), &story, 0, "Typed ", &TextStyle::default())
+        .unwrap();
+    let version = session.version();
+    session
+        .set_paragraph_bullet(&context(), &story, 0, 0, None)
+        .unwrap();
+    assert_eq!(session.version(), version);
+    session.set_collaborative().unwrap();
+    assert!(session.undo());
+}
+
+#[test]
+fn an_invalid_bullet_is_rejected() {
+    let session = open_fixture();
+    let (_, _, story_id) = first_story(&session.snapshot().unwrap());
+    for bullet in [
+        numbers(0),
+        numbers(32_768),
+        Bullet::AutoNumber {
+            scheme: "stars".to_owned(),
+            start_at: 1,
+            restart: false,
+        },
+        Bullet::Character {
+            value: " ".to_owned(),
+        },
+    ] {
+        assert!(matches!(
+            session.set_paragraph_bullet(&context(), &story_id, 0, 0, Some(&bullet)),
+            Err(EditError::InvalidText(_))
+        ));
+    }
+}
+
+#[test]
+fn an_empty_last_paragraph_gets_room_for_its_marker() {
+    let session = open_fixture();
+    let (_, story_id) = text_box(&session, "One\n");
+    session
+        .set_paragraph_bullet(&context(), &story_id, 4, 4, Some(&numbers(1)))
+        .unwrap();
+    let story = session.story(&story_id).unwrap();
+    assert_eq!(story.paragraphs[0].margin_left, None);
+    let room = story.paragraphs[1].margin_left.unwrap();
+    assert!(room > 0);
+    assert_eq!(story.paragraphs[1].indent, Some(-room));
+}
+
+#[test]
+fn a_shared_deck_refuses_a_list_marker_and_brings_no_earlier_one_back() {
+    for taken_back in [false, true] {
+        let session = open_fixture();
+        let (slide, shape, story) = first_story(&session.snapshot().unwrap());
+        let file = session.story(&story).unwrap();
+        session
+            .set_paragraph_bullet(&context(), &story, 0, 0, Some(&numbers(1)))
+            .unwrap();
+        assert!(!taken_back || session.undo());
+        let shown = session.story(&story).unwrap();
+        assert_eq!(shown == file, taken_back);
+        session.set_collaborative().unwrap();
+        let refused = EditError::CollaborativeStructureOperation.to_string();
+        for bullet in [None, Some(&numbers(1)), Some(&Bullet::None)] {
+            let error = session
+                .set_paragraph_bullet(&context(), &story, 0, 0, bullet)
+                .unwrap_err();
+            assert_eq!(error.to_string(), refused);
+        }
+        let steps = serde_json::json!([{
+            "op": "setParagraphBullet",
+            "target": {
+                "kind": "range", "slideId": slide, "shapeId": shape,
+                "storyId": story, "start": 0, "end": 0,
+            },
+            "bullet": null,
+        }]);
+        let request = serde_json::json!({"expectVersion": session.version(), "steps": steps});
+        let request: EditRequest = serde_json::from_value(request).unwrap();
+        for refusal in [
+            session.validate_edits(&request).unwrap().unwrap_err(),
+            session.apply_edits(&request).unwrap().unwrap_err(),
+        ] {
+            assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+            assert_eq!(refusal.failure.message, refused);
+        }
+        assert!(!session.undo());
+        assert!(!session.redo());
+        assert_eq!(session.story(&story).unwrap(), shown);
+    }
+}
+
+#[test]
+fn only_a_deck_with_a_new_list_marker_asks_for_this_release() {
+    let session = open_fixture();
+    let (_, _, story) = first_story(&session.snapshot().unwrap());
+    let set = |bullet: Option<&Bullet>, end: u32| {
+        session.set_paragraph_bullet(&context(), &story, 0, end, bullet)
+    };
+    set(None, 0).unwrap();
+    set(Some(&numbers(0)), 0).unwrap_err();
+    set(Some(&numbers(1)), u32::MAX).unwrap_err();
+    assert_eq!(stored_version(&session), 2.5);
+    set(Some(&numbers(1)), 0).unwrap();
+    assert_eq!(stored_version(&session), 2.6);
+    assert!(session.undo());
+    assert_eq!(stored_version(&session), 2.6);
+    assert_eq!(stored_version(&reopen(&session)), 2.5);
 }
 
 const PRESENTATION: &str = "ppt/presentation.xml";

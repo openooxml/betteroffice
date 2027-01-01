@@ -544,6 +544,7 @@ export function setYrsTableProperty(
   key: string,
   value: unknown
 ): boolean {
+  if (storyInsideLockedBlockControl(session, table.story)) return false;
   let offset = 0;
   let tableIndex = 0;
   for (const segment of session.storySegments(table.story)) {

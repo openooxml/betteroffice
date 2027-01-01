@@ -4822,6 +4822,8 @@ struct ContentParagraph {
     alignment: Option<String>,
     level: u32,
     bullet: Option<Bullet>,
+    margin_left: Option<i64>,
+    indent: Option<i64>,
     runs: Vec<ContentRun>,
     /// `a:endParaRPr/@lang` of the source paragraph.
     end_language: Option<String>,
@@ -5540,6 +5542,8 @@ fn content_from_story(
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str(json).ok()),
+                        margin_left: paragraph.margin_left,
+                        indent: paragraph.indent,
                         runs,
                         end_language: source_para
                             .and_then(|source| source.end_properties.as_ref())
@@ -5725,6 +5729,8 @@ fn content_from_body(
                 alignment: paragraph.properties.alignment.clone(),
                 level: paragraph.properties.level,
                 bullet: paragraph.properties.bullet.clone(),
+                margin_left: None,
+                indent: None,
                 runs: paragraph
                     .runs
                     .iter()
@@ -5852,10 +5858,12 @@ fn paragraph_sources<'a>(
         .enumerate()
         .map(move |(index, paragraph)| {
             let (level, bullet) = (paragraph.level, paragraph.bullet.as_ref());
-            let properties = match &paragraph.own {
+            let mut properties = match &paragraph.own {
                 Some(own) => paragraphs.story_properties(index, level, bullet, own),
                 None => cascade.paragraph_properties(index, level, bullet),
             };
+            properties.margin_left = paragraph.margin_left.or(properties.margin_left);
+            properties.indent = paragraph.indent.or(properties.indent);
             let end_properties = match &paragraph.own {
                 _ if !paragraph.runs.is_empty() => None,
                 Some(own) => paragraphs.story_end_properties(index, own),

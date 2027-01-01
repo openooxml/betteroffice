@@ -1564,6 +1564,50 @@ test('a fit names the lock of a table that is not laid out yet', async () => {
   }
 }, TIMEOUT);
 
+test('Tab adds no row to a table whose content control locks its contents and still moves between its cells', async () => {
+  for (const [lock, status] of [['contentLocked', 'refused'], ['sdtContentLocked', 'refused'], ['sdtLocked', 'applied']] as const) {
+    const held = `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>` +
+      `${table([cell('A') + cell('B'), cell('C') + cell('D')])}</w:sdtContent></w:sdt>`;
+    const arm = await inCell('C', paragraph('Before') + held + paragraph('After'));
+    const tab = () => execute(arm, tableCommand(arm, 'navigateCell', { direction: 'forward', extend: false, createLastRow: true }));
+    const moved = tab();
+    expect(moved.selection?.focus.story).toBe(cellStory(arm, 'D'));
+    const vector = arm.engine.encodeStateVector();
+    const result = tab();
+    expect([lock, result.status]).toEqual([lock, status]);
+    const story = cellStory(arm, 'A');
+    expect(payload(arm, story.slice(0, story.lastIndexOf(':t')))!.rows).toHaveLength(status === 'refused' ? 2 : 3);
+    if (status === 'refused') {
+      expect(result).toMatchObject({ reason: 'locked-target' });
+      expect(arm.engine.encodeStateVector()).toEqual(vector);
+    }
+  }
+}, TIMEOUT);
+
+test('Tab adds no row in a locked control that was moved into another one and the next command works', async () => {
+  const control = (id: number, lock: string, content: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${lock}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const arm = await openCommandEngine([], { bodyXml: paragraph('Before') +
+    control(9, '<w:lock w:val="contentLocked"/>', table([cell('A') + cell('B')])) + control(10, '', paragraph('Holder')) + paragraph('After') });
+  const held = arm.engine.storySegments('body').find((segment) => segment.kind === 'embed' && segment.payload.story === 'body:sdt0');
+  if (held?.kind !== 'embed') throw new Error('Control missing');
+  // Its story keeps the name of the first place.
+  arm.engine.applyRawOps('body:sdt1', [{ op: 'insertEmbed', index: 0, kind: 'blockSdt', payload: held.payload }]);
+  arm.engine.applyRawOps('body', [{ op: 'delete', index: 'Before'.length + 1, len: 1 }]);
+  await inCellOn(arm, 'B');
+  const vector = arm.engine.encodeStateVector();
+  const tab = (direction: 'forward' | 'backward') => execute(arm, tableCommand(arm, 'navigateCell', { direction, extend: false, createLastRow: true }));
+  expect(tab('forward')).toMatchObject({ status: 'refused', reason: 'locked-target' });
+  expect(tab('backward').selection?.focus.story).toBe(cellStory(arm, 'A'));
+  execute(arm, tableCommand(arm, 'selectTableCells', { target: 'row' }));
+  const selected = arm.engine.cellSelection();
+  expect(selected).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 1 } });
+  for (const [kind, side] of [['insertTableRow', 'below'], ['insertTableColumn', 'right']] as const) {
+    expect(execute(arm, tableCommand(arm, kind, { side }))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+    expect(arm.engine.cellSelection()).toEqual(selected);
+  }
+  expect(arm.engine.encodeStateVector()).toEqual(vector);
+}, TIMEOUT);
+
 test('no table command changes a table whose content control locks its contents', async () => {
   const held = (lock: string) => paragraph('Before') + `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>` +
     `${table([cell('A') + cell('B'), cell('C') + cell('D')])}</w:sdtContent></w:sdt>${paragraph('After')}`;

@@ -6,7 +6,8 @@ writes anything (`read_table` is the first read in each table operation). `apply
 that error into a clean `table-unavailable` refusal, which is sound only while no command writes
 the document before its first table operation. This table lists every command kind of
 `DocxCommandPayloads`; `tableCommands.test.ts` fails when a kind has no row or a `table-op` row
-writes first.
+writes first. A table in a content control with locked contents is refused in the same place and in
+the same way, with `locked-target`.
 
 - `none`: reaches no table operation that can refuse.
 - `table-op`: reaches one; `mutates before` must be `no`.

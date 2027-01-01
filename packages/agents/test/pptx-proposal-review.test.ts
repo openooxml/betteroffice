@@ -111,6 +111,7 @@ const lines: Record<PptxProposalEdit['type'], () => [SlideTextChange[], object[]
     [review([{ type: 'formatText', storyId: story, start: 0, end: 15, patch: { bold: true } }]), [{ ...bare, kind: 'changed', after: { paragraphs: [{ runs: [{ text: 'Quarter results', formatting: { bold: true } }] }] } }]],
     [review([{ type: 'formatText', storyId: story, start: 0, end: 7, patch: { italic: true } }]), [{ ...bare, kind: 'changed', after: { paragraphs: [{ runs: [{ text: 'Quarter', formatting: { italic: true } }, { text: ' results' }] }] } }]],
   ],
+  setParagraphBullet: () => [[review([{ type: 'setParagraphBullet', storyId: story, start: 0, end: 1, bullet: { type: 'character', value: '•' } }]), [{ ...bare, kind: 'changed', before: { paragraphs: [{ bullet: null }] }, after: { paragraphs: [{ bullet: expect.stringContaining('•') }] } }]]],
   setParagraphAlignment: () => [[review([{ type: 'setParagraphAlignment', storyId: story, start: 0, end: 1, alignment: 'ctr' }]), [{ ...bare, kind: 'changed', before: { paragraphs: [{ alignment: null }] }, after: { paragraphs: [{ alignment: 'ctr' }] } }]]],
   setStoryParagraphs: () => [[review([{ type: 'setStoryParagraphs', storyId: story, paragraphs: [{ bullet: true, runs: [{ text: 'Quarter results' }] }] }]), [{ ...bare, kind: 'changed', before: { paragraphs: [{ bullet: null }] }, after: { paragraphs: [{ bullet: expect.stringContaining('•') }] } }]]],
   setShapeRect: () => [

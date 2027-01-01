@@ -416,6 +416,7 @@ class Presentation:
         self, slide: int | str, data: bytes, *, content_type: str,
         x: int, y: int, width: int, height: int, name: str | None = None,
     ) -> ShapeEdit: ...
+    def set_paragraph_bullet(self, story_id: str, start: int, end: int, bullet: str) -> TextEdit: ...
     def add_table(
         self, slide: int | str, rows: int, columns: int, *,
         x: int, y: int, width: int, height: int,

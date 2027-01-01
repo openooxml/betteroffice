@@ -724,6 +724,7 @@ fn paragraphs_with_empty_field_results_refuse_changes_and_keep_the_field() {
     let before = session.encode_state_as_update_v1();
     for step in [
         json!({"op": "setParagraphAlignment", "target": range(&stamp, 0, 0), "alignment": "ctr"}),
+        json!({"op": "setParagraphBullet", "target": range(&stamp, 0, 1), "bullet": {"type": "none"}}),
         json!({"op": "insertText", "target": range(&stamp, 2, 2), "at": "end", "text": "C"}),
         json!({"op": "formatText", "target": range(&stamp, 0, 1), "patch": {"bold": true}}),
     ] {
@@ -1151,6 +1152,30 @@ fn overlapping_text_writes_refuse_with_both_step_indices() {
     assert_eq!(story_now.plain_text(), "Q recap\nRevenue\ngrew 😀 fast");
     assert_eq!(story_now.paragraphs[1].alignment.as_deref(), Some("r"));
     assert_eq!(story_now.paragraphs[0].alignment, None);
+}
+
+#[test]
+fn a_batch_numbers_paragraphs_once() {
+    let session = open();
+    let title = story(&read(&session), "Title");
+    let steps = json!([
+        {"op": "setParagraphBullet", "target": range(&title, 0, 20),
+         "bullet": {"type": "autoNumber", "scheme": "arabicPeriod"}},
+    ]);
+    assert!(edit(&session, steps.clone()).unwrap().applied);
+    let numbered = session.story(&title.story_id).unwrap();
+    assert!(
+        numbered.paragraphs[..2]
+            .iter()
+            .all(|paragraph| paragraph.bullet_json.is_some())
+    );
+    assert!(!edit(&session, steps).unwrap().applied);
+    let failure = refused(edit(
+        &session,
+        json!([{"op": "setParagraphBullet", "target": range(&title, 0, 0),
+                "bullet": {"type": "autoNumber", "scheme": "stars"}}]),
+    ));
+    assert_eq!(failure.step_index, Some(0));
 }
 
 #[test]

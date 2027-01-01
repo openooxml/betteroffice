@@ -176,6 +176,16 @@ impl From<EngineError> for JsValue {
                 );
                 value.into()
             }
+            EngineErrorKind::LockedContent => {
+                let value = js_sys::Error::new(&error.message);
+                value.set_name("LockedContentError");
+                let _ = js_sys::Reflect::set(
+                    &value,
+                    &JsValue::from_str("code"),
+                    &JsValue::from_str("locked-target"),
+                );
+                value.into()
+            }
         }
     }
 }
