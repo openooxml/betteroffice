@@ -93,7 +93,6 @@ function Harness({
   coreRef,
   partEdit,
   collaboration,
-  partEdit,
 }: {
   bytes: Uint8Array;
   editorRef: RefObject<PagedEditorRef | null>;
@@ -101,7 +100,6 @@ function Harness({
   coreRef: { current: YrsCoreSession | null };
   partEdit?: PartEdit;
   collaboration?: DocxEditorCollaborationOptions;
-  partEdit?: PartEdit;
 }) {
   const [host, setHost] = useState<Document | null>(null);
   const core = useYrsCoreSession(true, host, null, bytes, 0, collaboration, {
@@ -116,7 +114,6 @@ function Harness({
       commandBridgeRef={bridgeRef}
       partEdit={partEdit}
       collaboration={collaboration}
-      partEdit={partEdit}
       measurementFontProvider={{ resolve: () => () => Promise.resolve(fontBytes) }}
     />
   );

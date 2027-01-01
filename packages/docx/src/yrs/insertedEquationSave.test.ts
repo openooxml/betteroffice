@@ -26,7 +26,7 @@ async function opened(bytes: Uint8Array, shared: boolean, from?: ResidentEngineS
   return { session, save };
 }
 /** The equations of a saved file, in order. */
-const equations = (bytes: Uint8Array) =>
+const equations = (bytes: Uint8Array): string[] =>
   new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']).match(/<m:oMathPara[ >].*?<\/m:oMathPara>|<m:oMath[ >].*?<\/m:oMath>/gs) ?? [];
 
 /** Where an equation is put: the body of the file, the story, the letters it takes the place of, and the equations there were. */
