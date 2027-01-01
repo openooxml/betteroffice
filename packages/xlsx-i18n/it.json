@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Impossibile aprire questa cartella di lavoro",
     "openErrorDescription": "Il file potrebbe essere danneggiato o usa qualcosa che questo editor non è ancora in grado di leggere.",
+    "joinError": "Impossibile unirsi alla cartella di lavoro condivisa",
+    "joinErrorDescription": "Il file in sé è integro, ma non è stato possibile caricare le modifiche degli altri. Chiedi a uno di loro di inviarti una copia.",
     "stoppedError": "Si è verificato un problema nell'editor",
     "stoppedErrorDescription": "Riapri la cartella di lavoro per continuare a modificarla.",
     "recoveryDescription": "Modifica non disponibile. Scarica la cartella di lavoro recuperata per mantenere le modifiche.",

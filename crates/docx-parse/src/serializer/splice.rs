@@ -837,12 +837,25 @@ fn marker_counts(xml: &str) -> Option<BTreeMap<(String, String), isize>> {
 }
 
 /// Whether the table `written` holds every bookmark and comment marker of the one in the model,
-/// and none more often than that one and the source do.
-pub(super) fn holds_markers(source: &str, written: &str, model: &str) -> Option<bool> {
+/// and none more often than that one and the source do. Of the comments `loose`, whose end stands
+/// between two paragraphs, the end and the reference may be missing: the model moved them in.
+pub(super) fn holds_markers(
+    source: &str,
+    written: &str,
+    model: &str,
+    loose: Option<&BTreeSet<String>>,
+) -> Option<bool> {
     let [source, written, model] = [source, written, model].map(marker_counts);
     let (source, written, model) = (source?, written?, model?);
     let count = |markers: &BTreeMap<_, isize>, marker| markers.get(marker).copied().unwrap_or(0);
-    let held = (model.iter()).all(|(marker, wanted)| count(&written, marker) >= *wanted);
+    let moved = |(name, id): &(String, String)| {
+        matches!(name.as_str(), "w:commentRangeEnd" | "w:commentReference")
+            && loose.is_some_and(|loose| loose.contains(id))
+    };
+    let held = (model.iter()).all(|(marker, wanted)| {
+        let kept = count(&written, marker);
+        kept >= *wanted || moved(marker) && kept >= count(&source, marker)
+    });
     let single = (written.iter())
         .all(|(marker, held)| *held <= count(&source, marker).max(count(&model, marker)));
     Some(held && single)
@@ -3918,6 +3931,52 @@ fn keeps_unusual_spots(
         )
 }
 
+/// Whether beside a table written anew a line may keep what was deleted from it, or markup of a
+/// line that went. Where that can be, the part is written whole.
+fn lines_keep_lost(
+    source: &str,
+    spans: &BTreeMap<u32, Range<usize>>,
+    written: &HashMap<u32, String>,
+    [changed, removed]: [&BTreeSet<u32>; 2],
+    inserted: &[(S13SpliceAnchor, &str)],
+) -> bool {
+    let was = |ordinal| &source[Range::clone(&spans[ordinal])];
+    let unread = |xml: &str| xml.contains("<w:smartTag") || xml.contains("<w:customXml");
+    changed.iter().chain(removed).any(|at| holds_break(was(at)))
+        || (changed.iter().filter_map(|at| written.get(at))).any(|xml| holds_break(xml))
+        || inserted.iter().any(|(_, xml)| holds_break(xml))
+        || !removed.is_empty() && changed.iter().any(|at| unread(was(at)))
+}
+
+/// Whether the model writes the bookmark and comment marks that stand between the paragraphs of
+/// `source`, and no others there.
+fn marks_agree_between(
+    source: &str,
+    serialized: &str,
+    spans: &BTreeMap<u32, Range<usize>>,
+    written: &HashMap<u32, String>,
+    inserted: &[(S13SpliceAnchor, &str)],
+) -> Option<bool> {
+    let mut outside_source = marker_counts(source)?;
+    let mut outside_written = marker_counts(serialized)?;
+    let mut end = 0;
+    for (ordinal, span) in spans {
+        ooxml_opc::progress::tick();
+        if span.start < end {
+            return None;
+        }
+        end = span.end;
+        subtract(&mut outside_source, marker_counts(&source[span.clone()])?);
+        if let Some(xml) = written.get(ordinal) {
+            subtract(&mut outside_written, marker_counts(xml)?);
+        }
+    }
+    for (_, xml) in inserted {
+        subtract(&mut outside_written, marker_counts(xml)?);
+    }
+    Some(outside_source == outside_written)
+}
+
 fn splice_story_part_inner(
     source: &str,
     serialized: &str,
@@ -3985,45 +4044,12 @@ fn splice_story_part_inner(
             .filter(|occurrence| occurrence.ordinal == ordinal)?;
         spans.insert(ordinal, paragraph_span(source, occurrence)?);
     }
-    // Beside a table written anew a line may keep what was deleted from it, or markup of a line
-    // that went. Where that can be, the part is written whole.
     let anew = part.table_patches.iter().any(|table| table.whole);
     let whole = anew || !super::table_splice::only_rows_change(&tables);
-    if whole {
-        let was = |ordinal| &source[Range::clone(&spans[ordinal])];
-        let unread = |xml: &str| xml.contains("<w:smartTag") || xml.contains("<w:customXml");
-        if changed
-            .iter()
-            .chain(&removed)
-            .any(|at| holds_break(was(at)))
-            || changed
-                .iter()
-                .filter_map(|at| written.get(at))
-                .any(|xml| holds_break(xml))
-            || inserted.iter().any(|(_, xml)| holds_break(xml))
-            || !removed.is_empty() && changed.iter().any(|at| unread(was(at)))
-        {
-            return None;
-        }
+    if whole && lines_keep_lost(source, &spans, written, [&changed, &removed], &inserted) {
+        return None;
     }
-    let mut outside_source = marker_counts(source)?;
-    let mut outside_written = marker_counts(serialized)?;
-    let mut end = 0;
-    for (ordinal, span) in &spans {
-        ooxml_opc::progress::tick();
-        if span.start < end {
-            return None;
-        }
-        end = span.end;
-        subtract(&mut outside_source, marker_counts(&source[span.clone()])?);
-        if let Some(xml) = written.get(ordinal) {
-            subtract(&mut outside_written, marker_counts(xml)?);
-        }
-    }
-    for (_, xml) in &inserted {
-        subtract(&mut outside_written, marker_counts(xml)?);
-    }
-    if outside_source != outside_written {
+    if !marks_agree_between(source, serialized, &spans, written, &inserted)? {
         return None;
     }
     let mut replaced = BTreeSet::new();
@@ -4307,8 +4333,13 @@ fn splice_story_part_inner(
     };
     let beside_lines = tables.permissions_beside_lines();
     let merged = tables.merged_rows();
-    let tables =
-        super::table_splice::patch_tables(&tables, &rendered, &removed, beside_lines.as_ref())?;
+    let tables = super::table_splice::patch_tables(
+        &tables,
+        &rendered,
+        &removed,
+        beside_lines.as_ref(),
+        None,
+    )?;
     if !rows.inserted.is_disjoint(&tables.inserted) {
         return None;
     }
@@ -4929,7 +4960,6 @@ pub(crate) fn splice_source_direct(
 ) -> Option<String> {
     if recorded.conflict
         || !part.replaced.is_empty()
-        || !part.table_patches.is_empty()
         || recorded.written.len() != part.paragraphs.len()
         || part
             .paragraphs
@@ -5009,21 +5039,47 @@ pub(crate) fn splice_source_direct(
             .get(ordinal)
             .is_some_and(|parent| PARENTS.contains(parent))
     };
-    if removed.iter().any(|ordinal| !in_story(ordinal)) {
-        return None;
+    let tables = ChangedTables::read(source, serialized, recorded, &part.table_patches)?;
+    let rows = row_edits(
+        source,
+        serialized,
+        recorded,
+        &inserted,
+        &removed,
+        &tables.spans(),
+    )?;
+    let restructured = !part.table_patches.is_empty() || !rows.edits.is_empty();
+    let (mut anew, mut loose) = (false, BTreeSet::new());
+    if restructured {
+        // Any other reason to refuse a changed table alone holds here as well, and which words a
+        // passage only some may edit holds beside a changed row is not known.
+        anew = part.table_patches.iter().any(|table| table.whole)
+            || !super::table_splice::only_rows_change(&tables);
+        let written = &recorded.written;
+        if marks_agree_between(source, serialized, &spans, written, &inserted)?
+            || anew && lines_keep_lost(source, &spans, written, [&changed, &removed], &inserted)
+            || super::permissions::has_markers(source)
+        {
+            return None;
+        }
+        loose = loose_comment_ends(source, &spans)?;
     }
+    let cells = super::table_splice::restructured(&tables);
     for ordinal in &removed {
-        if layout.parents.get(ordinal).copied() == Some("w:tc")
+        if rows.removed.contains(ordinal) || cells.holds(*ordinal) {
+            continue;
+        }
+        if !in_story(ordinal)
+            || layout.parents.get(ordinal).copied() == Some("w:tc")
             || !simple(&source[spans[ordinal].clone()])?
         {
             return None;
         }
     }
-    let rows = row_edits(source, serialized, recorded, &inserted, &removed, &[])?;
-    if !rows.edits.is_empty() {
-        return None;
-    }
-    for (anchor, xml) in &inserted {
+    for (at, (anchor, xml)) in inserted.iter().enumerate() {
+        if rows.inserted.contains(&at) || cells.inserted.contains(&at) {
+            continue;
+        }
         let ordinal = anchor.ordinal();
         if !in_story(&ordinal) || !simple(xml)? {
             return None;
@@ -5077,12 +5133,13 @@ pub(crate) fn splice_source_direct(
     let occurrences = paragraph_occurrences(&source)?;
     let span = |ordinal: u32| paragraph_span(&source, occurrences.get(ordinal as usize)?);
     let format_only: BTreeSet<u32> = part.format_only.iter().copied().collect();
-    let mut edits: Vec<(Range<usize>, u8, String)> = Vec::new();
+    let mut edited: Vec<(u32, String)> = Vec::new();
     for &ordinal in &changed {
         let candidate = patched[&ordinal].as_str();
         let xml = if format_only.contains(&ordinal) {
             match format_edit(&source[span(ordinal)?], candidate) {
                 Ok(xml) => xml,
+                Err(_) if anew => return None,
                 Err(dropped) => {
                     replace_reasons.push(kept_reason(ordinal, &dropped));
                     continue;
@@ -5100,25 +5157,62 @@ pub(crate) fn splice_source_direct(
         } else {
             xml.into_owned()
         };
-        edits.push((span(ordinal)?, 2, xml));
+        edited.push((ordinal, xml));
     }
-    for &ordinal in &removed {
-        edits.push((span(ordinal)?, 2, String::new()));
-    }
-    let offsets = insertion_offsets(
+    // A new prefix or paragraph ID moves the tables in the source.
+    let tables = ChangedTables::read(&source, serialized, recorded, &part.table_patches)?;
+    let rows = row_edits(
         &source,
         serialized,
         recorded,
         &inserted,
-        &BTreeSet::new(),
-        None,
+        &removed,
+        &tables.spans(),
     )?;
-    for ((anchor, xml), at) in inserted.iter().zip(offsets) {
+    let mut rendered = BTreeMap::new();
+    if !part.table_patches.is_empty() {
+        for &ordinal in recorded.written.keys() {
+            rendered.insert(ordinal, source[span(ordinal)?].to_owned());
+        }
+        rendered.extend(edited.iter().cloned());
+    }
+    let tables =
+        super::table_splice::patch_tables(&tables, &rendered, &removed, None, Some(&loose))?;
+    if !rows.inserted.is_disjoint(&tables.inserted) {
+        return None;
+    }
+    let rewritten = rows.edits.into_iter();
+    let rewritten = rewritten.map(|(range, rank, xml)| (range, rank, xml.to_owned()));
+    let mut edits: Vec<(Range<usize>, u8, String)> = rewritten.chain(tables.edits).collect();
+    for (_, _, xml) in &edits {
+        if !root_binds(&source, serialized, &required_prefixes(xml)?, false)? {
+            return None;
+        }
+    }
+    for (ordinal, xml) in edited {
+        if !tables.paragraphs.contains(&ordinal) {
+            edits.push((span(ordinal)?, 2, xml));
+        }
+    }
+    for &ordinal in &removed {
+        if !rows.removed.contains(&ordinal) && !tables.paragraphs.contains(&ordinal) {
+            edits.push((span(ordinal)?, 2, String::new()));
+        }
+    }
+    let structural = rows.inserted.union(&tables.inserted).copied().collect();
+    let offsets = insertion_offsets(&source, serialized, recorded, &inserted, &structural, None)?;
+    for (index, ((anchor, xml), at)) in inserted.iter().zip(offsets).enumerate() {
+        if structural.contains(&index) {
+            continue;
+        }
         let at = at?;
         let rank = u8::from(matches!(anchor, S13SpliceAnchor::Before(_)));
         edits.push((at..at, rank, (*xml).to_owned()));
     }
     admit_fragment_namespaces(&source, serialized, &edits)?;
+    if restructured {
+        keep_paragraph_sections(&source, serialized, recorded, &mut edits);
+    }
     let edits = edits
         .iter()
         .map(|(range, rank, xml)| (range.clone(), *rank, xml.as_str()))
@@ -5127,7 +5221,62 @@ pub(crate) fn splice_source_direct(
     if !unique_ranges(&source, fragments.iter().copied())? {
         return None;
     }
-    Some(fragments.concat())
+    let written = fragments.concat();
+    if restructured {
+        let moved = !recorded.moved_field_ends.is_empty();
+        if moved && !keeps_field_characters(&source, &written)
+            || !holds_marks(&source, serialized, &written)?
+        {
+            return None;
+        }
+    }
+    replace_reasons.extend(tables.reasons);
+    Some(written)
+}
+
+/// The comments whose end stands between two of the paragraphs `spans` of `source`, by ID.
+fn loose_comment_ends(
+    source: &str,
+    spans: &BTreeMap<u32, Range<usize>>,
+) -> Option<BTreeSet<String>> {
+    let mut outside = marker_counts(source)?;
+    for span in spans.values() {
+        subtract(&mut outside, marker_counts(&source[span.clone()])?);
+    }
+    let ends = (outside.into_keys()).filter(|(name, _)| name == "w:commentRangeEnd");
+    Some(ends.map(|(_, id)| id).collect())
+}
+
+/// Whether `written` holds every bookmark and comment marker of the model's part `serialized`,
+/// none more often than that one or the `source` does, and of each comment all the marks it had:
+/// only the whole write finds a reference a new place. A comment the model no longer has leaves
+/// none.
+fn holds_marks(source: &str, serialized: &str, written: &str) -> Option<bool> {
+    let [own, model, held] = [source, serialized, written].map(marker_counts);
+    let (own, model, held) = (own?, model?, held?);
+    let count = |markers: &BTreeMap<_, isize>, marker: &(String, String)| {
+        markers.get(marker).copied().unwrap_or(0)
+    };
+    let whole = model.keys().all(|marker| count(&held, marker) > 0);
+    let single =
+        (held.iter()).all(|(marker, held)| *held <= count(&own, marker).max(count(&model, marker)));
+    let has = |markers: &BTreeMap<_, isize>, name: &str, id: &String| {
+        count(markers, &(name.to_owned(), id.clone())) > 0
+    };
+    const MARKS: [&str; 3] = [
+        "w:commentReference",
+        "w:commentRangeStart",
+        "w:commentRangeEnd",
+    ];
+    let mut comments = (held.keys()).filter(|(name, _)| MARKS.contains(&name.as_str()));
+    let kept = comments.all(|(_, id)| {
+        let stays = has(&model, MARKS[0], id) || !has(&own, MARKS[0], id);
+        stays
+            && MARKS
+                .iter()
+                .all(|name| !has(&own, name, id) || has(&held, name, id))
+    });
+    Some(whole && single && kept)
 }
 
 #[cfg(test)]

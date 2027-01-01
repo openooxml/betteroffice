@@ -889,6 +889,200 @@
         "total": 68,
         "nextOffset": null
       }
+    },
+    {
+      "method": "edit",
+      "with": [
+        {
+          "version": {
+            "$": "/0/version"
+          },
+          "edits": [
+            {
+              "op": "add_comment",
+              "slide": "slide:0:256",
+              "author": "Cleo Park",
+              "initials": "CP",
+              "text": "Brand new.",
+              "date": "2026-02-01T09:00:00Z",
+              "position": {
+                "x": 10.5,
+                "y": 20
+              }
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "applied": true,
+        "version": "…7",
+        "results": [
+          {
+            "index": 0,
+            "op": "add_comment",
+            "changed": true,
+            "comment": "…8",
+            "parentId": null,
+            "slideId": "slide:0:256",
+            "resolved": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "comments",
+          "limit": 100
+        }
+      ],
+      "answer": {
+        "version": "…7",
+        "flavor": "modern",
+        "items": [
+          {
+            "id": "…2",
+            "ref": "comment:0:{62A8A96D-E5A8-4BFC-B993-A6EAE3907CAD}",
+            "story": "comments",
+            "author": "Mary Smith",
+            "initials": "MS",
+            "date": "2024-12-30T20:26:06.503Z",
+            "parentId": null,
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.9720472440944882,
+              "y": -0.5345669291338583
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "Needs a source.\nEmoji 😀\nSecond paragraph.",
+            "start": 0,
+            "end": 42,
+            "length": 42,
+            "nextStart": null
+          },
+          {
+            "id": "…3",
+            "ref": "comment:2:{0A1B2C3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}",
+            "story": "comments",
+            "author": "Mary Smith",
+            "initials": "MS",
+            "date": "2024-12-30T20:29:00.000",
+            "parentId": "comment:0:{62A8A96D-E5A8-4BFC-B993-A6EAE3907CAD}",
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.9720472440944882,
+              "y": -0.5345669291338583
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "Second reply, earlier timestamp.",
+            "start": 0,
+            "end": 32,
+            "length": 32,
+            "nextStart": null
+          },
+          {
+            "id": "…4",
+            "ref": "comment:1:{9F5B1E2C-4A7D-4E93-9B1A-2C3D4E5F6A7B}",
+            "story": "comments",
+            "author": "José Ñandú",
+            "initials": "JÑ",
+            "date": "2024-12-30T20:31:12.117",
+            "parentId": "comment:0:{62A8A96D-E5A8-4BFC-B993-A6EAE3907CAD}",
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.9720472440944882,
+              "y": -0.5345669291338583
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "First reply 😀",
+            "start": 0,
+            "end": 14,
+            "length": 14,
+            "nextStart": null
+          },
+          {
+            "id": "…5",
+            "ref": "comment:3:{11111111-2222-4333-8444-555555555555}",
+            "story": "comments",
+            "author": "José Ñandú",
+            "initials": "JÑ",
+            "date": "2025-01-15T09:00:00.000",
+            "parentId": null,
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.007874015748031496,
+              "y": 0.015748031496062992
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "Anchored to the title — café & <b>",
+            "start": 0,
+            "end": 34,
+            "length": 34,
+            "nextStart": null
+          },
+          {
+            "id": "…6",
+            "ref": "comment:4:{66666666-7777-4888-8999-AAAAAAAAAAAA}",
+            "story": "comments",
+            "author": "Mary Smith",
+            "initials": "MS",
+            "date": "2025-02-01T00:00:00.000",
+            "parentId": null,
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.003937007874015748,
+              "y": 0.004724409448818898
+            },
+            "slideId": "slide:1:257",
+            "slide": 2,
+            "editable": false,
+            "text": "Slide two comment.",
+            "start": 0,
+            "end": 18,
+            "length": 18,
+            "nextStart": null
+          },
+          {
+            "id": "…8",
+            "ref": "…8",
+            "story": "comments",
+            "author": "Cleo Park",
+            "initials": "CP",
+            "date": "2026-02-01T09:00:00Z",
+            "parentId": null,
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 10.5,
+              "y": 20
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "Brand new.",
+            "start": 0,
+            "end": 10,
+            "length": 10,
+            "nextStart": null
+          }
+        ],
+        "total": 6,
+        "nextOffset": null
+      }
     }
   ]
 }

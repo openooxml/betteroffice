@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::paragraph_identity::{ParagraphOccurrence, Tag, attribute, tags, unescaped};
-use crate::serializer::paragraph_ids::{S13StayedUnits, S13WrittenParagraph};
+use crate::serializer::paragraph_ids::{S13StayedRun, S13StayedUnits, S13WrittenParagraph};
 use crate::serializer::splice::paragraph_span;
 
 use super::{CHANGES, DRAWN, holds_change, holds_lone_mark, holds_passage};
@@ -255,9 +255,9 @@ fn put_back(
         Paragraph::new(source, &source_tags)?.left_out(fields, stayed.alone(), passage)?;
     let spans: Vec<_> = left_out.iter().map(|gone| gone.span.clone()).collect();
     let line = Line::new(source, &source_tags, &spans)?;
-    let counted = |run: &crate::serializer::paragraph_ids::S13StayedRun| {
-        let line = lines.get(&run.paragraph);
-        line.is_some_and(|line| line.width == run.width)
+    let counted = |run: &S13StayedRun| {
+        let written = lines.get(&run.paragraph);
+        written.is_some_and(|written| written.width == run.width && line.reads_as(written, run))
     };
     if line.width != stayed.width || !stayed.runs.iter().all(counted) {
         return None;
@@ -847,6 +847,21 @@ impl Piece {
 }
 
 impl<'t, 'a> Line<'t, 'a> {
+    /// Whether the letters of `run` stand in `written`, where it has no ID to know it by.
+    fn reads_as(&self, written: &Self, run: &S13StayedRun) -> bool {
+        let letter = |line: &Self, unit: u32| {
+            let piece = &line.pieces[line.starts.binary_search(&unit).ok()?];
+            let text = &line.paragraph.xml[piece.span.clone()];
+            (!text.starts_with(['<', '&'])).then_some(text)
+        };
+        let same = |at: u32| {
+            let pair = letter(self, run.from + at).zip(letter(written, run.at + at));
+            pair.is_none_or(|(was, now)| was == now)
+        };
+        written.paragraph.value(0, "w14:paraId").is_some()
+            || (0..run.to.saturating_sub(run.from)).all(same)
+    }
+
     pub(in crate::serializer) fn new(
         xml: &'a str,
         tags: &'t [Tag<'a>],
@@ -1744,7 +1759,6 @@ impl Cut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serializer::paragraph_ids::S13StayedRun;
     use S13WrittenParagraph::{Inserted, Source};
 
     const FIELD: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF a </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;

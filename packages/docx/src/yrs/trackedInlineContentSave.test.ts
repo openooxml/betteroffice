@@ -1944,7 +1944,7 @@ describe('what a document others can have open leaves out of a tracked change', 
     });
 
     for (const named of [true, false]) {
-      it(`${named ? 'stays in the file' : 'leaves the edits in the file'} ${way}, and beside a line somebody made bold, ${named ? 'with' : 'without'} paragraph IDs`, async () => {
+      it(`stays in the file ${way}, and beside a line somebody made bold, ${named ? 'with' : 'without'} paragraph IDs`, async () => {
         const line = LINES['a field in an insertion'];
         const xml = `${paragraph(line)}<w:p w14:paraId="1A2B3C04">${t('Bold')}${line}</w:p>${outer}<w:p w14:paraId="1A2B3C03">${t('Next')}</w:p>`;
         const session = await opened(docx(named ? xml : xml.replace(/ w14:(?:paraId|textId)="[^"]*"/g, '')));
@@ -1952,9 +1952,9 @@ describe('what a document others can have open leaves out of a tracked change', 
         session.formatRange({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 4 } }, { bold: true });
         act(session);
         const plan = session.paragraphSavePlan() as Plan;
-        expect(plan.touchedParts?.[0]?.unedited?.length ?? 0).toBe(named ? 1 : 0);
+        expect(plan.touchedParts?.[0]?.unedited?.length ?? 0).toBe(1);
         const saved = await documentOf(session);
-        if (named || byLines(session)) expect(saved).toContain(`${t('Head')}${line}${t(' tail')}`);
+        expect(saved).toContain(`${t('Head')}${line}${t(' tail')}`);
         expect(saved).toMatch(/<w:b\/>.{0,80}Bold/);
         if (outer) expect(saved).toMatch(/<w:jc w:val="center"\/>/);
         else expect(count(saved, /<w:tbl>/g)).toBe(1);

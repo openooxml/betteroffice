@@ -22,7 +22,7 @@ impl PptxAgentPresentation {
         let date = docx_edit::compare::normalize_date(date)
             .map_err(|message| DocumentToolError::new("INVALID_ARGUMENT", message))?;
         let author = self.proposals.get(id)?.value.author.clone();
-        let initials = self.initials(&author, "")?;
+        let initials = self.initials(&author, "", None)?;
         self.accept_by(id, |deck, engine| {
             let before = deck.snapshot()?;
             let accepted = deck.accept_proposal_commented(engine, |changes, after| {
@@ -33,9 +33,15 @@ impl PptxAgentPresentation {
     }
 
     /// The initials for a comment of `author` in the thread that `first` starts, or in a new one.
-    /// A deck knows its authors by name and initials: they are those the author has in the thread,
-    /// else in the deck, else made from the name, but never those of an account with that name.
-    pub(super) fn initials(&self, author: &str, first: &str) -> Result<String> {
+    /// A deck knows its authors by name and initials: they are `asked`, else those the author has
+    /// in the thread, else in the deck, else made from the name, but never those of an account with
+    /// that name.
+    pub(super) fn initials(
+        &self,
+        author: &str,
+        first: &str,
+        asked: Option<&str>,
+    ) -> Result<String> {
         let comments = self.presentation.comments()?;
         let package = self.presentation.package();
         let (listed, older) = (&package.comment_authors, older_accounts(package));
@@ -50,17 +56,14 @@ impl PptxAgentPresentation {
         let in_thread = own
             .clone()
             .filter(|one| one.id == first || one.parent_id.as_deref() == Some(first));
-        let found = (in_thread.map(|one| &one.initials))
-            .chain(
-                listed
-                    .iter()
-                    .filter(|one| one.name == author)
-                    .map(|one| &one.initials),
-            )
-            .chain(own.map(|one| &one.initials))
+        let in_deck = listed.iter().filter(|one| one.name == author);
+        let found = (asked.into_iter())
+            .chain(in_thread.map(|one| &*one.initials))
+            .chain(in_deck.map(|one| &*one.initials))
+            .chain(own.map(|one| &*one.initials))
             .find(|initials| !account(initials));
         if let Some(found) = found {
-            return Ok(found.clone());
+            return Ok(found.to_owned());
         }
         let name = made(author);
         let numbered = (2..).map(|number| format!("{name}{number}"));

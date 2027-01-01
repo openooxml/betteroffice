@@ -4,7 +4,7 @@
 
 use betteroffice_agents::{
     CheckRequest, CommentOptions, DocumentToolError, DryRunRequest, GrepOptions, ReadFrom,
-    ReadOptions, RenderAround, RenderChange, RenderLabeled, XlsxAgentWorkbook,
+    ReadOptions, RenderAround, RenderChange, RenderLabeled, VerifyOptions, XlsxAgentWorkbook,
 };
 use betteroffice_agents::{
     docx, docx_schemas, open_docx, open_pptx, open_xlsx, pptx, pptx_schemas, read_request, xlsx,
@@ -189,6 +189,10 @@ fn the_examples_for_word_work() {
     );
     each(schemas, "comments", |options: CommentOptions| {
         assert_eq!(file.comments(&options).unwrap().total, 0);
+    });
+    each(schemas, "verify", |options: VerifyOptions| {
+        let report = file.verify(None, &options).unwrap();
+        assert_eq!(report.parts.is_some(), options.structure != Some(false));
     });
     each(schemas, "outline", |options: docx::OutlineOptions| {
         file.outline(&options).unwrap();
@@ -420,6 +424,11 @@ fn the_examples_for_powerpoint_work() {
     );
     each(schemas, "comments", |options: CommentOptions| {
         assert_eq!(file.comments(&options).unwrap().total, 0);
+    });
+    each(schemas, "addComment", |request: pptx::NewComment| {
+        let mut file = open_pptx(&deck()).unwrap();
+        file.add_comment(&request).unwrap();
+        assert_eq!(file.comments(&Default::default()).unwrap().total, 1);
     });
     each(schemas, "outline", |options: pptx::OutlineOptions| {
         file.outline(&options).unwrap();

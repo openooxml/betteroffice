@@ -1059,7 +1059,7 @@
           "export": true,
           "batchEdits": true,
           "formatting": true,
-          "structure": true,
+          "structure": "…",
           "sort": true,
           "attachment": "WorkbookHandle, including an editor edit peer"
         },
@@ -1201,6 +1201,32 @@
           ],
           "total": 3
         }
+      }
+    },
+    {
+      "method": "verify",
+      "with": [],
+      "answer": {
+        "reopened": true,
+        "bytes": "…",
+        "checks": [
+          "save",
+          "reopen"
+        ],
+        "unchecked": [
+          "visual fidelity",
+          "semantic correctness",
+          "formula correctness"
+        ]
+      }
+    },
+    {
+      "method": "verify",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_PROPOSAL"
       }
     }
   ]

@@ -11,6 +11,7 @@ import type { createStyleResolver } from '@betteroffice/docx/styles';
 import type { ColorValue, Document, Theme } from '@betteroffice/docx/types/document';
 import { resolveParagraphStyleOptions } from '@betteroffice/docx/utils/stylePreview';
 import {
+  isLockedContentRefusal,
   shapeRefusal,
   sameYrsSelection,
   type YrsChangeTarget,
@@ -730,6 +731,7 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
             }
             return executed(editor?.command({ type: 'insertShape', shape: args as DocxCommandArgs['insertShape'] }) ?? false);
           } catch (error) {
+            if (isLockedContentRefusal(error)) return executed(false);
             const message = shapeRefusal(error);
             if (message === null) throw error;
             return { ok: false, failure: { code: 'invalid-arguments', message } };

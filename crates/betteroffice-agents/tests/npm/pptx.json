@@ -2352,6 +2352,31 @@
       "answer": {
         "refused": "INVALID_ARGUMENT"
       }
+    },
+    {
+      "method": "verify",
+      "with": [],
+      "answer": {
+        "reopened": true,
+        "bytes": "…",
+        "checks": [
+          "save",
+          "reopen"
+        ],
+        "unchecked": [
+          "visual fidelity",
+          "semantic correctness"
+        ]
+      }
+    },
+    {
+      "method": "verify",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_PROPOSAL"
+      }
     }
   ]
 }

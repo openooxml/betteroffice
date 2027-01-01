@@ -678,6 +678,9 @@ describe('editor command binding', () => {
     editor.bridge.command = () => { throw message; };
     expect(await editor.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
     expect(await editor.store.execute('setShape', { wrap: 'square' })).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+    editor.bridge.command = () => { throw Object.assign(new Error('locked'), { code: 'locked-target' }); };
+    expect(code(await editor.store.execute('insertShape', shape))).toBe('noop');
+    expect(code(await editor.store.execute('setShape', { id: '4', width: 9525 }))).toBe('noop');
   });
 
   test('replace finds its target again after preceding input and refuses a moved one', async () => {

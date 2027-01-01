@@ -127,7 +127,12 @@ const UNTRACKED_ORIGIN: &str = "xlsx:untracked";
 const MAX_SAFE_CLIENT_ID: u64 = (1_u64 << 53) - 1;
 const MAX_SAFE_CLOCK: u32 = i32::MAX as u32;
 const MAX_UPDATE_BLOCKS: usize = 1_000_000;
+/// Values an update may hold beyond one for each [`UPDATE_BYTES_PER_VALUE`] bytes of it, so that
+/// what is small to send is not large to keep.
 const MAX_UPDATE_VALUES: usize = 1_000_000;
+/// Cells take more bytes for each value. Styled rows and merged areas may take less and then count
+/// on the first [`MAX_UPDATE_VALUES`].
+const UPDATE_BYTES_PER_VALUE: usize = 3;
 const MAX_UPDATE_DELETE_RANGES: usize = 1_000_000;
 /// upper bound on one encoded cell format. the canonical form of any format a
 /// workbook can hold is three orders of magnitude smaller.
@@ -2455,6 +2460,7 @@ impl WorkbookAuthority {
         {
             return false;
         }
+        drop(incoming);
         let seeds = self.seed_clients(&known);
         let doc = Doc::with_client_id(self.client_id());
         if hydrate_doc(&doc, update).is_err() {
@@ -2572,6 +2578,7 @@ impl WorkbookAuthority {
         let known = staged_doc.transact().state_vector();
         let (held_back, applied_deletes) = match hold_back_unreachable_v1(bytes, &layout, &known) {
             Some(reachable) => {
+                drop(incoming);
                 let reachable =
                     decode_local_update_v1(&reachable).map_err(AuthorityError::InvalidUpdate)?;
                 (true, apply_remote(&staged_doc, reachable)?)
@@ -2586,7 +2593,6 @@ impl WorkbookAuthority {
         {
             return Err(AuthorityError::InvalidState(error));
         }
-        let after = staged.encode_state_as_update_v1();
         let integrated = staged.doc.transact().encode_diff_v1(&before_vector);
         let after_vector = staged.doc.transact().state_vector();
         let state_vector_entries = after_vector.len();
@@ -2605,13 +2611,17 @@ impl WorkbookAuthority {
                 };
                 if effective {
                     let dormant_names = staged.dormant_defined_names(&structure.sheet_keys)?;
+                    let state = staged
+                        .doc
+                        .transact()
+                        .encode_diff_v1(&StateVector::default());
                     return Ok(StagedUpdate {
                         commit_update: integrated.clone(),
                         dormant_names,
                         effective: true,
                         model,
                         pending: true,
-                        state_bytes: after.len(),
+                        state_bytes: state.len(),
                         state_vector_entries,
                         structure,
                         update: integrated,
@@ -2636,6 +2646,7 @@ impl WorkbookAuthority {
                 update: Update::EMPTY_V1.to_vec(),
             });
         }
+        let state_bytes = staged.encode_state_as_update_v1().len();
         let (model, structure) = staged
             .strict_materialize()
             .map_err(AuthorityError::InvalidState)?;
@@ -2652,7 +2663,7 @@ impl WorkbookAuthority {
             effective,
             model,
             pending,
-            state_bytes: after.len(),
+            state_bytes,
             state_vector_entries,
             structure,
             update: integrated,
@@ -4543,6 +4554,7 @@ fn decode_update_layout_v1(bytes: &[u8], local: bool) -> Result<(Update, UpdateL
     if local {
         decoder.max_blocks = bytes.len();
         decoder.max_values = bytes.len();
+        decoder.max_map_entries = bytes.len();
         decoder.max_delete_ranges = bytes.len();
     }
     decoder.layout = Some(UpdateLayout::default());
@@ -4555,6 +4567,7 @@ fn decode_local_update_v1(bytes: &[u8]) -> Result<Update, String> {
     let mut decoder = CheckedDecoderV1::new_update(bytes);
     decoder.max_blocks = bytes.len();
     decoder.max_values = bytes.len();
+    decoder.max_map_entries = bytes.len();
     decoder.max_delete_ranges = bytes.len();
     decode_checked_update(&mut decoder)
 }
@@ -4637,6 +4650,8 @@ struct CheckedDecoderV1<'a> {
     layout: Option<UpdateLayout>,
     max_blocks: usize,
     max_values: usize,
+    /// Maps and their entries: each costs many times its bytes, and no workbook content is one.
+    max_map_entries: usize,
     max_delete_ranges: usize,
     clock: Option<u32>,
     delete_clock: Option<u32>,
@@ -4650,6 +4665,7 @@ struct CheckedDecoderV1<'a> {
     any_block_len: u32,
     declared_any_items: usize,
     decoded_any_values: usize,
+    decoded_map_entries: usize,
     delete_clients_remaining: u32,
     delete_ranges_remaining: u32,
     total_delete_ranges: usize,
@@ -4663,7 +4679,8 @@ impl<'a> CheckedDecoderV1<'a> {
             remaining: bytes.len(),
             layout: None,
             max_blocks: MAX_UPDATE_BLOCKS,
-            max_values: MAX_UPDATE_VALUES,
+            max_values: MAX_UPDATE_VALUES + bytes.len() / UPDATE_BYTES_PER_VALUE,
+            max_map_entries: MAX_UPDATE_VALUES,
             max_delete_ranges: MAX_UPDATE_DELETE_RANGES,
             clock: None,
             delete_clock: None,
@@ -4677,6 +4694,7 @@ impl<'a> CheckedDecoderV1<'a> {
             any_block_len: 0,
             declared_any_items: 0,
             decoded_any_values: 0,
+            decoded_map_entries: 0,
             delete_clients_remaining: 0,
             delete_ranges_remaining: 0,
             total_delete_ranges: 0,
@@ -4954,10 +4972,12 @@ impl<'a> CheckedDecoderV1<'a> {
             119 => Any::String(Arc::from(self.read_string()?)),
             118 => {
                 let len = self.read_var_usize_checked()?;
-                if len > self.remaining
-                    || len > self.max_values.saturating_sub(self.decoded_any_values)
-                {
+                if len > self.remaining {
                     return Err(decode_error("update map length exceeds its payload"));
+                }
+                self.decoded_map_entries += len + 1;
+                if self.decoded_map_entries > self.max_map_entries {
+                    return Err(decode_error("update contains too many values"));
                 }
                 let mut map = HashMap::new();
                 map.try_reserve(len)?;
@@ -4969,10 +4989,12 @@ impl<'a> CheckedDecoderV1<'a> {
             }
             117 => {
                 let len = self.read_var_usize_checked()?;
-                if len > self.remaining
-                    || len > self.max_values.saturating_sub(self.decoded_any_values)
-                {
+                if len > self.remaining {
                     return Err(decode_error("update array length exceeds its payload"));
+                }
+                self.declared_any_items += len;
+                if self.declared_any_items > self.max_values {
+                    return Err(decode_error("update contains too many values"));
                 }
                 let mut values = Vec::new();
                 values.try_reserve(len)?;
@@ -10290,6 +10312,27 @@ mod tests {
     }
 
     #[test]
+    fn a_replica_reads_its_own_state_above_the_limits_for_others() {
+        for (count, value) in [(1_600_000, &[126][..]), (1_000_001, &[118, 0])] {
+            let mut update = vec![1, 1, 7, 0, 0x28, 1, 4];
+            update.extend_from_slice(b"meta");
+            update.extend_from_slice(&[1, b'x', 1, 117]);
+            let mut length = count;
+            while length >= 0x80 {
+                update.push(length as u8 | 0x80);
+                length >>= 7;
+            }
+            update.push(length as u8);
+            update.extend(std::iter::repeat_n(value, count).flatten());
+            update.push(0);
+            assert!(decode_local_update_v1(&update).is_ok());
+            assert!(decode_update_layout_v1(&update, true).is_ok());
+            assert!(decode_update_v1(&update).is_err());
+            assert!(decode_update_layout_v1(&update, false).is_err());
+        }
+    }
+
+    #[test]
     fn large_local_workbooks_stage_edits_and_restore_checkpoints() {
         let mut sheet = Sheet::new("Data");
         for row in 0..=(MAX_UPDATE_VALUES / 5) as u32 {
@@ -10308,16 +10351,9 @@ mod tests {
         let mut authority = WorkbookAuthority::from_model_with_client_id(&model, 11).unwrap();
         let peer = WorkbookAuthority::from_model_with_client_id(&model, 12).unwrap();
         let snapshot = authority.encode_state_as_update_v1();
-        assert!(decode_update_v1(&snapshot).is_err());
-        assert!(matches!(
-            peer.snapshot_replacement(&snapshot),
-            SnapshotAdoption::NotApplicable
-        ));
         assert!(authority.materialize().unwrap() == model);
-        assert!(matches!(
-            peer.stage_updates_v1(&[&snapshot], None),
-            Err(AuthorityError::InvalidUpdate(_))
-        ));
+        let same = peer.stage_updates_v1(&[&snapshot], None).unwrap();
+        assert!(!same.effective && same.model == model);
         let checkpoint = authority.checkpoint();
 
         let at = CellRef::new(0, 0);
