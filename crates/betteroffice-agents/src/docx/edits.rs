@@ -401,6 +401,12 @@ mod tests {
         let found = document.grep(&options).unwrap();
         // A session for the text and one for the revisions, which reads the cells at once.
         assert_eq!((found.matches.len(), count()), (36, (2, 1)));
+        let other = open_docx(&table()).unwrap();
+        count();
+        let options = from_value(json!({ "limit": 100 })).unwrap();
+        other.list(&options).unwrap();
+        // One more for the sections.
+        assert_eq!(count(), (3, 1));
         let request = |from: usize, to: usize| {
             let found = found.matches[from..to].iter();
             let edits = found.map(|one| json!({ "match": one.found, "newText": "more" }));

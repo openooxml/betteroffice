@@ -9,7 +9,7 @@ published yet: names and shapes may still change.
 
 | Step | Methods |
 | --- | --- |
-| Find and read | `outline`, `grep`, `read`, `read_from`, `anchor_at` |
+| Find and read | `overview`, `list`, `outline`, `grep`, `read`, `read_from`, `anchor_at` |
 | Read comments | `comments`: each thread with its replies, and the words, the cell or the shape it is on |
 | Look (feature `raster`) | `render_around`, `render_labeled`, `render_change`, `hit_test`, `check` |
 | Answer comments (Excel, PowerPoint) | `reply_comment`, and `resolve_comment` to resolve a thread or open it again |

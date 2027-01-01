@@ -834,6 +834,470 @@
       }
     },
     {
+      "method": "overview",
+      "with": [
+        {}
+      ],
+      "answer": {
+        "name": "document.docx",
+        "format": "docx",
+        "version": "…25",
+        "paragraphs": 41,
+        "stories": [
+          {
+            "story": "body",
+            "paragraphs": 24
+          },
+          {
+            "story": "body:t0:r0c0",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r0c1",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r0c2",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r1c0",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r1c1",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r1c2",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r2c0",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r2c1",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r2c2",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r3c0",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r3c1",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r3c2",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r4c0",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r4c1",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r4c2",
+            "paragraphs": 1
+          },
+          {
+            "story": "hf:rId3",
+            "paragraphs": 1
+          },
+          {
+            "story": "hf:rId4",
+            "paragraphs": 1
+          }
+        ],
+        "nextOffset": null,
+        "capabilities": {
+          "grep": "literal",
+          "proposals": true,
+          "atomicEdits": true,
+          "render": false,
+          "export": true
+        },
+        "workflow": "grep for the exact text to replace; read its ref for context; propose with match and newText; review; render; verify; export. For styles, bold/italic/underline, paragraphs, tables, table rows, cell merges, comments and page setup, use docx_edit with the outline version."
+      }
+    },
+    {
+      "method": "overview",
+      "with": [
+        {
+          "offset": 1,
+          "limit": 2
+        }
+      ],
+      "answer": {
+        "name": "document.docx",
+        "format": "docx",
+        "version": "…25",
+        "paragraphs": 41,
+        "stories": [
+          {
+            "story": "body:t0:r0c0",
+            "paragraphs": 1
+          },
+          {
+            "story": "body:t0:r0c1",
+            "paragraphs": 1
+          }
+        ],
+        "nextOffset": 3,
+        "capabilities": {
+          "grep": "literal",
+          "proposals": true,
+          "atomicEdits": true,
+          "render": false,
+          "export": true
+        },
+        "workflow": "grep for the exact text to replace; read its ref for context; propose with match and newText; review; render; verify; export. For styles, bold/italic/underline, paragraphs, tables, table rows, cell merges, comments and page setup, use docx_edit with the outline version."
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "limit": 12
+        }
+      ],
+      "answer": {
+        "version": "…25",
+        "items": [
+          {
+            "ref": "…26",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 1,
+            "style": "Title",
+            "headingLevel": null,
+            "text": "Welcome to BetterOffice",
+            "length": 23
+          },
+          {
+            "ref": "…1",
+            "revision": 2,
+            "story": "body",
+            "paragraph": 2,
+            "style": "Subtitle",
+            "headingLevel": null,
+            "text": "A faithful, open .docx editor — running a native Rust editor in your browser",
+            "length": 76
+          },
+          {
+            "ref": "…18",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 3,
+            "style": "Normal",
+            "headingLevel": null,
+            "text": "BetterOffice is a client-side editor for .docx documents with an unusual architecture: parsing, editing, text shaping, a",
+            "length": 333
+          },
+          {
+            "ref": "…3",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 4,
+            "style": "Normal",
+            "headingLevel": null,
+            "text": "The page you are reading is not HTML pretending to be a document. A native layout engine measured every line and painted",
+            "length": 290
+          },
+          {
+            "ref": "…6",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 5,
+            "style": "Heading1",
+            "headingLevel": 1,
+            "text": "A native engine, compiled to WebAssembly",
+            "length": 40
+          },
+          {
+            "ref": "…9",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 6,
+            "style": "Normal",
+            "headingLevel": null,
+            "text": "Opening a file runs the whole pipeline in Rust: the parser reads the OOXML into a typed document model, the text engine ",
+            "length": 374
+          },
+          {
+            "ref": "…27",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 7,
+            "style": "Heading2",
+            "headingLevel": 2,
+            "text": "Character formatting",
+            "length": 20
+          },
+          {
+            "ref": "…28",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 8,
+            "style": "Normal",
+            "headingLevel": null,
+            "text": "The Rust text shaper keeps character formatting intact: bold, italic, underline, a colored run, and even a highlighted r",
+            "length": 150
+          },
+          {
+            "ref": "…29",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 9,
+            "style": "Heading2",
+            "headingLevel": 2,
+            "text": "What runs in Rust",
+            "length": 17
+          },
+          {
+            "ref": "…11",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 10,
+            "style": "Normal",
+            "headingLevel": null,
+            "text": "The engine owns the document end to end:",
+            "length": 40
+          },
+          {
+            "ref": "…30",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 11,
+            "style": "ListParagraph",
+            "headingLevel": null,
+            "text": "An OOXML parser and serializer that round-trip .docx files byte-faithfully",
+            "length": 74,
+            "list": {
+              "level": 0
+            }
+          },
+          {
+            "ref": "…31",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 12,
+            "style": "ListParagraph",
+            "headingLevel": null,
+            "text": "Text shaping and measurement with real font bytes — never the browser",
+            "length": 69,
+            "list": {
+              "level": 0
+            }
+          }
+        ],
+        "nextOffset": 12,
+        "total": 41,
+        "sections": {
+          "items": [
+            {
+              "number": 1,
+              "firstParagraph": "…26",
+              "lastParagraph": "…32",
+              "orientation": "portrait",
+              "pageWidth": 12240,
+              "pageHeight": 15840,
+              "margins": {
+                "top": 1440,
+                "bottom": 1440,
+                "left": 1440,
+                "right": 1440,
+                "header": 720,
+                "footer": 720,
+                "gutter": 0
+              }
+            }
+          ],
+          "total": 1,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "headingsOnly": true,
+          "offset": 1,
+          "limit": 3
+        }
+      ],
+      "answer": {
+        "version": "…25",
+        "items": [
+          {
+            "ref": "…27",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 7,
+            "style": "Heading2",
+            "headingLevel": 2,
+            "text": "Character formatting",
+            "length": 20
+          },
+          {
+            "ref": "…29",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 9,
+            "style": "Heading2",
+            "headingLevel": 2,
+            "text": "What runs in Rust",
+            "length": 17
+          },
+          {
+            "ref": "…33",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 19,
+            "style": "Heading1",
+            "headingLevel": 1,
+            "text": "Architecture at a glance",
+            "length": 24
+          }
+        ],
+        "nextOffset": 4,
+        "total": 5,
+        "sections": {
+          "items": [
+            {
+              "number": 1,
+              "firstParagraph": "…26",
+              "lastParagraph": "…32",
+              "orientation": "portrait",
+              "pageWidth": 12240,
+              "pageHeight": 15840,
+              "margins": {
+                "top": 1440,
+                "bottom": 1440,
+                "left": 1440,
+                "right": 1440,
+                "header": 720,
+                "footer": 720,
+                "gutter": 0
+              }
+            }
+          ],
+          "total": 1,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "body:t0:r4c2"
+        }
+      ],
+      "answer": {
+        "version": "…25",
+        "items": [
+          {
+            "ref": "…21",
+            "revision": 1,
+            "story": "body:t0:r4c2",
+            "paragraph": 1,
+            "style": null,
+            "headingLevel": null,
+            "text": "Canvas + worker",
+            "length": 15,
+            "table": {
+              "story": "body",
+              "index": 1,
+              "row": 5,
+              "column": 3,
+              "rows": 5,
+              "columns": 3
+            }
+          }
+        ],
+        "nextOffset": null,
+        "total": 1,
+        "sections": {
+          "items": [
+            {
+              "number": 1,
+              "firstParagraph": "…26",
+              "lastParagraph": "…32",
+              "orientation": "portrait",
+              "pageWidth": 12240,
+              "pageHeight": 15840,
+              "margins": {
+                "top": 1440,
+                "bottom": 1440,
+                "left": 1440,
+                "right": 1440,
+                "header": 720,
+                "footer": 720,
+                "gutter": 0
+              }
+            }
+          ],
+          "total": 1,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "offset": 9999,
+          "sectionOffset": 1
+        }
+      ],
+      "answer": {
+        "version": "…25",
+        "items": [],
+        "nextOffset": null,
+        "total": 41,
+        "sections": {
+          "items": [],
+          "total": 1,
+          "nextOffset": null
+        }
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "nowhere"
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_STORY",
+        "details": {
+          "story": "nowhere"
+        }
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "limit": 0
+        }
+      ],
+      "answer": {
+        "refused": "INVALID_ARGUMENT"
+      }
+    },
+    {
       "method": "read",
       "with": [
         "…7"
