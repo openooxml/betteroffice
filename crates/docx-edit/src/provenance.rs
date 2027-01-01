@@ -160,9 +160,9 @@ pub(crate) struct Provenance {
     bytes: usize,
     overflowed: bool,
     outgoing: Option<Outgoing>,
-    /// The paragraphs this session deleted as a whole, by the unit of their pilcrow. One without
-    /// words reads like one that was joined with the next, and nothing in the document tells them
-    /// apart.
+    /// The pilcrows this session deleted without the next one taking their settings, as when a
+    /// program deletes a whole paragraph, with the key of theirs. One without words reads like one
+    /// that was joined with the next, and nothing in the document tells them apart.
     deleted: BTreeMap<(u64, u32), String>,
 }
 
@@ -1715,19 +1715,30 @@ impl EditingDoc {
         from: u32,
         to: u32,
     ) {
-        let whole: Vec<_> = crate::op::para_bounds(story, txn)
-            .into_iter()
-            .filter(|bounds| bounds.start >= from && bounds.pilcrow < to)
-            .filter_map(|bounds| {
-                let UnitId(client, clock) = unit_id(story, txn, bounds.pilcrow)?;
-                Some(((client, clock), bounds.para_id))
-            })
-            .collect();
-        lock_provenance(&self.provenance).deleted.extend(whole);
+        for bounds in crate::op::para_bounds(story, txn) {
+            if (from..to).contains(&bounds.pilcrow) {
+                self.mark_deleted_mark(txn, story, bounds.pilcrow, bounds.para_id);
+            }
+        }
     }
 
-    /// Whether this session deleted the paragraph that the pilcrow `mark` closed as a whole.
-    pub(crate) fn deleted_whole(&self, mark: ID) -> bool {
+    /// Keeps that the pilcrow at `at`, which closes the paragraph `key`, goes without the next one
+    /// taking its settings.
+    pub(crate) fn mark_deleted_mark(
+        &self,
+        txn: &impl ReadTxn,
+        story: &TextRef,
+        at: u32,
+        key: String,
+    ) {
+        if let Some(UnitId(client, clock)) = unit_id(story, txn, at) {
+            let mut proof = lock_provenance(&self.provenance);
+            proof.deleted.insert((client, clock), key);
+        }
+    }
+
+    /// Whether this session deleted the pilcrow `mark` so that the next one kept its settings.
+    pub(crate) fn deleted_mark(&self, mark: ID) -> bool {
         let UnitId(client, clock) = mark.into();
         let proof = lock_provenance(&self.provenance);
         proof.deleted.contains_key(&(client, clock))

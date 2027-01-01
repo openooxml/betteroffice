@@ -5935,16 +5935,15 @@ impl EditingDoc {
                             {
                                 return Some(Went::Ahead);
                             }
-                            if self.deleted_whole(at(mark)) {
-                                return Some(Went::Away);
-                            }
                             let width = inline_width(unit.segments.as_deref()?);
                             let start = at(mark.checked_sub(width)?);
                             let left =
                                 crate::provenance::stayed_units(positions, story, start, width)?;
                             Some(match left.iter().any(|(.., at)| line.contains(at)) {
                                 true => Went::Behind,
-                                false if left.is_empty() => Went::Untold,
+                                false if left.is_empty() && !self.deleted_mark(at(mark)) => {
+                                    Went::Untold
+                                }
                                 false => Went::Away,
                             })
                         };
@@ -6029,13 +6028,23 @@ impl EditingDoc {
                         };
                         source_paragraph(ordinal).is_none_or(holds_break) && next() == Some(true)
                     };
+                    // Whether a line holds a change that the document may leave out.
+                    let hides = |ordinal: u32| {
+                        !source.fields_in_changes
+                            && part.holds_change(load_xml)
+                            && source_paragraph(ordinal)
+                                .is_some_and(docx_parse::serializer::holds_change)
+                    };
                     // Why each such line cannot be written from the source of the one in front.
                     let mut refused = HashMap::new();
                     for (own, equal, front) in spliced
                         .changed
                         .iter()
                         .flat_map(|&ordinal| {
-                            let front = front_of(ordinal).filter(|_| !breaks_behind(ordinal));
+                            // A join takes away the break the line in front ended with.
+                            let front = front_of(ordinal).filter(|front| {
+                                !breaks_behind(ordinal) && !breaks_behind(front.ordinal)
+                            });
                             let front = front.map(|front| (ordinal, None, Some(front)));
                             let (first, last) = match front {
                                 Some((.., Some(JoinedFront { first: true, .. }))) => (front, None),
@@ -6182,12 +6191,7 @@ impl EditingDoc {
                         };
                         // Such a line may keep only the letters that are left, not the same ones
                         // typed anew: what is not read stands between them.
-                        let leaves_out = || {
-                            !source.fields_in_changes
-                                && part.holds_change(load_xml)
-                                && source_paragraph(ordinal)
-                                    .is_some_and(docx_parse::serializer::holds_change)
-                        };
+                        let leaves_out = || hides(ordinal);
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
                             let proof = proven.as_ref().unwrap_or(proof);
@@ -6330,13 +6334,16 @@ impl EditingDoc {
                             }
                             continue;
                         }
-                        // Its own source lacks the field characters of the line in front.
-                        let lacks = || front_of(own).is_some_and(|front| front.field);
+                        // Its own source lacks the field characters of the line in front, and a
+                        // suggestion there which the document does not show.
+                        let lacks = || {
+                            front_of(own).is_some_and(|front| front.field || hides(front.ordinal))
+                        };
                         let patch = match patch {
                             Ok(_) if equal.is_none() && lacks() => Err(LegacyParagraphV1 {
                                 ordinal,
                                 code: PatchErrorCode::UnsupportedStructure,
-                                detail: "field: joined with a line that holds a part of one"
+                                detail: "field: joined with a line that holds what it lacks"
                                     .to_owned(),
                                 front: None,
                             }),

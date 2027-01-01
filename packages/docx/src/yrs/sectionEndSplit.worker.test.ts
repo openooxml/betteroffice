@@ -62,8 +62,8 @@ async function openPage(closing: string, { box = BOX, before = '', after = '', a
       arm.state.selection = { anchor: { story: 'body', paraId: first!.paraId, offset: from }, focus: { story: 'body', paraId: last!.paraId, offset: to } };
       return execute(arm, command(arm, kind, {}));
     },
-    back(index: number) {
-      arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[index]!.paraId, 0);
+    back(index: number, offset = 0) {
+      arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[index]!.paraId, offset);
       return execute(arm, command(arm, 'deleteBackward', {}));
     },
     pageBreak(at: number) {
@@ -361,6 +361,21 @@ test('a page break over words from an earlier line into the words that end a sec
       const saved = await page.saved();
       expect(saved.split('</w:p>').find((text) => text.includes('sing line'))).toContain('w:left="1300"');
       expect(saved.split('w:type="page"')).toHaveLength(2);
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+for (const alone of [true, false]) test(`Backspace behind a page break in front of a section's last line, and once more, leaves no page break and keeps the section, ${alone ? 'alone' : 'with others'}`, async () => {
+  for (const front of [words('Front'), '']) for (const closing of ['', words('Closing')]) {
+    const page = await openPage(closing, { box: '', before: line(4, front + BREAK), alone });
+    try {
+      expect(page.back(2, 1)).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).not.toContain('w:type="page"');
+      expect(page.back(2)).toMatchObject({ status: 'applied' });
+      const saved = await page.saved();
+      expect(saved).not.toContain('w:type="page"');
+      expect(saved).toContain('w:left="1300"');
+      expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front && 'Front'}${closing && 'Closing'}Last`);
     } finally { page.client.destroy(); }
   }
 }, TIMEOUT);

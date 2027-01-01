@@ -566,3 +566,69 @@ for (const act of ['typed in', 'joined with the one in front of it']) for (const
     } finally { session.destroy(); }
   }, 30_000);
 }
+
+for (const kind of ['page', 'column']) for (const [name, front] of [['a line with words that ends in it', SET], ['a line of its own', '']] as const)
+for (const closing of ['', 'Second']) for (const one of [true, false]) {
+  (one ? test : shared)(`a ${kind} break deleted behind ${name} does not come back when that line is joined with ${closing ? 'the' : 'an empty'} last line of a section, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}<w:r><w:br w:type="${kind}"/></w:r></w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), closing && text(closing)));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.deleteRange({ story: 'body', start: at(0), end: at(1) });
+      session.mergeParagraphs('body', '10000005');
+      const shown = () => session.storySegments('body').filter(segment => segment.kind === 'embed' && segment.embedKind === `${kind}Break`);
+      expect(shown()).toEqual([]);
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      expect(saved).not.toContain(`w:type="${kind}"`);
+      expect(saved).toContain(section(1300, 'rId7', 3));
+      expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front && 'Front'}${closing}ThirdFourth`);
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
+const INSERTED = (inner: string) => `<w:ins w:id="71" w:author="Ada" w:date="2026-01-01T00:00:00Z">${inner}</w:ins>`;
+/** Suggestions that a document with others does not show. */
+const SUGGESTED = {
+  'an equation': ['<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>', '<m:t>x</m:t>'],
+  'a citation': [`${mark('begin')}<w:r><w:instrText xml:space="preserve"> ADDIN EN.CITE </w:instrText></w:r>${mark('separate')}${text('(1)')}${mark('end')}`, 'ADDIN EN.CITE'],
+  'a link': [`<w:hyperlink w:anchor="c">${text('new')}</w:hyperlink>`, 'w:anchor="c"'],
+} as const;
+const ENDS = {
+  'plain words': text('Second'),
+  'a link': `${text('Second')}<w:hyperlink w:anchor="d">${text('there')}</w:hyperlink>`,
+  'a field': `${text('Second')}<w:fldSimple w:instr=" PAGE ">${text('7')}</w:fldSimple>`,
+  'a content control': `${text('Second')}<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>${text('held')}</w:sdtContent></w:sdt>`,
+  nothing: '',
+} as const;
+for (const [name, [suggested, kept]] of Object.entries(SUGGESTED)) for (const [end, closing] of Object.entries(ENDS)) for (const typed of [false, true]) {
+  shared(`${name} somebody suggests stays when its line is joined with a section's last line that holds ${end}${typed ? ', with a letter typed in front' : ''}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005"><w:r><w:t xml:space="preserve">See </w:t></w:r>${INSERTED(suggested)}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), closing));
+    const session = await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.mergeParagraphs('body', '10000005');
+      if (typed) session.insertText(at(0), 'x');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      const line = saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!;
+      expect(line).toContain(`${typed ? 'x' : ''}See `);
+      expect(line).toContain(kept);
+      expect(line).toMatch(/<w:ins [^>]*w:author="Ada"/);
+      for (const part of closing.match(/w:anchor="d"|PAGE|<w:sdt>|>Second</g) ?? []) expect(line).toContain(part);
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
+shared("the end of a table of contents goes to the entry before it when its line's suggested deletion is accepted, whatever else changed in the last line of the section", async () => {
+  const session = await createYrsSession();
+  try {
+    session.openDocx(await source(`${ENTRY}${line(7, 'Two')}<w:p w14:paraId="10000005">${text('Three')}${mark('end')}</w:p>`), true);
+    const gone = session.deleteRange({ story: 'body', start: at(0, '10000005'), end: at(0) }, author);
+    session.setParagraphAttrs({ story: 'body', start: at(0), end: at(0) }, { alignment: 'center' });
+    for (const revisionId of gone.revisionIds) session.acceptChange({ revisionId });
+    const saved = (await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string')).split('</w:p>');
+    expect(saved.find(line => line.includes('>Two<'))).toContain('"end"');
+    expect(saved.find(line => line.includes('>Second<'))).not.toContain('fldChar');
+  } finally { session.destroy(); }
+}, 30_000);

@@ -452,7 +452,7 @@ fn a_paragraph_is_written_from_the_model_for_every_reason_in_the_source() {
     let reasons = reasons_in_the_source();
     for known in [
         "ambiguous: the section's end cannot be put into the joined line",
-        "field: joined with a line that holds a part of one",
+        "field: joined with a line that holds what it lacks",
         "key:pageBreak",
         "table:properties",
     ] {
