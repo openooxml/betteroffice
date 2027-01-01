@@ -125,6 +125,25 @@ for (const alone of [true, false]) {
         }
       });
     }
+    for (const look of ['', UNDERLINED]) {
+      test(`letters over the edge of a passage${look && ', underlined'}, deleted and brought back, keep their side of it`, async () => {
+        const line = 'Name [Ada]@ here';
+        for (const [from, to] of [[6, 10], [7, 9], [3, 7], [4, 6], [3, 10]] as const) {
+          const written = await saved(line, PARTS['an equation in an insertion']!, look, alone, (session) => {
+            session.deleteRange({ story: 'body', start: at(from), end: at(to) });
+            session.undo();
+            session.insertLineBreak(at(1));
+          });
+          expect(`${from} to ${to}: ${written.split('|')[0]!.replace('@', '')}`).toBe(`${from} to ${to}: N/ame [Ada] here`);
+        }
+      });
+      test(`Enter in a passage${look && ', underlined'} behind a part leaves the words ahead of both locked`, async () => {
+        for (const offset of [6, 7]) {
+          const written = await saved('Name @[Ada] here', PARTS['an equation in an insertion']!, look, alone, (session) => session.splitParagraph(at(offset)));
+          expect(written.replace('@', '').slice(0, 5)).toBe('Name ');
+        }
+      });
+    }
     if (alone) return;
     for (const look of ['', UNDERLINED]) {
       test(`Enter at any letter${look && ', underlined'} leaves a part between its letters`, async () => {
