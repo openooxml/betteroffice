@@ -97,11 +97,12 @@ fn export_is_the_accepted_file_and_leaves_history_and_proposals_intact() {
     });
     assert_eq!(serde_json::to_value(&request).unwrap(), wire);
     let before = deck.export(None).unwrap();
+    let version = deck.presentation().version().to_string();
     let p = deck.propose(serde_json::from_value(wire).unwrap()).unwrap();
     assert_eq!(deck.export(None).unwrap(), before);
     let wire = json!({
-        "id": "proposal1", "author": "Agent", "note": "", "status": "pending", "staleRefs": [],
-        "changes": [{
+        "id": "proposal1", "author": "Agent", "note": "", "status": "pending",
+        "version": version, "stale": false, "staleRefs": [], "changes": [{
             "ref": "slide:0:256:shape:0", "slide": 1, "slideId": "slide:0:256",
             "oldText": "Old", "newText": "New", "story": "", "start": 0
         }]
@@ -118,7 +119,16 @@ fn export_is_the_accepted_file_and_leaves_history_and_proposals_intact() {
     assert!(deck.presentation().can_undo());
     assert!(!deck.presentation().can_redo());
     assert_eq!(deck.review(&p.id).unwrap(), p);
-    assert_eq!(deck.accept(&p.id).unwrap().changes, 1);
+    let accepted = deck.accept(&p.id).unwrap();
+    assert_eq!(
+        serde_json::to_value(&accepted).unwrap(),
+        json!({
+            "id": "proposal1", "status": "accepted", "changes": 1, "receipt": {
+                "applied": true, "changedSlides": 1,
+                "version": deck.presentation().version().to_string()
+            }
+        })
+    );
     assert_eq!(deck.export(None).unwrap(), bytes);
     assert_eq!(deck.review(&p.id).unwrap().status, ProposalStatus::Accepted);
     assert_eq!(deck.reject(&p.id).unwrap_err().code, "PROPOSAL_CLOSED");
@@ -332,6 +342,8 @@ fn stale_targets_name_only_the_changed_shape() {
     let refs = vec![p.changes[0].reference.clone()];
     assert_eq!(deck.review(&p.id).unwrap().stale_refs, refs);
     assert_eq!(deck.list_proposals().unwrap()[0].stale_refs, refs);
+    assert!(deck.review(&p.id).unwrap().stale);
+    assert!(deck.list_proposals().unwrap()[0].stale);
     for failure in [
         deck.export(Some(&p.id)).unwrap_err(),
         deck.accept(&p.id).unwrap_err(),

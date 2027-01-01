@@ -97,6 +97,8 @@ pub use styles::legacy_style_reads;
 #[doc(hidden)]
 pub use styles::source_style_xml_markers;
 #[doc(hidden)]
+pub use write::cell_links::names_cells;
+#[doc(hidden)]
 pub use write::{
     AlternateContentSources, FragmentFailure, FragmentFailureReason, FragmentKind,
     PreservedFragmentFailure, SheetDataValidation, new_workbook_data_validations,

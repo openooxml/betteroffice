@@ -340,6 +340,8 @@
       "widthType": "Breedtetype",
       "widthLabel": "Breedte",
       "alignmentLabel": "Uitlijning",
+      "cellMargins": "Celmarges",
+      "cellMarginRange": "Voer celmarges in van 0 tot en met {max} twips.",
       "widthTypes": {
         "auto": "Automatisch",
         "fixed": "Vast (twips)",
@@ -354,6 +356,12 @@
         "center": "Centreren",
         "right": "Rechts"
       },
+      "indentFromLeft": "Inspringing van links",
+      "indentRange": "Voer een inspringing in van {min} tot en met {max} twips.",
+      "altText": {
+        "title": "Titel",
+        "description": "Beschrijving"
+      },
       "rowHeight": "Rijhoogte",
       "heightRules": {
         "atLeast": "Ten minste",
@@ -361,6 +369,25 @@
       },
       "allowRowBreak": "Rij over pagina's verdelen toestaan",
       "columnWidth": "Kolombreedte"
+    },
+    "tableSort": {
+      "title": "Tabel sorteren",
+      "sortBy": "Sorteren op",
+      "thenBy": "Vervolgens op",
+      "none": "(geen)",
+      "column": "Kolom {number}",
+      "type": "Type",
+      "types": {
+        "automatic": "Automatisch",
+        "text": "Tekst",
+        "number": "Getal",
+        "date": "Datum"
+      },
+      "order": "Volgorde",
+      "ascending": "Oplopend",
+      "descending": "Aflopend",
+      "headerRow": "De eerste rij is een koprij",
+      "selectedRows": "Alleen de geselecteerde rijen"
     },
     "footnoteProperties": {
       "title": "Eigenschappen van voet- en eindnoten",
@@ -606,10 +633,12 @@
     "failedToLoad": "Kan dit document niet openen",
     "failedToLoadDescription": "Het bestand is mogelijk beschadigd, of gebruikt iets dat deze editor nog niet kan lezen.",
     "recoveryFailedDescription": "De editor is gestopt en kon uw laatste wijzigingen niet herstellen. Het bestand zelf is niet beschadigd.",
+    "changesNotRestored": "De editor is opnieuw gestart. Enkele van uw laatste wijzigingen konden niet worden hersteld.",
     "failedToLoadDamaged": "Het bestand is beschadigd of is geen volledig Word-document.",
     "failedToLoadUnsupported": "Dit document gebruikt iets dat deze editor nog niet kan lezen.",
     "editorUnavailable": "De editor kan niet worden geladen",
     "editorUnavailableDescription": "Controleer uw verbinding en laad de pagina opnieuw.",
+    "browserTooOld": "Deze browser is te oud voor de editor.",
     "reloadPage": "Pagina opnieuw laden",
     "unableToParse": "Kan document niet parseren",
     "somethingWentWrong": "Er is iets misgegaan",
@@ -646,6 +675,11 @@
     "selectTable": "Hele tabel selecteren",
     "mergeCells": "Cellen samenvoegen",
     "splitCell": "Cellen splitsen",
+    "sort": {
+      "ascending": "Oplopend sorteren",
+      "descending": "Aflopend sorteren",
+      "more": "Sorteren…"
+    },
     "editingTools": "Hulpmiddelen voor tabelbewerking",
     "label": "Tabel:",
     "cellFillColor": "Celopvulkleur",
@@ -854,6 +888,8 @@
     "deleteFootnote": "Voetnoot verwijderen",
     "paragraphStyle": "Alineastijl",
     "fontFamily": "Lettertype",
+    "insertShape": "Vorm invoegen",
+    "setShape": "Vorm wijzigen",
     "imageWrap": "Tekstterugloop",
     "editingMode": "Bewerkingsmodus",
     "review": "Controleren",
@@ -885,6 +921,14 @@
       "cannotSplitCell": "Deze cel kan niet worden gesplitst.",
       "lastRow": "Een tabel heeft ten minste één rij nodig.",
       "lastColumn": "Een tabel heeft ten minste één kolom nodig.",
+      "mergedCells": "De tabel bevat samengevoegde cellen. Splits deze eerst.",
+      "pendingRevisions": "De tabel bevat bijgehouden wijzigingen. Accepteer of weiger deze eerst.",
+      "tooFewRows": "Om te sorteren zijn naast de koprij minstens twee rijen nodig.",
+      "rangeAcrossRows": "Een bladwijzer, opmerking, veld of bewerkingsmachtiging beslaat meerdere rijen.",
+      "notANumber": "Sommige waarden kunnen niet als getal worden gelezen.",
+      "ambiguousNumber": "Sommige getallen, zoals 1,250, kunnen duizendtallen of decimalen zijn. Schrijf duizendtallen zonder scheidingsteken.",
+      "notADate": "Sommige waarden kunnen niet als datum worden gelezen.",
+      "mixedUnits": "De waarden hebben verschillende eenheden of valuta's.",
       "revisionRequired": "Plaats de cursor in een bijgehouden wijziging.",
       "revisionNotFound": "Die bijgehouden wijziging bestaat niet meer.",
       "noRevisions": "Het document heeft geen bijgehouden wijzigingen.",

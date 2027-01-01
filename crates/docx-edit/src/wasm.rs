@@ -1320,6 +1320,11 @@ impl EditSession {
         self.core.can_undo()
     }
 
+    /// How many steps [`EditSession::undo`] would revert, one after the other.
+    pub fn undo_steps(&self) -> u32 {
+        self.core.undo_steps()
+    }
+
     /// Whether [`EditSession::redo`] would reapply something.
     pub fn can_redo(&self) -> bool {
         self.core.can_redo()
@@ -1729,6 +1734,7 @@ impl EditSession {
     /// a `null` value removes that key. `range_json` is a [`TableRange`].
     /// Always a plain local edit. Errors when the patch touches `rowspan`,
     /// `colspan`, `gridSpan` or `vMerge`, which only merge and split may set.
+    /// A `noWrap` of `false` also turns off the one of the table style.
     pub fn set_cell_text_format(
         &self,
         range_json: &str,
@@ -1737,6 +1743,12 @@ impl EditSession {
         self.core
             .set_cell_text_format(range_json, patch_json)
             .map_err(JsValue::from)
+    }
+
+    /// Whether the table style keeps the text of the cell `at_json` ([`CellLoc`])
+    /// names from wrapping. The cell's own setting comes first.
+    pub fn style_no_wrap(&self, at_json: &str) -> Result<bool, JsValue> {
+        self.core.style_no_wrap(at_json).map_err(JsValue::from)
     }
 
     /// Merges the sides of the JSON object `borders_json` into every selected
@@ -1795,6 +1807,32 @@ impl EditSession {
     ) -> Result<String, JsValue> {
         self.core
             .set_row_height(at_json, height_twips, rule)
+            .map_err(JsValue::from)
+    }
+
+    /// Whether the table `table_json` ([`TableLocator`]) names formats its first row as a
+    /// header, by its own look or else that of its style.
+    pub fn table_has_header_row(&self, table_json: &str) -> Result<bool, JsValue> {
+        self.core
+            .table_has_header_row(table_json)
+            .map_err(JsValue::from)
+    }
+
+    /// The rows of the table `table_json` ([`TableLocator`]) names that a range with an end
+    /// in one of them covers beyond that row, so sorting must not move them.
+    pub fn table_rows_sharing_ranges(&self, table_json: &str) -> Result<Vec<u32>, JsValue> {
+        self.core
+            .table_rows_sharing_ranges(table_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Puts the rows of the table `table_json` ([`TableLocator`]) names in `order`, the
+    /// current row indexes in their new order. Always a plain local edit. Errors unless
+    /// `order` holds every row once and keeps repeating header rows first, and when the
+    /// table has merged cells or suggested rows.
+    pub fn reorder_rows(&self, table_json: &str, order: &[u32]) -> Result<String, JsValue> {
+        self.core
+            .reorder_rows(table_json, order)
             .map_err(JsValue::from)
     }
 
@@ -2316,6 +2354,35 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Puts a shape in place of a range. `shape_json` holds `preset`, `width` and `height`, and
+    /// optionally `fill`, `outline`, `text`, `position` and `wrap`, with lengths in EMU. The
+    /// receipt is that of `insert_image`. Errors, before anything changes, when it is not valid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_shape(
+        &self,
+        story: &str,
+        start_para: &str,
+        start_offset: u32,
+        end_para: &str,
+        end_offset: u32,
+        shape_json: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .insert_shape(
+                story,
+                start_para,
+                start_offset,
+                end_para,
+                end_offset,
+                shape_json,
+                author_name,
+                author_date,
+            )
+            .map_err(JsValue::from)
+    }
+
     /// Moves one inline embed in one local transaction.
     #[allow(clippy::too_many_arguments)]
     pub fn move_embed(
@@ -2399,6 +2466,46 @@ impl EditSession {
     ) -> Result<(), JsValue> {
         self.core
             .set_image_geometry_at(story, para_id, offset, geometry_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Changes the shape with a drawing ID. `change_json` holds any of `width`, `height`,
+    /// `position`, `wrap`, `fill` and `outline`, with lengths in EMU; the rest stays. Always a
+    /// plain local edit. Errors, before anything changes, when it is not valid or cannot be saved
+    /// whole.
+    pub fn set_shape(&self, shape_id: &str, change_json: &str) -> Result<(), JsValue> {
+        self.core
+            .set_shape(shape_id, change_json)
+            .map_err(JsValue::from)
+    }
+
+    /// [`EditSession::set_shape`] for the shape at `(story, para_id, offset)`.
+    pub fn set_shape_at(
+        &self,
+        story: &str,
+        para_id: &str,
+        offset: u32,
+        change_json: &str,
+    ) -> Result<(), JsValue> {
+        self.core
+            .set_shape_at(story, para_id, offset, change_json)
+            .map_err(JsValue::from)
+    }
+
+    /// The current values of what [`EditSession::set_shape`] changes, as JSON.
+    pub fn shape_properties(&self, shape_id: &str) -> Result<String, JsValue> {
+        self.core.shape_properties(shape_id).map_err(JsValue::from)
+    }
+
+    /// [`EditSession::shape_properties`] for the shape at `(story, para_id, offset)`.
+    pub fn shape_properties_at(
+        &self,
+        story: &str,
+        para_id: &str,
+        offset: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .shape_properties_at(story, para_id, offset)
             .map_err(JsValue::from)
     }
 
@@ -2946,6 +3053,11 @@ impl EditSession {
     /// Whether the document has a story with this id.
     pub fn has_story(&self, story: &str) -> bool {
         self.core.has_story(story)
+    }
+
+    /// Whether the nearest content control around the contents of `story` locks them. @internal
+    pub fn content_locked(&self, story: &str) -> bool {
+        self.core.content_locked(story)
     }
 
     /// `{"revision","stories":[…]}`: the current story revision and the sorted

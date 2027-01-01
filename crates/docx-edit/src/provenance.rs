@@ -5,15 +5,16 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use docx_parse::paragraph_patch::DonorV1;
 use serde::{Deserialize, Serialize};
-use yrs::block::HAS_RIGHT_ORIGIN;
+use yrs::block::{BLOCK_ITEM_STRING_REF_NUMBER, HAS_ORIGIN, HAS_RIGHT_ORIGIN};
 use yrs::branch::{Branch, BranchID};
+use yrs::encoding::write::Write;
 use yrs::types::text::YChange;
 use yrs::types::{Attrs, DeepObservable, Delta, EntryChange, Event, Events, PathSegment};
 use yrs::updates::decoder::Decode;
-use yrs::updates::encoder::Encode;
+use yrs::updates::encoder::{Encode, Encoder};
 use yrs::{
-    Any, Assoc, ClientID, Doc, ID, IndexedSequence, MapRef, Observable, Out, ReadTxn, Snapshot,
-    StateVector, StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
+    Any, Assoc, ClientID, Doc, ID, IndexedSequence, Map, MapRef, Observable, Out, ReadTxn,
+    Snapshot, StateVector, StickyIndex, Subscription, Text, TextRef, Transact, TransactionMut,
 };
 
 use crate::identity::{GENERATION, SESSION};
@@ -25,6 +26,8 @@ const OCCURRENCE_BYTES: usize = 8 * 1024;
 const OPENING_BYTES: usize = 256 * 1024;
 const VERSION: u8 = 2;
 const CHECKSUM_BYTES: usize = 32;
+/// The bits of a block's info that say what it holds.
+const BLOCK_KIND: u8 = 0x1f;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 struct UnitId(u64, u32);
@@ -648,6 +651,28 @@ const STORY_WALKS: u32 = 64;
 /// model, as text too long to align is.
 const POSITIONED_EDITS: usize = 256;
 
+/// The units a session wrote into a story when it opened the file: all at once, each with the number
+/// behind the one before it.
+#[derive(Clone, Copy)]
+pub(crate) struct Fill {
+    pub(crate) first: ID,
+    pub(crate) len: u32,
+}
+
+impl Fill {
+    /// The unit that was opened at `place`.
+    pub(crate) fn unit(&self, place: u32) -> Option<ID> {
+        let clock = self.first.clock.checked_add(place)?;
+        (place < self.len).then(|| ID::new(self.first.client, clock))
+    }
+
+    /// Where the unit `id` was opened, if it is one of them.
+    pub(crate) fn place(&self, id: ID) -> Option<u32> {
+        let place = id.clock.checked_sub(self.first.clock)?;
+        (id.client == self.first.client && place < self.len).then_some(place)
+    }
+}
+
 /// Where the units of a document's stories stand, by their ids.
 pub(crate) struct UnitPositions<'a, T> {
     txn: &'a T,
@@ -710,10 +735,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
     /// undo of this session brought it back, which takes a walk through the story.
     pub(crate) fn stands(&self, name: &str, id: ID, undone: bool) -> Option<u32> {
         let story = crate::story_text(self.txn, name)?;
-        if self
-            .deleted(id.client, id.clock, id.clock.checked_add(1)?)
-            .is_empty()
-        {
+        if self.lives(id) {
             return self.offset(name, &story, id);
         }
         // Only a unit that is there has a place before and one behind it.
@@ -723,6 +745,12 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         };
         let before = undone.then(|| place(Assoc::After)).flatten()?;
         (before.checked_add(1) == place(Assoc::Before)).then_some(before)
+    }
+
+    /// Whether nobody deleted the unit `id`.
+    pub(crate) fn lives(&self, id: ID) -> bool {
+        let behind = id.clock.checked_add(1);
+        behind.is_some_and(|behind| self.deleted(id.client, id.clock, behind).is_empty())
     }
 
     /// The first unit of a story as it was opened, whose pilcrows stood at `places`, in order. Each
@@ -886,9 +914,10 @@ fn padding(known: &StateVector) -> Vec<u8> {
 ///
 /// A pilcrow added or brought back later comes after the whole fill and tells nothing; one that
 /// does not fit for another reason gives `None`. The last one may itself be an added one, and an
-/// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs.
+/// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs, or
+/// where the story `begins` with it.
 /// `ends` are the places of all pilcrows the source gave the story.
-/// It comes with the last pilcrow, for the caller to ask whether that one [`ends_its_story`].
+/// For the caller to ask whether [`story_starts`] has the same.
 pub(crate) fn story_fill<'a, T: ReadTxn>(
     txn: &T,
     story_id: &str,
@@ -896,7 +925,8 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
     made: usize,
     kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
     ends: &HashSet<u32>,
-) -> Option<Option<(ID, ID)>> {
+    begins: impl Fn(ID) -> bool,
+) -> Option<Option<ID>> {
     let id = |branch: &Branch| match branch.id() {
         BranchID::Nested(id) => Some(id),
         BranchID::Root(_) => None,
@@ -927,24 +957,111 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
             }
         }
     }
-    Some(fill.filter(|_| fitting > made))
+    let first = fill.map(|(first, _)| first);
+    Some(first.filter(|first| fitting > made || begins(*first)))
 }
 
-/// Whether the unit `id` was written at the end of its story, as a fill writes it. A pilcrow that an
-/// undo brought back was put in front of the deleted one.
-pub(crate) fn ends_its_story<T: ReadTxn>(txn: &T, id: ID) -> bool {
-    let known = txn.state_vector();
-    let known = known.iter().map(|(client, clock)| {
-        let asked = *client == id.client;
-        (*client, if asked { id.clock } else { *clock })
-    });
-    let update = txn.encode_diff_v1(&known.collect());
-    // Four numbers stand before the first unit: how many clients, how many units, which and where.
-    let mut bytes = update.iter();
-    (0..4).all(|_| bytes.any(|byte| *byte < 0x80))
-        && bytes
-            .next()
-            .is_some_and(|flags| flags & HAS_RIGHT_ORIGIN == 0)
+/// The first unit written into each story, as a fill writes it: behind the paragraph the story was
+/// made with, which is deleted then, and with nothing behind it. What somebody added or an undo
+/// brought back stands behind a later unit or ahead of one, also where it reads the same. A fill is
+/// written in one go, so its first unit tells all of them.
+pub(crate) fn story_starts<T: ReadTxn>(txn: &T) -> HashMap<String, ID> {
+    #[cfg(test)]
+    STORY_START_WALKS.with(|walks| walks.set(walks.get() + 1));
+    let Some(stories) = txn.get_map(STORIES) else {
+        return HashMap::new();
+    };
+    let made_with = |name: &str| match AsRef::<Branch>::as_ref(&crate::story_text(txn, name)?).id()
+    {
+        BranchID::Nested(story) => Some(ID::new(story.client, story.clock.checked_add(1)?)),
+        BranchID::Root(_) => None,
+    };
+    let names = stories.keys(txn).map(str::to_owned);
+    let mut walk = StoryStarts {
+        behind: names
+            .filter_map(|name| Some((made_with(&name)?, name)))
+            .collect(),
+        found: HashMap::new(),
+        unit: None,
+        info: 0,
+        width: 0,
+    };
+    txn.encode_diff(&StateVector::default(), &mut walk);
+    walk.found
+}
+
+/// Reads the shared document once, as it would be written, and keeps nothing of it but the units
+/// [`story_starts`] tells.
+struct StoryStarts {
+    /// The stories by the paragraph each was made with.
+    behind: HashMap<ID, String>,
+    found: HashMap<String, ID>,
+    /// The first unit of the block that is read, what it is, and how many units it has.
+    unit: Option<ID>,
+    info: u8,
+    width: u32,
+}
+
+impl Write for StoryStarts {
+    fn write_all(&mut self, _: &[u8]) {}
+
+    fn write_u8(&mut self, _: u8) {}
+
+    fn write_string(&mut self, text: &str) {
+        // The content of a block comes last.
+        if self.info & BLOCK_KIND == BLOCK_ITEM_STRING_REF_NUMBER {
+            self.width = text.encode_utf16().count() as u32;
+        }
+    }
+}
+
+impl Encoder for StoryStarts {
+    fn to_vec(self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn write_client(&mut self, client: ClientID) {
+        (self.unit, self.width) = (Some(ID::new(client, 0)), 0);
+    }
+
+    fn write_info(&mut self, info: u8) {
+        if let Some(unit) = &mut self.unit {
+            unit.clock += self.width;
+        }
+        (self.info, self.width) = (info, 1);
+    }
+
+    fn write_left_id(&mut self, id: &ID) {
+        // What was written between nothing names what it stands in here.
+        if self.info & (HAS_ORIGIN | HAS_RIGHT_ORIGIN) == HAS_ORIGIN
+            && let (Some(unit), Some(story)) = (self.unit, self.behind.get(id))
+            && unit.client == id.client
+        {
+            self.found.entry(story.clone()).or_insert(unit);
+        }
+    }
+
+    fn write_len(&mut self, len: u32) {
+        self.width = len;
+    }
+
+    fn write_right_id(&mut self, _: &ID) {}
+
+    fn write_parent_info(&mut self, _: bool) {}
+
+    fn write_type_ref(&mut self, _: u8) {}
+
+    fn write_any(&mut self, _: &Any) {}
+
+    fn write_json(&mut self, _: &Any) {}
+
+    fn write_key(&mut self, _: &str) {}
+
+    fn reset_ds_cur_val(&mut self) {}
+
+    fn write_ds_clock(&mut self, _: u32) {}
+
+    fn write_ds_len(&mut self, _: u32) {}
 }
 
 /// The stretches of a seeded paragraph's units its story still holds side by side: the first unit
@@ -1968,9 +2085,14 @@ fn decode_sidecar(txn: &impl ReadTxn, bytes: &[u8], sidecar: &[u8]) -> Option<In
 }
 
 #[cfg(test)]
+thread_local! {
+    pub(crate) static STORY_START_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use yrs::types::Attrs;
-    use yrs::{Map, MapPrelim, TextPrelim};
+    use yrs::{MapPrelim, TextPrelim};
 
     use super::*;
 
@@ -2140,6 +2262,87 @@ mod tests {
     }
 
     #[test]
+    fn each_story_starts_with_the_first_unit_of_its_fill() {
+        let doc = EditingDoc::build(7, true).doc;
+        let stories = doc.get_or_insert_map(STORIES);
+        let mut txn = doc.transact_mut();
+        let mut made = |name: &str| {
+            let story = stories.insert(&mut txn, name, TextPrelim::new(""));
+            story.insert_embed(&mut txn, 0, MapPrelim::from([("a", "b")]));
+            story
+        };
+        let [body, note, _] = ["body", "fn:2", "body:t0:r0c0"].map(&mut made);
+        let mut fill = |story: &TextRef, lines: &[&str]| {
+            story.remove_range(&mut txn, 0, 1);
+            let mut marks = Vec::new();
+            for line in lines {
+                let end = story.len(&txn);
+                story.insert(&mut txn, end, line);
+                let end = story.len(&txn);
+                marks.push(story.insert_embed(&mut txn, end, MapPrelim::from([("a", "b")])));
+            }
+            marks.remove(0)
+        };
+        let ahead = |mark: &MapRef, width: u32| match AsRef::<Branch>::as_ref(mark).id() {
+            BranchID::Nested(id) => ID::new(id.client, id.clock - width),
+            BranchID::Root(_) => unreachable!(),
+        };
+        let first = ahead(&fill(&body, &["one \u{1f600}", "two"]), 6);
+        let in_note = ahead(&fill(&note, &["one \u{1f600}", "one"]), 6);
+        // What is put in front, added behind or written again is not the fill.
+        for (at, text) in [(Some(0), "one"), (Some(2), "x"), (None, "one")] {
+            let at = at.unwrap_or_else(|| body.len(&txn));
+            body.insert(&mut txn, at, text);
+            body.insert_embed(&mut txn, at + text.len() as u32, MapPrelim::default());
+        }
+        let end = note.len(&txn);
+        note.remove_range(&mut txn, 0, end);
+        note.insert(&mut txn, 0, "one \u{1f600}");
+        let starts = [("body".to_owned(), first), ("fn:2".to_owned(), in_note)];
+        assert_eq!(story_starts(&txn), HashMap::from(starts));
+    }
+
+    #[test]
+    fn a_story_starts_with_its_fill_whatever_was_collected_or_somebody_else_wrote() {
+        let [host, guest] = [7, 9].map(|client| EditingDoc::build(client, false).doc);
+        let send = |from: &Doc, to: &Doc| {
+            let state = from.transact().encode_diff_v1(&StateVector::default());
+            let update = yrs::Update::decode_v1(&state).unwrap();
+            to.transact_mut().apply_update(update).unwrap();
+        };
+        let story = |doc: &Doc, name: &str| crate::story_text(&doc.transact(), name).unwrap();
+        let names = ["body", "fn:2"];
+        let stories = host.get_or_insert_map(STORIES);
+        for name in names {
+            let mut txn = host.transact_mut();
+            let story = stories.insert(&mut txn, name, TextPrelim::new(""));
+            story.insert_embed(&mut txn, 0, MapPrelim::from([("a", "b"), ("c", "d")]));
+        }
+        // Collected when the transaction ends, with its properties as one block.
+        for name in names {
+            story(&host, name).remove_range(&mut host.transact_mut(), 0, 1);
+        }
+        send(&host, &guest);
+        // Somebody writes into a story whose fill has not come yet.
+        story(&guest, "fn:2").insert(&mut guest.transact_mut(), 0, "zz");
+        let fill = |name: &str| {
+            let story = story(&host, name);
+            story.insert(&mut host.transact_mut(), 0, "one");
+            let first = story.sticky_index(&host.transact(), 0, Assoc::After);
+            let first = *first.unwrap().id().unwrap();
+            story.remove_range(&mut host.transact_mut(), 1, 2);
+            (name.to_owned(), first)
+        };
+        let starts = HashMap::from(names.map(fill));
+        send(&host, &guest);
+        story(&guest, "body").insert(&mut guest.transact_mut(), 0, "x");
+        send(&guest, &host);
+        for doc in [&host, &guest] {
+            assert_eq!(story_starts(&doc.transact()), starts);
+        }
+    }
+
+    #[test]
     fn a_fill_is_known_by_more_marks_than_were_made_since() {
         let doc = EditingDoc::build(7, true).doc;
         let stories = doc.get_or_insert_map(STORIES);
@@ -2154,8 +2357,15 @@ mod tests {
         let (later, latest) = (line(0, "ab"), line(3, "cde"));
         let fill = |end: &MapRef, marks: &[(u32, &MapRef)], made| {
             let kept = marks.iter().map(|(at, mark)| (*at, "body", *mark));
-            story_fill(&txn, "body", (6, Some(end)), made, kept, &HashSet::new())
-                .map(|fill| fill.map(|(first, _)| first))
+            story_fill(
+                &txn,
+                "body",
+                (6, Some(end)),
+                made,
+                kept,
+                &HashSet::new(),
+                |_| false,
+            )
         };
         let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&first).id() else {
             unreachable!()
@@ -2168,15 +2378,6 @@ mod tests {
         // The one that fits may be the one that was made, and two later ones fit by chance.
         assert_eq!(fill(&last, &[(6, &last)], 1), Some(None));
         assert_eq!(fill(&latest, &[(2, &later), (6, &latest)], 2), Some(None));
-        // Only the lines of the fill were written at the end.
-        let written = |mark: &MapRef| match AsRef::<Branch>::as_ref(mark).id() {
-            BranchID::Nested(id) => ends_its_story(&txn, id),
-            BranchID::Root(_) => unreachable!(),
-        };
-        assert_eq!(
-            [&first, &last, &later, &latest].map(written),
-            [true, true, false, false]
-        );
         // A paragraph behind the source's last one, or another source.
         assert_eq!(fill(&latest, &[(2, &first), (6, &last)], 1), None);
         assert_eq!(fill(&last, &[(1, &first), (6, &last)], 0), None);

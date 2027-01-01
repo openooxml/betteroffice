@@ -340,6 +340,8 @@
       "widthType": "寬度類型",
       "widthLabel": "寬度",
       "alignmentLabel": "對齊方式",
+      "cellMargins": "儲存格邊界",
+      "cellMarginRange": "請輸入 0 到 {max} twips 之間的儲存格邊界。",
       "widthTypes": {
         "auto": "自動",
         "fixed": "固定 (twips)",
@@ -354,6 +356,12 @@
         "center": "置中",
         "right": "右"
       },
+      "indentFromLeft": "左邊縮排",
+      "indentRange": "請輸入 {min} 到 {max} twips 之間的縮排。",
+      "altText": {
+        "title": "標題",
+        "description": "描述"
+      },
       "rowHeight": "列高",
       "heightRules": {
         "atLeast": "最小高度",
@@ -361,6 +369,25 @@
       },
       "allowRowBreak": "允許列跨頁分割",
       "columnWidth": "欄寬"
+    },
+    "tableSort": {
+      "title": "表格排序",
+      "sortBy": "排序方式",
+      "thenBy": "次要排序方式",
+      "none": "(無)",
+      "column": "第 {number} 欄",
+      "type": "類型",
+      "types": {
+        "automatic": "自動",
+        "text": "文字",
+        "number": "數字",
+        "date": "日期"
+      },
+      "order": "順序",
+      "ascending": "遞增",
+      "descending": "遞減",
+      "headerRow": "第一列是標題",
+      "selectedRows": "僅選取的列"
     },
     "footnoteProperties": {
       "title": "註腳與章節附註內容",
@@ -606,10 +633,12 @@
     "failedToLoad": "無法開啟此文件",
     "failedToLoadDescription": "檔案可能已損毀，或使用了此編輯器尚無法讀取的功能。",
     "recoveryFailedDescription": "編輯器已停止運作，無法還原您最近的變更。檔案本身並未損毀。",
+    "changesNotRestored": "編輯器已重新啟動。您最近的部分變更無法還原。",
     "failedToLoadDamaged": "檔案已損毀,或不是完整的 Word 文件。",
     "failedToLoadUnsupported": "此文件使用了此編輯器尚無法讀取的內容。",
     "editorUnavailable": "編輯器無法載入",
     "editorUnavailableDescription": "請檢查連線，然後重新載入頁面。",
+    "browserTooOld": "此瀏覽器版本過舊，無法使用編輯器。",
     "reloadPage": "重新載入頁面",
     "unableToParse": "無法剖析文件",
     "somethingWentWrong": "發生錯誤",
@@ -646,6 +675,11 @@
     "selectTable": "選取整個表格",
     "mergeCells": "合併儲存格",
     "splitCell": "分割儲存格",
+    "sort": {
+      "ascending": "遞增排序",
+      "descending": "遞減排序",
+      "more": "排序…"
+    },
     "editingTools": "表格編輯工具",
     "label": "表格:",
     "cellFillColor": "儲存格填滿色彩",
@@ -854,6 +888,8 @@
     "deleteFootnote": "移除註腳",
     "paragraphStyle": "段落樣式",
     "fontFamily": "字型",
+    "insertShape": "插入圖案",
+    "setShape": "變更圖案",
     "imageWrap": "文繞圖",
     "editingMode": "編輯模式",
     "review": "檢閱",
@@ -885,6 +921,14 @@
       "cannotSplitCell": "此儲存格無法分割。",
       "lastRow": "表格至少需要一列。",
       "lastColumn": "表格至少需要一欄。",
+      "mergedCells": "表格中有合併的儲存格。請先將其分割。",
+      "pendingRevisions": "表格中有追蹤修訂。請先接受或拒絕這些修訂。",
+      "tooFewRows": "除標題外，至少需要兩列才能排序。",
+      "rangeAcrossRows": "書籤、註解、功能變數或編輯權限跨越多列。",
+      "notANumber": "部分值無法辨識為數字。",
+      "ambiguousNumber": "部分數字（例如 1,250）可能表示千分位，也可能是小數。請勿在千位數中使用分隔符號。",
+      "notADate": "部分值無法辨識為日期。",
+      "mixedUnits": "這些值的單位或貨幣不同。",
       "revisionRequired": "請將游標置於追蹤修訂中。",
       "revisionNotFound": "該追蹤修訂已不存在。",
       "noRevisions": "文件沒有追蹤修訂。",

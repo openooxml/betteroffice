@@ -1,10 +1,13 @@
 import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
-import { wholeCellRange } from './residentCommandTables';
+import { lastStartingRow, wholeCellRange } from './residentCommandTables';
 import { positionSegments } from './residentPositionSegments';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
 import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
+import type { CellMargins } from '../types/formatting';
 import type {
+  DocxCellMargins,
   DocxCommandSelection,
   DocxCommandTableContext,
   DocxEditState,
@@ -121,7 +124,8 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
   const selected = readCellSelection(engine);
   const sameTable = !!selected && selected.anchor.story === focused.story &&
     selected.anchor.tableIndex === focused.tableIndex &&
-    selected.head.story === focused.story && selected.head.tableIndex === focused.tableIndex;
+    selected.head.story === focused.story && selected.head.tableIndex === focused.tableIndex &&
+    cellSelectionContainsCaret(engine, selected, story);
   const head = sameTable && selected ? selected.head : focused;
   const payload = engine.tablePayload(focused.story, focused.tableIndex);
   if (!validTablePayload(payload)) return null;
@@ -145,8 +149,17 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
-  const { anchor: first, head: last } = wholeCellRange(anchors, sameTable && selected ? selected : { anchor: head, head });
-  const rows = payload.rows.slice(first.row, last.row + 1);
+  const table = payload.tblPr;
+  const original = table?._originalFormatting as Record<string, unknown> | null | undefined;
+  const own = (key: string) => table?.[key] ?? original?.[key];
+  const indent = own('indent') as { value?: unknown; type?: unknown } | null | undefined;
+  const text = (key: string) => {
+    const value = own(key);
+    return typeof value === 'string' ? value : '';
+  };
+  const sized = wholeCellRange(anchors, sameTable && selected ? selected : { anchor: head, head });
+  const { anchor: first, head: last } = sized;
+  const rows = payload.rows.slice(first.row, lastStartingRow(anchors, sized) + 1);
   const height = common(rows.map(rowHeight));
   const cantSplit = rowsCantSplit(engine, focused, rows, first.row);
   const columnWidth = common(payload.grid?.slice(first.column, last.column + 1) ?? []);
@@ -155,6 +168,19 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     const style = (borders as Record<string, { style?: unknown } | null | undefined> | null | undefined)?.[side]?.style;
     return typeof style === 'string' && style !== 'none' && style !== 'nil';
   };
+  const rowFormatting = payload.rows[focusedCell.row]?.trPr?._originalFormatting as { cellMargins?: CellMargins } | null | undefined;
+  const rowMargins = rowFormatting?.cellMargins;
+  const bidi = payload.tblPr?.bidi === true;
+  const ownMargins = properties?.margins as Partial<DocxCellMargins> | null | undefined;
+  const inherited = payload.tblPr?.cellMargins as Partial<DocxCellMargins> | null | undefined;
+  const cellMargins: Partial<DocxCellMargins> = {};
+  for (const [side, logical] of [['top'], ['right', bidi ? 'start' : 'end'], ['bottom'], ['left', bidi ? 'end' : 'start']] as const) {
+    const value = [ownMargins?.[side], (rowMargins?.[side] ?? (logical && rowMargins?.[logical]))?.value, inherited?.[side]]
+      .find((entry) => typeof entry === 'number' && entry >= 0);
+    if (value !== undefined) cellMargins[side] = value;
+  }
+  const ownNoWrap = (properties?._originalFormatting as { noWrap?: unknown } | null | undefined)?.noWrap;
+  const verticalAlign = properties?.verticalAlign;
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
   return {
@@ -163,16 +189,22 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     hasMultiCellSelection: multiCell,
     ...(multiCell && selected ? { cells: { anchor: { ...selected.anchor }, head: { ...selected.head } } } : {}),
     canSplitCell: true,
+    headerRow: engine.tableHasHeaderRow({ story: focused.story, tableIndex: focused.tableIndex }),
     ...(headerRows ? { headerRows } : {}),
     selectedRows: selectedTableRows(anchors, sameTable && selected ? selected : { anchor: focused, head: focused }),
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
+    tableIndent: indent?.type === 'dxa' && typeof indent.value === 'number' ? indent.value : 0,
+    tableCaption: text('caption'), tableDescription: text('description'),
     ...(height === undefined ? {} : { rowHeight: height }),
     ...(cantSplit === undefined ? {} : { rowCantSplit: cantSplit }),
     ...(typeof columnWidth === 'number' && columnWidth > 0 ? { columnWidth } : {}),
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
+    cellMargins,
+    cellNoWrap: properties?.noWrap === true || (ownNoWrap !== false && engine.styleNoWrap(focused)),
+    ...(verticalAlign === 'top' || verticalAlign === 'center' || verticalAlign === 'bottom' ? { cellVerticalAlign: verticalAlign } : {}),
     ...(typeof properties?.textDirection === 'string' ? { cellTextDirection: properties.textDirection } : {}),
     cellDiagonals: { down: draws('tl2br'), up: draws('tr2bl') },
   };

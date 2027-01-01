@@ -2202,7 +2202,7 @@ const MAX_EXACT_ID: f64 = 9_007_199_254_740_991.0;
 
 /// A range or comment ID as the number the parser reads, where its text is a decimal integer
 /// the parser reads exactly, or else its text.
-fn canonical_id(id: String) -> String {
+pub(super) fn canonical_id(id: String) -> String {
     let digits = id.trim();
     let digits = digits.strip_prefix(['+', '-']).unwrap_or(digits);
     let plain = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
@@ -2786,9 +2786,11 @@ fn run_comment_markers(run: &Run, keys: &mut CommentKeys) {
 }
 
 fn shape_comment_markers(shape: &Shape, keys: &mut CommentKeys) {
+    let kept = super::shape_edit::kept_source(shape);
     for xml in [&shape.drawing_xml, &shape.drawing_run_xml]
         .into_iter()
-        .flatten()
+        .filter_map(|xml| xml.as_deref())
+        .chain(kept)
     {
         xml_comment_markers(xml, keys);
     }

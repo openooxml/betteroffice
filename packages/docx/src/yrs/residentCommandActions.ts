@@ -3,15 +3,18 @@ import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { applyCommandBatch, commandBatchRequest } from './residentCommandBatches';
 import { isTableUnavailableRefusal } from './tableUnavailable';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
+import { selectedShape, shapeRefusal } from './shapeDraft';
 import { createProposalRegistry } from './proposals';
 import { applyReviewCommand, grantedHostProposal, preflightReviewCommand, reviewCommandKeys, type ReviewCommand } from './residentReviewCommands';
 import { applyListToggle } from './listCommands';
 import { planResidentListChanges } from './residentCommandLists';
 import { breakRefusedWhileSuggesting, leadingBlockCount } from './sectionBreak';
 import { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
+import { stateVectorClock } from '../collaboration/protocol';
 import type { YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment } from './index';
 import {
   commandSelectionRange, mintCommandSelection, readCommandSelection, registerCommandAnchorState, resolveCommandSelection,
+  stickyPositionKey,
 } from './residentCommandAnchors';
 import { projectDocxEditState, withStoredMarks } from './residentCommandEditState';
 import { resolveDocxSelectionIntent, selectResidentPartPage } from './residentCommandSelection';
@@ -230,7 +233,26 @@ function validBorders(value: unknown): boolean {
   });
 }
 
-/** Word's largest row height and column width, 22 inches. */
+const languageTag = (value: unknown) => {
+  try {
+    return typeof value === 'string' && Intl.getCanonicalLocales(value).length === 1;
+  } catch {
+    return false;
+  }
+};
+
+function validTableSort(value: unknown): boolean {
+  return object(value) && value.keys !== undefined && value.header !== undefined && value.rows !== undefined && fields(value, {
+    keys: (keys) => Array.isArray(keys) && keys.length > 0 && keys.length <= 3 && keys.every((key) =>
+      object(key) && key.column !== undefined && key.direction !== undefined && fields(key, {
+        column: (column) => Number.isSafeInteger(column) && Number(column) >= 0,
+        direction: oneOf('ascending', 'descending'), type: oneOf('text', 'number', 'date'),
+      })),
+    header: boolean, rows: oneOf('all', 'selected'), language: languageTag,
+  });
+}
+
+/** Word's largest row height, column width and cell margin, 22 inches. */
 const twipsFrom = (low: number) => (value: unknown) =>
   Number.isSafeInteger(value) && (value as number) >= low && (value as number) <= MAX_TABLE_TWIPS;
 
@@ -249,12 +271,20 @@ function validColumnPatch(value: unknown): boolean {
 }
 
 function validCellPatch(value: unknown): boolean {
-  return object(value) && Object.keys(value).length > 0 && fields(value, { textDirection: nullable(oneOf('btLr', 'tbRl')) });
+  const margin = twipsFrom(0);
+  return object(value) && Object.keys(value).length > 0 && fields(value, {
+    textDirection: nullable(oneOf('btLr', 'tbRl')),
+    margins: (entry) => object(entry) && Object.keys(entry).length > 0 &&
+      fields(entry, { top: margin, right: margin, bottom: margin, left: margin }),
+    noWrap: boolean,
+    verticalAlign: oneOf('top', 'center', 'bottom'),
+  });
 }
 
 const TABLE_PROPERTY_PATCHES: Record<string, (value: unknown) => boolean> = {
   patch: validTablePatch,
   equalRows: (value) => value === undefined,
+  sort: validTableSort,
   format: (value) => object(value) && Object.keys(value).length > 0 &&
     fields(value, { table: validTablePatch, rows: validRowPatch, columns: validColumnPatch, cells: validCellPatch }),
 };
@@ -265,6 +295,9 @@ function validTablePatch(value: unknown): boolean {
     width: nullable((entry) => number(entry) && (entry as number) >= 0 && Number.isInteger(entry as number)),
     widthType: nullable(oneOf('auto', 'dxa', 'pct', 'nil')),
     justification: nullable(oneOf('left', 'center', 'right')),
+    indent: nullable((entry) => Number.isSafeInteger(entry) && Math.abs(entry as number) <= MAX_TABLE_TWIPS),
+    caption: nullable(string),
+    description: nullable(string),
   });
 }
 
@@ -356,7 +389,7 @@ const DOCX_COMMAND_POLICIES = {
   setTabStops: { keys: ['tabs', 'expectVersion'] }, removeTabStop: { keys: ['positionTwips', 'expectVersion'] },
   formatSelection: { keys: ['delta'] }, toggleStrike: { keys: [] }, toggleList: { keys: ['kind'] },
   changeIndent: { keys: ['direction', 'preserveNumbering'] },
-  insertImage: { keys: ['image'] }, insertFootnote: { keys: [] }, deleteFootnote: { keys: [] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
+  insertImage: { keys: ['image'] }, insertShape: { keys: ['shape'] }, setShape: { keys: ['id', 'change'] }, insertFootnote: { keys: [] }, deleteFootnote: { keys: [] }, insertTable: { keys: ['rows', 'columns'] }, pasteFragment: { keys: ['fragment', 'merge'] },
   replacePasteFragment: { keys: ['fragment', 'plain', 'merge'] },
   insertPageBreak: { keys: [] }, insertSectionBreak: { keys: ['type'] },
   insertTableRow: { keys: ['side'] }, insertTableColumn: { keys: ['side'] },
@@ -567,6 +600,13 @@ function validCommandIntent(
       break;
     case 'insertImage':
       if (!object(payload.image) || !json(payload.image) || Object.hasOwn(payload.image, '_kind') || ['widthEmu', 'heightEmu'].some(key => payload.image && object(payload.image) && payload.image[key] !== undefined && !positive(payload.image[key]))) return refuse('invalid-image');
+      break;
+    case 'insertShape':
+      if (!object(payload.shape) || !json(payload.shape)) return refuse('invalid-payload');
+      break;
+    case 'setShape':
+      if (!object(payload.change) || !json(payload.change) || payload.suggesting !== undefined ||
+        (payload.id !== undefined && !string(payload.id))) return refuse('invalid-payload');
       break;
     case 'insertSectionBreak':
       if (!oneOf('nextPage', 'continuous', 'oddPage', 'evenPage')(payload.type)) return refuse('invalid-payload');
@@ -827,6 +867,37 @@ function projectCommandEditState(
   return editState;
 }
 
+/**
+ * `command` with the document versions it names said in this worker's own, which differ from those of a lost one. What that one
+ * accepted stood at this very place; what it left unanswered still asks whether the document changed since. Places the lost one gave
+ * out are good here too, until a command is left out.
+ */
+function atOwnVersion(
+  engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, command: DocxCommandEnvelope, context: DocxCommandApplyContext
+): DocxCommandEnvelope {
+  if (command.replay && object(command.payload) && 'leftOut' in command.payload) state.lost = undefined;
+  const { lost } = state;
+  const accepted = context.replayPreviouslyApplied === true;
+  if (!accepted && !lost) return command;
+  const { selection } = (command.payload ?? {}) as { selection?: unknown };
+  for (const at of object(selection) ? [selection.anchor, selection.focus] : []) {
+    if (object(at) && at.sticky instanceof Uint8Array && typeof at.story === 'string') {
+      state.stickyPositions.set(stickyPositionKey(at.story, at.sticky), { story: at.story, encoded: at.sticky.slice() });
+    }
+  }
+  const version = engine.proposalEngine.version();
+  if (!accepted) lost!.here ??= version;
+  const said = (holder: unknown): unknown => {
+    if (!object(holder) || !('expectVersion' in holder) || !(accepted || holder.expectVersion === lost!.version)) return holder;
+    return { ...holder, expectVersion: accepted ? version : lost!.here,
+      ...(accepted && 'expectPreviewVersion' in holder ? { expectPreviewVersion: state.proposals?.snapshot().previewVersion } : {}) };
+  };
+  const payload = said(command.payload);
+  if (!object(payload)) return command;
+  return { ...command, payload: { ...payload, ...('request' in payload ? { request: said(payload.request) } : {}),
+    ...('object' in payload ? { object: said(payload.object) } : {}) } } as DocxCommandEnvelope;
+}
+
 export function preflightDocxCommand(
   engine: DocxWorkerCommandEngine,
   state: DocxWorkerCommandState,
@@ -1017,6 +1088,11 @@ export function preflightDocxCommand(
     if (command.expectVersion && command.basis.version !== context.currentVersion) return refuse('stale-version');
     return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
   }
+  if (command.kind === 'setShape' && command.payload.id !== undefined) {
+    if (readOnly) return refuse('read-only');
+    if (command.basis.epoch !== context.basis.epoch) return refuse('stale-epoch');
+    return { status: 'ready', prepared: { command: structuredClone(command), selection: state.selection, range: null } };
+  }
   let objectSelection: DocxCommandSelection | undefined;
   if (command.kind === 'select' && command.payload.object !== undefined) {
     // Select a picture by its issued handle: the handle's sticky position finds the embed, and a stale version is refused.
@@ -1038,7 +1114,7 @@ export function preflightDocxCommand(
     if (!tableResolved.ok) return refuse(tableResolved.reason);
     const tabled = preflightTableCommand(engine, command as TableCommandIntent, tableResolved.selection);
     if ('reason' in tabled) return refuse(tabled.reason);
-    if (storyInsideLockedBlockControl(engine, tabled.target.table.story)) return refuse('locked-target');
+    if (engine.contentLocked(tabled.target.table.story)) return refuse('locked-target');
     if (tabled.target.fittedColumns === null) return refuse('layout-pending');
     return { status: 'ready', prepared: {
       command: structuredClone(command), selection: tableResolved.selection, range: tableResolved.range, table: tabled.target,
@@ -1073,11 +1149,12 @@ export function preflightDocxCommand(
   if (readOnly) return refuse('read-only');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
   if (!context.replayPreviouslyApplied && resolved.range.story === 'body' && resolved.range.start.paraId === resolved.range.end.paraId &&
-    (command.kind === 'paragraphBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
+    (command.kind === 'paragraphBreak' || command.kind === 'insertPageBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
     const { story, start, end } = resolved.range;
     const index = engine.geometryReader.paragraphSpans(story).findIndex((span) => span.paraId === end.paraId);
     const segments = index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
-    if (splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined,
+    const splits = command.kind !== 'insertPageBreak' || start.offset > leadingBlockCount(segments);
+    if (splits && splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined,
       command.kind === 'pasteFragment' && clipboardFragmentHasPictures(command.payload.fragment)) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
@@ -1214,7 +1291,7 @@ function sameSelection(left: DocxCommandSelection | null, right: DocxCommandSele
     left[key].paraId === right[key].paraId && left[key].offset === right[key].offset);
 }
 
-const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertImage', 'pasteFragment']);
+const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertImage', 'insertShape', 'pasteFragment']);
 
 function resetCellSelectionForEdit(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, kind: string): void {
   if (state.selection && CELL_RESET_KINDS.has(kind)) writeCellSelection(engine, cellsForCaret(engine, state.selection.focus.story));
@@ -1308,7 +1385,7 @@ function markDelta(mark: YrsRunMark, context: NonNullable<ReturnType<typeof proj
   }
 }
 
-const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'moveEmbed', 'insertTable',
+const DISCRETE_COMMANDS = new Set(['setTabStops', 'removeTabStop', 'toggleList', 'changeIndent', 'insertImage', 'insertShape', 'setShape', 'moveEmbed', 'insertTable',
   'pasteFragment', 'replacePasteFragment', 'insertPageBreak', 'insertSectionBreak', 'lineBreak']);
 
 type TabStops = ReturnType<typeof nativeTabStops>;
@@ -1356,6 +1433,7 @@ export function applyDocxCommand(
   const typed = state.typed;
   const span = inputTime !== undefined ? [inputTime, lastInputTime ?? inputTime] as const
     : isDiscreteCommand(prepared.command.kind) ? UNTIMED_DISCRETE_SPAN : null;
+  const { selection, storedMarks } = state, cells = prepared.command.kind === 'insertShape' ? readCellSelection(engine) : undefined;
   try {
     if (!span) return applyPreparedDocxCommand(engine, state, prepared, context, environment);
     engine.setUndoInputTime(span);
@@ -1365,12 +1443,19 @@ export function applyDocxCommand(
       engine.setUndoInputTime(null);
     }
   } catch (error) {
-    // The engine refuses an operation on an unavailable table or in a locked control, and a write
-    // into a table cell that has no story, before it writes anything; no command writes before its
-    // first table operation (TABLE-COMMANDS.md).
+    // The engine refuses an operation on an unavailable table or in a locked control, a write into a
+    // table cell that has no story and a shape it cannot take, before it writes anything; no command
+    // writes before its first table operation (TABLE-COMMANDS.md).
     const reason = isTableUnavailableRefusal(error) ? 'table-unavailable' : engine.proposalEngine.version() !== version ? null
-      : isLockedContentRefusal(error) ? 'locked-target' : isCellHasNoStoryRefusal(error) ? 'unsupported' : null;
+      : isLockedContentRefusal(error) ? 'locked-target' : shapeRefusal(error) ?? (isCellHasNoStoryRefusal(error) ? 'unsupported' : null);
     if (!reason) throw error;
+    if (cells !== undefined) {
+      // The engine refuses a shape after the selection of its command was taken; the one before it comes back.
+      Object.assign(state, { selection, storedMarks, typed });
+      const kept = selection ? readCommandSelection(engine, state) : null;
+      if (kept?.ok) engine.setSelection(kept.selection.anchor, kept.selection.focus);
+      writeCellSelection(engine, cells);
+    }
     const corrected = state.selection ? readCommandSelection(engine, state) : null;
     return { status: 'refused', reason, selection: corrected?.ok ? corrected.selection : null,
       editState: projectCommandEditState(engine, state, corrected) };
@@ -1495,6 +1580,19 @@ function applyPreparedDocxCommand(
     return result(changed ? 'applied' : 'noop');
   }
   if (propertyCommand(command.kind)) return result(applyPropertyCommand(engine, command).status as 'applied' | 'noop');
+  if (command.kind === 'setShape') {
+    const { id, change } = command.payload;
+    const target = id === undefined ? selectedShape(selection?.anchor, selection?.focus) : { id };
+    if (environment?.collaboration && engine.shapeProperties(target).id !== null) {
+      throw new Error('invalid shape: one that came with the file can be changed in a document you edit alone');
+    }
+    const before = engine.proposalEngine.version();
+    engine.beginUndoCapture();
+    engine.addUndoBoundary();
+    engine.setShape(target, change);
+    engine.addUndoBoundary();
+    return result(engine.proposalEngine.version() === before ? 'noop' : 'applied');
+  }
   if (command.kind === 'setSectionMargins') {
     engine.beginUndoCapture();
     engine.addUndoBoundary();
@@ -1849,6 +1947,13 @@ function applyPreparedDocxCommand(
     case 'changeIndent':
       for (const change of prepared.paragraphChanges ?? []) engine.setParagraphAttrs(change.range, change.attrs, command.payload.suggesting);
       break;
+    case 'insertShape': {
+      const receipt = engine.insertShape(range, command.payload.shape, command.payload.suggesting);
+      if (!receipt.range) throw new Error('Shape receipt lacks range');
+      state.storedMarks = null;
+      caret({ story: receipt.range.story, ...receipt.range.end });
+      break;
+    }
     case 'insertFootnote': case 'deleteFootnote': {
       const at = { story: range.story, ...range.end };
       const footnote = command.kind === 'deleteFootnote' ? footnoteAt(engine, at)! : null;
@@ -1975,6 +2080,12 @@ function applyPreparedDocxCommand(
   return result(engine.proposalEngine.version() === version ? 'noop' : 'applied');
 }
 
+/** Marks the Word ids of the paragraphs as saved, as a save does. */
+function publishParagraphIds(engine: DocxWorkerCommandEngine): void {
+  const { paragraphs } = engine.paragraphIdentities();
+  engine.recordSavedParagraphIds(paragraphs.flatMap(({ session, persisted }) => session && persisted ? [[session.paraId, persisted.paraId] as const] : []));
+}
+
 export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, init, environment) => {
   const recovery = init.recoveryState;
   const native = engine.selection();
@@ -1989,6 +2100,7 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
     activePart: structuredClone(recovery?.activePart),
     stickyPositions: new Map(structuredClone(recovery?.stickyPositions ?? [])),
     proposals: environment?.proposals ?? createProposalRegistry(engine.proposalEngine),
+    ...(init.lostVersion === undefined ? {} : { lost: { version: init.lostVersion } }),
   };
   if (recovery) {
     state.proposals!.mirror({ version: engine.proposalEngine.version(), proposals: recovery.proposals });
@@ -2027,16 +2139,37 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
     }
     return projection!;
   };
+  /** Selects where a click or an arrow key went on the lost worker, when it goes elsewhere here. */
+  const landed = (command: DocxCommandEnvelope, context: DocxCommandApplyContext) => {
+    const place = context.replayPreviouslyApplied ? command.again?.landed : undefined;
+    const at = ({ story, paraId, offset }: DocxCommandSelection['anchor']) => ({ story, paraId, offset });
+    if (!place || sameSelection(state.selection, place)) return null;
+    const basis = { ...command.basis, version: context.currentVersion };
+    const result = preflightDocxCommand(engine, state, { ...command, again: undefined, basis, kind: 'select',
+      payload: { selection: { anchor: at(place.anchor), focus: at(place.focus) } } }, { ...context, basis }, environment);
+    return result.status === 'ready' ? result : null;
+  };
   return {
     preflight: (command, context) => {
       if (command.basis.epoch !== init.epoch && commandPolicy(command.kind)?.origin !== 'remote') {
         return { status: 'refused', reason: 'stale-epoch', selection: projected().selection, editState: projected().editState };
       }
-      const result = preflightDocxCommand(engine, state, command, context, environment);
+      if (context.replayPreviouslyApplied && command.again) {
+        const { saved, newStep } = command.again;
+        if (saved) publishParagraphIds(engine);
+        if (newStep) engine.addUndoBoundary();
+      }
+      const result = preflightDocxCommand(engine, state, atOwnVersion(engine, state, command, context), context, environment);
+      const landing = result.status === 'refused' ? landed(command, context) : null;
+      if (landing) return landing;
       if (result.status === 'refused') remember(result);
       return result;
     },
-    apply: (command, context) => remember(applyDocxCommand(engine, state, command, context, environment)),
+    apply: (prepared, context) => {
+      const result = applyDocxCommand(engine, state, prepared, context, environment);
+      const landing = landed(prepared.command, context);
+      return remember(landing ? applyDocxCommand(engine, state, landing.prepared, context, environment) : result);
+    },
     afterRemoteMerge: (context) => {
       state.proposals?.reconcile();
       const run = state.remoteMerges;
@@ -2060,5 +2193,6 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
       stickyPositions: [...state.stickyPositions], cellSelection: readCellSelection(engine),
       proposals: state.proposals!.exportState(),
     }),
+    end: () => ({ written: stateVectorClock(engine.encodeStateVector(), engine.clientId), steps: engine.undoSteps() }),
   };
 };

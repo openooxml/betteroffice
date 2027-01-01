@@ -261,7 +261,7 @@ impl From<betteroffice_pptx::Error> for DocumentToolError {
             Error::Proposal(ProposalError::NotFound(_)) => return crate::proposals::closed(),
             Error::Proposal(ProposalError::Stale(refs)) => return crate::proposals::stale(refs),
             Error::Proposal(ProposalError::Invalid(_)) => "INVALID_ARGUMENT",
-            Error::Proposal(ProposalError::PictureMediaTooLarge { .. }) => "LIMIT_EXCEEDED",
+            Error::Proposal(ProposalError::PictureMediaTooLarge { .. }) => "EDIT_LIMIT",
             Error::Edit(edit) | Error::Proposal(ProposalError::Edit(edit)) => match edit {
                 EditError::SlideNotFound(_) => "UNKNOWN_SLIDE",
                 EditError::ShapeNotFound(_) => "UNKNOWN_SHAPE",
@@ -324,8 +324,8 @@ impl From<betteroffice_xlsx::Error> for DocumentToolError {
             Error::FontUnavailable { .. } => "FONT_UNAVAILABLE",
             Error::InvalidViewport | Error::InvalidRequest(_) => "INVALID_ARGUMENT",
             Error::RenderTooLarge { .. } | Error::RenderAreaTooLarge { .. } => "PREVIEW_LIMIT",
-            Error::RangeTooLarge { .. }
-            | Error::DisplayTooLarge { .. }
+            Error::RangeTooLarge { .. } => "RANGE_LIMIT",
+            Error::DisplayTooLarge { .. }
             | Error::CollaborationDataTooLarge { .. }
             | Error::CollaborationPendingUpdatesTooMany { .. }
             | Error::RecoveryCheckpointTooLarge { .. }
@@ -384,5 +384,17 @@ mod tests {
             max: 16_384,
         });
         assert_eq!(error.code, "PREVIEW_LIMIT");
+        let error = DocumentToolError::from(betteroffice_xlsx::Error::RangeTooLarge {
+            rows: 2,
+            cols: 2,
+            max: 3,
+        });
+        assert_eq!(error.code, "RANGE_LIMIT");
+        let pictures = betteroffice_pptx::ProposalError::PictureMediaTooLarge {
+            total_bytes: 2,
+            limit_bytes: 1,
+        };
+        let error = DocumentToolError::from(betteroffice_pptx::Error::Proposal(pictures));
+        assert_eq!(error.code, "EDIT_LIMIT");
     }
 }

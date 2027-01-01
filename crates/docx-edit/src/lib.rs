@@ -167,7 +167,7 @@ pub use batch::{
 };
 pub use canonical::{CanonicalItem, checksum, project_story, story_checksum, to_canonical_bytes};
 pub use ctx::{EditCtx, EditOrigin, SuggestCtx};
-pub use engine::{EngineSession, EngineStats, LaidOutTable, RegionLayoutProgress};
+pub use engine::{EngineSession, EngineStats, LaidOutPages, LaidOutTable, RegionLayoutProgress};
 pub use format::{
     ColorPatch, FontFamilyPatch, FormatPolicy, HYPERLINK, InlineFormatDelta, KeptReason,
     KeptUnchanged, LanguagePatch, Patch, SimpleFormat, StrikePatch, UnderlinePatch,
@@ -2955,6 +2955,11 @@ impl EditingDoc {
 
     fn next_id<T: ReadTxn>(&self, txn: &T) -> String {
         self.ids.draw(txn)
+    }
+
+    /// Draws the next ids as another session of this client does that holds this very state.
+    pub(crate) fn continue_ids_from_state(&self) {
+        self.ids.raise(u64::from(self.own_clock()));
     }
 
     fn own_clock(&self) -> u32 {

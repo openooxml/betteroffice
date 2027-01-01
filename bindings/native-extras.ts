@@ -67,6 +67,14 @@ export const docxWasmOnly = {
   compare_docx_native: { reason: 'exposes the Rust compare and its native session save for diagnostics', backs: 'the native compare parity test' },
 } satisfies Record<string, Extra>;
 
+const QUERY_MESSAGE: Extra = { reason: 'takes or gives a Hyperfly message; the native engine answers the same question with JSON text', backs: 'the display-list queries of the browser packages' };
+
+/** Functions of the docx_query module alone. */
+export const docxQueryWasmOnly = Object.fromEntries([
+  'open_display_list_message', 'update_display_list_message', 'hit_test_regions_message', 'vertical_move_message',
+  'range_rects_message', 'range_rects_on_pages_message', 'range_rects_region_message',
+].map((name) => [name, QUERY_MESSAGE])) satisfies Record<string, Extra>;
+
 const WASM_CLASSES = {
   xlsx: { wrapped: ['XlsxDocument'], all: ['XlsxDocument', 'XlsxSnapshotBuilder'] },
   pptx: { wrapped: ['PptxDocument'], all: ['PptxDocument', 'PptxRenderer', 'MetafileConverter'] },
@@ -141,7 +149,7 @@ export function rawAllowances(format: Format): Allowances {
   const extras = { xlsx: xlsxExtras, pptx: pptxExtras, docx: docxExtras }[format];
   const wasmOnly: Record<string, Extra> = {
     ...disposeFromEngineModule(format),
-    ...(format === 'docx' ? { ...docxWasmOnly, ...DOCX_WASM_ONLY } : {}),
+    ...(format === 'docx' ? { ...docxWasmOnly, ...docxQueryWasmOnly, ...DOCX_WASM_ONLY } : {}),
   };
   if (format === 'pptx') wasmOnly.MetafileConverter = { reason: 'metafile conversion runs inside the native engine; no standalone converter', pending: 'item 11' };
   const sharedInternals: Record<string, Internal> = {};

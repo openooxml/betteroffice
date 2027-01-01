@@ -24,12 +24,11 @@ use crate::regroup::{MovedShape, MovedShapes, group_element, take_moved_shapes};
 use crate::timing::{drawing_ids, remove_animations};
 use crate::transition::SlideTransition;
 use crate::xml::{
-    DRAWINGML_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits, XmlElement, XmlNode,
-    alternate_content_branch_index, local_name, parse_xml, serialize_xml, serialize_xml_fragment,
+    DRAWINGML_NS, OFFICE_RELATIONSHIPS_NS, PRESENTATIONML_NS, ParseBudget, ParseLimits,
+    PlacedEvents, XmlElement, XmlNode, alternate_content_branch_index, local_name, parse_xml,
+    serialize_xml, serialize_xml_fragment,
 };
 
-const OFFICE_RELATIONSHIPS_NS: &str =
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const SLIDE_RELATIONSHIP_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
 const SLIDE_LAYOUT_RELATIONSHIP_TYPE: &str =
@@ -1057,6 +1056,17 @@ fn patch_comment_parts(
         replacements,
         new_parts,
     };
+    let mut shown: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+    for slide in &package.presentation.slides {
+        if removed_paths.contains(&slide.part_path) {
+            continue;
+        }
+        if let Some(part_path) = existing_comment_part(package, &slide.part_path, write) {
+            let slides = shown.entry(part_path).or_default();
+            slides.insert(slide.part_path.clone());
+        }
+    }
+    shown.retain(|_, slides| slides.len() > 1);
     for (slide, comments) in &write.per_slide {
         let (slide_part_path, slide_id) = match slide {
             CommentSlide::Existing(part_path) => {
@@ -1076,13 +1086,24 @@ fn patch_comment_parts(
             }
         };
         let relationships_path = slide_relationships_path(&slide_part_path);
-        let existing = existing_comment_part(package, &slide_part_path, write);
+        let mut existing = existing_comment_part(package, &slide_part_path, write);
+        // A part that other slides show too stays as it was: this slide gets one of its own.
+        let shared = existing.take_if(|part_path| {
+            let slides = shown.get_mut(part_path);
+            slides
+                .map(|slides| slides.remove(&slide_part_path))
+                .is_some()
+        });
 
         if comments.is_empty() {
+            let slide_had_comments = existing.is_some() || shared.is_some();
             if let Some(part_path) = existing {
+                removed_paths.insert(slide_relationships_path(&part_path));
                 removed_paths.insert(part_path.clone());
                 sink.forget(&part_path);
                 remove_content_type_override(&mut sink, &part_path, budget)?;
+            }
+            if slide_had_comments {
                 remove_relationship(
                     &mut sink,
                     &relationships_path,
@@ -1099,20 +1120,50 @@ fn patch_comment_parts(
             None => mint_comment_part_path(write, &slide_part_path, &mut taken),
         };
         removed_paths.remove(&part_path);
-        let template = comments
+        let sources = comments
             .iter()
             .filter_map(|comment| comment.source.as_ref())
-            .find_map(|(slide, _)| {
+            .map(|(slide, _)| slide.as_str());
+        let template = shared
+            .iter()
+            .map(|_| slide_part_path.as_str())
+            .chain(sources)
+            .find_map(|slide| {
                 let path = existing_comment_part(package, slide, write)?;
-                package.part_bytes(&path)
+                Some((package.part_bytes(&path)?, slide, path))
             });
         let bytes = match (sink.current(&part_path), template) {
             (Some(bytes), _) => crate::comment_patch::patch_comments_xml(
-                &bytes, &part_path, write, comments, slide_id, false, budget,
+                &bytes,
+                &part_path,
+                write,
+                comments,
+                slide_id,
+                crate::comment_patch::Origin {
+                    slide: &slide_part_path,
+                    own: true,
+                    copying: false,
+                    place: 0,
+                },
+                budget,
             )?,
-            (None, Some(bytes)) => crate::comment_patch::patch_comments_xml(
-                bytes, &part_path, write, comments, slide_id, true, budget,
-            )?,
+            (None, Some((bytes, slide, source))) => {
+                copy_relationships(&mut sink, &source, &part_path, removed_paths, budget)?;
+                crate::comment_patch::patch_comments_xml(
+                    bytes,
+                    &part_path,
+                    write,
+                    comments,
+                    slide_id,
+                    crate::comment_patch::Origin {
+                        slide,
+                        own: slide == slide_part_path,
+                        copying: true,
+                        place: 0,
+                    },
+                    budget,
+                )?
+            }
             (None, None) => comments_xml(write, comments, slide_id),
         };
         sink.store(&part_path, bytes);
@@ -1131,6 +1182,12 @@ fn patch_comment_parts(
                 budget,
             )?;
         }
+    }
+
+    for (part_path, _) in shown.into_iter().filter(|(_, slides)| slides.is_empty()) {
+        remove_content_type_override(&mut sink, &part_path, budget)?;
+        removed_paths.insert(slide_relationships_path(&part_path));
+        removed_paths.insert(part_path);
     }
 
     let presentation_relationships = slide_relationships_path(&package.presentation.part_path);
@@ -1176,6 +1233,36 @@ fn patch_comment_parts(
     if package.comment_flavor != Some(write.flavor) {
         drop_other_flavor(package, write, &mut sink, removed_paths, budget)?;
     }
+    Ok(())
+}
+
+/// Gives the part `copy` the relationships of the part `source`, except those to removed parts.
+fn copy_relationships(
+    sink: &mut PartSink<'_>,
+    source: &str,
+    copy: &str,
+    removed_paths: &HashSet<String>,
+    budget: &mut ParseBudget<'_>,
+) -> Result<(), PptxError> {
+    let source_path = slide_relationships_path(source);
+    let Some(bytes) = sink.package.part_bytes(&source_path) else {
+        return Ok(());
+    };
+    let mut root = parse_xml(bytes, &source_path, budget)?;
+    for mut child in std::mem::take(&mut root.children) {
+        if let XmlNode::Element(element) = &mut child
+            && element.attribute("TargetMode") != Some("External")
+            && let Some(target) = element.attribute("Target")
+        {
+            let target = crate::relationships::resolve_target(source, target)?;
+            if removed_paths.contains(&target) {
+                continue;
+            }
+            element.set_attribute("Target", relative_target(copy, &target));
+        }
+        root.children.push(child);
+    }
+    sink.store(&slide_relationships_path(copy), serialize_xml(&root));
     Ok(())
 }
 
@@ -1526,18 +1613,18 @@ fn append_relationships(bytes: Vec<u8>, children: &[XmlNode]) -> Option<Vec<u8>>
         };
         additions.extend(serialize_xml_fragment(child));
     }
-    let mut reader = quick_xml::Reader::from_reader(bytes.as_slice());
+    let mut events = PlacedEvents::new(&bytes);
     let mut depth = 0;
     loop {
-        let start = reader.buffer_position() as usize;
-        match reader.read_event().ok()? {
+        let (event, place) = events.read().ok()?;
+        match event {
             quick_xml::events::Event::Start(_) => depth += 1,
             quick_xml::events::Event::End(_) => {
                 depth -= 1;
                 if depth == 0 {
-                    let mut output = bytes[..start].to_vec();
+                    let mut output = bytes[..place.start].to_vec();
                     output.extend(additions);
-                    output.extend_from_slice(&bytes[start..]);
+                    output.extend_from_slice(&bytes[place.start..]);
                     return Some(output);
                 }
             }

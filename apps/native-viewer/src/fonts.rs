@@ -7,7 +7,10 @@ mod docx {
 
     use anyhow::{Context, Result, anyhow};
     use docx_raster::FontChains;
-    use ooxml_text::{FontId, FontStore, ShapeDirection, ShapeFeature, shape_with_direction};
+    use ooxml_text::{
+        BaseDirection, FontId, FontStore, ShapeDirection, ShapeFeature, bidi_paragraphs,
+        level_is_rtl, shape_with_direction, visual_order_for_levels,
+    };
     use serde_json::Value;
     use vello::Glyph;
     use vello::peniko::{Blob, FontData};
@@ -269,8 +272,21 @@ mod docx {
                     ]
                 }
             });
+            // text without a direction is ordered as in a left-to-right paragraph
+            let bidi: Vec<_> = if rtl {
+                Vec::new()
+            } else {
+                bidi_paragraphs(text, BaseDirection::Ltr)
+                    .into_iter()
+                    .flat_map(|paragraph| paragraph.runs)
+                    .collect()
+            };
+            let mut bidi = bidi.iter().peekable();
+            let mut levels: Vec<u8> = Vec::new();
             let mut segments: Vec<(FontId, usize, usize)> = Vec::new();
             for (start, ch) in text.char_indices() {
+                while bidi.next_if(|run| run.end <= start).is_some() {}
+                let level = bidi.peek().map_or(u8::from(rtl), |run| run.level);
                 let font = self
                     .store
                     .resolve_with_family(&chain, ch, spec.bold, spec.italic, &spec.family)
@@ -278,20 +294,14 @@ mod docx {
                 let end = start + ch.len_utf8();
                 if let Some(last) = segments.last_mut()
                     && last.0 == font
+                    && levels.last() == Some(&level)
                 {
                     last.2 = end;
                 } else {
                     segments.push((font, start, end));
+                    levels.push(level);
                 }
             }
-            if rtl {
-                segments.reverse();
-            }
-            let direction = if rtl {
-                ShapeDirection::Rtl
-            } else {
-                ShapeDirection::Ltr
-            };
             let features = if spec.small_caps || small_caps {
                 vec![ShapeFeature {
                     tag: *b"smcp",
@@ -302,7 +312,13 @@ mod docx {
             };
             let mut pen = 0.0f32;
             let mut runs = Vec::new();
-            for (segment_index, &(font_id, start, end)) in segments.iter().enumerate() {
+            for (painted, index) in visual_order_for_levels(&levels).into_iter().enumerate() {
+                let (font_id, start, end) = segments[index];
+                let direction = if level_is_rtl(levels[index]) {
+                    ShapeDirection::Rtl
+                } else {
+                    ShapeDirection::Ltr
+                };
                 let text = &text[start..end];
                 let shaped = shape_with_direction(
                     &self.store,
@@ -333,7 +349,7 @@ mod docx {
                             if source == Some(' ') {
                                 pen += word_spacing;
                             }
-                            if index + 1 < glyph_count || segment_index + 1 < segments.len() {
+                            if index + 1 < glyph_count || painted + 1 < segments.len() {
                                 pen += letter_spacing;
                             }
                         }
@@ -476,6 +492,24 @@ mod docx {
             assert!(font.bold);
             assert!(font.italic);
             assert!(font.small_caps);
+        }
+
+        #[test]
+        fn text_without_a_direction_is_painted_in_canvas_order() {
+            let fonts = FontRegistry::load(&serde_json::json!([])).unwrap();
+            let ids = |text: &str, rtl: bool| -> Vec<u32> {
+                let font = "16px \"Liberation Sans\"";
+                let (_, runs) = fonts
+                    .shape_fallback(text, font, rtl, false, 0.0, 0.0)
+                    .unwrap();
+                runs.iter()
+                    .flat_map(|(_, glyphs, _)| glyphs.iter().map(|glyph| glyph.id))
+                    .collect()
+            };
+            let word = "\u{5d0}\u{5d1}\u{5d2}";
+            assert_eq!(ids(word, false), ids(word, true));
+            let labelled = ids(&format!("{word}12"), false);
+            assert_eq!(labelled, [ids("12", false), ids(word, true)].concat());
         }
 
         #[test]

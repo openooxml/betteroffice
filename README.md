@@ -68,6 +68,8 @@ What to install for which language, with a first example each:
 [crates.io](https://docs.betteroffice.dev/docs/rust),
 [PyPI](https://docs.betteroffice.dev/docs/python).
 
+**Browsers:** Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 **Canary builds** of every npm package are published daily from main: `npm i @betteroffice/docx@canary`.
 
 ## Fonts

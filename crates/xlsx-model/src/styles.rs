@@ -937,6 +937,13 @@ impl Stylesheet {
     pub fn note_dxf_fill_colors_differ(&mut self, index: u32) {
         self.dxf_fills_differ.insert(index);
     }
+
+    /// Take what is noted of the source's `dxfs`, whose indexes a workbook keeps.
+    #[doc(hidden)]
+    pub fn inherit_dxf_fill_notes(&mut self, source: &Self) {
+        self.dxf_fills_differ
+            .extend(source.dxf_fills_differ.iter().copied());
+    }
 }
 
 impl PartialEq for Stylesheet {

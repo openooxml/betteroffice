@@ -282,6 +282,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                 .collect(),
             page_numbers: None,
             opened_watermarks: Vec::new(),
+            opened_fields: Vec::new(),
         }
     }
 }
@@ -781,7 +782,7 @@ impl EditingDoc {
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
         let mut page_numbers = None;
-        let plan = self.paragraph_save_plan_with_local_provenance(
+        let mut plan = self.paragraph_save_plan_with_local_provenance(
             prefix.is_some(),
             &mut 0,
             Some(&mut page_numbers),
@@ -1013,6 +1014,9 @@ impl EditingDoc {
                 )?;
             }
             validate_core_stamp(source, options)?;
+            let origins = std::mem::take(&mut plan.field_origins)
+                .into_iter()
+                .collect();
             let request = save_request(
                 output.document,
                 &keys,
@@ -1024,6 +1028,7 @@ impl EditingDoc {
                     page_numbers: page_numbers.clone(),
                     ..plan.into()
                 },
+                origins,
             )?;
             Ok((request, output.session_revision_placeholders))
         };
@@ -2634,7 +2639,7 @@ fn written_body_paragraphs(
             }
         }
         let taken_over = part.legacy_paragraphs.iter();
-        let taken_over = taken_over.filter(|legacy| legacy.detail.starts_with(TAKEN_OVER));
+        let taken_over = taken_over.filter(|legacy| legacy.detail.contains(TAKEN_OVER));
         let taken_over: BTreeSet<u32> = taken_over.map(|legacy| legacy.ordinal).collect();
         for (ordinal, key) in &part.paragraphs {
             written.seeded.insert(key.clone(), *ordinal);
@@ -3949,7 +3954,8 @@ fn save_request(
     written: &WrittenParagraphs,
     determinism: SerializerDeterminism,
     options: S13SaveOptions,
-    paragraph_ids: S13ParagraphIds,
+    mut paragraph_ids: S13ParagraphIds,
+    mut origins: BTreeMap<String, docx_parse::serializer::FieldOrigins>,
 ) -> Result<S13SaveRequest, SessionSaveError> {
     let mut package = document.package;
     let wire = &mut package.document;
@@ -3978,6 +3984,14 @@ fn save_request(
         if synthetic.contains(key) && only_breaks(paragraph) {
             removed.push(index);
             return false;
+        }
+        if let Some(origins) = origins.remove(key) {
+            if paragraph_ids.opened_fields.is_empty() {
+                paragraph_ids
+                    .opened_fields
+                    .push((origins.part.clone(), None));
+            }
+            Arc::make_mut(paragraph).field_origins = Some(origins);
         }
         if let Some(&ordinal) = written.seeded.get(key) {
             if paragraph.source_ordinal != Some(ordinal) {
@@ -4048,13 +4062,30 @@ fn keeps_body_source(
         .collect();
     let mut edited_saved = BTreeSet::new();
     let mut ids = BTreeMap::new();
+    let gains_paragraphs = saved_paragraphs.len() + written.removed.len()
+        > original_paragraphs.len() + written.inserted.len();
+    // A shape in a new paragraph brings the paragraphs of its text along.
+    let take_inserted = |saved_order: &mut std::slice::Iter<'_, ParagraphOccurrence>| {
+        let paragraph = saved_order.next()?;
+        if gains_paragraphs {
+            let (holds, _) = nested_paragraphs(saved, &saved_paragraphs, paragraph)?;
+            if holds > 0 {
+                saved_order.nth(holds - 1)?;
+            }
+        }
+        Some(paragraph.ordinal)
+    };
+    let mut skipped_until = 0;
     for paragraph in &original_paragraphs {
+        if paragraph.tag.start < skipped_until {
+            continue;
+        }
         let ordinal = paragraph.ordinal;
         while anchors
             .next_if(|anchor| **anchor == SpliceAnchor::Before(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            edited_saved.insert(take_inserted(&mut saved_order)?);
         }
         if !written.removed.contains(&ordinal) {
             let saved_paragraph = saved_order.next()?;
@@ -4081,6 +4112,15 @@ fn keeps_body_source(
                         return Some(false);
                     }
                 }
+                if gains_paragraphs {
+                    // A shape put into the paragraph brings the paragraphs of its text along.
+                    let (held, end) = nested_paragraphs(original, &original_paragraphs, paragraph)?;
+                    let (holds, _) = nested_paragraphs(saved, &saved_paragraphs, saved_paragraph)?;
+                    if holds > held {
+                        skipped_until = end;
+                        saved_order.nth(holds - 1)?;
+                    }
+                }
                 if let Some(&child) = written.property_children.get(&ordinal) {
                     let before = &original[paragraph.tag.start..];
                     let after = &saved[saved_paragraph.tag.start..];
@@ -4098,7 +4138,7 @@ fn keeps_body_source(
             .next_if(|anchor| **anchor == SpliceAnchor::After(ordinal))
             .is_some()
         {
-            edited_saved.insert(saved_order.next()?.ordinal);
+            edited_saved.insert(take_inserted(&mut saved_order)?);
         }
     }
     if saved_order.next().is_some() || anchors.next().is_some() {
@@ -4164,6 +4204,21 @@ fn keeps_body_source(
             .flat_map(str::bytes)
             .eq(saved_slices.into_iter().flat_map(str::bytes)),
     )
+}
+
+/// How many paragraphs lie inside `paragraph`, and where it ends.
+fn nested_paragraphs(
+    xml: &str,
+    paragraphs: &[ParagraphOccurrence],
+    paragraph: &ParagraphOccurrence,
+) -> Option<(usize, usize)> {
+    let start = paragraph.tag.start;
+    let end = start + element_span(&xml[start..], &[])?.end;
+    let count = paragraphs[paragraph.ordinal as usize + 1..]
+        .iter()
+        .take_while(|inner| inner.tag.start < end)
+        .count();
+    Some((count, end))
 }
 
 fn holds_comment_marks(xml: &str) -> bool {

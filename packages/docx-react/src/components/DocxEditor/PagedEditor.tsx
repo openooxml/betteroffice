@@ -82,6 +82,7 @@ import type { WrapType } from '@betteroffice/docx/docx/wrapTypes';
 import {
   breakRefusedWhileSuggesting,
   isLockedContentRefusal,
+  selectedShape,
   yrsLocToProjectedDisplayPosition,
   type YrsInlineFormatDelta,
   type YrsLoc,
@@ -149,7 +150,6 @@ import {
   currentYrsTableTarget,
   currentYrsSelectionRange,
   setYrsCellTextDirection,
-  setYrsTableProperty,
   setYrsSelectionInCell,
   toggledHeaderRows,
   yrsEmbedIdForProjectedNode,
@@ -1257,7 +1257,32 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
     const executeYrsCommand = useCallback(
       (command: YrsEditorCommand): boolean => {
         const session = yrsCore.session;
-        if (!session || activeYrsRootStory !== 'body') return false;
+        if (!session) return false;
+        if (command.type === 'insertShape') {
+          const map = yrsCore.inputPositionMap(session.selection()?.head.story ?? activeYrsRootStory);
+          const range = map && currentYrsToolbarSelection(session, map)?.range;
+          if (!range) return false;
+          const landed = session.insertShape(
+            range,
+            command.shape,
+            isSuggesting ? { name: author, date: new Date().toISOString() } : undefined
+          ).range;
+          if (landed) session.setSelection({ story: landed.story, ...landed.end });
+          return syncYrsInputState(true);
+        }
+        if (command.type === 'setShape') {
+          const selection = session.selection();
+          const target = command.id === undefined ? selectedShape(selection?.anchor, selection?.head) : { id: command.id };
+          if (collaboration && session.shapeProperties(target).id !== null) {
+            throw new Error('invalid shape: one that came with the file can be changed in a document you edit alone');
+          }
+          const before = session.version();
+          const { revision } = session.storiesChangedSince(Number.MAX_SAFE_INTEGER);
+          session.setShape(target, command.change);
+          // A shape given by its id can stand in another story than the caret.
+          return session.version() !== before && syncYrsInputState(true, 'local', session.storiesChangedSince(revision).stories);
+        }
+        if (activeYrsRootStory !== 'body') return false;
         const displaySelection = yrsInputRef.current?.displaySelection() ?? { anchor: 0, head: 0 };
         const positionProjection = getYrsPositionProjectionRef.current('body');
         if (!positionProjection) return false;
@@ -1445,16 +1470,12 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           } else if (command.type === 'tableProperties') {
             const target = currentYrsTableTarget(session);
             if (!target) return false;
-            if (
-              !setYrsTableProperty(
-                session,
-                { story: target.focused.story, tableIndex: target.focused.tableIndex },
-                'tblPr',
-                command.properties
-              )
-            ) {
-              return false;
-            }
+            const { width, ...properties } = command.properties;
+            // The dialog takes any number, a file only whole ones.
+            session.setTableProperties(
+              { story: target.focused.story, tableIndex: target.focused.tableIndex },
+              { ...properties, ...(width === undefined ? {} : { width: width && Math.max(0, Math.round(width)) }) }
+            );
           } else if (command.type === 'tableRowHeight') {
             const table = positionProjection.tableAtStart(command.pmStart);
             if (!table || command.deltaTwips === 0) return false;
@@ -1487,10 +1508,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             for (const target of targets) {
               session.setColumnWidth(target.at, target.widthTwips);
             }
-            setYrsTableProperty(
-              session,
+            session.setTableProperties(
               { story: targets[0].at.story, tableIndex: targets[0].at.tableIndex },
-              'tblPr',
               { tableLayout: 'fixed' }
             );
           } else {
@@ -1571,8 +1590,10 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
       [
         activeYrsRootStory,
         author,
+        collaboration,
         handleYrsStateChange,
         isSuggesting,
+        syncYrsInputState,
         yrsCore.inputPositionMap,
         yrsCore.publishDirectInput,
         yrsCore.session,

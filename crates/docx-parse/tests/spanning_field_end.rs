@@ -2521,28 +2521,28 @@ r5_word_toc_tests! {
         "r5_delete_closer_and_next_w4_trailing_bookmark",
         "begins=3 ends=3 instr=changed pageref=2/3 endpara=0 after=outside markers=bs:TocRange@0,be:TocRange@31"
         => assert_r5_deleted_toc_closer(word_toc_w4),
-    split_plain_toc_and_title_edit_keep_page_refs_with_end_in_opening_entry:
+    split_plain_toc_and_title_edit_keep_page_refs_and_end:
         "r5_split_start_edit_second_w1_full_write",
-        "begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-"
+        "begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-"
         => assert_r5_moved_toc_opening(word_toc_w1, R5OpeningEdit::SplitStart),
-    split_inline_toc_and_title_edit_keep_page_refs_with_end_in_opening_entry:
+    split_inline_toc_and_title_edit_keep_page_refs_and_end:
         "r5_split_start_edit_second_w2_full_write",
-        "begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-"
+        "begins=4 ends=4 instr=same pageref=3/3 endpara=4 after=outside markers=-"
         => assert_r5_moved_toc_opening(word_toc_w2, R5OpeningEdit::SplitStart),
-    split_numbered_toc_and_title_edit_keep_page_refs_with_end_in_opening_entry:
+    split_numbered_toc_and_title_edit_keep_page_refs_and_end:
         "r5_split_start_edit_second_w3_full_write",
-        "begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-"
+        "begins=4 ends=4 instr=same pageref=3/3 endpara=5 after=outside markers=-"
         => assert_r5_moved_toc_opening(word_toc_w3, R5OpeningEdit::SplitStart),
-    merge_plain_toc_and_title_edit_keep_page_refs_with_end_in_first_paragraph:
+    merge_plain_toc_and_title_edit_keep_page_refs_and_end:
         "r5_merge_blank_edit_second_w1_full_write",
-        "begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-"
+        "begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-"
         => assert_r5_moved_toc_opening(word_toc_w1, R5OpeningEdit::MergeBlank),
-    merge_inline_toc_and_title_edit_keep_page_refs_with_end_in_first_paragraph:
+    merge_inline_toc_and_title_edit_keep_page_refs_and_end:
         "r5_merge_blank_edit_second_w2_full_write",
-        "begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-"
+        "begins=4 ends=4 instr=same pageref=3/3 endpara=2 after=outside markers=-"
         => assert_r5_moved_toc_opening(word_toc_w2, R5OpeningEdit::MergeBlank),
-    merge_numbered_toc_and_title_edit_keep_page_refs_with_end_in_first_paragraph:
+    merge_numbered_toc_and_title_edit_keep_page_refs_and_end:
         "r5_merge_blank_edit_second_w3_full_write",
-        "begins=4 ends=4 instr=same pageref=3/3 endpara=0 after=outside markers=-"
+        "begins=4 ends=4 instr=same pageref=3/3 endpara=3 after=outside markers=-"
         => assert_r5_moved_toc_opening(word_toc_w3, R5OpeningEdit::MergeBlank),
 }

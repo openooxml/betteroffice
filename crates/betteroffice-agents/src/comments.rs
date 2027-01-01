@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::reading::{bounded, invalid, json_length, window};
-use crate::{ReadOptions, Result};
+use crate::{DocumentToolError, ReadOptions, Result};
 
 /// UTF-16 units of the text a comment is on.
 const QUOTE: usize = 500;
@@ -21,6 +21,38 @@ pub struct CommentOptions {
     pub offset: usize,
     /// 20 when absent, at most 100.
     pub limit: Option<usize>,
+}
+
+/// Who comments, and when. Both are what the file will say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommentBy {
+    pub author: String,
+    /// With an offset, such as `2024-01-31T09:30:00Z`. Written in UTC.
+    pub date: String,
+}
+
+impl CommentBy {
+    pub(crate) fn date(&self) -> Result<String> {
+        docx_edit::compare::normalize_date(&self.date).map_err(invalid)
+    }
+
+    /// Refuses what no file can hold as a comment.
+    pub(crate) fn check(&self, text: &str) -> Result<()> {
+        let control = |c: char| c < ' ' && !matches!(c, '\n' | '\t');
+        if self.author.trim().is_empty() || self.author.chars().any(char::is_control) {
+            return Err(invalid("author must be a name on one line."));
+        }
+        if text.trim().is_empty() || text.chars().any(control) {
+            return Err(invalid("text must have words, and no control characters."));
+        }
+        self.date().map(|_| ())
+    }
+}
+
+pub(crate) fn unknown(id: &str) -> DocumentToolError {
+    let message = format!("No comment has the ID {id}. List them with comments.");
+    DocumentToolError::new("UNKNOWN_REF", message)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

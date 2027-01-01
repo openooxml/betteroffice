@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use image::ImageFormat;
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_pdf::{
     Affine, Artifact, ArtifactKind, Cluster, Color, Dash, Document, FillRule, Font, FontId, Glyph,
     GlyphRun, ImageData, ImageId, ImageSource, LineCap, LineJoin, LinkTarget, Op, Page, Paint,
@@ -315,9 +316,13 @@ impl SheetPdfPainter {
                 let placed = place_text(fonts, cmd, width, height, limit, edges)?;
                 self.glyphs += placed.cost;
                 self.page_glyphs += placed.cost;
+                let mut runs = Vec::new();
                 for part in placed.parts {
                     match part {
-                        TextPart::Glyphs(run) => self.text(ops, run)?,
+                        TextPart::Glyphs(run) => {
+                            runs.push((run.place, ops.len()));
+                            self.text(ops, run)?;
+                        }
                         TextPart::Outline { path, color } => {
                             ops.push(fill(pdf_path(&path), paint_color(color)));
                         }
@@ -334,6 +339,7 @@ impl SheetPdfPainter {
                         }
                     }
                 }
+                read_by_text(ops, &runs);
             }
             DrawCmd::Image {
                 x,
@@ -342,6 +348,7 @@ impl SheetPdfPainter {
                 h,
                 ref asset_id,
                 crop,
+                turn,
                 ..
             } => {
                 let kept_w = 1.0 - crop.left - crop.right;
@@ -355,20 +362,45 @@ impl SheetPdfPainter {
                 };
                 let width = w / kept_w;
                 let height = h / kept_h;
-                if !crop.is_whole() {
-                    ops.push(Op::PushState);
-                    ops.push(clip_rect(DlRect { x, y, w, h }));
-                }
-                let rect = Rect {
-                    x: x - crop.left * width,
-                    y: y - crop.top * height,
-                    width,
-                    height,
-                };
-                ops.push(picture(image, rect));
-                if !crop.is_whole() {
-                    ops.push(Op::PopState);
-                }
+                let (shown, placed) = crate::picture::turned(turn, DlRect { x, y, w, h });
+                transformed(ops, placed, |ops| {
+                    if !crop.is_whole() {
+                        ops.push(Op::PushState);
+                        ops.push(clip_rect(shown));
+                    }
+                    let rect = Rect {
+                        x: shown.x - crop.left * width,
+                        y: shown.y - crop.top * height,
+                        width,
+                        height,
+                    };
+                    let upright = images
+                        .get(asset_id.as_ref())
+                        .and_then(|bytes| QuarterTurn::read(bytes))
+                        .and_then(|turn| {
+                            turn.upright([rect.x, rect.y, rect.width, rect.height], [0.0; 4])
+                        });
+                    if let Some(photo) = upright {
+                        let [x, y, width, height] = photo.rect;
+                        ops.push(Op::PushState);
+                        ops.push(Op::Transform(Affine(photo.matrix)));
+                        ops.push(picture(
+                            image,
+                            Rect {
+                                x,
+                                y,
+                                width,
+                                height,
+                            },
+                        ));
+                        ops.push(Op::PopState);
+                    } else {
+                        ops.push(picture(image, rect));
+                    }
+                    if !crop.is_whole() {
+                        ops.push(Op::PopState);
+                    }
+                });
             }
             DrawCmd::PatternFill {
                 x,
@@ -544,9 +576,11 @@ impl SheetPdfPainter {
                 });
             }
         }
-        let rtl = clusters
-            .windows(2)
-            .any(|p| p[0].text.start > p[1].text.start);
+        // A line that mixes directions keeps its letters one by one, in the order they are seen.
+        let rtl = clusters.len() > 1
+            && clusters
+                .windows(2)
+                .all(|pair| pair[0].text.start > pair[1].text.start);
         let mut run = GlyphRun {
             font,
             size: placed.size_px,
@@ -583,6 +617,21 @@ impl SheetPdfPainter {
             }
         });
         Ok(())
+    }
+}
+
+/// Orders the runs of a cell, each given as its place in the cell and its first operation, by the
+/// cell's text, whatever order they are painted in.
+fn read_by_text(ops: &mut [Op], runs: &[((usize, usize), usize)]) {
+    let mut reading: Vec<_> = (0..runs.len()).collect();
+    reading.sort_by_key(|&index| runs[index].0);
+    for (rank, &index) in reading.iter().enumerate() {
+        let end = runs.get(index + 1).map_or(ops.len(), |next| next.1);
+        for op in &mut ops[runs[index].1..end] {
+            if let Op::GlyphRun(run) = op {
+                run.reading_index = runs[rank].1 as u32;
+            }
+        }
     }
 }
 

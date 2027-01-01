@@ -17,7 +17,7 @@ import * as facadeModule from './yrsSessionFacade';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
 import { ResidentEngineWorkerClient } from './residentEngineWorkerClient';
 import { DocxSourceWorkerClient } from './residentSourceWorkerClient';
-import { createYrsSession } from './index';
+import { createYrsSession, saveYrsDocx } from './index';
 import { createdListKey } from './listDefinitionSave';
 import { proposalRevisionPreview } from './proposals';
 import { resolveReservations, type DocxReservation } from './reservations';
@@ -4218,6 +4218,22 @@ test('worker refuses to drag the borders of a table in a locked content control 
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('worker drags the borders of a table in an open field of a locked content control', async () => {
+  const control = (properties: string, content: string) => `<w:sdt><w:sdtPr>${properties}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const [seed, held] = [THREE_COLUMNS.slice(0, THREE_COLUMNS.indexOf('<w:tbl>')), THREE_COLUMNS.slice(THREE_COLUMNS.indexOf('<w:tbl>'))];
+  const end = '<w:p><w:r><w:t>End</w:t></w:r></w:p>';
+  const { client, engine, initial } = await openWorker({ bodyXml: seed +
+    control('<w:id w:val="9"/><w:lock w:val="contentLocked"/>', control('<w:id w:val="10"/>', held + end) + end) + end });
+  try {
+    const cell = initial.frame.payload.geometry!.objects.find(object => object.kind === 'cell')!;
+    const dragged = await client.edit(intent(1, 0, 'resizeObject', {
+      handle: cell.handle, expectVersion: initial.frame.payload.documentVersion!, columnEdge: 1, deltaTwips: 600,
+    }));
+    expect(dragged.outcomes[0]?.status).toBe('applied');
+    expect(engine.tablePayload('body:sdt0:sdt0', 0)).toHaveProperty('grid', [2040, 840, 1440]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker row border drags set an at-least height in one undo step and never start below the stored height', async () => {
   const { client, engine, initial } = await openWorker({ bodyXml: THREE_COLUMNS });
   try {
@@ -6092,6 +6108,7 @@ function cellObjects(response: { frame?: DocxCommandFrame | null }) {
 const PICTURE = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', width: 10, height: 10 };
 for (const [name, kind, payload, left] of [
   ['a picture is put', 'insertImage', { image: PICTURE }, { deleteBackward: ['A', 0], deleteForward: ['', 1] }],
+  ['a shape is put', 'insertShape', { shape: { preset: 'rect', width: 914400, height: 457200 } }, { deleteBackward: ['A', 0], deleteForward: ['', 1] }],
   ['text is pasted', 'pasteFragment', { fragment: { paragraphs: [{ text: 'xy' }] } }, { deleteBackward: ['xA', 0], deleteForward: ['xy', 0] }],
 ] as const) for (const key of ['deleteBackward', 'deleteForward'] as const) test(`${key} after ${name} into two selected cells acts at the caret`, async () => {
   const { client, engine } = await openWorker({ bodyXml: TABLE_BODY });
@@ -6294,6 +6311,44 @@ describe('autoFitTable', () => {
       const saved = reopened.package.document.content.find((block) => block.type === 'table');
       expect(saved?.type === 'table' && saved.columnWidths).toEqual([narrow!, wide!]);
     } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('keeps the margins and no-wrap of the cells and makes room for them', async () => {
+    const off = '<w:noWrap w:val="0"/>';
+    const bodyXml = body(table([text('A'), text('Word')]).replace(/(<w:tcW [^>]*>)(<\/w:tcPr><w:p><w:r><w:t>Word)/, `$1${off}$2`));
+    const { client, engine } = await openWorker({ bodyXml });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      const set = await client.edit(intent(2, 0, 'setTableProperties', {
+        op: 'format', patch: { cells: { margins: { left: 600 }, noWrap: true, verticalAlign: 'center' } } }));
+      expect(set.outcomes[0]?.status).toBe('applied');
+      const fitted = await client.edit(intent(3, set.version, 'autoFitTable', {}));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const { xml } = await savedXml(client);
+      const settings = /<w:noWrap\/><w:tcMar><w:(left|start) w:w="600" w:type="dxa"\/><\/w:tcMar><w:vAlign w:val="center"\/>/;
+      expect(xml).toMatch(settings);
+      expect(xml).toContain(`${AUTO_CELL}${off}`);
+      expect(grid(xml)[0]!).toBeGreaterThan(600);
+      await client.edit(intent(4, fitted.version, 'undo', {}));
+      const undone = (await savedXml(client)).xml;
+      expect(grid(undone)).toEqual([1440, 1440]);
+      expect(undone).toMatch(settings);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('fits a column to the margin of its cell', async () => {
+    const fitted = async (left: number) => {
+      const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('Word')])) });
+      try {
+        await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+        const set = await client.edit(intent(2, 0, 'setTableProperties', { op: 'format', patch: { cells: { margins: { left } } } }));
+        expect((await client.edit(intent(3, set.version, 'autoFitTable', {}))).outcomes[0]?.status).toBe('applied');
+        return grid((await savedXml(client)).xml)[0]!;
+      } finally { client.destroy(); }
+    };
+    const [narrow, wide] = [await fitted(200), await fitted(700)];
+    expect([narrow, wide]).not.toContain(1440);
+    expect(Math.abs(wide - narrow - 500)).toBeLessThan(20);
   }, TIMEOUT);
 
   const hanging = '<w:p><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>';
@@ -7092,4 +7147,248 @@ test('showing hidden text in a script without a fallback face hints, and require
 test('worker command sessions name OffscreenCanvas when the runtime lacks it', async () => {
   const factory = await residentWorkerFactory({ offscreenCanvas: undefined });
   await expect(openWorker({ factory })).rejects.toThrow('DOCX worker editing paints frames and needs OffscreenCanvas');
+}, TIMEOUT);
+
+const FLOATING_SHAPE = { preset: 'ellipse', width: 914400, height: 457200, fill: '4472C4', text: 'Label', position: { x: 0, y: 0 }, wrap: 'square' } as const;
+
+for (const story of ['body', 'header'] as const) for (const shape of [
+  FLOATING_SHAPE,
+  { preset: 'rect', width: 457200, height: 228600, outline: { color: 'FF0000', width: 12700 } },
+  { preset: 'textBox', width: 914400, height: 457200, text: 'Label' },
+  { preset: 'line', width: 457200, height: 0, outline: { endArrow: 'triangle' } },
+] as const) {
+  test(`a ${shape.preset} shape in the ${story} is drawn at once, undoes, redoes, saves and can be deleted`, async () => {
+    const { client, engine, initial } = await openWorker({ headersFooters: true });
+    try {
+      let version = 0, seq = 0;
+      let frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+      const edit = async (command: string, payload: object = {}, status = 'applied') => {
+        const receipt = await client.edit(intent(++seq, version, command, payload as never));
+        expect(receipt.outcomes[0]?.status, JSON.stringify(receipt.outcomes[0])).toBe(status as never);
+        version = receipt.version;
+        if (receipt.frame) frame = applyFrameDeltaOwned(frame, decodeFrameDelta(receipt.frame.payload.frame));
+        return receipt;
+      };
+      if (story === 'header') await edit('openPart', { kind: 'header', section: 'final', page: 0, expectVersion: initial.frame.payload.documentVersion! }, 'noop');
+      const typed = await edit('insertText', { text: 'old' });
+      const { story: at, paraId, offset } = typed.selection!.focus;
+      const select = (from: number, to: number) => edit('select', { selection: { anchor: { story: at, paraId, offset: from }, focus: { story: at, paraId, offset: to } } }, 'noop');
+      const drawn = () => JSON.stringify(frame.displayList).split('"kind":"shape"').length - 1;
+      const xml = async () => {
+        const files = unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes));
+        return new TextDecoder().decode(files[story === 'body' ? 'word/document.xml' : Object.keys(files).find(name => /^word\/header/.test(name))!]!);
+      };
+      const written = (text: string) => text.split('<wps:wsp ').length - 1;
+      const before = drawn();
+      await select(offset - 3, offset);
+      const placed = await edit('insertShape', { shape });
+      expect(placed.selection!.focus).toMatchObject({ story: at, offset: offset - 2 });
+      expect(drawn()).toBeGreaterThan(before);
+      if ('text' in shape) expect([...JSON.stringify(frame.displayList).matchAll(/"text":"([^"]*)"/g)].map(([, text]) => text).join('')).toContain('Label');
+      const saved = await xml();
+      expect(written(saved)).toBe(1);
+      expect(saved).toContain('position' in shape ? '<wp:anchor ' : '<wp:inline ');
+      const reopened = await parseDocx((await client.save({ comments: [] })).bytes);
+      const content = story === 'body' ? reopened.package.document.content : [...reopened.package.headers!.values()];
+      expect(JSON.stringify(content)).toContain(`"shapeType":"${shape.preset === 'textBox' ? 'rect' : shape.preset}"`);
+
+      await edit('undo');
+      expect([drawn(), written(await xml())]).toEqual([before, 0]);
+      expect(await xml()).toContain('old');
+      await edit('redo');
+      expect(written(await xml())).toBe(1);
+      await select(offset - 3, offset - 2);
+      await edit('deleteBackward');
+      expect([drawn(), written(await xml())]).toEqual([before, 0]);
+
+      const segments = engine.storySegments(at);
+      const refused = await client.edit(intent(++seq, version, 'insertShape', { shape: { ...shape, preset: 'cloudy' } as never }));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: unknown preset "cloudy"' });
+      expect((await client.edit(intent(++seq, version, 'insertShape', { shape: 'rect' } as never))).outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+      expect(engine.storySegments(at)).toEqual(segments);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+}
+
+const WORD_SHAPE = '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml"><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="457200" cy="228600"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="41" name="Rectangle 1"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="457200" cy="228600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:effectLst><a:glow rad="63500"><a:srgbClr val="FF0000"/></a:glow></a:effectLst></wps:spPr><wps:style><a:lnRef idx="2"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></wps:style><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect id="Rectangle 1" style="position:absolute;margin-left:10pt;margin-top:0;width:36pt;height:18pt;z-index:251659264;mso-position-horizontal:absolute;mso-position-horizontal-relative:text;mso-position-vertical:absolute;mso-position-vertical-relative:text" fillcolor="#4472c4 [3204]" strokecolor="#1f3763 [1604]"/></w:pict></mc:Fallback></mc:AlternateContent>';
+
+test('in a shared document a shape inserted there changes and one that came with the file stays', async () => {
+  const { client, engine } = await openWorker({ collaboration: true, bodyXml: `<w:p><w:r><w:t>Text</w:t></w:r></w:p><w:p><w:r>${WORD_SHAPE}</w:r></w:p>` });
+  try {
+    const segments = engine.storySegments('body');
+    const refused = (await client.edit(intent(1, 0, 'setShape', { id: '41', change: { width: 914400 } } as never))).outcomes[0];
+    expect(refused).toMatchObject({ status: 'refused', reason: 'invalid shape: one that came with the file can be changed in a document you edit alone' });
+    expect(engine.storySegments('body')).toEqual(segments);
+    const { paraId } = engine.paragraphs('body')[0]!;
+    const at = (from: number, to: number) => ({ anchor: { story: 'body', paraId, offset: from }, focus: { story: 'body', paraId, offset: to } });
+    const inserted = await client.edit(intent(2, 0, 'insertShape', { selection: at(0, 0), shape: FLOATING_SHAPE } as never));
+    expect(inserted.outcomes[0]?.status, JSON.stringify(inserted.outcomes[0])).toBe('applied');
+    const changed = await client.edit(intent(3, inserted.version, 'setShape', { selection: at(0, 1), change: { width: 1828800 } } as never));
+    expect(changed.outcomes[0]?.status, JSON.stringify(changed.outcomes[0])).toBe('applied');
+    const [stored] = engine.storySegments('body').flatMap(part => part.kind === 'embed' && part.embedKind === 'shape' ? [part.payload as { shapeJson: string }] : []);
+    const { shapeJson } = stored!;
+    expect(JSON.parse(shapeJson).size.width).toBe(1828800);
+    expect(shapeJson).not.toMatch(/drawingXml|shapeSource/);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+for (const story of ['body', 'header'] as const) {
+  test(`a shape Word wrote in the ${story} changes in place, undoes, redoes and saves`, async () => {
+    const paragraph = `<w:p><w:r>${WORD_SHAPE}</w:r></w:p>`;
+    const { client, engine, initial } = await openWorker({ headersFooters: true, ...(story === 'body' ? { bodyXml: `${paragraph}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>` }
+      : { headerXml: `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${paragraph}</w:hdr>` }) });
+    try {
+      let version = 0, seq = 0;
+      let frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+      const edit = async (command: string, payload: object = {}, status = 'applied') => {
+        const receipt = await client.edit(intent(++seq, version, command, payload as never));
+        expect(receipt.outcomes[0]?.status, JSON.stringify(receipt.outcomes[0])).toBe(status as never);
+        version = receipt.version;
+        if (receipt.frame) frame = applyFrameDeltaOwned(frame, decodeFrameDelta(receipt.frame.payload.frame));
+        return receipt;
+      };
+      const read = async (from: object = { id: '41' }) => (await client.documentRead({ kind: 'shape', ...from })).value;
+      const xml = async () => new TextDecoder().decode(unzipContainer(new Uint8Array((await client.save({ comments: [] })).bytes))[story === 'body' ? 'word/document.xml' : 'word/header.xml']!);
+      const drawn = () => JSON.stringify(frame.displayList);
+      const source = { read: await read(), xml: await xml(), drawn: drawn() };
+      expect(source.xml).toContain(WORD_SHAPE);
+      expect(source.read).toMatchObject({ id: '41', preset: 'rect', width: 457200, position: { x: 127000 }, wrap: 'inFront', fill: 'accent1' });
+      await edit('setShape', { id: '41', change: { width: 457200 } }, 'noop');
+
+      await edit('setShape', { id: '41', change: { width: 914400, position: { x: 254000 }, fill: 'FFC000' } });
+      const changed = await read();
+      expect(changed).toMatchObject({ width: 914400, height: 228600, position: { x: 254000, y: 0 }, fill: 'FFC000' });
+      expect(drawn()).not.toBe(source.drawn);
+      const expected = source.xml.replaceAll('cx="457200"', 'cx="914400"').replace('<wp:posOffset>127000<', '<wp:posOffset>254000<')
+        .replace('<a:effectLst>', '<a:solidFill><a:srgbClr val="FFC000"/></a:solidFill><a:effectLst>')
+        .replace('margin-left:10pt', 'margin-left:20pt').replace('width:36pt', 'width:72pt').replace('fillcolor="#4472c4 [3204]"', 'fillcolor="#ffc000"');
+      expect(await xml()).toBe(expected);
+      await edit('undo');
+      expect([await read(), await xml()]).toEqual([source.read, source.xml]);
+      await edit('redo');
+      expect([await read(), await xml()]).toEqual([changed, expected]);
+
+      if (story === 'header') await edit('openPart', { kind: 'header', section: 'final', page: 0, expectVersion: engine.proposalEngine.version() }, 'noop');
+      const at = story === 'body' ? 'body' : engine.geometryReader.storyIds().find(id => id.startsWith('hf:') && engine.storySegments(id).some(part => part.kind === 'embed'))!;
+      const { paraId } = engine.paragraphs(at)[0]!;
+      const selection = { anchor: { story: at, paraId, offset: 0 }, focus: { story: at, paraId, offset: 1 } };
+      expect(await read({ selection })).toEqual(changed);
+      expect(await read({ selection: { ...selection, focus: selection.anchor } })).toBeNull();
+      await edit('select', { selection }, 'noop');
+      await edit('setShape', { change: { position: null, outline: { width: 25400 } } });
+      expect(await read()).toMatchObject({ position: null, wrap: null, outline: { width: 25400 } });
+      const inline = await xml();
+      expect(inline).toContain('<wp:inline ');
+      expect(inline).toContain('strokeweight="2pt"');
+      expect(inline).toContain('<a:glow rad="63500">');
+
+      const segments = engine.storySegments(at);
+      for (const [payload, reason] of [
+        [{ change: { wrap: 'square' } }, 'invalid shape: '], [{ id: '99', change: { width: 1 } }, 'invalid shape: no shape has the id "99"'],
+        [{ change: 'wide' }, 'invalid-payload'], [{ change: { width: 1 }, suggesting: { name: 'Reviewer', date: '2026-01-01T00:00:00Z' } }, 'invalid-payload'],
+      ] as const) {
+        const outcome = (await client.edit(intent(++seq, version, 'setShape', payload as never))).outcomes[0];
+        expect(outcome?.status).toBe('refused');
+        expect(outcome?.reason).toStartWith(reason);
+      }
+      expect(engine.storySegments(at)).toEqual(segments);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+}
+
+test('a suggested shape saves as an insertion beside the struck-out text', async () => {
+  const { client, point } = await openWorker();
+  try {
+    const receipt = await client.edit(intent(1, 0, 'insertShape', {
+      selection: { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 2 } }, shape: FLOATING_SHAPE,
+      suggesting: { name: 'Reviewer', date: '2026-01-01T00:00:00Z' },
+    }));
+    expect(receipt.outcomes[0]?.status).toBe('applied');
+    const saved = new Uint8Array((await client.save({ comments: [] })).bytes);
+    const xml = (bytes: Uint8Array) => new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']!);
+    const inserted = /<w:del [\s\S]*<\/w:del><w:ins [^>]*><w:r><w:drawing>[\s\S]*Label[\s\S]*?<\/w:drawing><\/w:r><\/w:ins>/;
+    expect(xml(saved)).toMatch(inserted);
+    const reopened = await createYrsSession();
+    try {
+      reopened.openDocx(saved, true);
+      reopened.insertText({ story: 'body', paraId: reopened.paragraphs('body')[0]!.paraId, offset: 0 }, 'Typed ');
+      const typed = xml((await saveYrsDocx(reopened)).bytes);
+      expect(typed).toContain('Typed ');
+      expect(typed).toMatch(inserted);
+    } finally { reopened.destroy(); }
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('selected text is no shape to read or change, and the next command still works', async () => {
+  const { client, engine, point } = await openWorker();
+  try {
+    const selection = { anchor: { ...point, offset: 0 }, focus: { ...point, offset: 1 } };
+    const before = engine.storySegments('body');
+    expect((await client.documentRead({ kind: 'shape', selection })).value).toBeNull();
+    const refused = await client.edit(intent(1, 0, 'setShape', { selection, change: { width: 914400 } } as never));
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: there is no shape there' });
+    expect(engine.storySegments('body')).toEqual(before);
+    const placed = await client.edit(intent(2, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }));
+    expect(placed.outcomes[0]?.status).toBe('applied');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a locked content control keeps its text and its shape', async () => {
+  const { client, engine } = await openWorker({ bodyXml: '<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sdt><w:sdtPr><w:id w:val="7"/><w:lock w:val="contentLocked"/></w:sdtPr>' +
+    `<w:sdtContent><w:p><w:r><w:t>Locked</w:t></w:r><w:r>${WORD_SHAPE}</w:r></w:p></w:sdtContent></w:sdt>` });
+  try {
+    const story = engine.geometryReader.storyIds().find(id => id.startsWith('body:'))!;
+    const before = engine.storySegments(story);
+    const { paraId } = engine.paragraphs(story)[0]!;
+    const selection = { anchor: { story, paraId, offset: 0 }, focus: { story, paraId, offset: 6 } };
+    for (const command of [
+      intent(1, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }), intent(2, 0, 'setShape', { id: '41', change: { width: 914400 } } as never),
+    ]) {
+      expect((await client.edit(command)).outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: the content control around it is locked' });
+    }
+    expect(engine.storySegments(story)).toEqual(before);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a refused shape leaves the caret and the selected cells where they were', async () => {
+  const locked = '<w:sdt><w:sdtPr><w:id w:val="7"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Locked</w:t></w:r></w:p></w:sdtContent></w:sdt>';
+  const { client, engine } = await openWorker({ bodyXml: `<w:p><w:r><w:t>Body</w:t></w:r></w:p>${locked}${TABLE_BODY}` });
+  try {
+    const story = engine.geometryReader.storyIds().find(id => id.startsWith('body:sdt'))!, at = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 2 };
+    const caret = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 4 }, cell = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
+    await client.edit(intent(1, 0, 'select', { selection: { anchor: caret, focus: caret } }));
+    engine.setCellSelection({ anchor: cell(0), head: cell(1) });
+    const refused = (await client.edit(intent(2, 0, 'insertShape', { selection: { anchor: at, focus: at }, shape: FLOATING_SHAPE }))).outcomes[0];
+    expect(refused).toMatchObject({ status: 'refused', reason: 'invalid shape: the content control around it is locked' });
+    expect(engine.cellSelection()).toMatchObject({ anchor: cell(0), head: cell(1) });
+    engine.clearCellSelection();
+    expect((await client.edit(intent(3, 0, 'insertText', { text: '!' }))).outcomes[0]?.status).toBe('applied');
+    expect([engine.paragraphs('body')[0]!.text, engine.paragraphs(story)[0]!.text]).toEqual(['Body!', 'Locked']);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('a selection that reaches over a control locked against deletion takes no shape', async () => {
+  for (const lock of ['sdtLocked', 'sdtContentLocked']) {
+    const bodyXml = `<w:p><w:r><w:t>A</w:t></w:r></w:p><w:sdt><w:sdtPr><w:id w:val="7"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Held</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>B</w:t></w:r></w:p>`;
+    const { client, engine } = await openWorker({ bodyXml });
+    try {
+      const [first, last] = [engine.paragraphs('body')[0]!, engine.paragraphs('body').at(-1)!], before = engine.storySegments('body');
+      const selection = { anchor: { story: 'body', paraId: first.paraId, offset: 0 }, focus: { story: 'body', paraId: last.paraId, offset: last.text.length } };
+      const refused = await client.edit(intent(1, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: the selection holds a locked content control' });
+      expect(engine.storySegments('body')).toEqual(before);
+    } finally { client.destroy(); }
+  }
+}, TIMEOUT);
+
+test('a footnote takes no shape', async () => {
+  const { client, engine } = await openWorker({ notes: true });
+  try {
+    const story = engine.geometryReader.storyIds().find(id => id.startsWith('fn:'))!;
+    const before = engine.storySegments(story);
+    const at = { story, paraId: engine.paragraphs(story)[0]!.paraId, offset: 0 };
+    const refused = await client.edit(intent(1, 0, 'insertShape', { selection: { anchor: at, focus: at }, shape: FLOATING_SHAPE }));
+    expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: a footnote or endnote takes no shape' });
+    expect(engine.storySegments(story)).toEqual(before);
+  } finally { client.destroy(); }
 }, TIMEOUT);

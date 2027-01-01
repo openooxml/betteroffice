@@ -23,7 +23,7 @@ pub mod wrap;
 
 pub use ooxml_drawingml::GeometryPathCommand;
 #[doc(hidden)]
-pub use picture::cell_of as picture_cell;
+pub use picture::{cell_of as picture_cell, picture_reach};
 use std::sync::Arc;
 pub use xlsx_model::{PatternType, RunUnderline};
 
@@ -55,8 +55,8 @@ pub use chart::{
 };
 pub use display_list::{
     Align, ChartA11yAttrs, ChartRegion, DisplayList, DrawCmd, GridMeta, HyperlinkRegion, ImageCrop,
-    PathStroke, PictureRegion, Rect, TextRun, TextRunBaseline, TextValign, TextWrap, border_dash,
-    scaled,
+    ImageTurn, PathStroke, PictureRegion, Rect, TextRun, TextRunBaseline, TextValign, TextWrap,
+    border_dash, scaled,
 };
 pub use geometry::{
     GridGeometry, PrintMetrics, autofit_relevant, declared_row_height, default_col_width,

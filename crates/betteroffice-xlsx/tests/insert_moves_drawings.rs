@@ -397,56 +397,44 @@ fn a_pinned_object_stays_beside_one_that_moves() {
     );
 }
 
-/// The edit moves the cells such an object shows, and a save keeps their old names.
 #[test]
-fn a_pinned_object_that_shows_cells_refuses_edits_at_or_before_its_end() {
+fn a_pinned_object_that_shows_cells_stays_and_its_link_follows_them() {
     let pinned = two_cell(Some("absolute"), (1, 4), (3, 8), 2);
-    let linked = shape(2).replace(r#"textlink="""#, r#"textlink="$B$5""#);
-    let camera = picture(2).replace(
-        "<xdr:cNvPicPr/>",
-        r#"<xdr:cNvPicPr><a:extLst><a:ext uri="{84589F7E-364E-4C9E-8A38-B11213B215E9}"><a14:cameraTool xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" cellRange="$A$1:$B$5"/></a:ext></a:extLst></xdr:cNvPicPr>"#,
-    );
-    for object in [linked, camera.clone()] {
-        assert_ne!(object, shape(2));
-        assert_ne!(object, picture(2));
-        let anchors = pinned.replace(&picture(2), &object);
-        for op in [
-            insert_rows(2, 1),
-            insert_rows(8, 1),
-            delete_rows(6, 1),
-            insert_cols(0, 1),
-        ] {
-            let mut workbook = Workbook::open(&package(&anchors)).unwrap();
-            let error = workbook.apply_ops(vec![op], options()).unwrap_err();
-            assert_eq!(error.to_string(), REFUSAL);
-        }
-        assert_eq!(after(&anchors, insert_rows(9, 1)), source_drawing(&anchors));
+    let camera = |cells: &str| {
+        picture(2).replace(
+            "<xdr:cNvPicPr/>",
+            &format!(r#"<xdr:cNvPicPr><a:extLst><a:ext uri="{{84589F7E-364E-4C9E-8A38-B11213B215E9}}"><a14:cameraTool xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" cellRange="{cells}"/></a:ext></a:extLst></xdr:cNvPicPr>"#),
+        )
+    };
+    let boxed = |cell: &str| shape(2).replace(r#"textlink="""#, &format!(r#"textlink="{cell}""#));
+    let with = |object: String| pinned.replace(&picture(2), &object);
+    for (before, after_row) in [
+        (with(boxed("$B$5")), with(boxed("$B$6"))),
+        (with(camera("$A$1:$B$5")), with(camera("$A$1:$B$6"))),
+    ] {
+        assert_eq!(
+            after(&before, insert_rows(2, 1)),
+            source_drawing(&after_row)
+        );
+        assert_eq!(after(&before, insert_rows(9, 1)), source_drawing(&before));
     }
-    let shown = pinned.replace(&picture(2), &camera);
-    for (anchors, refused) in [(&shown, true), (&pinned, false)] {
-        let mut workbook = Workbook::open(&package(anchors)).unwrap();
-        let id = format!("{DRAWING}#0");
-        workbook
-            .move_picture(
-                SheetId(0),
-                &id,
-                64.0,
-                0.0,
-                options(),
-                ProtectedSheets::Refuse,
-            )
-            .unwrap();
-        let applied = workbook.apply_ops(vec![insert_rows(2, 1)], options());
-        assert_eq!(applied.is_err(), refused);
-        workbook
-            .apply_ops(vec![insert_rows(15, 1)], options())
-            .unwrap();
-    }
-    let unlinked = pinned.replace(&picture(2), &shape(2));
-    assert_eq!(
-        after(&unlinked, insert_rows(2, 1)),
-        source_drawing(&unlinked)
-    );
+    let mut workbook = Workbook::open(&package(&with(camera("$A$1:$B$5")))).unwrap();
+    let id = format!("{DRAWING}#0");
+    workbook
+        .move_picture(
+            SheetId(0),
+            &id,
+            64.0,
+            0.0,
+            options(),
+            ProtectedSheets::Refuse,
+        )
+        .unwrap();
+    workbook
+        .apply_ops(vec![insert_rows(2, 1)], options())
+        .unwrap();
+    let saved = drawing_xml(&workbook.save().unwrap());
+    assert!(saved.contains(r#"cellRange="$A$1:$B$6""#), "{saved}");
 }
 
 #[test]

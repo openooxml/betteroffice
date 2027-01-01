@@ -42,6 +42,8 @@ use crate::xml::{
 
 mod annotations;
 pub(crate) mod app_titles;
+pub(crate) mod cell_links;
+pub(crate) mod controls;
 mod created_tables;
 mod data_validations;
 mod fragment_rename;
@@ -87,7 +89,7 @@ const REL_OFFICE_DOCUMENT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
 const REL_HYPERLINK: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
-const NS_DML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(crate) const NS_DML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const NS_STRICT_DML: &str = "http://purl.oclc.org/ooxml/drawingml/main";
 
 /// Generated relationship attributes always use this prefix. A source prefix
@@ -830,7 +832,8 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
         let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
-        let patched_template = match source.filter(|source| source.is_worksheet()) {
+        let worksheet = source.filter(|source| source.is_worksheet());
+        let followed = match worksheet {
             Some(source) if sheet.data_validation_edits.is_empty() => {
                 followed_template(source, &edits, axes, &axes_by_name)?
             }
@@ -840,6 +843,16 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                 followed_with_validations(source, own, names, &edits, axes, &axes_by_name)?
             }
             None => None,
+        };
+        let moved = axes.filter(|axes| !axes.is_identity());
+        let held = plan.origin.filter(|_| moved.is_some());
+        let held = held.and_then(|origin| package.form_controls().get(origin));
+        let patched_template = match worksheet.zip(held) {
+            Some((source, held)) => {
+                let template = followed.as_ref().unwrap_or(&source.template);
+                controls::followed_controls(template, held, &source.path, axes)?.or(followed)
+            }
+            None => followed,
         };
         let original = plan
             .origin
@@ -967,6 +980,17 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         .collect::<Result<Vec<_>, ParseError>>()?;
 
     for (path, bytes) in annotations::followed_comment_parts_of(package, &claimed, sheet_axes)? {
+        parts.set(path, bytes)?;
+    }
+    let links = cell_links::followed(
+        package,
+        &claimed,
+        sheet_axes,
+        &axes_by_name,
+        &edits,
+        |path| parts.get(path),
+    )?;
+    for (path, bytes) in links {
         parts.set(path, bytes)?;
     }
 
@@ -1711,8 +1735,8 @@ fn followed(
     Ok(annotations::followed_validations(template, path, axes, axes_by_name)?.or(renamed))
 }
 
-/// Whether the comments and data validations of `wb`'s source sheets move with the row and
-/// column edits `sheet_axes` records; an error names what a save could not place.
+/// Whether the comments, data validations and linked shapes of `wb`'s source sheets move with the
+/// row and column edits `sheet_axes` records; an error names what a save could not place.
 pub(crate) fn annotations_follow(
     wb: &Workbook,
     package: &PreservedPackage,
@@ -1727,6 +1751,9 @@ pub(crate) fn annotations_follow(
     let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
     let mut moves =
         !annotations::followed_comment_parts_of(package, &claimed, sheet_axes)?.is_empty();
+    let read = |path: &str| package.part_bytes(path);
+    moves |= !cell_links::followed(package, &claimed, sheet_axes, &axes_by_name, &edits, read)?
+        .is_empty();
     for (index, origin) in claimed.iter().enumerate() {
         let Some(source) = origin
             .and_then(|origin| package.sheets.get(origin))
@@ -1735,6 +1762,10 @@ pub(crate) fn annotations_follow(
             continue;
         };
         let axes = sheet_axes.get(index).and_then(Option::as_ref);
+        if let Some(held) = origin.and_then(|at| package.form_controls().get(at)) {
+            let template = &source.template;
+            moves |= controls::followed_controls(template, held, &source.path, axes)?.is_some();
+        }
         let own = &wb.sheets[index].data_validation_edits;
         let numbered = match own.is_empty() {
             true => None,

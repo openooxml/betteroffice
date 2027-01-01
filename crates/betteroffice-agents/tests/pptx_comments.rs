@@ -1,7 +1,7 @@
 use betteroffice_agents::pptx::{Anchor, CommentPlace};
 use betteroffice_agents::{
-    CommentOptions, CommentThread, DocumentToolError, PptxAgentPresentation, ReadFrom, attach_pptx,
-    open_pptx,
+    CommentBy, CommentOptions, CommentThread, DocumentToolError, PptxAgentPresentation, ReadFrom,
+    attach_pptx, open_pptx,
 };
 use betteroffice_pptx::{EditCtx, Presentation, ShapeTarget};
 use serde_json::json;
@@ -512,4 +512,314 @@ fn deck_without_comments() -> Vec<u8> {
         (name, text.into_bytes())
     });
     ooxml_opc::rezip_parts(&parts.collect::<Vec<_>>()).unwrap()
+}
+
+fn cleo() -> CommentBy {
+    CommentBy {
+        author: "Cleo".into(),
+        date: "2026-02-01T10:00:00+01:00".into(),
+    }
+}
+
+#[test]
+fn a_reply_joins_its_thread_and_a_thread_is_resolved_and_opened() {
+    let mut deck = open_pptx(&deck()).unwrap();
+    let before = all(&deck);
+    let first = &before[0];
+    let reply = deck
+        .reply_comment(&first.replies[0].id, "Changed to 5.", &cleo())
+        .unwrap();
+    deck.resolve_comment(&first.id, true, &cleo()).unwrap();
+    deck.resolve_comment(&before[2].id, false, &cleo()).unwrap();
+    let after = all(&deck);
+    assert_eq!(quotes(&after), quotes(&before));
+    let last = after[0].replies.last().unwrap();
+    assert_eq!(
+        (last.id.as_str(), last.author.as_str(), last.text.as_str()),
+        (reply.as_str(), "Cleo", "Changed to 5.")
+    );
+    assert!(after[0].resolved && !after[2].resolved);
+    let saved = all(&open_pptx(&deck.export(None).unwrap()).unwrap());
+    assert_eq!(quotes(&saved), quotes(&after));
+    let told = |threads: &[Thread]| -> Vec<(bool, Vec<(String, String)>)> {
+        let replies = |thread: &Thread| {
+            thread
+                .replies
+                .iter()
+                .map(|one| (one.author.clone(), one.text.clone()))
+                .collect()
+        };
+        threads
+            .iter()
+            .map(|thread| (thread.resolved, replies(thread)))
+            .collect()
+    };
+    assert_eq!(told(&saved), told(&after));
+    assert_eq!(on_shape(&saved[0]), on_shape(&after[0]));
+    assert_eq!(
+        deck.reply_comment("comment:9", "a", &cleo())
+            .unwrap_err()
+            .code,
+        "UNKNOWN_REF"
+    );
+    assert_eq!(
+        deck.reply_comment(&first.id, " ", &cleo())
+            .unwrap_err()
+            .code,
+        "INVALID_ARGUMENT"
+    );
+}
+
+/// A deck with one comment of the kind before threads.
+fn legacy() -> Vec<u8> {
+    let deck = Presentation::open(&deck_without_comments()).unwrap();
+    let context = EditCtx::default();
+    deck.add_comment(
+        &context,
+        "slide:0:256",
+        "Ann Lee",
+        "AL",
+        "Old kind.",
+        "2026-01-01T09:00:00Z",
+        0,
+        0,
+    )
+    .unwrap();
+    deck.save().unwrap()
+}
+
+#[test]
+fn every_reply_is_kept_when_the_deck_is_saved_and_opened_in_between() {
+    for bytes in [deck(), legacy()] {
+        let replies = |bytes: &[u8]| -> Vec<String> {
+            let threads = all(&open_pptx(bytes).unwrap());
+            (threads[0].replies.iter())
+                .map(|one| one.text.clone())
+                .collect()
+        };
+        let (mut bytes, mut told) = (bytes.clone(), replies(&bytes));
+        for text in ["One.", "Two.", "Three."] {
+            let mut deck = open_pptx(&bytes).unwrap();
+            let first = all(&deck)[0].id.clone();
+            deck.reply_comment(&first, text, &cleo()).unwrap();
+            bytes = deck.export(None).unwrap();
+            told.push(text.to_owned());
+            assert_eq!(replies(&bytes), told);
+        }
+    }
+}
+
+/// The name and initials of each author in the file.
+fn authors(bytes: &[u8]) -> Vec<(String, String)> {
+    let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+    let is_list = |name: &str| name == "ppt/authors.xml" || name == "ppt/commentAuthors.xml";
+    let list = parts.iter().find(|(name, _)| is_list(name)).unwrap();
+    let xml = String::from_utf8(list.1.clone()).unwrap();
+    let value = |element: &str, name: &str| {
+        let (_, rest) = element.split_once(&format!(" {name}=\"")).unwrap();
+        rest.split('"').next().unwrap().to_owned()
+    };
+    let authors = xml.split('<').filter(|element| element.contains(" name="));
+    authors
+        .map(|author| (value(author, "name"), value(author, "initials")))
+        .collect()
+}
+
+/// The ID of the author of the comment or reply with `text`.
+fn author_of(bytes: &[u8], text: &str) -> String {
+    let parts = ooxml_opc::unzip_parts(bytes).unwrap();
+    let held = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(text);
+    let part = parts
+        .iter()
+        .find(|(name, bytes)| name.contains("omment") && held(bytes));
+    let xml = String::from_utf8(part.unwrap().1.clone()).unwrap();
+    let (before, _) = xml.split_once(text).unwrap();
+    let (_, id) = before.rsplit_once("authorId=\"").unwrap();
+    id.split('"').next().unwrap().to_owned()
+}
+
+#[test]
+fn an_author_of_the_deck_is_not_listed_twice() {
+    let (mary, ben) = (("Mary Smith", "mas", false), ("Ben Ode", "BO", false));
+    let other = ("Mary Smith", "", false);
+    for (people, thread, id) in [
+        ([mary, ben], Some("Check this number."), ANN),
+        ([mary, ben], Some("Nice slide."), ANN),
+        ([mary, ben], None, ANN),
+        ([mary, other], Some("Really flat?"), ANN),
+        ([mary, other], Some("Nice slide."), BEN),
+        ([mary, other], None, ANN),
+    ] {
+        let bytes = deck_by(people);
+        let saved = by_mary(&bytes, thread, "My answer.");
+        assert_eq!(authors(&saved), authors(&bytes), "{people:?} {thread:?}");
+        let by = author_of(&saved, r#"created="2026-02-01T09:00"#);
+        assert_eq!(by, id, "{people:?} {thread:?}");
+    }
+    let saved = by_mary(&deck(), Some("Nice slide."), "My answer.");
+    assert_eq!(
+        authors(&saved).pop().unwrap(),
+        ("Mary Smith".into(), "MS".into())
+    );
+
+    let old = Presentation::open(&deck_without_comments()).unwrap();
+    let (slide, date) = ("slide:0:256", "2026-01-01T09:00:00Z");
+    old.add_comment(
+        &EditCtx::default(),
+        slide,
+        "Mary Smith",
+        "mas",
+        "Old kind.",
+        date,
+        0,
+        0,
+    )
+    .unwrap();
+    let saved = by_mary(&old.save().unwrap(), Some("Old kind."), "My answer.");
+    assert_eq!(
+        authors(&saved),
+        [("Mary Smith".to_owned(), "mas".to_owned())]
+    );
+}
+
+/// `deck` with other names, initials and accounts for the authors of its comments.
+fn deck_by(people: [(&str, &str, bool); 2]) -> Vec<u8> {
+    let parts = ooxml_opc::unzip_parts(&deck()).unwrap().into_iter();
+    let parts = parts.map(|(name, bytes)| {
+        if name != "ppt/authors.xml" {
+            return (name, bytes);
+        }
+        let mut xml = String::from_utf8(bytes).unwrap();
+        for (old, new) in [("Ann Lee", "AL", "ann"), ("Ben Ode", "BO", "ben")]
+            .into_iter()
+            .zip(people)
+        {
+            let (name, initials, user) = old;
+            let old =
+                format!(r#"name="{name}" initials="{initials}" userId="{user}" providerId="None""#);
+            assert_eq!(xml.matches(&old).count(), 1);
+            let (name, initials, account) = new;
+            let provider = if account { "AD" } else { "None" };
+            let new = format!(
+                r#"name="{name}" initials="{initials}" userId="{user}" providerId="{provider}""#
+            );
+            xml = xml.replace(&old, &new);
+        }
+        (name, xml.into_bytes())
+    });
+    ooxml_opc::rezip_parts(&parts.collect::<Vec<_>>()).unwrap()
+}
+
+/// The deck after an answer of Mary Smith in `thread`, or a change of hers that is accepted.
+fn by_mary(bytes: &[u8], thread: Option<&str>, text: &str) -> Vec<u8> {
+    let mut deck = open_pptx(bytes).unwrap();
+    let Some(thread) = thread else {
+        let edit = json!({ "type": "replaceText", "storyId": "story:slide:0:256:shape:0:0", "start": 0, "end": 1, "text": "X" });
+        let request = json!({ "author": "Mary Smith", "edits": [edit] });
+        let id = deck
+            .propose(serde_json::from_value(request).unwrap())
+            .unwrap()
+            .id;
+        deck.accept_attributed(&id, "2026-02-01T09:00:00Z").unwrap();
+        return deck.export(None).unwrap();
+    };
+    let threads = all(&deck);
+    let thread = threads.iter().find(|one| one.text == thread).unwrap();
+    let mary = CommentBy {
+        author: "Mary Smith".into(),
+        ..cleo()
+    };
+    deck.reply_comment(&thread.id, text, &mary).unwrap();
+    deck.export(None).unwrap()
+}
+
+#[test]
+fn a_comment_never_stands_under_an_account_by_its_name_alone() {
+    let mary = |initials, account| ("Mary Smith", initials, account);
+    let ben = ("Ben Ode", "BO", false);
+    let cases = [
+        ([mary("MS", true), ben], "MS2"),
+        ([mary("mas", true), ben], "MS"),
+        ([mary("mas", true), mary("MS", true)], "MS2"),
+        ([mary("", true), mary("", true)], "MS"),
+        ([mary("MS", true), mary("MS", false)], "MS2"),
+        ([mary("MS", true), mary("mas", false)], "mas"),
+    ];
+    for (people, initials) in cases {
+        let bytes = deck_by(people);
+        for thread in [Some("Really flat?"), Some("Nice slide."), None] {
+            let saved = by_mary(&bytes, thread, "My answer.");
+            let id = author_of(&saved, r#"created="2026-02-01T09:00"#);
+            let listed = authors(&saved);
+            let case = format!("{people:?} {thread:?} {listed:?}");
+            if initials == "mas" {
+                assert!(id == BEN && listed.len() == 2, "{case}");
+            } else {
+                assert!(id != ANN && id != BEN && listed.len() == 3, "{case}");
+                assert_eq!(listed[2], ("Mary Smith".into(), initials.into()), "{case}");
+            }
+            let again = by_mary(&saved, Some("Swap these."), "And again.");
+            assert_eq!(author_of(&again, "And again."), id, "{case}");
+            assert_eq!(authors(&again), listed, "{case}");
+        }
+    }
+}
+
+/// Older decks have the account of an author in an extension.
+#[test]
+fn nor_under_one_of_an_older_deck() {
+    let old = Presentation::open(&deck_without_comments()).unwrap();
+    let (slide, date) = ("slide:0:256", "2026-01-01T09:00:00Z");
+    old.add_comment(
+        &EditCtx::default(),
+        slide,
+        "Mary Smith",
+        "mas",
+        "Old kind.",
+        date,
+        0,
+        0,
+    )
+    .unwrap();
+    let bytes = old.save().unwrap();
+    for (provider, own) in [("AD", true), ("Windows Live", true), ("None", false)] {
+        let list = format!(
+            r#"<p:cmAuthorLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cmAuthor id="0" name="Mary Smith" initials="mas" lastIdx="1" clrIdx="0"><p:extLst><p:ext uri="{{19B8F6BF-5375-455C-9EA6-DF929625EA0E}}"><p15:presenceInfo xmlns:p15="http://schemas.microsoft.com/office/powerpoint/2012/main" userId="S::mary@example.com::1" providerId="{provider}"/></p:ext></p:extLst></p:cmAuthor></p:cmAuthorLst>"#
+        );
+        let parts = ooxml_opc::unzip_parts(&bytes).unwrap().into_iter();
+        let parts = parts.map(|(name, held)| match &*name {
+            "ppt/commentAuthors.xml" => (name, list.clone().into_bytes()),
+            _ => (name, held),
+        });
+        let bytes = ooxml_opc::rezip_parts(&parts.collect::<Vec<_>>()).unwrap();
+        assert!(authors(&bytes) == [("Mary Smith".into(), "mas".into())]);
+        for thread in [Some("Old kind."), None] {
+            let saved = by_mary(&bytes, thread, "My answer.");
+            let id = author_of(&saved, r#"dt="2026-02-01T09:00"#);
+            assert_eq!(id != "0", own, "{provider} {thread:?}");
+            assert_eq!(
+                authors(&saved).len(),
+                1 + usize::from(own),
+                "{provider} {thread:?}"
+            );
+            let again = by_mary(&saved, Some("Old kind."), "And again.");
+            assert_eq!(author_of(&again, "And again."), id, "{provider} {thread:?}");
+        }
+    }
+}
+
+#[test]
+fn a_legacy_comment_takes_a_reply_and_is_not_resolved() {
+    let mut deck = open_pptx(&legacy()).unwrap();
+    let id = all(&deck)[0].id.clone();
+    assert_eq!(
+        deck.resolve_comment(&id, true, &cleo()).unwrap_err().code,
+        "UNSUPPORTED"
+    );
+    deck.reply_comment(&id, "Yes.", &cleo()).unwrap();
+    let saved = all(&open_pptx(&deck.export(None).unwrap()).unwrap());
+    assert_eq!(
+        (saved.len(), saved[0].replies[0].text.as_str()),
+        (1, "Yes.")
+    );
 }

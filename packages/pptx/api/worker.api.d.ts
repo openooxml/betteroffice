@@ -2792,9 +2792,12 @@ export type RecoveryHooks<O, P, S, E, F> = {
         epoch: number;
         refusedSeqs: readonly number[];
         replayAppliedSeqs: readonly number[];
+        /** Commands the lost worker accepted without a change. */
+        replayNoopSeqs: readonly number[];
     }): Promise<CommandConnection<P, S, E, F>>;
     checkpoint?(connection: CommandConnection<P, S, E, F>): Promise<Checkpoint>;
-    onRecovery?(event: RecoveryEvent): void;
+    /** `cancelUnsent` cancels, as left out, the commands of the given kinds that are not sent yet, and what hangs on them. */
+    onRecovery?(event: RecoveryEvent, cancelUnsent?: (which: (kind: string) => boolean) => void): void;
 };
 /** @internal Worker-backed session limits, recovery, reconciliation, and injected scheduling. */
 export type WorkerEditSessionOptions<O, P, S, E, F, X, Q extends QueryTable = {}> = {

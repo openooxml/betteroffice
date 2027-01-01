@@ -419,6 +419,29 @@ test('peer-less recovery replays edits in a new worker after termination', async
   expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toHaveLength(1);
 });
 
+test('a long session comes back from its checkpoint and the edits since', async ({ page }) => {
+  await open(page);
+  const checkpoint = () => pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.checkpoint());
+  const values = Array.from({ length: 70 }, (_, row) => `edit ${row + 1}`);
+  await page.getByTestId('xlsx-scroll').focus();
+  for (const value of values) {
+    await page.keyboard.type(value);
+    await page.keyboard.press('Enter');
+  }
+  await expect.poll(() => cells(page, 'A1:A70')).toEqual(values.map((value) => [value]));
+  await expect.poll(async () => (await checkpoint()).throughSeq).toBeGreaterThanOrEqual(64);
+  await page.keyboard.type('since');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => cells(page, 'A71')).toEqual([['since']]);
+  expect((await checkpoint()).retainedCommands).toBeGreaterThan(0);
+  await page.evaluate(() => window.__xlsxWorkerEditor.fail());
+  await expect(page.getByTestId('xlsx-error')).toBeVisible();
+  expect(await pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.recoverAndReopen())).toBeGreaterThan(0);
+  expect(await cells(page, 'A1:A71')).toEqual([...values, 'since'].map((value) => [value]));
+  await edit(page, 'after recovery');
+  await expect.poll(() => cells(page)).toEqual([['after recovery']]);
+});
+
 test('a stopped workbook is downloaded with its edits and the text not entered yet', async ({ page }, info) => {
   await open(page);
   await edit(page, 'kept');

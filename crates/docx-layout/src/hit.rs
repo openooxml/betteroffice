@@ -61,6 +61,15 @@ use unicode_segmentation::UnicodeSegmentation;
 #[path = "hit_connector.rs"]
 mod connector;
 
+/// Under test the queries of the browser's engine see a page as its message brings it, so every test
+/// that asks one also tells whether the message names all it reads.
+macro_rules! as_sent {
+    ($list:ident) => {
+        #[cfg(all(feature = "wasm-query", any(test, feature = "test-support")))]
+        let $list = &crate::query_wire::as_sent($list);
+    };
+}
+
 #[cfg(test)]
 thread_local! {
     static TEXT_HIT_BUILD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1176,7 +1185,7 @@ pub enum VerticalDirection {
 }
 
 impl VerticalDirection {
-    fn parse(direction: &str) -> Result<Self, String> {
+    pub(crate) fn parse(direction: &str) -> Result<Self, String> {
         match direction {
             "up" => Ok(Self::Up),
             "down" => Ok(Self::Down),
@@ -1187,6 +1196,7 @@ impl VerticalDirection {
 
 /// Where a vertical caret move lands, plus the sticky x it should keep.
 #[derive(Serialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct VerticalMove {
     pub position: i64,
@@ -1208,6 +1218,7 @@ pub fn vertical_move(
     direction: VerticalDirection,
     goal_x: Option<f64>,
 ) -> Option<VerticalMove> {
+    as_sent!(dl);
     let caret = caret_rect(dl, position)?;
     let (caret_x, caret_y) = match caret.width {
         Some(width) => (caret.x + width / 2.0, caret.y),
@@ -1238,6 +1249,7 @@ pub fn vertical_move(
 /// Body-only point resolution, in the order described on the module.
 /// Region-aware callers use [`hit_test_regions`].
 pub fn hit_test(dl: &DisplayList, page_index: usize, x: f64, y: f64) -> Option<i64> {
+    as_sent!(dl);
     let page = dl.pages.get(page_index)?;
     resolve_point(&page.primitives, in_typeable_area(page, x, y), x, y).pos
 }
@@ -1252,6 +1264,7 @@ struct PointResolution {
 
 /// What sits under a point, for pointer-cursor feedback.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub enum HoverTarget {
     /// typeable text — a run's own box, or the typeable area around it
     #[serde(rename = "text")]
@@ -1676,6 +1689,7 @@ fn resolve_point_in<'a>(
 /// `footnote` / `endnote` the note story named by `noteId` — never the body
 /// document, so the caller must route the resulting selection to that editor.
 #[derive(Serialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct RegionHit {
     pub region: HitRegion,
@@ -1689,6 +1703,7 @@ pub struct RegionHit {
 }
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 pub enum HitRegion {
     #[serde(rename = "body")]
     Body,
@@ -2130,6 +2145,7 @@ fn shape_fill_paints(shape: &ShapePrimitive) -> bool {
 /// Direct body hits override header/footer bands; empty band spots activate
 /// that part. Note areas resolve against the nearest note story.
 pub fn hit_test_regions(dl: &DisplayList, page_index: usize, x: f64, y: f64) -> Option<RegionHit> {
+    as_sent!(dl);
     let page = dl.pages.get(page_index)?;
 
     let in_band = |r: &HfRegion| -> bool {
@@ -2200,6 +2216,7 @@ pub fn hit_test_regions(dl: &DisplayList, page_index: usize, x: f64, y: f64) -> 
 
 /// one highlight rectangle of a document range, page-local coordinates
 #[derive(Serialize, Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm-query", derive(hyperfly_core::typed::Typed))]
 #[serde(rename_all = "camelCase")]
 pub struct RangeRect {
     pub page_index: usize,
@@ -2896,6 +2913,7 @@ pub fn range_rects(dl: &DisplayList, from: i64, to: i64) -> Vec<RangeRect> {
 /// page whose half-open range covers it, or that is an empty run sitting
 /// exactly at it.
 pub fn caret_rect(dl: &DisplayList, pos: i64) -> Option<CaretRect> {
+    as_sent!(dl);
     for (page_index, page) in dl.pages.iter().enumerate() {
         let mut rest = page.primitives.iter();
         let mut covering = std::iter::from_fn(|| {
@@ -3038,6 +3056,7 @@ pub fn range_rects_on_pages(
     from: i64,
     to: i64,
 ) -> Vec<RangeRect> {
+    as_sent!(dl);
     let (from, to) = (from.min(to), from.max(to));
     let mut rects = Vec::new();
     if from == to {
@@ -3057,6 +3076,7 @@ pub fn range_rects_in_region(
     from: i64,
     to: i64,
 ) -> Vec<RangeRect> {
+    as_sent!(dl);
     let (from, to) = (from.min(to), from.max(to));
     let mut rects = Vec::new();
     if from == to {
