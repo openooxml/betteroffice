@@ -1,4 +1,6 @@
-use betteroffice_agents::pptx::{Anchor, CommentPlace};
+use std::collections::BTreeSet;
+
+use betteroffice_agents::pptx::{Anchor, CommentPlace, List};
 use betteroffice_agents::{
     CommentBy, CommentOptions, CommentThread, DocumentToolError, PptxAgentPresentation, ReadFrom,
     attach_pptx, open_pptx,
@@ -586,6 +588,39 @@ fn legacy() -> Vec<u8> {
     )
     .unwrap();
     deck.save().unwrap()
+}
+
+#[test]
+fn a_long_list_of_comments_goes_on_in_parts() {
+    let deck = open_pptx(&legacy()).unwrap();
+    let context = EditCtx::default();
+    for number in 1..100 {
+        let text = format!("{number} {}", "x".repeat(200));
+        let (author, date) = ("Ann Lee", "2026-01-01T09:00:00Z");
+        deck.presentation()
+            .add_comment(&context, "slide:0:256", author, "AL", &text, date, 0, 0)
+            .unwrap();
+    }
+    let (mut ids, mut pages, mut offset) = (BTreeSet::new(), 0, Some(0));
+    while let Some(at) = offset {
+        let options = json!({ "story": "comments", "offset": at, "limit": 100 });
+        let page = deck
+            .list(&serde_json::from_value(options).unwrap())
+            .unwrap();
+        let List::Comments(page) = page else {
+            panic!("not the comments")
+        };
+        assert_eq!(page.total, 100);
+        assert_eq!(
+            serde_json::to_string(&page.items[0].position).unwrap(),
+            r#"{"x":0,"y":0}"#
+        );
+        assert!(page.items.iter().all(|one| one.status.is_none()));
+        assert!(serde_json::to_string(&page.items).unwrap().len() < 24_200);
+        ids.extend(page.items.into_iter().map(|one| one.id));
+        (pages, offset) = (pages + 1, page.next_offset);
+    }
+    assert_eq!((ids.len(), pages > 1), (100, true));
 }
 
 #[test]

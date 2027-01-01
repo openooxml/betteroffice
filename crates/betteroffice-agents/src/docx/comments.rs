@@ -30,7 +30,7 @@ pub struct CommentPlace {
 
 /// The comments as the file and the session have them, with their first range. Its lines are those
 /// of the session, before a tracked deletion of a line's end joins two.
-fn written(doc: &EditingDoc) -> Result<Vec<Written<Option<TextRange>>>> {
+pub(super) fn written(doc: &EditingDoc) -> Result<Vec<Written<Option<TextRange>>>> {
     let options = ExportOptions {
         stories: Some(vec![StorySelection::Comments]),
         max_blocks: Some(MAX_BLOCKS_LIMIT),
@@ -106,7 +106,7 @@ impl Story {
     }
 }
 
-struct Lines<'a> {
+pub(super) struct Lines<'a> {
     doc: &'a EditingDoc,
     ids: &'a ModelId<'a>,
     read: &'a [ParagraphText],
@@ -114,7 +114,36 @@ struct Lines<'a> {
     stories: HashMap<String, Story>,
 }
 
-impl Lines<'_> {
+impl<'a> Lines<'a> {
+    pub(super) fn new(
+        doc: &'a EditingDoc,
+        ids: &'a ModelId<'a>,
+        read: &'a [ParagraphText],
+    ) -> Self {
+        let places = read.iter().enumerate();
+        let places = places.map(|(at, p)| ((p.story.as_str(), p.para_id.as_str()), at));
+        Self {
+            doc,
+            ids,
+            read,
+            places: places.collect(),
+            stories: HashMap::new(),
+        }
+    }
+
+    /// The ID of the paragraph of the index that a line reads in, by the ID of the line in the
+    /// session.
+    pub(super) fn reads_in(&mut self, story: &str, line: &str) -> Option<String> {
+        let at = *self.story(story).at.get(line)?;
+        self.numbered(story, at)
+    }
+
+    /// The same by the place of the line in its story, counted from 0.
+    pub(super) fn numbered(&mut self, story: &str, at: usize) -> Option<String> {
+        let read = self.story(story).lines.get(at)?.read?;
+        Some(self.read[read].para_id.clone())
+    }
+
     fn story(&mut self, name: &str) -> &Story {
         if !self.stories.contains_key(name) {
             let lines = self
@@ -270,15 +299,7 @@ impl DocxAgentDocument {
         let version = cache.version.clone();
         let read = &cache.index(&self.document, None)?.paragraphs;
         session(&self.document, |doc, ids| {
-            let places = read.iter().enumerate();
-            let places = places.map(|(at, p)| ((p.story.as_str(), p.para_id.as_str()), at));
-            let mut lines = Lines {
-                doc,
-                ids,
-                read,
-                places: places.collect(),
-                stories: HashMap::new(),
-            };
+            let mut lines = Lines::new(doc, ids, read);
             let mut found = threads(written(doc)?);
             found.sort_by_cached_key(|thread| {
                 let place = thread.place.as_ref().map(|range| lines.order(range));
