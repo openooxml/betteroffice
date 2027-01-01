@@ -38,6 +38,14 @@ macro_rules! ask {
     };
 }
 
+/// The steps that a proposal takes, and beside them the edits that name their text.
+fn with_short_edits<const N: usize>(mut schema: Value, edits: [Asked<'_>; N]) -> Value {
+    let steps = &mut schema["properties"]["edits"]["items"]["oneOf"];
+    let steps = steps.as_array_mut().unwrap();
+    steps.extend(edits.map(|edit| edit.schema()));
+    schema
+}
+
 fn docx_requests() -> Requests {
     let text = [(
         "takes exactly one of \"text\"",
@@ -50,7 +58,17 @@ fn docx_requests() -> Requests {
         asked.schema()
     }
     vec![
-        ("propose", steps(ask!(docx::ProposeRequest), &text)),
+        (
+            "propose",
+            with_short_edits(
+                steps(ask!(docx::ProposeRequest), &text),
+                [
+                    ask!(docx::MatchEdit),
+                    ask!(docx::ExactTextEdit),
+                    ask!(docx::ParagraphTextEdit),
+                ],
+            ),
+        ),
         (
             "dryRun",
             steps(ask!(DryRunRequest<docx_edit::EditStep>), &text),
@@ -131,7 +149,10 @@ fn pptx_requests() -> Requests {
     );
     (proposals.loose, steps.loose) = (&loose, &loose);
     vec![
-        ("propose", proposals.schema()),
+        (
+            "propose",
+            with_short_edits(proposals.schema(), [ask!(pptx::MatchEdit)]),
+        ),
         ("dryRun", steps.schema()),
         ("comments", ask!(CommentOptions).schema()),
         ("compare", ask!(CompareOptions).schema()),
@@ -308,7 +329,7 @@ fn no_reader_takes_another_field_by_its_name() {
     assert!(
         taken
             .iter()
-            .eq(["copyFrom", "expect", "op", "suggest", "type"]),
+            .eq(["copyFrom", "expect", "match", "op", "suggest", "type"]),
         "{taken:?}"
     );
 }

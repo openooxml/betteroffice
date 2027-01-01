@@ -620,8 +620,11 @@ fn an_error_that_only_appears_here_is_a_difference() {
         assert_eq!(inputs(&compare(&old, &new)).len(), 1, "{unknown}");
     }
     let old = book(&[]);
-    let new = book(&[("<f>A1*2</f><v>2</v>", "<f>1/0</f>")]);
-    let found = compare(&old, &new);
+    let without = [("<f>A1*2</f><v>2</v>", "<f>1/0</f>")];
+    let new = book(&without);
+    assert_eq!(inputs(&compare(&old, &new)), [("C1", "=1/0")]);
+    let attached = attach_xlsx(Workbook::open(&new.export(None).unwrap()).unwrap());
+    let found = compare(&old, &attached);
     assert_eq!((inputs(&found), refused(&found)), (vec![], vec!["C1"]));
     let message = &found.differences[0].message;
     assert!(message.contains("no result"), "{message}");

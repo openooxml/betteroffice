@@ -1,0 +1,485 @@
+{
+  "file": "crates/betteroffice-agents/tests/npm/table.docx",
+  "calls": [
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "cell",
+          "limit": 14
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "…1",
+            "revision": 1,
+            "story": "body:t0:r0c0",
+            "paragraph": 1,
+            "match": "…2",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.1",
+            "contextStart": 0
+          },
+          {
+            "ref": "…3",
+            "revision": 1,
+            "story": "body:t0:r0c1",
+            "paragraph": 1,
+            "match": "…4",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.2",
+            "contextStart": 0
+          },
+          {
+            "ref": "…5",
+            "revision": 1,
+            "story": "body:t0:r0c2",
+            "paragraph": 1,
+            "match": "…6",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.3",
+            "contextStart": 0
+          },
+          {
+            "ref": "…7",
+            "revision": 1,
+            "story": "body:t0:r0c3",
+            "paragraph": 1,
+            "match": "…8",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.4",
+            "contextStart": 0
+          },
+          {
+            "ref": "…9",
+            "revision": 1,
+            "story": "body:t0:r0c4",
+            "paragraph": 1,
+            "match": "…10",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.5",
+            "contextStart": 0
+          },
+          {
+            "ref": "…11",
+            "revision": 1,
+            "story": "body:t0:r0c5",
+            "paragraph": 1,
+            "match": "…12",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.6",
+            "contextStart": 0
+          },
+          {
+            "ref": "…13",
+            "revision": 1,
+            "story": "body:t0:r0c6",
+            "paragraph": 1,
+            "match": "…14",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.7",
+            "contextStart": 0
+          },
+          {
+            "ref": "…15",
+            "revision": 1,
+            "story": "body:t0:r0c7",
+            "paragraph": 1,
+            "match": "…16",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.8",
+            "contextStart": 0
+          },
+          {
+            "ref": "…17",
+            "revision": 1,
+            "story": "body:t0:r0c8",
+            "paragraph": 1,
+            "match": "…18",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.9",
+            "contextStart": 0
+          },
+          {
+            "ref": "…19",
+            "revision": 1,
+            "story": "body:t0:r0c9",
+            "paragraph": 1,
+            "match": "…20",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.10",
+            "contextStart": 0
+          },
+          {
+            "ref": "…21",
+            "revision": 1,
+            "story": "body:t0:r0c10",
+            "paragraph": 1,
+            "match": "…22",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.11",
+            "contextStart": 0
+          },
+          {
+            "ref": "…23",
+            "revision": 1,
+            "story": "body:t0:r0c11",
+            "paragraph": 1,
+            "match": "…24",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 1.12",
+            "contextStart": 0
+          },
+          {
+            "ref": "…25",
+            "revision": 1,
+            "story": "body:t0:r1c0",
+            "paragraph": 1,
+            "match": "…26",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.1",
+            "contextStart": 0
+          },
+          {
+            "ref": "…27",
+            "revision": 1,
+            "story": "body:t0:r1c1",
+            "paragraph": 1,
+            "match": "…28",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.2",
+            "contextStart": 0
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…29"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "cell",
+          "limit": 14,
+          "cursor": {
+            "$": "/0/nextCursor"
+          }
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "…30",
+            "revision": 1,
+            "story": "body:t0:r1c2",
+            "paragraph": 1,
+            "match": "…31",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.3",
+            "contextStart": 0
+          },
+          {
+            "ref": "…32",
+            "revision": 1,
+            "story": "body:t0:r1c3",
+            "paragraph": 1,
+            "match": "…33",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.4",
+            "contextStart": 0
+          },
+          {
+            "ref": "…34",
+            "revision": 1,
+            "story": "body:t0:r1c4",
+            "paragraph": 1,
+            "match": "…35",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.5",
+            "contextStart": 0
+          },
+          {
+            "ref": "…36",
+            "revision": 1,
+            "story": "body:t0:r1c5",
+            "paragraph": 1,
+            "match": "…37",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.6",
+            "contextStart": 0
+          },
+          {
+            "ref": "…38",
+            "revision": 1,
+            "story": "body:t0:r1c6",
+            "paragraph": 1,
+            "match": "…39",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.7",
+            "contextStart": 0
+          },
+          {
+            "ref": "…40",
+            "revision": 1,
+            "story": "body:t0:r1c7",
+            "paragraph": 1,
+            "match": "…41",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.8",
+            "contextStart": 0
+          },
+          {
+            "ref": "…42",
+            "revision": 1,
+            "story": "body:t0:r1c8",
+            "paragraph": 1,
+            "match": "…43",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.9",
+            "contextStart": 0
+          },
+          {
+            "ref": "…44",
+            "revision": 1,
+            "story": "body:t0:r1c9",
+            "paragraph": 1,
+            "match": "…45",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.10",
+            "contextStart": 0
+          },
+          {
+            "ref": "…46",
+            "revision": 1,
+            "story": "body:t0:r1c10",
+            "paragraph": 1,
+            "match": "…47",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.11",
+            "contextStart": 0
+          },
+          {
+            "ref": "…48",
+            "revision": 1,
+            "story": "body:t0:r1c11",
+            "paragraph": 1,
+            "match": "…49",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 2.12",
+            "contextStart": 0
+          },
+          {
+            "ref": "…50",
+            "revision": 1,
+            "story": "body:t0:r2c0",
+            "paragraph": 1,
+            "match": "…51",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 3.1",
+            "contextStart": 0
+          },
+          {
+            "ref": "…52",
+            "revision": 1,
+            "story": "body:t0:r2c1",
+            "paragraph": 1,
+            "match": "…53",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 3.2",
+            "contextStart": 0
+          },
+          {
+            "ref": "…54",
+            "revision": 1,
+            "story": "body:t0:r2c2",
+            "paragraph": 1,
+            "match": "…55",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 3.3",
+            "contextStart": 0
+          },
+          {
+            "ref": "…56",
+            "revision": 1,
+            "story": "body:t0:r2c3",
+            "paragraph": 1,
+            "match": "…57",
+            "start": 0,
+            "end": 4,
+            "text": "cell",
+            "context": "cell 3.4",
+            "contextStart": 0
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…29"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "cell 12.12"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "…58",
+            "revision": 1,
+            "story": "body:t0:r11c11",
+            "paragraph": 1,
+            "match": "…59",
+            "start": 0,
+            "end": 10,
+            "text": "cell 12.12",
+            "context": "cell 12.12",
+            "contextStart": 0
+          }
+        ],
+        "nextCursor": null,
+        "version": "…29"
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/2/matches/0/ref"
+        }
+      ],
+      "answer": {
+        "ref": "…58",
+        "revision": 1,
+        "story": "body:t0:r11c11",
+        "paragraph": 1,
+        "text": "cell 12.12",
+        "start": 0,
+        "end": 10,
+        "length": 10,
+        "nextStart": null,
+        "style": null,
+        "runs": [
+          {
+            "start": 0,
+            "end": 10,
+            "formatting": {},
+            "protected": false
+          }
+        ],
+        "table": {
+          "story": "body",
+          "index": 1,
+          "row": 12,
+          "column": 12,
+          "rows": 12,
+          "columns": 12
+        }
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/0/matches/1/match"
+              },
+              "newText": "second"
+            },
+            {
+              "match": {
+                "$": "/0/matches/10/match"
+              },
+              "newText": "eleventh"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…60",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "changes": [
+          {
+            "ref": "…3",
+            "revision": 1,
+            "story": "body:t0:r0c1",
+            "paragraph": 1,
+            "start": 0,
+            "oldText": "cell",
+            "newText": "second"
+          },
+          {
+            "ref": "…21",
+            "revision": 1,
+            "story": "body:t0:r0c10",
+            "paragraph": 1,
+            "start": 0,
+            "oldText": "cell",
+            "newText": "eleventh"
+          }
+        ],
+        "staleRefs": []
+      }
+    }
+  ]
+}

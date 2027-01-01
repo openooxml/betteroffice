@@ -154,7 +154,7 @@ pub(crate) fn json_length(item: &impl Serialize) -> Result<usize> {
 }
 
 /// The byte where UTF-16 offset `at` falls, moved back out of a surrogate pair.
-fn byte_at(text: &str, at: usize) -> usize {
+pub(crate) fn byte_at(text: &str, at: usize) -> usize {
     let mut units = 0;
     for (byte, c) in text.char_indices() {
         units += c.len_utf16();

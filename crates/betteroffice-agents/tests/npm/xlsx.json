@@ -549,21 +549,6 @@
           ]
         }
       ],
-      "inCrate": [
-        {
-          "author": "Ann Lee",
-          "note": "Dearer",
-          "edits": [
-            {
-              "sheet": "sheet:0",
-              "cell": {
-                "$": "/13/matches/0/a1"
-              },
-              "input": "150"
-            }
-          ]
-        }
-      ],
       "answer": {
         "id": "…20",
         "author": "Ann Lee",
@@ -743,6 +728,95 @@
       "answer": []
     },
     {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": {
+                "$": "/21/cell"
+              },
+              "input": "=B3*2"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…23",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "version": "…21",
+        "changes": [
+          {
+            "ref": "sheet:0!D3",
+            "sheet": "sheet:0",
+            "a1": "D3",
+            "before": {
+              "a1": "D3",
+              "displayText": "207",
+              "formula": "B3+C3",
+              "value": {
+                "kind": "number",
+                "value": 207
+              }
+            },
+            "input": "=B3*2"
+          }
+        ],
+        "stale": false
+      }
+    },
+    {
+      "method": "reject",
+      "with": [
+        {
+          "$": "/24/id"
+        }
+      ],
+      "answer": {
+        "id": "…23",
+        "status": "rejected"
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": {
+                "$": "/13/matches/0/cell"
+              },
+              "input": "1"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "STALE_TARGET"
+      }
+    },
+    {
+      "method": "proposeCells",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "cell": "nowhere",
+              "input": "1"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_CELL"
+      }
+    },
+    {
       "method": "grep",
       "with": [
         {
@@ -758,7 +832,7 @@
             "a1": "A5",
             "text": "Line item 3",
             "length": 11,
-            "cell": "…23"
+            "cell": "…24"
           }
         ],
         "nextCursor": "…",
@@ -783,7 +857,7 @@
             "a1": "B5",
             "text": "300",
             "length": 3,
-            "cell": "…24"
+            "cell": "…25"
           }
         ],
         "nextCursor": "…",
@@ -799,21 +873,7 @@
           "edits": [
             {
               "cell": {
-                "$": "/24/matches/0/cell"
-              },
-              "input": "=B5*2"
-            }
-          ]
-        }
-      ],
-      "inCrate": [
-        {
-          "author": "Ann Lee",
-          "edits": [
-            {
-              "sheet": "sheet:0",
-              "cell": {
-                "$": "/24/matches/0/a1"
+                "$": "/28/matches/0/cell"
               },
               "input": "=B5*2"
             }
@@ -821,7 +881,7 @@
         }
       ],
       "answer": {
-        "id": "…25",
+        "id": "…26",
         "author": "Ann Lee",
         "note": "",
         "status": "pending",
@@ -854,21 +914,7 @@
           "edits": [
             {
               "cell": {
-                "$": "/25/matches/0/cell"
-              },
-              "input": "310"
-            }
-          ]
-        }
-      ],
-      "inCrate": [
-        {
-          "author": "Ann Lee",
-          "edits": [
-            {
-              "sheet": "sheet:0",
-              "cell": {
-                "$": "/25/matches/0/a1"
+                "$": "/29/matches/0/cell"
               },
               "input": "310"
             }
@@ -876,7 +922,7 @@
         }
       ],
       "answer": {
-        "id": "…26",
+        "id": "…27",
         "author": "Ann Lee",
         "note": "",
         "status": "pending",
@@ -905,15 +951,15 @@
       "method": "accept",
       "with": [
         {
-          "$": "/27/id"
+          "$": "/31/id"
         }
       ],
       "answer": {
-        "id": "…26",
+        "id": "…27",
         "status": "accepted",
         "receipt": {
           "applied": true,
-          "version": "…27",
+          "version": "…28",
           "changedSheets": 1,
           "calculation": {
             "changedCells": 1,
@@ -929,7 +975,15 @@
       "with": [],
       "answer": [
         {
-          "id": "…25",
+          "id": "…23",
+          "author": "Ann Lee",
+          "note": "",
+          "status": "rejected",
+          "changes": 1,
+          "stale": false
+        },
+        {
+          "id": "…26",
           "author": "Ann Lee",
           "note": "",
           "status": "pending",
@@ -937,7 +991,7 @@
           "stale": true
         },
         {
-          "id": "…26",
+          "id": "…27",
           "author": "Ann Lee",
           "note": "",
           "status": "accepted",
@@ -950,11 +1004,11 @@
       "method": "review",
       "with": [
         {
-          "$": "/26/id"
+          "$": "/30/id"
         }
       ],
       "answer": {
-        "id": "…25",
+        "id": "…26",
         "author": "Ann Lee",
         "note": "",
         "status": "pending",
@@ -983,7 +1037,7 @@
       "method": "accept",
       "with": [
         {
-          "$": "/26/id"
+          "$": "/30/id"
         }
       ],
       "answer": {
