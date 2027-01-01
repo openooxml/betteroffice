@@ -11,7 +11,7 @@ use super::*;
 mod binary;
 
 const MAGIC: &[u8; 8] = b"XLSXRECV";
-const CODEC_VERSION: u8 = 11;
+const CODEC_VERSION: u8 = 12;
 /// Bytes one capture may encode. wasm32 caps a `Vec` at 2 GiB and the heap at
 /// 4 GiB, and a capture holds its encoded parts and the framed output at once.
 const CAPTURE_BUDGET: usize = 1 << 30;
@@ -347,6 +347,7 @@ struct RecoveryHeader {
     formula_locale: Option<String>,
     /// The source cells written since the file was opened, `None` where not every write is known.
     written: Option<Vec<RecoverySourceCell>>,
+    calculated_now: Option<f64>,
 }
 
 struct RecoveryDiagnostics {
@@ -898,6 +899,7 @@ impl Workbook {
             written: (!self.is_collaborative())
                 .then(|| self.invalidated_text_sources.as_ref().map(capture_written))
                 .flatten(),
+            calculated_now: self.calculated_now,
         };
         let projection = built.materialize().map_err(authority_error)?;
         pulse();
@@ -1086,6 +1088,7 @@ impl Workbook {
         pulse();
         validate_chart_source(&model, workbook.source_package.is_some())?;
         model.styles.share_text_languages(&workbook.model.styles);
+        model.styles.inherit_dxf_fill_notes(&workbook.model.styles);
         show_formulas_in(&model.styles, header.formula_locale.as_deref());
         authority.share_text_languages(&model.styles);
         workbook.graph = Some(DepGraph::build(&model));
@@ -1118,6 +1121,7 @@ impl Workbook {
         workbook.moved_references_since_open = header.moved_references_since_open;
         workbook.set_active_sheet(header.active_sheet)?;
         workbook.rand_seed = header.rand_seed;
+        workbook.calculated_now = header.calculated_now;
         workbook.version_nonce = header.version_nonce;
         workbook.committed_changes = header.committed_changes;
         if let Some(calculation) = calculation {
