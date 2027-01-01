@@ -720,7 +720,7 @@ fn a_rotated_picture_moves_between_uneven_rows_but_keeps_its_size() {
         marker(64).replace("<xdr:col>1<", "<xdr:col>3<"),
         &xml[end..]
     )
-    .replace("<a:xfrm>", r#"<a:xfrm rot="5400000">"#);
+    .replace("<a:xfrm>", r#"<a:xfrm rot="1800000">"#);
     assert!(rotated.contains("rot="));
     *bytes = rotated.into_bytes();
     let mut book = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
@@ -750,8 +750,58 @@ fn a_rotated_picture_moves_between_uneven_rows_but_keeps_its_size() {
     };
     let result = book.resize_picture(sheet, &id, edges, options(), ProtectedSheets::Refuse);
     assert!(
-        matches!(result, Err(Error::InvalidOperation(message)) if message == "A rotated or flipped picture cannot be resized.")
+        matches!(result, Err(Error::InvalidOperation(message)) if message == "A picture turned by this angle cannot be resized.")
     );
+}
+
+#[test]
+fn a_picture_mirrored_or_turned_by_quarters_is_resized_as_it_is_seen() {
+    let sheet = SheetId(0);
+    let edges = ChartResize {
+        left: 0.0,
+        top: 0.0,
+        right: 40.0,
+        bottom: 12.0,
+    };
+    let opened = |turn: &str| {
+        let turned = |xml: &str| xml.replace("<a:xfrm>", &format!("<a:xfrm {turn}>"));
+        let bytes = edit_part(&picture_file(), "xl/drawings/drawing1.xml", turned);
+        Workbook::open(&bytes).unwrap()
+    };
+    for (turn, resizable) in [
+        (r#"rot="5400000""#, true),
+        (r#"rot="10800000""#, true),
+        (r#"rot="16200000" flipH="1""#, true),
+        (r#"flipH="1""#, true),
+        (r#"flipV="1""#, true),
+        (r#"rot="2700000""#, false),
+        (r#"rot="5400001""#, false),
+    ] {
+        let mut book = opened(turn);
+        let images = |book: &Workbook| {
+            let mut images = book.images(sheet);
+            name(book.sheet(sheet).unwrap(), &mut images, true);
+            images
+        };
+        let picture = images(&book).remove(0);
+        let handle = picture.handle.unwrap();
+        assert_eq!(handle.resizable, resizable, "{turn}");
+        let before = size(&book);
+        let result =
+            book.resize_picture(sheet, &handle.id, edges, options(), ProtectedSheets::Refuse);
+        assert_eq!(result.is_ok(), resizable, "{turn}");
+        let (wider, higher) = if resizable { (40.0, 12.0) } else { (0.0, 0.0) };
+        let saved = Workbook::open(&book.save().unwrap()).unwrap();
+        for book in [&book, &saved] {
+            let after = size(book);
+            assert!(
+                (after.0 - before.0 - wider).abs() < 0.1
+                    && (after.1 - before.1 - higher).abs() < 0.1,
+                "{turn}: {before:?} {after:?}"
+            );
+            assert_eq!(images(book)[0].content, picture.content, "{turn}");
+        }
+    }
 }
 
 #[test]
@@ -1046,6 +1096,63 @@ fn a_photo_added_by_an_operation_stands_in_a_box_of_its_shape() {
         for shown in [&book, &reopened] {
             assert_eq!(shown_sides(shown), expected, "{given:?}");
             assert_eq!(shown_turn(shown).rotation, 5_400_000, "{given:?}");
+        }
+    }
+}
+
+#[test]
+fn a_photo_pulled_into_a_lying_box_stays_upright() {
+    let sheet = SheetId(0);
+    let mut book = add_photo(6, None, None);
+    let from = book.images(sheet)[0].anchor;
+    let ChartAnchor::OneCell { from: cell, .. } = from else {
+        panic!("expected a one-cell anchor");
+    };
+    let wide = Op::SetPictureAnchor {
+        sheet,
+        picture: "photo".into(),
+        part: book.images(sheet)[0].media().unwrap().into(),
+        from,
+        to: ChartAnchor::OneCell {
+            from: cell,
+            extent: AnchorExtent {
+                cx: 240 * 9_525,
+                cy: 120 * 9_525,
+            },
+        },
+    };
+    book.apply_ops(vec![wide], options()).unwrap();
+    let reopened = Workbook::open(&book.save().unwrap()).unwrap();
+    for shown in [&book, &reopened] {
+        assert_eq!(shown_sides(shown), (240, 120));
+        assert_eq!(shown_turn(shown).rotation, 5_400_000);
+        #[cfg(feature = "raster")]
+        assert_eq!(quarters(shown, (240, 120)), "BRYG");
+    }
+    book.undo(options()).unwrap();
+    assert_eq!(shown_sides(&book), (120, 240));
+}
+
+#[test]
+fn an_inserted_photo_is_resized_before_and_after_it_is_saved() {
+    let sheet = SheetId(0);
+    let edges = ChartResize {
+        left: 0.0,
+        top: 0.0,
+        right: -40.0,
+        bottom: -20.0,
+    };
+    for orientation in 2..=8 {
+        let mut book = add_photo(orientation, None, None);
+        let (turn, (width, height)) = (shown_turn(&book), shown_sides(&book));
+        for step in 1..=2 {
+            let (id, .., editable) = book.pictures(sheet).unwrap().remove(0);
+            assert!(editable, "{orientation}");
+            book.resize_picture(sheet, &id, edges, options(), ProtectedSheets::Refuse)
+                .unwrap();
+            let sides = (width - 40 * step, height - 20 * step);
+            book = Workbook::open(&book.save().unwrap()).unwrap();
+            assert_eq!((shown_sides(&book), shown_turn(&book)), (sides, turn));
         }
     }
 }
