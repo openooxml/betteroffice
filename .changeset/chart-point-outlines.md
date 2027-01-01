@@ -11,4 +11,4 @@
 '@betteroffice/rust-crates': minor
 ---
 
-Pie slices, doughnut slices and bubbles now honor hidden and solid outlines, including point overrides. Rust callers constructing `ChartPoint` or `PlotPoint` can set the new `line` field to `None` to inherit the series outline.
+Pie slices, doughnut slices and bubbles now honor hidden and solid outlines, including point overrides, and stay hollow where they have no fill. Rust callers constructing `ChartPoint` or `PlotPoint` can set the new `line` field to `None` to inherit the series outline.
