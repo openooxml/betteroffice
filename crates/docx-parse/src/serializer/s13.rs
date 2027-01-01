@@ -2731,7 +2731,7 @@ impl StoryParts<'_> {
                 modeled: false,
             });
         };
-        super::permissions::keep(source, part, &mut written, &mut serialized);
+        super::permissions::keep(source, part, &mut written, &mut serialized, &mut patched);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
         super::unread::keep(source, part, &mut written, &mut serialized);
         if context.keeps_picture {
@@ -3006,7 +3006,8 @@ impl StoryParts<'_> {
             let (whole, written) = record(context)?;
             serialized = whole;
             if let Some(mut written) = written {
-                super::permissions::keep(source, part, &mut written, &mut serialized);
+                let mut unused = BTreeMap::new();
+                super::permissions::keep(source, part, &mut written, &mut serialized, &mut unused);
                 super::paragraph_settings::keep(source, &mut written, &mut serialized);
                 super::unread::keep(source, part, &mut written, &mut serialized);
             }
