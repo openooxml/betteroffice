@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Impossible d’ouvrir ce classeur",
     "openErrorDescription": "Le fichier est peut-être endommagé ou utilise un élément que cet éditeur ne peut pas encore lire.",
+    "joinError": "Impossible de rejoindre le classeur partagé",
+    "joinErrorDescription": "Le fichier lui-même est intact, mais les modifications des autres n’ont pas pu être chargées. Demandez à l’un d’eux de vous envoyer une copie.",
     "stoppedError": "L’éditeur a rencontré un problème",
     "stoppedErrorDescription": "Rouvrez le classeur pour continuer la modification.",
     "recoveryDescription": "La modification est indisponible. Téléchargez le classeur récupéré pour conserver vos modifications.",

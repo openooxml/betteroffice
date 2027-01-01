@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Không thể mở sổ làm việc này",
     "openErrorDescription": "Tệp có thể bị hỏng, hoặc dùng thứ mà trình chỉnh sửa này chưa đọc được.",
+    "joinError": "Không thể tham gia sổ làm việc dùng chung",
+    "joinErrorDescription": "Bản thân tệp không có vấn đề, nhưng không thể tải thay đổi của những người khác. Hãy nhờ một người trong số họ gửi cho bạn một bản sao.",
     "stoppedError": "Trình chỉnh sửa gặp sự cố",
     "stoppedErrorDescription": "Hãy mở lại sổ làm việc để tiếp tục chỉnh sửa.",
     "recoveryDescription": "Không thể chỉnh sửa. Hãy tải xuống sổ làm việc đã khôi phục để giữ thay đổi của bạn.",

@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "無法開啟此活頁簿",
     "openErrorDescription": "檔案可能已損毀，或使用了此編輯器尚無法讀取的功能。",
+    "joinError": "無法加入共用活頁簿",
+    "joinErrorDescription": "檔案本身沒有問題，但無法載入其他人的變更。請其中一人傳送一份複本給您。",
     "stoppedError": "編輯器發生問題",
     "stoppedErrorDescription": "請重新開啟活頁簿以繼續編輯。",
     "recoveryDescription": "無法編輯。請下載復原的活頁簿以保留變更。",

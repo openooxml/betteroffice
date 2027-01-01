@@ -99,6 +99,7 @@ import { PeerlessWorkerAnnouncer } from './PeerlessWorkerAnnouncer';
 import { sheetPictures } from './sheetPictures';
 import { mirrorSessionPaint, xlsxSessionPaintPixels } from './sessionPaint';
 import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
+import { isSharedStateRefusal } from '../../../../shared/office-session/sharedState';
 import { pastesMergedCell } from '../../../../shared/office-session/xlsxClipboard';
 import { xlsxSessionPaintOf } from '../../../../shared/office-session/xlsxSessionPaint';
 import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
@@ -2793,7 +2794,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           {renderDock('bottom')}
           </div>
           {renderDock('right')}
-          {error && sheets.length === 0 && <WorkbookFailure kind={isEngineLoadError(error) ? 'load' : 'open'} details={error.message}
+          {error && sheets.length === 0 && <WorkbookFailure
+            kind={isEngineLoadError(error) ? 'load' : isSharedStateRefusal(error) ? 'join' : 'open'} details={error.message}
             onReload={isEngineLoadError(error) ? reloadPage : undefined} />}
           {!props.file && !error && <div data-testid="xlsx-empty" role="status" style={{ position: 'absolute', inset: 0,
             display: 'grid', placeItems: 'center', color: '#5f6368', pointerEvents: 'none' }}>{t('editor.openPrompt')}</div>}
