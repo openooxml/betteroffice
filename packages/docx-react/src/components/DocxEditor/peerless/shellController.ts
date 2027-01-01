@@ -478,7 +478,7 @@ export function createPeerlessShellController(initial: Options) {
     if (admitted.status === 'ignored') return proposalFailure(current, intent, admitted.reason);
     const outcome = await admitted.ticket.ack;
     if (binding !== current) throw new Error('Document was replaced');
-    if (outcome.status !== 'applied' && outcome.status !== 'noop') {
+    if (outcome.declined || (outcome.status !== 'applied' && outcome.status !== 'noop')) {
       if (!outcome.reason) throw new Error('The worker did not confirm the proposal command');
       return proposalFailure(current, intent, outcome.reason);
     }
@@ -495,7 +495,7 @@ export function createPeerlessShellController(initial: Options) {
     if (admitted?.status !== 'submitted') return { result: { ok: false, failure: { code: 'input-failed', message: 'Worker command was not admitted.' } } };
     const outcome = await admitted.ticket.ack;
     if (current !== binding) return replaced;
-    if (outcome.status === 'applied' || outcome.status === 'noop') return { result: { ok: true, status: outcome.status === 'applied' ? 'executed' : 'noop' }, seq: outcome.seq };
+    if (!outcome.declined && (outcome.status === 'applied' || outcome.status === 'noop')) return { result: { ok: true, status: outcome.status === 'applied' ? 'executed' : 'noop' }, seq: outcome.seq };
     const code = outcome.reason === 'read-only' ? 'read-only' : outcome.reason === 'revision-required' ? 'revision-required'
       : outcome.reason === 'unknown-revision' ? 'revision-not-found' : outcome.reason === 'changed-revision' ? 'target-changed'
       : shapeRefusal(outcome.reason) ? 'invalid-arguments' : 'command-failed';

@@ -1570,9 +1570,8 @@ fn empty_paragraph() -> Paragraph {
 fn append_text(element: &XmlElement, output: &mut String) {
     for child in &element.children {
         match child {
-            XmlNode::Text(text) => output.push_str(text),
+            XmlNode::Text(text) | XmlNode::CData(text) => output.push_str(text),
             XmlNode::Element(child) => append_text(child, output),
-            XmlNode::CData(_) => {}
         }
     }
 }

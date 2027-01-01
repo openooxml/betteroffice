@@ -151,7 +151,7 @@ def test_a_whole_write_in_the_save_plan_reports_the_structure_it_drops() -> None
     assert report.kept_unchanged is None
     assert report.structure_dropped is not None
     assert [(s.part, s.dropped) for s in report.structure_dropped] == [
-        ("word/document.xml", ["w:smartTag", "w:customXml"])
+        ("word/document.xml", ["w:smartTag", "w:customXml", "#comment"])
     ]
     assert [
         (p.ordinal, p.para_id, p.text, p.dropped)

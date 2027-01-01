@@ -49,7 +49,7 @@ const pictureHeaders = [
   { extension: 'jpg', type: 'image/jpeg', max: 65_535, truncatedLength: 21, make: jpegHeader },
 ];
 
-function stubDecoder(decode: (blob: Blob) => Promise<ImageBitmap>): void {
+function stubDecoder(decode: (blob: Blob, options?: ImageBitmapOptions) => Promise<ImageBitmap | { width: number; height: number; close(): void }>): void {
   Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true, writable: true, value: decode });
 }
 
@@ -57,8 +57,8 @@ function stubRequestFrame(request?: typeof requestAnimationFrame): void {
   Object.defineProperty(globalThis, 'requestAnimationFrame', { configurable: true, writable: true, value: request });
 }
 
-function settlePictures(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
+async function settlePictures(): Promise<void> {
+  for (let turn = 0; turn < 12; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 async function expectRejectedHeaders(headers: Map<string, ArrayBuffer>): Promise<void> {
@@ -138,10 +138,11 @@ test('rejects JPEGs with a second frame after SOS, SOF3, or DNL height before de
   ]));
 });
 
-test('refuses a picture exceeding the remaining bitmap budget without eviction', async () => {
+test('decodes a picture smaller when those in sight hold the bitmap budget, and lets go of none', async () => {
   const assets = ['one.png', 'two.png', 'three.png', 'four.png'];
   const bitmap = { width: 4096, height: 3584, close: mock(() => {}) };
-  const decode = mock(async () => bitmap);
+  const smaller = { width: 1000, height: 1000, close: mock(() => {}) };
+  const decode = mock(async (_blob: Blob, options?: ImageBitmapOptions) => options ? smaller : bitmap);
   const repaint = mock(() => {});
   const read = mock(async (assetId: string) =>
     assetId === 'large.png' ? pngHeader(4096, 4096) : pngHeader(bitmap.width, bitmap.height));
@@ -150,84 +151,74 @@ test('refuses a picture exceeding the remaining bitmap budget without eviction',
   for (const assetId of assets) resolveImage(assetId);
   await settlePictures();
   decode.mockClear();
-  repaint.mockClear();
 
   expect(resolveImage('large.png')).toBeNull();
   await settlePictures();
-  expect(resolveImage('large.png')).toBeNull();
+  expect(resolveImage('large.png')).toBe(smaller as never);
   for (const assetId of assets) expect(resolveImage(assetId)).toBe(bitmap);
   expect(read).toHaveBeenCalledTimes(5);
-  expect(decode).not.toHaveBeenCalled();
-  expect(repaint).not.toHaveBeenCalled();
+  const [[, options]] = decode.mock.calls;
+  expect(options!.resizeWidth! ** 2 * 4).toBeLessThanOrEqual(256 * 1024 * 1024 - 4 * bitmap.width * bitmap.height * 4);
   expect(bitmap.close).not.toHaveBeenCalled();
   resolveImage.dispose();
 });
 
-test('reserves the bitmap budget across four concurrent decodes', async () => {
-  const bitmap = { width: 4096, height: 4096, close: mock(() => {}) };
-  const largerBitmap = { ...bitmap, height: 4097, close: mock(() => {}) };
-  const pending: Array<(image: ImageBitmap) => void> = [];
-  const decode = mock(() => new Promise<ImageBitmap>((resolve) => pending.push(resolve)));
-  const read = mock(async (_assetId: string) => pngHeader(bitmap.width, bitmap.height));
+test('shares the bitmap budget between the pictures in sight, four reads and one decode at a time', async () => {
+  const pending: Array<() => void> = [];
+  let held = 0;
+  const decode = mock((_blob: Blob, options?: ImageBitmapOptions) => new Promise<ImageBitmap>((resolve) => pending.push(() => {
+    const side = options?.resizeWidth ?? 4096;
+    held += side * side * 4;
+    resolve({ width: side, height: side, close() {} } as ImageBitmap);
+  })));
+  const read = mock(async (_assetId: string) => pngHeader(4096, 4096));
   stubDecoder(decode);
   const resolveImage = sheetPictures(read, () => {});
   const assets = ['one.png', 'two.png', 'three.png', 'four.png', 'five.png'];
   for (const asset of assets) expect(resolveImage(asset)).toBeNull();
   await settlePictures();
-  expect(decode).toHaveBeenCalledTimes(4);
+  expect(decode).toHaveBeenCalledTimes(1);
   expect(read).toHaveBeenCalledTimes(4);
 
-  pending.shift()!(bitmap);
-  await settlePictures();
+  while (pending.length) { pending.shift()!(); await settlePictures(); }
   expect(read.mock.calls.map(([asset]) => asset)).toEqual(assets);
-  expect(decode).toHaveBeenCalledTimes(4);
-  expect(resolveImage('one.png')).toBe(bitmap);
-  expect(resolveImage('five.png')).toBeNull();
-
-  pending.shift()!(largerBitmap);
+  for (const asset of assets) expect(resolveImage(asset)).not.toBeNull();
+  expect(held).toBeLessThanOrEqual(256 * 1024 * 1024);
   await settlePictures();
-  expect(largerBitmap.close).toHaveBeenCalledTimes(1);
-  expect(resolveImage('two.png')).toBeNull();
-  for (const finish of pending) finish(bitmap);
-  await settlePictures();
-  expect(resolveImage('three.png')).toBe(bitmap);
-  expect(resolveImage('four.png')).toBe(bitmap);
-  expect(resolveImage('five.png')).toBeNull();
   expect(read).toHaveBeenCalledTimes(5);
-  expect(decode).toHaveBeenCalledTimes(4);
   resolveImage.dispose();
 });
 
 test('releases the bitmap reservation after a decode failure', async () => {
-  const bitmap = { width: 4096, height: 4096, close() {} };
   let failDecode!: (reason: Error) => void;
-  const decode = mock(async (blob: Blob) => {
+  const sides: number[] = [];
+  const decode = mock(async (blob: Blob, options?: ImageBitmapOptions) => {
     if (blob.size > PNG_HEADER_BYTES) {
       return new Promise<ImageBitmap>((_, reject) => { failDecode = reject; });
     }
-    return bitmap;
+    const side = options?.resizeWidth ?? 4096;
+    sides.push(side);
+    return { width: side, height: side, close() {} } as ImageBitmap;
   });
-  const read = mock(async (assetId: string) =>
-    pngHeader(bitmap.width, bitmap.height, assetId === 'failure.png' ? 1 : 0));
+  const read = mock(async (assetId: string) => pngHeader(4096, 4096, assetId === 'failure.png' ? 1 : 0));
   stubDecoder(decode);
   const resolveImage = sheetPictures(read, () => {});
   for (const asset of ['one.png', 'two.png', 'three.png']) resolveImage(asset);
   await settlePictures();
+  expect(sides).toEqual([4096, 4096, 4096]);
 
   resolveImage('failure.png');
-  resolveImage('over-budget.png');
   await settlePictures();
-  expect(decode).toHaveBeenCalledTimes(4);
   failDecode(new Error('Cannot decode'));
   await settlePictures();
 
-  expect(resolveImage('retry-capacity.png')).toBeNull();
+  resolveImage('next.png');
   await settlePictures();
-  expect(resolveImage('retry-capacity.png')).toBe(bitmap);
+  expect(sides[3]! ** 2 * 4).toBeGreaterThan(50 * 1024 * 1024);
+  expect(resolveImage('next.png')).not.toBeNull();
   expect(resolveImage('failure.png')).toBeNull();
-  expect(resolveImage('over-budget.png')).toBeNull();
-  expect(read).toHaveBeenCalledTimes(6);
-  expect(decode).toHaveBeenCalledTimes(5);
+  await settlePictures();
+  expect(read).toHaveBeenCalledTimes(5);
   resolveImage.dispose();
 });
 
