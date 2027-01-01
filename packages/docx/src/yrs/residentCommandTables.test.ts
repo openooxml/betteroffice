@@ -798,18 +798,32 @@ test('a_selection_ending_in_a_merged_cell_sizes_every_column_of_that_cell', asyn
       expect(payload(arm)!.grid).toEqual([...grid]);
     }
   }
-  const caret = await inCell('B', xml);
-  expect(setSizes(caret, 'columns', { width: 1234 }).status).toBe('applied');
-  expect(payload(caret)!.grid).toEqual([1000, 1234, 3000]);
+  for (const [width, grid] of [[1234, [1000, 1234, 1234]], ['equal', [1000, 2500, 2500]]] as const) {
+    const caret = await inCell('B', xml);
+    expect(setSizes(caret, 'columns', { width }).status).toBe('applied');
+    expect(payload(caret)!.grid).toEqual([...grid]);
+  }
 }, TIMEOUT);
 
-test('a_selection_ending_in_a_merged_cell_sizes_every_row_of_that_cell', async () => {
+test('a_row_height_ends_at_the_row_a_merged_cell_starts_in', async () => {
   const xml = sizedTable([2000, 2000], [cell('A') + cell('B'), cell('C') + cell('D', '<w:vMerge w:val="restart"/>'),
     cell('E') + cell('', '<w:vMerge/>'), cell('G') + cell('H')], FIXED).replace(paragraph('E'), paragraph('E').repeat(3));
   const typed = await inCell('B', xml);
   selectCells(typed, [0, 1], [1, 1]);
   expect(setSizes(typed, 'rows', { height: { atLeast: 1000 } }).status).toBe('applied');
-  expect(payload(typed)!.rows.map(({ trPr }) => trPr?.height ?? null)).toEqual([1000, 1000, 1000, null]);
+  const heights = () => payload(typed)!.rows.map(({ trPr }) => trPr?.height ?? null);
+  expect(heights()).toEqual([1000, 1000, null, null]);
+  expect(projectDocxEditState(typed.engine, typed.state).tableContext!.rowHeight).toEqual({ atLeast: 1000 });
+  await inCellOn(typed, 'D');
+  expect(setSizes(typed, 'rows', { height: { atLeast: 1200 } }).status).toBe('applied');
+  expect(heights()).toEqual([1000, 1200, null, null]);
+  selectCells(typed, [0, 1], [1, 1]);
+  expect(setSizes(typed, 'rows', { cantSplit: true }).status).toBe('applied');
+  expect(payload(typed)!.rows.map(({ trPr }) => (trPr?._originalFormatting as { cantSplit?: boolean } | undefined)?.cantSplit ?? false)).toEqual([true, true, false, false]);
+  expect(projectDocxEditState(typed.engine, typed.state).tableContext!.rowCantSplit).toBe(true);
+  selectCells(typed, [1, 1], [3, 1]);
+  expect(setSizes(typed, 'rows', { height: { atLeast: 1400 } }).status).toBe('applied');
+  expect(heights()).toEqual([1000, 1400, 1400, 1400]);
   const equal = await inCell('B', xml);
   const before = shownRows(equal);
   expect(before[2]).toBeGreaterThan(before[0]! * 2);
@@ -892,6 +906,8 @@ test('sizes_that_differ_among_the_selected_cells_are_left_out', async () => {
   expect(sizes()).toEqual([exact, true, undefined, undefined]);
   selectCells(arm, [0, 0], [2, 0]);
   expect(sizes()).toEqual([undefined, undefined, undefined, undefined]);
+  await inCellOn(arm, 'G');
+  expect(sizes()).toEqual(['auto', false, undefined, undefined]);
   await inCellOn(arm, 'B');
   selectCells(arm, [0, 1], [1, 2]);
   expect(sizes()).toEqual([exact, undefined, 2500, 2500]);
@@ -1939,6 +1955,97 @@ test('suggesting_delete_table_row_again_is_a_noop_that_keeps_the_first_author', 
   expect(suggest('Reviewer')).toBe('noop');
   expect(JSON.stringify(payload(arm))).toBe(marked);
   expect(arm.engine.geometryReader.listRevisions()).toMatchObject([{ author: 'Writer' }]);
+}, TIMEOUT);
+
+test('an_exact_column_width_stays_exact_when_columns_come_and_go', async () => {
+  const arm = await inCell();
+  const sizes = () => { const { grid, tblPr } = payload(arm)!; return [grid, tblPr?.width]; };
+  const run = (kind: string, values: Record<string, unknown>) => expect(execute(arm, tableCommand(arm, kind, values)).status).toBe('applied');
+  run('setTableProperties', { op: 'format', patch: { columns: { width: 2835 } } });
+  run('insertTableColumn', { side: 'right' });
+  expect(sizes()).toEqual([[2835, 2835, 2000], 7670]);
+  run('undo', {});
+  expect(sizes()).toEqual([[2835, 2000], 4835]);
+  await inCellOn(arm, 'B');
+  run('deleteTableColumn', {});
+  expect(sizes()).toEqual([[2835], 2835]);
+  run('undo', {});
+  expect(sizes()).toEqual([[2835, 2000], 4835]);
+  run('redo', {});
+  expect(sizes()).toEqual([[2835], 2835]);
+}, TIMEOUT);
+
+test('a_column_under_a_heading_leaves_the_others_as_wide_as_they_are_shown', async () => {
+  const wide = (text: string, width: number, span = '') => cell(text, `<w:tcW w:w="${width}" w:type="dxa"/>${span}`);
+  const xml = sizedTable([2000, 2000, 2000], [wide('Heading', 4000, '<w:gridSpan w:val="2"/>') + wide('X', 2000),
+    wide('A', 2000) + wide('B', 2000) + wide('C', 2000)], `<w:tblW w:w="6000" w:type="dxa"/>${FIXED}`);
+  for (const [command, values, shown, total, heading] of [
+    ['insertTableColumn', { side: 'right' }, [2000, 2000, 2000, 2000], 8000, 6000], ['deleteTableColumn', {}, [2000, 2000], 4000, 2000]] as const) {
+    const arm = await inCell('A', xml);
+    expect(shownColumns(arm)).toEqual([2000, 2000, 2000]);
+    expect(execute(arm, tableCommand(arm, command, values)).status).toBe('applied');
+    layOutCommandBody(arm.engine);
+    expect(shownColumns(arm)).toEqual([...shown]);
+    const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+    const document = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+    const widths = (pattern: RegExp) => [...document.matchAll(pattern)].map((match) => Number(match[1]));
+    expect([widths(/<w:tblW [^>]*w:w="(\d+)"/g), widths(/<w:gridCol w:w="(\d+)"/g), widths(/<w:tcW [^>]*w:w="(\d+)"/g).slice(0, 2)])
+      .toEqual([[total], [...shown], [heading, 2000]]);
+  }
+}, TIMEOUT);
+
+test('an_exact_width_covers_every_column_of_a_merged_cell', async () => {
+  const merged = paragraph('Before') + table([
+    cell('A') + cell('B') + cell('C') + cell('D'),
+    cell('E') + cell('F', '<w:gridSpan w:val="2"/>') + cell('G'),
+  ], 4) + paragraph('After');
+  for (const [anchor, head, grid] of [
+    [[0, 0], [1, 1], [900, 900, 900, 2000]],
+    [[1, 1], [0, 0], [900, 900, 900, 2000]],
+    [[0, 2], [1, 3], [2000, 900, 900, 900]],
+    [[1, 1], [1, 1], [2000, 900, 900, 2000]],
+    [[0, 1], [0, 1], [2000, 900, 2000, 2000]],
+  ] as [[number, number], [number, number], number[]][]) {
+    const arm = await inCell(anchor[0] === 0 ? 'ABCD'[anchor[1]]! : 'F', merged);
+    selectCells(arm, anchor, head);
+    expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'format', patch: { columns: { width: 900 } } })).status).toBe('applied');
+    expect(payload(arm)!.grid).toEqual(grid);
+    expect(payload(arm)!.tblPr).toMatchObject({ width: grid.reduce((sum, width) => sum + width, 0) });
+  }
+}, TIMEOUT);
+
+test('an_exact_width_fixes_the_selected_columns', async () => {
+  const arm = await inCell();
+  const width = (value: unknown) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'format', patch: { columns: { width: value } } }));
+  const before = payload(arm)!;
+  const applied = width(2835);
+  expect(applied.status).toBe('applied');
+  expect(applied.editState?.tableContext?.columnWidth).toBe(2835);
+  const after = payload(arm)!;
+  const total = (after.grid as number[]).reduce((sum, column) => sum + column, 0);
+  expect(after.grid?.[0]).toBe(2835);
+  expect(after.grid?.slice(1)).toEqual(before.grid!.slice(1));
+  expect(after.tblPr).toMatchObject({ tableLayout: 'fixed', width: Math.round(total), widthType: 'dxa' });
+  expect(after.rows[0]!.cells[0]!.tcPr).toMatchObject({ width: 2835, widthType: 'dxa' });
+  expect(undo(arm).status).toBe('applied');
+  expect(payload(arm)).toEqual(before);
+  expect(execute(arm, tableCommand(arm, 'redo', {})).status).toBe('applied');
+  expect(payload(arm)).toEqual(after);
+  for (const refused of [0, -5, 1.5, 31_681, '2000']) {
+    expect(width(refused)).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+  }
+}, TIMEOUT);
+
+test('an_exact_column_width_is_saved_and_reopened', async () => {
+  const arm = await inCell('Wide', paragraph('Before') + table([cell('Wide')], 1) + paragraph('After'));
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'format', patch: { columns: { width: 2835 } } })).status).toBe('applied');
+  const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  expect(xml).toContain('<w:tblLayout w:type="fixed"/>');
+  expect(xml).toContain('<w:gridCol w:w="2835"/>');
+  expect(xml).toMatch(/<w:tblW (?=[^>]*w:w="2835")(?=[^>]*w:type="dxa")/);
+  expect(xml).toMatch(/<w:tcW (?=[^>]*w:w="2835")(?=[^>]*w:type="dxa")/);
+  expect(payload(await openCommandEngine([], { bytes }))).toMatchObject({ grid: [2835], tblPr: { tableLayout: 'fixed' } });
 }, TIMEOUT);
 
 test('a_new_column_width_keeps_the_tracked_change_of_the_grid', async () => {
