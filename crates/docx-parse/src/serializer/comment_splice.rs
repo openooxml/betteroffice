@@ -1237,6 +1237,7 @@ mod tests {
                 repeated_para_id: None,
                 para_id_attribute: None,
                 source_ordinal: None,
+                field_origins: None,
                 text_id: Some("77777777".to_owned()),
                 extra_attributes: Vec::new(),
                 formatting: None,

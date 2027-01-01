@@ -648,6 +648,28 @@ const STORY_WALKS: u32 = 64;
 /// model, as text too long to align is.
 const POSITIONED_EDITS: usize = 256;
 
+/// The units a session wrote into a story when it opened the file: all at once, each with the number
+/// behind the one before it.
+#[derive(Clone, Copy)]
+pub(crate) struct Fill {
+    pub(crate) first: ID,
+    pub(crate) len: u32,
+}
+
+impl Fill {
+    /// The unit that was opened at `place`.
+    pub(crate) fn unit(&self, place: u32) -> Option<ID> {
+        let clock = self.first.clock.checked_add(place)?;
+        (place < self.len).then(|| ID::new(self.first.client, clock))
+    }
+
+    /// Where the unit `id` was opened, if it is one of them.
+    pub(crate) fn place(&self, id: ID) -> Option<u32> {
+        let place = id.clock.checked_sub(self.first.clock)?;
+        (id.client == self.first.client && place < self.len).then_some(place)
+    }
+}
+
 /// Where the units of a document's stories stand, by their ids.
 pub(crate) struct UnitPositions<'a, T> {
     txn: &'a T,
@@ -710,10 +732,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
     /// undo of this session brought it back, which takes a walk through the story.
     pub(crate) fn stands(&self, name: &str, id: ID, undone: bool) -> Option<u32> {
         let story = crate::story_text(self.txn, name)?;
-        if self
-            .deleted(id.client, id.clock, id.clock.checked_add(1)?)
-            .is_empty()
-        {
+        if self.lives(id) {
             return self.offset(name, &story, id);
         }
         // Only a unit that is there has a place before and one behind it.
@@ -723,6 +742,12 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         };
         let before = undone.then(|| place(Assoc::After)).flatten()?;
         (before.checked_add(1) == place(Assoc::Before)).then_some(before)
+    }
+
+    /// Whether nobody deleted the unit `id`.
+    pub(crate) fn lives(&self, id: ID) -> bool {
+        let behind = id.clock.checked_add(1);
+        behind.is_some_and(|behind| self.deleted(id.client, id.clock, behind).is_empty())
     }
 
     /// The first unit of a story as it was opened, whose pilcrows stood at `places`, in order. Each

@@ -282,6 +282,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                 .collect(),
             page_numbers: None,
             opened_watermarks: Vec::new(),
+            opened_fields: Vec::new(),
         }
     }
 }
@@ -781,7 +782,7 @@ impl EditingDoc {
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
         let mut page_numbers = None;
-        let plan = self.paragraph_save_plan_with_local_provenance(
+        let mut plan = self.paragraph_save_plan_with_local_provenance(
             prefix.is_some(),
             &mut 0,
             Some(&mut page_numbers),
@@ -1013,6 +1014,9 @@ impl EditingDoc {
                 )?;
             }
             validate_core_stamp(source, options)?;
+            let origins = std::mem::take(&mut plan.field_origins)
+                .into_iter()
+                .collect();
             let request = save_request(
                 output.document,
                 &keys,
@@ -1024,6 +1028,7 @@ impl EditingDoc {
                     page_numbers: page_numbers.clone(),
                     ..plan.into()
                 },
+                origins,
             )?;
             Ok((request, output.session_revision_placeholders))
         };
@@ -2634,7 +2639,7 @@ fn written_body_paragraphs(
             }
         }
         let taken_over = part.legacy_paragraphs.iter();
-        let taken_over = taken_over.filter(|legacy| legacy.detail.starts_with(TAKEN_OVER));
+        let taken_over = taken_over.filter(|legacy| legacy.detail.contains(TAKEN_OVER));
         let taken_over: BTreeSet<u32> = taken_over.map(|legacy| legacy.ordinal).collect();
         for (ordinal, key) in &part.paragraphs {
             written.seeded.insert(key.clone(), *ordinal);
@@ -3949,7 +3954,8 @@ fn save_request(
     written: &WrittenParagraphs,
     determinism: SerializerDeterminism,
     options: S13SaveOptions,
-    paragraph_ids: S13ParagraphIds,
+    mut paragraph_ids: S13ParagraphIds,
+    mut origins: BTreeMap<String, docx_parse::serializer::FieldOrigins>,
 ) -> Result<S13SaveRequest, SessionSaveError> {
     let mut package = document.package;
     let wire = &mut package.document;
@@ -3978,6 +3984,14 @@ fn save_request(
         if synthetic.contains(key) && only_breaks(paragraph) {
             removed.push(index);
             return false;
+        }
+        if let Some(origins) = origins.remove(key) {
+            if paragraph_ids.opened_fields.is_empty() {
+                paragraph_ids
+                    .opened_fields
+                    .push((origins.part.clone(), None));
+            }
+            Arc::make_mut(paragraph).field_origins = Some(origins);
         }
         if let Some(&ordinal) = written.seeded.get(key) {
             if paragraph.source_ordinal != Some(ordinal) {

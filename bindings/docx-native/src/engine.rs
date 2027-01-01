@@ -2684,6 +2684,12 @@ impl EditSession {
         Ok(self.document(env)?.has_story(&story))
     }
 
+    #[napi(catch_unwind, js_name = "content_locked")]
+    pub fn content_locked(&self, env: Env, story: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.content_locked(&story))
+    }
+
     #[napi(catch_unwind, js_name = "header_footer_aliases_json")]
     pub fn header_footer_aliases_json(&self, env: Env) -> Result<String> {
         let _call = EngineCall::new(env);

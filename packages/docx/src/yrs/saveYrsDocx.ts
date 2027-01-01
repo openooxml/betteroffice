@@ -9,6 +9,7 @@ import {
   isWrittenByCanonical,
   markHeaderFooterAlias,
 } from '../docx/headerFooterAliasProjection';
+import { readModelSaveDirectory, readModelSaveMember } from '../docx/modelSave';
 import type { RustParagraphIds } from '../docx/rustSaveFacade';
 import { newPictureIds, writeDocumentWithRustOrdinals } from '../docx/rustSaveWriter';
 import { parseDocumentWithRust } from '../docx/rustParseFacade';
@@ -404,25 +405,43 @@ function withoutSyntheticParagraphs(
 /** `document` with each paragraph of a spliced part marked with the source occurrence it was seeded from. */
 function withSourceOrdinals(
   document: Document,
-  parts: NonNullable<DocxParagraphSavePlan['splicedParts']>
+  parts: NonNullable<DocxParagraphSavePlan['splicedParts']>,
+  origins: ReadonlyMap<string, FieldOrigins>
 ): Document {
   const ordinals = new Map(
     parts.flatMap(({ paragraphs }) => paragraphs.map(([ordinal, key]) => [key, ordinal] as const))
   );
-  if (ordinals.size === 0) return document;
+  if (ordinals.size === 0 && origins.size === 0) return document;
   return mapStoryParagraphs(document, (paragraph) => {
-    const key = projectedSessionKey(paragraph);
-    const ordinal = key === undefined ? undefined : ordinals.get(key);
-    return ordinal === undefined || paragraph.sourceOrdinal === ordinal
+    const key = projectedSessionKey(paragraph) ?? '';
+    const sourceOrdinal = ordinals.get(key) ?? paragraph.sourceOrdinal;
+    const fieldOrigins = origins.get(key);
+    return fieldOrigins === undefined && paragraph.sourceOrdinal === sourceOrdinal
       ? paragraph
-      : { ...paragraph, sourceOrdinal: ordinal };
+      : { ...paragraph, ...(sourceOrdinal === undefined ? {} : { sourceOrdinal }), ...(fieldOrigins && { fieldOrigins }) };
   });
 }
 
 type TouchedParts = NonNullable<RustParagraphIds['touchedParts']>;
 
-/** The plan of a write, with the text watermark each opened header had, for a save over an earlier one's file. */
-type SavePlan = RustParagraphIds & { openedWatermarks?: Array<[string, Watermark | null]> };
+/** The text of one part of `file`, whose pictures stay as they are packed. */
+function partText(file: ArrayBuffer, part: string): string | null {
+  const member = readModelSaveDirectory(file)?.get(part);
+  const bytes = (member && readModelSaveMember(new DataView(file), member)) ?? unzipContainer(new Uint8Array(file))[part];
+  return bytes ? new TextDecoder().decode(bytes) : null;
+}
+
+/** Which fields of an opened part those of a line are. */
+type FieldOrigins = { part: string; fields: unknown[] };
+
+/**
+ * The plan of a write, with the text watermark each opened header had, for a save over an earlier one's file, and the
+ * opened parts that field origins name, with their text for such a save.
+ */
+type SavePlan = RustParagraphIds & {
+  openedWatermarks?: Array<[string, Watermark | null]>;
+  openedFields?: Array<[part: string, xml: string | null]>;
+};
 
 /**
  * `touched`, which names paragraphs by their place in the source, for `written`, a file of the
@@ -819,7 +838,13 @@ async function writeSessionSaveInternal(
     const written = !planned && !sectionEdits && workerSavedSessions.has(session)
       ? withoutInheritedReferences(output, () => sessionMaterializedSource(session), capture.identities)
       : output;
-    const modelled = withSourceOrdinals(written, spliced);
+    const { fieldOrigins = [] } = capture.plan as { fieldOrigins?: Array<[key: string, origins: FieldOrigins]> };
+    if (fieldOrigins.length) {
+      const opened = own || source === openedBuffer ? undefined : openedBuffer;
+      if (opened) await preloadOpcWasm();
+      plan.openedFields = [...new Set(fieldOrigins.map(([, { part }]) => part))].map((part) => [part, opened ? partText(opened, part) : null]);
+    }
+    const modelled = withSourceOrdinals(written, spliced, new Map(fieldOrigins));
     const bodyOrdinals = planned
       ? undefined
       : wholeBodySourceOrdinals(written, capture.identities);

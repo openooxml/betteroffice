@@ -9,12 +9,12 @@ import {
   sameSelection, selectionDataRequest, selectionFrameContains, selectionHidden, selectionMerges,
 } from '../selectionData';
 import {
-  cellAtPoint, cellRect, chartRegionAtPoint, extendTo, hyperlinkAtCell, isProposalsAvailable,
+  cellAtPoint, cellRect, extendTo, hyperlinkAtCell, isProposalsAvailable,
   normalizeRange, paintDisplayList, parseHyperlinkLocation, safeExternalHyperlink, selectionAt,
   selectionKeyReducer, toTsv,
 } from '@betteroffice/xlsx';
 import type {
-  CellAddr, CellInputEdit, CellRange, ChartResizeEdges, Proposal, Selection, WorkbookSheetView,
+  CellAddr, CellInputEdit, CellRange, ChartResizeEdges, Proposal, Selection, Viewport, WorkbookSheetView,
   WorkbookSheetSummary, XlsxCellAddress, XlsxEditResult, XlsxRangeTarget, XlsxValidationResult,
 } from '@betteroffice/xlsx';
 import type { WorkbookCommandSelection } from '@betteroffice/xlsx/worker';
@@ -87,7 +87,9 @@ import { COLUMN_HEADER_HEIGHT, columnWidthFromPx, rowHeightFromPx } from '../com
 import type { SheetGridHeaderHandlers } from '../components/SheetGrid';
 import { WorkerPresentationStore } from './WorkerPresentationStore';
 import { useChartResizeGesture } from './useChartResizeGesture';
-import type { ChartDragPreview, SelectedChart } from './chartResize';
+import { keepRatio, type ChartDragPreview, type SelectedChart } from './chartResize';
+import { objectAtPoint, selectedRegion, sheetAround } from './sheetObjects';
+import { pastedPicture, readSheetPicture, SHEET_PICTURE_ACCEPT, SheetPictureRefusal, type SheetPicture } from './sheetPicture';
 import {
   PeerlessSelectionEffect, PeerlessSheetGrid, PeerlessWorkerAccessibility, PeerlessWorkerExtent,
   PeerlessWorkerOverlay, PeerlessWorkerPresence,
@@ -162,6 +164,8 @@ type SheetScroll = { x: number; y: number; width?: number; height?: number };
 function sheetEdge({ rect }: { rect: { x: number; y: number; w: number; h: number } }) {
   return { width: rect.x + rect.w, height: rect.y + rect.h };
 }
+
+const pictureView = (id: string, viewport: Viewport) => `${id} ${JSON.stringify(viewport)}`;
 
 function address(cell: CellAddr): string {
   let column = '';
@@ -374,8 +378,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const dragging = useRef(false);
   const [selectionFinished, setSelectionFinished] = useState(0);
   const clickStart = useRef<CellAddr | null>(null);
-  const chartDrag = useRef<{ generation: number; sheet: number; id: string; zoom: number; x: number; y: number } | null>(null);
-  const nudge = useRef<{ generation: number; sheet: number; id: string; dx: number; dy: number } | null>(null);
+  const chartDrag = useRef<{ generation: number; sheet: number; id: string; picture?: boolean; zoom: number; x: number; y: number } | null>(null);
+  /** Counts the pastes: of two pictures on their way, the newer one is selected. */
+  const pastes = useRef(0);
+  const nudge = useRef<{ generation: number; sheet: number; id: string; picture?: boolean; dx: number; dy: number } | null>(null);
   const nudgeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const revealing = useRef<{ generation: number; navigation: number } | null>(null);
   const flushNudgeRef = useRef<(retained?: boolean) => void>(() => {});
@@ -488,6 +494,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   const { start: startChartResize, cancel: cancelChartResize, nudge: nudgeChartResize,
     active: chartResizeActive } = useChartResizeGesture({
     zoom: () => sourceRef.current?.painted?.request.zoom ?? zoomRef.current,
+    constrain: (handle, dx, dy, free) => {
+      const selected = chartRef.current;
+      const painted = sourceRef.current?.painted;
+      const region = selected?.picture && !free ? selectedRegion(painted?.displayList, selected) : null;
+      return region && painted && viewRef.current
+        ? keepRatio(handle, region.rect, dx, dy, sheetAround(region, painted, viewRef.current, chartSheetExtent)) : [dx, dy];
+    },
     preview: setChartPreview,
     commit: (_handle, edges) => resizeChartRef.current(edges),
   });
@@ -1588,6 +1601,13 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (!run || !source) return;
     const unregister = source.registerPaintTransaction((painted, publish) => {
       publish();
+      const selected = chartRef.current;
+      if (selected?.picture && !painted.provisional && painted.request.sheet === activeRef.current) {
+        // Gone from the very view that showed it: undone or removed elsewhere, not scrolled away.
+        const seen = pictureView(selected.id, painted.request.viewport);
+        if (selectedRegion(painted.displayList, selected)) seenPicture.current = seen;
+        else if (seenPicture.current === seen) setSelectedChart(null);
+      }
       const canvas = canvasRef.current;
       if (canvas) {
         canvas.dataset.paintedSheet = String(painted.request.sheet);
@@ -1728,7 +1748,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const owner = ownerRef.current;
     return Boolean(owner?.ready && !owner.failure && selectionRef.current && (kind === 'copy' || editable()));
   };
-  const clipboardAccess = (kind: 'copy' | 'cut' | 'paste'): { read?: Promise<{ text: string; html?: string | null }>;
+  const clipboardAccess = (kind: 'copy' | 'cut' | 'paste'): { read?: Promise<{ text: string; html?: string | null; picture?: Blob }>; picture?: true; paste?: number;
     write?: Promise<void>; resolve?: (blob: Blob) => void; reject?: (error: unknown) => void; refused?: { error: unknown };
     marker?: string } => {
     if (kind === 'paste') {
@@ -1758,6 +1778,17 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     void read.catch(() => {});
     return { read };
   };
+  const reportPicture = (error: unknown) => {
+    if (!(error instanceof SheetPictureRefusal)) { report(error); return; }
+    setRefusal({ code: 'command-failed', message: t(error.messageKey) });
+  };
+  /** The keyboard is in another field: of the page around the editor, or of its own chrome. */
+  const typesElsewhere = () => {
+    const root = rootRef.current;
+    if (!root) return true;
+    const active = (root.getRootNode() as Document | ShadowRoot).activeElement ?? root.ownerDocument.activeElement;
+    return active !== null && active !== root.ownerDocument.body && (isTextField(active) || leavesEditor(active, root, commands));
+  };
   const clipboard = (kind: 'copy' | 'cut' | 'paste', access: ReturnType<typeof clipboardAccess>): Promise<unknown> => {
     if (!clipboardAllowed(kind)) {
       const refusal = new XlsxCommandAdmissionError('editor-unavailable');
@@ -1773,12 +1804,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     if (kind === 'paste') {
       const accepted = cellClipboard.current;
       let pasted: CellPaste | null = null;
-      const ticket = coordinator.clipboard(() => {
+      const held = chartRef.current?.id;
+      const paste = access.paste ?? ++pastes.current;
+      const ticket = coordinator.clipboard<{ edits: CellInputEdit[]; next: Selection } | { picture: SheetPicture }>(() => {
         const reading = access.read!;
         const writing = cellClipboard.pending;
         return coordinator.runAfterPendingInput(async () => {
           await writing;
-          const { text, html } = await reading;
+          const { text, html, picture } = await reading;
+          if (picture) return { picture: await readSheetPicture(picture instanceof File ? picture : new File([picture], 'image', { type: picture.type })) };
           pasted = cellClipboard.paste(owner, text, range, html, sheet, accepted);
           const rows = pasted ? [] : parseCellClipboardText(text);
           const edits: CellInputEdit[] = pasted?.edits ?? [];
@@ -1793,13 +1827,24 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
           } };
           return { edits: await gatePaste(owner, sheet, target.sheetId, edits), next };
         }, true);
-      }, ({ edits, next }) => {
+      }, (read) => {
+        if ('picture' in read) return { kind: 'addPicture', payload: { args: [sheet, address(selected.anchor), read.picture], target } };
+        const { edits, next } = read;
         if (ownerRef.current === owner && navigation.current === at && !draftController.ownsFocus &&
           !selectionNavigation.isPending(navigationContext())) predict(sheet, next, false, true);
         return { kind: 'editCells', payload: { args: [sheet, edits], target, selection: rangeTarget(sheet, next) } };
       });
-      const settled = ticket.result.then((status) => { if (pasted) cellClipboard.consume(pasted, status.status === 'applied' && status.committed === true); });
-      void settled.catch(report);
+      const settled = ticket.result.then((status) => {
+        if (pasted) cellClipboard.consume(pasted, status.status === 'applied' && status.committed === true);
+        const id = (status.result as { pictureId?: string } | undefined)?.pictureId;
+        if (!id || ownerRef.current !== owner || navigation.current !== at || paste !== pastes.current || chartRef.current?.id !== held ||
+          chartResizeActive() || chartDrag.current || dragging.current ||
+          draftController.ownsFocus || selectionNavigation.isPending(navigationContext()) || typesElsewhere()) return;
+        flushNudgeRef.current();
+        selectObject({ id, picture: true, movable: true, resizable: true, placeholder: false });
+        focus();
+      });
+      void settled.catch((error) => { if (!access.picture || ownerRef.current === owner) reportPicture(error); });
       return settled;
     }
     const checkOwner = () => {
@@ -1839,6 +1884,23 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     }
     void written.catch((error) => { reject!(error); report(error); });
     return written;
+  };
+  const afterNavigation = (task: () => void, cancel: () => void, reads = false) => {
+    if (!selectionNavigation.beforeInput({ ...navigationOptions(), apply: (next) => {
+      placeSelection(activeRef.current, next); return true;
+    } }, task, cancel, reads)) task();
+  };
+  const clipboardInTurn = (kind: 'copy' | 'cut' | 'paste', access: ReturnType<typeof clipboardAccess>) => {
+    if (kind === 'paste') access.paste = ++pastes.current;
+    const refuse = () => access.reject?.(new XlsxCommandAdmissionError('editor-unavailable'));
+    afterNavigation(() => { if (draftController.getSnapshot().cell) refuse(); else void clipboard(kind, access); }, refuse, kind === 'copy');
+  };
+  const pictureAccess = (picture: File): ReturnType<typeof clipboardAccess> =>
+    ({ picture: true, read: Promise.resolve({ text: '', html: null, picture }) });
+  const insertPicture = (file: File) => {
+    if (draftController.afterComposition(() => insertPicture(file))) return;
+    draftController.commit('cell'); draftController.commit('formula'); flushNudge();
+    clipboardInTurn('paste', pictureAccess(file));
   };
   const menuClipboard = (kind: 'copy' | 'cut' | 'paste' | 'pastePlainText'): Promise<unknown> => {
     const base = kind === 'pastePlainText' ? 'paste' : kind;
@@ -1937,11 +1999,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const sheet = sheets?.find((entry) => entry.id === cell.sheetId)?.index;
     if (sheet !== undefined) navigate(sheet, selectionAt({ row: cell.row, col: cell.col }));
   };
-  const moveChart = (sheet: number, id: string, dx: number, dy: number, retained = false, generation = run?.generation) => {
+  const moveChart = (sheet: number, { id, picture }: Pick<SelectedChart, 'id' | 'picture'>, dx: number, dy: number, retained = false, generation = run?.generation) => {
     if (!run?.ready || !run.current || run.retiring || generation !== run.generation || run.failure ||
       !retained && !editable() || dx === 0 && dy === 0) return;
     const target = rangeTarget(sheet, selectionRef.current ?? selectionAt({ row: 0, col: 0 }));
-    command({ kind: 'moveChart', payload: { args: [sheet, id, dx, dy], target } });
+    command({ kind: picture ? 'movePicture' : 'moveChart', payload: { args: [sheet, id, dx, dy], target } });
     setChartPreview(null);
   };
   resizeChartRef.current = (edges) => {
@@ -1952,14 +2014,29 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const sheet = activeRef.current;
     const target = rangeTarget(sheet, selectionRef.current ?? selectionAt({ row: 0, col: 0 }));
     setChartPreview(null);
-    command({ kind: 'resizeChart', payload: { args: [sheet, selected.id, edges], target } });
+    command({ kind: selected.picture ? 'resizePicture' : 'resizeChart', payload: { args: [sheet, selected.id, edges], target } });
   };
+  const removePicture = (): Promise<unknown> | undefined => {
+    const selected = chartRef.current;
+    if (!selected?.picture || !run?.ready || !run.current || run.failure || !editable()) return undefined;
+    const sheet = activeRef.current;
+    const target = rangeTarget(sheet, selectionRef.current ?? selectionAt({ row: 0, col: 0 }));
+    flushNudge();
+    dropChart();
+    focus();
+    const removed = coordinator.runAfterPendingInput(() => coordinator.command({ kind: 'removePicture',
+      payload: { args: [sheet, selected.id], target } }).result);
+    void removed.catch(report);
+    return removed;
+  };
+  const pictureInput = useRef<HTMLInputElement>(null);
+  const seenPicture = useRef('');
   const flushNudge = (retained = false) => {
     const pending = nudge.current;
     nudge.current = null;
     if (nudgeTimer.current !== null) clearTimeout(nudgeTimer.current);
     nudgeTimer.current = null;
-    if (pending) moveChart(pending.sheet, pending.id, pending.dx, pending.dy, retained, pending.generation);
+    if (pending) moveChart(pending.sheet, pending, pending.dx, pending.dy, retained, pending.generation);
   };
   flushNudgeRef.current = flushNudge;
   const gestures = useRef({ moveChart, flushNudge });
@@ -1971,7 +2048,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (selecting && event.button === 0) setSelectionFinished((revision) => revision + 1);
       const drag = chartDrag.current;
       chartDrag.current = null;
-      if (drag && event.button === 0) gestures.current.moveChart(drag.sheet, drag.id,
+      if (drag && event.button === 0) gestures.current.moveChart(drag.sheet, drag,
         (event.clientX - drag.x) / drag.zoom, (event.clientY - drag.y) / drag.zoom, false, drag.generation);
       else setChartPreview(null);
     };
@@ -2018,7 +2095,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     hidden: hiddenForSheet,
     frame: () => sourceRef.current?.captureCommandFrame() ?? undefined,
     selectionRevision: () => navigation.current,
-    view: () => ({ sheet: activeRef.current, selection: selectionRef.current, chartSelected: chartRef.current !== null,
+    view: () => ({ sheet: activeRef.current, selection: selectionRef.current, chartSelected: chartRef.current !== null, pictureSelected: chartRef.current?.picture,
       zoom: zoomRef.current, capturedFormat: null, borderStyle: borderStyle.current, borderColor: borderColor.current,
       proposals: proposalsRef.current, proposalsAvailable: isProposalsAvailable(), proposalsPanelOpen: panelRef.current,
       pngExport: run?.session.pngExport === true }),
@@ -2044,6 +2121,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     outputFailed: reportOutputError,
     printed: () => setRefusal((shown) => shown?.code === 'render-failed' ? null : shown),
     exportFonts: (requests) => editorExportFaces(requests, run?.session.call.decodeFontFace, propsRef.current.defaultFonts, undefined, fonts),
+    openPicture: () => pictureInput.current?.click(),
+    removePicture,
     deliverPng(bytes) {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }));
       const anchor = document.createElement('a');
@@ -2068,11 +2147,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     pendingActivation.current = null;
     if (entry.index !== activeRef.current || entry.id !== activeSheetId.current) navigate(entry.index);
   });
+  const selectObject = (object: SelectedChart) => {
+    const painted = sourceRef.current?.painted;
+    if (object.picture && painted && selectedRegion(painted.displayList, object)) seenPicture.current = pictureView(object.id, painted.request.viewport);
+    setSelectedChart(object);
+  };
   const selectAtPoint = (request: { x: number; y: number }) => {
     const { cell, chart } = point({ clientX: request.x, clientY: request.y });
     if (chart) {
-      setSelectedChart({ id: chart.id, movable: chart.movable, resizable: chart.resizable,
-        placeholder: chart.placeholder ?? false });
+      selectObject(chart);
       return null;
     }
     if (!cell) return null;
@@ -2098,7 +2181,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const selected = selectionRef.current;
       const frame = sourceRef.current?.painted;
       const canvas = canvasRef.current;
-      const rect = selected && frame?.geometry ? cellRect(frame.geometry, selected.focus.row, selected.focus.col) : null;
+      const object = selectedRegion(frame?.displayList, chartRef.current);
+      const rect = object ? object.rect : selected && frame?.geometry ? cellRect(frame.geometry, selected.focus.row, selected.focus.col) : null;
       if (!rect || !canvas || !frame) return null;
       const box = canvas.getBoundingClientRect();
       return { x: box.left + (rect.x + rect.w / 2) * frame.request.zoom, y: box.top + (rect.y + rect.h) * frame.request.zoom };
@@ -2106,12 +2190,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     resolve: (request) => {
       if (!run?.ready || run.failure || inPluginChrome(request.target)) return null;
       if (draftController.cellInput?.contains(request.target as Node)) return null;
-      let ready = () => true;
-      if (request.modality === 'pointer') {
-        const covers = selectAtPoint(request);
-        if (!covers) return null;
-        ready = covers;
-      } else if (chartRef.current) return null;
+      const ready = request.modality === 'pointer' ? selectAtPoint(request) : chartRef.current ? null : () => true;
+      const object = chartRef.current;
+      if (object?.picture) return { label: t('a11y.picture'), testId: 'xlsx-picture-menu',
+        entries: () => guardEntries(xlsxContextMenuEntries('picture', commands.store, t), () => chartRef.current === object) };
+      if (!ready) return null;
       return { label: t('editor.cellMenuLabel'), testId: 'xlsx-cell-menu',
         entries: () => guardEntries(xlsxContextMenuEntries('cell', commands.store, t), ready) };
     },
@@ -2302,7 +2385,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const x = (event.clientX - rect.left) / frame.request.zoom;
     const y = (event.clientY - rect.top) / frame.request.zoom;
     return { cell: frame.geometry ? cellAtPoint(frame.geometry, x, y) : null,
-      chart: chartRegionAtPoint(frame.displayList.charts, x, y) };
+      chart: objectAtPoint(frame.displayList, x, y) };
   };
   const fillCellAt = useCallback((clientX: number, clientY: number): CellAddr | null =>
     point({ clientX, clientY }).cell, []);
@@ -2331,11 +2414,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const { cell, chart } = at ?? point(event);
     clickStart.current = null;
     if (chart) {
-      setSelectedChart({ id: chart.id, movable: chart.movable, resizable: chart.resizable,
-        placeholder: chart.placeholder ?? false });
+      selectObject(chart);
       setChartPreview(null);
       if (editable() && chart.movable && event.button === 0) chartDrag.current = {
-        generation: run.generation, sheet: activeRef.current, id: chart.id,
+        generation: run.generation, sheet: activeRef.current, id: chart.id, picture: chart.picture,
         zoom: sourceRef.current?.painted?.request.zoom ?? zoomRef.current,
         x: event.clientX, y: event.clientY,
       };
@@ -2414,6 +2496,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       if (!grid.contains(active) || isTextField(active) || inPluginChrome(active)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      const picture = pastedPicture(event.clipboardData);
+      if (picture) { paste.apply(pictureAccess(picture)); return; }
       const read = readCellPaste(event.clipboardData);
       void read.catch(() => {});
       paste.apply({ read });
@@ -2449,10 +2533,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         chartDrag.current = null; nudge.current = null; setChartPreview(null); setSelectedChart(null);
         event.preventDefault(); return;
       }
+      if (matchesChord('Mod+v', event, isMacPlatform())) {
+        armedPaste.current = { key: event.nativeEvent, owner: ownerRef.current,
+          apply: (access) => { if (access.picture) clipboardInTurn('paste', access); } };
+        return;
+      }
       const delta = !mod && chartKeys[event.key];
       if (delta && editable() && chart.movable) {
         const step = event.shiftKey ? 10 : 1;
-        const base = nudge.current ?? { generation: run.generation, sheet: activeRef.current, id: chart.id, dx: 0, dy: 0 };
+        const base = nudge.current ?? { generation: run.generation, sheet: activeRef.current, id: chart.id, picture: chart.picture, dx: 0, dy: 0 };
         nudge.current = { ...base, dx: base.dx + delta[0] * step, dy: base.dy + delta[1] * step };
         setChartPreview({ kind: 'move', x: nudge.current.dx * zoomRef.current,
           y: nudge.current.dy * zoomRef.current });
@@ -2464,19 +2553,11 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       }
       return;
     }
-    const afterNavigation = (task: () => void, cancel: () => void, reads = false) => {
-      if (!selectionNavigation.beforeInput({ ...navigationOptions(), apply: (next) => {
-        placeSelection(activeRef.current, next); return true;
-      } }, task, cancel, reads)) task();
-    };
     const pressed = commands.clipboardKey(event);
     if (pressed) {
       const kind = pressed === 'pastePlainText' ? 'paste' : pressed;
       if (clipboardAllowed(kind)) {
-        const apply = (access: ReturnType<typeof clipboardAccess>) => {
-          const refuse = () => access.reject?.(new XlsxCommandAdmissionError('editor-unavailable'));
-          afterNavigation(() => draftController.getSnapshot().cell ? refuse() : clipboard(kind, access), refuse, kind === 'copy');
-        };
+        const apply = (access: ReturnType<typeof clipboardAccess>) => clipboardInTurn(kind, access);
         if (pressed === 'paste' && matchesChord('Mod+v', event, isMacPlatform())) {
           armedPaste.current = { key: event.nativeEvent, owner: ownerRef.current, apply };
           return;
@@ -2516,7 +2597,9 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const from = (selected: Selection) => extending ? selected : selectionAt(selected.anchor);
     const act = () => {
       const selected = selectionRef.current;
-      if (!selected || chartRef.current) return;
+      const object = chartRef.current;
+      // An entry typed before the press on a picture is still written; emptying cells never is while one is selected.
+      if (!selected || object && (!object.picture || type === 'clear')) return;
       if (draftController.getSnapshot().cell) {
         if (draftController.cellKey(key)) return;
         if (key.key === 'Enter') draftController.commit('cell', key.shiftKey ? 'up' : 'down');
@@ -2591,6 +2674,12 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
             painted={pluginHost.painted} zoom={zoom} top={props.showSheetHeaders ? COLUMN_HEADER_HEIGHT : 0} />}
           <PeerlessSheetGrid store={presentation} active={active} leadingInset={pluginHost.rowGutter ? ROW_GUTTER_WIDTH * zoom : 0} showSheetHeaders={Boolean(props.showSheetHeaders)} headerHandlers={headerHandlers}
             selectAllLabel={t('commands.selectAll')}>
+          <input ref={pictureInput} type="file" accept={SHEET_PICTURE_ACCEPT} aria-label={t('toolbar.insertImage')} style={{ display: 'none' }}
+            onChange={({ currentTarget }) => {
+              const file = currentTarget.files?.[0];
+              currentTarget.value = '';
+              if (file) insertPicture(file);
+            }} />
           <div ref={scrollRef} id={gridId} data-testid="xlsx-scroll" tabIndex={0} onKeyDown={onKeyDown}
             role="group" aria-roledescription={t('a11y.gridRoleDescription')}
             aria-label={sheets.find((sheet) => sheet.index === active)?.name || t('a11y.gridLabel')}

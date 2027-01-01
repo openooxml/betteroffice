@@ -59,6 +59,7 @@ export const editsession_client_id: (a: number) => number;
 export const editsession_comment_text_target_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_compare_docx_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const editsession_content_control_targets_json: (a: number) => [number, number, number, number];
+export const editsession_content_locked: (a: number, b: number, c: number) => number;
 export const editsession_create_story: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
 export const editsession_created_list_definitions_json: (a: number) => [number, number];
 export const editsession_decode_font: (a: number, b: number, c: number) => [number, number, number, number];

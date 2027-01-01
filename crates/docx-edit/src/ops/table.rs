@@ -6585,6 +6585,47 @@ mod tests {
     }
 
     #[test]
+    fn every_table_command_changes_a_table_in_an_open_field_of_a_locked_control() {
+        for (name, command) in EVERY_TABLE_COMMAND {
+            let (doc, held) = held_table("unlocked");
+            doc.create_story("body:sdt1", "", "Normal", "left").unwrap();
+            let mut moved = None;
+            {
+                let mut txn = doc.transact_for(&direct());
+                let body = story_ref(&txn, "body").unwrap();
+                let (mut at, mut offset) = (0, 0);
+                for part in body.diff(&txn, YChange::identity) {
+                    if let Out::YMap(map) = &part.insert
+                        && map_string(map, &txn, KIND_KEY).as_deref() == Some("blockSdt")
+                    {
+                        (at, moved) = (offset, map_string(map, &txn, "story"));
+                    }
+                    offset += out_len(&part.insert);
+                }
+                body.remove_range(&mut txn, at, 1);
+            }
+            for (story, child, lock) in [
+                ("body:sdt1", moved.unwrap(), "unlocked"),
+                ("body", "body:sdt1".to_owned(), "contentLocked"),
+            ] {
+                let payload = [("story", child.as_str()), ("lock", lock)];
+                let embed = RawOp::InsertEmbed {
+                    index: 0,
+                    kind: "blockSdt".to_owned(),
+                    payload: payload
+                        .map(|(key, value)| (key.to_owned(), Any::from(value)))
+                        .into(),
+                    attrs: Default::default(),
+                };
+                doc.apply_raw_ops(story, vec![embed], &direct()).unwrap();
+            }
+            let state = doc.encode_state_as_update_v1();
+            command(&doc, &direct(), &held).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(doc.encode_state_as_update_v1() != state, "{name}");
+        }
+    }
+
+    #[test]
     fn a_locked_control_leaves_undo_and_the_answers_to_changes_as_they_are() {
         let (doc, held) = held_table("sdtLocked");
         let mut undo = doc.undo_manager();
