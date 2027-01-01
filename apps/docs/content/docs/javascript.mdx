@@ -1235,7 +1235,8 @@ the file is changed in a document you edit alone.
 
 In the React editor, `insertEquation` puts an equation, given as Office Math
 (OMML), in place of the selection. `m:oMath` is inline and `m:oMathPara` a display
-equation, which Word shows on a line of its own and the editor in the line:
+equation. Word shows a display equation on a line of its own when its paragraph
+holds nothing else, and the editor shows both in the line:
 
 ```ts
 await ref.commands.execute("insertEquation", {

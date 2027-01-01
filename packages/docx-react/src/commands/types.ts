@@ -191,7 +191,8 @@ export interface DocxCommandArgs {
   setShape: DocxShapeChange & { id?: string };
   /**
    * Puts an equation in place of the selection: inline from `m:oMath`, as a display equation from `m:oMathPara`.
-   * Word shows a display equation on a line of its own, the editor in the line. Only valid Office Math is accepted.
+   * Word shows a display equation on a line of its own when its paragraph holds nothing else, the editor in the line.
+   * Only valid Office Math is accepted.
    */
   insertEquation: { omml: string };
   insertTable: { rows: number; columns: number };
