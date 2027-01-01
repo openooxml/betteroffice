@@ -72,8 +72,9 @@ function expectMove(bytes: Uint8Array, edited: string): void {
 
 const REWRITES: Array<[string, string]> = [
   ['when the paragraphs around it are spliced from source', ''],
-  ['when the body is rewritten for an XML comment', '<!-- note -->'],
-  ['when the body is rewritten for unpreserved leading space', '<w:p><w:r><w:t> Unpreserved.</w:t></w:r></w:p>'],
+  ['when the body is rewritten for an XML comment', '<!-- no--te -->'],
+  ['when the body is rewritten for a bare ampersand', '<w:p><w:r><w:t>Terms & fees.</w:t></w:r></w:p>'],
+  ['beside a paragraph with unpreserved leading space', '<w:p><w:r><w:t> Unpreserved.</w:t></w:r></w:p>'],
 ];
 
 describe('a tracked move', () => {
@@ -94,7 +95,7 @@ describe('a tracked move', () => {
     const firstEdit = 'The annual fee covers support and hosting.';
     const secondEdit = 'The annual fee covers support, hosting and backups.';
     const session = await newSession();
-    session.openDocx(docx(`${EDITED}<!-- note -->${MOVE_FROM}${BETWEEN}${MOVE_TO}`), true);
+    session.openDocx(docx(`${EDITED}<!-- no--te -->${MOVE_FROM}${BETWEEN}${MOVE_TO}`), true);
     const saved = await replacedAndSaved(session, 'The annual fee covers support.', firstEdit);
     expectMove(saved, firstEdit);
 

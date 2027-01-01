@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
@@ -5,6 +6,7 @@ use serde_json::json;
 
 use crate::paragraph_identity::{W14_NAMESPACE, tags};
 use crate::paragraph_patch::{Attrs, PatchErrorCode, UnitV1};
+use crate::serializer::xml_writer::escape_xml;
 use crate::xml::{ParseBudget, ParseLimits, parse_xml};
 
 use super::{Failure, PatchContext};
@@ -312,6 +314,16 @@ pub(super) fn lower(
     Ok(result)
 }
 
+/// Whether `node` is markup of another application, which has no place in the text.
+fn foreign(xml: &Xml, node: &Node) -> bool {
+    crate::inline::is_foreign_name(&node.name)
+        && !xml.nodes.iter().any(|inner| {
+            inner.namespace == WORD
+                && node.span.start < inner.span.start
+                && inner.span.end < node.span.end
+        })
+}
+
 /// Whether `node` is a change inside a link, which a document that others can have open leaves out
 /// of its text.
 pub(super) fn unread_change(xml: &Xml, node: &Node) -> bool {
@@ -377,6 +389,8 @@ fn visit(
             lower_run(source, at, scope, units, result)?;
         } else if node.is_range_marker() {
             result.markers.push(result.len);
+        } else if foreign(&result.xml, node) {
+            continue;
         } else if unread_change(&result.xml, node) {
             result.fences.push(result.len);
         } else {
@@ -589,6 +603,9 @@ fn lower_run(
             result.len += 1;
             continue;
         }
+        if foreign(&result.xml, node) {
+            continue;
+        }
         if node.namespace != WORD {
             return Err(Failure::structure(format!(
                 "unsupported run child {}",
@@ -745,16 +762,70 @@ pub(super) fn decode(text: &str) -> Result<String, Failure> {
         .map_err(|_| Failure::structure("invalid XML entity"))
 }
 
+/// The length of the comment or processing instruction `xml` starts with.
+fn aside(xml: &str) -> Option<usize> {
+    let terminator = if xml.starts_with("<!--") {
+        "-->"
+    } else if xml.starts_with("<?") {
+        "?>"
+    } else {
+        return None;
+    };
+    Some(xml.find(terminator)? + terminator.len())
+}
+
+/// The comments and processing instructions of `xml`, one after another.
+pub(super) fn asides(xml: &str) -> String {
+    let mut found = String::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let end = aside(rest);
+        found.push_str(&rest[..end.unwrap_or(0)]);
+        rest = &rest[end.unwrap_or(1)..];
+    }
+    found
+}
+
+/// `source` with the text of its CDATA sections escaped instead.
+pub(super) fn cdata_as_text(source: &str) -> Cow<'_, str> {
+    let mut output = String::new();
+    let mut rest = source;
+    while let Some((before, section)) = rest.split_once("<![CDATA[")
+        && let Some((text, after)) = section.split_once("]]>")
+    {
+        output.push_str(before);
+        output.push_str(&escape_xml(text));
+        rest = after;
+    }
+    if output.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    output.push_str(rest);
+    Cow::Owned(output)
+}
+
+/// The scalars of a text element's content with their source; a comment or processing instruction
+/// goes with the scalar in front of it, or with the first one.
 pub(super) fn decoded_scalars(
     source: &str,
     span: Range<usize>,
 ) -> Result<Vec<(String, Range<usize>)>, Failure> {
     let mut result: Vec<(String, Range<usize>)> = Vec::new();
     let mut cursor = span.start;
+    let mut leading = None;
     let mut carriage_return = false;
     while cursor < span.end {
         #[cfg(test)]
         super::work::add(1);
+        if let Some(length) = aside(&source[cursor..span.end]) {
+            match result.last_mut() {
+                Some((_, raw)) => raw.end = cursor + length,
+                None => leading = leading.or(Some(cursor)),
+            }
+            cursor += length;
+            continue;
+        }
         let end = if source.as_bytes()[cursor] == b'&' {
             cursor
                 + source[cursor..span.end]
@@ -778,7 +849,7 @@ pub(super) fn decoded_scalars(
             } else {
                 value
             };
-            result.push((normalized, cursor..end));
+            result.push((normalized, leading.take().unwrap_or(cursor)..end));
         }
         cursor = end;
     }

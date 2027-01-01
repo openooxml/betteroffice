@@ -595,6 +595,8 @@ const ONLY_SOURCE = {
   'a text effect': [`<w:r><w:rPr><w14:glow w14:rad="63500"><w14:srgbClr w14:val="FF0000"/></w14:glow></w:rPr><w:t>Front</w:t></w:r>`, '<w14:glow '],
   'words the editor does not show': [`<w14:conflictIns w:id="5" w:author="Ada"><w:r><w:t>Hid</w:t></w:r></w14:conflictIns>${text('Front')}`, '>Hid<'],
   'custom XML': [`<w:customXml w:uri="urn:x" w:element="name">${text('Front')}</w:customXml>`, '<w:customXml '],
+  'an XML comment': [`<!-- note -->${text('Front')}`, '<!-- note -->'],
+  'an element of another namespace': [`<x:mark xmlns:x="urn:x"/>${text('Front')}`, '<x:mark '],
 } as const;
 const BREAK = (kind: string) => `<w:r><w:br w:type="${kind}"/></w:r>`;
 for (const [name, [front, kept]] of Object.entries(ONLY_SOURCE))
@@ -618,6 +620,20 @@ for (const act of ['', 'a letter typed in front', 'a letter typed behind', 'the 
       const left = act === 'the first break deleted' ? breaks.slice(1) : breaks;
       expect([...saved.matchAll(/w:type="(page|column)"/g)].map(([, kind]) => kind!)).toEqual([...left]);
       expect([...line.slice(line.lastIndexOf('</w:t>')).matchAll(/w:type="(page|column)"/g)].map(([, kind]) => kind!)).toEqual([...left]);
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
+for (const [place, before, behind] of [['in front of both lines', '<!-- note -->', ''], ['behind the last line of the section', '', '<!-- note -->']] as const) for (const one of [true, false]) {
+  (one ? test : shared)(`an XML comment ${place} stays there when they are joined, and every other line stays as it was, ${one ? 'alone' : 'with others'}`, async () => {
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await source(`${before}<w:p w14:paraId="10000005">${SET}</w:p>`, behind), true);
+      session.mergeParagraphs('body', '10000005');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      expect(saved).toContain(UNKNOWN);
+      expect(saved).toContain(section(1300, 'rId7', 3));
+      expect(saved.replaceAll(/<!--[^>]*-->/g, '¶').replaceAll(/<[^>]*>/g, '')).toBe(before ? 'First¶FrontSecondThirdFourth' : 'FirstFrontSecond¶ThirdFourth');
     } finally { session.destroy(); }
   }, 30_000);
 }

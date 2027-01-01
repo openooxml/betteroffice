@@ -8,12 +8,22 @@ const line = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 const table = `<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${line('Locked cell')}</w:tc></w:tr></w:tbl>`;
 const control = (id: number, lock: string, content: string) =>
   `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${lock}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
-async function open(page: Page, query: string) {
+const PICTURE = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+  'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" distT="0" distB="0" distL="0" distR="0">' +
+  '<wp:extent cx="1143000" cy="571500"/><wp:docPr id="1" name="Picture 1" descr="picture.png"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Picture 1"/><pic:cNvPicPr><a:picLocks noChangeAspect="1"/></pic:cNvPicPr></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImage"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1143000" cy="571500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+/** Opens the document, with a picture in a line of its own in front when asked. */
+async function open(page: Page, query: string, picture = false) {
   const zip = new JSZip();
-  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   zip.file('_rels/.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`);
   const held = control(9, '<w:lock w:val="contentLocked"/>', line('Locked words') + table + control(10, '', line('Field words')));
-  zip.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body>${line('First words')}${held}${line('Last words')}<w:sectPr/></w:body></w:document>`);
+  zip.file('word/document.xml', `<w:document xmlns:w="${W}"><w:body>${picture ? `<w:p>${PICTURE}<w:r><w:t>Tail</w:t></w:r></w:p>` : ''}${line('First words')}${held}${line('Last words')}<w:sectPr/></w:body></w:document>`);
+  if (picture) {
+    zip.file('word/_rels/document.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImage" Type="${REL}/image" Target="media/picture.png"/></Relationships>`);
+    zip.file('word/media/picture.png', PNG, { base64: true });
+  }
   await page.goto(`/?format=docx${query}`);
   await page.locator('input[type=file]').last().setInputFiles({ name: 'locked.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
@@ -120,4 +130,70 @@ test('letters typed at once with a step out of locked words land in the field, a
   await expect(input).toBeEditable();
   await click('First words');
   await expect.poll(async () => (await page.screenshot({ clip })).equals(before)).toBe(true);
+});
+
+/** A worker that takes 50 ms for each command, as with a large document. */
+async function slowWorker(page: Page) {
+  await page.addInitScript(() => {
+    const Native = window.Worker;
+    let delivery = Promise.resolve();
+    window.Worker = class extends Native {
+      postMessage(message: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
+        const post = () => Array.isArray(transfer) ? super.postMessage(message, transfer) : super.postMessage(message, transfer);
+        if ((message as { type?: string }).type !== 'edit') return post();
+        delivery = delivery.then(() => new Promise<void>((resolve) => setTimeout(resolve, 50))).then(post);
+      }
+    };
+  });
+}
+
+test('what is typed in a field right after a command that the lock refuses is there, with a slow worker too', async ({ page, context }, info) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await slowWorker(page);
+  const input = await open(page, '&peerless=1');
+  const spot = async (text: string) => {
+    const box = (await page.locator('.canvas-page-mirror').getByText(text).first().boundingBox())!;
+    return [box.x + 2, box.y + box.height / 2] as const;
+  };
+  const locked = await spot('Locked words'), field = await spot('Field words');
+  const button = (name: string) => page.getByRole('button', { name, exact: true }).first();
+  const acts: [letter: string, act: () => Promise<void>][] = [
+    ['a', () => input.press('ControlOrMeta+b')], ['b', () => input.press('ControlOrMeta+x')], ['c', () => input.press('ControlOrMeta+e')],
+    ['d', () => button('Bullet List').click()], ['e', () => input.press('Delete')], ['f', () => input.pressSequentially('xyz')],
+    ['g', async () => { for (const key of ['ControlOrMeta+b', 'ControlOrMeta+x', 'q']) await input.press(key); }],
+  ];
+  let wanted = 'Field words';
+  for (const [letter, act] of acts) {
+    await page.mouse.click(...locked);
+    for (let n = 0; n < 3; n++) await input.press('Shift+ArrowRight');
+    await expect(button('Bullet List')).toBeEnabled();
+    await act();
+    await page.mouse.click(...field);
+    await input.press('Home');
+    await input.pressSequentially(letter.repeat(3));
+    wanted = letter.repeat(3) + wanted;
+    await expect.poll(async () => [letter, await saved(page, info)]).toEqual([letter, ['First words', 'Locked words', 'Locked cell', wanted, 'Last words']]);
+  }
+  await expect(page.locator('section[aria-live="polite"] [data-sonner-toast]')).toHaveText(['This part of the document is locked.']);
+});
+
+test('behind a picture dropped on locked words no letter goes', async ({ page }, info) => {
+  await slowWorker(page);
+  const input = await open(page, '&peerless=1', true);
+  const mirror = page.locator('.canvas-page-mirror');
+  const middle = async (at: ReturnType<typeof mirror.locator>) => { const box = (await at.first().boundingBox())!; return [box.x + box.width / 2, box.y + box.height / 2] as const; };
+  await page.mouse.move(...await middle(mirror.locator('.layout-run-image')));
+  await page.mouse.down();
+  await page.mouse.move(...await middle(mirror.getByText('Locked words')), { steps: 6 });
+  await page.mouse.up();
+  await input.press('ArrowRight');
+  await input.press('Delete');
+  // Everything sent so far is answered once a letter typed elsewhere is there.
+  await page.waitForTimeout(600);
+  const box = (await mirror.getByText('Last words').first().boundingBox())!;
+  await page.mouse.click(box.x + 2, box.y + box.height / 2);
+  await input.press('Home');
+  await input.pressSequentially('n');
+  await expect.poll(() => saved(page, info)).toEqual(['Tail', 'First words', 'Locked words', 'Locked cell', 'Field words', 'nLast words']);
+  await expect(mirror.locator('.layout-run-image')).toHaveCount(1);
 });

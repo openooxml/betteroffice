@@ -1331,6 +1331,13 @@ function sameSelection(left: DocxCommandSelection | null, right: DocxCommandSele
 }
 
 const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertImage', 'insertShape', 'pasteFragment']);
+const STAYS_AT_THE_CARET = new Set([...INLINE_FORMATTING, ...PARAGRAPH_FORMATTING, ...CELL_RESET_KINDS, 'insertPageBreak', 'insertSectionBreak', 'insertTableRow',
+  'insertTableColumn', 'autoFitTable', 'setTableCellShading', 'setTableBorders', 'setTableHeaderRows', 'setTableProperties']);
+
+/** Whether a command of this `kind` is given at the caret, and leaves it there or right behind what it puts in. */
+export function staysAtCaret(kind: string): boolean {
+  return STAYS_AT_THE_CARET.has(kind);
+}
 
 function resetCellSelectionForEdit(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, kind: string): void {
   if (state.selection && CELL_RESET_KINDS.has(kind)) writeCellSelection(engine, cellsForCaret(engine, state.selection.focus.story));
@@ -2165,6 +2172,13 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
     projection = { version: `${engine.proposalEngine.version()}:${state.proposals?.snapshot().previewVersion}`, selection: result.selection ?? null, editState: result.editState! };
     return result;
   };
+  /**
+   * What a lock refuses `at` the caret that stands changes nothing, and everybody knows where the caret is: the command did
+   * nothing, and what was typed or clicked behind it goes on.
+   */
+  const declined = <T extends DocxCommandApplyResult>(result: T, kind: string, standing: DocxCommandSelection | null, at: DocxCommandSelection | null) =>
+    result.status === 'refused' && result.reason === 'locked-target' && staysAtCaret(kind) && at && sameSelection(standing, at)
+      ? { ...result, status: 'noop' as const, declined: true as const } : result;
   const projected = () => {
     if (state.activePart && !engine.geometryReader.hasStory(state.activePart.story)) {
       const paragraph = engine.geometryReader.paragraphSpans('body')[0];
@@ -2205,13 +2219,21 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
       const result = preflightDocxCommand(engine, state, atOwnVersion(engine, state, command, context), context, environment);
       const landing = result.status === 'refused' ? landed(command, context) : null;
       if (landing) return landing;
-      if (result.status === 'refused') remember(result);
-      return result;
+      // What stands in the document is not the paste that was just refused.
+      if (result.status === 'refused' && command.kind === 'pasteFragment') state.lastPaste = null;
+      if (result.status !== 'refused') return result;
+      const at = staysAtCaret(command.kind) ? resolveCommandSelection(engine, state, atOwnVersion(engine, state, command, context), context) : null;
+      const answer = declined(result, command.kind, projected().selection, at?.ok ? at.selection : null);
+      remember(answer);
+      return answer;
     },
     apply: (prepared, context) => {
+      const standing = projected().selection;
       const result = applyDocxCommand(engine, state, prepared, context, environment);
+      if (result.status === 'refused' && prepared.command.kind === 'pasteFragment') state.lastPaste = null;
       const landing = landed(prepared.command, context);
-      return remember(landing ? applyDocxCommand(engine, state, landing.prepared, context, environment) : result);
+      return remember(landing ? applyDocxCommand(engine, state, landing.prepared, context, environment)
+        : declined(result, prepared.command.kind, standing, prepared.selection));
     },
     afterRemoteMerge: (context) => {
       state.proposals?.reconcile();

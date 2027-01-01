@@ -30,8 +30,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use docx_parse::paragraph_identity::{
-    ParagraphOccurrence, allocate_paragraph_id_where, format_paragraph_id, holds_only_text,
-    paragraph_occurrences, parse_paragraph_id,
+    ParagraphOccurrence, UnusualSpots, allocate_paragraph_id_where, format_paragraph_id,
+    holds_only_text, paragraph_occurrences, parse_paragraph_id,
 };
 use docx_parse::paragraph_patch::{LegacyParagraphV1, ParagraphPatchV1, PatchErrorCode};
 use docx_parse::serializer::{
@@ -489,8 +489,10 @@ struct SourcePart {
     uri: String,
     /// Lowercase hex SHA-256 of the part's XML.
     sha256: String,
-    /// Whether the parser reads the part's XML exactly as written, so its bytes can be kept.
+    /// Whether the parser reads the part's XML as written but for `spots`, so its bytes can be kept.
     as_written: bool,
+    #[serde(skip)]
+    spots: OnceLock<Option<UnusualSpots>>,
     kind: SourceStoryKind,
     #[serde(with = "crate::peer_bootstrap::occurrences")]
     occurrences: Vec<ParagraphOccurrence>,
@@ -661,6 +663,7 @@ impl SourceIndex {
         {
             part.body_tables.clone_from(&own.body_tables);
             part.table_checks.clone_from(&own.table_checks);
+            part.spots.clone_from(&own.spots);
         }
     }
 
@@ -1145,14 +1148,16 @@ impl SourceIndex {
         let mut part_of_root = HashMap::new();
         for input in inputs {
             use docx_parse::paragraph_identity as ids;
-            let as_written = docx_parse::xml::reads_as_written(input.xml.as_bytes());
-            let collect = local_defaults && as_written && input.kind == SourceStoryKind::Body;
+            let spots = ids::UnusualSpots::find(&input.xml);
+            let plain = spots.as_ref().is_some_and(ids::UnusualSpots::is_empty);
+            let collect = local_defaults && plain && input.kind == SourceStoryKind::Body;
             let (occurrences, body_tables, table_checks) =
                 ids::paragraph_inventory(&input.xml, collect).unwrap_or_default();
             let part = SourcePart {
                 uri: format!("/{}", input.path),
                 sha256: format!("{:x}", crate::sha256::digest(input.xml.as_bytes())),
-                as_written,
+                as_written: spots.is_some(),
+                spots: spots.into(),
                 kind: input.kind,
                 occurrences,
                 body_tables,
@@ -5863,6 +5868,13 @@ impl EditingDoc {
                 };
                 numbered_source.get_or_init(read).as_ref()
             };
+            let spots = || {
+                part.spots
+                    .get_or_init(|| load_xml().and_then(UnusualSpots::find))
+                    .as_ref()
+            };
+            let holds_spot = |ordinal| spots().is_none_or(|spots| spots.holds(ordinal));
+            let needs_model = |ordinal| spots().is_none_or(|spots| spots.needs_model(ordinal));
             let (mut patched_equal, mut anew) = (Vec::new(), Vec::<u32>::new());
             let isolated = (!equal_output.contains_key(&index)
                 && !plan.assignments.iter().any(|a| a.0 == part.path()))
@@ -6163,7 +6175,22 @@ impl EditingDoc {
                     spliced.changed.sort_unstable();
                     spliced.changed.dedup();
                 }
-                if part.as_written {
+                let anchors = spliced.inserted.iter().map(|anchor| anchor.position().0);
+                // A line in front of one that closes a section is written there when they are joined.
+                let removed = spliced.removed.iter().map(|&ordinal| {
+                    let key = part
+                        .backed
+                        .get(&(ordinal + 1))
+                        .and_then(|keys| keys.first());
+                    let next = key.and_then(|key| seeded_units.get(key.as_str()));
+                    ordinal + u32::from(next.is_some_and(|(_, unit)| unit.closes_section))
+                });
+                let moved: Vec<u32> = anchors.chain(removed).collect();
+                let tables = !spliced.table_patches.is_empty();
+                if part.as_written
+                    && (moved.is_empty() && !tables
+                        || spots().is_some_and(|spots| spots.admits(moved, tables)))
+                {
                     let inline_tail = ends_with_inline_tail(seeded, part);
                     let source_at = |ordinal| {
                         let Some(numbers) = numbers else {
@@ -6245,10 +6272,11 @@ impl EditingDoc {
                             .into_iter()
                             .flatten()
                             .filter(|(ordinal, _)| {
-                                spliced
-                                    .paragraphs
-                                    .binary_search_by_key(ordinal, |(at, _)| *at)
-                                    .is_ok()
+                                !holds_spot(*ordinal)
+                                    && spliced
+                                        .paragraphs
+                                        .binary_search_by_key(ordinal, |(at, _)| *at)
+                                        .is_ok()
                             });
                     let mut equal_patches = Vec::new();
                     let steady = spliced.inserted.is_empty() && spliced.removed.is_empty();
@@ -6565,6 +6593,7 @@ impl EditingDoc {
                         {
                             spliced.format_only.push(ordinal);
                         }
+                        let modelled = equal.is_none() && needs_model(ordinal);
                         let patch = match recorded_patch {
                             // Such a line reads as when it was opened, and keeps its source.
                             Some((patch, _))
@@ -6577,7 +6606,7 @@ impl EditingDoc {
                                 continue;
                             }
                             Some((patch, used_base)) => {
-                                part_provenance_net += u32::from(used_base);
+                                part_provenance_net += u32::from(used_base && !modelled);
                                 Ok(patch)
                             }
                             None if equal.is_some() => continue,
@@ -6661,6 +6690,7 @@ impl EditingDoc {
                             // Fields of the line in front are its own there.
                             let own_fields = fields_of.get(&own) == Some(&ordinal);
                             match patch {
+                                Ok(_) if modelled => {}
                                 Ok(patch) if own_fields || !edited.contains(&own) => {
                                     spliced.legacy_paragraphs.retain(|line| line.ordinal != own);
                                     spliced.paragraph_patches.push(ParagraphPatchV1 {
@@ -6707,6 +6737,11 @@ impl EditingDoc {
                                     detail: "key:pageBreak".to_owned(),
                                     front: None,
                                 });
+                            }
+                            Ok(_) if modelled => {
+                                spliced
+                                    .legacy_paragraphs
+                                    .push(crate::paragraph_patch_plan::modelled_paragraph(ordinal));
                             }
                             Ok(patch) => {
                                 if equal.is_some() {
