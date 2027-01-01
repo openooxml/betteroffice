@@ -1,6 +1,6 @@
 use std::collections::hash_map::Entry;
 
-use xlsx_model::{AnchorCell, AnchorExtent, AnchorPos, SheetPicture};
+use xlsx_model::{AnchorCell, AnchorExtent, AnchorPos, PictureContent, PictureTurn, SheetPicture};
 
 use super::*;
 use crate::chart::{NS_RELATIONSHIPS, NS_SPREADSHEET_DRAWING};
@@ -102,8 +102,8 @@ fn markup(
     id: u32,
     rel: &str,
     picture: &xlsx_model::workbook::AddedPicture,
-    from: AnchorCell,
-    to: AnchorCell,
+    turn: PictureTurn,
+    [from, to]: [AnchorCell; 2],
     pos: AnchorPos,
 ) -> Result<String, ParseError> {
     let ChartAnchor::OneCell {
@@ -117,6 +117,22 @@ fn markup(
     let a = if p == "a:" { "art" } else { "a" };
     let r = if p == "r:" { "rel" } else { "r" };
     let AnchorPos { x, y } = pos;
+    // `a:xfrm` has the sides of the picture before its turn, about the same middle.
+    let (x, y, cx, cy) = if turn.swaps_sides() {
+        let aside = cx.saturating_sub(cy) / 2;
+        (x.saturating_add(aside), y.saturating_sub(aside), cy, cx)
+    } else {
+        (x, y, cx, cy)
+    };
+    let mut turned = String::new();
+    if turn.rotation != 0 {
+        turned.push_str(&format!(r#" rot="{}""#, turn.rotation));
+    }
+    for (name, flip) in [("flipH", turn.flip_h), ("flipV", turn.flip_v)] {
+        if flip {
+            turned.push_str(&format!(r#" {name}="1""#));
+        }
+    }
     let start = crate::chart::marker_markup(root, from);
     let end = crate::chart::marker_markup(root, to);
     let description = picture
@@ -137,7 +153,7 @@ fn markup(
             r#"<{p}cNvPicPr><{a}:picLocks noChangeAspect="1"/></{p}cNvPicPr></{p}nvPicPr>"#,
             r#"<{p}blipFill><{a}:blip {r}:embed="{rel}"/>"#,
             "<{a}:stretch><{a}:fillRect/></{a}:stretch></{p}blipFill>",
-            r#"<{p}spPr><{a}:xfrm><{a}:off x="{x}" y="{y}"/><{a}:ext cx="{cx}" cy="{cy}"/></{a}:xfrm>"#,
+            r#"<{p}spPr><{a}:xfrm{turned}><{a}:off x="{x}" y="{y}"/><{a}:ext cx="{cx}" cy="{cy}"/></{a}:xfrm>"#,
             r#"<{a}:prstGeom prst="rect"><{a}:avLst/></{a}:prstGeom></{p}spPr>"#,
             "</{p}pic><{p}clientData/></{p}twoCellAnchor>"
         ),
@@ -151,6 +167,7 @@ fn markup(
         id = id,
         description = description,
         rel = rel,
+        turned = turned,
         x = x,
         y = y,
         cx = cx,
@@ -213,6 +230,9 @@ impl Plan {
                 let ChartAnchor::TwoCell { from, to, .. } = picture.anchor else {
                     return Err(stale());
                 };
+                let PictureContent::Image { turn, .. } = picture.content else {
+                    return Err(stale());
+                };
                 let target = match media.entry(added.media.clone()) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
@@ -247,9 +267,15 @@ impl Plan {
                 while !objects.insert(next) {
                     next += 1;
                 }
-                patch
-                    .additions
-                    .push_str(&markup(&root, next, &rel, added, from, to, *pos)?);
+                patch.additions.push_str(&markup(
+                    &root,
+                    next,
+                    &rel,
+                    added,
+                    turn,
+                    [from, to],
+                    *pos,
+                )?);
             }
             let mut removed = HashSet::new();
             for (ordinal, anchor) in root

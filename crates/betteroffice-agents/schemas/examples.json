@@ -15,6 +15,7 @@
         { "op": "insertParagraphs", "target": { "story": "body", "paraId": "1A000003" }, "at": "end", "paragraphs": [{ "runs": [{ "text": "Draft of " }, { "text": "31 January", "marks": { "bold": true } }] }] }
       ] }
     ],
+    "verify": [{}, { "structure": false }],
     "accept": [{ "tracked": false }, { "tracked": true, "date": "2026-01-31T09:30:00Z" }],
     "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
     "outline": [{}, { "offset": 0, "limit": 20, "maxLevel": 2, "story": "body" }],
@@ -73,6 +74,10 @@
       ] }
     ],
     "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
+    "addComment": [
+      { "slide": "slide:0:256", "author": "Ann Lee", "text": "Is this the final title?", "date": "2026-01-31T09:30:00Z" },
+      { "slide": "slide:1:257", "author": "Ann Lee", "initials": "AL", "text": "Please check this number.", "date": "2026-01-31T10:30:00+01:00", "position": { "x": 120, "y": 80.5 } }
+    ],
     "compare": [{ "author": "Ann Lee" }, { "author": "Ann Lee", "note": "What the version of Friday changes" }],
     "outline": [{}, { "offset": 0, "limit": 20 }],
     "list": [{ "story": "comments" }, { "offset": 0, "limit": 20 }],

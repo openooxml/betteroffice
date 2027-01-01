@@ -291,6 +291,14 @@ impl EditSessionCore {
                     "removed": part.removed,
                 })).collect::<Vec<_>>(),
             });
+            let of_untouched =
+                |(part, _): &&(String, _)| plan.touched_parts.iter().all(|(path, _)| path != part);
+            let unedited: Vec<_> = plan.unedited_parts.iter().filter(of_untouched).collect();
+            if !unedited.is_empty() {
+                let entry =
+                    |(part, lines): &(String, _)| json!({ "part": part, "unedited": lines });
+                wire["uneditedParts"] = unedited.into_iter().map(entry).collect();
+            }
             if let Some(page_numbers) = page_numbers {
                 wire["pageNumbers"] = json!(page_numbers);
             }

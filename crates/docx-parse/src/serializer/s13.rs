@@ -352,6 +352,16 @@ fn numbered_source(
     let Some(numbers) = ids.page_numbers.take() else {
         return Ok(None);
     };
+    // What nobody is shown comes back beside the numbers this save writes.
+    let same = |part: &&mut S13TouchedPart| part.part == numbers.part;
+    for opened in
+        (ids.touched_parts.iter_mut().filter(same)).filter_map(|part| part.opened.as_mut())
+    {
+        let bytes = numbers.write(opened.as_bytes());
+        if let Some(text) = bytes.and_then(|bytes| String::from_utf8(bytes).ok()) {
+            *opened = text;
+        }
+    }
     let error = |code, detail: &str| paragraph_patch_save_error(&numbers.part, None, code, detail);
     let index = package.positions.get(package.resolve_path(&numbers.part));
     let (index, (_, source)) = index

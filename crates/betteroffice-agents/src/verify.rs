@@ -1,13 +1,17 @@
-use std::collections::BTreeMap;
-use std::slice;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
-use ooxml_fidelity::{Census, Part, XmlElement, element_census, is_xml_part, losses, parse_part};
+use ooxml_fidelity::{Census, Part, XmlElement, is_xml_part, losses, parse_part};
 use ooxml_opc::unzip_parts;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     DocumentToolError, DocxAgentDocument, PptxAgentPresentation, Result, XlsxAgentWorkbook,
+    open_docx,
 };
+
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,16 +37,76 @@ pub struct PartChanges {
 #[serde(rename_all = "camelCase")]
 pub struct StructureLoss {
     pub part: String,
+    /// An element, or the ID of a relationship that the part names and does not have.
     pub name: String,
     pub source: u64,
     pub saved: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerifyOptions {
+    /// Whether a Word document is compared with the file it was opened from. Yes when absent.
+    pub structure: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReopenReport {
+    pub reopened: bool,
+    pub bytes: u64,
+    /// In all stories of a Word document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraphs: Option<usize>,
+    pub checks: Vec<String>,
+    pub unchecked: Vec<String>,
+    /// Of a Word document that was compared with its file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<PartChanges>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<Vec<StructureLoss>>,
+}
+
+impl ReopenReport {
+    fn of(bytes: &[u8], unchecked: &[&str]) -> Self {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        Self {
+            reopened: true,
+            bytes: bytes.len() as u64,
+            paragraphs: None,
+            checks: names(&["save", "reopen"]),
+            unchecked: names(unchecked),
+            parts: None,
+            lost: None,
+        }
+    }
+}
+
 impl DocxAgentDocument {
+    /// Saves the document, or what a proposal would make of it, and opens the result. Compares it
+    /// with the file the document was opened from: see [`Self::verify_against`].
+    pub fn verify(&self, proposal: Option<&str>, options: &VerifyOptions) -> Result<ReopenReport> {
+        let bytes = self.export(proposal)?;
+        let reopened = open_docx(&bytes)?.overview(&Default::default())?;
+        let mut report = ReopenReport::of(&bytes, &["visual fidelity", "semantic correctness"]);
+        report.paragraphs = Some(reopened.paragraphs);
+        if options.structure == Some(false) {
+            report.unchecked.push("structure".to_owned());
+            return Ok(report);
+        }
+        let compared = verify(self.document().source_bytes(), &bytes)?;
+        let unread = compared.unchecked.into_iter();
+        let unread = unread.filter(|what| what.starts_with("the content of "));
+        report.unchecked.extend(unread);
+        report.checks = compared.checks;
+        (report.parts, report.lost) = (Some(compared.parts), Some(compared.lost));
+        Ok(report)
+    }
+
     /// Saves, opens the result and compares each part with `source`, the original file: an
     /// attached document does not retain it. `lost` counts elements in the parts that stay, by
     /// name: it includes what the edits deleted, and what they added can hide a loss.
-    pub fn verify(&self, source: &[u8], proposal: Option<&str>) -> Result<VerifyReport> {
+    pub fn verify_against(&self, source: &[u8], proposal: Option<&str>) -> Result<VerifyReport> {
         let bytes = self.export(proposal)?;
         betteroffice_docx::Document::open(&bytes)?;
         verify(source, &bytes)
@@ -50,10 +114,18 @@ impl DocxAgentDocument {
 }
 
 impl PptxAgentPresentation {
+    /// Saves the presentation, or what a proposal would make of it, and opens the result.
+    pub fn verify(&self, proposal: Option<&str>) -> Result<ReopenReport> {
+        let bytes = self.export(proposal)?;
+        betteroffice_pptx::Presentation::open(&bytes)?;
+        let unchecked = ["visual fidelity", "semantic correctness"];
+        Ok(ReopenReport::of(&bytes, &unchecked))
+    }
+
     /// Saves, opens the result and compares each part with `source`, the original file: an
     /// attached presentation does not retain it. `lost` counts elements in the parts that stay, by
     /// name: it includes what the edits deleted, and what they added can hide a loss.
-    pub fn verify(&self, source: &[u8], proposal: Option<&str>) -> Result<VerifyReport> {
+    pub fn verify_against(&self, source: &[u8], proposal: Option<&str>) -> Result<VerifyReport> {
         let bytes = self.export(proposal)?;
         betteroffice_pptx::Presentation::open(&bytes)?;
         verify(source, &bytes)
@@ -61,10 +133,22 @@ impl PptxAgentPresentation {
 }
 
 impl XlsxAgentWorkbook {
+    /// Saves the workbook, or what a proposal would make of it, and opens the result.
+    pub fn verify(&self, proposal: Option<&str>) -> Result<ReopenReport> {
+        let bytes = self.export(proposal)?;
+        betteroffice_xlsx::Workbook::open(&bytes)?;
+        let unchecked = [
+            "visual fidelity",
+            "semantic correctness",
+            "formula correctness",
+        ];
+        Ok(ReopenReport::of(&bytes, &unchecked))
+    }
+
     /// Saves, opens the result and compares each part with `source`, the original file: an
     /// attached workbook does not retain it. `lost` counts elements in the parts that stay, by
     /// name: it includes what the edits deleted, and what they added can hide a loss.
-    pub fn verify(&self, source: &[u8], proposal: Option<&str>) -> Result<VerifyReport> {
+    pub fn verify_against(&self, source: &[u8], proposal: Option<&str>) -> Result<VerifyReport> {
         let bytes = self.export(proposal)?;
         betteroffice_xlsx::Workbook::open(&bytes)?;
         verify(source, &bytes)
@@ -83,7 +167,8 @@ fn verify(source: &[u8], saved: &[u8]) -> Result<VerifyReport> {
 fn compare_parts(mut source: Vec<Part>, mut saved: Vec<Part>, bytes: u64) -> VerifyReport {
     source.sort_by(|a, b| a.0.cmp(&b.0));
     saved.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut saved = saved.into_iter().peekable();
+    let (was, is) = (Package::new(&source), Package::new(&saved));
+    let mut saved = saved.iter().peekable();
     let mut parts = PartChanges::default();
     let mut lost = Vec::new();
     let mut unchecked = vec![
@@ -91,25 +176,56 @@ fn compare_parts(mut source: Vec<Part>, mut saved: Vec<Part>, bytes: u64) -> Ver
         "semantic correctness".to_owned(),
         "text and attribute values".to_owned(),
     ];
-    for before in source {
+    for before in &source {
         while let Some((name, _)) = saved.next_if(|part| part.0 < before.0) {
-            parts.added.push(name);
+            parts.added.push(name.clone());
         }
         let Some(after) = saved.next_if(|part| part.0 == before.0) else {
-            parts.removed.push(before.0);
+            parts.removed.push(before.0.clone());
             continue;
         };
         if before.1 == after.1 {
             parts.identical += 1;
             continue;
         }
-        match part_losses(&before, &after) {
+        match part_losses(&was, &is, [before, after]) {
             Some(losses) => lost.extend(losses),
             None => unchecked.push(format!("the content of {}", before.0)),
         }
-        parts.changed.push(before.0);
+        parts.changed.push(before.0.clone());
     }
-    parts.added.extend(saved.map(|(name, _)| name));
+    parts.added.extend(saved.map(|(name, _)| name.clone()));
+    let touched = [&parts.changed, &parts.added, &parts.removed];
+    let owners: BTreeSet<_> = touched
+        .into_iter()
+        .flatten()
+        .map(|name| owner(name))
+        .collect();
+    for after in owners.iter().filter_map(|name| is.find(name)) {
+        let part = &after.0;
+        let now = is.broken_references(after);
+        let before = was
+            .find(part)
+            .map_or(Some(BTreeSet::new()), |one| was.broken_references(one));
+        match (now, before) {
+            (Some(now), _) if now.is_empty() => {}
+            (Some(now), Some(before)) => {
+                lost.extend(now.difference(&before).map(|id| StructureLoss {
+                    part: part.clone(),
+                    name: id.clone(),
+                    source: 1,
+                    saved: 0,
+                }))
+            }
+            _ if !names_relationships(part) => {}
+            _ => {
+                let what = format!("the content of {part}");
+                if !unchecked.contains(&what) {
+                    unchecked.push(what);
+                }
+            }
+        }
+    }
     lost.sort_by(|a, b| (&a.part, &a.name).cmp(&(&b.part, &b.name)));
     VerifyReport {
         reopened: true,
@@ -121,39 +237,125 @@ fn compare_parts(mut source: Vec<Part>, mut saved: Vec<Part>, bytes: u64) -> Ver
     }
 }
 
-fn part_losses(source: &Part, saved: &Part) -> Option<Vec<StructureLoss>> {
+fn part_losses(
+    was: &Package,
+    is: &Package,
+    [source, saved]: [&Part; 2],
+) -> Option<Vec<StructureLoss>> {
     if !is_xml_part(&source.0) {
         return None;
     }
-    let dropped = losses(&census(source)?, &census(saved)?);
-    if dropped.is_empty() {
-        return Some(Vec::new());
-    }
-    let root = parse_part(&source.1, &source.0, &Default::default()).ok()?;
-    let mut prefixes = BTreeMap::new();
-    collect_prefixes(&root, &mut prefixes);
-    let mut lost = Vec::with_capacity(dropped.len());
-    for loss in dropped {
-        let name = match prefixes.get(&loss.namespace) {
+    let (before, after) = (was.content(source)?, is.content(saved)?);
+    let dropped = losses(&before.census, &after.census).into_iter();
+    let dropped = dropped.map(|loss| StructureLoss {
+        part: source.0.clone(),
+        name: match before.prefixes.get(&loss.namespace) {
             Some(prefix) if !prefix.is_empty() => format!("{prefix}:{}", loss.local),
             _ => loss.local,
-        };
-        lost.push(StructureLoss {
-            part: source.0.clone(),
-            name,
-            source: loss.before as u64,
-            saved: loss.after as u64,
-        });
-    }
-    Some(lost)
+        },
+        source: loss.before as u64,
+        saved: loss.after as u64,
+    });
+    Some(dropped.collect())
 }
 
-fn census(part: &Part) -> Option<Census> {
-    let mut counts = Census::new();
-    for ((uri, local), count) in element_census(slice::from_ref(part)).ok()? {
-        *counts.entry((namespace(uri), local)).or_default() += count;
+/// The part whose relationships `name` holds, or else `name` itself, in small letters.
+fn owner(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    let rels = name.strip_suffix(".rels");
+    let place = rels.and_then(|rest| rest.rsplit_once("_rels/"));
+    place.map_or_else(|| name.clone(), |(folder, file)| format!("{folder}{file}"))
+}
+
+fn names_relationships(part: &str) -> bool {
+    let name = part.to_ascii_lowercase();
+    is_xml_part(&name) || name.ends_with(".vml")
+}
+
+/// The parts of a file by name, without regard to capitals. Each is read once at most.
+struct Package<'a> {
+    parts: HashMap<String, &'a Part>,
+    contents: RefCell<HashMap<*const Part, Option<Rc<Content>>>>,
+}
+
+#[derive(Default)]
+struct Content {
+    census: Census,
+    /// The first prefix of each namespace.
+    prefixes: BTreeMap<String, String>,
+    /// The IDs of relationships that it names.
+    references: BTreeSet<String>,
+    /// The IDs of relationships that it holds.
+    relationships: BTreeSet<String>,
+}
+
+impl<'a> Package<'a> {
+    fn new(parts: &'a [Part]) -> Self {
+        let parts = parts.iter().map(|part| (part.0.to_ascii_lowercase(), part));
+        Self {
+            parts: parts.collect(),
+            contents: RefCell::default(),
+        }
     }
-    Some(counts)
+
+    fn find(&self, name: &str) -> Option<&'a Part> {
+        self.parts.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    fn content(&self, part: &Part) -> Option<Rc<Content>> {
+        let mut contents = self.contents.borrow_mut();
+        let content = contents.entry(part).or_insert_with(|| {
+            if !names_relationships(&part.0) {
+                return None;
+            }
+            #[cfg(test)]
+            tests::READ.set(tests::READ.get() + 1);
+            let root = parse_part(&part.1, &part.0, &Default::default()).ok()?;
+            let mut content = Content::default();
+            content.add(&root);
+            Some(Rc::new(content))
+        });
+        content.clone()
+    }
+
+    /// The IDs of relationships that `part` names and does not have. None where that cannot be read.
+    fn broken_references(&self, part: &Part) -> Option<BTreeSet<String>> {
+        let mut named = self.content(part)?.references.clone();
+        let (folder, file) = match part.0.rsplit_once('/') {
+            Some((folder, file)) => (format!("{folder}/"), file),
+            None => (String::new(), &*part.0),
+        };
+        if let Some(rels) = self.find(&format!("{folder}_rels/{file}.rels")) {
+            let held = self.content(rels)?;
+            named.retain(|id| !held.relationships.contains(id));
+        }
+        Some(named)
+    }
+}
+
+impl Content {
+    fn add(&mut self, element: &XmlElement) {
+        let name = (namespace(element.namespace.clone()), element.local.clone());
+        *self.census.entry(name).or_default() += 1;
+        for (prefix, uri) in &element.bindings {
+            let prefixes = self.prefixes.entry(namespace(uri.clone()));
+            prefixes.or_insert_with(|| prefix.clone());
+        }
+        let named = element
+            .attributes
+            .iter()
+            .filter(|one| !one.value.is_empty());
+        let named = named.filter(|one| namespace(one.namespace.clone()) == RELATIONSHIPS);
+        self.references.extend(named.map(|one| one.value.clone()));
+        if element.local == "Relationship"
+            && let Some(id) = element.attribute("", "Id")
+        {
+            self.relationships.insert(id.to_owned());
+        }
+        for child in element.element_children() {
+            self.add(child);
+        }
+    }
 }
 
 fn namespace(uri: String) -> String {
@@ -165,21 +367,146 @@ fn namespace(uri: String) -> String {
     uri
 }
 
-fn collect_prefixes<'a>(element: &'a XmlElement, prefixes: &mut BTreeMap<String, &'a str>) {
-    for (prefix, uri) in &element.bindings {
-        prefixes.entry(namespace(uri.clone())).or_insert(prefix);
-    }
-    for child in element.element_children() {
-        collect_prefixes(child, prefixes);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// How often a part was read.
+        pub(super) static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     fn part(name: &str, body: &str) -> Part {
         (name.to_owned(), body.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn a_reference_without_its_relationship_is_lost() {
+        let names = r#"xmlns:w="w" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+        let strict =
+            r#"xmlns:w="w" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships""#;
+        let body = |names: &str, ids: [&str; 3]| {
+            let ids = ids.map(|id| format!(r#"<w:x r:id="{id}"/>"#));
+            part(
+                "word/document.xml",
+                &format!("<w:d {names}>{}</w:d>", ids.concat()),
+            )
+        };
+        let rels = |ids: &[&str]| {
+            let ids = ids
+                .iter()
+                .map(|id| format!(r#"<Relationship Id="{id}" Type="t" Target="x"/>"#));
+            let ids: String = ids.collect();
+            part(
+                "word/_rels/document.xml.rels",
+                &format!("<Relationships>{ids}</Relationships>"),
+            )
+        };
+        let source = || vec![body(names, ["a", "gone", "a"]), rels(&["a", "b"])];
+        for (saved, lost) in [
+            (
+                vec![body(names, ["b", "gone", ""]), rels(&["a", "b"])],
+                &[][..],
+            ),
+            (
+                vec![body(names, ["c", "gone", ""]), rels(&["a", "b"])],
+                &["c"],
+            ),
+            (
+                vec![body(strict, ["c", "a", ""]), rels(&["a", "b"])],
+                &["c"],
+            ),
+            (
+                vec![body(names, ["a", "gone", "a"]), rels(&["b", "d"])],
+                &["a"],
+            ),
+            (vec![body(names, ["a", "gone", "a"])], &["a"]),
+            (
+                vec![
+                    body(names, ["a", "gone", "b"]),
+                    part(
+                        "word/_rels/document.xml.rels",
+                        r#"<R><Relationship Id="a"/><NotRelationship Id="b" Type="t" Target="x"/></R>"#,
+                    ),
+                ],
+                &["b"],
+            ),
+        ] {
+            let found = compare_parts(source(), saved, 0).lost.into_iter();
+            let found = found.filter(|one| one.part == "word/document.xml");
+            assert_eq!(found.map(|one| one.name).collect::<Vec<_>>(), lost);
+        }
+    }
+
+    #[test]
+    fn a_reference_is_found_in_every_part_that_can_have_one() {
+        let names =
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+        let named = |name: &str, id: &str| part(name, &format!(r#"<x {names} r:id="{id}"/>"#));
+        let rels = |name: &str| {
+            let held =
+                ["a", "b"].map(|id| format!(r#"<Relationship Id="{id}" Type="t" Target="x"/>"#));
+            part(
+                name,
+                &format!("<Relationships>{}</Relationships>", held.concat()),
+            )
+        };
+        let lost = |source: Vec<Part>, saved: Vec<Part>| {
+            let report = compare_parts(source, saved, 0);
+            let named = report.lost.into_iter().map(|one| (one.part, one.name));
+            let told = report.unchecked.into_iter().skip(3);
+            (named.collect::<Vec<_>>(), told.collect::<Vec<_>>())
+        };
+        let nothing = || (Vec::new(), Vec::new());
+
+        let other = "word/_rels/Document.xml.rels";
+        let source = vec![named("word/document.xml", "a"), rels(other)];
+        let saved = vec![named("word/document.xml", "b"), rels(other)];
+        assert_eq!(lost(source, saved), nothing());
+
+        let like = |more: &str| {
+            let held = format!(r#"<R><NotRelationship Id="a" Type="t"{more}/></R>"#);
+            vec![
+                named("word/document.xml", "a"),
+                part("word/_rels/document.xml.rels", &held),
+            ]
+        };
+        assert_eq!(lost(like(r#" Target="x""#), like("")), nothing());
+
+        let drawing = "word/drawings/vmlDrawing1.vml";
+        let source = vec![
+            named(drawing, "a"),
+            rels("word/drawings/_rels/vmlDrawing1.vml.rels"),
+        ];
+        let saved = vec![named(drawing, "a")];
+        assert_eq!(
+            lost(source, saved),
+            (vec![(drawing.to_owned(), "a".to_owned())], Vec::new())
+        );
+
+        let source = vec![part("word/document.xml", r#"<x r:id="gone"/>"#)];
+        let saved = vec![named("word/document.xml", "gone")];
+        let told = vec!["the content of word/document.xml".to_owned()];
+        assert_eq!(lost(source, saved), (Vec::new(), told));
+    }
+
+    #[test]
+    fn a_part_is_read_once_in_each_version() {
+        let names =
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+        let file = |words: &str, target: &str| {
+            let rels = format!(r#"<R><Relationship Id="a" Type="t" Target="{target}"/></R>"#);
+            vec![
+                part(
+                    "word/document.xml",
+                    &format!(r#"<d {names} r:id="a">{words}</d>"#),
+                ),
+                part("word/_rels/document.xml.rels", &rels),
+            ]
+        };
+        READ.set(0);
+        let report = compare_parts(file("One", "x"), file("Two", "y"), 0);
+        assert_eq!((report.parts.changed.len(), READ.get()), (2, 4));
     }
 
     #[test]
@@ -274,6 +601,7 @@ mod tests {
         assert_eq!(report.parts.changed, ["a.xml", "a.xml"]);
         assert_eq!(report.parts.added, ["b.xml"]);
         assert_eq!(report.parts.removed, ["a.xml"]);
-        assert_eq!(report.lost.len(), 2);
+        let lost = report.lost.iter().map(|one| (&*one.part, &*one.name));
+        assert_eq!(lost.collect::<Vec<_>>(), [("a.xml", "a"), ("a.xml", "b")]);
     }
 }

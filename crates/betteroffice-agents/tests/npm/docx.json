@@ -1308,6 +1308,60 @@
           "ref": "……7"
         }
       }
+    },
+    {
+      "method": "verify",
+      "with": [],
+      "answer": {
+        "reopened": true,
+        "bytes": "…",
+        "paragraphs": 41,
+        "checks": [
+          "save",
+          "reopen",
+          "structure"
+        ],
+        "structure": "…",
+        "unchecked": [
+          "visual fidelity",
+          "semantic correctness"
+        ]
+      }
+    },
+    {
+      "method": "verify",
+      "with": [
+        null,
+        {
+          "structure": false
+        }
+      ],
+      "answer": {
+        "reopened": true,
+        "bytes": "…",
+        "paragraphs": 41,
+        "checks": [
+          "save",
+          "reopen"
+        ],
+        "unchecked": [
+          "visual fidelity",
+          "semantic correctness",
+          "structure"
+        ]
+      }
+    },
+    {
+      "method": "verify",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_PROPOSAL",
+        "details": {
+          "id": "nowhere"
+        }
+      }
     }
   ]
 }
