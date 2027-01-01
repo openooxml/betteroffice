@@ -357,6 +357,13 @@ export declare function resolveScriptFallbackFace(script: BundledFontScript, bol
  * when the substitute has a bold face. Returns undefined for other names.
  */
 export declare function resolveLightVariantFace(family: string, bold: boolean, italic: boolean): BundledFontFace | undefined;
+/**
+ * Whether the last-resort face of a family is a general one: no style of the
+ * family is bundled, and its name leads neither to a lighter or heavier member
+ * of a bundled family nor to a stand-in with its widths.
+ * @internal
+ */
+export declare function isGeneralFallback(family: string, bold: boolean, italic: boolean): boolean;
 /** The Office application whose font substitution a last-resort pick follows. */
 export type LastResortOffice = 'powerpoint' | 'word';
 /**
@@ -510,6 +517,8 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
 export interface BundledFontSource {
     /** @internal */
     resolveBaseLatin?(bold: boolean, italic: boolean): BundledFontLoader | undefined;
+    /** @internal Whether nothing but the lack of the family leads to its last-resort face. */
+    isGeneralFallback?(family: string, bold: boolean, italic: boolean): boolean;
     resolve(family: string, bold: boolean, italic: boolean): BundledFontLoader | undefined;
     /** Like `resolve`, but also accepts bundled family names such as `"Gelasio"`, and leaves missing styles for browser synthesis. */
     resolveFamily(family: string, bold: boolean, italic: boolean): BundledFontLoader | undefined;

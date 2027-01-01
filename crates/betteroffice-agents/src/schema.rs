@@ -194,7 +194,7 @@ fn tagged(schema: &Value, value: &Value) -> bool {
 #[cfg(all(test, feature = "raster"))]
 mod tests {
     use super::*;
-    use crate::{CheckRequest, CompareOptions, GrepOptions, ReadFrom, ReadOptions};
+    use crate::{CheckRequest, CommentOptions, CompareOptions, GrepOptions, ReadFrom, ReadOptions};
     use crate::{RenderAround, RenderChange, RenderLabeled};
     use crate::{docx, pptx, xlsx};
 
@@ -213,6 +213,7 @@ mod tests {
             (word, "propose", read::<docx::ProposeRequest>),
             (word, "dryRun", read::<DryRunRequest<docx_edit::EditStep>>),
             (word, "accept", read::<docx::AcceptOptions>),
+            (word, "comments", read::<CommentOptions>),
             (word, "outline", read::<docx::OutlineOptions>),
             (word, "grep", read::<GrepOptions>),
             (word, "read", read::<ReadOptions>),
@@ -235,6 +236,7 @@ mod tests {
                 "dryRun",
                 read::<DryRunRequest<betteroffice_xlsx::EditStep>>,
             ),
+            (excel, "comments", read::<CommentOptions>),
             (excel, "compare", read::<CompareOptions>),
             (excel, "outline", read::<xlsx::OutlineOptions>),
             (excel, "grep", read::<GrepOptions>),
@@ -254,6 +256,7 @@ mod tests {
                 "dryRun",
                 read::<DryRunRequest<betteroffice_pptx::EditStep>>,
             ),
+            (slides, "comments", read::<CommentOptions>),
             (slides, "compare", read::<CompareOptions>),
             (slides, "outline", read::<pptx::OutlineOptions>),
             (slides, "grep", read::<GrepOptions>),

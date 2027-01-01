@@ -7,6 +7,7 @@ mod canvas;
 #[cfg(feature = "raster")]
 mod check;
 mod checkpoint;
+mod comments;
 mod compare;
 #[cfg(feature = "raster")]
 mod crop;
@@ -31,6 +32,7 @@ pub mod xlsx;
 #[cfg(feature = "raster")]
 pub use check::*;
 pub use checkpoint::*;
+pub use comments::*;
 pub use compare::*;
 pub use docx::{DocxAgentDocument, attach_docx, open_docx};
 pub use dry_run::*;

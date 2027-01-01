@@ -55,7 +55,7 @@ export function fontEnvironmentForRegistrations(fonts: YrsResidentFontRegistrati
 
 /**
  * `prepared` extended by every requirement of `next` it does not cover, or null when it covers all.
- * A requirement covers one with its key only with the same scripts in the same order: they fix the chain.
+ * A requirement covers one with its key only with the same scripts and alternates in the same order: they fix the chain.
  * New characters alone count only when `covers` cannot place them in the fonts already registered;
  * it judges only the requirements that gained characters.
  */
@@ -70,7 +70,8 @@ export function uncoveredFontRequirements(prepared: readonly ResidentFontRequire
     const characters = fontRequirementCharacters(requirement);
     const knownCharacters = known ? fontRequirementCharacters(known) : [];
     const covered = new Set(knownCharacters);
-    const sameChain = !!known && (known.scripts ?? []).join() === (requirement.scripts ?? []).join();
+    const sameChain = !!known && (known.scripts ?? []).join() === (requirement.scripts ?? []).join() &&
+      (known.alternates ?? []).join() === (requirement.alternates ?? []).join();
     if (sameChain && characters.every(character => covered.has(character))) continue;
     const extended = known ? {
       ...requirement, characters: [...new Set([...knownCharacters, ...characters])].sort(),
