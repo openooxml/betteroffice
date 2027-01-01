@@ -164,7 +164,6 @@
       "cellSelectionRequired": "حدّد الخلايا أولًا.",
       "imageSelectionRequired": "حدّد صورة أولًا.",
       "unsupportedSelection": "غير متاح أثناء تحديد مخطط أو صورة.",
-      "imageTooLarge": "حجم الصورة أكبر من 8 ميغابايت.",
       "imageUnsupported": "لا يمكن إدراج هذه الصورة.",
       "multipleCellsRequired": "حدّد أكثر من خلية واحدة.",
       "multipleColumnsRequired": "حدّد أكثر من عمود واحد.",
