@@ -6,7 +6,7 @@ positioned glyphs and line-break decisions with no browser APIs in the loop.
 - `font_store`: registry over raw font **bytes**, never font names, with
   `head`/`hhea`/`OS/2` metrics, cmap lookup, advance widths, and an ordered
   fallback-chain resolver
-- `shape`: OpenType shaping through rustybuzz, returning cluster-mapped glyphs
+- `shape`: OpenType shaping through harfrust, returning cluster-mapped glyphs
   with advances and offsets scaled to the requested size
 - `line_break`: UAX-14 break opportunities, surrogate-safe and CJK-aware
 - `bidi`: paragraph-level Unicode Bidirectional Algorithm runs
