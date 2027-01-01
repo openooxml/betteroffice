@@ -6,8 +6,8 @@ use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{
     EditCtx, EditHistory, EditOperation, EditRequest, EditSource, EditStep, EditingDoc,
-    FormatPolicy, ListKind, ParaAttrDelta, ParaSelector, Position, RawOp, SimpleFormat, StoryRange,
-    TabStop, UndoSession, seed_from_docx,
+    FormatPolicy, ListKind, MergeDirection, ParaAttrDelta, ParaSelector, Position, RawOp,
+    SimpleFormat, StoryRange, TabStop, UndoSession, seed_from_docx,
 };
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 use serde_json::Value;
@@ -729,6 +729,49 @@ fn delete_paragraph_keeps_section_break() {
     ));
 }
 
+fn delete_whole(doc: &EditingDoc, para_id: &str) {
+    let request = EditRequest {
+        expect_version: doc.version(),
+        source: EditSource::Agent,
+        history: EditHistory::None,
+        steps: vec![EditStep::new(EditOperation::DeleteParagraphs {
+            story: "body".into(),
+            first_para_id: para_id.into(),
+            last_para_id: para_id.into(),
+        })],
+    };
+    doc.apply_edits(&request, &UndoSession::new())
+        .unwrap()
+        .unwrap();
+}
+
+/// A line that took the mark of the one behind it, and then goes as a whole, takes what both held.
+#[test]
+fn deleting_two_joined_lines_in_front_of_a_section_end_leaves_that_line() {
+    let hidden = r#"<w14:conflictIns w:id="5"><w:r><w:t>Hidden</w:t></w:r></w14:conflictIns>"#;
+    let [first, ahead, gone] = [
+        ("1", run("First")),
+        ("2", run("Ahead")),
+        ("3", hidden.to_owned()),
+    ]
+    .map(|(id, line)| paragraph(&format!("1000000{id}"), &line));
+    let end = r#"<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>"#;
+    let last = paragraph("10000004", &format!("{end}{}", run("End")));
+    let rest = paragraph("10000005", &run("Rest"));
+    let source = package(
+        &format!("{first}{ahead}{gone}{last}{rest}<w:sectPr/>"),
+        false,
+        &[],
+    );
+    let doc = open(&source);
+    doc.merge_paragraphs(&EditCtx::local("", ""), "10000002", MergeDirection::Forward)
+        .unwrap();
+    delete_whole(&doc, "10000002");
+    let saved = doc.save_docx().unwrap();
+    let expected = document_xml(&source).replace(&format!("{ahead}{gone}"), "");
+    assert_eq!(document_xml(&saved.bytes), expected);
+}
+
 /// A program deletes a line in front of the one that ends a section: that one stays as the file has
 /// it, whatever the other held.
 #[test]
@@ -758,19 +801,7 @@ fn deleting_the_line_in_front_of_a_section_end_leaves_that_line() {
             let body = format!("{first}{gone}{last}{rest}<w:sectPr/>");
             let source = package(&body, false, &[]);
             let doc = open(&source);
-            let request = EditRequest {
-                expect_version: doc.version(),
-                source: EditSource::Agent,
-                history: EditHistory::None,
-                steps: vec![EditStep::new(EditOperation::DeleteParagraphs {
-                    story: "body".into(),
-                    first_para_id: "10000002".into(),
-                    last_para_id: "10000002".into(),
-                })],
-            };
-            doc.apply_edits(&request, &UndoSession::new())
-                .unwrap()
-                .unwrap();
+            delete_whole(&doc, "10000002");
             if typed {
                 let at = Position::new("body", 6);
                 doc.insert_text(&EditCtx::local("", ""), at, "The ", FormatPolicy::Inherit)

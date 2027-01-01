@@ -160,9 +160,10 @@ pub(crate) struct Provenance {
     bytes: usize,
     overflowed: bool,
     outgoing: Option<Outgoing>,
-    /// The paragraphs this session deleted as a whole. One without words reads like one that was
-    /// joined with the next, and nothing in the document tells them apart.
-    deleted: BTreeSet<String>,
+    /// The paragraphs this session deleted as a whole, by the unit of their pilcrow. One without
+    /// words reads like one that was joined with the next, and nothing in the document tells them
+    /// apart.
+    deleted: BTreeMap<(u64, u32), String>,
 }
 
 #[derive(Clone)]
@@ -1706,7 +1707,7 @@ impl EditingDoc {
         }
     }
 
-    /// Keeps that the paragraphs from `from` to `to` were deleted as a whole.
+    /// Keeps that the paragraphs from `from` to `to` are deleted as a whole.
     pub(crate) fn mark_deleted_whole(
         &self,
         txn: &impl ReadTxn,
@@ -1714,22 +1715,27 @@ impl EditingDoc {
         from: u32,
         to: u32,
     ) {
-        let ranges = crate::op::para_bounds(story, txn);
-        let whole = ranges
+        let whole: Vec<_> = crate::op::para_bounds(story, txn)
             .into_iter()
-            .filter(|bounds| bounds.start >= from && bounds.pilcrow < to);
-        let mut proof = lock_provenance(&self.provenance);
-        proof.deleted.extend(whole.map(|bounds| bounds.para_id));
+            .filter(|bounds| bounds.start >= from && bounds.pilcrow < to)
+            .filter_map(|bounds| {
+                let UnitId(client, clock) = unit_id(story, txn, bounds.pilcrow)?;
+                Some(((client, clock), bounds.para_id))
+            })
+            .collect();
+        lock_provenance(&self.provenance).deleted.extend(whole);
     }
 
-    pub(crate) fn deleted_whole(&self, key: &str) -> bool {
-        lock_provenance(&self.provenance).deleted.contains(key)
+    /// Whether this session deleted the paragraph that the pilcrow `mark` closed as a whole.
+    pub(crate) fn deleted_whole(&self, mark: ID) -> bool {
+        let deleted = &lock_provenance(&self.provenance).deleted;
+        deleted.contains_key(&(mark.client.into(), mark.clock))
     }
 
     pub(crate) fn mark_provenance_key(&self, txn: &impl ReadTxn, key: &str) {
         if self.source_metadata().is_some() && generation(txn).is_some() {
             let mut proof = lock_provenance(&self.provenance);
-            proof.deleted.remove(key);
+            proof.deleted.retain(|_, deleted| deleted != key);
             proof.mark(key.to_owned());
         }
     }

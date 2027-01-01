@@ -5826,15 +5826,10 @@ impl EditingDoc {
                         let at = units.partition_point(|unit| unit.end < now.end);
                         let before = at.checked_sub(1).map(|before| units[before].end + 1);
                         let line = before.unwrap_or(0)..now.end;
+                        let first = OnceCell::new();
                         let went = |unit: &UnitState, undone: bool| {
-                            if unit
-                                .key
-                                .as_deref()
-                                .is_some_and(|key| self.deleted_whole(key))
-                            {
-                                return Some(Went::Away);
-                            }
-                            let first = first_unit(story, &line_ends(opened))?;
+                            let first = first.get_or_init(|| first_unit(story, &line_ends(opened)));
+                            let first = (*first)?;
                             let at = |clock| yrs::ID::new(first.client, clock);
                             let mark = first.clock.checked_add(unit.end)?;
                             let positions = positions
@@ -5843,6 +5838,9 @@ impl EditingDoc {
                                 || (undone && positions.stands(story, at(mark), true).is_some())
                             {
                                 return Some(Went::Ahead);
+                            }
+                            if self.deleted_whole(at(mark)) {
+                                return Some(Went::Away);
                             }
                             let width = inline_width(unit.segments.as_deref()?);
                             let start = at(mark.checked_sub(width)?);
@@ -5923,16 +5921,25 @@ impl EditingDoc {
                             !part.occurrences.iter().any(gives_id) && !loose_marks()
                         })
                     };
+                    // The document holds a break behind the words of a line in front of the next
+                    // one, so only the line's own source tells it.
+                    let breaks_behind = |ordinal: u32| {
+                        let next = || {
+                            let key = part.backed.get(&ordinal)?.first()?;
+                            let &(story, was) = seeded_units.get(key.as_str())?;
+                            let units = &seeded.get(story)?.units;
+                            let at = units.iter().position(|unit| unit.key == was.key)?;
+                            units.get(at + 1)?.segments.as_deref().map(shows_break)
+                        };
+                        source_paragraph(ordinal).is_none_or(holds_break) && next() == Some(true)
+                    };
                     // Why each such line cannot be written from the source of the one in front.
                     let mut refused = HashMap::new();
                     for (own, equal, front) in spliced
                         .changed
                         .iter()
                         .flat_map(|&ordinal| {
-                            // The document holds a break behind the words of a line in front of the
-                            // next one, so only the line's own source tells it.
-                            let front = front_of(ordinal)
-                                .filter(|_| !source_paragraph(ordinal).is_none_or(holds_break));
+                            let front = front_of(ordinal).filter(|_| !breaks_behind(ordinal));
                             let front = front.map(|front| (ordinal, None, Some(front)));
                             let (first, last) = match front {
                                 Some((.., Some(JoinedFront { first: true, .. }))) => (front, None),
@@ -6907,8 +6914,9 @@ struct JoinedFront<'u> {
 
 impl<'u> JoinedFront<'u> {
     /// Of the units of `opened` that `gone` names, that stood right in front of `was`, which closes
-    /// a section, and that `went` into `now`, the one with the most words left there, or the
-    /// nearest. Where none are left, the line has its settings, or it held what nothing else tells.
+    /// a section, and that `went` into `now`, the first one with words left there, else the first
+    /// one: a joined line is that one. Where no words are left, the line has its settings, or it
+    /// held what nothing else tells.
     fn find<'x>(
         opened: &'u [UnitState],
         was: &UnitState,
@@ -6934,12 +6942,6 @@ impl<'u> JoinedFront<'u> {
                 _ => "".chars(),
             })
         }
-        /// How far `all` holds `some` in order.
-        fn left(some: impl Iterator<Item = char>, all: impl Iterator<Item = char>) -> usize {
-            let mut some = some.peekable();
-            all.filter(|letter| some.next_if_eq(letter).is_some())
-                .count()
-        }
         let held = |ordinal: u32, unit: &UnitState| {
             let xml = source(ordinal)?;
             let field = docx_parse::serializer::holds_part_of_a_field(xml);
@@ -6963,33 +6965,37 @@ impl<'u> JoinedFront<'u> {
                 && !words(was).eq(words(now))
         };
         let at = opened.iter().position(|unit| unit.key == was.key)?;
-        let mut front: Option<(usize, u32, &UnitState)> = None;
+        let mut front: Option<(bool, u32, &UnitState)> = None;
         for unit in opened[..at].iter().rev() {
             let Some(ordinal) = unit.key.as_deref().and_then(&gone) else {
                 break;
             };
-            let here = match went(unit, false) {
+            let (here, words_left) = match went(unit, false) {
                 Some(Went::Ahead) => break,
-                Some(Went::Behind) => true,
-                Some(Went::Away) => false,
-                _ if leads(unit) || (same(unit, now) && !same(was, now)) => true,
-                None => false,
+                Some(Went::Behind) => (true, true),
+                Some(Went::Away) => (false, false),
+                _ if leads(unit) => (true, true),
+                _ if same(unit, now) && !same(was, now) => (true, false),
+                None => (false, false),
+                // A joined line has the settings of this one, until somebody changes them.
                 Some(Went::Untold) => {
-                    held(ordinal, unit)?.0 && went(unit, true) == Some(Went::Untold)
+                    let told = same(unit, now) || !same(was, now);
+                    let here =
+                        told && held(ordinal, unit)?.0 && went(unit, true) == Some(Went::Untold);
+                    (here, false)
                 }
             };
-            let like = left(words(unit), words(now)).max(left(words(now), words(unit)));
-            if here && front.is_none_or(|(most, ..)| like > most) {
-                front = Some((like, ordinal, unit));
+            if here && front.is_none_or(|(left, ..)| words_left || !left) {
+                front = Some((words_left, ordinal, unit));
             }
             if unit.has_blocks() {
                 break;
             }
         }
-        let (like, ordinal, unit) = front?;
+        let (words_left, ordinal, unit) = front?;
         let empty = || words(unit).next().is_none() && !was.inline;
         let (held, field) = held(ordinal, unit)?;
-        let first = like > 0 || held || empty();
+        let first = words_left || held || empty();
         let mut live = now.segments.clone()?;
         let crate::SegmentContent::Pilcrow(end) = &mut live.last_mut()?.content else {
             return None;

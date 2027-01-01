@@ -453,7 +453,8 @@ const inner = (xml: string) => [...xml.matchAll(/<w:p(?: [^>]*)?>(?:(?!<w:p[ >])
 
 for (const [name, [going, ahead]] of Object.entries(GOING)) for (const [act, go] of Object.entries(GOES)) for (const typed of [false, true]) for (const one of [true, false]) {
   (one ? test : shared)(`a line with ${name} ${act} leaves the last line of the section behind it${typed ? ', but for a letter typed there' : ''}, ${one ? 'alone' : 'with others'}`, async () => {
-    const held = `${SET.replace('Front', 'Second')}${HIDDEN.replace('Kept', 'Own')}`;
+    // What the editor does not show stays as long as nobody edits the line.
+    const held = SET.replace('Front', 'Second') + (typed ? '' : HIDDEN.replace('Kept', 'Own'));
     const opened = await JSZip.loadAsync(await source(`${ahead}${line(7, 'Two')}<w:p w14:paraId="10000005">${going}</w:p>`));
     const xml = (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), held);
     opened.file('word/document.xml', xml);
@@ -464,8 +465,14 @@ for (const [name, [going, ahead]] of Object.entries(GOING)) for (const [act, go]
       go(session);
       if (typed) session.insertText(at(6), 'x');
       const saved = inner(await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string'));
-      expect(saved).toContain(typed ? closing.replace('Second<', 'Secondx<') : closing);
       expect(saved).toHaveLength(inner(xml).length - 1);
+      const last = saved.find(line => line.includes('10000002'))!;
+      if (!going.includes('fldChar')) expect(last).toBe(typed ? closing.replace('Second<', 'Secondx<') : closing);
+      // Every line is written anew where a field goes.
+      expect(last).toContain(section(1300, 'rId7', 3));
+      expect(last).not.toContain('fldChar');
+      expect(last).toContain(typed ? '>Secondx<' : '>Second<');
+      if (ahead && !act.endsWith('whole')) expect(saved.find(line => line.includes('10000007'))).toContain('"end"');
     } finally { session.destroy(); }
   }, 30_000);
 }
@@ -508,7 +515,7 @@ for (const [name, root, front, last] of [
 
 for (const kind of ['page', 'column']) for (const [name, front] of [['an empty line', ''], ['a line with words', SET], ['a line with a link', `<w:hyperlink w:anchor="b">${text('Link')}</w:hyperlink>${text('tail')}`]] as const)
 for (const [place, closing] of [['behind', text('Second') + `<w:r><w:br w:type="${kind}"/></w:r>`], ['in front of', `<w:r><w:br w:type="${kind}"/></w:r>${text('Second')}`]] as const) for (const one of [true, false]) {
-  (one ? test : shared)(`a ${kind} break ${place} the words of a section's last line stays when ${name} is joined with it, ${one ? 'alone' : 'with others'}`, async () => {
+  (one ? test : shared)(`a section's last line with a ${kind} break ${place} its words keeps the section when ${name} is joined with it, ${one ? 'alone' : 'with others'}`, async () => {
     const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
     opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), closing));
     const session = one ? await alone() : await createYrsSession();
@@ -516,7 +523,9 @@ for (const [place, closing] of [['behind', text('Second') + `<w:r><w:br w:type="
       session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
       session.mergeParagraphs('body', '10000005');
       const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
-      expect(saved.split(`w:type="${kind}"`)).toHaveLength(2);
+      // A page break in front of the words goes with the join, as between any two lines.
+      expect(saved.split(`w:type="${kind}"`)).toHaveLength(kind === 'page' && place === 'in front of' ? 1 : 2);
+      if (front === SET) expect(saved).toContain('<w:rFonts w:ascii="Lato" w:eastAsiaTheme="minorHAnsi"/>');
       expect(saved).toContain(section(1300, 'rId7', 3));
       expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front.replaceAll(/<[^>]*>/g, '')}SecondThirdFourth`);
     } finally { session.destroy(); }

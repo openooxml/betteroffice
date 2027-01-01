@@ -223,7 +223,8 @@ fn properties(tags: &[Tag<'_>]) -> Option<Option<usize>> {
 }
 
 /// Whether the paragraph `xml` holds anything besides its properties that is not told where the
-/// document shows nothing. Empty runs, bookmarks and the marks of a spelling check are no such thing.
+/// document shows nothing. Empty runs, breaks, bookmarks and the marks of a spelling check are no
+/// such thing.
 pub fn holds_content(xml: &str) -> bool {
     let Some(tags) = tags(xml).filter(|tags| !tags.is_empty()) else {
         return true;
@@ -249,6 +250,7 @@ pub fn holds_content(xml: &str) -> bool {
                 None => return true,
             },
             "w:r"
+            | "w:br"
             | "w:proofErr"
             | "w:lastRenderedPageBreak"
             | "w:bookmarkStart"
@@ -952,6 +954,7 @@ mod tests {
                 "<w:p><w:bookmarkStart/><w:r><w:t/></w:r><w:bookmarkEnd/></w:p>",
                 false,
             ),
+            ("<w:p><w:r><w:br w:type='page'/></w:r></w:p>", false),
             ("<w:p><w:r><w:t>x</w:t></w:r></w:p>", true),
             ("<w:p><w:pPr><w:jc/></w:pPr><x:y/></w:p>", true),
         ] {
