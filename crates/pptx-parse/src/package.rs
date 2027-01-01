@@ -417,7 +417,11 @@ fn parse_package_comments(
     budget: &mut ParseBudget<'_>,
 ) -> Result<PackageComments, PptxError> {
     let mut found: Vec<(CommentFlavor, String, String)> = Vec::new();
+    let mut read = HashSet::new();
     for reference in &presentation.slides {
+        if !read.insert(reference.part_path.as_str()) {
+            continue;
+        }
         let slide_relationships = relationships
             .get(&reference.part_path)
             .map(Vec::as_slice)
