@@ -888,6 +888,8 @@
     "deleteFootnote": "Supprimer la note de bas de page",
     "paragraphStyle": "Style de paragraphe",
     "fontFamily": "Police",
+    "insertShape": "Insérer une forme",
+    "setShape": "Modifier la forme",
     "imageWrap": "Habillage du texte",
     "editingMode": "Mode d’édition",
     "review": "Révision",

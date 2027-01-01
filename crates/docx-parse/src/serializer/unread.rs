@@ -236,6 +236,7 @@ pub(super) fn keep(
     let fields = crate::xml::reads_fields_in_changes();
     let passages = beside_passages(source, &occurrences, &part.stayed);
     let lines: Vec<_> = (part.stayed.iter())
+        .filter(|stayed| !stayed.markers_only)
         .filter(|stayed| !kept.contains_key(&stayed.ordinal))
         .filter_map(|stayed| Some((paragraph(stayed.ordinal)?, stayed)))
         .filter(|(line, _)| given_back_in(line, fields))
@@ -350,6 +351,7 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
         stands.extend(own.filter_map(|(at, id)| Some((at, span_of(id).filter(free)?))));
         let fields = crate::xml::reads_fields_in_changes();
         let lines = (edited.stayed.iter())
+            .filter(|stayed| !stayed.markers_only)
             .filter_map(|stayed| Some((paragraph(stayed.ordinal)?, stayed)))
             .filter(|(line, _)| given_back_in(line, fields));
         stayed.extend(lines);

@@ -46,7 +46,7 @@
     "compare": [{ "author": "Ann Lee" }, { "author": "Ann Lee", "note": "What the version of Friday changes" }],
     "outline": [{}, { "sheet": "Budget", "offset": 0, "limit": 50 }],
     "grep": [{ "query": "Rent" }, { "query": "Total", "caseSensitive": true, "wholeWord": true, "limit": 10 }],
-    "read": [{}, { "start": 0, "length": 200 }],
+    "read": [{}, { "start": 0, "length": 200, "field": "formula" }],
     "readFrom": [{ "maxChars": 2000 }, { "from": { "sheet": "Budget", "range": "A2" }, "to": { "sheet": "Budget", "range": "B4" }, "maxChars": 2000 }],
     "check": [{}, { "anchors": [{ "sheet": "Budget", "range": "A1:B4" }], "options": { "minFontPt": 8, "boundsTolerancePt": 1, "titleOverlapPt": 2 } }],
     "renderAround": [{ "anchor": { "sheet": "Budget", "range": "B2" } }, { "anchor": { "sheet": "Budget", "range": "A1:B4" }, "margin": { "rows": 2, "cols": 1 }, "scale": 2, "maxWidth": 1200 }],

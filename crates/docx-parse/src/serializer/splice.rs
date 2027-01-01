@@ -2741,9 +2741,11 @@ fn run_comment_markers(run: &Run, keys: &mut CommentKeys) {
 }
 
 fn shape_comment_markers(shape: &Shape, keys: &mut CommentKeys) {
+    let kept = super::shape_edit::kept_source(shape);
     for xml in [&shape.drawing_xml, &shape.drawing_run_xml]
         .into_iter()
-        .flatten()
+        .filter_map(|xml| xml.as_deref())
+        .chain(kept)
     {
         xml_comment_markers(xml, keys);
     }

@@ -1971,6 +1971,7 @@
    "examples": [
     {},
     {
+     "field": "formula",
      "length": 200,
      "start": 0
     }
@@ -1978,6 +1979,14 @@
    "schema": {
     "additionalProperties": false,
     "properties": {
+     "field": {
+      "enum": [
+       "displayText",
+       "formula",
+       "value"
+      ],
+      "type": "string"
+     },
      "length": {
       "minimum": 0,
       "type": [
@@ -2313,5 +2322,5 @@
    }
   }
  },
- "version": "c4562075c1ae1ab7"
+ "version": "9451381f81c7d7f9"
 }

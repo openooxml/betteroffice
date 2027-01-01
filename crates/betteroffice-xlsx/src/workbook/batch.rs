@@ -1773,7 +1773,7 @@ fn fold_case(text: &str) -> (String, Vec<(usize, usize)>) {
     let mut bounds = Vec::with_capacity(text.len() + 1);
     for (at, ch) in text.char_indices() {
         bounds.push((folded.len(), at));
-        folded.extend(ch.to_lowercase());
+        folded.extend(super::caseless(ch));
     }
     bounds.push((folded.len(), text.len()));
     (folded, bounds)

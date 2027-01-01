@@ -888,6 +888,8 @@
     "deleteFootnote": "Usuń przypis dolny",
     "paragraphStyle": "Styl akapitu",
     "fontFamily": "Czcionka",
+    "insertShape": "Wstaw kształt",
+    "setShape": "Zmień kształt",
     "imageWrap": "Zawijanie tekstu",
     "editingMode": "Tryb edycji",
     "review": "Recenzja",

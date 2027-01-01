@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use betteroffice_pptx::{Presentation, Proposal as EngineProposal, ProposalRequest};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -5,10 +7,22 @@ use super::PptxAgentPresentation;
 use crate::Result;
 use crate::proposals::{MAX_PROPOSALS, closed, limit, validate};
 
-pub use crate::proposals::{AcceptResult, ProposalStatus, ProposalSummary, RejectResult};
+pub use crate::proposals::{ProposalStatus, ProposalSummary, RejectResult};
 pub use betteroffice_pptx::{ProposalChangeKind, ProposalEdit};
 
 pub type Proposal = crate::proposals::Proposal<ProposalChange>;
+pub type AcceptResult = crate::proposals::AcceptResult<Receipt>;
+
+/// What accepting a proposal changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    /// False when the deck was already as proposed.
+    pub applied: bool,
+    /// Of the deck since.
+    pub version: String,
+    pub changed_slides: usize,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -88,6 +102,7 @@ impl PptxAgentPresentation {
         } = request;
         validate(&author, note.as_deref(), edits.len())?;
         let deck = &self.presentation;
+        let version = deck.version().to_string();
         let live = deck.proposals()?;
         if live.len() >= MAX_PROPOSALS {
             return Err(limit());
@@ -103,7 +118,9 @@ impl PptxAgentPresentation {
             deck.reject_proposal(&id);
         })?;
         self.proposals.forget(|older| *older == id);
-        Ok(self.proposals.insert(slot, author, note, changes, id))
+        Ok(self
+            .proposals
+            .insert(slot, author, note, version, changes, id))
     }
 
     pub fn list_proposals(&self) -> Result<Vec<ProposalSummary>> {
@@ -117,6 +134,7 @@ impl PptxAgentPresentation {
                 if summary.status == ProposalStatus::Pending {
                     let engine = live.iter().find(|p| p.id == held.data)?;
                     summary.stale_refs.clone_from(&engine.stale_targets);
+                    summary.stale = !summary.stale_refs.is_empty();
                 }
                 Some(summary)
             })
@@ -128,7 +146,8 @@ impl PptxAgentPresentation {
         let mut value = held.value.clone();
         if value.status == ProposalStatus::Pending {
             value.stale_refs = self.live(&held.data)?.stale_targets;
-            if value.stale_refs.is_empty() {
+            value.stale = !value.stale_refs.is_empty();
+            if !value.stale {
                 let preview = self.presentation.preview_proposal(&held.data)?;
                 value.changes = changes(&self.presentation, preview.proposal)?;
             }
@@ -146,15 +165,14 @@ impl PptxAgentPresentation {
 
     pub fn accept(&mut self, id: &str) -> Result<AcceptResult> {
         self.accept_by(id, |deck, engine| {
-            deck.accept_proposal(engine, false)?;
-            Ok(())
+            Ok(deck.accept_proposal(engine, false)?.applied)
         })
     }
 
     pub(super) fn accept_by(
         &mut self,
         id: &str,
-        apply: impl FnOnce(&Presentation, &str) -> Result<()>,
+        apply: impl FnOnce(&Presentation, &str) -> Result<bool>,
     ) -> Result<AcceptResult> {
         let value = self.review(id)?.fresh()?;
         let outcome = |change: &ProposalChange| {
@@ -167,8 +185,15 @@ impl PptxAgentPresentation {
             change
         };
         let deck = &self.presentation;
-        self.proposals
-            .accept(value, outcome, |engine| apply(deck, engine))
+        let slides = value.changes.iter().map(|change| &change.slide_id);
+        let changed_slides = slides.collect::<HashSet<_>>().len();
+        self.proposals.accept(value, outcome, |engine| {
+            Ok(Receipt {
+                applied: apply(deck, engine)?,
+                version: deck.version().to_string(),
+                changed_slides,
+            })
+        })
     }
 
     pub fn reject(&mut self, id: &str) -> Result<RejectResult> {

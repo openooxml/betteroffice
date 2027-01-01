@@ -132,6 +132,7 @@ pub struct OpenOptions {
 pub struct FontManager {
     provider: Option<Arc<dyn FontProvider>>,
     packs: Option<Vec<FontPack>>,
+    asks_application: bool,
 }
 
 impl FontManager {
@@ -144,13 +145,18 @@ impl FontManager {
             return Ok(Self {
                 provider: Some(Arc::new(bundled)),
                 packs: Some(options.packs.clone()),
+                asks_application: false,
             });
         }
         let provider = source.provider()?;
         let packs = provider
             .as_ref()
             .and_then(|provider| provider.bundled_packs());
-        Ok(Self { provider, packs })
+        Ok(Self {
+            provider,
+            packs,
+            asks_application: matches!(source, FontSource::Provider(_)),
+        })
     }
 
     pub fn resolve(
@@ -217,6 +223,12 @@ impl FontManager {
             push(last);
         }
         (faces, glyph)
+    }
+
+    /// Whether an application's own source is asked, whose answers may change at any time.
+    #[doc(hidden)]
+    pub fn asks_application(&self) -> bool {
+        self.asks_application
     }
 
     /// Whether [`Self::resolve`] puts a face of `family` itself first, ahead of

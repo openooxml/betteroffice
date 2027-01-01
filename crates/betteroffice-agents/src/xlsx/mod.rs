@@ -40,6 +40,7 @@ pub struct XlsxAgentWorkbook {
     catalog: Mutex<SheetCatalog>,
     checkpoints: Checkpoints<checkpoint::State>,
     comments: Mutex<Option<comments::Held>>,
+    listed: Mutex<proposals::Listed>,
     /// How many IDs of comments were given.
     made: u64,
     notes: Vec<attribution::Note>,
@@ -60,6 +61,7 @@ pub fn attach_xlsx(workbook: Workbook) -> XlsxAgentWorkbook {
         catalog: Mutex::new(SheetCatalog::new(&workbook)),
         checkpoints: Default::default(),
         comments: Default::default(),
+        listed: Default::default(),
         made: 0,
         notes: Vec::new(),
         proposals: Default::default(),
@@ -178,6 +180,7 @@ impl XlsxAgentWorkbook {
     }
 
     pub fn workbook_mut(&mut self) -> &mut Workbook {
+        self.listed = Default::default();
         self.comments = Default::default();
         &mut self.workbook
     }

@@ -8,7 +8,7 @@ use std::ops::Range;
 use crate::paragraph_identity::{attribute, paragraph_occurrences, tags, unescaped};
 
 use super::context::RecordedParagraphs;
-use super::paragraph_ids::{S13SplicedPart, S13StayedUnits};
+use super::paragraph_ids::{S13SplicedPart, S13StayedUnits, S13WrittenParagraph};
 use super::splice::{POSITIONED, paragraph_span};
 
 mod by_letter;
@@ -32,6 +32,15 @@ pub(crate) fn has_markers(xml: &str) -> bool {
 enum Slot {
     Written(u32),
     Inserted(usize),
+}
+
+impl Slot {
+    fn paragraph(self) -> S13WrittenParagraph {
+        match self {
+            Self::Written(ordinal) => S13WrittenParagraph::Source(ordinal),
+            Self::Inserted(index) => S13WrittenParagraph::Inserted(index as u32),
+        }
+    }
 }
 
 pub(crate) fn token_prefix(source: &str) -> String {
@@ -207,6 +216,10 @@ fn placements(
                 }
                 patched.extend(marked.patch.map(|xml| (*ordinal, xml)));
             }
+        } else if let ([source], Some(stayed)) = (&sources[ordinal][..], stayed.get(ordinal)) {
+            let lines = positions.iter().map(|&at| slots[at].paragraph());
+            let lines: Vec<_> = lines.zip(written).collect();
+            carried = by_letter::split(source, &lines, &carried, stayed).unwrap_or(carried);
         }
         for (position, carried) in positions.iter().zip(carried) {
             if let Some(carried) = carried {

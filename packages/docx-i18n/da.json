@@ -888,6 +888,8 @@
     "deleteFootnote": "Fjern fodnote",
     "paragraphStyle": "Afsnitstypografi",
     "fontFamily": "Skrifttype",
+    "insertShape": "Indsæt figur",
+    "setShape": "Rediger figur",
     "imageWrap": "Tekstombrydning",
     "editingMode": "Redigeringstilstand",
     "review": "Gennemse",
