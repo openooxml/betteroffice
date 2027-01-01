@@ -66,7 +66,7 @@ struct CaptureClock {
 
 #[cfg(test)]
 thread_local! {
-    static LINE_ENDS_READ: Cell<usize> = const { Cell::new(0) };
+    static LINE_ENDS_FOUND: Cell<usize> = const { Cell::new(0) };
 }
 
 struct CaptureClockState {
@@ -129,7 +129,7 @@ impl CaptureClock {
             }
         }
         #[cfg(test)]
-        LINE_ENDS_READ.with(|read| read.set(read.get() + taken.len()));
+        LINE_ENDS_FOUND.with(|found| found.set(found.get() + taken.len()));
         state.takes_rewritten = own && !taken.is_empty();
         for end in taken {
             state.rewritten.remove(&end);
@@ -428,7 +428,6 @@ impl DocUndoManager {
     }
 
     fn pop(&mut self, undoing: bool) -> bool {
-        self.clock.forget_line_ends();
         lock(&self.changed_stories).clear();
         let tables = Arc::new(Mutex::new(Vec::new()));
         let restored_stories = Arc::new(Mutex::new(HashSet::new()));
@@ -512,6 +511,7 @@ impl DocUndoManager {
         };
         drop((restored, popped, provenance));
         if applied {
+            self.clock.forget_line_ends();
             let mut txn = self.doc.transact_mut_with("system");
             update.restore(&mut txn, undoing);
             let removed = txn
@@ -1381,6 +1381,25 @@ mod tests {
     }
 
     #[test]
+    fn a_redo_with_nothing_to_redo_forgets_no_rewritten_line_end() {
+        for across in [false, true] {
+            let (doc, undo, now) = headings();
+            if across {
+                let range = StoryRange::new(BODY, 3, 8);
+                doc.delete_range(&EditCtx::local("", ""), range).unwrap();
+                now.fetch_add(33, Ordering::Relaxed);
+            } else {
+                join(&doc, 0, &now);
+            }
+            let once = lines(&doc);
+            assert!(!undo.redo());
+            join(&doc, 0, &now);
+            assert!(undo.undo());
+            assert_eq!(lines(&doc), once);
+        }
+    }
+
+    #[test]
     fn a_line_end_taken_right_behind_its_new_alignment_comes_back_with_the_old_one() {
         let (doc, undo, now) = headings();
         let opened = lines(&doc);
@@ -1417,24 +1436,24 @@ mod tests {
     }
 
     #[test]
-    fn letters_behind_many_rewritten_line_ends_read_none_of_them() {
+    fn letters_behind_many_rewritten_line_ends_find_none_of_them() {
         for mode in [UndoCaptureMode::Auto, UndoCaptureMode::Manual] {
             let (doc, undo, now) = headings();
             undo.set_capture_mode(mode);
             let all = StoryRange::new(BODY, 0, doc.story_len(BODY).unwrap() - 1);
             align(&doc, ParaSelector::Range(all), &now);
-            LINE_ENDS_READ.set(0);
+            LINE_ENDS_FOUND.set(0);
             for _ in 0..20 {
                 append(&doc, BODY, "x");
                 now.fetch_add(33, Ordering::Relaxed);
             }
-            assert_eq!(LINE_ENDS_READ.get(), 0);
+            assert_eq!(LINE_ENDS_FOUND.get(), 0);
             assert_eq!(undo.undo_steps(), 1);
         }
     }
 
     #[test]
-    fn letters_ahead_of_a_bookmark_read_no_rewritten_line_end() {
+    fn letters_ahead_of_a_bookmark_find_no_rewritten_line_end() {
         let body = r#"<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>ab</w:t></w:r><w:bookmarkStart w:id="1" w:name="mark"/><w:r><w:t>cd</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>"#;
         let doc = EditingDoc::new(100);
         crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(body).bytes()).unwrap();
@@ -1442,14 +1461,14 @@ mod tests {
         undo.track(&doc);
         let all = StoryRange::new(BODY, 0, doc.story_len(BODY).unwrap() - 1);
         align(&doc, ParaSelector::Range(all), &now);
-        LINE_ENDS_READ.set(0);
+        LINE_ENDS_FOUND.set(0);
         for _ in 0..20 {
             let ctx = EditCtx::local("", "");
             doc.insert_text(&ctx, Position::new(BODY, 8), "x", FormatPolicy::Plain)
                 .unwrap();
             now.fetch_add(33, Ordering::Relaxed);
         }
-        assert_eq!(LINE_ENDS_READ.get(), 0);
+        assert_eq!(LINE_ENDS_FOUND.get(), 0);
         assert_eq!(undo.undo_steps(), 1);
     }
 
@@ -1459,16 +1478,21 @@ mod tests {
         undo.set_capture_mode(UndoCaptureMode::Manual);
         let all = StoryRange::new(BODY, 0, doc.story_len(BODY).unwrap() - 1);
         align(&doc, ParaSelector::Range(all), &now);
+        {
+            let manager = undo.manager.borrow();
+            let state = manager.as_ref().unwrap().clock.state.lock().unwrap();
+            assert!(state.rewritten.is_empty() && state.rewriting.is_empty());
+        }
         let other = EditingDoc::new(300);
         other
             .apply_update_v1(&doc.encode_state_as_update_v1())
             .unwrap();
-        LINE_ENDS_READ.set(0);
+        LINE_ENDS_FOUND.set(0);
         join(&other, 0, &now);
         doc.apply_update_v1(&other.encode_state_as_update_v1())
             .unwrap();
         assert_eq!(doc.paragraphs(BODY).unwrap().len(), 3);
-        assert_eq!(LINE_ENDS_READ.get(), 0);
+        assert_eq!(LINE_ENDS_FOUND.get(), 0);
     }
 
     #[test]

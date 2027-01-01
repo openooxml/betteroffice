@@ -138,7 +138,7 @@ test('somebody else changes the document between two presses', async () => {
       second.applyUpdate(arm.engine.encodeStateAsUpdate(second.encodeStateVector()));
       arm.engine.applyUpdate(second.encodeStateAsUpdate(arm.engine.encodeStateVector()));
     };
-    execute(arm, command(arm, 'deleteForward', { selection: selection(first.paraId, 5) }, { inputTime: 1_000 }));
+    expect(execute(arm, command(arm, 'deleteForward', { selection: selection(first.paraId, 5) }, { inputTime: 1_000 })).status).toBe('applied');
     exchange();
     const at = { story: 'body', paraId: second.paragraphs('body')[0]!.paraId, offset: 0 };
     if (theirs.startsWith('a letter')) second.insertText(at, 'z');
@@ -146,7 +146,7 @@ test('somebody else changes the document between two presses', async () => {
     else second.mergeParagraphs('body', at.paraId);
     exchange();
     const line = arm.engine.paragraphs('body')[0]!;
-    execute(arm, command(arm, 'deleteForward', { selection: selection(line.paraId, line.text.length) }, { inputTime: 1_033 }));
+    expect(execute(arm, command(arm, 'deleteForward', { selection: selection(line.paraId, line.text.length) }, { inputTime: 1_033 })).status).toBe('applied');
     const seen = [];
     for (let step = 0; step < 4; step += 1) {
       exchange();
