@@ -114,6 +114,38 @@ test('shell snapshots retain paint-only frames while full subscribers see every 
   refresh.mockRestore();
 });
 
+test('the caret a click shows before its answer reaches the page and leaves the shell and its commands alone', () => {
+  const { controller, present } = shellFixture();
+  const shell = controller.getShellSnapshot();
+  const shellListener = mock(() => {});
+  const removeShell = controller.subscribeShell(shellListener);
+  const refresh = spyOn(controller.commands, 'refresh');
+  const caret = { source: 'click' as const, throughSeq: 1, pageIndex: 0, rect: { x: 1, y: 2, width: 1, height: 12 } };
+  for (const provisionalCaret of [caret, { ...caret, throughSeq: 2 }, null]) {
+    present({ ...controller.getSnapshot().view!, provisionalCaret });
+    expect(controller.getSnapshot().view!.provisionalCaret).toBe(provisionalCaret);
+  }
+  expect(controller.getShellSnapshot()).toBe(shell);
+  expect(shellListener).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+  present({ ...controller.getSnapshot().view!, throughSeq: 1 });
+  expect(shellListener).toHaveBeenCalledTimes(1);
+  removeShell();
+  refresh.mockRestore();
+});
+
+test('a click that its worker never answers leaves the commands evaluated anew by the worker that follows', () => {
+  const { controller, present } = shellFixture();
+  const refresh = spyOn(controller.commands, 'refresh');
+  const view = controller.getSnapshot().view!;
+  present({ ...view, provisionalCaret: { source: 'click', throughSeq: 1, pageIndex: 0, rect: { x: 1, y: 2, width: 1, height: 12 } } });
+  expect(refresh).not.toHaveBeenCalled();
+  present({ ...view, provisionalCaret: null, identity: { ...view.identity, incarnation: view.identity.incarnation + 1 } });
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(controller.getShellSnapshot().view!.identity.incarnation).toBe(view.identity.incarnation + 1);
+  refresh.mockRestore();
+});
+
 const shellChanges: [string, (view: PeerlessViewSnapshot) => void][] = [
   ['identity session', view => { view.identity.session = 'replacement'; }],
   ['identity incarnation', view => { view.identity.incarnation++; }],
@@ -125,7 +157,6 @@ const shellChanges: [string, (view: PeerlessViewSnapshot) => void][] = [
   ['workerSelection', view => { view.workerSelection = { anchor: { story: 'body', paraId: 'p', offset: 0 }, focus: { story: 'body', paraId: 'p', offset: 1 } }; }],
   ['anchors', view => { view.anchors = { anchor: Uint8Array.of(1), focus: Uint8Array.of(2) }; }],
   ['editState', view => { view.editState!.canUndo = false; }],
-  ['provisionalCaret', view => { view.provisionalCaret = { source: 'click', throughSeq: 1, pageIndex: 0, rect: { x: 1, y: 2, width: 1, height: 12 } }; }],
   ['geometry', view => { view.geometry = null; }],
   ['documentVersion', view => { view.geometry!.documentVersion = '1'; }],
   ['geometry identity', view => { view.geometry!.identity = { ...view.identity, epoch: 2 }; }],
