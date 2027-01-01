@@ -31,16 +31,18 @@ beforeAll(async () => {
   await preloadOpcWasm(new Uint8Array(readFileSync(resolve(import.meta.dir, '../wasm/generated/opc/ooxml_opc_bg.wasm'))));
 }, 30_000);
 
-describe('the closing section of a body that an edit of its last paragraph writes whole', () => {
+describe('the closing section of a body that is written whole', () => {
   for (const [name, properties] of [
     ['empty', '<w:sectPr/>'],
     ['with elements the model does not hold', `<w:sectPr>${SECTION.slice(10, -11)}<w:formProt w:val="0"/></w:sectPr>`],
     ['that the model holds', SECTION],
   ] as const) it(`is kept ${name}`, async () => {
-    const last = `<w:p w14:paraId="1A2B3C01">${text('Seed ')}<w:del w:id="9" w:author="Grace" w:date="2025-03-04T05:06:07Z"><w:r><w:delText>left</w:delText></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:delText>right</w:delText></w:r></w:del></w:p>`;
+    // A comment with a `<` in it is not told from an element: a body with one is not written line by line.
+    const unknown = '<!-- a < b -->';
+    const last = `<w:p w14:paraId="1A2B3C01">${text('Seed ')}</w:p>`;
     const session = await createYrsSession({ clientId: 7 });
     try {
-      session.openDocx(docx(`<w:p w14:paraId="1A2B3C02"><w:proofErr w:type="spellStart"/>${text('Other')}</w:p>${last}`, properties), true);
+      session.openDocx(docx(`<w:p w14:paraId="1A2B3C02"><w:proofErr w:type="spellStart"/>${text('Other')}</w:p>${unknown}${last}`, properties), true);
       const { paraId } = session.paragraphs('body')[1]!;
       session.insertText({ story: 'body', paraId, offset: 0 }, 'Z');
       const { bytes, structureDropped } = await saveYrsDocx(session, { updateModifiedDate: false });

@@ -907,6 +907,7 @@
       "documentLoading": "ドキュメントを読み込んでいます。",
       "noDocument": "ドキュメントが開かれていません。",
       "readOnly": "このドキュメントは読み取り専用です。",
+      "lockedContent": "ドキュメントのこの部分はロックされています。",
       "viewingMode": "変更するには編集モードまたは提案モードに切り替えてください。",
       "suggestingUnsupported": "この変更は提案として記録できません。",
       "selectionRequired": "ドキュメント内にカーソルを先に置いてください。",

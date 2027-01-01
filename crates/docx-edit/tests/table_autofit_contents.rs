@@ -292,6 +292,10 @@ fn indented(indent: &str, text: &str) -> String {
     ))
 }
 
+fn turned(cell: &str, direction: &str) -> String {
+    cell.replacen("</w:tcPr>", &format!("{direction}</w:tcPr>"), 1)
+}
+
 fn row_with(properties: &str, cells: &[String]) -> String {
     format!(
         "<w:tr><w:trPr>{properties}</w:trPr>{}</w:tr>",
@@ -395,6 +399,23 @@ fn fitting_twice_is_the_same_as_fitting_once() {
                     row(&[cell("<w:vMerge/>", ""), cell("", &long)]),
                 ],
             ),
+            (
+                "rotated, nested",
+                vec![row(&[
+                    turned(&nested(auto, "Alpha beta gamma delta"), down),
+                    short(),
+                ])],
+            ),
+            (
+                "rotated, nested, exact height",
+                vec![row_with(
+                    &height("exact"),
+                    &[
+                        turned(&nested(auto, "Alpha beta gamma delta"), down),
+                        short(),
+                    ],
+                )],
+            ),
             ("nested", vec![row(&[nested(auto, "A"), short()])]),
             (
                 "nested, wrapped",
@@ -463,6 +484,47 @@ fn a_column_grows_until_its_nested_table_fits_on_one_line() {
     open.fit(&first());
     assert_eq!(lines(&nested(&open), 0, 0), 1);
     assert!(columns(&open.measured()).iter().sum::<f64>() < TEXT_WIDTH);
+}
+
+#[test]
+fn a_turned_cell_takes_the_width_of_its_lines() {
+    for direction in ["btLr", "tbRl"] {
+        let direction = format!(r#"<w:textDirection w:val="{direction}"/>"#);
+        let text = "Alpha beta gamma delta";
+        let fitted = |properties: &str| {
+            let rows = [row(&[cell(properties, text), cell("", text)])];
+            let open = Open::new(&table(&format!("{WIDTH}{BORDERS}{MARGINS}"), &rows));
+            open.fit(&first());
+            columns(&open.measured())
+        };
+        let (upright, turned) = (fitted(""), fitted(&direction));
+        assert!(turned[0] < upright[0] / 3.0, "{turned:?} {upright:?}");
+        assert!(
+            (turned[1] - upright[1]).abs() < 1.5,
+            "{turned:?} {upright:?}"
+        );
+    }
+}
+
+#[test]
+fn a_table_in_a_turned_cell_is_fitted_along_the_height_of_the_row() {
+    let down = r#"<w:textDirection w:val="btLr"/>"#;
+    let style = format!("{WIDTH}{BORDERS}{MARGINS}");
+    let text = "Alpha beta gamma delta epsilon zeta";
+    let inner = table(&style, &[row(&[cell("", text), cell("", "B")])]);
+    let fitted = |properties: &str| {
+        let cells = [turned(&holding(&inner), down), cell("", "Out")];
+        let open = Open::new(&table(&style, &[row_with(properties, &cells)]));
+        open.fit(&TableLocator::new("body:t0:r0c0", 0));
+        let nested = open.measured()["rows"][0]["cells"][0]["blocks"][0].clone();
+        (columns(&nested).iter().sum::<f64>(), lines(&nested, 0, 0))
+    };
+    let (width, lines) = fitted("");
+    assert!(width > 200.0 && width < TEXT_WIDTH, "{width}");
+    assert_eq!(lines, 1);
+    let (width, lines) = fitted(r#"<w:trHeight w:val="2400" w:hRule="exact"/>"#);
+    assert!(width <= 160.5, "{width}");
+    assert!(lines > 1);
 }
 
 #[test]

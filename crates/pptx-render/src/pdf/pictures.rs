@@ -22,6 +22,11 @@ pub trait SlidePictures {
 
     fn is_svg(&self, bytes: &[u8]) -> bool;
 
+    /// A picture the writer takes as it is, or a smaller one where it is too large for it.
+    fn encoded(&mut self, bytes: &[u8]) -> ImageSource {
+        ImageSource::Encoded(bytes.into())
+    }
+
     fn picture(
         &mut self,
         primitive: &Primitive,
@@ -315,7 +320,7 @@ impl SlidePaint<'_> {
                 let left = MAX_DECK_IMAGE_BYTES - self.builder.pictures.retained;
                 pictures.picture(primitive, &bytes, effects, self.fonts, left)?
             } else {
-                ImageSource::Encoded(bytes.as_ref().into())
+                pictures.encoded(&bytes)
             };
             let id = self.register_picture(source)?;
             if let Some(turn) = QuarterTurn::read(&bytes) {

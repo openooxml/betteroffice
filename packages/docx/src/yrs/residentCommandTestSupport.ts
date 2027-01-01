@@ -199,9 +199,12 @@ export function context(arm: CommandArm, intent: DocxCommandEnvelope, predecesso
 
 export function execute(arm: CommandArm, intent: DocxCommandEnvelope, predecessorSelection?: DocxCommandSelection | null): DocxCommandApplyResult {
   const ctx = context(arm, intent, predecessorSelection);
+  const content = () => [arm.engine.proposalEngine?.version(), arm.engine.encodeStateVector?.()];
+  const before = content();
   const checked = preflightDocxCommand(arm.engine, arm.state, intent, ctx);
-  if (checked.status === 'refused') return checked;
-  const result = applyDocxCommand(arm.engine, arm.state, checked.prepared, ctx);
+  const result = checked.status === 'refused' ? checked : applyDocxCommand(arm.engine, arm.state, checked.prepared, ctx);
+  // A refused command leaves the document as it was. An unavailable table can be found behind a first write.
+  if (result.status === 'refused' && result.reason !== 'table-unavailable') expect([intent.kind, result.reason, content()]).toEqual([intent.kind, result.reason, before]);
   if (result.status === 'applied') arm.version += 1;
   return result;
 }

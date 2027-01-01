@@ -154,7 +154,7 @@ pub(crate) fn json_length(item: &impl Serialize) -> Result<usize> {
 }
 
 /// The byte where UTF-16 offset `at` falls, moved back out of a surrogate pair.
-fn byte_at(text: &str, at: usize) -> usize {
+pub(crate) fn byte_at(text: &str, at: usize) -> usize {
     let mut units = 0;
     for (byte, c) in text.char_indices() {
         units += c.len_utf16();
@@ -163,6 +163,16 @@ fn byte_at(text: &str, at: usize) -> usize {
         }
     }
     text.len()
+}
+
+/// The first `units` of a text, and the length of the whole.
+pub(crate) fn beginning(text: &str, units: usize) -> (String, usize) {
+    (text[..byte_at(text, units)].to_owned(), utf16(text))
+}
+
+pub(crate) fn next_offset(offset: usize, limit: usize, total: usize) -> Option<usize> {
+    let next = offset.saturating_add(limit);
+    (next < total).then_some(next)
 }
 
 pub(crate) fn window(text: &str, options: &ReadOptions) -> Result<TextWindow> {

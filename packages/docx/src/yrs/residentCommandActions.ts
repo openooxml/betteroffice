@@ -11,7 +11,7 @@ import { planResidentListChanges } from './residentCommandLists';
 import { breakRefusedWhileSuggesting, leadingBlockCount } from './sectionBreak';
 import { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 import { stateVectorClock } from '../collaboration/protocol';
-import type { YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment } from './index';
+import type { YrsFormatReceipt, YrsInlineFormatDelta, YrsLoc, YrsParagraphAttrs, YrsRunMark, YrsSelectionContext, YrsStoryRange, YrsStorySegment } from './index';
 import {
   commandSelectionRange, mintCommandSelection, readCommandSelection, registerCommandAnchorState, resolveCommandSelection,
   stickyPositionKey,
@@ -26,7 +26,7 @@ import {
   applyTableCommand, isTableCommandKind, liveTableAncestors, MAX_TABLE_TWIPS, MIN_COLUMN_TWIPS, nearTable,
   preflightTableCommand, syncCellSelectionWithCaret, type TableCommandIntent,
 } from './residentCommandTables';
-import { isLockedContentRefusal, storyInsideLockedBlockControl as storyInsideLockedControl } from './lockedControls';
+import { isLockedContentRefusal } from './lockedControls';
 import { footnoteAt, hasOwnMark, hasUnreadFootnotes, insertFootnote } from './residentNotes';
 import { validPartTarget, resolvePart, ensurePartDocument, removePartDocument } from './residentParts';
 import { validControlValue, resolveControlHandle } from './residentControls';
@@ -134,13 +134,6 @@ function storyHoldsNestedLockedControl(engine: DocxWorkerCommandEngine, story: s
   return holds(story, false);
 }
 
-function storyInsideLockedBlockControl(engine: DocxWorkerCommandEngine, story: string): boolean {
-  return storyInsideLockedControl({
-    hasStory: (at) => engine.geometryReader.hasStory(at),
-    storySegments: (at) => engine.storySegments(at),
-  }, story);
-}
-
 function selectedTableHasGridBefore(engine: DocxWorkerCommandEngine, story: string): boolean {
   const selected = readCellSelection(engine)?.anchor.story;
   if (!selected) return false;
@@ -199,6 +192,8 @@ function validParagraphAnchor(value: unknown): boolean {
 
 const nullable = (validate: (value: unknown) => boolean) => (value: unknown) => value === null || validate(value);
 const boolean = (value: unknown) => typeof value === 'boolean';
+const place = (value: unknown) => object(value) && string(value.story) && string(value.paraId) && Number.isSafeInteger(value.offset) && Number(value.offset) >= 0 &&
+  (value.sticky === undefined || value.sticky instanceof Uint8Array);
 const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
 const positive = (value: unknown) => number(value) && (value as number) > 0 && Number.isFinite((value as number) * 2);
 const MIN_ROW_TWIPS = 15;
@@ -411,7 +406,7 @@ const DOCX_COMMAND_POLICIES = {
   propose: { keys: reviewCommandKeys.propose, exact: true },
   setProposalStates: { keys: reviewCommandKeys.setProposalStates, exact: true },
   withdrawProposals: { keys: reviewCommandKeys.withdrawProposals, exact: true },
-  select: { keys: ['selection', 'object'] }, insertText: { keys: ['text', 'replaceBefore'] }, replaceSelection: { keys: ['text'] },
+  select: { keys: ['selection', 'object', 'found'] }, insertText: { keys: ['text', 'replaceBefore'] }, replaceSelection: { keys: ['text'] },
   navigate: { keys: ['unit', 'direction', 'extend', 'goalX', 'distance'], exact: true },
   navigateCell: { keys: ['direction', 'extend', 'createLastRow'] },
   selectTableCells: { keys: ['target', 'cells'] },
@@ -642,6 +637,20 @@ function textRangeBefore(engine: DocxWorkerCommandEngine, range: YrsStoryRange, 
   const start = { paraId: end.paraId, offset: end.offset - expected.length };
   return commandSelectionRange(engine, { anchor: { story: range.story, ...start }, focus: { story: range.story, ...end } })
     ? { story: range.story, start, end } : null;
+}
+
+/** @internal Whether `words` stand at a place, each unit of the line being the letter it shows: a page number in a link is one unit. */
+export function holdsWords(engine: DocxWorkerCommandEngine, { story, paraId, offset }: YrsLoc, words: string): boolean {
+  const end = offset + words.length;
+  return engine.geometryReader.hasStory(story) && paragraphTextTo(engine, story, paraId, end)?.slice(offset, end) === words;
+}
+
+/** Where the words found stand now: at the selection's anchor, sticky or not; null when they are not whole there. */
+function foundSelection(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, { anchor }: DocxCommandSelection, words: string): DocxCommandSelection | null {
+  // A restarted worker has issued no positions, so the anchor is read as it is: the words themselves are the check.
+  const held = anchor.sticky && engine.resolveStickyPosition({ story: anchor.story, encoded: anchor.sticky });
+  const { story, paraId, offset } = held || anchor, at = { story, paraId, offset };
+  return holdsWords(engine, at, words) ? mintCommandSelection(engine, state, { anchor: at, focus: { ...at, offset: offset + words.length } }) : null;
 }
 
 /** A paragraph's text up to at least `offset`, objects as U+FFFC; null when the paragraph is not in the story. */
@@ -1105,6 +1114,17 @@ export function preflightDocxCommand(
     const at = { story: target.story, paraId: target.paraId, offset: target.offset };
     objectSelection = { anchor: at, focus: { ...at, offset: at.offset + 1 } };
   }
+  if (command.kind === 'select' && command.payload.found !== undefined) {
+    const { selection, found } = command.payload;
+    if (!object(found) || !string(found.text) || !found.text || !string(found.version) || !object(selection) || ![selection.anchor, selection.focus].every(place) ||
+      selection.anchor.story !== selection.focus.story || selection.anchor.paraId !== selection.focus.paraId || !selection.anchor.sticky || selection.focus.sticky ||
+      selection.focus.offset - selection.anchor.offset !== found.text.length) return refuse('invalid-payload');
+    const now = found.version === engine.proposalEngine.version() ? { ...selection, anchor: { ...selection.anchor, sticky: undefined } }
+      : foundSelection(engine, state, selection, found.text);
+    const caret = state.selection?.focus;
+    if (!now && (!caret || (command.replay && !context.replayPreviouslyApplied))) return refuse('stale-anchor');
+    objectSelection = now ?? { anchor: caret!, focus: caret! };
+  }
   if ((command.kind === 'select' || command.kind === 'formatRange') && command.payload.selection === undefined && !objectSelection) return refuse('invalid-selection');
   if (isTableCommandKind(command.kind)) {
     if (readOnly) return refuse('read-only');
@@ -1147,6 +1167,8 @@ export function preflightDocxCommand(
     } };
   }
   if (readOnly) return refuse('read-only');
+  const formatting = PARAGRAPH_FORMATTING.has(command.kind) || INLINE_FORMATTING.has(command.kind);
+  if (!formatting && engine.contentLocked(resolved.range.story)) return refuse('locked-target');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
   if (!context.replayPreviouslyApplied && resolved.range.story === 'body' && resolved.range.start.paraId === resolved.range.end.paraId &&
     (command.kind === 'paragraphBreak' || command.kind === 'insertPageBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
@@ -1166,19 +1188,25 @@ export function preflightDocxCommand(
   // Headers, footers and notes show no selected cells in such a table.
   if (cellRanges !== null && paragraphs && rootOf(resolved.selection.focus.story) !== 'body' &&
     selectedTableHasGridBefore(engine, resolved.selection.focus.story)) cellRanges = null;
-  if (paragraphs && cellRanges !== null && storyInsideLockedBlockControl(engine, resolved.selection.focus.story)) cellRanges = null;
+  let keepsLocked: true | undefined;
+  const chosen = cellRanges ?? [resolved.range];
+  if (formatting && chosen.some(({ story }) => engine.contentLocked(story))) {
+    // Letters take a format where there are any, a paragraph does without.
+    cellRanges = chosen.flatMap((range) => engine.openParts(range)).filter((part) => paragraphs || !collapsed(part));
+    if (cellRanges.length === 0) return refuse('locked-target');
+    keepsLocked = true;
+  }
   if (paragraphs && cellRanges !== null) {
-    if (!cellRanges.some(({ story }) => story === resolved.range.story)) cellRanges.push(resolved.range);
+    if (!cellRanges.some(({ story }) => story === resolved.range.story) && !engine.contentLocked(resolved.range.story)) cellRanges.push(resolved.range);
     // A cell whose story is missing refuses every write, so it must not stop the command after the first one.
     const stories = new Set(engine.geometryReader.storyIds());
     const writable = cellRanges.filter(({ story }) => stories.has(story));
     cellRanges = writable.length > 0 ? writable : [resolved.range];
   }
   if (cellDelete && cellRanges !== null) {
-    const insideLocked = cellRanges.length > 0 && storyInsideLockedBlockControl(engine, cellRanges[0]!.story);
     return { status: 'ready', prepared: {
       command: structuredClone(command), selection: resolved.selection, range: resolved.range,
-      cellRanges: insideLocked ? [] : cellRanges.filter((range) => !storyHoldsNestedLockedControl(engine, range.story)),
+      cellRanges: cellRanges.filter((range) => !storyHoldsNestedLockedControl(engine, range.story)),
     } };
   }
   if (INLINE_FORMATTING.has(command.kind) &&
@@ -1214,6 +1242,7 @@ export function preflightDocxCommand(
   if (command.kind === 'toggleList' && !ensuresLists(engine)) return refuse('unsupported-command');
   if (command.kind === 'toggleList' || command.kind === 'changeIndent') return { status: 'ready', prepared: {
     command: structuredClone(command), selection: resolved.selection, range: resolved.range, ...(cellRanges ? { cellRanges } : {}),
+    ...(keepsLocked ? { keepsLocked } : {}),
     ...(command.kind === 'changeIndent'
       ? { paragraphChanges: (cellRanges ?? [resolved.range]).flatMap(range => planResidentListChanges(engine, range, command.payload)) } : {}),
   } };
@@ -1280,7 +1309,7 @@ export function preflightDocxCommand(
   }
   const prepared: PreparedDocxCommand = {
     command: structuredClone(command), selection: resolved.selection, range,
-    ...(typedOver ? { typedOver } : {}), ...(cellRanges ? { cellRanges } : {}),
+    ...(typedOver ? { typedOver } : {}), ...(cellRanges ? { cellRanges } : {}), ...(keepsLocked ? { keepsLocked } : {}),
   };
   if (trailing.length) trailingTypedRanges.set(prepared, trailing);
   return { status: 'ready', prepared };
@@ -1292,6 +1321,13 @@ function sameSelection(left: DocxCommandSelection | null, right: DocxCommandSele
 }
 
 const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertImage', 'insertShape', 'pasteFragment']);
+const STAYS_AT_THE_CARET = new Set([...INLINE_FORMATTING, ...PARAGRAPH_FORMATTING, ...CELL_RESET_KINDS, 'insertPageBreak', 'insertSectionBreak', 'insertTableRow',
+  'insertTableColumn', 'autoFitTable', 'setTableCellShading', 'setTableBorders', 'setTableHeaderRows', 'setTableProperties']);
+
+/** Whether a command of this `kind` is given at the caret, and leaves it there or right behind what it puts in. */
+export function staysAtCaret(kind: string): boolean {
+  return STAYS_AT_THE_CARET.has(kind);
+}
 
 function resetCellSelectionForEdit(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, kind: string): void {
   if (state.selection && CELL_RESET_KINDS.has(kind)) writeCellSelection(engine, cellsForCaret(engine, state.selection.focus.story));
@@ -1833,6 +1869,7 @@ function applyPreparedDocxCommand(
   const caret = (at: YrsLoc) => publish({ anchor: at, focus: at }, true);
   let replacePasteRefused: 'nothing-to-undo' | 'paste-changed' | null = null;
   let pastedOver: YrsStoryRange | null = null;
+  let receipts: YrsFormatReceipt[] = [];
   let pastedMarks: DocxStoredMarks | null = null;
   const ranges = prepared.cellRanges ?? [range];
   switch (command.kind) {
@@ -2018,8 +2055,8 @@ function applyPreparedDocxCommand(
       break;
     }
     case 'toggleStrike':
-      if (prepared.cellRanges) toggleAcross(engine, ranges, 'strike', command.payload.suggesting);
-      else engine.formatRange(range, { strike: engine.selectionContext(range).strike !== true }, command.payload.suggesting);
+      receipts = prepared.cellRanges ? toggleAcross(engine, ranges, 'strike', command.payload.suggesting)
+        : [engine.formatRange(range, { strike: engine.selectionContext(range).strike !== true }, command.payload.suggesting)];
       break;
     case 'pasteFragment': {
       pastedMarks = state.storedMarks ? structuredClone(state.storedMarks) : null;
@@ -2053,14 +2090,14 @@ function applyPreparedDocxCommand(
     case 'toggleMark': {
       const { mark, suggesting } = command.payload;
       if (!prepared.cellRanges || mark.type === 'fontFamily' || mark.type === 'fontSize' || mark.type === 'color') {
-        for (const target of ranges) engine.toggleMark(target, mark, suggesting);
-      } else toggleAcross(engine, ranges, mark.type, suggesting);
+        receipts = ranges.map(target => engine.toggleMark(target, mark, suggesting));
+      } else receipts = toggleAcross(engine, ranges, mark.type, suggesting);
       break;
     }
     case 'formatSelection': case 'formatRange':
-      for (const target of ranges) engine.formatRange(target, command.payload.delta, command.payload.suggesting);
+      receipts = ranges.map(target => engine.formatRange(target, command.payload.delta, command.payload.suggesting));
       break;
-    case 'clearFormatting': for (const target of ranges) engine.clearFormatting(target, command.payload.suggesting); break;
+    case 'clearFormatting': receipts = ranges.map(target => engine.clearFormatting(target, command.payload.suggesting)); break;
     case 'setParagraphAttrs':
       for (const target of ranges) engine.setParagraphAttrs(target, paragraphAttrs(command.payload.attrs), command.payload.suggesting);
       break;
@@ -2077,7 +2114,8 @@ function applyPreparedDocxCommand(
     state.lastPaste = null;
     return { ...result('noop'), status: 'refused', reason: replacePasteRefused };
   }
-  return result(engine.proposalEngine.version() === version ? 'noop' : 'applied');
+  const keepsLocked = prepared.keepsLocked || receipts.some(({ keptUnchanged }) => keptUnchanged.locked);
+  return { ...result(engine.proposalEngine.version() === version ? 'noop' : 'applied'), ...(keepsLocked ? { reason: 'locked-target' } : {}) };
 }
 
 /** Marks the Word ids of the paragraphs as saved, as a save does. */
@@ -2122,6 +2160,13 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
     projection = { version: `${engine.proposalEngine.version()}:${state.proposals?.snapshot().previewVersion}`, selection: result.selection ?? null, editState: result.editState! };
     return result;
   };
+  /**
+   * What a lock refuses `at` the caret that stands changes nothing, and everybody knows where the caret is: the command did
+   * nothing, and what was typed or clicked behind it goes on.
+   */
+  const declined = <T extends DocxCommandApplyResult>(result: T, kind: string, standing: DocxCommandSelection | null, at: DocxCommandSelection | null) =>
+    result.status === 'refused' && result.reason === 'locked-target' && staysAtCaret(kind) && at && sameSelection(standing, at)
+      ? { ...result, status: 'noop' as const, declined: true as const } : result;
   const projected = () => {
     if (state.activePart && !engine.geometryReader.hasStory(state.activePart.story)) {
       const paragraph = engine.geometryReader.paragraphSpans('body')[0];
@@ -2162,13 +2207,21 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
       const result = preflightDocxCommand(engine, state, atOwnVersion(engine, state, command, context), context, environment);
       const landing = result.status === 'refused' ? landed(command, context) : null;
       if (landing) return landing;
-      if (result.status === 'refused') remember(result);
-      return result;
+      // What stands in the document is not the paste that was just refused.
+      if (result.status === 'refused' && command.kind === 'pasteFragment') state.lastPaste = null;
+      if (result.status !== 'refused') return result;
+      const at = staysAtCaret(command.kind) ? resolveCommandSelection(engine, state, atOwnVersion(engine, state, command, context), context) : null;
+      const answer = declined(result, command.kind, projected().selection, at?.ok ? at.selection : null);
+      remember(answer);
+      return answer;
     },
     apply: (prepared, context) => {
+      const standing = projected().selection;
       const result = applyDocxCommand(engine, state, prepared, context, environment);
+      if (result.status === 'refused' && prepared.command.kind === 'pasteFragment') state.lastPaste = null;
       const landing = landed(prepared.command, context);
-      return remember(landing ? applyDocxCommand(engine, state, landing.prepared, context, environment) : result);
+      return remember(landing ? applyDocxCommand(engine, state, landing.prepared, context, environment)
+        : declined(result, prepared.command.kind, standing, prepared.selection));
     },
     afterRemoteMerge: (context) => {
       state.proposals?.reconcile();

@@ -8,12 +8,13 @@ use docx_edit::structured::{
     InlineKind, MAX_BLOCKS_LIMIT, MAX_BYTES_LIMIT, MarkdownContent, RevisionView, StorySelection,
 };
 use docx_edit::{
-    EditFailureCode, EditTextView, EditingDoc, ParagraphText, ReadStoriesRequest, StoryInfoKind,
-    StoryText,
+    EditFailureCode, EditTextView, EditingDoc, ParagraphText, ReadStoriesRequest, SegmentContent,
+    StoryInfoKind, StoryText,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::edits::Found;
 use super::{Anchor, DocxAgentDocument};
 use crate::reading::{Search, bounded, invalid, portion, window};
 use crate::{
@@ -66,8 +67,13 @@ pub struct OutlineItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrepMatch {
+    /// For an edit of `propose`, until its paragraph changes.
+    #[serde(rename = "match")]
+    pub found: String,
     #[serde(rename = "ref")]
     pub reference: String,
+    /// Goes up when the paragraph changes.
+    pub revision: u32,
     pub story: String,
     /// Counted from 1 in its story.
     pub paragraph: usize,
@@ -82,6 +88,8 @@ pub struct ReadResult {
     pub version: String,
     #[serde(rename = "ref")]
     pub reference: String,
+    /// Goes up when the paragraph changes.
+    pub revision: u32,
     pub story: String,
     /// Counted from 1 in its story.
     pub paragraph: usize,
@@ -125,11 +133,45 @@ pub(super) fn limit() -> Error {
 
 pub(super) type ModelId<'a> = dyn Fn(&str, &str) -> String + 'a;
 
+#[cfg(test)]
+thread_local! {
+    /// How often a session was asked for.
+    pub(super) static SESSIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often the engine was asked for the texts of stories by name.
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The accepted texts of `stories`, which differ, in their order. The limits of a read hold for
+/// each story, not for all of them together.
+pub(super) fn texts(doc: &EditingDoc, stories: &[&str]) -> Result<Vec<StoryText>> {
+    let mut all = Vec::new();
+    while all.len() < stories.len() {
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
+        let rest = stories[all.len()..].iter().map(|story| (*story).to_owned());
+        let read = doc.read_stories(&ReadStoriesRequest {
+            stories: Some(docx_edit::StorySelection::Listed(rest.collect())),
+            by_root: false,
+            view: EditTextView::Accepted,
+            expect_version: None,
+        })?;
+        // A kind of story, such as `header`, stands for none where the document has none.
+        if read.stories.is_empty() {
+            let missing = || unknown_story(stories[all.len()]);
+            return Err(if read.truncated { limit() } else { missing() });
+        }
+        all.extend(read.stories);
+    }
+    Ok(all)
+}
+
 /// Runs `read` on an editing session. A model changed by hand has none; its saved form does.
 pub(super) fn session<T>(
     document: &Document,
     read: impl Fn(&EditingDoc, &ModelId<'_>) -> Result<T>,
 ) -> Result<T> {
+    #[cfg(test)]
+    SESSIONS.set(SESSIONS.get() + 1);
     match document.with_session::<_, DocxError>(|doc, ids| Ok(read(doc, ids))) {
         Err(DocxError::SessionConflict) => Document::open(&document.save()?)?.with_session(read),
         result => result?,
@@ -149,6 +191,48 @@ fn range(p: &ParagraphText, start: usize, end: usize) -> Anchor {
     })
 }
 
+/// Puts the cells of a story behind it, by table, row and column. The engine sorts by ID: there the
+/// tenth cell comes before the second, and a new row after all others.
+fn sort(doc: &EditingDoc, stories: &mut [StoryText]) {
+    let infos = doc.list_stories().stories;
+    let cells = infos.iter().filter(|s| s.kind == StoryInfoKind::TableCell);
+    let holders: HashSet<_> = cells.filter_map(|cell| cell.parent.as_deref()).collect();
+    let mut places = HashMap::new();
+    for holder in holders {
+        let segments = doc.story_segments(holder).unwrap_or_default();
+        let tables = segments
+            .iter()
+            .filter_map(|segment| match &segment.content {
+                SegmentContent::OtherEmbed { kind, payload } if kind == "table" => {
+                    payload.get("rows")
+                }
+                _ => None,
+            });
+        for (table, rows) in tables.enumerate() {
+            for (row, held) in json!(rows).as_array().into_iter().flatten().enumerate() {
+                let cells = held["cells"].as_array().into_iter().flatten();
+                for (column, cell) in cells.enumerate() {
+                    if let Some(story) = cell["story"].as_str() {
+                        places.insert(story.to_owned(), (holder, [table, row, column]));
+                    }
+                }
+            }
+        }
+    }
+    stories.sort_by_cached_key(|entry| {
+        let (StoryText::Read { story, .. } | StoryText::Refused { story, .. }) = entry;
+        let (mut root, mut path) = (story.as_str(), Vec::new());
+        while let Some((holder, place)) = places.get(root)
+            && path.len() < places.len()
+        {
+            path.push(*place);
+            root = holder;
+        }
+        path.reverse();
+        (root.to_owned(), path)
+    });
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
     pub(super) version: String,
@@ -162,26 +246,35 @@ pub(super) struct Index {
     pub(super) paragraphs: Vec<ParagraphText>,
     stories: HashMap<String, Range<usize>>,
     refs: HashMap<String, usize>,
+    /// Of the paragraphs that are items of a list.
+    pub(super) list_levels: HashMap<usize, u8>,
     /// Stories the engine does not read: cells of a tracked row, a tracked control.
     skipped: HashSet<String>,
 }
 
 impl Index {
-    fn load(doc: &EditingDoc, ids: &ModelId<'_>, scope: Option<&str>) -> Result<Self> {
-        let read = doc.read_stories(&ReadStoriesRequest {
-            stories: scope.map(|id| docx_edit::StorySelection::Listed(vec![id.to_owned()])),
-            by_root: false,
-            view: EditTextView::Accepted,
-            expect_version: None,
-        })?;
-        if read.truncated {
-            return Err(limit());
-        }
+    fn load(doc: &EditingDoc, ids: &ModelId<'_>, scope: Option<&[&str]>) -> Result<Self> {
+        let stories = if let Some(stories) = scope {
+            texts(doc, stories)?
+        } else {
+            let read = doc.read_stories(&ReadStoriesRequest {
+                stories: None,
+                by_root: false,
+                view: EditTextView::Accepted,
+                expect_version: None,
+            })?;
+            if read.truncated {
+                return Err(limit());
+            }
+            let mut stories = read.stories;
+            sort(doc, &mut stories);
+            stories
+        };
         let mut index = Self {
             scoped: scope.is_some(),
             ..Self::default()
         };
-        for entry in read.stories {
+        for entry in stories {
             let (story, paragraphs) = match entry {
                 StoryText::Read { story, paragraphs } => (story, paragraphs),
                 StoryText::Refused { story, failure } => match failure.code {
@@ -197,8 +290,10 @@ impl Index {
             for mut p in paragraphs {
                 p.para_id = ids(&story, &p.para_id);
                 p.atoms = Vec::new();
-                p.list = None;
                 let at = index.paragraphs.len();
+                if let Some(list) = p.list.take() {
+                    index.list_levels.insert(at, list.level);
+                }
                 index.refs.entry(p.para_id.clone()).or_insert(at);
                 index.paragraphs.push(p);
             }
@@ -208,8 +303,13 @@ impl Index {
     }
 
     fn story(&self, story: &str) -> Result<&[ParagraphText]> {
+        Ok(&self.paragraphs[self.span(story)?])
+    }
+
+    /// The places of a story's paragraphs.
+    pub(super) fn span(&self, story: &str) -> Result<Range<usize>> {
         match self.stories.get(story) {
-            Some(span) => Ok(&self.paragraphs[span.clone()]),
+            Some(span) => Ok(span.clone()),
             None if self.skipped.contains(story) => Err(Error::new(
                 "UNSUPPORTED",
                 "The story lies in a tracked table row or control. Use read_from.",
@@ -219,7 +319,7 @@ impl Index {
     }
 
     /// The place of a paragraph in its story, counted from 1.
-    fn number(&self, at: usize) -> usize {
+    pub(super) fn number(&self, at: usize) -> usize {
         let story = self.stories.get(&self.paragraphs[at].story);
         at + 1 - story.map_or(0, |span| span.start)
     }
@@ -227,12 +327,25 @@ impl Index {
 
 impl Cache {
     pub(super) fn index(&mut self, document: &Document, scope: Option<&str>) -> Result<&Index> {
-        if self.index.as_ref().is_none_or(|index| {
-            index.scoped
-                && scope
-                    .is_none_or(|s| !index.stories.contains_key(s) && !index.skipped.contains(s))
-        }) {
-            self.index = Some(session(document, |doc, ids| Index::load(doc, ids, scope))?);
+        self.index_of(document, scope.as_ref().map(std::slice::from_ref))
+    }
+
+    /// An index that has `stories`, or all where none are named.
+    pub(super) fn index_of(
+        &mut self,
+        document: &Document,
+        stories: Option<&[&str]>,
+    ) -> Result<&Index> {
+        let has = |index: &Index, story: &str| {
+            index.stories.contains_key(story) || index.skipped.contains(story)
+        };
+        let enough = |index: &Index| {
+            !index.scoped || stories.is_some_and(|all| all.iter().all(|story| has(index, story)))
+        };
+        if !self.index.as_ref().is_some_and(enough) {
+            self.index = Some(session(document, |doc, ids| {
+                Index::load(doc, ids, stories)
+            })?);
         }
         Ok(self.index.as_ref().unwrap())
     }
@@ -315,12 +428,14 @@ impl DocxAgentDocument {
             .skip(search.first_unit() as usize)
             .map(|(i, p)| Ok((i as u64, (first + i, p))));
         let skipped = options.story.is_none() && !index.skipped.is_empty();
-        let page = search.page(
+        let mut page = search.page(
             units,
             |(_, p)| &p.text,
             |&(at, p), hit| {
                 Ok(GrepMatch {
+                    found: String::new(),
                     reference: p.para_id.clone(),
+                    revision: 0,
                     story: p.story.clone(),
                     paragraph: index.number(at),
                     anchor: range(p, hit.start, hit.end),
@@ -328,15 +443,37 @@ impl DocxAgentDocument {
                 })
             },
         )?;
+        self.read_revisions(page.matches.iter().map(|found| found.story.as_str()))?;
+        for found in &mut page.matches {
+            found.revision = self.revision(&found.story, &found.reference)?;
+            found.found = self.matches.hold(Found {
+                story: found.story.clone(),
+                reference: found.reference.clone(),
+                revision: found.revision,
+                start: found.hit.start,
+                text: found.hit.text.clone(),
+            });
+        }
         Ok(GrepResult {
             skipped_stories: skipped.then_some(index.skipped.len()),
             ..page
         })
     }
 
-    pub fn read(&self, reference: &str, options: &ReadOptions) -> Result<ReadResult> {
+    /// A paragraph, in `story` where the reference may stand in several, and its place in its
+    /// story, counted from 1.
+    pub(super) fn paragraph(
+        &self,
+        reference: &str,
+        story: Option<&str>,
+    ) -> Result<(ParagraphText, usize)> {
         let mut cache = self.reading();
-        let version = cache.version.clone();
+        if let Some(story) = story {
+            let paragraphs = cache.index(&self.document, Some(story))?.story(story)?;
+            let at = paragraphs.iter().position(|p| p.para_id == reference);
+            let at = at.ok_or_else(|| unknown_ref(reference))?;
+            return Ok((paragraphs[at].clone(), at + 1));
+        }
         let scope = cache.index.as_ref().and_then(|index| {
             let at = *index.refs.get(reference)?;
             Some(index.paragraphs[at].story.clone())
@@ -352,18 +489,23 @@ impl DocxAgentDocument {
                 )
             }
         })?;
-        let p = &index.paragraphs[*at];
+        Ok((index.paragraphs[*at].clone(), index.number(*at)))
+    }
+
+    pub fn read(&self, reference: &str, options: &ReadOptions) -> Result<ReadResult> {
+        let (p, paragraph) = self.paragraph(reference, None)?;
         Ok(ReadResult {
-            version,
+            version: self.document.version().to_string(),
+            revision: self.revision(&p.story, &p.para_id)?,
+            window: window(&p.text, options)?,
             reference: p.para_id.clone(),
             story: p.story.clone(),
-            paragraph: index.number(*at),
+            paragraph,
             anchor: Anchor::Paragraph(ParagraphTarget {
-                story: p.story.clone(),
-                para_id: p.para_id.clone(),
+                story: p.story,
+                para_id: p.para_id,
             }),
-            style: p.style_id.clone(),
-            window: window(&p.text, options)?,
+            style: p.style_id,
         })
     }
 

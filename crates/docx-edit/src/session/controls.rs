@@ -186,11 +186,12 @@ impl EditSessionCore {
 
     pub fn set_image_geometry(&self, embed_id: &str, geometry_json: &str) -> EngineResult<()> {
         let entries = image_geometry_entries(geometry_json)?;
+        let doc = self.engine.doc();
+        let (story, _) = doc.embed_position(embed_id).map_err(EngineError::message)?;
+        writable_story(doc, &story)?;
         self.select_embed_story(embed_id)?;
         let ctx = EditCtx::local(String::new(), String::new());
-        self.engine
-            .doc()
-            .set_embed_attrs_by_id(&ctx, embed_id, entries)
+        doc.set_embed_attrs_by_id(&ctx, embed_id, entries)
             .map(|_| ())
             .map_err(EngineError::message)
     }
@@ -204,6 +205,7 @@ impl EditSessionCore {
     ) -> EngineResult<()> {
         let entries = image_geometry_entries(geometry_json)?;
         let doc = self.engine.doc();
+        writable_story(doc, story)?;
         let at = Position::new(story, loc_index(doc, story, para_id, offset)?);
         if doc
             .embed_kind(&at)

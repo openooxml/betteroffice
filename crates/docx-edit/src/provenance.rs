@@ -692,8 +692,8 @@ struct StoryUnits {
 struct StoryIndex {
     /// The first clock of each piece and its place in `pieces`, by client and in clock order.
     clocks: HashMap<ClientID, Vec<(u32, u32)>>,
-    /// The width and offset of each piece.
-    pieces: Vec<(u32, u32)>,
+    /// The width and offset of each piece, and its first unit.
+    pieces: Vec<(u32, u32, ID)>,
 }
 
 impl<'a, T: ReadTxn> UnitPositions<'a, T> {
@@ -731,6 +731,17 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
             .collect()
     }
 
+    /// Whether nobody deleted any of the units of `client` from one clock to another.
+    pub(crate) fn untouched(&self, client: ClientID, from: u32, to: u32) -> bool {
+        self.deleted(client, from, to).is_empty()
+    }
+
+    /// The clocks of the units that were deleted side by side with the unit `id`, if that one was.
+    pub(crate) fn gone_with(&self, id: ID) -> Option<(u32, u32)> {
+        let behind = id.clock.checked_add(1)?;
+        self.deleted(id.client, id.clock, behind).first().copied()
+    }
+
     /// Where the unit `id` stands in the story, if nobody deleted it. With `undone`, also where an
     /// undo of this session brought it back, which takes a walk through the story.
     pub(crate) fn stands(&self, name: &str, id: ID, undone: bool) -> Option<u32> {
@@ -745,6 +756,33 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         };
         let before = undone.then(|| place(Assoc::After)).flatten()?;
         (before.checked_add(1) == place(Assoc::Before)).then_some(before)
+    }
+
+    /// How many units of the story stand before the end of the unit `id`, or before the place it had
+    /// if it is deleted. An undo brings one back right in front of that place, so it counts then.
+    /// Every session of the document finds the same.
+    pub(crate) fn up_to(&self, name: &str, id: ID) -> Option<u32> {
+        let story = crate::story_text(self.txn, name)?;
+        if self.lives(id) {
+            return self.offset(name, &story, id)?.checked_add(1);
+        }
+        let end = StickyIndex::from_id(id, Assoc::Before).get_offset(self.txn)?;
+        (end.branch.id() == AsRef::<Branch>::as_ref(&story).id()).then_some(end.index)
+    }
+
+    pub(crate) fn unit_at(&self, name: &str, place: u32) -> Option<ID> {
+        let stories = self.stories.borrow();
+        if let Some(index) = stories.get(name).and_then(|units| units.index.as_ref()) {
+            let at = index.pieces.partition_point(|piece| piece.1 <= place);
+            let (width, offset, id) = index.pieces.get(at.checked_sub(1)?)?;
+            return (place - offset < *width)
+                .then(|| ID::new(id.client, id.clock + (place - offset)));
+        }
+        let story = crate::story_text(self.txn, name)?;
+        story
+            .sticky_index(self.txn, place, Assoc::After)?
+            .id()
+            .copied()
     }
 
     /// Whether nobody deleted the unit `id`.
@@ -824,7 +862,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
             let clocks = index.clocks.get(&id.client)?;
             let at = clocks.partition_point(|(clock, _)| *clock <= id.clock);
             let (clock, piece) = clocks.get(at.checked_sub(1)?)?;
-            let (width, offset) = index.pieces.get(*piece as usize)?;
+            let (width, offset, _) = index.pieces.get(*piece as usize)?;
             (id.clock - clock < *width).then(|| offset + id.clock - clock)
         });
         indexed.or_else(|| {
@@ -869,7 +907,7 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
                 });
             if let Some(id) = id {
                 let piece = u32::try_from(index.pieces.len()).ok()?;
-                index.pieces.push((width, offset));
+                index.pieces.push((width, offset, id));
                 index
                     .clocks
                     .entry(id.client)
@@ -2466,7 +2504,8 @@ mod tests {
         let mut seen = 0;
         for (client, clocks) in index.clocks {
             for (clock, piece) in clocks {
-                let (width, offset) = index.pieces[piece as usize];
+                let (width, offset, first) = index.pieces[piece as usize];
+                assert_eq!(first, ID::new(client, clock));
                 for at in 0..width {
                     let id = ID::new(client, clock + at);
                     let walked = StickyIndex::from_id(id, Assoc::After).get_offset(&txn);

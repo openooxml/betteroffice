@@ -41,8 +41,10 @@ pub struct DroppedParagraph {
     pub dropped: Vec<String>,
 }
 
-/// A story part written whole with fewer structural elements than its source. The edits may
-/// account for them, as a deleted table row does.
+/// A story part written whole with fewer structural elements than its source, or written at all
+/// with fewer foreign elements, comments or processing instructions, the last two named `#comment`
+/// and `#processing-instruction`.
+/// The edits may account for them, as a deleted table row does.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DroppedStructure {
@@ -187,6 +189,8 @@ pub struct SerializerContext {
     group_drawings: HashMap<String, String>,
     text_box_wrappers: Arc<HashMap<String, TextBoxSource>>,
     pub(crate) svg_blips: HashMap<String, String>,
+    /// Whether the part being written holds passages only some may edit.
+    pub(crate) holds_passages: bool,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
     kept_unchanged: BTreeMap<String, u32>,
@@ -265,6 +269,7 @@ impl SerializerContext {
             group_drawings: HashMap::new(),
             text_box_wrappers: Arc::default(),
             svg_blips: HashMap::new(),
+            holds_passages: false,
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),
             kept_unchanged: BTreeMap::new(),
@@ -411,8 +416,18 @@ impl SerializerContext {
         self.kept_paragraphs.len() < KEPT_PARAGRAPH_LIMIT
     }
 
-    /// Reports a story part written whole with fewer structural elements than its source.
+    /// Reports a story part written with fewer structural elements than its source.
     pub(crate) fn add_structure_dropped(&mut self, dropped: DroppedStructure) {
+        let same = |reported: &&mut DroppedStructure| reported.part == dropped.part;
+        if let Some(reported) = self.structure_dropped.iter_mut().find(same) {
+            for name in dropped.dropped {
+                if !reported.dropped.contains(&name) {
+                    reported.dropped.push(name);
+                }
+            }
+            reported.paragraphs.extend(dropped.paragraphs);
+            return;
+        }
         self.structure_dropped.push(dropped);
     }
 

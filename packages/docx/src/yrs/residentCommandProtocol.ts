@@ -504,7 +504,17 @@ export interface DocxCommandPayloads {
   /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
   selectTableCells: DocxSelectionIntent & { target: 'table' | 'row' | 'column'; cells?: { anchor: string; head: string } };
   /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
-  select: { selection: DocxCommandSelection; object?: undefined } | { selection?: undefined; object: { handle: string; expectVersion: string } };
+  select: {
+    selection: DocxCommandSelection;
+    object?: undefined;
+    /** @internal The words a search found at that version: selected where the anchor stands now; the caret stays when they are not whole there. */
+    found?: { text: string; version: string };
+  } | {
+    selection?: undefined;
+    /** @internal */
+    found?: undefined;
+    object: { handle: string; expectVersion: string };
+  };
   navigate: DocxNavigationIntent;
   selectPoint: DocxSelectionPointIntent;
   extendSelection: DocxSelectionPointIntent;
@@ -670,6 +680,8 @@ export interface PreparedDocxCommand {
    * @internal
    */
   cellRanges?: YrsStoryRange[];
+  /** The command leaves out text that a content control locks. */
+  keepsLocked?: true;
   table?: DocxTableCommandTarget;
   paragraphChanges?: Array<{ range: YrsStoryRange; attrs: YrsParagraphAttrs }>;
   sectionBreakProperties?: SectionProperties;
@@ -682,8 +694,10 @@ export type DocxCommandPreflightResult =
   | Extract<DocxCommandApplyResult, { status: 'refused' }>;
 
 export interface DocxCommandHooks {
+  /** Answers `noop` for a command that did nothing and lets what was sent behind it go on. */
   preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext):
-    DocxCommandPreflightResult | Promise<DocxCommandPreflightResult>;
+    DocxCommandPreflightResult | Extract<DocxCommandApplyResult, { status: 'noop' }> |
+    Promise<DocxCommandPreflightResult | Extract<DocxCommandApplyResult, { status: 'noop' }>>;
   apply(command: PreparedDocxCommand, context: DocxCommandApplyContext):
     DocxCommandApplyResult | Promise<DocxCommandApplyResult>;
   selection(): DocxCommandSelection | null;

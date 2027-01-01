@@ -23,6 +23,7 @@ export const xlsxExtras = {
     XlsxDocument: {
       exportPdf: { reason: 'prints worksheets with the native PDF painter', backs: 'exportPdf' },
       renderPngTarget: { reason: 'renders in the native rasterizer instead of the wasm canvas path', backs: 'renderPng' },
+      renderPngTargetReport: { reason: 'renderPngTarget plus the pictures it leaves out, for the native PNG diagnostics', backs: 'renderPng' },
     },
   },
 } satisfies ExtraReasons<XlsxNativeExtras>;
@@ -30,6 +31,7 @@ export const xlsxExtras = {
 export const pptxExtras = {
   functions: {
     ...fontPacks,
+    compileSlideJson: { reason: 'lays out one slide given as JSON; the editor lays out the slides of a deck', backs: 'the native package API' },
     engineVersion: { reason: 'native-only engine version; no wasm equivalent mapped yet', pending: 'item 8' },
   },
   members: {

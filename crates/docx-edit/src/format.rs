@@ -7,7 +7,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use yrs::types::text::{Diff, YChange};
 use yrs::types::{Attrs, Delta};
-use yrs::{Any, In, Map, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut};
+use yrs::{Any, In, Map, MapRef, Out, ReadTxn, Text, TextRef, Transact, TransactionMut};
 
 use crate::op::{OpError, OpResult, Receipt};
 use crate::{DEL, EditCtx, EditingDoc, INS, KIND_KEY, StoryRange, map_string, out_len, story_ref};
@@ -289,7 +289,7 @@ impl EditingDoc {
     pub(crate) fn formatting_keeps_field_paragraph(&self, key: &str) -> bool {
         #[cfg(test)]
         FIELD_PARAGRAPH_CHECKS.with(|checks| checks.set(checks.get() + 1));
-        Keeper::new(self).rewrite_loss(key) == Some(KeptReason::Field)
+        Keeper::new(self, false).rewrite_loss(key) == Some(KeptReason::Field)
     }
 }
 
@@ -1011,12 +1011,14 @@ fn refuses_suggestion<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32
         .any(|(at, len)| {
             holds_suggestion_container(&crate::ops::snapshot_range(story, txn, at, at + len), txn)
         })
-        || block_children_in(&chunks, txn).iter().any(|child| {
-            crate::story_text(txn, child).is_some_and(|text| {
-                let len = text.len(txn);
-                len > 0 && refuses_suggestion(&text, txn, 0, len)
+        || block_children_in(&chunks, txn, false)
+            .iter()
+            .any(|(child, _)| {
+                crate::story_text(txn, child).is_some_and(|text| {
+                    let len = text.len(txn);
+                    len > 0 && refuses_suggestion(&text, txn, 0, len)
+                })
             })
-        })
 }
 
 /// The run attributes that are character formatting, the only ones clearing formatting removes:
@@ -1064,38 +1066,48 @@ pub(crate) const FORMATTING_ATTRS: &[&str] = &[
     "snapToGrid",
 ];
 
-/// The stories whose text a block embed holds: a table's cells or a block control's content.
-fn block_child_stories<T: ReadTxn>(embed: &MapRef, txn: &T) -> Vec<String> {
-    let mut stories = match map_string(embed, txn, KIND_KEY).as_deref() {
-        Some("table") => {
-            let mut cells = HashSet::new();
-            if let Some(Out::Any(rows)) = embed.get(txn, "rows") {
-                crate::undo::collect_row_stories(&rows, &mut cells);
+/// The stories whose text a block embed holds: a table's cells or a block control's content. Each
+/// with whether its contents are locked, when `locked` says it of the story around the embed.
+fn block_child_stories<T: ReadTxn>(embed: &MapRef, txn: &T, locked: bool) -> Vec<(String, bool)> {
+    let stories: Vec<String> = match map_string(embed, txn, KIND_KEY).as_deref() {
+        Some("table") => match embed.get(txn, "rows") {
+            Some(Out::Any(Any::Array(rows))) => {
+                let mut seen = HashSet::new();
+                crate::policy::cell_stories(&rows)
+                    .filter(|story| seen.insert(*story))
+                    .map(str::to_owned)
+                    .collect()
             }
-            cells.into_iter().collect()
-        }
+            _ => Vec::new(),
+        },
         Some("blockSdt") => map_string(embed, txn, "story").into_iter().collect(),
         _ => Vec::new(),
     };
-    stories.sort_unstable();
-    stories
+    let locked = crate::policy::locks_contents(embed, txn, locked);
+    stories.into_iter().map(|story| (story, locked)).collect()
 }
 
-fn block_children_in<T: ReadTxn>(chunks: &[StoryChunk], txn: &T) -> Vec<String> {
+fn block_children_in<T: ReadTxn>(
+    chunks: &[StoryChunk],
+    txn: &T,
+    locked: bool,
+) -> Vec<(String, bool)> {
     chunks
         .iter()
         .filter_map(|chunk| chunk.block.as_ref())
-        .flat_map(|embed| block_child_stories(embed, txn))
+        .flat_map(|embed| block_child_stories(embed, txn, locked))
         .collect()
 }
 
-/// Tests whether every text unit carries a non-null attribute, in block embeds too; `saw_text`
-/// reports whether there was any.
+/// Tests whether every text unit carries a non-null attribute, in block embeds too, but for the
+/// ones that formatting keeps as they are because their contents are `locked`; `saw_text` reports
+/// whether there was any.
 fn text_has<T: ReadTxn>(
     story: &TextRef,
     txn: &T,
     (start, end): (u32, u32),
     key: &str,
+    locked: bool,
     saw_text: &mut bool,
 ) -> bool {
     let mut offset = 0;
@@ -1104,16 +1116,16 @@ fn text_has<T: ReadTxn>(
         let chunk_end = offset + len;
         if chunk_end.min(end) > offset.max(start) {
             match &diff.insert {
-                Out::Any(Any::String(_)) => {
+                Out::Any(Any::String(_)) if !locked => {
                     *saw_text = true;
                     if !is_active(diff.attributes.as_deref(), key) {
                         return false;
                     }
                 }
                 Out::YMap(embed) => {
-                    for child in block_child_stories(embed, txn) {
+                    for (child, locked) in block_child_stories(embed, txn, locked) {
                         if let Some(child) = crate::story_text(txn, &child)
-                            && !text_has(&child, txn, (0, child.len(txn)), key, saw_text)
+                            && !text_has(&child, txn, (0, child.len(txn)), key, locked, saw_text)
                         {
                             return false;
                         }
@@ -1130,13 +1142,19 @@ fn text_has<T: ReadTxn>(
     true
 }
 
-fn all_text_has<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32, key: &str) -> bool {
+fn all_text_has<T: ReadTxn>(
+    story: &TextRef,
+    txn: &T,
+    range: (u32, u32),
+    key: &str,
+    locked: bool,
+) -> bool {
     let mut saw_text = false;
-    text_has(story, txn, (start, end), key, &mut saw_text) && saw_text
+    text_has(story, txn, range, key, locked, &mut saw_text) && saw_text
 }
 
-/// Why formatting through a table or a block content control kept one of their paragraphs as it
-/// was: saving the paragraph rewritten would drop content its source holds.
+/// Why formatting kept a paragraph as it was: a content control locks it, or saving it rewritten
+/// would drop content its source holds.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum KeptReason {
     /// Alternate content, such as a text box or drawing with its fallback.
@@ -1149,6 +1167,8 @@ pub enum KeptReason {
     Field,
     /// A bookmark or permission anchor inside a hyperlink.
     HyperlinkMarker,
+    /// A content control around it locks its contents.
+    Locked,
     /// Source XML that could not be read.
     Unreadable,
 }
@@ -1161,6 +1181,7 @@ impl KeptReason {
             Self::ContentControl => "contentControl",
             Self::Field => "field",
             Self::HyperlinkMarker => "hyperlinkMarker",
+            Self::Locked => "locked",
             Self::Unreadable => "unreadable",
         }
     }
@@ -1169,18 +1190,77 @@ impl KeptReason {
 /// The paragraphs a formatting edit kept unchanged, counted by reason.
 pub type KeptUnchanged = BTreeMap<KeptReason, u32>;
 
+/// Whether one of `stories`, each with whether it is locked, or of those that they hold has text
+/// that is open.
+fn hold_open_text<T: ReadTxn>(txn: &T, mut stories: Vec<(String, bool)>) -> bool {
+    while let Some((story, locked)) = stories.pop() {
+        let Some(text) = crate::story_text(txn, &story) else {
+            continue;
+        };
+        let diffs = text.diff(txn, YChange::identity);
+        let chunks = story_chunks(diffs, txn, 0..text.len(txn), false);
+        if !locked && chunks.iter().any(|chunk| chunk.text) {
+            return true;
+        }
+        stories.extend(block_children_in(&chunks, txn, locked));
+    }
+    false
+}
+
+/// The open parts of a range of `story`, in order: the range, or the open stories in a locked one.
+fn open_parts_of<T: ReadTxn>(txn: &T, range: StoryRange, locked: bool) -> Vec<StoryRange> {
+    if !locked {
+        return vec![range];
+    }
+    let Some(text) = crate::story_text(txn, &range.story) else {
+        return Vec::new();
+    };
+    let diffs = text.diff(txn, YChange::identity);
+    let chunks = story_chunks(diffs, txn, range.start..range.end, false);
+    block_children_in(&chunks, txn, locked)
+        .into_iter()
+        .flat_map(|(story, locked)| open_story(txn, story, locked))
+        .collect()
+}
+
+/// The open parts of the whole `story`. Blocks can end a control behind its last paragraph, where
+/// no range over paragraphs reaches: what they hold are parts of their own.
+fn open_story<T: ReadTxn>(txn: &T, story: String, locked: bool) -> Vec<StoryRange> {
+    let Some(text) = crate::story_text(txn, &story) else {
+        return Vec::new();
+    };
+    let len = text.len(txn);
+    if locked {
+        return open_parts_of(txn, StoryRange::new(story, 0, len), locked);
+    }
+    let end = crate::pilcrows(&text, txn).last().map(|(index, _)| *index);
+    let diffs = text.diff(txn, YChange::identity);
+    let behind = story_chunks(diffs, txn, end.unwrap_or(0)..len, false);
+    end.map(|end| StoryRange::new(story, 0, end))
+        .into_iter()
+        .chain(
+            block_children_in(&behind, txn, locked)
+                .into_iter()
+                .flat_map(|(story, locked)| open_story(txn, story, locked)),
+        )
+        .collect()
+}
+
 struct Keeper<'d> {
     doc: &'d EditingDoc,
     sources: Option<Option<crate::identity::SourceParagraphs>>,
     kept: KeptUnchanged,
+    /// Whether the contents of the range's own story are locked.
+    around: bool,
 }
 
 impl<'d> Keeper<'d> {
-    fn new(doc: &'d EditingDoc) -> Self {
+    fn new(doc: &'d EditingDoc, around: bool) -> Self {
         Self {
             doc,
             sources: None,
             kept: KeptUnchanged::new(),
+            around,
         }
     }
 
@@ -1197,6 +1277,15 @@ impl<'d> Keeper<'d> {
 
     fn keep(&mut self, reason: KeptReason) {
         *self.kept.entry(reason).or_default() += 1;
+    }
+
+    /// Refuses an edit of a locked range without open text in it, before anything is written. Over
+    /// a range of an open story the edit goes on, and what it leaves out is counted.
+    fn refuse_locked<T: ReadTxn>(&self, txn: &T, children: &[(String, bool)]) -> OpResult<()> {
+        if self.around && !hold_open_text(txn, children.to_vec()) {
+            return Err(OpError::LockedSdt);
+        }
+        Ok(())
     }
 }
 
@@ -1355,6 +1444,8 @@ fn attrs_change_chunk(
                     text,
                     part,
                 )
+        } else if key.as_ref() == "language" && matches!(value, Any::Map(_)) {
+            *previous != merge_language(current.and_then(|attrs| attrs.get(key)), value)
         } else {
             previous != value
         }
@@ -1686,6 +1777,7 @@ impl EditingDoc {
         format: SimpleFormat,
     ) -> OpResult<(Receipt, KeptUnchanged)> {
         self.refuse_cell_write(&range.story)?;
+        let locked = self.contents_locked(&range.story);
         let len = range_len(&range)?;
         if len == 0 {
             return Err(OpError::EmptyRange);
@@ -1717,7 +1809,7 @@ impl EditingDoc {
             SimpleFormat::Superscript => ("superscript", Any::Bool(true), Some("subscript")),
             SimpleFormat::Subscript => ("subscript", Any::Bool(true), Some("superscript")),
         };
-        let turn_off = all_text_has(&story, &txn, range.start, range.end, key);
+        let turn_off = all_text_has(&story, &txn, (range.start, range.end), key, locked);
         let mut attrs =
             Attrs::from([(Arc::from(key), if turn_off { Any::Null } else { on_value })]);
         if let Some(counterpart) = counterpart
@@ -1728,7 +1820,7 @@ impl EditingDoc {
         if ctx.is_suggesting() && refuses_suggestion(&story, &txn, range.start, range.end) {
             return Err(OpError::SuggestedFormattingOverContainer);
         }
-        let mut keeper = Keeper::new(self);
+        let mut keeper = Keeper::new(self, locked);
         let revision_ids = self.apply_run_format_through(
             &mut txn,
             ctx,
@@ -1772,6 +1864,7 @@ impl EditingDoc {
         delta: &InlineFormatDelta,
     ) -> OpResult<(Receipt, KeptUnchanged)> {
         self.refuse_cell_write(&range.story)?;
+        let locked = self.contents_locked(&range.story);
         let len = range_len(&range)?;
         if len == 0 {
             return Err(OpError::EmptyRange);
@@ -1785,7 +1878,7 @@ impl EditingDoc {
         if ctx.is_suggesting() && refuses_suggestion(&story, &txn, range.start, range.end) {
             return Err(OpError::SuggestedFormattingOverContainer);
         }
-        let mut keeper = Keeper::new(self);
+        let mut keeper = Keeper::new(self, locked);
         let revision_ids = self.apply_run_format_through(
             &mut txn,
             ctx,
@@ -1871,6 +1964,7 @@ impl EditingDoc {
         paragraph_style: Option<&str>,
         source: Option<&crate::seed::SourceMetadata>,
     ) -> OpResult<(Vec<String>, KeptUnchanged)> {
+        let locked = self.contents_locked(&range.story);
         let len = range_len(&range)?;
         if len == 0 {
             return Err(OpError::EmptyRange);
@@ -1900,7 +1994,7 @@ impl EditingDoc {
             )?,
             None => vec![(range.start, range.end, Attrs::new())],
         };
-        let mut keeper = Keeper::new(self);
+        let mut keeper = Keeper::new(self, locked);
         let mut revision_ids: Vec<String> = Vec::new();
         for (start, end, mut attrs) in pieces {
             let reset_fonts = merge_font.then(|| attrs.remove("fontFamily")).flatten();
@@ -1938,7 +2032,7 @@ impl EditingDoc {
         mut range: StoryRange,
         hyperlink: Option<Any>,
     ) -> OpResult<Receipt> {
-        self.refuse_cell_write(&range.story)?;
+        self.refuse_content_write(&range.story)?;
         let len = range_len(&range)?;
         if len == 0 {
             return Err(OpError::EmptyRange);
@@ -2092,6 +2186,7 @@ impl EditingDoc {
         mut range: StoryRange,
     ) -> OpResult<(Receipt, KeptUnchanged)> {
         self.refuse_cell_write(&range.story)?;
+        let locked = self.contents_locked(&range.story);
         let len = range_len(&range)?;
         if len == 0 {
             return Err(OpError::EmptyRange);
@@ -2105,7 +2200,7 @@ impl EditingDoc {
             return Err(OpError::SuggestedFormattingOverContainer);
         }
         let source = self.source_metadata();
-        let mut keeper = Keeper::new(self);
+        let mut keeper = Keeper::new(self, locked);
         let revision_ids = self.apply_run_format_through(
             &mut txn,
             ctx,
@@ -2124,8 +2219,16 @@ impl EditingDoc {
         Ok((receipt, keeper.kept))
     }
 
+    /// The parts of `range` that no content control locks: the range itself, or where one locks it
+    /// the open controls and cells that it covers.
+    pub(crate) fn open_parts(&self, range: StoryRange) -> Vec<StoryRange> {
+        let locked = self.contents_locked(&range.story);
+        open_parts_of(&self.yrs_doc().transact(), range, locked)
+    }
+
     /// Formats `range`, leaving block embeds unmarked and formatting the
-    /// text they hold, so a selection across a table formats its cells and not the table. A
+    /// text they hold, so a selection across a table formats its cells and not the table. Text
+    /// that a content control locks keeps its form and is counted in `keeper`. A
     /// paragraph inside a block, or one of several the range spans, that saving rewritten would
     /// lose content of stays unchanged and is counted in `keeper`, as does a single paragraph
     /// whose fields saving rewritten would flatten.
@@ -2147,7 +2250,24 @@ impl EditingDoc {
         let font_merge = delta.font_merge();
         let chunks = story_chunks(diffs, txn, range.start..range.end, font_merge.is_some());
         let mut formatted = Vec::new();
-        if paragraphs.len() > 1 {
+        let locked = keeper.around;
+        let children = block_children_in(&chunks, txn, locked);
+        keeper.refuse_locked(txn, &children)?;
+        if locked {
+            for paragraph in &paragraphs {
+                let (from, to) = (
+                    paragraph.start.max(range.start),
+                    paragraph.end.min(range.end),
+                );
+                let attrs =
+                    paragraph_delta(delta, &range.story, paragraph.style.as_deref(), || {
+                        clearing_attrs_in(&chunks, from, to)
+                    })?;
+                if changes_text_in(&chunks, from, to, &attrs, font_merge) {
+                    keeper.keep(KeptReason::Locked);
+                }
+            }
+        } else if paragraphs.len() > 1 {
             for paragraph in paragraphs {
                 let (from, to) = (
                     paragraph.start.max(range.start),
@@ -2205,20 +2325,21 @@ impl EditingDoc {
             formatted,
             (&chunks, font_merge),
         )?;
-        for child in block_children_in(&chunks, txn) {
-            revision_ids.extend(self.format_story_paragraphs(txn, ctx, &child, delta, keeper)?);
+        for child in &children {
+            revision_ids.extend(self.format_story_paragraphs(txn, ctx, child, delta, keeper)?);
         }
         revision_ids.dedup();
         Ok(revision_ids)
     }
 
     /// Formats or clears every paragraph of a cell or content-control story and of the blocks
-    /// nested in it, keeping unchanged each one that saving rewritten would lose content of.
+    /// nested in it, keeping unchanged each one that is locked or that saving rewritten would lose
+    /// content of.
     fn format_story_paragraphs(
         &self,
         txn: &mut TransactionMut<'_>,
         ctx: &EditCtx,
-        child: &str,
+        (child, locked): &(String, bool),
         delta: RunDelta<'_>,
         keeper: &mut Keeper<'_>,
     ) -> OpResult<Vec<String>> {
@@ -2245,6 +2366,10 @@ impl EditingDoc {
             if attrs.is_empty() || !changes_text_in(&chunks, start, end, &attrs, font_merge) {
                 continue;
             }
+            if *locked {
+                keeper.keep(KeptReason::Locked);
+                continue;
+            }
             if let Some(reason) = key.as_deref().and_then(|key| keeper.rewrite_loss(key)) {
                 keeper.keep(reason);
                 continue;
@@ -2261,7 +2386,7 @@ impl EditingDoc {
             formatted,
             (&chunks, font_merge),
         )?);
-        for nested in block_children_in(&chunks, txn) {
+        for nested in block_children_in(&chunks, txn, *locked) {
             revision_ids.extend(self.format_story_paragraphs(txn, ctx, &nested, delta, keeper)?);
         }
         Ok(revision_ids)

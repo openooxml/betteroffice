@@ -990,6 +990,18 @@ impl Session {
         options_json: &str,
         faces: Option<&[betteroffice_xlsx::PngFontFace<'_>]>,
     ) -> Result<Vec<u8>, String> {
+        self.render_png_target_report(target_json, options_json, faces)
+            .map(|rendered| rendered.bytes)
+    }
+
+    /// [`Self::render_png_target_with_faces`], with what the export left out.
+    #[cfg(feature = "raster")]
+    pub fn render_png_target_report(
+        &self,
+        target_json: &str,
+        options_json: &str,
+        faces: Option<&[betteroffice_xlsx::PngFontFace<'_>]>,
+    ) -> Result<betteroffice_xlsx::RenderedPng, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct ViewportTarget {
@@ -1053,7 +1065,6 @@ impl Session {
             return self
                 .workbook
                 .render_sheet_with_faces(sheet(*index)?, &options, faces)
-                .map(|rendered| rendered.bytes)
                 .map_err(|error| error.to_string());
         }
         let target = match target {
@@ -1073,7 +1084,6 @@ impl Session {
         };
         self.workbook
             .render_png_with_faces(target, &options, faces)
-            .map(|rendered| rendered.bytes)
             .map_err(|error| error.to_string())
     }
 

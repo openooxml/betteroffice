@@ -193,6 +193,12 @@ fn the_examples_for_word_work() {
     each(schemas, "outline", |options: docx::OutlineOptions| {
         file.outline(&options).unwrap();
     });
+    each(schemas, "overview", |options: docx::OverviewOptions| {
+        assert!(file.overview(&options).unwrap().paragraphs > 0);
+    });
+    each(schemas, "list", |options: docx::ListOptions| {
+        file.list(&options).unwrap();
+    });
     each(schemas, "grep", |options: GrepOptions| {
         assert_eq!(file.grep(&options).unwrap().matches.len(), 1);
     });
@@ -231,11 +237,12 @@ fn the_examples_for_word_work() {
     each(schemas, "propose", |request: docx::ProposeRequest| {
         requests.push(request)
     });
-    proposed.propose(requests.swap_remove(0)).unwrap();
+    let id = proposed.propose(requests.swap_remove(0)).unwrap().id;
     each(
         schemas,
         "renderChange",
-        |request: RenderChange<RenderAround<docx::Anchor>>| {
+        |mut request: RenderChange<RenderAround<docx::Anchor>>| {
+            request.proposal.clone_from(&id);
             assert!(!proposed.render_change(&request).unwrap().is_empty());
         },
     );
@@ -271,6 +278,9 @@ fn the_examples_for_excel_work() {
     each(schemas, "outline", |options: xlsx::OutlineOptions| {
         file.outline(&options).unwrap();
     });
+    each(schemas, "list", |options: xlsx::ListOptions| {
+        file.list(&options).unwrap();
+    });
     each(schemas, "grep", |options: GrepOptions| {
         assert_eq!(file.grep(&options).unwrap().matches.len(), 1);
     });
@@ -293,11 +303,12 @@ fn the_examples_for_excel_work() {
         "proposeCells",
         |request: xlsx::ProposeCellsRequest| requests.push(request),
     );
-    proposed.propose_cells(requests.swap_remove(0)).unwrap();
+    let id = proposed.propose_cells(requests.swap_remove(0)).unwrap().id;
     each(
         schemas,
         "renderChange",
-        |request: RenderChange<xlsx::RenderAround>| {
+        |mut request: RenderChange<xlsx::RenderAround>| {
+            request.proposal.clone_from(&id);
             assert!(!proposed.render_change(&request).unwrap().png.is_empty());
         },
     );
@@ -413,6 +424,9 @@ fn the_examples_for_powerpoint_work() {
     each(schemas, "outline", |options: pptx::OutlineOptions| {
         file.outline(&options).unwrap();
     });
+    each(schemas, "list", |options: pptx::ListOptions| {
+        file.list(&options).unwrap();
+    });
     each(schemas, "grep", |options: GrepOptions| {
         assert_eq!(file.grep(&options).unwrap().matches.len(), 2);
     });
@@ -441,11 +455,12 @@ fn the_examples_for_powerpoint_work() {
     each(schemas, "propose", |request: pptx::ProposeRequest| {
         requests.push(request)
     });
-    proposed.propose(requests.swap_remove(0)).unwrap();
+    let id = proposed.propose(requests.swap_remove(0)).unwrap().id;
     each(
         schemas,
         "renderChange",
-        |request: RenderChange<RenderAround<pptx::Anchor>>| {
+        |mut request: RenderChange<RenderAround<pptx::Anchor>>| {
+            request.proposal.clone_from(&id);
             assert!(!proposed.render_change(&request).unwrap().png.is_empty());
         },
     );

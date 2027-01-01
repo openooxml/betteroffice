@@ -104,20 +104,55 @@ impl Beside {
 /// The fields that an answer has in the npm package alone, and those it has here alone, by method.
 type Alone = (&'static [&'static str], &'static [&'static str]);
 
+const TABLE_IN_WORD: Alone = (
+    &[
+        "list.items.table",
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
+        "read.runs",
+        "read.table",
+    ],
+    &[
+        "grep.matches.anchor",
+        "list.items.anchor",
+        "propose.changes.kind",
+        "propose.stale",
+        "propose.version",
+        "read.anchor",
+        "read.version",
+    ],
+);
+
 const WORD: Alone = (
     &[
-        "grep.matches.match",
-        "grep.matches.revision",
-        "read.revision",
+        "list.items.table?",
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
         "read.runs",
         "read.table?",
     ],
-    &["grep.matches.anchor", "read.anchor", "read.version"],
+    &[
+        "grep.matches.anchor",
+        "list.items.anchor",
+        "listProposals.stale",
+        "listProposals.staleRefs",
+        "propose refused.details?",
+        "propose refused.details.pointer",
+        "propose.changes.kind",
+        "propose.stale",
+        "propose.version",
+        "read.anchor",
+        "read.version",
+        "review.changes.kind",
+        "review.stale",
+        "review.version",
+    ],
 );
 
 const EXCEL: Alone = (
     &[
-        "grep.matches.cell",
         "grep.truncated",
         "outline.definedNames",
         "outline.items.autoFilter",
@@ -128,7 +163,9 @@ const EXCEL: Alone = (
         "outline.items.tables",
         "outline.metadataTruncated",
         "outline.nextNameOffset",
-        "read.cell",
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
     ],
     &[
         "accept refused.details",
@@ -140,6 +177,7 @@ const EXCEL: Alone = (
         "outline.items.chartCount",
         "outline.items.definedNameCount",
         "outline.items.formulaCount",
+        "proposeCells refused.details",
         "proposeCells.changes.valueAfter",
         "proposeCells.staleRefs",
         "read.anchor",
@@ -151,8 +189,6 @@ const EXCEL: Alone = (
 
 const POWERPOINT: Alone = (
     &[
-        "accept.receipt.changedStories",
-        "grep.matches.match",
         "grep.truncated",
         "outline.ids",
         "outline.layouts",
@@ -160,22 +196,79 @@ const POWERPOINT: Alone = (
         "outline.size",
         "outline.slides.nextShapeOffset",
         "outline.slides.shapes",
-        "propose.changes.kind",
-        "review.changes.kind",
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
+        "propose.changes.kind?",
+        "review.changes.kind?",
     ],
     &[
         "accept.changes",
         "grep.matches.anchor",
         "grep.matches.contextStart",
         "grep.matches.end",
+        "list.items.anchor",
         "listProposals.staleRefs",
         "outline.slides.hasNotes",
         "outline.slides.hidden",
+        "propose refused.details",
+        "propose.changes.slideId?",
         "propose.staleRefs",
         "read.anchor",
         "review refused.details",
+        "review.changes.slideId?",
         "review.staleRefs",
     ],
+);
+
+const COLUMN_IN_EXCEL: Alone = (
+    &["grep.truncated"],
+    &[
+        "accept.changes",
+        "grep.matches.anchor",
+        "grep.matches.formula",
+        "proposeCells.changes.valueAfter",
+        "proposeCells.staleRefs",
+        "read.anchor",
+    ],
+);
+
+const WITHOUT_RESULTS_IN_EXCEL: Alone = (
+    &[
+        "grep.truncated",
+        "outline.definedNames",
+        "outline.items.autoFilter",
+        "outline.items.dimensions",
+        "outline.items.editable",
+        "outline.items.metadataTruncated",
+        "outline.items.nextTableOffset",
+        "outline.items.tables",
+        "outline.metadataTruncated",
+        "outline.nextNameOffset",
+    ],
+    &[
+        "accept.changes",
+        "grep.matches.anchor",
+        "grep.matches.formula",
+        "outline.items.anchor",
+        "outline.items.chartCount",
+        "outline.items.definedNameCount",
+        "outline.items.formulaCount",
+        "proposeCells.changes.valueAfter",
+        "proposeCells.staleRefs",
+        "read.anchor",
+    ],
+);
+
+const COMMENTS_IN_WORD: Alone = (&[], &[]);
+
+const COMMENTS_IN_POWERPOINT: Alone = (
+    &[
+        "overview.capabilities",
+        "overview.name",
+        "overview.workflow",
+    ],
+    &["list.items.anchor?"],
 );
 
 fn compare(format: &str, (only_npm, only_here): Alone, open: fn(&[u8]) -> Asked) {
@@ -186,7 +279,7 @@ fn compare(format: &str, (only_npm, only_here): Alone, open: fn(&[u8]) -> Asked)
     let mut ask = open(&std::fs::read(file).unwrap());
     let (mut answers, mut beside) = (json!([]), Beside::default());
     for call in held["calls"].as_array().unwrap() {
-        let given = filled(call.get("inCrate").unwrap_or(&call["with"]), &answers);
+        let given = filled(&call["with"], &answers);
         let method = call["method"].as_str().unwrap();
         let answer = match ask(method, given.as_array().unwrap()) {
             Ok(answer) => answer,
@@ -217,6 +310,8 @@ fn word_file(file: &[u8]) -> Asked {
     Box::new(move |method, given| {
         let id = || given[0].as_str().unwrap();
         Ok(match method {
+            "overview" => json!(file.overview(&read(given, 0))?),
+            "list" => json!(file.list(&read(given, 0))?),
             "grep" => json!(file.grep(&read(given, 0))?),
             "read" => json!(file.read(id(), &read(given, 1))?),
             "propose" => json!(file.propose(read(given, 0))?),
@@ -235,7 +330,9 @@ fn excel_file(file: &[u8]) -> Asked {
     Box::new(move |method, given| {
         let id = || given[0].as_str().unwrap();
         Ok(match method {
+            "overview" => json!(file.overview()),
             "outline" => json!(file.outline(&read(given, 0))?),
+            "list" => json!(file.list(&read(given, 0))?),
             "grep" => json!(file.grep(&read(given, 0))?),
             "read" => json!(file.read(id(), &read(given, 1))?),
             "proposeCells" => json!(file.propose_cells(read(given, 0))?),
@@ -254,7 +351,9 @@ fn powerpoint_file(file: &[u8]) -> Asked {
     Box::new(move |method, given| {
         let id = || given[0].as_str().unwrap();
         Ok(match method {
+            "overview" => json!(file.overview()?),
             "outline" => json!(file.outline(&read(given, 0))?),
+            "list" => json!(file.list(&read(given, 0))?),
             "grep" => json!(file.grep(&read(given, 0))?),
             "read" => json!(file.read(id(), &read(given, 1))?),
             "propose" => json!(file.propose(read(given, 0))?),
@@ -269,8 +368,18 @@ fn powerpoint_file(file: &[u8]) -> Asked {
 }
 
 #[test]
+fn a_wide_table_in_word() {
+    compare("docx-table", TABLE_IN_WORD, word_file);
+}
+
+#[test]
 fn word() {
     compare("docx", WORD, word_file);
+}
+
+#[test]
+fn comments_in_word() {
+    compare("docx-comments", COMMENTS_IN_WORD, word_file);
 }
 
 #[test]
@@ -279,6 +388,21 @@ fn excel() {
 }
 
 #[test]
+fn another_name_of_a_column_in_excel() {
+    compare("xlsx-table", COLUMN_IN_EXCEL, excel_file);
+}
+
+#[test]
+fn a_workbook_without_results() {
+    compare("xlsx-no-results", WITHOUT_RESULTS_IN_EXCEL, excel_file);
+}
+
+#[test]
 fn powerpoint() {
     compare("pptx", POWERPOINT, powerpoint_file);
+}
+
+#[test]
+fn comments_in_powerpoint() {
+    compare("pptx-comments", COMMENTS_IN_POWERPOINT, powerpoint_file);
 }

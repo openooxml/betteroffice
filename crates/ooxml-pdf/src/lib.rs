@@ -14,6 +14,8 @@ pub use page::{
     LinkTarget, Metadata, Op, OutlineItem, Page, Paint, Path, PathSeg, Point, RadialGradient, Rect,
     Stroke, Tag4, TextMode,
 };
+#[doc(hidden)]
+pub use page::{Element, ElementId, Kid, Language, Role, Structure};
 /// PDF writing and font embedding interfaces.
 pub use write::{
     Embedding, PdfError, PdfOutput, Warning, WarningKind, WriteOptions, font_embedding, write,

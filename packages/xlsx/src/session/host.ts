@@ -1,5 +1,6 @@
 import type { CollaborationPipeHost } from '../../../../shared/collaboration-pipe/worker';
-import type { PipeCommandPayload, PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { ownedBuffer, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import type { PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
 import { engineStartError } from '../../../../shared/office-session/engineSupport';
@@ -29,6 +30,7 @@ import { isWorkbookCommandFrameRequest, WorkbookCommandRefusal } from './command
 import {
   WORKBOOK_SESSION_POLICIES,
   type WorkbookPngOptions,
+  type WorkbookPngReply,
   type WorkbookCollaborationPipeReply,
   type WorkbookSessionEvents,
   type WorkbookSessionMethods,
@@ -183,7 +185,12 @@ export function createWorkbookSessionHost(
   function renderPng(target: XlsxPngTarget, pngOptions: WorkbookPngOptions) {
     const opened = workbook();
     if (!isPngExportAvailable()) throw canvasUnavailable();
-    return deferReply(opened.renderPng(target, pngOptions).then(transferBytes));
+    let diagnostic: PngPictureUnavailableDiagnostic | undefined;
+    const png = opened.renderPng(target, { ...pngOptions, onDiagnostic: (given) => { diagnostic = given; } });
+    return deferReply(png.then((bytes) => {
+      const buffer = ownedBuffer(bytes);
+      return transferable<WorkbookPngReply>(diagnostic ? { png: buffer, diagnostic } : buffer, [buffer]);
+    }));
   }
 
   function transferBytes(bytes: Uint8Array) {

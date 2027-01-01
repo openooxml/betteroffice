@@ -191,6 +191,7 @@ struct PdfRequest {
     title: Option<String>,
     author: Option<String>,
     max_bytes: Option<u64>,
+    tagged: bool,
 }
 
 fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
@@ -202,10 +203,10 @@ fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
         .ok_or_else(|| invalid("options must be an object"))?;
     if !object
         .keys()
-        .all(|key| ["pages", "title", "author", "maxBytes"].contains(&key.as_str()))
+        .all(|key| ["pages", "title", "author", "maxBytes", "tagged"].contains(&key.as_str()))
     {
         return Err(invalid(
-            "options may only hold pages, title, author and maxBytes",
+            "options may only hold pages, title, author, maxBytes and tagged",
         ));
     }
     let pages = match object.get("pages") {
@@ -242,11 +243,18 @@ fn pdf_request(options_json: &str) -> std::result::Result<PdfRequest, String> {
                 .ok_or_else(|| invalid("maxBytes must be a non-negative integer"))?,
         ),
     };
+    let tagged = match object.get("tagged") {
+        None => true,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid("tagged must be a boolean"))?,
+    };
     Ok(PdfRequest {
         pages,
         title: text("title")?,
         author: text("author")?,
         max_bytes,
+        tagged,
     })
 }
 
@@ -1147,6 +1155,9 @@ impl EditSession {
             let mut painter =
                 docx_layout::pdf::PdfPainter::new(language, Some(&images), Some(raster_ref));
             painter.set_navigation(navigation);
+            if !request.tagged {
+                painter = painter.untagged();
+            }
             for &index in &selected {
                 painter.paint_page(&list.pages[index as usize], index, fonts, &chains)?;
             }
@@ -1178,6 +1189,13 @@ impl EditSession {
                 (warning.page, kind, name)
             })
             .collect();
+        // the writer has no word on these, of which there may be one for each picture
+        let missing_text = docx_layout::pdf::pdf_warning_kind_name(
+            &docx_layout::pdf::PdfWarningKind::AltTextMissing,
+        );
+        let missing: Vec<_> = entries
+            .extract_if(.., |(_, kind, _)| *kind == missing_text)
+            .collect();
         for warning in output.warnings {
             let (kind, name) =
                 pdf_warning_kind(&docx_layout::pdf::PdfWarningKind::from_writer(warning.kind));
@@ -1190,6 +1208,7 @@ impl EditSession {
                 entries.push(entry);
             }
         }
+        entries.extend(missing);
         let reports: Vec<PdfWarningReport> =
             entries.into_iter().map(pdf_warning_entry_report).collect();
         Ok(PdfExportReport {
@@ -2688,6 +2707,22 @@ impl EditSession {
     pub fn content_locked(&self, env: Env, story: String) -> Result<bool> {
         let _call = EngineCall::new(env);
         Ok(self.document(env)?.content_locked(&story))
+    }
+
+    #[napi(catch_unwind, js_name = "open_parts")]
+    pub fn open_parts(
+        &self,
+        env: Env,
+        story: String,
+        start_para: String,
+        start_offset: u32,
+        end_para: String,
+        end_offset: u32,
+    ) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .open_parts_json(&story, (&start_para, start_offset), (&end_para, end_offset))
+            .map_err(|error| map_error(env, error))
     }
 
     #[napi(catch_unwind, js_name = "header_footer_aliases_json")]

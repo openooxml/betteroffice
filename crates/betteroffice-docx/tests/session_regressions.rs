@@ -840,7 +840,7 @@ fn r2_locked_block_control_refuses_retained_text_edits() {
         let saved = document.save().unwrap();
         let result = document.replace_paragraph_text("1A000041", "Updated");
         assert!(
-            matches!(result, Err(Error::SessionSave(_))),
+            matches!(result, Err(Error::Operation(OpError::LockedSdt))),
             "{lock}: {result:?}"
         );
         assert_eq!(document.version(), version);

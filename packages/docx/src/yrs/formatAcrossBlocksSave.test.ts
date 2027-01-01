@@ -374,10 +374,11 @@ for (const [name, shape] of [...CLEAR_SHAPES, ['all of them together', CLEAR_SHA
   });
 }
 
+const STRAY = `<w:p>${bold('A & B')}</w:p>`;
 test('formatting a part the parser does not read as written keeps it and says so when writing it would drop structure', async () => {
   const session = await createYrsSession();
   open.push(session);
-  const source = `<w:p>${bold('First')}</w:p>${SMART_TAG_IN_CELL}<w:p>${bold('Last')}</w:p>`;
+  const source = `<w:p>${bold('First')}</w:p>${SMART_TAG_IN_CELL}<w:p>${bold('Last')}</w:p>${STRAY}`;
   session.seedFromDocx(rooted(source));
   session.clearFormatting(across(session, 'First', 'Last'));
   const saved = await saveYrsDocx(session, { updateModifiedDate: false });
@@ -390,11 +391,25 @@ test('formatting a part the parser does not read as written keeps it and says so
 test('formatting a part the parser does not read as written is saved when writing it loses nothing', async () => {
   const session = await createYrsSession();
   open.push(session);
-  session.seedFromDocx(rooted(`<w:p>${bold('First')}</w:p><w:p>${bold('Near ')}${bold('Monument')}</w:p><w:p>${bold('Last')}</w:p>`));
+  session.seedFromDocx(rooted(`<w:p>${bold('First')}</w:p><w:p>${bold('Near ')}${bold('Monument')}</w:p><w:p>${bold('Last')}</w:p>${STRAY}`));
   session.clearFormatting(across(session, 'First', 'Last'));
   const saved = await saveYrsDocx(session, { updateModifiedDate: false });
-  expect(new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml'])).not.toContain('<w:b/>');
+  const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
+  for (const text of ['First', 'Monument', 'Last']) expect(runOf(xml, text)).not.toContain('<w:b/>');
   expect(saved.keptUnchanged).toBeUndefined();
+});
+
+test('formatting a part with an unpreserved outer space keeps only the paragraph writing it would drop structure from', async () => {
+  const session = await createYrsSession();
+  open.push(session);
+  session.seedFromDocx(rooted(`<w:p>${bold('First')}</w:p>${SMART_TAG_IN_CELL}<w:p>${bold('Last')}</w:p>`));
+  session.clearFormatting(across(session, 'First', 'Last'));
+  const saved = await saveYrsDocx(session, { updateModifiedDate: false });
+  const xml = new TextDecoder().decode(unzipContainer(saved.bytes)['word/document.xml']);
+  expect(xml).toContain(SMART_TAG_IN_CELL);
+  for (const text of ['First', 'Last']) expect(runOf(xml, text)).not.toContain('<w:b/>');
+  expect(saved.keptUnchanged?.paragraphs).toMatchObject([{ scope: 'paragraph', dropped: ['w:smartTag'] }]);
+  expect(saved.structureDropped).toBeUndefined();
 });
 
 const BORDERED = `<w:tbl><w:tblPr><w:tblBorders><w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tblPrEx><w:tblBorders><w:insideV w:val="single"/></w:tblBorders></w:tblPrEx><w:tr><w:tblPrEx><w:tblBorders><w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders></w:tblPrEx><w:tc><w:tcPr><w:shd w:val="clear" w:fill="112233"/></w:tcPr><w:p>${bold('Near ')}<w:smartTag ${SMART} w:element="place">${bold('Ancient')}</w:smartTag></w:p></w:tc></w:tr></w:tbl>`.replace('<w:tblPrEx><w:tblBorders><w:insideV w:val="single"/></w:tblBorders></w:tblPrEx><w:tr>', '<w:tr>');

@@ -1097,7 +1097,7 @@ test('search reads retain the worker version and queue behind other document rea
   const posted = deferred<void>();
   const carry = { story: 'body', encoded: Uint8Array.of(1) };
   const value = { matches: [{
-    story: 'body', paraId: 'p1', start: 2, displayFrom: 3, displayTo: 7,
+    story: 'body', paraId: 'p1', start: 2, text: 'term', displayFrom: 3, displayTo: 7,
   }], carried: 0 };
   h.worker.documentRead.mockImplementation(async (read) => {
     h.events.push(read.kind);

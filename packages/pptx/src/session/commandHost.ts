@@ -18,6 +18,7 @@ import { hitEditable } from '../../../../shared/pptxEditableHit';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
+import { letterUnder, staysAtLetter } from '../../../../shared/pptxLineLetters';
 import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../shared/textSelection';
 import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionScheduler } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
@@ -1328,6 +1329,8 @@ export function registerPresentationCommandHandlers(
     }
     let pointBasis: number | undefined;
     let point: PresentationCommandSelection | undefined;
+    // How far behind the start of the letter it is on the point's position lies.
+    let intoLetter = 0;
     if (command.kind === 'selectAtPoint') {
       if (!reference && command.payload.extend) return 'invalid-payload';
       const { frame: tag, x, y } = command.payload;
@@ -1345,6 +1348,7 @@ export function registerPresentationCommandHandlers(
       if (hit?.kind !== 'text') return { kind: 'noop' };
       point = { slideId: tag.slideId, shapeId: hit.shapeId, storyId: hit.storyId,
         anchor: hit.position, focus: hit.position, affinity: hit.affinity ?? 'downstream' };
+      intoLetter = hit.position - (letterUnder.get(hit) ?? hit.position);
       pointBasis = retained ? tag.coversThroughSeq : throughSeq;
     }
     if (command.kind === 'setReadOnly') {
@@ -1424,7 +1428,7 @@ export function registerPresentationCommandHandlers(
       at.anchor = at.focus;
       const granularity = command.payload.granularity ?? 'character';
       if (granularity !== 'character') {
-        const range = textRangeAt(story.text, at.focus, granularity);
+        const range = textRangeAt(story.text, at.focus - intoLetter, granularity);
         if (command.payload.drag) {
           const initial = pointerRange?.group === command.payload.undoGroup ? resolve(pointerRange.selection) : null;
           if (!initial || storyKey(initial) !== storyKey(at)) return 'bad-target';
@@ -1913,7 +1917,11 @@ export function registerPresentationCommandHandlers(
       if (grouped) typing = { target: storyKey(at), group, time, kind: command.kind, position: start + text.length };
       else { opened.addUndoBoundary(); typing = undefined; }
     }
-    selection = { ...at, anchor: start + text.length, focus: start + text.length, affinity: 'downstream' };
+    // Between two writing directions the caret stays at the letter just written.
+    const beside = stories.get(storyKey(at))!.text;
+    const paragraph = beside.paragraphs.find((value) => start >= value.start && start <= value.end);
+    selection = { ...at, anchor: start + text.length, focus: start + text.length,
+      affinity: staysAtLetter(text, beside.text.slice(paragraph?.start, paragraph?.end)) ? 'upstream' : 'downstream' };
     delete selection.goalX;
     activeSlideId = at.slideId;
     if (command.kind === 'compositionCommit') composition!.committed = true;

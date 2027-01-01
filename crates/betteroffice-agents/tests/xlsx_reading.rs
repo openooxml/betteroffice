@@ -3,7 +3,7 @@ use betteroffice_agents::xlsx::{
 };
 use betteroffice_agents::{GrepOptions, XlsxAgentWorkbook, attach_xlsx, open_xlsx};
 use betteroffice_xlsx::{
-    Cell, CellRange, CellRef, CellValue, DefinedName, NumberFormatMutation, Sheet, SheetId,
+    Cell, CellRange, CellRef, CellValue, DefinedName, NumberFormatMutation, Op, Sheet, SheetId,
     Workbook, WorkbookModel,
 };
 use serde_json::json;
@@ -128,6 +128,30 @@ fn outline_pages_include_chart_and_empty_sheets_without_cell_anchors() {
 }
 
 #[test]
+fn a_sheet_keeps_its_id_in_the_list_when_another_goes() {
+    let model = WorkbookModel {
+        sheets: vec![Sheet::new("First"), Sheet::new("Second")],
+        ..Default::default()
+    };
+    let mut book = attach_xlsx(Workbook::from_model(model).unwrap());
+    let sheets = |book: &XlsxAgentWorkbook| {
+        let list = book.list(&Default::default()).unwrap();
+        let sheets = list.items.into_iter().map(|one| (one.name, one.sheet_id));
+        sheets.collect::<Vec<_>>()
+    };
+    let second = ("Second".to_owned(), "sheet:1".to_owned());
+    assert_eq!(
+        sheets(&book),
+        [("First".to_owned(), "sheet:0".to_owned()), second.clone()]
+    );
+    let remove = Op::RemoveSheet { index: 0 };
+    book.workbook_mut()
+        .apply_ops(vec![remove], Default::default())
+        .unwrap();
+    assert_eq!(sheets(&book), [second]);
+}
+
+#[test]
 fn chart_sheets_are_skipped_and_refused_at_both_ends() {
     let book = mixed();
     let all = book.read_from(&ReadFrom::default()).unwrap();
@@ -179,14 +203,16 @@ fn one_match_per_cell_even_when_the_cursor_falls_between_repeated_hits() {
     options.story = Some("Hidden".into());
     assert_eq!(book.grep(&options).unwrap_err().code, "STALE_CURSOR");
     options.cursor = None;
-    assert_eq!(book.grep(&options).unwrap(), last);
+    let mut again = book.grep(&options).unwrap();
+    again.matches[0].cell.clone_from(&last.matches[0].cell);
+    assert_eq!(again, last);
     let anchor = first.matches[0].anchor.clone();
     let proposal = book
         .propose_cells(ProposeCellsRequest {
             author: "Agent".into(),
             note: None,
             edits: vec![CellEdit {
-                sheet: anchor.sheet,
+                sheet: Some(anchor.sheet),
                 cell: anchor.range,
                 input: "dog".into(),
             }],
@@ -203,7 +229,7 @@ fn formula_results_are_marked_and_read_separately_from_the_source() {
     assert_eq!(
         json!(hit),
         json!({
-            "ref": "sheet:0!C2", "sheet": "sheet:0", "a1": "C2",
+            "ref": "sheet:0!C2", "cell": hit.cell, "sheet": "sheet:0", "a1": "C2",
             "anchor": { "sheet": "sheet:0", "range": "C2" },
             "text": "42", "length": 2, "formula": true
         })

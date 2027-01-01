@@ -586,6 +586,13 @@ describe('PPTX canvas replay', () => {
     expect((await paintPositionedRun(run)).calls).toEqual([{ text: 'שלום עולם', x: 40 }]);
   });
 
+  test('sets blanks and signs at the ends of a right-to-left piece where they are read', async () => {
+    const fromTheRight = syntheticPositionedRun('שלום, ', [[0, 90], [1, 80], [2, 70], [3, 60], [4, 50], [5, 40]]);
+    expect((await paintPositionedRun(fromTheRight)).calls).toEqual([{ text: '\u200fשלום, \u200f', x: 40 }]);
+    const fromTheLeft = syntheticPositionedRun('שנת ', [[3, 40], [2, 50], [1, 60], [0, 70]]);
+    expect((await paintPositionedRun(fromTheLeft)).calls).toEqual([{ text: '\u200fשנת \u200f', x: 40 }]);
+  });
+
   test('detects a right-to-left run whose first cluster carries a combining mark', async () => {
     const run = syntheticPositionedRun('\u05d0\u05b8\u05d1', [[0, 60], [0, 60, 0], [2, 50]]);
     expect((await paintPositionedRun(run)).calls).toEqual([{ text: '\u05d0\u05b8\u05d1', x: 50 }]);

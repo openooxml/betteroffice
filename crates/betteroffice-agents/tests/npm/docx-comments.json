@@ -1,0 +1,67 @@
+{
+  "file": "packages/docx/src/yrs/__fixtures__/comment-ranges/structure.docx",
+  "calls": [
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "comments"
+        }
+      ],
+      "answer": {
+        "version": "…1",
+        "items": [
+          {
+            "id": "0",
+            "parentId": null,
+            "done": false,
+            "author": "QA",
+            "date": "2026-09-30T22:56:04Z",
+            "text": "Comentário QA no corpo",
+            "length": 22,
+            "anchor": "…2"
+          },
+          {
+            "id": "1",
+            "parentId": null,
+            "done": false,
+            "author": "QA",
+            "date": "2026-09-30T22:56:04Z",
+            "text": "Comentário QA na tabela",
+            "length": 23,
+            "anchor": "…3"
+          }
+        ],
+        "nextOffset": null,
+        "total": 2
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "comments",
+          "offset": 1,
+          "limit": 1
+        }
+      ],
+      "answer": {
+        "version": "…1",
+        "items": [
+          {
+            "id": "1",
+            "parentId": null,
+            "done": false,
+            "author": "QA",
+            "date": "2026-09-30T22:56:04Z",
+            "text": "Comentário QA na tabela",
+            "length": 23,
+            "anchor": "…3"
+          }
+        ],
+        "nextOffset": null,
+        "total": 2
+      }
+    }
+  ]
+}

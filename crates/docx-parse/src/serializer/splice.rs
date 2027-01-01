@@ -10,7 +10,7 @@ use crate::inline::{InlineNode, Run, RunContent};
 use crate::notes::Note;
 use crate::paragraph::ParagraphContent;
 use crate::paragraph_identity::{
-    ParagraphOccurrence, Tag, attribute, ensure_ignorable, paragraph_occurrences,
+    ParagraphOccurrence, Tag, UnusualSpots, attribute, ensure_ignorable, paragraph_occurrences,
     patch_paragraph_ids, tags, unescaped,
 };
 use crate::shape::Shape;
@@ -125,6 +125,16 @@ fn breaks_on_own_runs(xml: &str) -> Option<bool> {
     Some(true)
 }
 
+/// The page or column break `tag`, a `w:br`, makes; like the parser, an unprefixed `type` counts.
+fn break_kind(xml: &str, tag: &Tag<'_>) -> Option<&'static str> {
+    let value = attribute(tag, "w:type").or_else(|| attribute(tag, "type"))?;
+    match unescaped(xml, value)?.as_str() {
+        "page" => Some("page"),
+        "column" => Some("column"),
+        _ => None,
+    }
+}
+
 /// The page and column breaks at the start of `paragraph`'s content, in order, before any
 /// text or other run content but Word's page marker; `None` when it is not a plain `w:p`.
 fn leading_breaks(paragraph: &str) -> Option<Vec<&'static str>> {
@@ -151,16 +161,10 @@ fn leading_breaks(paragraph: &str) -> Option<Vec<&'static str>> {
                 continue;
             }
             (["w:p", "w:r"], "w:lastRenderedPageBreak") => {}
-            (["w:p", "w:r"], "w:br") => {
-                match attribute(&tag, "w:type")
-                    .and_then(|range| unescaped(paragraph, range))
-                    .as_deref()
-                {
-                    Some("page") => kinds.push("page"),
-                    Some("column") => kinds.push("column"),
-                    _ => break,
-                }
-            }
+            (["w:p", "w:r"], "w:br") => match break_kind(paragraph, &tag) {
+                Some(kind) => kinds.push(kind),
+                None => break,
+            },
             ([], _) => return None,
             _ => break,
         }
@@ -203,6 +207,171 @@ fn content_start(paragraph: &str) -> Option<Range<usize>> {
     Some(next.range.start..next.range.start)
 }
 
+/// A source paragraph, the numbers of the breaks that are gone from it, and for each new one in front
+/// of it whether it is a page break.
+type ToldBreaks = (u32, Vec<u32>, Vec<bool>);
+
+/// A page or column break of a line of the source.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineBreak {
+    pub page: bool,
+    /// Whether nothing of the line stands behind it.
+    pub closes: bool,
+    /// How many units of its text stand before it, the breaks aside.
+    pub at: u32,
+    /// The units of the tracked change it stands in, from one place to another.
+    pub change: Option<[u32; 2]>,
+}
+
+/// What the document holds as one unit of a text, whatever stands in it.
+const ONE_UNIT: [&str; 8] = [
+    "w:fldSimple",
+    "w:sdt",
+    "w:drawing",
+    "w:pict",
+    "w:object",
+    "m:oMath",
+    "m:oMathPara",
+    "mc:AlternateContent",
+];
+
+/// The page and column breaks in the runs of `paragraph` itself, with their places in it, and how
+/// many units its text has besides them. One in a text box is of a line in there, and one of an
+/// alternate may stand for another.
+fn line_breaks(paragraph: &str) -> Option<(Vec<(Range<usize>, LineBreak)>, u32)> {
+    let mut breaks = Vec::<(Range<usize>, LineBreak)>::new();
+    let (mut open, mut wide, mut units, mut previous) = (Vec::<&str>::new(), false, 0u32, 0);
+    // How many fields and other single units the place stands in, and how many settings.
+    let (mut fields, mut inside, mut properties, mut changes) = (0u32, 0u32, 0u32, Vec::new());
+    for tag in tags(paragraph)? {
+        if fields + inside == 0 && matches!(open.last(), Some(&"w:t" | &"w:delText")) {
+            let text = unescaped(paragraph, previous..tag.range.start)?;
+            units += u32::try_from(text.encode_utf16().count()).ok()?;
+        }
+        previous = tag.range.end;
+        let (single, setting) = (ONE_UNIT.contains(&tag.name), tag.name.ends_with("Pr"));
+        let change =
+            properties == 0 && matches!(tag.name, "w:ins" | "w:del" | "w:moveFrom" | "w:moveTo");
+        if tag.end {
+            open.pop();
+            if tag.name == "w:br" && std::mem::take(&mut wide) {
+                breaks.last_mut()?.0.end = tag.range.end;
+            }
+            if change && let Some((held, from)) = changes.pop() {
+                let held = breaks.iter_mut().skip(held);
+                held.for_each(|(_, of)| of.change = of.change.or(Some([from, units])));
+            }
+            properties -= u32::from(setting);
+            inside -= u32::from(single);
+            units += u32::from(single && fields + inside == 0);
+            continue;
+        }
+        let own = open.last() == Some(&"w:r")
+            && !open
+                .iter()
+                .skip(1)
+                .any(|name| matches!(*name, "w:p" | "w:txbxContent") || name.starts_with("mc:"));
+        let value = |name| attribute(&tag, name).and_then(|range| unescaped(paragraph, range));
+        let kind = own.then(|| value("w:type")).flatten();
+        match (tag.name, kind.as_deref()) {
+            ("w:br", Some(kind @ ("page" | "column"))) => {
+                let of = LineBreak {
+                    page: kind == "page",
+                    closes: false,
+                    at: units,
+                    change: None,
+                };
+                breaks.push((tag.range.clone(), of));
+                wide = !tag.empty;
+            }
+            ("w:fldChar", _) => match value("w:fldCharType").as_deref() {
+                Some("begin") => fields += 1,
+                // One that began in a line before shows its words in this one too.
+                Some("end") if fields > 0 => {
+                    fields -= 1;
+                    units += u32::from(fields + inside == 0);
+                }
+                _ => {}
+            },
+            (name, _) if fields + inside == 0 && properties == 0 => {
+                let shown = POSITIONED.contains(&name) || name == "w:commentReference";
+                units += u32::from(if single { tag.empty } else { shown });
+            }
+            _ => {}
+        }
+        if !tag.empty {
+            if change {
+                changes.push((breaks.len(), units));
+            }
+            open.push(tag.name);
+            properties += u32::from(setting);
+            inside += u32::from(single);
+        }
+    }
+    for (_, of) in &mut breaks {
+        of.closes = of.at == units;
+    }
+    Some((breaks, units))
+}
+
+/// The page and column breaks of the line `paragraph`, in order, and how many units its text has
+/// besides them.
+#[doc(hidden)]
+pub fn breaks_of_line(paragraph: &str) -> Option<(Vec<LineBreak>, u32)> {
+    let (breaks, units) = line_breaks(paragraph)?;
+    Some((breaks.into_iter().map(|(_, of)| of).collect(), units))
+}
+
+/// The paragraph `line` with its breaks as `told`, see [`source_with_told_breaks`].
+pub(super) fn line_with_told_breaks(line: &str, (_, gone, ahead): &ToldBreaks) -> Option<String> {
+    source_with_told_breaks(line, &[(0, gone.clone(), ahead.clone())])
+}
+
+/// `source` without the breaks that `told` names as gone from a paragraph, by their number in it,
+/// and with new ones in front of its content, each a page break or not. Nothing else of the
+/// paragraph changes. `None` when one does not stand where it is said to.
+fn source_with_told_breaks(source: &str, told: &[ToldBreaks]) -> Option<String> {
+    let occurrences = paragraph_occurrences(source)?;
+    let mut edits = Vec::new();
+    for (ordinal, gone, ahead) in told {
+        let occurrence = occurrences
+            .get(*ordinal as usize)
+            .filter(|occurrence| occurrence.ordinal == *ordinal)?;
+        let span = paragraph_span(source, occurrence)?;
+        let paragraph = &source[span.clone()];
+        let (breaks, _) = line_breaks(paragraph)?;
+        for number in gone {
+            let (range, _) = breaks.get(*number as usize)?;
+            edits.push((
+                span.start + range.start..span.start + range.end,
+                String::new(),
+            ));
+        }
+        if ahead.is_empty() {
+            continue;
+        }
+        let at = content_start(paragraph)?;
+        let runs = ahead.iter().map(|page| {
+            let kind = if *page { "page" } else { "column" };
+            format!("<w:r><w:br w:type=\"{kind}\"/></w:r>")
+        });
+        let runs: String = runs.collect();
+        let content = if at.is_empty() {
+            runs
+        } else {
+            format!(">{runs}</w:p>")
+        };
+        edits.push((span.start + at.start..span.start + at.end, content));
+    }
+    crate::sort::sort_by_key(&mut edits, &|(at, _)| at.start);
+    let mut written = source.to_owned();
+    for (at, content) in edits.into_iter().rev() {
+        written.replace_range(at, &content);
+    }
+    Some(written)
+}
+
 /// The part's source with each page or column break the model moved to the start of an
 /// unchanged paragraph inserted there as its own run, and whether break counts then decide
 /// which unchanged paragraphs keep their source bytes. Nothing else of such a paragraph
@@ -216,6 +385,26 @@ fn source_with_gained_breaks<'s>(
     recorded: &RecordedParagraphs,
     part: &S13SplicedPart,
     patched: &BTreeMap<u32, String>,
+) -> Option<(Cow<'s, str>, bool)> {
+    let Some(told) = &part.breaks else {
+        return source_with_counted_breaks(source, recorded, part, patched, |_| true);
+    };
+    let source = source_with_told_breaks(source, &told.lines)?;
+    if told.counted.is_empty() {
+        return Some((Cow::Owned(source), false));
+    }
+    let counted = |ordinal| told.counted.contains(&ordinal);
+    let (gained, _) = source_with_counted_breaks(&source, recorded, part, patched, counted)?;
+    Some((Cow::Owned(gained.into_owned()), false))
+}
+
+/// [`source_with_gained_breaks`] by the breaks of the paragraphs that `counts` names.
+fn source_with_counted_breaks<'s>(
+    source: &'s str,
+    recorded: &RecordedParagraphs,
+    part: &S13SplicedPart,
+    patched: &BTreeMap<u32, String>,
+    counts: impl Fn(u32) -> bool,
 ) -> Option<(Cow<'s, str>, bool)> {
     let off = Some((Cow::Borrowed(source), false));
     let inserted = placed(recorded, &part.inserted)?;
@@ -237,7 +426,7 @@ fn source_with_gained_breaks<'s>(
     let format_only: BTreeSet<u32> = part.format_only.iter().copied().collect();
     let occurrences = paragraph_occurrences(source)?;
     let mut insertions = Vec::new();
-    for (&ordinal, xml) in &recorded.written {
+    for (&ordinal, xml) in recorded.written.iter().filter(|(at, _)| counts(**at)) {
         let occurrence = occurrences
             .get(ordinal as usize)
             .filter(|occurrence| occurrence.ordinal == ordinal)?;
@@ -402,10 +591,7 @@ fn marks(xml: &str) -> Option<Marks> {
             offset += 1;
         }
         if own_run && tag.name == "w:br" {
-            match attribute(&tag, "w:type")
-                .and_then(|range| unescaped(xml, range))
-                .as_deref()
-            {
+            match break_kind(xml, &tag) {
                 Some("page") => marks.page_breaks += 1,
                 Some("column") => marks.column_breaks += 1,
                 _ => {}
@@ -997,6 +1183,54 @@ pub(crate) fn dropped_structure(source: &str, written: &str) -> Vec<&'static str
         .collect()
 }
 
+/// What the root element of `written` holds fewer of than that of `source`: `#comment`,
+/// `#processing-instruction` and the names of foreign elements.
+pub(crate) fn dropped_unusual(source: &str, written: &str) -> Vec<String> {
+    let counts = |xml: &str| {
+        let root = root_tag(xml).map_or(0, |root| root.range.start);
+        let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+        let mut rest = &xml[root..];
+        while let Some(at) = rest.find('<') {
+            let markup = &rest[at + 1..];
+            let (name, terminator) = if markup.starts_with("!--") {
+                ("#comment", "-->")
+            } else if markup.starts_with('?') {
+                ("#processing-instruction", "?>")
+            } else if markup.starts_with("![CDATA[") {
+                ("", "]]>")
+            } else {
+                ("", "")
+            };
+            rest = &markup[markup.find(terminator).unwrap_or(0)..];
+            let name = if !name.is_empty() {
+                name
+            } else if markup.starts_with("w:") || markup.starts_with(['/', '!']) {
+                continue;
+            } else {
+                let end = markup.find(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>'));
+                let name = &markup[..end.unwrap_or(markup.len())];
+                if !crate::inline::is_foreign_name(name) {
+                    continue;
+                }
+                name
+            };
+            *counts.entry(name.to_owned()).or_default() += 1;
+        }
+        counts
+    };
+    let (before, after) = (counts(source), counts(written));
+    before
+        .into_iter()
+        .filter(|(name, count)| after.get(name).is_none_or(|written| written < count))
+        .map(|(name, _)| name)
+        .filter(|name| {
+            // A standard element under another prefix is written under its own.
+            let prefix = name.split_once(':').map_or("", |(prefix, _)| prefix);
+            name.starts_with('#') || !crate::xml::binds_standard_namespace(source, prefix)
+        })
+        .collect()
+}
+
 /// The [`dropped_structure`] of a save that changes only run formatting, or the field character
 /// that fields written in front of it have passed.
 pub(crate) fn dropped_by_formatting(source: &str, written: &str) -> Vec<&'static str> {
@@ -1052,6 +1286,15 @@ pub(crate) fn dropped_from_paragraph<'n>(
         .copied()
         .filter(|name| all(&after, name) < all(&before, name))
         .collect()
+}
+
+/// Whether `written` holds fewer of any element than `source`, runs and their text aside.
+pub(crate) fn drops_markup(source: &str, written: &str) -> bool {
+    let (before, after) = (story_counts(source).1, story_counts(written).1);
+    before.into_iter().any(|(name, (all, _))| {
+        !matches!(name, "w:r" | "w:rPr" | "w:t")
+            && after.get(name).is_none_or(|(written, _)| *written < all)
+    })
 }
 
 /// The name of the first element of `xml`, and how many of each element it holds, in all and
@@ -3290,7 +3533,11 @@ fn placed_marks<'x>(
     let mut spaces = Some(false);
     for tag in read_tags(xml)? {
         if let Some(start) = text.take() {
-            let text = unescaped(xml, start..tag.range.start)?;
+            let text = if xml[start..tag.range.start].contains('<') {
+                super::field_data::text_in(&xml[start..tag.range.start])
+            } else {
+                unescaped(xml, start..tag.range.start)?
+            };
             let count = text.chars().filter(|c| !" \t\r\n".contains(*c)).count();
             letters += count;
             spaces = match spaces {
@@ -3439,7 +3686,11 @@ pub(crate) fn splice_section_story_part(
     comments: SavedComments<'_>,
 ) -> Option<String> {
     let patched_fields = !several_breaks_change(source, recorded, part)?;
-    let (source, _) = source_with_gained_breaks(source, recorded, part, patched)?;
+    // Breaks that are told go in once, further in.
+    let (source, _) = match &part.breaks {
+        Some(_) => (Cow::Borrowed(source), false),
+        None => source_with_gained_breaks(source, recorded, part, patched)?,
+    };
     let source: &str = &source;
     let spliced = splice_story_part_inner(
         source,
@@ -3522,6 +3773,21 @@ pub(super) fn bind_cells(
     wanted.next().is_none().then_some(())
 }
 
+/// Whether a splice of `part` leaves every unusual spot in place or writes its paragraph from the
+/// model.
+fn keeps_unusual_spots(
+    spots: &UnusualSpots,
+    part: &S13SplicedPart,
+    patched: &BTreeMap<u32, String>,
+) -> bool {
+    let anchors = part.inserted.iter().map(|anchor| anchor.ordinal());
+    !patched.keys().any(|ordinal| spots.needs_model(*ordinal))
+        && spots.admits(
+            anchors.chain(part.removed.iter().copied()),
+            !part.table_patches.is_empty(),
+        )
+}
+
 fn splice_story_part_inner(
     source: &str,
     serialized: &str,
@@ -3531,11 +3797,12 @@ fn splice_story_part_inner(
     patched: &BTreeMap<u32, String>,
     options: SpliceOptions<'_>,
 ) -> Option<String> {
-    if !(if options.sections {
-        super::section_patch::splice_source(source).is_some()
+    let spots = if options.sections {
+        super::section_patch::unusual_spots_outside_sections(source)
     } else {
-        crate::xml::reads_as_written(source.as_bytes())
-    }) {
+        UnusualSpots::find(source)
+    };
+    if !keeps_unusual_spots(&spots?, part, patched) {
         return None;
     }
     let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
@@ -4476,11 +4743,11 @@ pub(crate) fn splice_source_direct(
     {
         return None;
     }
-    let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
-    let source: &str = &source;
-    if !crate::xml::reads_as_written(source.as_bytes()) {
+    if !keeps_unusual_spots(&UnusualSpots::find(source)?, part, patched) {
         return None;
     }
+    let (source, breaks) = source_with_gained_breaks(source, recorded, part, patched)?;
+    let source: &str = &source;
     let inserted = placed(recorded, &part.inserted)?;
     let occurrences = paragraph_occurrences(source)?;
     let mut spans = BTreeMap::new();
@@ -4658,6 +4925,195 @@ pub(crate) fn splice_source_direct(
 
 #[cfg(test)]
 mod tests {
+    fn told(line: &str, gone: &[u32], ahead: &[bool]) -> Option<String> {
+        let part =
+            |line: &str| format!("<w:body><w:p/>{line}<w:p><w:r><w:t>z</w:t></w:r></w:p></w:body>");
+        let written =
+            super::source_with_told_breaks(&part(line), &[(1, gone.to_vec(), ahead.to_vec())])?;
+        let (head, tail) = part("|")
+            .split_once('|')
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))?;
+        Some(written.strip_prefix(&head)?.strip_suffix(&tail)?.to_owned())
+    }
+
+    #[test]
+    fn a_told_break_goes_from_its_line_and_nothing_else_does() {
+        const PAGE: &str = r#"<w:br w:type="page"/>"#;
+        const COLUMN: &str = r#"<w:br w:type='column' w:clear="all"></w:br>"#;
+        for (name, line) in [
+            (
+                "alone in its run",
+                "<w:p><w:r><w:t>a</w:t></w:r><w:r>@</w:r><w:r><w:t>b</w:t></w:r></w:p>",
+            ),
+            (
+                "words on both sides",
+                "<w:p><w:r><w:t>a</w:t>@<w:t>b</w:t></w:r></w:p>",
+            ),
+            (
+                "with properties",
+                r#"<w:p w:rsidR="00A1"><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:rPr><w:b/></w:rPr>@</w:r></w:p>"#,
+            ),
+            (
+                "beside Word's page marker",
+                "<w:p><w:r>@</w:r><w:r><w:lastRenderedPageBreak/><w:t>b</w:t></w:r></w:p>",
+            ),
+            (
+                "beside a line break",
+                "<w:p><w:r><w:t>a</w:t><w:br/>@<w:br w:type=\"textWrapping\"/></w:r></w:p>",
+            ),
+            (
+                "in a link",
+                r#"<w:p><w:hyperlink w:anchor="a"><w:r><w:t>a</w:t>@</w:r></w:hyperlink></w:p>"#,
+            ),
+            (
+                "in a field",
+                r#"<w:p><w:fldSimple w:instr=" X "><w:r>@<w:t>1</w:t></w:r></w:fldSimple></w:p>"#,
+            ),
+            (
+                "in a control",
+                "<w:p><w:sdt><w:sdtPr/><w:sdtContent><w:r>@</w:r></w:sdtContent></w:sdt></w:p>",
+            ),
+            (
+                "in a smart tag",
+                r#"<w:p><w:smartTag w:element="place"><w:r><w:t>B</w:t>@</w:r></w:smartTag></w:p>"#,
+            ),
+            (
+                "in a suggestion",
+                r#"<w:p><w:ins w:id="1" w:author="A"><w:r>@<w:t>n</w:t></w:r></w:ins></w:p>"#,
+            ),
+            (
+                "beside a picture",
+                "<w:p><w:r><w:drawing><wp:inline><a:graphic/></wp:inline></w:drawing></w:r><w:r>@</w:r></w:p>",
+            ),
+        ] {
+            for mark in [PAGE, COLUMN] {
+                let wanted = line.replace('@', "");
+                assert_eq!(
+                    told(&line.replace('@', mark), &[0], &[]),
+                    Some(wanted),
+                    "{name}"
+                );
+            }
+        }
+        let two = format!("<w:p><w:r><w:t>a</w:t>{PAGE}{COLUMN}<w:t>b</w:t></w:r></w:p>");
+        assert_eq!(told(&two, &[1], &[]), Some(two.replace(COLUMN, "")));
+        assert_eq!(told(&two, &[0], &[]), Some(two.replace(PAGE, "")));
+        assert_eq!(told(&two, &[2], &[]), None);
+    }
+
+    #[test]
+    fn a_break_of_a_text_box_or_an_alternate_is_not_one_of_the_line() {
+        let boxed = r#"<w:p><w:r><w:pict><v:textbox><w:txbxContent><w:p><w:r><w:br w:type="page"/></w:r></w:p></w:txbxContent></v:textbox></w:pict></w:r><w:r><w:t>a</w:t></w:r></w:p>"#;
+        assert_eq!(told(boxed, &[0], &[]), None);
+        let alternate = r#"<w:p><w:r><mc:AlternateContent><mc:Choice Requires="x"><w:br w:type="page"/></mc:Choice></mc:AlternateContent></w:r></w:p>"#;
+        assert_eq!(told(alternate, &[0], &[]), None);
+    }
+
+    #[test]
+    fn the_place_of_a_break_counts_what_the_document_holds_as_one_unit_once() {
+        const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        const PAGE: &str = r#"<w:br w:type="page"/>"#;
+        let text = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> X </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>123</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        for (name, before, units) in [
+            ("words", text("ab&amp;\u{1f600}"), 5),
+            (
+                "a line break and a tab",
+                "<w:r><w:br/><w:tab/></w:r>".to_owned(),
+                2,
+            ),
+            (
+                "the tab stops of the line",
+                r#"<w:pPr><w:tabs><w:tab w:val="left"/></w:tabs></w:pPr>"#.to_owned(),
+                0,
+            ),
+            (
+                "a field",
+                format!(r#"<w:fldSimple w:instr=" X ">{}</w:fldSimple>"#, text("12")),
+                1,
+            ),
+            ("a field of several runs", field.to_owned(), 1),
+            (
+                "a control",
+                format!(
+                    "<w:sdt><w:sdtPr/><w:sdtContent>{}</w:sdtContent></w:sdt>",
+                    text("cat")
+                ),
+                1,
+            ),
+            (
+                "a link and a smart tag",
+                format!(
+                    "<w:hyperlink>{}</w:hyperlink><w:smartTag>{}</w:smartTag>",
+                    text("Go"),
+                    text("B")
+                ),
+                3,
+            ),
+            (
+                "a picture with words in it",
+                format!(
+                    "<w:r><w:drawing><w:txbxContent><w:p>{}</w:p></w:txbxContent></w:drawing></w:r>",
+                    text("cat")
+                ),
+                1,
+            ),
+            (
+                "a deletion",
+                "<w:del><w:r><w:delText>ab</w:delText></w:r></w:del>".to_owned(),
+                2,
+            ),
+            ("the end of a field of a line before", END.to_owned(), 0),
+            (
+                "such an end in a control",
+                format!("<w:sdt><w:sdtPr/><w:sdtContent>{END}</w:sdtContent></w:sdt>"),
+                1,
+            ),
+        ] {
+            let line = format!(
+                "<w:p>{before}<w:r>{PAGE}</w:r>{}<w:r>{PAGE}</w:r></w:p>",
+                text("z")
+            );
+            let (breaks, all) = breaks_of_line(&line).unwrap();
+            let places: Vec<_> = breaks.iter().map(|of| (of.at, of.closes)).collect();
+            assert_eq!(
+                (places, all),
+                (vec![(units, false), (units + 1, true)], units + 1),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_told_break_comes_in_front_of_a_line_whatever_it_holds() {
+        let new = r#"<w:r><w:br w:type="page"/></w:r>"#;
+        for (line, wanted) in [
+            (
+                r#"<w:p><w:r><w:t>a</w:t><w:br w:type="page"/><w:t>b</w:t></w:r></w:p>"#,
+                r#"<w:p>@<w:r><w:t>a</w:t><w:br w:type="page"/><w:t>b</w:t></w:r></w:p>"#,
+            ),
+            (
+                "<w:p><w:pPr><w:b/></w:pPr><w:smartTag><w:r/></w:smartTag></w:p>",
+                "<w:p><w:pPr><w:b/></w:pPr>@<w:smartTag><w:r/></w:smartTag></w:p>",
+            ),
+            ("<w:p/>", "<w:p>@</w:p>"),
+            (
+                r#"<w:p w:rsidR="1"><w:pPr/></w:p>"#,
+                r#"<w:p w:rsidR="1"><w:pPr/>@</w:p>"#,
+            ),
+        ] {
+            assert_eq!(told(line, &[], &[true]), Some(wanted.replace('@', new)));
+        }
+        let both = r#"<w:p><w:r><w:br w:type="page"/><w:t>b</w:t></w:r></w:p>"#;
+        assert_eq!(
+            told(both, &[0], &[false]),
+            Some(
+                r#"<w:p><w:r><w:br w:type="column"/></w:r><w:r><w:t>b</w:t></w:r></w:p>"#
+                    .to_owned()
+            )
+        );
+    }
+
     use super::*;
     use crate::paragraph_identity::{MC_NAMESPACE, W14_NAMESPACE};
     use crate::serializer::{S13SaveRequest, write_docx_s13, write_docx_s13_with_warnings};
@@ -4750,6 +5206,28 @@ mod tests {
             dropped_from_paragraph(&["w:pPrChange", "w:tab"], paragraph, "<w:p/>"),
             ["w:pPrChange"]
         );
+    }
+
+    #[test]
+    fn unusual_xml_a_part_holds_fewer_of_is_named_once_each() {
+        let word = crate::xml::namespaces::W;
+        let story = |prefix: &str, body: &str| {
+            format!(
+                "<!-- outside --><{prefix}:document xmlns:{prefix}=\"{word}\" xmlns:x=\"urn:x\"><{prefix}:p>{body}</{prefix}:p></{prefix}:document>"
+            )
+        };
+        let source = story(
+            "w",
+            "<!-- <x:a/> --><!--b--><?pi x?><x:mark><w:r/></x:mark><![CDATA[<x:c/>]]>",
+        );
+        let written = story("w", "<!--b--><w:r/>");
+        assert_eq!(
+            dropped_unusual(&source, &written),
+            ["#comment", "#processing-instruction", "x:mark"]
+        );
+        assert!(dropped_unusual(&source, &source).is_empty());
+        let aliased = story("y", "<y:r/><x:mark/>");
+        assert_eq!(dropped_unusual(&aliased, &written), ["x:mark"]);
     }
 
     #[test]
@@ -4859,6 +5337,7 @@ mod tests {
         let serialized =
             format!("{SERIALIZED_ROOT}<w:body>{before}{body}{after}</w:body></w:document>");
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -5055,6 +5534,7 @@ mod tests {
         let serialized =
             format!("{SERIALIZED_ROOT}<w:body>{written}{NEIGHBOUR_EDITED}</w:body></w:document>");
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -5286,6 +5766,7 @@ mod tests {
             "{SERIALIZED_ROOT}<w:body>{heading}{inserted}{written_start}{written_end}</w:body></w:document>"
         );
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -5357,6 +5838,7 @@ mod tests {
             }
         }
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -5398,6 +5880,7 @@ mod tests {
             ..RecordedParagraphs::default()
         };
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -5516,6 +5999,7 @@ mod tests {
             ..RecordedParagraphs::default()
         };
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -5954,6 +6438,7 @@ mod tests {
             ..RecordedParagraphs::default()
         };
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -6150,6 +6635,7 @@ mod tests {
                 ..RecordedParagraphs::default()
             };
             let part = S13SplicedPart {
+                breaks: None,
                 format_only: Vec::new(),
                 part: "word/document.xml".to_owned(),
                 sha256: String::new(),
@@ -6236,6 +6722,7 @@ mod tests {
                 ..RecordedParagraphs::default()
             };
             let part = S13SplicedPart {
+                breaks: None,
                 format_only: Vec::new(),
                 part: format!("word/{kind}s.xml"),
                 sha256: String::new(),
@@ -6277,6 +6764,7 @@ mod tests {
             ..RecordedParagraphs::default()
         };
         let part = S13SplicedPart {
+            breaks: None,
             format_only: vec![0],
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -6321,6 +6809,7 @@ mod tests {
             ..RecordedParagraphs::default()
         };
         let part = S13SplicedPart {
+            breaks: None,
             format_only: vec![0],
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -6955,8 +7444,9 @@ mod tests {
         let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
         let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
         for source in [
-            body(&format!("{first}{second}<!-- note -->")),
-            body(&format!("{first}{second}<?pi x?>")),
+            body(&format!("{first}<!-- note -->{second}")),
+            body(&format!("{first}<?pi x?>{second}")),
+            body(&format!("<x:mark xmlns:x=\"urn:x\"/>{first}{second}")),
             body(&format!("{first}{second}")).replace("<w:t>A</w:t>", "<w:t>A & B</w:t>"),
         ] {
             assert!(!crate::xml::reads_as_written(source.as_bytes()));
@@ -6976,6 +7466,64 @@ mod tests {
                     ..Edit::default()
                 },
             );
+        }
+    }
+
+    #[test]
+    fn edits_away_from_unusual_xml_copy_it() {
+        let first = "<w:p><w:r><w:t>A</w:t></w:r></w:p>";
+        let new = "<w:p><w:r><w:t>New</w:t></w:r></w:p>";
+        let second = "<w:p><w:r><w:t>B</w:t></w:r></w:p>";
+        for (rest, model) in [
+            (format!("{second}<!-- note -->"), second),
+            (format!("{second}<?pi x?>"), second),
+            (format!("{second}<x:mark xmlns:x=\"urn:x\"/>"), second),
+            (
+                "<w:p kind=\"a\"><w:r><w:t>B</w:t></w:r></w:p>".to_owned(),
+                second,
+            ),
+            (
+                "<w:p><x:mark xmlns:x=\"urn:x\"/><w:r><w:t>B</w:t></w:r></w:p>".to_owned(),
+                second,
+            ),
+            (
+                "<w:p><w:r><w:t>B </w:t></w:r></w:p>".to_owned(),
+                "<w:p><w:r><w:t xml:space=\"preserve\">B </w:t></w:r></w:p>",
+            ),
+        ] {
+            let source = body(&format!("{first}{rest}"));
+            assert!(!crate::xml::reads_as_written(source.as_bytes()));
+            for (written, edit, start) in [
+                (
+                    vec![(Some(0), new), (Some(1), model)],
+                    Edit {
+                        changed: &[0],
+                        ..Edit::default()
+                    },
+                    new.to_owned(),
+                ),
+                (
+                    vec![(Some(0), first), (None, new), (Some(1), model)],
+                    Edit {
+                        inserted: &[S13SpliceAnchor::After(0)],
+                        ..Edit::default()
+                    },
+                    format!("{first}{new}"),
+                ),
+                (
+                    vec![(Some(1), model)],
+                    Edit {
+                        removed: &[0],
+                        ..Edit::default()
+                    },
+                    String::new(),
+                ),
+            ] {
+                assert_eq!(
+                    splice_written(&source, &written, edit, &[], ("", "")),
+                    Some(body(&format!("{start}{rest}")))
+                );
+            }
         }
     }
 
@@ -7926,6 +8474,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unprefixed_break_type_counts_as_the_break_the_model_holds() {
+        let edited = "<w:p><w:r><w:t>ax</w:t></w:r></w:p>";
+        for kind in ["page", "column"] {
+            let rest = format!("<w:p><w:r><w:br type=\"{kind}\"/><w:t>b</w:t></w:r></w:p>");
+            let model = rest.replace(" type", " w:type");
+            let source = body(&format!("<w:p><w:r><w:t>a</w:t></w:r></w:p>{rest}"));
+            assert_eq!(
+                splice(&source, &[(0, edited), (1, &model)], &[0]),
+                Some(body(&format!("{edited}{rest}")))
+            );
+        }
+    }
+
+    #[test]
     fn finds_page_and_column_breaks_outside_a_paragraphs_own_runs() {
         for own in [
             "<w:p><w:r><w:t>a</w:t><w:br w:type=\"page\"/></w:r></w:p>",
@@ -8041,6 +8603,7 @@ mod tests {
         let body: String = written.iter().map(|(_, xml)| *xml).collect();
         let serialized = format!("{SERIALIZED_ROOT}<w:body>{body}</w:body></w:document>");
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -8786,6 +9349,7 @@ mod tests {
             ..RecordedParagraphs::default()
         };
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -9878,6 +10442,7 @@ mod tests {
         let body: String = written.iter().map(|(_, xml)| *xml).collect();
         let serialized = format!("{SERIALIZED_ROOT}<w:body>{body}</w:body></w:document>");
         let part = S13SplicedPart {
+            breaks: None,
             format_only: Vec::new(),
             part: "word/document.xml".to_owned(),
             sha256: String::new(),
@@ -9973,6 +10538,24 @@ mod tests {
             body(&format!("{first}{third}")),
             body(&format!("{kept_first}{kept_third}")),
         )
+    }
+
+    #[test]
+    fn a_mark_is_placed_by_the_text_a_comment_or_cdata_section_stands_in() {
+        let page = r#"<w:r><w:br w:type="page"/></w:r>"#;
+        let marks = |text: &str| {
+            let xml = format!("<w:p><w:r><w:t>{text}</w:t></w:r>{page}</w:p>");
+            let marks = placed_marks(&xml, &CommentKeys::default(), true).unwrap();
+            marks.into_keys().map(|(place, ..)| place).next().unwrap()
+        };
+        for text in [
+            "A&amp;<!-- note -->B",
+            "A<?note text?>&amp;B",
+            "<![CDATA[A&]]>B",
+        ] {
+            assert_eq!(marks(text), marks("A&amp;B"), "{text}");
+        }
+        assert_ne!(marks("<![CDATA[A&amp;]]>B"), marks("A&amp;B"));
     }
 
     #[test]

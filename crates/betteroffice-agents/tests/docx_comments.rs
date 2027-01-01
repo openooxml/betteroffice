@@ -1,4 +1,4 @@
-use betteroffice_agents::docx::{Anchor, CommentPlace};
+use betteroffice_agents::docx::{Anchor, CommentPlace, List};
 use betteroffice_agents::{
     CommentOptions, CommentThread, DocxAgentDocument, GrepOptions, open_docx,
 };
@@ -221,6 +221,43 @@ fn a_comment_is_read_with_the_words_it_is_on() {
 }
 
 /// A line whose end somebody deleted with changes tracked, so it reads as one with the next.
+#[test]
+fn the_list_has_every_comment_as_its_thread_has_it() {
+    let document = open_docx(&document()).unwrap();
+    let options = serde_json::from_value(json!({ "story": "comments", "limit": 100 })).unwrap();
+    let List::Comments(page) = document.list(&options).unwrap() else {
+        panic!("not the comments");
+    };
+    let listed = |id: &str| page.items.iter().find(|one| one.id == id).unwrap();
+    let mut seen = 0;
+    for thread in all(&document) {
+        let one = listed(&thread.id);
+        assert_eq!((&one.author, &one.text), (&thread.author, &thread.text));
+        assert_eq!(
+            (Some(&one.date), one.done),
+            (thread.date.as_ref(), thread.resolved)
+        );
+        assert_eq!(one.parent_id, None);
+        for reply in &thread.replies {
+            let one = listed(&reply.id);
+            assert_eq!((&one.author, &one.text), (&reply.author, &reply.text));
+            assert_eq!(Some(&one.date), reply.date.as_ref());
+            assert!(one.parent_id.is_some());
+        }
+        seen += 1 + thread.replies.len();
+    }
+    assert_eq!((seen, page.items.len(), page.total), (8, 8, 8));
+    let places = ["0", "1", "3", "4", "5"].map(|id| listed(id).anchor.as_deref());
+    let on_text = [
+        Some("1B000001"),
+        None,
+        Some("1B000002"),
+        Some("1B000005"),
+        None,
+    ];
+    assert_eq!(places, on_text);
+}
+
 fn joined(id: u32, content: &[String]) -> String {
     let mark = r#"<w:pPr><w:rPr><w:del w:id="92" w:author="Cleo" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>"#;
     line(id, &[&[mark.to_owned()][..], content].concat())

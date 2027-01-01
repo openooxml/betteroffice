@@ -13,6 +13,50 @@ pub struct DocumentToolError {
     pub details: Option<Value>,
 }
 
+/// The story and the paragraphs that a target names.
+fn named(target: &docx_edit::EditTarget) -> Option<(&str, [&str; 2])> {
+    use docx_edit::{EditTarget, SearchScope};
+    let (story, first, last) = match target {
+        EditTarget::Paragraph(target)
+        | EditTarget::Search {
+            within: SearchScope::Paragraph(target),
+            ..
+        } => (&target.story, &target.para_id, &target.para_id),
+        EditTarget::Range(range) => (&range.story, &range.start.para_id, &range.end.para_id),
+        EditTarget::Paragraphs {
+            story,
+            first_para_id,
+            last_para_id,
+        } => (story, first_para_id, last_para_id),
+        _ => return None,
+    };
+    Some((story, [first, last]))
+}
+
+/// Whether `target` names paragraphs of a header, a footer or a note that are all there, by an ID
+/// that no edit finds since it stands in another part too.
+fn unreachable(
+    document: &betteroffice_docx::Document,
+    target: &docx_edit::EditTarget,
+) -> Result<bool> {
+    use docx_edit::StoryInfoKind::{Endnote, Footer, Footnote, Header};
+    let Some((story, asked)) = named(target) else {
+        return Ok(false);
+    };
+    document.with_session(|doc, ids| {
+        let stories = doc.list_stories().stories;
+        let find = |id: &str| stories.iter().find(|one| one.story == id);
+        let root = find(story).and_then(|one| find(&one.root));
+        if !root.is_some_and(|one| matches!(one.kind, Header | Footer | Footnote | Endnote)) {
+            return Ok(false);
+        }
+        let lines = doc.paragraphs(story).unwrap_or_default();
+        let found = |id: &str| lines.iter().any(|line| line.para_id == id);
+        let there = |id: &str| lines.iter().any(|line| ids(story, &line.para_id) == id);
+        Ok(asked.iter().all(|id| there(id)) && !asked.iter().all(|id| found(id)))
+    })
+}
+
 impl DocumentToolError {
     pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
@@ -43,6 +87,16 @@ impl DocumentToolError {
         self
     }
 
+    /// The refusal of a part of a request, which stands there at `above`.
+    pub(crate) fn under(self, above: &str) -> Self {
+        let pointer = self
+            .details
+            .as_ref()
+            .and_then(|held| held["pointer"].as_str());
+        let pointer = format!("{above}{}", pointer.unwrap_or_default());
+        self.at(pointer)
+    }
+
     pub(crate) fn engine(error: impl fmt::Display) -> Self {
         Self::new("ENGINE_ERROR", error.to_string())
     }
@@ -54,10 +108,22 @@ impl DocumentToolError {
         use betteroffice_docx::Error;
         use docx_edit::{ChangeKind, EditFailureCode, EditTarget, FindTextRequest, SearchScope};
 
+        let target = refusal.failure.target.as_deref();
+        if refusal.failure.code == EditFailureCode::MissingTarget
+            && let Some(target) = target
+            && unreachable(document, target)?
+        {
+            let message = "Headers, footers and notes cannot be changed here. Change the body.";
+            let mut error = Self::new("UNSUPPORTED", message);
+            error.details = Self::from(refusal).details;
+            if let Some(details) = error.details.as_mut().and_then(Value::as_object_mut) {
+                details.retain(|name, _| !["code", "message"].contains(&name.as_str()));
+            }
+            return Ok(error);
+        }
         if refusal.failure.code != EditFailureCode::TrackedRevisionConflict {
             return Ok(refusal.into());
         }
-        let target = refusal.failure.target.as_deref();
         // A target's offsets are in its own view, so every change in its paragraphs is named.
         let conflicts = document.with_session(|doc, ids| -> Result<Vec<Value>> {
             let (story, targets) = match target {

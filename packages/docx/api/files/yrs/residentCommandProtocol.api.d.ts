@@ -673,8 +673,15 @@ export interface DocxCommandPayloads {
     select: {
         selection: DocxCommandSelection;
         object?: undefined;
+        /** @internal The words a search found at that version: selected where the anchor stands now; the caret stays when they are not whole there. */
+        found?: {
+            text: string;
+            version: string;
+        };
     } | {
         selection?: undefined;
+        /** @internal */
+        found?: undefined;
         object: {
             handle: string;
             expectVersion: string;
@@ -863,6 +870,8 @@ export interface PreparedDocxCommand {
      * @internal
      */
     cellRanges?: YrsStoryRange[];
+    /** The command leaves out text that a content control locks. */
+    keepsLocked?: true;
     table?: DocxTableCommandTarget;
     paragraphChanges?: Array<{
         range: YrsStoryRange;
@@ -879,7 +888,12 @@ export type DocxCommandPreflightResult = {
     status: 'refused';
 }>;
 export interface DocxCommandHooks {
-    preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext): DocxCommandPreflightResult | Promise<DocxCommandPreflightResult>;
+    /** Answers `noop` for a command that did nothing and lets what was sent behind it go on. */
+    preflight(command: DocxCommandEnvelope, context: DocxCommandApplyContext): DocxCommandPreflightResult | Extract<DocxCommandApplyResult, {
+        status: 'noop';
+    }> | Promise<DocxCommandPreflightResult | Extract<DocxCommandApplyResult, {
+        status: 'noop';
+    }>>;
     apply(command: PreparedDocxCommand, context: DocxCommandApplyContext): DocxCommandApplyResult | Promise<DocxCommandApplyResult>;
     selection(): DocxCommandSelection | null;
     editState(): DocxEditState;

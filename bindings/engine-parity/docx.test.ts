@@ -126,6 +126,7 @@ let twinCommentFixture: Uint8Array;
 let compareOriginal: Uint8Array;
 let compareRevised: Uint8Array;
 let repeatingFixture: Uint8Array;
+let lockedFixture: Uint8Array;
 let effectFixture: Uint8Array;
 let embeddedFontFixture: Uint8Array;
 let pageTotalFixture: Uint8Array;
@@ -175,6 +176,15 @@ const REPEATING_SECTION = `<w:sdt><w:sdtPr><w:id w:val="11"/><w15:repeatingSecti
 
 function repeatingParts(): Record<string, string> {
   return { 'word/document.xml': patched('word/document.xml', FINAL_PARAGRAPH, `${REPEATING_SECTION}${FINAL_PARAGRAPH}`) };
+}
+
+const LOCKED_CONTENTS = '<w:sdt><w:sdtPr><w:id w:val="13"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent>' +
+  '<w:p w14:paraId="10000009"><w:r><w:t>Locked words</w:t></w:r></w:p>' +
+  '<w:sdt><w:sdtPr><w:id w:val="14"/></w:sdtPr><w:sdtContent><w:p w14:paraId="1000000A"><w:r><w:t>Open field</w:t></w:r></w:p></w:sdtContent></w:sdt>' +
+  '<w:p w14:paraId="1000000B"><w:r><w:t>Locked end</w:t></w:r></w:p></w:sdtContent></w:sdt>';
+
+function lockedParts(): Record<string, string> {
+  return { 'word/document.xml': patched('word/document.xml', FINAL_PARAGRAPH, `${LOCKED_CONTENTS}${FINAL_PARAGRAPH}`) };
 }
 
 const FINAL_RUN = '<w:r><w:t>Final paragraph.</w:t></w:r>';
@@ -249,6 +259,7 @@ beforeAll(async () => {
   compareOriginal = await buildFixture(compareParts('The quick fox jumps.'));
   compareRevised = await buildFixture(compareParts('The quick brown fox jumps.'));
   repeatingFixture = await buildFixture(repeatingParts());
+  lockedFixture = await buildFixture(lockedParts());
   effectFixture = await buildFixture(effectParts());
   embeddedFontFixture = await buildFixture(embeddedFontParts());
   pageTotalFixture = await buildFixture(pageTotalParts());
@@ -1404,6 +1415,25 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
   { method: 'EditSession.content_locked', call: ({ session: s }) => [s.content_locked('body'), s.content_locked('missing')] },
+  { method: 'EditSession.open_parts', call: ({ session: s }) => s.open_parts(...span(s, 'Second body', 0, 6)) },
+  defineRow({
+    method: 'EditSession.open_parts',
+    name: 'EditSession.open_parts in locked contents',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(lockedFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const texts = (story: string) => (JSON.parse(f.paragraphs(story)) as { paraId: string; text: string }[]);
+      const locked = f.story_ids().find((story) => f.content_locked(story) && texts(story)[0]?.text === 'Locked words');
+      if (!locked) throw new Error('no locked story');
+      const [first, last] = [texts(locked)[0]!, texts(locked).at(-1)!];
+      const parts = JSON.parse(f.open_parts(locked, first.paraId, 2, last.paraId, 3)) as { story: string }[];
+      if (parts.map(({ story }) => texts(story)[0]!.text).join() !== 'Open field') throw new Error(`open parts were ${JSON.stringify(parts)}`);
+      return parts;
+    },
+  }),
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
   { method: 'EditSession.story_ids', call: ({ session: s }) => s.story_ids() },
   { method: 'EditSession.list_stories_json', call: ({ session: s }) => s.list_stories_json() },
