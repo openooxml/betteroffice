@@ -15,6 +15,7 @@ export class XlsxDocument {
      * plus `proposalId`, or a `{"code":"staleProposal",...}` error when the base moved.
      */
     acceptProposalJson(args: string): string;
+    addPictureJson(args: string, bytes: Uint8Array): string;
     adoptPeerVersion(version: string): void;
     /**
      * apply an edit batch all-or-nothing; volatile functions see only the request's clock.
@@ -100,6 +101,7 @@ export class XlsxDocument {
      * slide a chart by a pixel delta as one undo step.
      */
     moveChartJson(args: string): string;
+    movePictureJson(args: string): string;
     moveRangeJson(args: string): string;
     nextPeerSnapshotChunk(): Uint8Array | undefined;
     /**
@@ -123,6 +125,7 @@ export class XlsxDocument {
     static open(bytes: Uint8Array): XlsxDocument;
     patchRangeStyleJson(args: string): string;
     peerHydrationJson(): string;
+    picturesJson(sheet: number): string;
     pngDisplayListJson(viewport_json: string): string;
     printDisplayListJson(args: string): string;
     /**
@@ -152,10 +155,12 @@ export class XlsxDocument {
      * reject a proposal by id; returns `{"removed":bool}`.
      */
     rejectProposalJson(args: string): string;
+    removePictureJson(args: string): string;
     /**
      * move a chart's edges by pixel deltas as one undo step.
      */
     resizeChartJson(args: string): string;
+    resizePictureJson(args: string): string;
     /**
      * serialize the current workbook back to `.xlsx` bytes.
      */
@@ -274,6 +279,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly renderXlsxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_addPictureJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly xlsxdocument_adoptPeerVersion: (a: number, b: number, c: number) => [number, number];
     readonly xlsxdocument_applyEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_applyFormatJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -315,6 +321,7 @@ export interface InitOutput {
     readonly xlsxdocument_mediaBytes: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_mergedRangesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_moveChartJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_movePictureJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_moveRangeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_nextPeerSnapshotChunk: (a: number) => [number, number, number];
     readonly xlsxdocument_open: (a: number, b: number) => [number, number, number];
@@ -325,6 +332,7 @@ export interface InitOutput {
     readonly xlsxdocument_openWithPeerHydrationJson: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly xlsxdocument_patchRangeStyleJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_peerHydrationJson: (a: number) => [number, number, number, number];
+    readonly xlsxdocument_picturesJson: (a: number, b: number) => [number, number, number, number];
     readonly xlsxdocument_pngDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_printDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_proposeJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -336,7 +344,9 @@ export interface InitOutput {
     readonly xlsxdocument_recoveryCheckpoint: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_redoJson: (a: number) => [number, number, number, number];
     readonly xlsxdocument_rejectProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_removePictureJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_resizeChartJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_resizePictureJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_saveBytes: (a: number) => [number, number, number, number];
     readonly xlsxdocument_saveWarningsJson: (a: number) => [number, number, number, number];
     readonly xlsxdocument_searchTextJson: (a: number, b: number, c: number) => [number, number, number, number];

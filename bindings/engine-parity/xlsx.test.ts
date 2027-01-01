@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import JSZip from 'jszip';
+import { testPicture } from '../../packages/xlsx/src/testPicture';
 import initWasm, * as wasmXlsx from '../../packages/xlsx/src/wasm/generated/xlsx_wasm.js';
 import initPreflight, { font_preflight as wasmFontPreflight } from '../../packages/xlsx/src/wasm/generated/preflight/xlsx_preflight.js';
 import { FORMATS, parseSurface } from '../../scripts/check-engine-surface';
@@ -241,6 +242,11 @@ function scoped<R>(doc: Doc, read: (doc: Doc) => R): R {
 }
 
 const json = (value: unknown) => JSON.stringify(value);
+const picture = { sheet: 0, picture: 'parity-picture' };
+function addPicture(doc: Doc) {
+  const { bytes, ...draft } = testPicture();
+  return doc.addPictureJson(json({ ...picture, at: 'B2', ...draft }), bytes);
+}
 const editCell = (doc: Doc, row: number, col: number, input: string) => doc.editCellJson(json({ sheet: 0, row, col, input }));
 const propose = (doc: Doc) => (JSON.parse(doc.proposeJson(json({ agentId: 'parity-agent', note: 'parity', edits: [{ sheet: 0, row: 3, col: 1, input: '5' }] }))) as { id: string }).id;
 const editRequest = (doc: Doc) => json({
@@ -867,6 +873,23 @@ const rows: Row<Xlsx>[] = [
     method: 'XlsxDocument.mediaBytes',
     throws: { name: 'string', reason: 'no picture draws xl/media/image1.png' },
     call: ({ doc }) => doc.mediaBytes('xl/media/image1.png'),
+  },
+  { method: 'XlsxDocument.addPictureJson', mutates: true, call: ({ doc }) => addPicture(doc) },
+  {
+    method: 'XlsxDocument.picturesJson', mutates: true,
+    call: ({ doc }) => { addPicture(doc); return doc.picturesJson(0); },
+  },
+  {
+    method: 'XlsxDocument.movePictureJson', mutates: true,
+    call: ({ doc }) => { addPicture(doc); return doc.movePictureJson(json({ ...picture, dx: 40, dy: 20 })); },
+  },
+  {
+    method: 'XlsxDocument.resizePictureJson', mutates: true,
+    call: ({ doc }) => { addPicture(doc); return doc.resizePictureJson(json({ ...picture, right: 40, bottom: 20 })); },
+  },
+  {
+    method: 'XlsxDocument.removePictureJson', mutates: true,
+    call: ({ doc }) => { addPicture(doc); return doc.removePictureJson(json(picture)); },
   },
   { method: 'XlsxDocument.cellRectJson', call: ({ doc }) => doc.cellRectJson(json({ sheet: 0, row: 4, col: 1 })) },
   { method: 'XlsxDocument.cellPositionJson', call: ({ doc }) => doc.cellPositionJson(json({ sheet: 0, row: 4, col: 0 })) },

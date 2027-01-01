@@ -240,6 +240,7 @@
     "recoveryFailed": "No se pudo descargar el libro recuperado. Inténtelo de nuevo.",
     "loadError": "No se pudo cargar el editor",
     "loadErrorDescription": "Compruebe la conexión y vuelva a cargar la página.",
+    "browserTooOld": "Este navegador es demasiado antiguo para el editor.",
     "failedToSave": "No se pudo guardar el libro. Sus cambios siguen aquí.",
     "slowSave": "El guardado está tardando más de lo habitual.",
     "reloadPage": "Volver a cargar la página",

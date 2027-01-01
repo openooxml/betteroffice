@@ -1,3 +1,4 @@
+import { engineStartError } from './engineSupport';
 import { readWasmSync } from './readWasmAsset';
 
 export type PreflightWasmInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -46,7 +47,8 @@ export function createPreflightState(options: {
         ready = true;
       }).catch((error: unknown) => {
         pending = undefined;
-        throw error instanceof Error ? error : new Error(String(error));
+        const failure = engineStartError(error);
+        throw failure instanceof Error ? failure : new Error(String(failure));
       });
       return pending;
     },

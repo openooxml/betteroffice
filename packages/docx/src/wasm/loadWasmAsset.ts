@@ -21,6 +21,7 @@
  * package established the pattern).
  */
 
+import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { fetchWasm } from '../../../../shared/office-session/fetchWasm';
 import { readWasmSync as readAssetSync } from '../../../../shared/office-session/readWasmAsset';
 
@@ -241,7 +242,8 @@ export function createWasmModuleState(options: {
       (error: unknown) => {
         pending = undefined;
         compiled = undefined;
-        throw error instanceof Error ? error : new Error(String(error));
+        const failure = engineStartError(error);
+        throw failure instanceof Error ? failure : new Error(String(failure));
       }
     );
     return pending;

@@ -240,6 +240,7 @@
     "recoveryFailed": "De herstelde werkmap kan niet worden gedownload. Probeer het opnieuw.",
     "loadError": "De editor kan niet worden geladen",
     "loadErrorDescription": "Controleer uw verbinding en laad de pagina opnieuw.",
+    "browserTooOld": "Deze browser is te oud voor de editor.",
     "failedToSave": "De werkmap kon niet worden opgeslagen. Uw wijzigingen zijn er nog.",
     "slowSave": "Het opslaan duurt langer dan normaal.",
     "reloadPage": "Pagina opnieuw laden",

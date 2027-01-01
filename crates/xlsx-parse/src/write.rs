@@ -42,6 +42,7 @@ use crate::xml::{
 
 mod annotations;
 pub(crate) mod app_titles;
+pub(crate) mod cell_links;
 mod created_tables;
 mod data_validations;
 mod fragment_rename;
@@ -969,6 +970,17 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     for (path, bytes) in annotations::followed_comment_parts_of(package, &claimed, sheet_axes)? {
         parts.set(path, bytes)?;
     }
+    let links = cell_links::followed(
+        package,
+        &claimed,
+        sheet_axes,
+        &axes_by_name,
+        &edits,
+        |path| parts.get(path),
+    )?;
+    for (path, bytes) in links {
+        parts.set(path, bytes)?;
+    }
 
     if let Some(view_plan) = &view_plan {
         for (index, sheet) in sheets.iter().enumerate() {
@@ -1711,8 +1723,8 @@ fn followed(
     Ok(annotations::followed_validations(template, path, axes, axes_by_name)?.or(renamed))
 }
 
-/// Whether the comments and data validations of `wb`'s source sheets move with the row and
-/// column edits `sheet_axes` records; an error names what a save could not place.
+/// Whether the comments, data validations and linked shapes of `wb`'s source sheets move with the
+/// row and column edits `sheet_axes` records; an error names what a save could not place.
 pub(crate) fn annotations_follow(
     wb: &Workbook,
     package: &PreservedPackage,
@@ -1727,6 +1739,9 @@ pub(crate) fn annotations_follow(
     let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
     let mut moves =
         !annotations::followed_comment_parts_of(package, &claimed, sheet_axes)?.is_empty();
+    let read = |path: &str| package.part_bytes(path);
+    moves |= !cell_links::followed(package, &claimed, sheet_axes, &axes_by_name, &edits, read)?
+        .is_empty();
     for (index, origin) in claimed.iter().enumerate() {
         let Some(source) = origin
             .and_then(|origin| package.sheets.get(origin))

@@ -134,6 +134,7 @@
     "stoppedErrorDescription": "A edição está indisponível. Baixe a apresentação recuperada para manter suas alterações.",
     "loadError": "O editor não pôde ser carregado",
     "loadErrorDescription": "Verifique sua conexão e recarregue a página.",
+    "browserTooOld": "Este navegador é antigo demais para o editor.",
     "failedToSave": "Não foi possível salvar a apresentação. Suas alterações ainda estão aqui.",
     "reloadPage": "Recarregar página",
     "showDetails": "Mostrar detalhes",

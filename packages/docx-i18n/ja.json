@@ -610,6 +610,7 @@
     "failedToLoadUnsupported": "この文書には、このエディターでまだ読み取れない内容が含まれています。",
     "editorUnavailable": "エディターを読み込めませんでした",
     "editorUnavailableDescription": "接続を確認してから、ページを再読み込みしてください。",
+    "browserTooOld": "このブラウザーは古すぎるため、エディターを使用できません。",
     "reloadPage": "ページの再読み込み",
     "unableToParse": "ドキュメントを解析できません",
     "somethingWentWrong": "問題が発生しました",
