@@ -6534,8 +6534,9 @@ impl EditingDoc {
                         let checked = checked.filter(|_| !told);
                         // A line joined with an empty one reads as it did, whatever a patch of it
                         // could not write.
-                        let unchanged =
-                            front.is_some() && seeded == live && was_markers == now_markers;
+                        let unchanged = front.is_some()
+                            && was_markers == now_markers
+                            && reads_the_same(seeded, live);
                         let widths = (units_width(seeded), units_width(live));
                         let shown = (holds_unit(seeded) || holds_unit(live))
                             .then(|| (Shown::new(seeded), Shown::new(live)));
@@ -7326,6 +7327,25 @@ fn holds_other_than_text(segments: &[crate::StorySegment]) -> bool {
         matches!(&segment.content, crate::SegmentContent::OtherEmbed { kind, .. }
             if !["table", "pageBreak", "columnBreak"].contains(&kind.as_str()))
     })
+}
+
+/// Whether a line joined with an empty one reads as it did. Its mark is that of the other one, and
+/// has the formatting of the words it now stands right behind.
+fn reads_the_same(was: &[crate::StorySegment], now: &[crate::StorySegment]) -> bool {
+    let (Some((mark, words)), Some((now, live))) = (was.split_last(), now.split_last()) else {
+        return false;
+    };
+    let taken = || {
+        words
+            .last()
+            .is_some_and(|last| last.attributes == now.attributes)
+    };
+    let change = ["ins", "del"]
+        .iter()
+        .any(|key| now.attributes.contains_key(*key));
+    words == live
+        && mark.content == now.content
+        && (mark.attributes == now.attributes || !change && taken())
 }
 
 /// Whether a page or column break stands in `segments`.

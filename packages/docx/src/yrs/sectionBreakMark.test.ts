@@ -679,6 +679,29 @@ for (const [name, field] of [['a page number', CODE('PAGE')], ['a page number an
   }, 30_000);
 }
 
+/** Where the mark of the line `paraId` stands in the body. */
+const markOf = (session: YrsSession, paraId: string): number => {
+  let index = 0;
+  for (const segment of session.storySegments('body')) {
+    if (segment.kind === 'pilcrow' && segment.paraId === paraId) return index;
+    index += segment.kind === 'text' ? segment.text.length : 1;
+  }
+  throw new Error(`No line ${paraId}`);
+};
+for (const [name, paraId, join] of [['an ordinary line', '10000003', false], ["a section's last line", '10000002', false], ["a section's last line that a line without a break was joined with", '10000002', true]] as const) {
+  test(`the plan does not say which break is which where a program makes a page break open ${name}`, async () => {
+    const session = await createYrsSession();
+    try {
+      session.openDocx(await source(`<w:p w14:paraId="10000006">${text('Ahead')}${BREAK('page')}</w:p><w:p w14:paraId="10000005">${SET}</w:p>`), true);
+      if (join) session.mergeParagraphs('body', '10000005');
+      const places = () => (session.paragraphSavePlan() as { breakPlaces?: unknown[] | null }).breakPlaces;
+      expect(places()).toHaveLength(1);
+      session.applyRawOps('body', [{ op: 'setEmbedAttr', index: markOf(session, paraId), key: 'pageBreakBeforeRun', value: true }]);
+      expect(places()).toEqual([]);
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
 /** Breaks at the front of the line in front: what stands behind the words of the line before it, what opens it, what somebody does, and the breaks left. */
 const IN_FRONT: Record<string, [before: string, opens: string, act: (session: YrsSession) => void, left: string[]]> = {
   'a page break that opens it': ['', BREAK('page'), () => {}, ['page']],
@@ -686,10 +709,12 @@ const IN_FRONT: Record<string, [before: string, opens: string, act: (session: Yr
   'a column break that opened it and was deleted': ['', BREAK('column'), session => session.deleteRange({ story: 'body', start: at(0, '10000005'), end: at(1, '10000005') }), []],
   'a page break behind the line before, deleted': [BREAK('page'), '', session => session.deleteRange({ story: 'body', start: at(0, '10000005'), end: at(1, '10000005') }), []],
   'a page break put in front of it': ['', '', session => { session.insertPageBreak(at(0, '10000005')); }, ['page']],
+  'a page break somebody suggests at its head': ['', INSERTED(BREAK('page')), () => {}, ['page']],
   'a page break that opens both lines': ['', BREAK('page'), () => {}, ['page']],
   'a page break put in front of the one that opens it': ['', BREAK('page'), session => { session.insertPageBreak(at(0, '10000005')); }, ['page', 'page']],
 };
 for (const [name, [before, opens, act, left]] of Object.entries(IN_FRONT)) for (const [what, words] of [['words', SET], ['a reference suggested in Word', text('See') + WRITTEN_BY_WORD['a reference']]] as const) for (const one of [true, false]) {
+  if (name.includes('suggests') && words !== SET) continue;
   (one ? test : shared)(`${name} is ${left.length ? 'once in the file' : 'not in the file'}, and ${what} as they were, when that line is joined with an empty last line of a section, ${one ? 'alone' : 'with others'}`, async () => {
     const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000006">${text('Ahead')}${before}</w:p><w:p w14:paraId="10000005">${opens}${words}</w:p>`));
     opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), name.includes('both lines') ? BREAK('page') + text('Second') : ''));
@@ -704,6 +729,29 @@ for (const [name, [before, opens, act, left]] of Object.entries(IN_FRONT)) for (
       if (!name.includes('both lines')) expect(saved).toContain(`${words}</w:p>`);
       expect(saved).toContain(UNKNOWN);
       if (left.length && !name.includes('both lines')) expect(saved.indexOf('w:type="')).toBeLessThan(saved.indexOf(words));
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
+for (const first of [true, false]) for (const one of [true, false]) {
+  (one ? test : shared)(`a line made bold with its end ${first ? 'and then' : 'after it was'} joined with an empty last line of a section is bold in the file, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${SET}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), ''));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      const bold = () => {
+        const lines = session.paragraphs('body').map(({ paraId }) => paraId);
+        const line = lines.findIndex(paraId => paraId === '10000003') - (first ? 2 : 1);
+        session.formatRange({ story: 'body', start: at(0, lines[line]!), end: at(0, lines[line + 1]!) }, { other: { bold: true } });
+      };
+      if (first) bold();
+      session.mergeParagraphs('body', '10000005');
+      if (!first) bold();
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      const line = saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!;
+      expect(line.slice(line.indexOf('</w:pPr>'))).toMatch(/<w:b(?: w:val="(?:1|true)")?\/>/);
+      expect(saved.split('</w:p>').filter(line => /<\/w:pPr>.*<w:b[ \/]|^(?!.*<w:pPr>).*<w:b[ \/]/.test(line))).toHaveLength(1);
     } finally { session.destroy(); }
   }, 30_000);
 }
