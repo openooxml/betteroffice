@@ -1107,16 +1107,21 @@ export function preflightDocxCommand(
   if (readOnly) return refuse('read-only');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
   if (!context.replayPreviouslyApplied && resolved.range.story === 'body' &&
-    (command.kind === 'paragraphBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
+    (command.kind === 'paragraphBreak' || command.kind === 'insertPageBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
     const { story, start, end } = resolved.range;
-    const index = engine.geometryReader.paragraphSpans(story).findIndex((span) => span.paraId === end.paraId);
-    const segments = index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
+    const spans = engine.geometryReader.paragraphSpans(story);
+    const segmentsOf = (paraId: string) => {
+      const index = spans.findIndex((span) => span.paraId === paraId);
+      return index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
+    };
+    const segments = segmentsOf(end.paraId);
     // A selection from an earlier line joins what is left of both, and the section's end stays.
     const joined = start.paraId !== end.paraId;
     const from = joined ? 0 : start.offset;
     const suggested = command.payload.suggesting !== undefined;
+    const splits = command.kind !== 'insertPageBreak' || start.offset > leadingBlockCount(joined ? segmentsOf(start.paraId) : segments);
     const kept = command.kind === 'paragraphBreak' && !joined && start.offset === end.offset && fieldsInChangesSessions.has(engine) && splitsInFront(segments, end.offset);
-    if (!kept && !(joined && suggested) && splitMovesSectionEnd(segments, from, end.offset, suggested,
+    if (splits && !kept && !(joined && suggested) && splitMovesSectionEnd(segments, from, end.offset, suggested,
       command.kind === 'pasteFragment' && clipboardFragmentHasPictures(command.payload.fragment)) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';

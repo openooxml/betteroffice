@@ -57,14 +57,18 @@ async function openPage(closing: string, { box = BOX, before = '', after = '', a
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
       return execute(arm, command(arm, 'pasteFragment', { fragment: { paragraphs: lines.map((line) => typeof line === 'string' ? { text: line } : line) } }));
     },
-    across(from: number, to: number) {
+    across(from: number, to: number, kind: 'paragraphBreak' | 'insertPageBreak' = 'paragraphBreak') {
       const [, first, last] = engine.geometryReader.paragraphSpans('body');
       arm.state.selection = { anchor: { story: 'body', paraId: first!.paraId, offset: from }, focus: { story: 'body', paraId: last!.paraId, offset: to } };
-      return execute(arm, command(arm, 'paragraphBreak', {}));
+      return execute(arm, command(arm, kind, {}));
     },
     back(index: number) {
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[index]!.paraId, 0);
       return execute(arm, command(arm, 'deleteBackward', {}));
+    },
+    pageBreak(at: number) {
+      arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
+      return execute(arm, command(arm, 'insertPageBreak', {}));
     },
     put(at: number) {
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
@@ -314,3 +318,49 @@ for (const alone of [true, false]) {
     } finally { page.client.destroy(); }
   }, TIMEOUT);
 }
+
+for (const [name, held] of Object.entries(HELD)) test(`a page break in front of ${name} that ends a section leaves a document that saves`, async () => {
+  const page = await openPage(words('Closing ') + held);
+  try {
+    const before = await page.saved();
+    for (const at of [3, 8]) expect(page.pageBreak(at)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
+    expect(page.pageBreak(page.length())).toMatchObject({ status: 'applied' });
+    expect(await page.saved()).toContain('w:type="page"');
+  } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+test('a page break at the start of such a line and in a line of words is put in', async () => {
+  for (const [closing, at] of [[words('Closing ') + FIELD, 0], [words('Closing line'), 3]] as const) {
+    const page = await openPage(closing);
+    try {
+      expect(page.pageBreak(at)).toMatchObject({ status: 'applied' });
+      expect(await page.saved()).toContain('w:type="page"');
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+for (const [name, held] of Object.entries(HELD)) test(`a page break over words from an earlier line up to ${name} that ends a section leaves a document that saves`, async () => {
+  for (const from of [2, 0]) {
+    const page = await openPage(words('Closing ') + held + words(' line'), { before: line(4, words('Middle')) });
+    try {
+      const before = await page.saved();
+      if (from) expect(page.across(from, 3, 'insertPageBreak')).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+      else expect(page.across(from, 3, 'insertPageBreak')).toMatchObject({ status: 'applied' });
+      if (from) expect(await page.saved()).toBe(before);
+      else expect(await page.saved()).toContain('w:left="1300"');
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
+
+test('a page break over words from an earlier line into the words that end a section keeps the end of the section', async () => {
+  for (const alone of [true, false]) {
+    const page = await openPage(words('Closing line'), { before: line(4, words('Middle')), alone });
+    try {
+      expect(page.across(2, 3, 'insertPageBreak')).toMatchObject({ status: 'applied' });
+      const saved = await page.saved();
+      expect(saved.split('</w:p>').find((text) => text.includes('sing line'))).toContain('w:left="1300"');
+      expect(saved.split('w:type="page"')).toHaveLength(2);
+    } finally { page.client.destroy(); }
+  }
+}, TIMEOUT);
