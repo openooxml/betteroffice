@@ -442,6 +442,18 @@ pub struct SplicedPart {
 
 impl Eq for SplicedPart {}
 
+impl SplicedPart {
+    /// Whether anything of the part is written anew. A part that nobody edited has an entry too.
+    pub(crate) fn writes(&self) -> bool {
+        !(self.changed.is_empty()
+            && self.inserted.is_empty()
+            && self.removed.is_empty()
+            && self.paragraph_patches.is_empty()
+            && self.legacy_paragraphs.is_empty()
+            && self.table_patches.is_empty())
+    }
+}
+
 /// Where a spliced part takes a paragraph its source lacks: next to a source paragraph of the
 /// same story, with no table or block content control between them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -6999,7 +7011,13 @@ impl EditingDoc {
             if !unedited.is_empty() {
                 plan.unedited_parts.push((part.path().to_owned(), unedited));
             }
-            if !patched_equal.is_empty() || stories_of(seeded, part) != stories_of(&live, part) {
+            // An empty line that became a real one reads as it was opened, and its part is edited.
+            let spliced = plan.spliced_parts.last();
+            let spliced = spliced.filter(|spliced| spliced.part == part.path());
+            let edited = spliced.is_some_and(SplicedPart::writes)
+                || !patched_equal.is_empty()
+                || stories_of(seeded, part) != stories_of(&live, part);
+            if edited {
                 let mut touched: Vec<u32> = part
                     .backed
                     .iter()

@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
+use crate::part_names::{MAX_BYTES, PartNames, TooLarge, names_parts};
 use crate::{MAX_ENTRY_COUNT, MAX_TOTAL_UNCOMPRESSED_BYTES, normalized_security_path};
 
 /// The most a read reserves before the part's bytes arrive.
@@ -61,7 +62,7 @@ impl std::ops::Deref for PackageBytes {
 /// A package kept whole, its parts inflated one at a time when read. Opening
 /// it checks every entry name as [`crate::unzip_parts`] does. A read inflates
 /// at most the part's declared size, so a part whose size header lies fails
-/// that read.
+/// that read. Parts have the names that [`crate::unzip_parts_where`] hands them out under.
 #[derive(Clone)]
 pub struct RetainedPackage {
     archive: zip::ZipArchive<Cursor<PackageBytes>>,
@@ -73,6 +74,8 @@ struct PackagePart {
     name: String,
     index: usize,
     size: u64,
+    /// Its bytes where it names parts that are handed out under other names.
+    renamed: Option<Arc<[u8]>>,
 }
 
 impl RetainedPackage {
@@ -109,12 +112,53 @@ impl RetainedPackage {
                 name,
                 index,
                 size: entry.size(),
+                renamed: None,
             });
         }
-        Ok(Self {
+        let package = Self {
             archive,
             parts: parts.into(),
-        })
+        };
+        Ok(package.under_usual_names()?.unwrap_or(package))
+    }
+
+    /// `None` where every part has the name it is handed out under.
+    fn under_usual_names(&self) -> Result<Option<Self>, String> {
+        let listed: Vec<&str> = self.parts.iter().map(|part| part.name.as_str()).collect();
+        let position = |name: &str| self.parts.iter().position(|part| part.name == name);
+        let names = PartNames::of(&listed, |name| {
+            let limit = usize::try_from(MAX_BYTES).unwrap_or(usize::MAX);
+            self.read_prefix(position(name)?, limit).ok()
+        });
+        let Some(names) = names else {
+            return Ok(None);
+        };
+        let mut left = MAX_BYTES;
+        let parts = self.parts.iter().enumerate().map(|(position, part)| {
+            let too_large = || format!("links with other names exceed {MAX_BYTES} bytes");
+            let renamed = if !names_parts(&part.name) {
+                None
+            } else if part.size > left {
+                return Err(too_large());
+            } else if let Ok(bytes) = self.read(position) {
+                (names.renamed(&part.name, &bytes, left)).map_err(|TooLarge| too_large())?
+            } else {
+                None
+            };
+            left -= renamed.as_ref().map_or(0, |bytes| bytes.len() as u64);
+            Ok(PackagePart {
+                name: names.of_part(&part.name).to_owned(),
+                index: part.index,
+                size: renamed
+                    .as_ref()
+                    .map_or(part.size, |bytes| bytes.len() as u64),
+                renamed: renamed.map(Arc::from),
+            })
+        });
+        Ok(Some(Self {
+            archive: self.archive.clone(),
+            parts: parts.collect::<Result<_, String>>()?,
+        }))
     }
 
     /// The name and declared inflated size of every part, in archive order.
@@ -162,6 +206,13 @@ impl RetainedPackage {
     }
 
     fn inflate(&self, part: &PackagePart, limit: u64, out: &mut Vec<u8>) -> Result<(), String> {
+        if let Some(bytes) = &part.renamed {
+            let limit = usize::try_from(limit)
+                .unwrap_or(usize::MAX)
+                .min(bytes.len());
+            out.extend_from_slice(&bytes[..limit]);
+            return Ok(());
+        }
         let mut archive = self.archive.clone();
         let entry = archive
             .by_index(part.index)

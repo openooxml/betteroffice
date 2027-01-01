@@ -2578,12 +2578,7 @@ fn written_body_paragraphs(
     let mut written = WrittenParagraphs::default();
     let mut planned = plan.patched_parts.iter().any(|(part, _)| part == body_part);
     for part in &plan.spliced_parts {
-        let edited = !part.changed.is_empty()
-            || !part.inserted.is_empty()
-            || !part.removed.is_empty()
-            || !part.paragraph_patches.is_empty()
-            || !part.legacy_paragraphs.is_empty()
-            || !part.table_patches.is_empty();
+        let edited = part.writes();
         if part.part != body_part {
             if edited {
                 return Err(Unsupported::Part {

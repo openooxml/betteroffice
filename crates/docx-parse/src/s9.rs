@@ -1434,7 +1434,7 @@ mod tests {
             ("other case", "", "", other_case, unchanged),
             ("unlinked", "", "", plain(), unchanged),
             ("type parameter", "", &parameter, alt.clone(), none),
-            ("other path", &dangling, "", alt, none),
+            ("other path", &dangling, "", alt, present),
             ("wrong type", "", wrong, plain(), unchanged),
             ("glossary", "", &glossary_type, glossary_part, none),
             ("zero bytes", "", "", Some(styles(b"")), none),
