@@ -99,6 +99,15 @@ describe('refusal banner mapping', () => {
     }
   });
 
+  test('a declined picture says that the edit cannot be applied, never that a cell entry was lost', () => {
+    for (const kind of ['addPicture', 'movePicture', 'resizePicture', 'removePicture']) {
+      for (const reason of ['unsupported', 'limit-exceeded', 'stale-target']) {
+        const error = new PeerlessWorkerCommandRefusal(refused(reason), null, null, { kind, payload: { args: [0] } } as never);
+        expect([kind, reason, error.code, error.cause]).toEqual([kind, reason, 'edit-unsupported', 'other']);
+      }
+    }
+  });
+
   test('navigation, read-only toggles and background reads are not reported as declined edits', () => {
     for (const input of [
       { kind: 'select', payload: { selection: { sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } } } },
