@@ -44,6 +44,8 @@ pub mod comments;
 pub mod content_control;
 pub mod document;
 pub mod drawingml;
+#[doc(hidden)]
+pub mod equation_changes;
 mod fmath;
 pub mod fonts;
 pub mod formatting;

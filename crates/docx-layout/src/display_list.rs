@@ -3158,6 +3158,8 @@ struct ChartSeriesIn {
     smooth: bool,
     #[serde(default)]
     data_labels: Option<ChartDataLabelsIn>,
+    #[serde(default)]
+    line: Option<ChartLineIn>,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -3175,6 +3177,8 @@ struct ChartPointIn {
     label: Option<String>,
     #[serde(default)]
     explosion: Option<f64>,
+    #[serde(default)]
+    line: Option<ChartLineIn>,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -12561,7 +12565,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
         series: chart
             .series
             .iter()
-            .map(|series| plot_series_from(series, None))
+            .map(|series| plot_series_from(series, None, &chart.chart_type))
             .collect(),
         plot_groups: chart
             .plot_groups
@@ -12572,7 +12576,13 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
                 series: group
                     .series
                     .iter()
-                    .map(|series| plot_series_from(series, group.data_labels.as_ref()))
+                    .map(|series| {
+                        plot_series_from(
+                            series,
+                            group.data_labels.as_ref(),
+                            group.chart_type.as_deref().unwrap_or(&chart.chart_type),
+                        )
+                    })
                     .collect(),
                 overlap: group.overlap,
                 gap_width: group.gap_width,
@@ -12716,6 +12726,7 @@ fn plot_line_from(line: &ChartLineIn) -> PlotLine<'_> {
 fn plot_series_from<'a>(
     series: &'a ChartSeriesIn,
     group_labels: Option<&'a ChartDataLabelsIn>,
+    kind: &str,
 ) -> PlotSeries<'a> {
     let labels = plot_labels_from(
         group_labels,
@@ -12738,6 +12749,7 @@ fn plot_series_from<'a>(
                 label: point.label.as_deref(),
                 label_runs: None,
                 explosion: point.explosion,
+                line: point.line.as_ref().map(plot_line_from),
                 labels,
             })
             .collect(),
@@ -12749,7 +12761,10 @@ fn plot_series_from<'a>(
         error_indices: &[],
         smooth: series.smooth,
         labels,
-        line: None,
+        line: match kind {
+            "pie" | "doughnut" | "ofPie" | "bubble" => series.line.as_ref().map(plot_line_from),
+            _ => None,
+        },
         value_format: series.value_format.as_deref(),
     }
 }
@@ -21511,6 +21526,64 @@ mod tests {
         }
         assert!(read > 30, "{read} charts read");
         assert!(inline_chart_block(&json!([1, 2])).is_none());
+    }
+
+    #[test]
+    fn a_pie_keeps_the_outlines_of_its_slices_however_it_is_read() {
+        let mut value = json!({
+            "id": "chart:inline", "width": 192, "height": 96,
+            "chart": {"chartType": "pie", "series": [{
+                "name": "Share", "categories": ["A", "B", "C"], "values": [2.0, 1.0, 1.0],
+                "line": {"none": false, "color": "#FF0000", "widthEmu": 28575.0},
+                "points": [
+                    {"index": 1, "color": "#00FF00", "line": {"none": true}},
+                    {"index": 2, "color": "#FEFFFF00"}
+                ]
+            }]}
+        });
+        normalize_integral_json_numbers(&mut value);
+        let inline = inline_chart_block(&value).unwrap();
+        let mut block = value.clone();
+        block["kind"] = json!("chart");
+        let Ok(BlockIn::Chart(block)) = serde_json::from_value(block) else {
+            panic!("a chart block");
+        };
+        for chart in [
+            &*inline,
+            &*block,
+            &through_json::<ChartBlockIn>(&value).unwrap(),
+        ] {
+            let mut prims = Vec::new();
+            let fragment = ChartFragmentIn {
+                block_id: chart.id.clone(),
+                x: 0.0,
+                y: 0.0,
+                width: 192.0,
+                height: 96.0,
+                doc_start: None,
+                doc_end: None,
+                pm_start: None,
+                pm_end: None,
+            };
+            emit_chart_fragment(&mut prims, &fragment, chart);
+            let slices: Vec<_> = prims
+                .iter()
+                .filter_map(|prim| match prim {
+                    Primitive::Shape(shape) => Some((
+                        shape.fill.as_deref(),
+                        shape.stroke.as_ref().map(|stroke| stroke.color.as_str()),
+                    )),
+                    _ => None,
+                })
+                .skip_while(|(_, stroke)| stroke.is_none())
+                .collect();
+            // The last one is the key of the slice without a fill.
+            assert_eq!(slices.len(), 4);
+            assert_eq!(slices[3], slices[2]);
+            assert_eq!(slices[0].1, Some("#FF0000"));
+            assert_eq!(slices[1], (Some("#00FF00"), None));
+            assert_eq!(slices[2], (Some("#FEFFFF00"), Some("#FF0000")));
+        }
     }
 
     #[test]

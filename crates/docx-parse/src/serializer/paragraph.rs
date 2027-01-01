@@ -235,7 +235,7 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
 }
 
 /// The range and annotation marks a direction scope may hold, each one empty `w:` element.
-const MARKS_WITHOUT_WIDTH: [&str; 19] = [
+pub(super) const MARKS_WITHOUT_WIDTH: [&str; 19] = [
     "bookmarkStart",
     "bookmarkEnd",
     "commentRangeStart",

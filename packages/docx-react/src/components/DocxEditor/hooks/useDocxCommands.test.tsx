@@ -867,6 +867,19 @@ describe('editor command binding', () => {
     const gone = await editor.store.execute('reviewAccept', { revisionId: inHeader.revisionId });
     expect(code(gone)).toBe('revision-not-found');
   });
+
+  test('accepting everything by id goes on with a change of the file that is listed once the one around it is accepted', async () => {
+    const { session } = await newSession();
+    const revision = (revisionId: string) => ({ revisionId, kind: 'pPrDel', story: 'body' }) as unknown as ReturnType<YrsSession['listRevisions']>[number];
+    let listed = [revision('7')];
+    spyOn(session, 'listRevisions').mockImplementation(() => listed);
+    const accept = spyOn(session, 'acceptChange').mockImplementation(((target: { revisionId: string }) => {
+      listed = (target.revisionId === '7' ? ['8', '77:1'] : ['77:1']).map(revision);
+      return { revisionIds: [target.revisionId] };
+    }) as never);
+    await mount(session).hook.result.current.commands.acceptReviewChanges([7]);
+    expect(accept.mock.calls.map(([target]) => target)).toEqual([{ revisionId: '7' }, { revisionId: '8' }]);
+  });
 });
 
 describe('editor command bridge', () => {

@@ -28,6 +28,7 @@ use docx_layout::display_list::{
 };
 use docx_layout::skipped_effects::{PrimitiveAt, Region};
 use docx_layout::text_placement::FontSpecCache;
+use ooxml_drawingml::camera::QuarterTurn;
 use ooxml_raster::svg;
 use ooxml_raster::{
     clip_dashed_polyline, clipped_dash_outline, encode_png, parse_css_color, stroke_path_length,
@@ -221,7 +222,21 @@ impl PictureFailure {
     }
 }
 
-type ImageOutcome = Result<Arc<Pixmap>, PictureFailure>;
+type ImageOutcome = Result<Arc<DecodedPicture>, PictureFailure>;
+
+/// A picture's pixels as stored, and the quarter turn its camera noted.
+struct DecodedPicture {
+    pixmap: Pixmap,
+    quarter_turn: Option<QuarterTurn>,
+}
+
+impl std::ops::Deref for DecodedPicture {
+    type Target = Pixmap;
+
+    fn deref(&self) -> &Pixmap {
+        &self.pixmap
+    }
+}
 
 /// A rendered page and the pictures and effects this backend could not draw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1083,7 +1098,7 @@ fn has_picture_fill(shape: &ShapePrimitive) -> bool {
 }
 
 /// A picture fill's decoded raster and, for an SVG, the size it tiles at.
-type PictureSource = (Arc<Pixmap>, Option<(f32, f32)>);
+type PictureSource = (Arc<DecodedPicture>, Option<(f32, f32)>);
 
 fn picture_fill_source<'k>(
     shape: &'k ShapePrimitive,
@@ -2067,6 +2082,7 @@ fn paint_image<'k>(
         );
     };
     let source: &Pixmap = &decoded;
+    let source_quarter_turn = decoded.quarter_turn;
     let crop = image.crop.as_ref();
     let source_width = source.width() as f32;
     let source_height = source.height() as f32;
@@ -2093,14 +2109,35 @@ fn paint_image<'k>(
     if requested_w <= 0.0 || requested_h <= 0.0 {
         return Ok(());
     }
-    let source_to_frame = Transform::from_row(
-        frame.w / requested_w,
-        0.0,
-        0.0,
-        frame.h / requested_h,
+    let whole = [
         frame.x - requested_x * frame.w / requested_w,
         frame.y - requested_y * frame.h / requested_h,
-    );
+        source_width * frame.w / requested_w,
+        source_height * frame.h / requested_h,
+    ];
+    let upright = source_quarter_turn.and_then(|turn| turn.upright(whole, [0.0; 4]));
+    let source_to_frame = match upright {
+        Some(photo) => {
+            let [x, y, w, h] = photo.rect;
+            let [a, b, c, d, e, f] = photo.matrix;
+            Transform::from_row(a, b, c, d, e, f).pre_concat(Transform::from_row(
+                w / source_width,
+                0.0,
+                0.0,
+                h / source_height,
+                x,
+                y,
+            ))
+        }
+        None => Transform::from_row(
+            frame.w / requested_w,
+            0.0,
+            0.0,
+            frame.h / requested_h,
+            whole[0],
+            whole[1],
+        ),
+    };
     let mut frame_mask = if is_ellipse_image(image) {
         scratch.budget.charge_masks(
             scratch
@@ -2229,7 +2266,7 @@ fn decoder_limits(declared_width: u32, declared_height: u32, max_alloc: u64) -> 
 
 /// A decoded image and what resolving it cost the page that decoded it.
 struct CachedImage {
-    outcome: Option<Arc<Pixmap>>,
+    outcome: Option<Arc<DecodedPicture>>,
     refusal: Option<PictureFailure>,
     charge: ImageCharge,
     weight: u64,
@@ -2405,7 +2442,7 @@ impl<'c> PageImages<'c> {
         self.skipped += 1;
     }
 
-    fn resolve(&mut self, id: &str, source: ImageSource<'_, '_>) -> Option<Arc<Pixmap>> {
+    fn resolve(&mut self, id: &str, source: ImageSource<'_, '_>) -> Option<Arc<DecodedPicture>> {
         let key = self.cache.key(&source);
         let outcome = if let Some(outcome) = self.resolved.get(&key) {
             outcome.clone()
@@ -2504,8 +2541,12 @@ impl<'c> PageImages<'c> {
     fn materialize(&mut self, key: u64, source: ImageSource<'_, '_>) -> ImageOutcome {
         self.refusal = None;
         let mut charge = ImageCharge::default();
+        let mut quarter_turn = None;
         let decoded = match source {
-            ImageSource::Registered(bytes) => self.decode(bytes, &mut charge),
+            ImageSource::Registered(bytes) => {
+                quarter_turn = QuarterTurn::read(bytes);
+                self.decode(bytes, &mut charge)
+            }
             ImageSource::Data(payload) => {
                 let padding = payload
                     .as_bytes()
@@ -2533,7 +2574,10 @@ impl<'c> PageImages<'c> {
                     self.bytes += declared;
                     charge.bytes_pre = declared;
                     match base64::engine::general_purpose::STANDARD.decode(payload) {
-                        Ok(bytes) => self.decode(&bytes, &mut charge),
+                        Ok(bytes) => {
+                            quarter_turn = QuarterTurn::read(&bytes);
+                            self.decode(&bytes, &mut charge)
+                        }
                         Err(_) => Decode::Refused(PictureReason::DecodeFailed),
                     }
                 }
@@ -2546,9 +2590,12 @@ impl<'c> PageImages<'c> {
         }
         match decoded {
             Decode::Decoded(pixmap) => {
-                let pixmap = Arc::new(pixmap);
-                self.cache.insert(key, Ok(pixmap.clone()), charge);
-                Ok(pixmap)
+                let picture = Arc::new(DecodedPicture {
+                    pixmap,
+                    quarter_turn,
+                });
+                self.cache.insert(key, Ok(picture.clone()), charge);
+                Ok(picture)
             }
             Decode::Refused(reason) => {
                 let failure = self
@@ -2822,14 +2869,7 @@ impl<'c> PageImages<'c> {
                 _ => PictureReason::DecodeFailed,
             });
         }
-        let orientation = match decoder.orientation() {
-            Ok(orientation) => orientation,
-            Err(image::ImageError::Limits(_)) => {
-                return Decode::Refused(PictureReason::TooLarge);
-            }
-            Err(_) => return Decode::Refused(PictureReason::DecodeFailed),
-        };
-        let mut decoded = match image::DynamicImage::from_decoder(decoder) {
+        let decoded = match image::DynamicImage::from_decoder(decoder) {
             Ok(decoded) => decoded,
             Err(image::ImageError::Limits(_)) if page_left < image_left => {
                 return Decode::OverBudget;
@@ -2839,7 +2879,6 @@ impl<'c> PageImages<'c> {
             }
             Err(_) => return Decode::Refused(PictureReason::DecodeFailed),
         };
-        decoded.apply_orientation(orientation);
         let Some(size) = IntSize::from_wh(decoded.width(), decoded.height()) else {
             return Decode::Refused(PictureReason::DecodeFailed);
         };
@@ -4591,7 +4630,10 @@ mod tests {
         let key = cache.key(&ImageSource::Registered(source));
         cache.insert(
             key,
-            Ok(Arc::new(Pixmap::new(1, 1).expect("picture"))),
+            Ok(Arc::new(DecodedPicture {
+                pixmap: Pixmap::new(1, 1).expect("picture"),
+                quarter_turn: None,
+            })),
             ImageCharge {
                 pixels: 64,
                 bytes_post: 256,
@@ -5016,6 +5058,104 @@ mod tests {
         let mut page = PageImages::new(&mut cache);
         let mut charge = ImageCharge::default();
         assert!(matches!(page.decode(&gif, &mut charge), Decode::Decoded(_)));
+    }
+
+    /// A 240 x 120 photo, red, green, blue and yellow by quarters, with the given camera tag.
+    fn photo(orientation: u8) -> Vec<u8> {
+        let mut bytes = include_bytes!("../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+        bytes[30] = orientation;
+        bytes
+    }
+
+    /// The quarters of a box around the middle of a 200 x 200 page, read row by row.
+    fn quarters(page: &[u8], width: u32, height: u32) -> String {
+        let page = image::load_from_memory(page).unwrap().into_rgba8();
+        let at = |x: u32, y: u32| {
+            let [red, green, blue, _] = page.get_pixel(x, y).0;
+            match (red > 128, green > 128, blue > 128) {
+                (true, true, false) => 'Y',
+                (true, false, false) => 'R',
+                (false, true, false) => 'G',
+                (false, false, true) => 'B',
+                _ => '?',
+            }
+        };
+        let (left, right) = (100 - width / 4, 100 + width / 4);
+        let (top, bottom) = (100 - height / 4, 100 + height / 4);
+        [
+            at(left, top),
+            at(right, top),
+            at(left, bottom),
+            at(right, bottom),
+        ]
+        .iter()
+        .collect()
+    }
+
+    /// Camera tag, box, rotation, and the quarters Word and Excel show, except where the box
+    /// stands and the stored photo lies.
+    const PHOTOS: [(u8, u32, u32, f32, &str); 17] = [
+        (1, 120, 60, 0.0, "RGBY"),
+        (1, 120, 60, 90.0, "BRYG"),
+        (6, 120, 60, 0.0, "RGBY"),
+        (6, 120, 60, 90.0, "BRYG"),
+        (8, 120, 60, 270.0, "GYRB"),
+        (3, 120, 60, 180.0, "YBGR"),
+        (3, 120, 60, 0.0, "RGBY"),
+        (6, 120, 100, 0.0, "RGBY"),
+        (6, 60, 100, 0.0, "BRYG"),
+        (3, 60, 120, 0.0, "RGBY"),
+        (5, 60, 120, 0.0, "RBGY"),
+        (6, 60, 120, 0.0, "BRYG"),
+        (7, 60, 120, 0.0, "YGBR"),
+        (8, 60, 120, 0.0, "GYRB"),
+        (6, 60, 120, 90.0, "YBGR"),
+        (6, 60, 120, 180.0, "GYRB"),
+        (6, 60, 120, 270.0, "RGBY"),
+    ];
+
+    fn photo_page(orientation: u8, image: Value) -> Vec<u8> {
+        let scene: DisplayList = serde_json::from_value(json!({
+            "pages": [{"pageIndex": 0, "width": 200, "height": 200, "primitives": [image]}]
+        }))
+        .expect("display list");
+        let images = ImageMap::from([("rId1".to_owned(), photo(orientation))]);
+        render_pictures(&scene, &images, &mut ImageCache::default(), 1.0).bytes
+    }
+
+    #[test]
+    fn a_photo_is_turned_by_its_box_and_not_by_its_camera_tag() {
+        for (orientation, w, h, rotation, expected) in PHOTOS {
+            let page = photo_page(
+                orientation,
+                json!({
+                    "kind": "image", "relId": "rId1", "rotationDeg": rotation,
+                    "x": 100 - w / 2, "y": 100 - h / 2, "w": w, "h": h
+                }),
+            );
+            let (w, h) = if rotation % 180.0 == 0.0 {
+                (w, h)
+            } else {
+                (h, w)
+            };
+            assert_eq!(
+                quarters(&page, w, h),
+                expected,
+                "{orientation} {w}x{h} {rotation}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_photo_shown_upright_keeps_the_crop_of_its_box() {
+        let page = photo_page(
+            6,
+            json!({
+                "kind": "image", "relId": "rId1", "x": 70, "y": 70, "w": 60, "h": 60,
+                "crop": {"left": 0, "top": 0.5, "right": 0, "bottom": 0}
+            }),
+        );
+        assert_eq!(quarters(&page, 60, 60), "YGYG");
     }
 }
 

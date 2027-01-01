@@ -1,3 +1,4 @@
+import { keepQuarterTurn, storedPicture, type StoredPicture } from '../../../../shared/cameraTag';
 import { readImageHeader } from '../../../../shared/clipboard-picture/imageHeader';
 import { ownedBuffer } from '../../../../shared/collaboration-pipe/protocol';
 
@@ -14,13 +15,14 @@ type PictureBytes = ArrayBuffer | Uint8Array;
 type PictureResolver = (assetId: string) => ImageBitmap | null;
 
 /**
- * Bounds the shorter stored side so that the decoded picture stays within the limit. Only one side is set: the browser
- * may turn a photo by its orientation tag and derives the other side itself, rounded up.
+ * Bounds the shorter side so that the decoded picture stays within the limit, and of a photo stored a quarter turn off the
+ * longer one: with four of them on a sheet, all four are drawn. Only one side is set: the browser derives the other side
+ * itself, rounded up.
  */
-function reducedSize(width: number, height: number): ImageBitmapOptions {
+function reducedSize(width: number, height: number, quarterTurned: boolean): ImageBitmapOptions {
   const ratio = Math.max(width, height) / Math.min(width, height);
   const side = Math.max(1, Math.floor(Math.sqrt(MAX_DECODED_PICTURE_BYTES / 4 / ratio)) - 1);
-  return width > height ? { resizeHeight: side } : { resizeWidth: side };
+  return width > height !== quarterTurned ? { resizeHeight: side } : { resizeWidth: side };
 }
 
 export function createSheetPictures(
@@ -67,21 +69,21 @@ export function createSheetPictures(
       requests.set(assetId, 'failed');
       return;
     }
+    const picture = storedPicture(new Uint8Array(buffer), type) ?? { blob: new Blob([buffer], { type }) };
     const sourceBytes = header.width * header.height * 4;
-    if (sourceBytes <= MAX_DECODED_PICTURE_BYTES) return decode(assetId, buffer, type, sourceBytes);
+    if (sourceBytes <= MAX_DECODED_PICTURE_BYTES) return decode(assetId, picture, sourceBytes);
     if (sourceBytes > MAX_SOURCE_PICTURE_BYTES) {
       requests.set(assetId, 'failed');
       return;
     }
-    const reduced = reducedSize(header.width, header.height);
-    largeDecodes = largeDecodes.then(() => decode(assetId, buffer, type, MAX_DECODED_PICTURE_BYTES, reduced));
+    const reduced = reducedSize(header.width, header.height, Boolean(picture.quarterTurn));
+    largeDecodes = largeDecodes.then(() => decode(assetId, picture, MAX_DECODED_PICTURE_BYTES, reduced));
     return largeDecodes;
   }
 
   async function decode(
     assetId: string,
-    buffer: ArrayBuffer,
-    type: string,
+    { blob, quarterTurn }: StoredPicture,
     estimatedBytes: number,
     options?: ImageBitmapOptions,
   ): Promise<void> {
@@ -96,8 +98,7 @@ export function createSheetPictures(
     let bitmap: ImageBitmap;
     reservedBytes += estimatedBytes;
     try {
-      const blob = new Blob([buffer], { type });
-      bitmap = await (options ? createImageBitmap(blob, options) : createImageBitmap(blob));
+      bitmap = keepQuarterTurn(await (options ? createImageBitmap(blob, options) : createImageBitmap(blob)), quarterTurn);
     } catch {
       if (!disposed) requests.set(assetId, 'failed');
       return;

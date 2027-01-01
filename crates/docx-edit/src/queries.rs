@@ -382,6 +382,9 @@ fn lower_char(ch: char) -> char {
     ch.to_lowercase().next().unwrap_or(ch)
 }
 
+/// The key of an equation's XML in its embed.
+pub(crate) const OMML: &str = "ommlXml";
+
 /// Parses a `{id, author, date}` revision value (shared with the resolve ops).
 pub(crate) fn revision_parts(value: &Any) -> Option<(String, String, String)> {
     let Any::Map(map) = value else {
@@ -492,6 +495,19 @@ fn visit_chunk_revisions<T: ReadTxn>(
                     }
                 }
             });
+        }
+        if let ChunkKind::Embed(Some(map)) = &chunk.kind
+            && let Some(omml) = map_string(map, txn, OMML)
+        {
+            for change in docx_parse::equation_changes::listed(&omml) {
+                let kind = match change.inserted {
+                    true => ChangeKind::Insertion,
+                    false => ChangeKind::Deletion,
+                };
+                if let Some(id) = change.ids.into_iter().next() {
+                    visit(kind, (id, change.author, change.date));
+                }
+            }
         }
     }
 }
