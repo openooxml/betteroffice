@@ -2037,7 +2037,7 @@ fn an_unchanged_page_break_ending_the_body_still_splices() {
 }
 
 #[test]
-fn merging_into_a_page_break_ending_the_body_does_not_splice() {
+fn merging_into_a_page_break_ending_the_body_splices() {
     let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
     let page_break = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
     for direction in [MergeDirection::Forward, MergeDirection::Backward] {
@@ -2050,15 +2050,16 @@ fn merging_into_a_page_break_ending_the_body_does_not_splice() {
         if doc.merge_paragraphs(&ctx(), &key, direction).is_err() {
             continue;
         }
+        let body = spliced(&doc, "word/document.xml");
         assert!(
-            spliced(&doc, "word/document.xml").is_none(),
+            body.is_some_and(|body| body.breaks.is_some()),
             "{direction:?}"
         );
     }
 }
 
 #[test]
-fn an_edited_page_break_ending_the_body_does_not_splice() {
+fn a_page_break_ending_the_body_goes_from_its_own_paragraph() {
     let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
     let page_break = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
     let doc = seeded(&paragraphs_package(&format!(
@@ -2069,7 +2070,11 @@ fn an_edited_page_break_ending_the_body_does_not_splice() {
     let end = doc.story_len("body").unwrap();
     doc.delete_range(&ctx(), StoryRange::new("body", end - 1, end))
         .unwrap();
-    assert!(spliced(&doc, "word/document.xml").is_none());
+    let body = spliced(&doc, "word/document.xml").unwrap();
+    assert!(body.changed.is_empty());
+    let told = body.breaks.as_ref().unwrap();
+    assert_eq!(told.lines, [(2, vec![0], vec![])]);
+    assert!(told.counted.is_empty());
 }
 
 #[test]

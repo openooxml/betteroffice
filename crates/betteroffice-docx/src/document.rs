@@ -1460,6 +1460,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                 table_patches: part.table_patches,
                 format_only: part.format_only,
                 stayed: part.stayed,
+                breaks: part.breaks,
             })
             .collect(),
         whole_parts: plan
