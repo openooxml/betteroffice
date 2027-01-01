@@ -372,6 +372,27 @@ fn to_any_array(values: Vec<Any>) -> Any {
     Any::Array(Arc::from(values))
 }
 
+/// Word's largest table indent in twips, 22 inches.
+const MAX_TABLE_INDENT: f64 = 31_680.0;
+
+/// Sets or removes a table property where seeding puts it, in `_originalFormatting`: earlier
+/// versions in a shared document draw and save it from there. A table inserted by an edit has no
+/// `_originalFormatting`, and gaining one would end the drawing of its style.
+fn set_own_table_property(tbl_pr: &mut HashMap<String, Any>, key: &str, value: Option<Any>) {
+    let mut original = match tbl_pr.get("_originalFormatting") {
+        Some(Any::Map(original)) => Some(original.as_ref().clone()),
+        _ => None,
+    };
+    let own = original.as_mut().unwrap_or(&mut *tbl_pr);
+    match value {
+        Some(value) => own.insert(key.to_owned(), value),
+        None => own.remove(key),
+    };
+    if let Some(original) = original {
+        tbl_pr.insert("_originalFormatting".to_owned(), to_any_map(original));
+    }
+}
+
 /// Merges physical border edges into a cell's `tcPr.borders`. A `None` value
 /// drops that edge; an emptied object drops the whole key. A left or right
 /// edge replaces the start or end line the cell holds on that side, which is
@@ -4262,6 +4283,15 @@ impl EditingDoc {
                     matches!(value, Any::Null | Any::Undefined)
                         || matches!(value, Any::String(kind) if ["fixed", "autofit"].contains(&&**kind))
                 }
+                "indent" => {
+                    matches!(value, Any::Null | Any::Undefined)
+                        || any_number(Some(value)).is_some_and(|indent| {
+                            indent.abs() <= MAX_TABLE_INDENT && indent.fract() == 0.0
+                        })
+                }
+                "caption" | "description" => {
+                    matches!(value, Any::Null | Any::Undefined | Any::String(_))
+                }
                 _ => false,
             };
             if !valid {
@@ -4275,10 +4305,28 @@ impl EditingDoc {
         let mut data = read_table(&table, &txn)?;
         let before = data.tbl_pr.clone();
         for (key, value) in patch {
-            if matches!(value, Any::Null | Any::Undefined) {
-                data.tbl_pr.remove(key);
-            } else {
-                data.tbl_pr.insert(key.clone(), value.clone());
+            match (key.as_str(), value) {
+                ("indent" | "caption" | "description", Any::Null | Any::Undefined) => {
+                    set_own_table_property(&mut data.tbl_pr, key, None);
+                }
+                ("indent", _) => {
+                    let indent = to_any_map(HashMap::from([
+                        ("value".to_owned(), value.clone()),
+                        ("type".to_owned(), Any::from("dxa")),
+                    ]));
+                    set_own_table_property(&mut data.tbl_pr, key, Some(indent));
+                }
+                ("caption" | "description", Any::String(text)) => {
+                    let text = super::text::xml_text(text);
+                    let text = (!text.is_empty()).then(|| Any::from(text.as_ref()));
+                    set_own_table_property(&mut data.tbl_pr, key, text);
+                }
+                (_, Any::Null | Any::Undefined) => {
+                    data.tbl_pr.remove(key);
+                }
+                _ => {
+                    data.tbl_pr.insert(key.clone(), value.clone());
+                }
             }
         }
         let auto = |props: &HashMap<String, Any>| matches!(props.get("widthType"), Some(Any::String(kind)) if &**kind == "auto");

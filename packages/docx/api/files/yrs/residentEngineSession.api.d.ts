@@ -189,6 +189,10 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     revisionIdsAt(at: YrsLoc): string[];
     /** @internal */
     paragraphIdentities(): DocxParagraphIdentitySnapshot;
+    /** @internal Marks Word paragraph ids as saved, as a save does. */
+    recordSavedParagraphIds(saved: readonly (readonly [owner: string, paraId: string])[]): void;
+    /** @internal How many steps can be undone, one after the other. */
+    undoSteps(): number;
     /** @internal */
     exportStructuredWithPagesJson(options: DocxPageExportOptions, currentRequest: string): string;
     /** The region layout of only as much of the body as fills `pages` pages. */

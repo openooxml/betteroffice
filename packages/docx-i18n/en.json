@@ -354,6 +354,12 @@
         "center": "Center",
         "right": "Right"
       },
+      "indentFromLeft": "Indent from left",
+      "indentRange": "Enter an indent from {min} to {max} twips.",
+      "altText": {
+        "title": "Title",
+        "description": "Description"
+      },
       "rowHeight": "Row height",
       "heightRules": {
         "atLeast": "At least",
@@ -625,6 +631,7 @@
     "failedToLoad": "Couldn't open this document",
     "failedToLoadDescription": "The file may be damaged, or it uses something this editor can't read yet.",
     "recoveryFailedDescription": "The editor stopped and could not restore your recent changes. The file itself is not damaged.",
+    "changesNotRestored": "The editor restarted. A few of your last changes could not be restored.",
     "failedToLoadDamaged": "The file is damaged or isn't a complete Word document.",
     "failedToLoadUnsupported": "This document uses something this editor can't read yet.",
     "editorUnavailable": "The editor couldn't load",

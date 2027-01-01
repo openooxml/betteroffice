@@ -354,6 +354,12 @@
         "center": "Do środka",
         "right": "Do prawej"
       },
+      "indentFromLeft": "Wcięcie z lewej",
+      "indentRange": "Podaj wcięcie od {min} do {max} twips.",
+      "altText": {
+        "title": "Tytuł",
+        "description": "Opis"
+      },
       "rowHeight": "Wysokość wiersza",
       "heightRules": {
         "atLeast": "Co najmniej",
@@ -625,6 +631,7 @@
     "failedToLoad": "Nie udało się załadować dokumentu",
     "failedToLoadDescription": "Plik może być uszkodzony albo zawiera elementy, których ten edytor jeszcze nie potrafi odczytać.",
     "recoveryFailedDescription": "Edytor przestał działać i nie udało się przywrócić ostatnich zmian. Sam plik nie jest uszkodzony.",
+    "changesNotRestored": "Edytor został uruchomiony ponownie. Nie udało się przywrócić niektórych ostatnich zmian.",
     "failedToLoadDamaged": "Plik jest uszkodzony lub nie jest kompletnym dokumentem Word.",
     "failedToLoadUnsupported": "Ten dokument zawiera element, którego ten edytor nie potrafi jeszcze odczytać.",
     "editorUnavailable": "Nie udało się załadować edytora",

@@ -1583,6 +1583,10 @@ export class EditSession {
      * tracked-origin policy; `false` before tracking starts.
      */
     undo(): boolean;
+    /**
+     * How many steps [`EditSession::undo`] would revert, one after the other.
+     */
+    undo_steps(): number;
     update_comment_metadata_json(comment_id: string, patch_json: string): void;
     /**
      * Replaces the outlines of measurement font `font_id` with `bytes`, a face
@@ -2232,6 +2236,7 @@ export interface InitOutput {
     readonly editsession_unavailable_tables_from: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_undo: (a: number) => number;
     readonly editsession_undo_capture_mode: (a: number) => [number, number];
+    readonly editsession_undo_steps: (a: number) => number;
     readonly editsession_update_comment_metadata_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly editsession_update_measure_font_outlines: (a: number, b: number, c: number, d: number) => [number, number];
     readonly editsession_validate_edits_json: (a: number, b: number, c: number) => [number, number, number, number];

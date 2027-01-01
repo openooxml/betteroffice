@@ -470,12 +470,19 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     catch (error) { terminate(failureFor(error)); throw error; }
   }
 
+  function cancelUnsent(which: (kind: string) => boolean): void {
+    presenter.event(() => {
+      for (const entry of outbox.remove(({ draft }) => which(draft.kind))) cancelTickets(entry.tickets, 'left-out');
+      if (waitingReads.size) checkReads();
+    });
+  }
+
   function report(phase: RecoveryEvent['phase'], failure?: SessionFailure): void {
     try {
       options.recovery.onRecovery?.({
         phase, incarnation, attempt: recoveryAttempt,
         diverged: [...diverged].sort((a, b) => a - b), historyReset: checkpoint !== undefined, failure,
-      });
+      }, cancelUnsent);
     } catch {}
   }
 
@@ -806,8 +813,15 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     });
   }
 
+  /** Seqs of the logged commands that ended with one of `outcomes`. */
+  function loggedSeqs(ended: (outcome: TicketOutcome) => boolean): number[] {
+    return [...log.values()].filter(({ outcome }) => outcome && ended(outcome)).map(({ envelope }) => envelope.seq);
+  }
+
   async function recover(firstFailure: SessionFailure): Promise<void> {
     let failure = firstFailure;
+    // The command a worker was at when it was lost. One that ends two workers is left out.
+    let suspect = Math.min(...[...log.values()].filter(({ outcome }) => !outcome).map(({ envelope }) => envelope.seq));
     while (!disposed && !terminal && recoveryAttempt < maxAttempts) {
       recoveryAttempt += 1;
       incarnation += 1;
@@ -822,7 +836,8 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
           source: cloneData(source!), checkpoint: retainedCheckpoint,
           session: sessionId, incarnation, epoch,
           refusedSeqs: blockedSeqs.values(),
-          replayAppliedSeqs: [...log.values()].filter((entry) => isCommittedApplied(entry.outcome)).map((entry) => entry.envelope.seq),
+          replayAppliedSeqs: loggedSeqs(isCommittedApplied),
+          replayNoopSeqs: loggedSeqs((outcome) => !blocked(outcome) && !isCommittedApplied(outcome)),
         });
         const opened = next.initial;
         initialFrame = opened?.frame;
@@ -868,8 +883,10 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
           try {
             ack = await replayCall(record, envelope);
           } catch (error) {
-            if (error instanceof SessionFailure) throw error;
-            throw unknown(entry, error, true);
+            if (!(error instanceof SessionFailure)) throw unknown(entry, error, true);
+            if (recoverable(error) && suspect === entry.envelope.seq) unknown(entry, error, true);
+            suspect = entry.envelope.seq;
+            throw error;
           }
           replayed = Math.max(replayed, entry.envelope.seq);
           acceptAck(record, ack, true);

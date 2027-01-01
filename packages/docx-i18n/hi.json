@@ -354,6 +354,12 @@
         "center": "केंद्र",
         "right": "दाएं"
       },
+      "indentFromLeft": "बाएँ से इंडेंट",
+      "indentRange": "{min} से {max} twips तक का इंडेंट दर्ज करें।",
+      "altText": {
+        "title": "शीर्षक",
+        "description": "विवरण"
+      },
       "rowHeight": "पंक्ति की ऊंचाई",
       "heightRules": {
         "atLeast": "कम से कम",
@@ -625,6 +631,7 @@
     "failedToLoad": "दस्तावेज़ लोड करने में विफल",
     "failedToLoadDescription": "फ़ाइल क्षतिग्रस्त हो सकती है, या इसमें कुछ ऐसा है जिसे यह संपादक अभी पढ़ नहीं सकता।",
     "recoveryFailedDescription": "संपादक बंद हो गया और आपके हाल के बदलावों को बहाल नहीं कर सका। फ़ाइल को कोई नुकसान नहीं हुआ है।",
+    "changesNotRestored": "संपादक फिर से शुरू हुआ। आपके हाल के कुछ बदलाव बहाल नहीं किए जा सके।",
     "failedToLoadDamaged": "फ़ाइल क्षतिग्रस्त है या पूरा Word दस्तावेज़ नहीं है।",
     "failedToLoadUnsupported": "यह दस्तावेज़ कुछ ऐसा उपयोग करता है जिसे यह संपादक अभी नहीं पढ़ सकता।",
     "editorUnavailable": "संपादक लोड नहीं हो सका",

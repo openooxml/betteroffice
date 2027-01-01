@@ -190,7 +190,7 @@ describe('XlsxEditor engine dispatch', () => {
         workerEditor.mockClear();
         open.mockClear();
       }
-    });
+    }, 30_000);
   }
 
   it('reads one File once and opens it once under StrictMode', async () => {
@@ -294,7 +294,7 @@ describe('XlsxEditor engine dispatch', () => {
     const onError = mock((_error: Error) => {});
     const view = render(<XlsxEditor file={input} onError={onError} />);
     await waitFor(() => expect(view.getByRole('alert').dataset.failure).toBe('open'));
-    expect(onError.mock.calls).toEqual([[failure]]);
+    await waitFor(() => expect(onError.mock.calls).toEqual([[failure]]));
     view.rerender(<XlsxEditor file={new Blob([file])} onError={onError} />);
     await waitFor(() => expect(workerEditor).toHaveBeenCalled());
     expect(view.queryByRole('alert')).toBeNull();

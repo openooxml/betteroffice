@@ -532,6 +532,101 @@ test('set_table_properties_patches_tblpr_and_refuses_stale_versions', async () =
   }))).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
 }, TIMEOUT);
 
+test('table_indent_title_and_description_change_undo_and_survive_a_save', async () => {
+  const own = '<w:tblInd w:w="300" w:type="dxa"/><w:tblCaption w:val="Old"/><w:tblDescription w:val="Old text"/>';
+  for (const properties of ['', own]) {
+    const arm = await inCell('A', body.replace('<w:tblGrid>', `<w:tblPr><w:tblW w:w="4000" w:type="dxa"/>${properties}</w:tblPr><w:tblGrid>`));
+    const before = JSON.stringify(payload(arm));
+    const context = () => projectDocxEditState(arm.engine, arm.state).tableContext;
+    const set = (patch: Record<string, unknown>) => execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch }));
+    const saved = async () => {
+      const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+      return new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']).match(/<w:tblPr>.*?<\/w:tblPr>/s)![0];
+    };
+    expect(context()).toMatchObject(properties
+      ? { tableIndent: 300, tableCaption: 'Old', tableDescription: 'Old text' }
+      : { tableIndent: 0, tableCaption: '', tableDescription: '' });
+    expect(set({ indent: -227, caption: 'Orders & "plan"', description: 'By month' }).status).toBe('applied');
+    const changed = { tableIndent: -227, tableCaption: 'Orders & "plan"', tableDescription: 'By month' };
+    expect(context()).toMatchObject(changed);
+    const xml = await saved();
+    expect(xml).toMatch(/<w:tblInd (?=[^>]*w:w="-227")[^>]*w:type="dxa"/);
+    expect(xml).toContain('<w:tblCaption w:val="Orders &amp; &quot;plan&quot;"/>');
+    expect(xml).toContain('<w:tblDescription w:val="By month"/>');
+    expect(xml).toContain('<w:tblW w:w="4000" w:type="dxa"/>');
+    expect(undo(arm).status).toBe('applied');
+    expect(JSON.stringify(payload(arm))).toBe(before);
+    expect(redo(arm).status).toBe('applied');
+    expect(context()).toMatchObject(changed);
+    expect(set({ indent: null, caption: '', description: null }).status).toBe('applied');
+    expect(context()).toMatchObject({ tableIndent: 0, tableCaption: '', tableDescription: '' });
+    expect(await saved()).not.toMatch(/tblInd|tblCaption|tblDescription/);
+    for (const patch of [{ indent: 1.5 }, { indent: 31681 }, { indent: '5' }, { caption: 1 }, { description: true }, { caption: 'a\ud800b' }]) {
+      expect(set(patch)).toMatchObject({ status: 'refused', reason: 'invalid-payload' });
+    }
+  }
+}, TIMEOUT);
+
+test('borders_named_start_and_end_stay_beside_a_new_indent_and_title', async () => {
+  const line = (side: string, color: string) => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="${color}"/>`;
+  const bodyXml = paragraph('Before') + table([cell('A', `<w:tcBorders>${line('start', 'E00000')}${line('end', '0040E0')}</w:tcBorders>`) + cell('B'), cell('C') + cell('D')])
+    .replace('<w:tblGrid>', `<w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:tblBorders>${line('start', '00A040')}${line('end', 'A000A0')}</w:tblBorders></w:tblPr><w:tblGrid>`) + paragraph('After');
+  for (const shading of [false, true]) {
+    const arm = await inCell('A', bodyXml);
+    expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch: { indent: 200, caption: 'Title', description: 'Text' } })).status).toBe('applied');
+    if (shading) expect(execute(arm, tableCommand(arm, 'setTableCellShading', { color: 'FFFF00' })).status).toBe('applied');
+    const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+    const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+    const [settings, first] = [xml.match(/<w:tblPr>.*?<\/w:tblPr>/s)![0], xml.match(/<w:tc>.*?<\/w:tc>/s)![0]];
+    for (const [source, start, end] of [[settings, '00A040', 'A000A0'], [first, 'E00000', '0040E0']] as const) {
+      expect(source).toMatch(new RegExp(`<w:(?:start|left) [^>]*w:color="${start}"`));
+      expect(source).toMatch(new RegExp(`<w:(?:end|right) [^>]*w:color="${end}"`));
+    }
+    expect(settings).toMatch(/<w:tblInd (?=[^>]*w:w="200")/);
+    expect(settings).toContain('<w:tblCaption w:val="Title"/><w:tblDescription w:val="Text"/>');
+    expect(first.includes('FFFF00')).toBe(shading);
+  }
+}, TIMEOUT);
+
+test('an_indent_and_title_chosen_with_a_row_height_are_one_step', async () => {
+  const arm = await inCell();
+  const before = JSON.stringify(payload(arm));
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'format',
+    patch: { table: { indent: 200, caption: 'Title' }, rows: { height: { exact: 567 } } } })).status).toBe('applied');
+  const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  expect(xml).toMatch(/<w:tblInd (?=[^>]*w:w="200")/);
+  expect(xml).toContain('<w:tblCaption w:val="Title"/>');
+  expect(xml.match(/<w:trHeight (?=[^>]*w:val="567")[^>]*w:hRule="exact"/g)).toHaveLength(1);
+  expect(undo(arm).status).toBe('applied');
+  expect(JSON.stringify(payload(arm))).toBe(before);
+}, TIMEOUT);
+
+test('line_breaks_and_tabs_in_a_table_description_survive_a_save', async () => {
+  const arm = await inCell();
+  const text = 'One & two\nthree\tfour\r\nfive';
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch: { caption: 'a\tb', description: text } })).status).toBe('applied');
+  const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+  expect(xml).toContain('<w:tblCaption w:val="a&#9;b"/>');
+  expect(xml).toContain('<w:tblDescription w:val="One &amp; two&#10;three&#9;four&#13;&#10;five"/>');
+  const reopened = await inCell('A', xml.match(/<w:body>(.*)<\/w:body>/s)![1]);
+  expect(projectDocxEditState(reopened.engine, reopened.state).tableContext).toMatchObject({ tableCaption: 'a\tb', tableDescription: text });
+}, TIMEOUT);
+
+test('an_inserted_table_saves_its_indent_and_title', async () => {
+  const arm = await inCell();
+  const at = arm.engine.paragraphs('body')[0]!.paraId;
+  expect(execute(arm, tableCommand(arm, 'insertTable', { rows: 1, columns: 1, selection: selection(at, 6) })).status).toBe('applied');
+  expect(execute(arm, tableCommand(arm, 'setTableProperties', { op: 'patch', patch: { indent: 400, caption: 'New' } })).status).toBe('applied');
+  const bytes = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+  const tables = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']).match(/<w:tbl>.*?<\/w:tbl>/gs)!;
+  expect(tables).toHaveLength(2);
+  expect(tables[0]).toMatch(/<w:tblInd (?=[^>]*w:w="400")/);
+  expect(tables[0]).toContain('<w:tblCaption w:val="New"/>');
+  expect(tables[1]).not.toMatch(/tblInd|tblCaption/);
+}, TIMEOUT);
+
 test('set_table_cell_text_direction_turns_the_cell_and_back', async () => {
   const arm = await inCell();
   const turn = (textDirection: unknown) => ({ op: 'format', patch: { cells: { textDirection } } });
@@ -583,8 +678,9 @@ test('row_height_and_page_splitting_apply_to_the_selected_rows', async () => {
 
 test('the_same_table_settings_again_make_no_undo_step', async () => {
   for (const values of [{ op: 'patch', patch: { justification: 'center' } }, { op: 'patch', patch: { width: null, widthType: 'auto' } },
+    { op: 'patch', patch: { indent: 300, caption: 'Title', description: 'Text' } },
     { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
-    { op: 'format', patch: { table: { justification: 'center' }, rows: { height: { exact: 567 } }, columns: { width: 1500 } } }]) {
+    { op: 'format', patch: { table: { justification: 'center', indent: -200 }, rows: { height: { exact: 567 } }, columns: { width: 1500 } } }]) {
     const arm = await inCell('A', sizedTable([2000, 2000], [cell('A') + cell('B')], '<w:tblW w:w="4000" w:type="dxa"/>'));
     const before = payload(arm);
     expect(execute(arm, tableCommand(arm, 'setTableProperties', values)).status).toBe('applied');
@@ -1555,6 +1651,7 @@ const EVERY_TABLE_COMMAND: Record<TableCommandIntent['kind'], Record<string, unk
   setTableBorders: [{ borders: { top: { style: 'single', size: 8, color: { rgb: 'FF0000' } } } }],
   setTableProperties: [{ op: 'patch', patch: { justification: 'center' } }, { op: 'format', patch: { rows: { height: { exact: 567 } } } },
     { op: 'format', patch: { cells: { textDirection: 'btLr' } } },
+    { op: 'patch', patch: { indent: 200, caption: 'Title', description: 'Text' } },
     { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
   setTableHeaderRows: [{ count: 1 }],
   autoFitTable: [{}],

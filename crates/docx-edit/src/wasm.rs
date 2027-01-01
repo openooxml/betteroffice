@@ -1320,6 +1320,11 @@ impl EditSession {
         self.core.can_undo()
     }
 
+    /// How many steps [`EditSession::undo`] would revert, one after the other.
+    pub fn undo_steps(&self) -> u32 {
+        self.core.undo_steps()
+    }
+
     /// Whether [`EditSession::redo`] would reapply something.
     pub fn can_redo(&self) -> bool {
         self.core.can_redo()

@@ -354,6 +354,12 @@
         "center": "中央揃え",
         "right": "右揃え"
       },
+      "indentFromLeft": "左端からのインデント",
+      "indentRange": "インデントは {min}～{max} twips の範囲で入力してください。",
+      "altText": {
+        "title": "タイトル",
+        "description": "説明"
+      },
       "rowHeight": "行の高さ",
       "heightRules": {
         "atLeast": "最小値",
@@ -625,6 +631,7 @@
     "failedToLoad": "このドキュメントを開けませんでした",
     "failedToLoadDescription": "ファイルが破損しているか、このエディターでまだ読み取れないものが使われている可能性があります。",
     "recoveryFailedDescription": "エディターが停止し、直前の変更を復元できませんでした。ファイル自体は破損していません。",
+    "changesNotRestored": "エディターが再起動しました。直前の変更の一部を復元できませんでした。",
     "failedToLoadDamaged": "ファイルが破損しているか、完全な Word 文書ではありません。",
     "failedToLoadUnsupported": "この文書には、このエディターでまだ読み取れない内容が含まれています。",
     "editorUnavailable": "エディターを読み込めませんでした",

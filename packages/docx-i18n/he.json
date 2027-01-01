@@ -354,6 +354,12 @@
         "center": "מרכז",
         "right": "ימין"
       },
+      "indentFromLeft": "כניסה משמאל",
+      "indentRange": "יש להזין כניסה בין {min} ל־{max} twips.",
+      "altText": {
+        "title": "כותרת",
+        "description": "תיאור"
+      },
       "rowHeight": "גובה שורה",
       "heightRules": {
         "atLeast": "לפחות",
@@ -625,6 +631,7 @@
     "failedToLoad": "טעינת המסמך נכשלה",
     "failedToLoadDescription": "ייתכן שהקובץ פגום, או שהוא משתמש במשהו שעורך זה עדיין אינו יכול לקרוא.",
     "recoveryFailedDescription": "העורך הפסיק לפעול ולא הצליח לשחזר את השינויים האחרונים שלך. הקובץ עצמו לא נפגם.",
+    "changesNotRestored": "העורך הופעל מחדש. לא ניתן היה לשחזר חלק מהשינויים האחרונים שלך.",
     "failedToLoadDamaged": "הקובץ פגום או שאינו מסמך Word שלם.",
     "failedToLoadUnsupported": "מסמך זה משתמש במשהו שהעורך הזה עדיין לא יודע לקרוא.",
     "editorUnavailable": "טעינת העורך נכשלה",

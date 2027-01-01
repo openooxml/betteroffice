@@ -354,6 +354,12 @@
         "center": "Giữa",
         "right": "Phải"
       },
+      "indentFromLeft": "Thụt lề từ trái",
+      "indentRange": "Nhập thụt lề từ {min} đến {max} twips.",
+      "altText": {
+        "title": "Tiêu đề",
+        "description": "Mô tả"
+      },
       "rowHeight": "Chiều cao hàng",
       "heightRules": {
         "atLeast": "Ít nhất",
@@ -625,6 +631,7 @@
     "failedToLoad": "Không thể mở tài liệu này",
     "failedToLoadDescription": "Tệp có thể bị hỏng, hoặc dùng thứ mà trình chỉnh sửa này chưa đọc được.",
     "recoveryFailedDescription": "Trình chỉnh sửa đã ngừng hoạt động và không thể khôi phục những thay đổi gần đây của bạn. Tệp không bị hỏng.",
+    "changesNotRestored": "Trình chỉnh sửa đã khởi động lại. Không thể khôi phục một số thay đổi gần đây của bạn.",
     "failedToLoadDamaged": "Tệp bị hỏng hoặc không phải là tài liệu Word hoàn chỉnh.",
     "failedToLoadUnsupported": "Tài liệu này dùng nội dung mà trình soạn thảo này chưa đọc được.",
     "editorUnavailable": "Trình chỉnh sửa không thể tải",

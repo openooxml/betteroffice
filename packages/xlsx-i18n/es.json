@@ -164,7 +164,6 @@
       "cellSelectionRequired": "Seleccione primero las celdas.",
       "imageSelectionRequired": "Seleccione primero una imagen.",
       "unsupportedSelection": "No está disponible mientras hay un gráfico o una imagen seleccionados.",
-      "imageTooLarge": "La imagen ocupa más de 8 MB.",
       "imageUnsupported": "No se puede insertar esta imagen.",
       "multipleCellsRequired": "Seleccione más de una celda.",
       "multipleColumnsRequired": "Seleccione más de una columna.",

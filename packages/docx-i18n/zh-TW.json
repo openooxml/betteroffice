@@ -354,6 +354,12 @@
         "center": "置中",
         "right": "右"
       },
+      "indentFromLeft": "左邊縮排",
+      "indentRange": "請輸入 {min} 到 {max} twips 之間的縮排。",
+      "altText": {
+        "title": "標題",
+        "description": "描述"
+      },
       "rowHeight": "列高",
       "heightRules": {
         "atLeast": "最小高度",
@@ -625,6 +631,7 @@
     "failedToLoad": "無法開啟此文件",
     "failedToLoadDescription": "檔案可能已損毀，或使用了此編輯器尚無法讀取的功能。",
     "recoveryFailedDescription": "編輯器已停止運作，無法還原您最近的變更。檔案本身並未損毀。",
+    "changesNotRestored": "編輯器已重新啟動。您最近的部分變更無法還原。",
     "failedToLoadDamaged": "檔案已損毀,或不是完整的 Word 文件。",
     "failedToLoadUnsupported": "此文件使用了此編輯器尚無法讀取的內容。",
     "editorUnavailable": "編輯器無法載入",
