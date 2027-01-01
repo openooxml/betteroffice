@@ -1,4 +1,5 @@
-use xlsx_model::{AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, PictureHandle};
+use ooxml_drawingml::camera::{self, QuarterTurn};
+use xlsx_model::{AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, PictureHandle, PictureTurn};
 
 use super::*;
 
@@ -340,14 +341,61 @@ pub(super) fn source_anchor(
     followed_source(picture, axes)
 }
 
-pub(super) fn added_pictures(sheet: &Sheet) -> impl Iterator<Item = SheetPicture> + '_ {
+/// The turn that shows a photo upright by the note of its camera.
+fn noted_turn(data: &[u8]) -> PictureTurn {
+    let (quarters, flip_h, flip_v) = match camera::orientation(data) {
+        Some(2) => (0, true, false),
+        Some(3) => (2, false, false),
+        Some(4) => (0, false, true),
+        Some(5) => (3, true, false),
+        Some(6) => (1, false, false),
+        Some(7) => (1, true, false),
+        Some(8) => (3, false, false),
+        _ => (0, false, false),
+    };
+    PictureTurn {
+        rotation: quarters * 90 * 60_000,
+        flip_h,
+        flip_v,
+    }
+}
+
+/// Exchanges the sides of the box in `op` where it lies and the photo stands once it is turned
+/// upright, or the other way round.
+pub(super) fn stand_photo(op: &mut Op) {
+    let Op::AddPicture {
+        anchor: ChartAnchor::OneCell { extent, .. },
+        data,
+        ..
+    } = op
+    else {
+        return;
+    };
+    let AnchorExtent { cx, cy } = *extent;
+    let before_its_turn = [0.0, 0.0, cy as f32, cx as f32];
+    let stored = QuarterTurn::read(data)
+        .and_then(|photo| photo.upright(before_its_turn, [0.0; 4]))
+        .is_some();
+    if stored {
+        *extent = AnchorExtent { cx: cy, cy: cx };
+    }
+}
+
+pub(super) fn added_pictures<'a>(
+    model: &'a WorkbookModel,
+    sheet: &'a Sheet,
+) -> impl Iterator<Item = SheetPicture> + 'a {
     let added = sheet.pictures.added.iter().enumerate();
     added.map(|(anchor_index, added)| SheetPicture {
         content: PictureContent::Image {
             media: added.media.clone(),
             crop: Default::default(),
             alt_text: added.alt_text.clone(),
-            turn: Default::default(),
+            turn: model
+                .picture_media
+                .get(&added.media)
+                .map(|data| noted_turn(data))
+                .unwrap_or_default(),
             wrapped: false,
         },
         drawing: String::new(),
@@ -442,7 +490,7 @@ impl Workbook {
                 })
             }));
         }
-        result.extend(added_pictures(sheet_ref));
+        result.extend(added_pictures(model, sheet_ref));
         result
     }
 
@@ -668,6 +716,11 @@ impl Workbook {
     ) -> Result<MutationResult> {
         self.ensure_objects_movable(sheet, protection)?;
         let (w, h) = image_size(content_type, &data)?;
+        let (w, h) = if noted_turn(&data).swaps_sides() {
+            (h, w)
+        } else {
+            (w, h)
+        };
         let ratio = f64::from(w) / f64::from(h);
         let width = width
             .map(f64::from)
