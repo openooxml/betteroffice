@@ -186,12 +186,25 @@ for (const [name, held] of Object.entries(HELD)) test(`Enter in the words behind
   } finally { page.client.destroy(); }
 }, TIMEOUT);
 
-for (const [name, held] of Object.entries(HELD)) test(`Enter over words from an earlier line up to ${name} that ends a section adds a line`, async () => {
+for (const [name, held] of Object.entries(HELD)) test(`Enter over words from an earlier line up to ${name} that ends a section leaves a document that saves`, async () => {
   const page = await openPage(words('Closing ') + held + words(' line'), { before: line(4, words('Middle')) });
   try {
-    expect(page.across(2, 3)).toMatchObject({ status: 'applied' });
-    expect((await page.saved()).split('</w:p>').map((text) => text.replace(/<[^>]*>/g, ''))).toEqual(expect.arrayContaining(['Mi', expect.stringMatching(/ line$/)]));
+    const before = await page.saved();
+    expect(page.across(2, 3)).toMatchObject({ status: 'refused', reason: 'unsupported-section-end' });
+    expect(await page.saved()).toBe(before);
   } finally { page.client.destroy(); }
+}, TIMEOUT);
+
+test('Enter over words from an earlier line into the words that end a section keeps the end of the section', async () => {
+  for (const alone of [true, false]) {
+    const page = await openPage(words('Closing line'), { before: line(4, words('Middle')), alone });
+    try {
+      expect(page.across(2, 3)).toMatchObject({ status: 'applied' });
+      const lines = (await page.saved()).split('</w:p>');
+      expect(lines.find((text) => text.includes('sing line'))).toContain('w:left="1300"');
+      expect(lines.some((text) => text.includes('>Mi<'))).toBe(true);
+    } finally { page.client.destroy(); }
+  }
 }, TIMEOUT);
 
 const IN_BOX = {

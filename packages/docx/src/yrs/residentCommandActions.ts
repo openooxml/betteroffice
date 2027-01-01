@@ -1073,13 +1073,17 @@ export function preflightDocxCommand(
   }
   if (readOnly) return refuse('read-only');
   if (breakRefusedWhileSuggesting(command.kind, 'suggesting' in command.payload && command.payload.suggesting !== undefined)) return refuse('unsupported-suggesting');
-  if (!context.replayPreviouslyApplied && resolved.range.story === 'body' && resolved.range.start.paraId === resolved.range.end.paraId &&
+  if (!context.replayPreviouslyApplied && resolved.range.story === 'body' &&
     (command.kind === 'paragraphBreak' || (command.kind === 'pasteFragment' && command.payload.fragment.paragraphs.length > 1))) {
     const { story, start, end } = resolved.range;
     const index = engine.geometryReader.paragraphSpans(story).findIndex((span) => span.paraId === end.paraId);
     const segments = index < 0 ? [] : engine.paragraphSegments(story, [index])[0] ?? [];
-    const kept = command.kind === 'paragraphBreak' && start.offset === end.offset && fieldsInChangesSessions.has(engine) && splitsInFront(segments, end.offset);
-    if (!kept && splitMovesSectionEnd(segments, start.offset, end.offset, command.payload.suggesting !== undefined,
+    // A selection from an earlier line joins what is left of both, and the section's end stays.
+    const joined = start.paraId !== end.paraId;
+    const from = joined ? 0 : start.offset;
+    const suggested = command.payload.suggesting !== undefined;
+    const kept = command.kind === 'paragraphBreak' && !joined && start.offset === end.offset && fieldsInChangesSessions.has(engine) && splitsInFront(segments, end.offset);
+    if (!kept && !(joined && suggested) && splitMovesSectionEnd(segments, from, end.offset, suggested,
       command.kind === 'pasteFragment' && clipboardFragmentHasPictures(command.payload.fragment)) && holdsUnlistedParagraphs(engine.paragraphIdentities())) return refuse('unsupported-section-end');
   }
   const cellDelete = command.kind === 'deleteBackward' || command.kind === 'deleteForward';
