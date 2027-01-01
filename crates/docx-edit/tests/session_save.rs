@@ -1306,13 +1306,19 @@ fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
     let authors: Vec<_> = (listed.as_array().unwrap().iter())
         .map(|change| (change["kind"].as_str(), change["author"].as_str()))
         .collect();
-    assert!(authors.contains(&(Some("insertion"), Some(REVIEWER))), "{listed}");
+    assert!(
+        authors.contains(&(Some("insertion"), Some(REVIEWER))),
+        "{listed}"
+    );
     for prefix in ["Delta", "Epsilon"] {
         let line = key(&reopened, "body", prefix);
         reopened
             .insert_text("body", &line, 0, "X", None, None)
             .unwrap();
-        assert!(document_xml(&save(&reopened).bytes).contains(insertion), "{prefix}");
+        assert!(
+            document_xml(&save(&reopened).bytes).contains(insertion),
+            "{prefix}"
+        );
     }
 }
 

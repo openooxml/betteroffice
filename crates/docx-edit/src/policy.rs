@@ -516,10 +516,7 @@ mod tests {
             let range = crate::StoryRange::new(story, 0, 0);
             doc.insert_equation(&local(), range, &equation)
         };
-        assert!(matches!(
-            put("body:sdt1"),
-            Err(crate::OpError::LockedSdt)
-        ));
+        assert!(matches!(put("body:sdt1"), Err(crate::OpError::LockedSdt)));
         put(CELL).unwrap();
     }
 

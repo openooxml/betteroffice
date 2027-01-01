@@ -260,13 +260,20 @@ mod tests {
                 r#"<m:oMath><m:acc><m:accPr><m:chr m:val="{mark}"/></m:accPr><m:e/></m:acc></m:oMath>"#
             )
         };
-        for mark in ["\u{1}", "&#1;", "&#x1F;", "\u{FFFE}", "&#xFFFE;", "&#xD800;"] {
-            let written = math_subtree(&accent(&format!("{mark}^{mark}"))).unwrap().into_owned();
+        for mark in [
+            "\u{1}", "&#1;", "&#x1F;", "\u{FFFE}", "&#xFFFE;", "&#xD800;",
+        ] {
+            let written = math_subtree(&accent(&format!("{mark}^{mark}")))
+                .unwrap()
+                .into_owned();
             assert_eq!(written, accent("^"), "{mark:?}");
         }
         for mark in ["^", "&#945;", "&#x3B1;", "&amp;", "α"] {
             let whole = accent(mark);
-            assert!(matches!(math_subtree(&whole), Ok(Cow::Borrowed(_))), "{mark}");
+            assert!(
+                matches!(math_subtree(&whole), Ok(Cow::Borrowed(_))),
+                "{mark}"
+            );
         }
     }
 
