@@ -360,6 +360,7 @@ mod tests {
                 repeated_para_id: None,
                 para_id_attribute: None,
                 source_ordinal: None,
+                field_origins: None,
                 text_id: None,
                 extra_attributes: Vec::new(),
                 formatting: None,

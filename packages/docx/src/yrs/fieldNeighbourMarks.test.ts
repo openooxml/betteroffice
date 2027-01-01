@@ -225,7 +225,7 @@ describe('with a page break in the document', () => {
     ['two paragraphs deleted and brought back after a new line in the last one', 0, [(session, at) => void session.splitParagraph(at(2, 1)), undone((session, at) => void session.deleteRange({ story: 'body', start: at(0, 0), end: at(2, 0) })), twice]],
     ['a letter typed twice and a new line in the next paragraph', 1, [twice, (session, at) => void session.splitParagraph(at(1, 2))]],
     ['a letter typed twice and a new line in it', 0, [twice, (session, at) => void session.splitParagraph(at(0, 2))]],
-  ])('%s is saved alike by whoever saves', async (_name, data, edits) => {
+  ])('%s is saved alike by whoever saves, but for the data the one who opened the file keeps', async (_name, data, edits) => {
     const source = lines(`${text('abb  ')}${CITED}`, text('Next'), text('End'));
     const [opener, joined, loaded] = [await createYrsSession({ clientId: 7 }), await createYrsSession({ clientId: 8 }), await createYrsSession({ clientId: 9 })];
     try {
@@ -242,9 +242,10 @@ describe('with a page break in the document', () => {
         const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
         saved.push(new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']!));
       }
-      expect(saved[1]).toBe(saved[0]!);
-      expect(saved[2]).toBe(saved[0]!);
-      expect(count(saved[0]!).data).toBeGreaterThanOrEqual(data);
+      const plain = (xml: string) => xml.replace(/><w:fldData.*?<\/w:fldData><\/w:fldChar>/gs, '/>');
+      expect(plain(saved[1]!)).toBe(plain(saved[0]!));
+      expect(saved[2]).toBe(saved[1]!);
+      expect(count(saved[0]!).data).toBeGreaterThanOrEqual(Math.max(data, count(saved[1]!).data));
     } finally {
       for (const session of [opener, joined, loaded]) session.destroy();
     }

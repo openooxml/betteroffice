@@ -765,6 +765,13 @@ fn write_package(
 
     let mut context = SerializerContext::new(&request.determinism)?;
     context.package_depth = depth;
+    for (path, xml) in &paragraph_ids.opened_fields {
+        let source = || std::str::from_utf8(package.original_bytes(path)?).ok();
+        let xml = xml.as_deref().or_else(source);
+        if let Some(opened) = xml.and_then(super::field_data::OpenedFields::new) {
+            context.opened_fields.insert(path.clone(), opened);
+        }
+    }
     context.set_document_source(
         package
             .original_bytes(&package.document_path)

@@ -1122,8 +1122,11 @@ impl WorkbookAuthority {
         writer.var_usize(update.len());
         let mut tail = Writer::new();
         base.row_styles.write(&mut tail);
-        let write_tables =
-            pictures.is_some() || base.tables.iter().any(|table| table.created.is_some());
+        let write_tables = pictures.is_some()
+            || base
+                .tables
+                .iter()
+                .any(|table| table.created.is_some() || !table.style.is_empty());
         let write_gridlines =
             write_tables || base.formats.iter().any(|format| format.hide_gridlines);
         let sized = write_gridlines
