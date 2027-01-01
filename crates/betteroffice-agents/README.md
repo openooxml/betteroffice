@@ -12,13 +12,16 @@ published yet: names and shapes may still change.
 | Find and read | `outline`, `grep`, `read`, `read_from`, `anchor_at` |
 | Read comments | `comments`: each thread with its replies, and the words, the cell or the shape it is on |
 | Look (feature `raster`) | `render_around`, `render_labeled`, `render_change`, `hit_test`, `check` |
-| Answer comments (Excel) | `reply_to_comment`, and `resolve_comment` to resolve a thread or open it again |
+| Answer comments (Excel, PowerPoint) | `reply_comment`, and `resolve_comment` to resolve a thread or open it again |
 | Try | `dry_run`: what an edit batch would change, on a private copy |
 | Propose | `propose` (`propose_cells` in workbooks), `review`, `accept`, `reject`, `discard` |
 | Go back | `checkpoint`, `restore`, `changes_since` |
 | Save | `export`, `verify`: which parts of the original file are gone, and of which elements it has fewer |
 | Compare (PowerPoint, Excel) | `compare`: the changes of another version of the file as requests, and a list of the differences that are left |
 | Accept with comments (PowerPoint, Excel) | `accept_attributed`: accept with a comment of the author on each change of a slide that stays, or on each changed cell |
+
+A comment never stands under somebody's account because the name is the same:
+beside an account it gets an author entry of its own.
 
 `docx_schemas`, `xlsx_schemas` and `pptx_schemas` hold the JSON Schema of every
 request, by method, each with a small and a real example: enough to offer the
