@@ -48,6 +48,7 @@ PDF_WARNING_KINDS = {
     "vertical_text_unsupported",
     "op_unsupported",
     "text_unmapped",
+    "alt_text_missing",
     "other",
 }
 
@@ -206,6 +207,17 @@ def test_export_pdf_destination_missing_warning(font_bytes: bytes) -> None:
     assert "destination_missing" in repr(missing[0])
 
 
+def test_export_pdf_tags_unless_told_not_to(font_bytes: bytes, pdfium: Any) -> None:
+    document = _open(_known_document(), font_bytes)
+    tagged = document.export_pdf().bytes
+    assert b"/ObjStm" in tagged
+    assert document.export_pdf(tagged=True).bytes == tagged
+    plain = document.export_pdf(tagged=False).bytes
+    assert b"/ObjStm" not in plain
+    assert b"/StructTreeRoot" not in plain
+    assert _page_count(pdfium, plain) == _page_count(pdfium, tagged)
+
+
 def test_export_pdf_write_and_len(font_bytes: bytes, tmp_path: Path) -> None:
     document = _open(_known_document(), font_bytes)
     exported = document.export_pdf()
@@ -227,7 +239,7 @@ def test_pdf_warning_kinds_match_stub() -> None:
     literal = re.search(r"Literal\[(.*?)\]", warning_stub, re.DOTALL)
     assert literal is not None
     assert set(re.findall(r'"([^"]+)"', literal.group(1))) == PDF_WARNING_KINDS
-    assert len(re.findall(r'"([^"]+)"', literal.group(1))) == 14
+    assert len(re.findall(r'"([^"]+)"', literal.group(1))) == 15
 
 
 def test_pdf_warning_kind_rust_names_match_stub() -> None:

@@ -233,6 +233,7 @@ class PdfWarning:
         "vertical_text_unsupported",
         "op_unsupported",
         "text_unmapped",
+        "alt_text_missing",
         "other",
     ]: ...
     @property
@@ -554,6 +555,7 @@ class Document:
         title: str | None = ...,
         author: str | None = ...,
         max_bytes: int | None = ...,
+        tagged: bool = ...,
     ) -> PdfExport: ...
     def render_display_list_png(self, display_list: DisplayList, page: int = ...) -> Png: ...
     def save(

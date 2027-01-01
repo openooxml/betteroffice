@@ -1,12 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+use std::ops::Range;
 use std::path::Path;
 
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
-    Affine, Cluster, Color, Document, Font, FontId, Glyph, GlyphRun, LineCap, LineJoin, Op, Page,
-    Paint, PdfError, Point, Stroke, TextMode, WriteOptions, write,
+    Affine, Cluster, Color, Document, Element, ElementId, Font, FontId, Glyph, GlyphRun, Kid,
+    Language, LineCap, LineJoin, LinkTarget, Op, Page, Paint, PdfError, Point, Rect, Role, Stroke,
+    Structure, TextMode, WriteOptions, write,
 };
 
 include!("support/fixture_font_metrics.rs");
@@ -270,6 +272,387 @@ fn uses_one_text_matrix_and_no_adjustments_at_exact_advances() {
     let shown: Vec<_> = shown_glyphs(stream).collect();
     let expected: Vec<_> = metrics.iter().map(|&(id, _, _)| (0.0, id)).collect();
     assert_eq!(shown, expected);
+}
+
+/// The objects of a tagged file that are packed, as text without blanks around names.
+fn packed_objects(bytes: &[u8]) -> String {
+    let find = |text: &str, from: usize| {
+        let mut parts = bytes[from..].windows(text.len());
+        parts
+            .position(|part| part == text.as_bytes())
+            .map(|at| from + at)
+    };
+    let mut objects = String::new();
+    let mut from = 0;
+    while let Some(at) = find("/ObjStm", from) {
+        let start = find("stream\n", at).unwrap() + 7;
+        ZlibDecoder::new(&bytes[start..])
+            .read_to_string(&mut objects)
+            .unwrap();
+        from = start;
+    }
+    objects
+        .replace(" /", "/")
+        .replace(" (", "(")
+        .replace(" [", "[")
+}
+
+#[test]
+fn marks_stand_side_by_side_and_move_no_glyph() {
+    let font = font(LATIN);
+    let positions = [0.0, 14.1, 28.5, 43.0, 57.4].map(|x| (x, 0.0));
+    let run = simple_run(&font, "HHHHH", positions);
+    let mut backwards = run.clone();
+    backwards.level = 1;
+    backwards.clusters = vec![Cluster {
+        glyphs: 0..5,
+        text: 0..5,
+    }];
+    let mut ops = Vec::new();
+    for run in [run.clone(), run.clone(), backwards, run] {
+        ops.extend([Op::PushState, Op::GlyphRun(run), Op::PopState]);
+    }
+    let file = |languages: Vec<(usize, Range<u32>, &str)>, is_tagged: bool| {
+        let mut doc = document(font.clone(), ops.clone());
+        let mut paragraph = Element::new(Role::Paragraph);
+        paragraph.kids = vec![Kid::Content {
+            page: 0,
+            ops: 0..12,
+        }];
+        let languages = languages.into_iter().map(|(op, text, lang)| Language {
+            page: 0,
+            op,
+            text,
+            lang: lang.into(),
+        });
+        doc.structure = is_tagged.then(|| Structure {
+            elements: vec![paragraph],
+            kids: vec![ElementId(0)],
+            languages: languages.collect(),
+        });
+        write(&doc, &WriteOptions::default()).map(|output| output.bytes)
+    };
+    let plain = content_streams(&file(Vec::new(), false).unwrap(), 1).remove(0);
+    let parts = vec![(4, 3..4, "fr"), (4, 1..3, "de-CH"), (4, 4..5, "no tag")];
+    let bytes = file(parts, true).unwrap();
+    let marked = content_streams(&bytes, 1).remove(0);
+    assert!(shown_glyphs(&marked).eq(shown_glyphs(&plain)));
+    assert_eq!(marked.matches(" Tm\n").count(), 4);
+
+    let mut numbers = Vec::new();
+    let mut is_open = false;
+    let mut open_at_text = false;
+    for line in marked.lines() {
+        match line {
+            "BT" => open_at_text = is_open,
+            "ET" => assert_eq!(is_open, open_at_text, "{marked}"),
+            "EMC" => assert!(std::mem::replace(&mut is_open, false), "{marked}"),
+            _ if line.ends_with(" BDC") => {
+                assert!(!std::mem::replace(&mut is_open, true), "{marked}");
+                let (_, number) = line.split_once("/MCID ").unwrap();
+                numbers.push(number.split([' ', '>']).next().unwrap().to_owned());
+            }
+            _ if line.ends_with(" TJ") => assert!(is_open, "{marked}"),
+            _ => {}
+        }
+    }
+    assert_eq!(numbers, ["0", "1", "2", "3", "4", "5", "6"]);
+    for stream in [&marked, &plain] {
+        assert_eq!(stream.matches("/ActualText").count(), 1);
+    }
+
+    let objects = packed_objects(&bytes);
+    let holds = |text: &str| objects.contains(text);
+    assert!(
+        holds("/Lang(de-CH)") && holds("/Lang(fr)") && !holds("no tag"),
+        "{objects}"
+    );
+    assert_eq!(objects.matches("/S/Span").count(), 2);
+    let refused = file(vec![(0, 0..1, "de")], true);
+    assert!(matches!(refused, Err(PdfError::InvalidDocument(_))));
+}
+
+#[test]
+fn right_to_left_letters_that_name_themselves_stay_in_the_open_mark() {
+    let font = font(LATIN);
+    let mut run = simple_run(&font, "HA", [(0.0, 0.0), (14.1, 0.0)]);
+    run.level = 1;
+    let ops = vec![Op::GlyphRun(run.clone()), Op::GlyphRun(run)];
+    let mut doc = document(font, ops);
+    let mut paragraph = Element::new(Role::Paragraph);
+    paragraph.kids = vec![Kid::Content { page: 0, ops: 0..2 }];
+    doc.structure = Some(Structure {
+        elements: vec![paragraph],
+        kids: vec![ElementId(0)],
+        languages: Vec::new(),
+    });
+    let bytes = write(&doc, &WriteOptions::default()).unwrap().bytes;
+    let content = content_streams(&bytes, 1).remove(0);
+    assert_eq!(content.matches(" BDC\n").count(), 1, "{content}");
+    assert!(!content.contains("/ActualText"), "{content}");
+}
+
+#[test]
+fn a_mark_around_a_group_carries_its_text() {
+    let font = font(LATIN);
+    let mut run = simple_run(&font, "HH", [(0.0, 0.0), (14.1, 0.0)]);
+    run.level = 1;
+    run.clusters = vec![Cluster {
+        glyphs: 0..2,
+        text: 0..2,
+    }];
+    let unseen = Op::Group {
+        opacity: 0.5,
+        ops: vec![Op::GlyphRun(run.clone())],
+    };
+    let group = Op::Group {
+        opacity: 0.5,
+        ops: vec![
+            Op::PushState,
+            Op::Transform(Affine([0.0; 6])),
+            unseen,
+            Op::PopState,
+            Op::GlyphRun(run),
+        ],
+    };
+    let mut doc = document(font, vec![group]);
+    let mut paragraph = Element::new(Role::Paragraph);
+    paragraph.kids = vec![Kid::Content { page: 0, ops: 0..1 }];
+    for is_tagged in [false, true] {
+        doc.structure = is_tagged.then(|| Structure {
+            elements: vec![paragraph.clone()],
+            kids: vec![ElementId(0)],
+            languages: Vec::new(),
+        });
+        let bytes = write(&doc, &WriteOptions::default()).unwrap().bytes;
+        let [page, form] = [0, 1].map(|at| content_streams(&bytes, 2).remove(at));
+        let (outer, inner) = if page.contains(" Do\n") {
+            (page, form)
+        } else {
+            (form, page)
+        };
+        let mark = "/Span << /MCID 0 /ActualText <FEFF00480048> >> BDC\n";
+        assert_eq!(outer.contains(mark), is_tagged, "{outer}");
+        assert_eq!(inner.contains(" BDC\n"), !is_tagged, "{inner}");
+        assert_eq!(inner.matches(" TJ").count(), 1, "{inner}");
+    }
+}
+
+#[test]
+fn a_gap_before_foreign_words_does_not_change_their_language() {
+    let font = font(LATIN);
+    let run = simple_run(&font, "HHH", [(0.0, 0.0), (40.0, 0.0), (54.1, 0.0)]);
+    let mut doc = document(font, vec![Op::GlyphRun(run)]);
+    let mut paragraph = Element::new(Role::Paragraph);
+    paragraph.kids = vec![Kid::Content { page: 0, ops: 0..1 }];
+    doc.structure = Some(Structure {
+        elements: vec![paragraph],
+        kids: vec![ElementId(0)],
+        languages: vec![Language {
+            page: 0,
+            op: 0,
+            text: 1..3,
+            lang: "fr".into(),
+        }],
+    });
+    let bytes = write(&doc, &WriteOptions::default()).unwrap().bytes;
+    let content = content_streams(&bytes, 1).remove(0);
+    let letters = content.split(" BDC\n").skip(1).map(|mark| {
+        let (mark, _) = mark.split_once("EMC\n").unwrap();
+        mark.matches('<').count()
+    });
+    assert_eq!(letters.collect::<Vec<_>>(), [1, 2], "{content}");
+    assert_eq!(packed_objects(&bytes).matches("/Lang(fr)").count(), 1);
+}
+
+#[test]
+fn a_link_says_raised_and_lowered_letters_in_their_line() {
+    let font = font(LATIN);
+    let word = |text: &str, x: f32, y: f32, size: f32| {
+        let places = (0..text.len()).map(|at| (size * 0.72 * at as f32, 0.0));
+        let mut run = simple_run(&font, text, places);
+        run.origin = Point { x, y };
+        run.size = size;
+        run
+    };
+    let said = |runs: Vec<GlyphRun>| {
+        let count = runs.len();
+        let mut ops: Vec<_> = runs.into_iter().map(Op::GlyphRun).collect();
+        ops.push(Op::Link {
+            rects: vec![Rect {
+                x: 4.0,
+                y: 4.0,
+                width: 60.0,
+                height: 60.0,
+            }],
+            target: LinkTarget::Uri("https://example.com/".into()),
+        });
+        let mut doc = document(font.clone(), ops);
+        let mut paragraph = Element::new(Role::Paragraph);
+        paragraph.kids = vec![Kid::Element(ElementId(1))];
+        let mut link = Element::new(Role::Link);
+        link.kids = vec![
+            Kid::Content {
+                page: 0,
+                ops: 0..count,
+            },
+            Kid::Link { page: 0, op: count },
+        ];
+        doc.structure = Some(Structure {
+            elements: vec![paragraph, link],
+            kids: vec![ElementId(0)],
+            languages: Vec::new(),
+        });
+        let objects = packed_objects(&write(&doc, &WriteOptions::default()).unwrap().bytes);
+        let (_, text) = objects.split_once("/Contents(").unwrap();
+        text.split(')').next().unwrap().to_owned()
+    };
+    let sulfate = vec![
+        word("SO", 4.0, 20.0, 20.0),
+        word("4", 33.0, 24.0, 15.0),
+        word("2", 45.0, 12.0, 15.0),
+        word("H", 58.0, 20.0, 20.0),
+        word("H", 4.0, 38.0, 20.0),
+        word("O", 20.0, 62.0, 20.0),
+    ];
+    assert_eq!(said(sulfate), "SO42H H O");
+
+    let mut backwards = word("HO", 40.0, 30.0, 20.0);
+    backwards.level = 1;
+    let mut raised = word("2", 28.0, 22.0, 15.0);
+    raised.level = 2;
+    assert_eq!(said(vec![backwards, raised]), "HO2");
+
+    let centred = vec![word("HOH", 4.0, 20.0, 12.0), word("OH", 10.0, 30.0, 12.0)];
+    assert_eq!(said(centred), "HOH OH");
+    let raised_first = vec![
+        word("H", 4.0, 20.0, 12.0),
+        word("2", 14.0, 25.2, 9.0),
+        word("O", 21.0, 30.0, 12.0),
+    ];
+    assert_eq!(said(raised_first), "H 2O");
+    let smaller_line = vec![word("H", 4.0, 20.0, 12.0), word("O", 14.0, 30.0, 9.0)];
+    assert_eq!(said(smaller_line), "H O");
+}
+
+#[test]
+fn a_link_says_digits_right_after_words_told_as_they_are_read() {
+    let font = font(LATIN);
+    let word = |text: &str, x: f32, level: u8| {
+        let places = (0..text.len()).map(|at| (14.1 * at as f32, 0.0));
+        let mut run = simple_run(&font, text, places);
+        run.origin = Point { x, y: 20.0 };
+        run.level = level;
+        Op::GlyphRun(run)
+    };
+    let ops = vec![
+        word("HO", 40.0, 1),
+        word("12", 4.0, 2),
+        Op::Link {
+            rects: vec![Rect {
+                x: 4.0,
+                y: 4.0,
+                width: 60.0,
+                height: 20.0,
+            }],
+            target: LinkTarget::Uri("https://example.com/".into()),
+        },
+    ];
+    let mut doc = document(font.clone(), ops);
+    let mut link = Element::new(Role::Link);
+    link.kids = vec![
+        Kid::Element(ElementId(1)),
+        Kid::Content { page: 0, ops: 1..2 },
+        Kid::Link { page: 0, op: 2 },
+    ];
+    let mut words = Element::new(Role::Span);
+    words.words = Some("O\tH".into());
+    words.kids = vec![Kid::Content { page: 0, ops: 0..1 }];
+    doc.structure = Some(Structure {
+        elements: vec![link, words],
+        kids: vec![ElementId(0)],
+        languages: Vec::new(),
+    });
+    let objects = packed_objects(&write(&doc, &WriteOptions::default()).unwrap().bytes);
+    assert!(objects.contains("/Contents(O H12)"), "{objects}");
+}
+
+#[test]
+fn a_link_says_words_that_begin_a_line_as_they_are_told() {
+    let font = font(LATIN);
+    let word = |text: &str, y: f32| {
+        let places = (0..text.len()).map(|at| (14.1 * at as f32, 0.0));
+        let mut run = simple_run(&font, text, places);
+        run.origin = Point { x: 4.0, y };
+        Op::GlyphRun(run)
+    };
+    let said = |told: &str| {
+        let rects = vec![Rect {
+            x: 4.0,
+            y: 4.0,
+            width: 60.0,
+            height: 50.0,
+        }];
+        let target = LinkTarget::Uri("https://example.com/".into());
+        let ops = vec![
+            word("HO", 20.0),
+            word("H", 44.0),
+            Op::Link { rects, target },
+        ];
+        let mut doc = document(font.clone(), ops);
+        let mut link = Element::new(Role::Link);
+        link.kids = vec![
+            Kid::Content { page: 0, ops: 0..1 },
+            Kid::Element(ElementId(1)),
+            Kid::Link { page: 0, op: 2 },
+        ];
+        let mut words = Element::new(Role::Span);
+        words.words = Some(told.into());
+        words.kids = vec![Kid::Content { page: 0, ops: 1..2 }];
+        doc.structure = Some(Structure {
+            elements: vec![link, words],
+            kids: vec![ElementId(0)],
+            languages: Vec::new(),
+        });
+        packed_objects(&write(&doc, &WriteOptions::default()).unwrap().bytes)
+    };
+    let (joined, apart) = (said("H"), said("\nH"));
+    assert!(joined.contains("/Contents(HOH)"), "{joined}");
+    assert!(apart.contains("/Contents(HO H)"), "{apart}");
+}
+
+#[test]
+fn foreign_words_around_a_picture_are_told_once_each() {
+    let font = font(LATIN);
+    let run = simple_run(&font, "HH", [(0.0, 0.0), (14.1, 0.0)]);
+    let mut doc = document(font, vec![Op::GlyphRun(run.clone()), Op::GlyphRun(run)]);
+    let mut paragraph = Element::new(Role::Paragraph);
+    paragraph.kids = [0, 1]
+        .map(|op| Kid::Content {
+            page: 0,
+            ops: op..op + 1,
+        })
+        .to_vec();
+    let languages = [0, 1].map(|op| Language {
+        page: 0,
+        op,
+        text: 0..2,
+        lang: "de".into(),
+    });
+    doc.structure = Some(Structure {
+        elements: vec![paragraph],
+        kids: vec![ElementId(0)],
+        languages: languages.to_vec(),
+    });
+    let bytes = write(&doc, &WriteOptions::default()).unwrap().bytes;
+    let objects = packed_objects(&bytes);
+    assert_eq!(objects.matches("/S/Span").count(), 2, "{objects}");
+    let (_, kids) = objects
+        .split_once("/S/P/")
+        .and_then(|(_, paragraph)| paragraph.split_once("/K["))
+        .unwrap();
+    let kids = kids.split(']').next().unwrap();
+    assert_eq!(kids.matches(" 0 R").count(), 2, "{kids}");
 }
 
 #[test]

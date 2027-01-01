@@ -1286,9 +1286,18 @@ export declare function newPictureId(): string;
 
 // ---- render/pictures.d.ts ----
 type PictureBytes = ArrayBuffer | Uint8Array;
-type PictureResolver = (assetId: string) => ImageBitmap | null;
+/** The size a whole picture is painted at, in the canvas's own pixels. */
+interface DrawnSize {
+    width: number;
+    height: number;
+}
+type PictureResolver = (assetId: string, drawn?: DrawnSize) => ImageBitmap | null;
+/**
+ * The pictures of a workbook as bitmaps, each decoded as large as it is drawn and no larger. Those out of sight make room
+ * for those in sight, and when even these are too many, each gets a smaller bitmap: none is left out.
+ */
 export declare function createSheetPictures(read: (assetId: string) => PictureBytes | Promise<PictureBytes>, repaint?: () => void): PictureResolver & {
-    loadAll(assetIds: Iterable<string>): Promise<PictureResolver>;
+    loadAll(assetIds: Iterable<string>, drawn?: ReadonlyMap<string, DrawnSize>): Promise<PictureResolver>;
     dispose(): void;
 };
 export {};
