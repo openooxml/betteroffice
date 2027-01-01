@@ -1,14 +1,14 @@
 //! What the model leaves out of a paragraph somebody edited, put back between the characters it
 //! stood between: the shared document says which of them are left, and in which paragraph.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::paragraph_identity::{ParagraphOccurrence, Tag, attribute, tags, unescaped};
 use crate::serializer::paragraph_ids::{S13StayedUnits, S13WrittenParagraph};
 use crate::serializer::splice::paragraph_span;
 
-use super::{CHANGES, holds_lone_mark};
+use super::{CHANGES, DRAWN, holds_lone_mark, holds_passage};
 
 const WORD: [&str; 2] = [
     "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
@@ -48,6 +48,14 @@ pub(in crate::serializer) struct Line<'t, 'a> {
     pub(in crate::serializer) width: u32,
 }
 
+/// A child of a simple field.
+struct Part {
+    span: Range<usize>,
+    run: bool,
+    /// The text and the objects the model reads of a run.
+    shown: Option<String>,
+}
+
 /// A part of a paragraph the model leaves out.
 struct Gone {
     span: Range<usize>,
@@ -62,20 +70,23 @@ struct Edits {
     put: BTreeMap<usize, String>,
     /// Where a text that is cut in two begins to keep its spaces.
     spaced: BTreeSet<usize>,
+    /// Where what a field holds ends, by where the source's goes in its place.
+    fields: BTreeMap<usize, usize>,
 }
 
 /// The written paragraphs that take what the model leaves out of `edited`, each a source paragraph
 /// with what the shared document says of its units. A field that stands in several parts comes back
-/// as it stood or not at all.
+/// as it stood or not at all. In the paragraphs that hold something of a line with `passages`, or a
+/// mark of one, only what stands in changes comes back, and nothing in a document one person has open.
 pub(super) fn restored<'x>(
     edited: &[(&str, &S13StayedUnits)],
+    passages: &HashSet<S13WrittenParagraph>,
     written: impl Fn(S13WrittenParagraph) -> Option<&'x str>,
     bound: impl Fn(&str) -> bool,
 ) -> HashMap<S13WrittenParagraph, String> {
     let mut texts: HashMap<S13WrittenParagraph, String> = HashMap::new();
     for (_, stayed) in edited {
-        let own = S13WrittenParagraph::Source(stayed.ordinal);
-        for at in stayed.runs.iter().map(|run| run.paragraph).chain([own]) {
+        for at in stayed.paragraphs() {
             if let Some(xml) = written(at) {
                 texts.entry(at).or_insert_with(|| opened(xml));
             }
@@ -93,8 +104,15 @@ pub(super) fn restored<'x>(
     // In the order of the source: two lines that were joined meet at one place.
     let mut edited: Vec<_> = edited.to_vec();
     edited.sort_by_key(|(_, stayed)| stayed.ordinal);
+    let one_person = crate::xml::reads_fields_in_changes();
+    let marked = |at: S13WrittenParagraph| {
+        passages.contains(&at) || texts.get(&at).is_some_and(|xml| holds_passage(xml))
+    };
     for (source, stayed) in edited {
-        put_back(source, stayed, &lines, &bound, &mut edits);
+        let passage = holds_passage(source) || stayed.paragraphs().any(marked);
+        if !(passage && one_person) {
+            put_back(source, stayed, passage, &lines, &bound, &mut edits);
+        }
     }
     edits
         .into_iter()
@@ -203,24 +221,27 @@ impl Edits {
         for (at, put) in self.put {
             output.push_str(&xml[cursor..at]);
             output.push_str(&put);
-            cursor = at;
+            cursor = self.fields.get(&at).copied().unwrap_or(at);
         }
         output.push_str(&xml[cursor..]);
         output
     }
 }
 
-/// Adds what `source` holds and the model leaves out to the edits of `lines`. Nothing is added where
-/// the characters of a line are not the ones the shared document counts, nor what is not `bound`.
+/// Adds what `source` holds and the model leaves out to the edits of `lines`, beside a `passage` only
+/// what stands in changes. Nothing is added where the characters of a line are not the ones the
+/// shared document counts, nor what is not `bound`.
 fn put_back(
     source: &str,
     stayed: &S13StayedUnits,
+    passage: bool,
     lines: &HashMap<S13WrittenParagraph, Line<'_, '_>>,
     bound: &impl Fn(&str) -> bool,
     edits: &mut HashMap<S13WrittenParagraph, Edits>,
 ) -> Option<()> {
     let source_tags = tags(source)?;
-    let left_out = Paragraph::new(source, &source_tags)?.left_out(false, stayed.alone())?;
+    let left_out =
+        Paragraph::new(source, &source_tags)?.left_out(false, stayed.alone(), passage)?;
     let spans: Vec<_> = left_out.iter().map(|gone| gone.span.clone()).collect();
     let line = Line::new(source, &source_tags, &spans)?;
     let counted = |run: &crate::serializer::paragraph_ids::S13StayedRun| {
@@ -264,6 +285,13 @@ fn put_back(
         let edits = edits.entry(at).or_default();
         edits.put.entry(put.at).or_default().push_str(&put.xml);
         edits.spaced.extend(put.space);
+    }
+    for (at, written, held) in lines.fields().filter(|_| !passage) {
+        if !holds_lone_mark(&held) && bound(&held) {
+            let edits = edits.entry(at).or_default();
+            edits.put.insert(written.start, held);
+            edits.fields.insert(written.start, written.end);
+        }
     }
     Some(())
 }
@@ -309,6 +337,41 @@ impl Lines<'_, '_, '_> {
         Some(Live {
             at: run.paragraph,
             piece,
+        })
+    }
+
+    /// What each simple field of the line holds, for those of which the model wrote the runs alone,
+    /// and where: those runs as they are written, with the rest around them. One that shows
+    /// something else now is not among them, nor one somebody deleted or brought back: text has
+    /// another name in a deletion.
+    fn fields(&self) -> impl Iterator<Item = (S13WrittenParagraph, Range<usize>, String)> {
+        let source = &self.source.paragraph;
+        let pieces = self.source.pieces.iter().enumerate();
+        pieces.filter_map(|(index, piece)| {
+            let (_, held) = source.field(piece.element)?;
+            let live = self.live(index)?;
+            let line = &self.written[&live.at];
+            let now = line.pieces[live.piece].element;
+            (source.goes(piece.element) == line.paragraph.goes(now)).then_some(())?;
+            let (at, runs) = line.paragraph.field(now)?;
+            let shown = |parts: &[Part]| -> Vec<String> {
+                let shown = parts.iter().filter_map(|part| part.shown.clone());
+                shown.collect()
+            };
+            let (was, now) = (shown(&held), shown(&runs));
+            let more = was.len() < held.len() && runs.iter().all(|part| part.run);
+            (more && was.concat() == now.concat()).then_some(())?;
+            let same = was == now;
+            let mut runs = runs.iter().filter(|part| part.shown.is_some() && same);
+            let mut inner = String::new();
+            for part in &held {
+                let written = part.shown.as_ref().and_then(|_| runs.next());
+                inner.push_str(match written {
+                    Some(run) => &line.paragraph.xml[run.span.clone()],
+                    None => &source.xml[part.span.clone()],
+                });
+            }
+            Some((live.at, at, inner))
         })
     }
 
@@ -823,6 +886,61 @@ impl<'t, 'a> Paragraph<'t, 'a> {
         around
     }
 
+    /// Whether the element `at` stands in a deletion or in what was moved away.
+    fn goes(&self, at: usize) -> bool {
+        let mut around = self.around(at).into_iter();
+        around.any(|at| matches!(self.name(at), "w:del" | "w:moveFrom"))
+    }
+
+    /// Where the content of the simple field `at` stands, and its parts.
+    fn field(&self, at: usize) -> Option<(Range<usize>, Vec<Part>)> {
+        let field = &self.elements[at];
+        (field.tag.name == "w:fldSimple" && !field.tag.empty).then_some(())?;
+        let content = field.tag.range.end..field.span.end - "</w:fldSimple>".len();
+        let mut parts: Vec<Part> = Vec::new();
+        // How many fields are open in it.
+        let mut open = 0usize;
+        for index in self.within(&content) {
+            let inner = &self.elements[index];
+            if inner.parent == at {
+                parts.push(Part {
+                    span: inner.span.clone(),
+                    run: inner.tag.name == "w:r",
+                    shown: None,
+                });
+            } else if self.name(inner.parent) == "w:r" && self.elements[inner.parent].parent == at {
+                let shown = &mut parts.last_mut()?.shown;
+                match inner.tag.name {
+                    "w:fldChar" => match self.mark(inner) {
+                        Some("begin") => open += 1,
+                        Some("end") => open = open.checked_sub(1)?,
+                        _ => {}
+                    },
+                    _ if open > 0 => {}
+                    "w:rPr" | "w:lastRenderedPageBreak" | "w:ruby" => {}
+                    "mc:AlternateContent" if !self.draws(index) => {}
+                    "w:t" if inner.tag.empty => {}
+                    "w:t" => {
+                        let text = inner.tag.range.end..inner.span.end - "</w:t>".len();
+                        let text = unescaped(self.xml, text)?;
+                        shown.get_or_insert_default().push_str(&text);
+                    }
+                    name => shown.get_or_insert_default().push_str(name),
+                }
+            }
+        }
+        Some((content, parts))
+    }
+
+    /// The elements that begin in `span`.
+    fn within(&self, span: &Range<usize>) -> Range<usize> {
+        let before = |end: usize| {
+            self.elements
+                .partition_point(|element| element.span.start < end)
+        };
+        before(span.start)..before(span.end)
+    }
+
     /// The changes and links around `at`; `None` inside anything else, such as a control.
     fn hosts(&self, at: usize) -> Option<Vec<usize>> {
         self.known(self.around(at))
@@ -929,7 +1047,7 @@ impl<'t, 'a> Paragraph<'t, 'a> {
     /// Where the parts lie that the model leaves out, which reads the fields inside changes when
     /// `fields` says so.
     pub(in crate::serializer) fn left_out_spans(&self, fields: bool) -> Option<Vec<Range<usize>>> {
-        let left_out = self.left_out(fields, true)?;
+        let left_out = self.left_out(fields, true, true)?;
         Some(left_out.into_iter().map(|gone| gone.span).collect())
     }
 
@@ -939,8 +1057,9 @@ impl<'t, 'a> Paragraph<'t, 'a> {
     /// marks or code. `None` where a mark that stands in no change has no field in this paragraph.
     /// A document one person has open reads `fields` that lie in one change whole, a change inside a
     /// link that stands in none, and the formulas of a link. What lies in `tags` the model does not
-    /// read, such as smart tags, is told only when asked for.
-    fn left_out(&self, fields: bool, tags: bool) -> Option<Vec<Gone>> {
+    /// read, such as smart tags, is told only when asked for. Ruby text, emoji and the controls of a
+    /// link are not told beside a `passage`.
+    fn left_out(&self, fields: bool, tags: bool, passage: bool) -> Option<Vec<Gone>> {
         let hosts = |at: usize| match tags {
             true => self.read_hosts(at),
             false => self.hosts(at),
@@ -974,8 +1093,29 @@ impl<'t, 'a> Paragraph<'t, 'a> {
                         self.field_part(at)?
                     }
                     Some(_) => return None,
+                    None if !passage && host.is_some() && self.shows_unread_only(at) => {
+                        self.gone(element.span.clone())?
+                    }
                     None => continue,
                 },
+                "mc:AlternateContent"
+                    if !passage && host == Some(&element.parent) && !self.draws(at) =>
+                {
+                    self.gone(element.span.clone())?
+                }
+                "w:sdt"
+                    if !passage && host.is_some_and(|&host| self.name(host) == "w:hyperlink") =>
+                {
+                    // With a change around it or in it, but for one in a field, it is read there.
+                    let changed = |inner: usize| {
+                        let mut around = self.around(inner).into_iter().map(|at| self.name(at));
+                        CHANGES.contains(&self.name(inner)) && around.all(|at| at != "w:fldSimple")
+                    };
+                    if within(&CHANGES) || self.within(&element.span).any(changed) {
+                        continue;
+                    }
+                    self.gone(element.span.clone())?
+                }
                 "w:fldSimple" if in_change && !fields => self.gone(element.span.clone())?,
                 name if in_change && name.starts_with("m:oMath") => {
                     if fields && within(&["w:hyperlink"]) {
@@ -1012,6 +1152,26 @@ impl<'t, 'a> Paragraph<'t, 'a> {
         }
         found.sort_by_key(|gone| gone.span.start);
         Some(found)
+    }
+
+    /// Whether the run `at` shows ruby text or a character with a form for other apps, as an emoji,
+    /// and nothing else. The model reads neither in a change or a link.
+    fn shows_unread_only(&self, at: usize) -> bool {
+        let inner = self.within(&self.elements[at].span);
+        let mut shown = inner.filter(|&inner| {
+            self.elements[inner].parent == at
+                && !matches!(self.name(inner), "w:rPr" | "w:lastRenderedPageBreak")
+        });
+        let unread = |inner: usize| {
+            matches!(self.name(inner), "w:ruby" | "mc:AlternateContent") && !self.draws(inner)
+        };
+        shown.next().is_some_and(unread) && shown.all(unread)
+    }
+
+    /// Whether a drawing or an object stands in the element `at`.
+    fn draws(&self, at: usize) -> bool {
+        let xml = &self.xml[self.elements[at].span.clone()];
+        DRAWN.iter().any(|name| xml.contains(name))
     }
 
     /// What the model leaves out in `span`, with the fields it holds only a part of.
@@ -1284,7 +1444,7 @@ mod tests {
         let source = paragraph(source);
         let written = |at| find(at).map(|line| line.1.as_str());
         let edited = [(source.as_str(), &stayed)];
-        let mut whole = restored(&edited, written, |_| true);
+        let mut whole = restored(&edited, &HashSet::new(), written, |_| true);
         [Source(0), Inserted(0)].map(|at| {
             let xml = whole.remove(&at)?;
             Some(
@@ -1293,6 +1453,132 @@ mod tests {
                     .to_owned(),
             )
         })
+    }
+
+    const EMOJI: &str = r#"<w:r><w:rPr><mc:AlternateContent><mc:Choice Requires="w16se"/></mc:AlternateContent></w:rPr><mc:AlternateContent><mc:Choice Requires="w16se"><w16se:symEx w16se:char="1F60A"/></mc:Choice><mc:Fallback><w:t>x</w:t></mc:Fallback></mc:AlternateContent></w:r>"#;
+    const RUBY: &str =
+        "<w:r><w:ruby><w:rubyBase><w:r><w:t>x</w:t></w:r></w:rubyBase></w:ruby></w:r>";
+    const CONTROL: &str = "<w:sdt><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>";
+
+    #[test]
+    fn what_a_link_or_a_change_shows_no_letter_for_comes_back() {
+        let known = |inner: &str| format!("{}{inner}{}", text("see "), text(" there"));
+        let hosts: [fn(&str) -> String; 2] = [link, |inner| change("ins", inner)];
+        for (held, hosts) in [
+            (EMOJI, &hosts[..]),
+            (RUBY, &hosts[..]),
+            (CONTROL, &hosts[..1]),
+        ] {
+            for host in hosts {
+                let source = host(&known(held));
+                let typed = format!("{}{}", text("X"), host(&known("")));
+                let runs = [(0..10, Source(0), 1)];
+                let written = [(Source(0), &*typed, 11)];
+                let [line, _] = put_back((&source, 10), &runs, &written);
+                assert_eq!(line, Some(format!("{}{source}", text("X"))));
+            }
+        }
+        let leaves_out = |line: &str| {
+            let xml = format!("<w:p>{line}</w:p>");
+            let tags = tags(&xml).unwrap();
+            let paragraph = Paragraph::new(&xml, &tags).unwrap();
+            assert!(paragraph.left_out_spans(true).unwrap().is_empty());
+            !paragraph.left_out(true, true, false).unwrap().is_empty()
+        };
+        // A control in a link that stands in a change is read: an equation beside it comes back.
+        let math = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+        let beside =
+            |inner: &str| change("ins", &(link(CONTROL) + &text("a") + inner + &text("b")));
+        let (source, typed) = (beside(math), text("X") + &beside(""));
+        let written = [(Source(0), &*typed, 4)];
+        let [line, _] = put_back((&source, 3), &[(0..3, Source(0), 1)], &written);
+        assert_eq!(line, Some(text("X") + &source));
+        let field = format!("<w:fldSimple>{}</w:fldSimple>", change("ins", RUBY));
+        for (inner, read) in [(change("ins", &text("x")), true), (field, false)] {
+            let control = link(&CONTROL.replace("<w:r><w:t>x</w:t></w:r>", &inner));
+            assert_eq!(leaves_out(&control), !read, "{control}");
+        }
+        // A picture is read, and so are a control in a change and what stands in neither.
+        let picture = "<w:r><mc:AlternateContent><w:drawing/></mc:AlternateContent></w:r>";
+        for line in [
+            link(picture),
+            change("ins", CONTROL),
+            known(EMOJI),
+            known(RUBY),
+        ] {
+            assert!(!leaves_out(&line), "{line}");
+        }
+    }
+
+    #[test]
+    fn what_shows_no_letter_does_not_come_back_beside_a_passage() {
+        let passage =
+            |inner: &str| format!(r#"<w:permStart w:id="5"/>{inner}<w:permEnd w:id="5"/>"#);
+        let field = format!("<w:fldSimple>{}{RUBY}</w:fldSimple>", text("e"));
+        let bare = format!("<w:fldSimple>{}</w:fldSimple>", text("e"));
+        for (held, now, width) in [
+            (link(EMOJI), String::new(), 0),
+            (link(RUBY), String::new(), 0),
+            (link(CONTROL), String::new(), 0),
+            (change("ins", EMOJI), String::new(), 0),
+            (field, bare, 1),
+        ] {
+            let line = |ahead: &str, held: &str| format!("{ahead}{held}{}", text("cd"));
+            let back = |source: &str, runs: u32, typed: &str, all: u32| {
+                let runs = [(0..runs, Source(0), all - runs)];
+                let [line, _] =
+                    put_back((source, runs[0].0.end), &runs, &[(Source(0), typed, all)]);
+                line
+            };
+            let (ab, kept) = (text("ab"), width + 4);
+            let (source, typed) = (line(&ab, &held), text("X") + &line(&ab, &now));
+            let whole = text("X") + &source;
+            assert_eq!(back(&source, kept, &typed, kept + 1), Some(whole), "{held}");
+            let ab = passage(&ab);
+            let (source, typed) = (line(&ab, &held), text("X") + &line(&ab, &now));
+            assert_eq!(back(&source, kept, &typed, kept + 1), None, "{held}");
+            // A line that was joined to the one with the passage.
+            let (source, typed) = (line("", &held), line(&ab, &now));
+            assert_eq!(back(&source, width + 2, &typed, kept), None, "{held}");
+        }
+    }
+
+    #[test]
+    fn a_simple_field_keeps_what_it_holds_beside_its_runs() {
+        let field =
+            |inner: &str| format!(r#"<w:fldSimple w:instr=" REF a ">{inner}</w:fldSimple>"#);
+        let bold = |shown: &str| text(shown).replace("<w:r>", "<w:r><w:rPr><w:b/></w:rPr>");
+        let runs = [(0..1, Source(0), 1)];
+        let kept = |source: &str, written: &str| {
+            let typed = format!("{}{}", text("X"), field(written));
+            put_back((&field(source), 1), &runs, &[(Source(0), &*typed, 2)])[0].clone()
+        };
+        let whole = |inner: &str| Some(format!("{}{}", text("X"), field(inner)));
+        let math = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
+        for held in [
+            math,
+            CONTROL,
+            RUBY,
+            EMOJI,
+            FIELD,
+            &link(&text("x")),
+            &change("ins", &text("x")),
+        ] {
+            assert_eq!(kept(held, ""), whole(held));
+            // The runs stay as they are written.
+            let (source, now) = (text("a") + held + &text("b"), bold("a") + &text("b"));
+            assert_eq!(kept(&source, &now), whole(&(bold("a") + held + &text("b"))));
+            // Two runs that were written as one come back with the rest.
+            assert_eq!(kept(&source, &text("ab")), whole(&source));
+            // A field that shows something else now is not the one of the source.
+            assert_eq!(kept(&source, &text("c")), None);
+        }
+        assert_eq!(
+            kept(&(text("a") + "<w:r><w:t/></w:r>"), &text("a")),
+            whole(&(text("a") + "<w:r><w:t/></w:r>"))
+        );
+        // What is written already is not written twice.
+        assert_eq!(kept(&(text("a") + math), &(text("a") + math)), None);
     }
 
     #[test]
@@ -1397,7 +1683,7 @@ mod tests {
                 ..Default::default()
             };
             let written = |at| (at == Source(0)).then_some(now.as_str());
-            let mut lines = restored(&[(source, &stayed)], written, |_| true);
+            let mut lines = restored(&[(source, &stayed)], &HashSet::new(), written, |_| true);
             lines.remove(&Source(0)).unwrap_or_else(|| now.clone())
         };
         let (own, other) = (stamp(4, "Ada", TIME), stamp(5, "Bo", TIME));

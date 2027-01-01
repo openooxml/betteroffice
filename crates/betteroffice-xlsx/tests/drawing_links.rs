@@ -222,12 +222,12 @@ fn a_link_follows_its_cells_through_every_edit_and_back() {
         (
             "its row deleted",
             vec![delete(4, 1)],
-            ["", "Other!$B$5", "$A$4:$B$4", ""],
+            ["#REF!", "Other!$B$5", "$A$4:$B$4", "Data!#REF!"],
         ),
         (
             "all its rows deleted",
             vec![delete(3, 2)],
-            ["", "Other!$B$5", "", ""],
+            ["#REF!", "Other!$B$5", "#REF!", "Data!#REF!"],
         ),
         (
             "a row above deleted",
@@ -257,12 +257,12 @@ fn a_link_follows_its_cells_through_every_edit_and_back() {
         (
             "the other sheet removed",
             vec![Op::RemoveSheet { index: 1 }],
-            ["$B$5", "", "$A$4:$B$5", "Data!$B$5"],
+            ["$B$5", "#REF!", "$A$4:$B$5", "Data!$B$5"],
         ),
     ];
     for (name, ops, expected) in cases {
         let mut book = Workbook::open(&file()).unwrap();
-        book.apply_ops(ops, options).unwrap();
+        book.apply_ops(ops.clone(), options).unwrap();
         assert_eq!(links(&book), expected, "{name}");
         let reopened = Workbook::open(&book.save().unwrap()).unwrap();
         assert_eq!(links(&reopened), expected, "{name}, opened again");
@@ -270,6 +270,31 @@ fn a_link_follows_its_cells_through_every_edit_and_back() {
         assert_eq!(links(&book), SOURCE, "{name}, undone");
         book.redo(options).unwrap();
         assert_eq!(links(&book), expected, "{name}, redone");
+
+        // the name of a VML element, on a sheet, a macro and a shape, is only a name
+        let mut parts = ooxml_opc::unzip_parts(&file()).unwrap();
+        for (_, part) in &mut parts {
+            let Ok(text) = String::from_utf8(part.clone()) else {
+                continue;
+            };
+            let text = text.replace("Other", "ClientData");
+            let text = text.replace(r#"macro="""#, r#"macro="[0]!ClientData""#);
+            *part = text
+                .replace(r#"name="Box""#, r#"name="ClientData""#)
+                .into_bytes();
+        }
+        let source = ooxml_opc::rezip_parts(&parts).unwrap();
+        let mut book = Workbook::open(&source).unwrap();
+        let ops = ops.into_iter().map(|op| match op {
+            Op::RenameSheet { sheet, name } if name == "Other" => Op::RenameSheet {
+                sheet,
+                name: "ClientData".into(),
+            },
+            op => op,
+        });
+        book.apply_ops(ops.collect(), options).unwrap();
+        let expected = expected.map(|link| link.replace("Other", "ClientData"));
+        assert_eq!(links(&book), expected, "{name}, as ClientData");
     }
 }
 
