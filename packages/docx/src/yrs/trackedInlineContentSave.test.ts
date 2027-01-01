@@ -974,6 +974,31 @@ describe('what a document others can have open leaves out of a tracked change', 
     }
   }
 
+  // Where a story holds one line or two, an Enter adds as many lines as it was opened with.
+  for (const [place, { name, file }] of Object.entries(PLACES)) {
+    for (const only of [true, false]) {
+      for (const change of [INS, DEL]) {
+        for (const how of ['acceptChange', 'rejectChange'] as const) {
+          for (const word of ['', 'Word']) {
+            const goes = (change === INS) === (how === 'rejectChange');
+            // The only line of a document is not told from one the editor added.
+            if (goes && only && place === 'the text') continue;
+            it(`${word && 'a word and '}Enter in the ${only ? 'only' : 'last of two'} line${only ? '' : 's'} of ${place} ${goes ? 'does not bring back' : 'leaves'} the page number of its ${change.kind}, ${how.replace('Change', 'ed')}`, async () => {
+              const last = suggestedLine(change, FIELDS['a page number']!(change === DEL));
+              const bytes = file(`${only ? '' : `<w:p w14:paraId="1A2B3C07">${t('One')}</w:p>`}${last}`);
+              const session = await opened(bytes);
+              const story = session.storyIds().find(story => session.paragraphs(story).some(({ paraId }) => paraId === '1A2B3C08'))!;
+              decideAll(session, how);
+              if (word) session.insertText({ ...at(0), story }, word);
+              session.splitParagraph({ ...at(word.length), story });
+              for (const from of [session, await joined(bytes, session)]) expect(part(await save(from), name).includes(' PAGE ')).toBe(!goes);
+            });
+          }
+        }
+      }
+    }
+  }
+
   for (const kind of ['pPrIns', 'pPrDel'] as const) {
     for (const how of ['acceptChange', 'rejectChange'] as const) {
       it(`Enter in a last line inserted by one and deleted by another keeps what stands in it: ${how} of its ${kind} alone`, async () => {
