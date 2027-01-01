@@ -224,6 +224,16 @@ fn properties(tags: &[Tag<'_>]) -> Option<Option<usize>> {
     (plain(line) && held.is_none_or(plain)).then_some(held.map(|_| 1))
 }
 
+/// Whether the paragraph `xml` holds anything besides its properties.
+pub fn holds_content(xml: &str) -> bool {
+    let Some(tags) = tags(xml).filter(|tags| !tags.is_empty()) else {
+        return true;
+    };
+    let held = tags.get(1).filter(|tag| !tag.end && tag.name == "w:pPr");
+    let last = if held.is_some() { closing(&tags, 1) } else { Some(0) };
+    last.is_none_or(|last| tags.get(last + 1).is_some_and(|tag| !tag.end))
+}
+
 /// `paragraph` with the section's end that `donor` holds, as its source has it. `None` where the
 /// donor holds none, `paragraph` has one, or either declares a namespace of its own.
 pub(super) fn with_section_end(paragraph: &str, donor: &str) -> Option<String> {
@@ -818,6 +828,16 @@ mod tests {
         ] {
             let joined = joined.replace('#', END);
             assert_eq!(with_section_end(line, &donor), Some(joined), "{line}");
+        }
+        for (line, holds) in [
+            ("<w:p/>", false),
+            ("<w:p></w:p>", false),
+            ("<w:p><w:pPr/></w:p>", false),
+            ("<w:p><w:pPr><w:jc/></w:pPr></w:p>", false),
+            ("<w:p><w:r/></w:p>", true),
+            ("<w:p><w:pPr><w:jc/></w:pPr><x:y/></w:p>", true),
+        ] {
+            assert_eq!(holds_content(line), holds, "{line}");
         }
         assert_eq!(with_section_end(&donor, &donor), None);
         assert_eq!(

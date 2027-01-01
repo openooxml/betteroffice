@@ -399,3 +399,25 @@ for (const [name, closing] of Object.entries(CLOSINGS)) for (const front of [mar
     } finally { session.destroy(); }
   }, 30_000);
 }
+
+const PICTURE = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="31" name="P"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="31" name="P"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId9"/><a:srcRect l="10000" t="2000"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+
+for (const [name, front, typed] of [
+  ['words in an element the editor does not show', '<w14:conflictIns w:id="5" w:author="Ada"><w:r><w:t>Kept</w:t></w:r></w14:conflictIns>', false],
+  ['a cropped picture, with a letter typed in front of it', PICTURE, true],
+] as const) shared(`${name}, joined with an empty last line of a section, stays and leaves every other line`, async () => {
+  const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
+  const xml = (await opened.file('word/document.xml')!.async('string')).replace('<w:r><w:t>Second</w:t></w:r>', '');
+  opened.file('word/document.xml', xml);
+  const session = await createYrsSession();
+  try {
+    session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+    session.mergeParagraphs('body', '10000005');
+    if (typed) session.insertText({ story: 'body', paraId: '10000002', offset: 0 }, 'x');
+    const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+    const line = saved.split('</w:p>').filter(text => !xml.includes(text));
+    expect(line).toHaveLength(1);
+    expect(line[0]).toContain(section(1300, 'rId7', 3));
+    expect(line[0]).toContain(typed ? '<a:srcRect l="10000" t="2000"/>' : front);
+  } finally { session.destroy(); }
+}, 30_000);
