@@ -366,12 +366,8 @@ impl Painter<'_, '_> {
                     Some((source, charge, quarter_turn))
                 })
                 .and_then(|(source, charge, quarter_turn)| {
-                    let len = match &source {
-                        ImageSource::Encoded(bytes) => bytes.len(),
-                        ImageSource::Rgba8 { pixels, .. } => pixels.len(),
-                        _ => return None,
-                    };
-                    let bytes_left = self.resources.image_bytes_left.checked_sub(len as u64)?;
+                    let len = retained_bytes(&source)?;
+                    let bytes_left = self.resources.image_bytes_left.checked_sub(len)?;
                     Some((source, charge, quarter_turn, bytes_left))
                 });
             if let Some((source, charge, quarter_turn, bytes_left)) = source {
@@ -437,8 +433,7 @@ impl Painter<'_, '_> {
                 ooxml_drawingml::media::tiff_bounded_pixels(&bytes)?;
             }
             let mut limits = image::Limits::default();
-            let page_left = MAX_PAGE_IMAGE_BYTES.checked_sub(self.pictures.spent.bytes)?;
-            limits.max_alloc = Some(MAX_IMAGE_BYTES.min(page_left));
+            limits.max_alloc = Some(MAX_IMAGE_BYTES);
             reader.limits(limits);
             let decoder = reader.into_decoder().ok()?;
             (decoder.dimensions(), decoder.total_bytes())
@@ -450,30 +445,40 @@ impl Painter<'_, '_> {
         if pixels > super::budget::MAX_IMAGE_PIXELS
             && let Some(raster) = &mut self.resources.raster
         {
-            let (pixels, cost) = raster.prepare_reduced_picture(
+            raster.prepare_reduced_picture(
                 &bytes,
                 width,
                 height,
                 super::budget::MAX_IMAGE_PIXELS,
                 MAX_IMAGE_BYTES,
             )?;
+            let source = raster.decode_reduced_picture(&bytes, super::budget::MAX_IMAGE_PIXELS)?;
             let charge = ImageCharge {
-                pixels,
-                bytes: cost,
+                encoded_bytes: retained_bytes(&source)?,
                 ..Default::default()
             };
             self.pictures.charge(charge)?;
-            let source = raster.decode_reduced_picture(&bytes, super::budget::MAX_IMAGE_PIXELS)?;
             return Some((source, charge));
         }
+        let decoded = decoded_bytes.saturating_add(pixels.saturating_mul(4));
+        if pixels > super::budget::MAX_IMAGE_PIXELS || decoded > MAX_IMAGE_BYTES {
+            return None;
+        }
+        // Handed on, not painted: it costs the page what it holds in the file.
         let charge = ImageCharge {
-            pixels,
-            bytes: decoded_bytes.saturating_add(pixels.saturating_mul(4)),
             encoded_bytes: bytes.len() as u64,
-            work: 0,
+            ..Default::default()
         };
         self.pictures.charge_decode(charge)?;
         Some((ImageSource::Encoded(bytes.into_owned().into()), charge))
+    }
+}
+
+fn retained_bytes(source: &ImageSource) -> Option<u64> {
+    match source {
+        ImageSource::Encoded(bytes) => Some(bytes.len() as u64),
+        ImageSource::Rgba8 { pixels, .. } => Some(pixels.len() as u64),
+        _ => None,
     }
 }
 
@@ -573,36 +578,33 @@ mod tests {
     use crate::pdf::tests::{inline_picture, png_pixel};
 
     #[test]
-    fn cached_encoded_images_pay_each_pages_decode_budget() {
-        let reference = inline_picture("image/png", &png_pixel());
+    fn encoded_images_leave_the_decode_budget_to_what_a_page_paints() {
+        let png = png_pixel();
+        let (reference, len) = (inline_picture("image/png", &png), png.len() as u64);
         let mut resources = Resources::new(None, None, None);
         let fonts = Default::default();
         let chains = Default::default();
         let bounds = BoxPx::new(0.0, 0.0, 96.0, 96.0).unwrap();
         let mut first = Painter::new(bounds, 0, &fonts, &chains, &mut resources);
         first.pictures.spent.pixels = MAX_PAGE_IMAGE_PIXELS;
-        assert!(first.picture(&reference, Scope::Body).unwrap().is_none());
+        let image = first.picture(&reference, Scope::Body).unwrap().unwrap();
+        let spent = first.pictures.spent;
         assert_eq!(
-            first.resources.warnings[0].kind,
-            PdfWarningKind::ImageUndecodable
+            (spent.pixels, spent.bytes, spent.encoded_bytes),
+            (MAX_PAGE_IMAGE_PIXELS, len, len)
         );
+        assert_eq!(first.picture(&reference, Scope::Body).unwrap(), Some(image));
+        assert_eq!(first.pictures.spent, spent);
 
         let mut second = Painter::new(bounds, 1, &fonts, &chains, &mut resources);
-        let image = second.picture(&reference, Scope::Body).unwrap().unwrap();
-        let spent = second.pictures.spent;
-        assert_eq!(spent.pixels, 1);
-        assert!(spent.bytes > png_pixel().len() as u64);
+        second.pictures.spent.bytes = MAX_PAGE_IMAGE_BYTES - len + 1;
+        assert!(second.picture(&reference, Scope::Body).unwrap().is_none());
+        assert_eq!(second.resources.document.images.len(), 1);
+        assert_eq!(second.resources.warnings[0].page, Some(1));
         assert_eq!(
-            second.picture(&reference, Scope::Body).unwrap(),
-            Some(image)
+            second.resources.warnings[0].kind,
+            PdfWarningKind::ImageUndecodable
         );
-        assert_eq!(second.pictures.spent.bytes, spent.bytes);
-
-        let mut third = Painter::new(bounds, 2, &fonts, &chains, &mut resources);
-        third.pictures.spent.bytes = MAX_PAGE_IMAGE_BYTES - spent.bytes + 1;
-        assert!(third.picture(&reference, Scope::Body).unwrap().is_none());
-        assert_eq!(third.resources.document.images.len(), 1);
-        assert_eq!(third.resources.warnings[1].page, Some(2));
     }
 
     #[test]

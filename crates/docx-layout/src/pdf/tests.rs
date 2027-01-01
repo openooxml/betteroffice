@@ -533,6 +533,30 @@ fn a_png_without_its_closing_chunk_is_drawn_without_a_raster_helper() {
     assert!(output.warnings.is_empty(), "{:?}", output.warnings);
 }
 
+#[test]
+fn a_page_shows_every_photo_of_twelve_megapixels() {
+    let photos: Vec<_> = (0..8)
+        .map(|index| {
+            let (width, height) = (4000, 3000 + index);
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, width, height);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(png::BitDepth::One);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&vec![0; (width / 8 * height) as usize])
+                .unwrap();
+            described(image(&inline_picture("image/png", &bytes), 10.0, 10.0))
+        })
+        .collect();
+    let mut resources = Resources::new(None, None, None);
+    let page = paint_display(&display_page(photos), &mut resources).unwrap();
+    let shown = page.ops.iter().filter(|op| matches!(op, Op::Image { .. }));
+    assert_eq!(shown.count(), 8);
+    assert!(resources.warnings.is_empty());
+}
+
 struct SvgStub;
 
 impl super::PictureRaster for SvgStub {
