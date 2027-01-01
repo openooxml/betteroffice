@@ -466,6 +466,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
   const presentations: { seq: number; resolve(): void }[] = [];
   const cells = new Map<string, string>([['0:0:0', 'initial']]);
   const charts: xlsx.ChartRegion[] = [];
+  const pictures: xlsx.PictureRegion[] = [];
   const hidden = { rows: [] as [number, number][], cols: [] as [number, number][] };
   let throughSeq = 0;
   let failure: SessionFailure | undefined;
@@ -477,7 +478,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
     canUndo: true, canRedo: true, readOnly: false, mergedRanges: [], activeSheet: 0,
     sheets: [{ id: 'sheet:0', index: 0, name: 'First' }, { id: 'sheet:1', index: 1, name: 'Second' }],
   };
-  const display = (viewport?: xlsx.Viewport): DisplayList => ({ width: 800, height: 600, charts,
+  const display = (viewport?: xlsx.Viewport): DisplayList => ({ width: 800, height: 600, charts, ...pictures.length && { pictures: [...pictures] },
     grid: { startRow: Math.floor((viewport?.y ?? 0) / 24), startCol: 0,
       hiddenRowSpans: hidden.rows, hiddenColSpans: hidden.cols,
       rowIndices: Array.from({ length: 8 }, (_, index) => Math.floor((viewport?.y ?? 0) / 24) + index)
@@ -643,7 +644,7 @@ function peerlessHarness(toolbarCommands = false, workerCommands = false, defaul
       <XlsxWorkerEditor backend="peerless" file={file} readOnly={readOnly} toolbar={<Chrome />} onReady={ready} />
     </Profiler>);
   const fail = (error: SessionFailure) => { failure = error; for (const listener of [...failures]) listener(error); };
-  return { mount, replace, asyncEditor, setReadOnly, fail, ready, open, sent, commandAt, ack, push, session, frame, sheetView, cellInputs, cellGeometry, selectionData, hydrate, attach, cells, charts, hidden,
+  return { mount, replace, asyncEditor, setReadOnly, fail, ready, open, sent, commandAt, ack, push, session, frame, sheetView, cellInputs, cellGeometry, selectionData, hydrate, attach, cells, charts, pictures, hidden,
     renderCount, commands: () => commands };
 }
 
@@ -13717,5 +13718,696 @@ describe('fill handle with sheet headers', () => {
     expect(size()).toEqual({ rows: 1_048_576, columns: 16_384 });
     expect(view.getByTestId('xlsx-selection')).toBeDefined();
     expect(view.queryByTestId('xlsx-fill-handle')).toBeNull();
+  });
+});
+
+describe('worksheet pictures', () => {
+  const at = (x: number, y: number, w: number, h: number) => ({ rect: { x, y, w, h }, clip: { x, y, w, h } });
+  const picture = { id: 'picture', label: 'Logo', movable: true, resizable: true, ...at(100, 100, 200, 100) };
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),
+    (byte) => byte.charCodeAt(0));
+  const press = (view: ReturnType<typeof render>, x: number, y: number) => {
+    fireEvent.mouseDown(view.getByTestId('xlsx-scroll'), { clientX: x, clientY: y, button: 0 });
+    fireEvent.mouseUp(window, { clientX: x, clientY: y, button: 0 });
+  };
+  const handle = (view: ReturnType<typeof render>, name: string) => view.getAllByTestId('xlsx-chart-resize-handle')
+    .find((entry) => entry.getAttribute('data-handle') === name)!;
+  const sentPictures = (host: ReturnType<typeof peerlessHarness>) => host.sent
+    .filter(({ kind }) => (kind as string).endsWith('Picture')).map(({ kind, payload }) => [kind, (payload as { args: unknown[] }).args]);
+
+  it('takes the topmost of a chart and a picture, and drags the picture', async () => {
+    const host = peerlessHarness();
+    host.charts.push({ id: 'chart', label: 'Chart', movable: true, resizable: true, order: 2, ...at(200, 100, 200, 100) });
+    host.pictures.push({ ...picture, order: 1 }, { ...picture, id: 'above', order: 3, ...at(350, 100, 100, 100) });
+    const view = await host.mount();
+    press(view, 250, 120);
+    expect(view.getByTestId('xlsx-chart-selection').getAttribute('data-chart-id')).toBe('chart');
+    press(view, 380, 120);
+    expect(view.getByTestId('xlsx-picture-selection').getAttribute('data-chart-id')).toBe('above');
+    fireEvent.mouseDown(view.getByTestId('xlsx-scroll'), { clientX: 120, clientY: 120, button: 0 });
+    fireEvent.mouseMove(view.getByTestId('xlsx-scroll'), { clientX: 150, clientY: 140, buttons: 1 });
+    expect(view.getByTestId('xlsx-picture-selection').style.transform).toBe('translate(30px, 20px)');
+    fireEvent.mouseUp(window, { clientX: 150, clientY: 140, button: 0 });
+    await act(async () => {});
+    expect(sentPictures(host)).toEqual([['movePicture', [0, 'picture', 30, 20]]]);
+  });
+
+  it('keeps the ratio at a corner unless Shift is held, and stretches at a side', async () => {
+    const host = peerlessHarness();
+    host.pictures.push(picture);
+    const view = await host.mount();
+    press(view, 120, 120);
+    expect(handle(view, 'se').getAttribute('aria-label')).toBe('Resize image from the bottom-right corner');
+    const drag = async (name: string, x: number, y: number, shiftKey = false) => {
+      fireEvent.pointerDown(handle(view, name), { pointerId: 1, clientX: 0, clientY: 0, button: 0 });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: x, clientY: y, shiftKey });
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: x, clientY: y, button: 0 });
+      await act(async () => {});
+    };
+    await drag('se', 40, 5);
+    await drag('nw', -10, -20);
+    await drag('se', 40, 5, true);
+    await drag('e', 40, 5);
+    expect(sentPictures(host)).toEqual([
+      ['resizePicture', [0, 'picture', { left: 0, top: 0, right: 40, bottom: 20 }]],
+      ['resizePicture', [0, 'picture', { left: -40, top: -20, right: 0, bottom: 0 }]],
+      ['resizePicture', [0, 'picture', { left: 0, top: 0, right: 40, bottom: 5 }]],
+      ['resizePicture', [0, 'picture', { left: 0, top: 0, right: 40, bottom: 0 }]],
+    ]);
+  });
+
+  it('removes the selected picture by the command and by its menu, in one step each, and offers neither for a chart', async () => {
+    const host = peerlessHarness();
+    host.charts.push({ id: 'chart', label: 'Chart', movable: true, resizable: true, ...at(400, 100, 100, 100) });
+    host.pictures.push({ ...picture, movable: false, resizable: false });
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const state = () => host.commands().getState('removeImage');
+    expect(state()).toMatchObject({ enabled: false, disabledReason: { code: 'image-selection-required', message: 'Select an image first.' } });
+    press(view, 420, 120);
+    expect(state().enabled).toBe(false);
+    await act(async () => { fireEvent.contextMenu(scroll, { button: 2, clientX: 420, clientY: 120 }); });
+    expect(view.queryByRole('menuitem', { name: 'Remove image' })).toBeNull();
+    for (const way of ['command', 'right press', 'menu key'] as const) {
+      press(view, 120, 120);
+      expect(state().enabled).toBe(true);
+      if (way === 'command') await act(async () => { void host.commands().execute('removeImage', null); });
+      else {
+        await act(async () => { if (way === 'menu key') fireEvent.keyDown(scroll, { key: 'ContextMenu' }); else fireEvent.contextMenu(scroll, { button: 2, clientX: 120, clientY: 120 }); });
+        await act(async () => { fireEvent.click(view.getByRole('menuitem', { name: 'Remove image' })); });
+      }
+      expect(view.queryByTestId('xlsx-picture-selection')).toBeNull();
+      await act(async () => { for (const sent of host.sent.slice(-2)) host.ack(sent); });
+    }
+    expect(sentPictures(host)).toEqual(Array.from({ length: 3 }, () => ['removePicture', [0, 'picture']]));
+  });
+
+  const paste = async (view: ReturnType<typeof render>, texts: Record<string, string>) => {
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, { ...mod, key: 'v', code: 'KeyV' });
+    fireEvent.paste(scroll, { clipboardData: { files: [new File([png], 'shot.png', { type: 'image/png' })],
+      types: ['Files', ...Object.keys(texts)], getData: (type: string) => texts[type] ?? '' } });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  };
+
+  it('puts a pasted image on the active cell and selects it, also while another is selected', async () => {
+    const host = peerlessHarness();
+    host.pictures.push(picture);
+    const view = await host.mount();
+    await paste(view, {});
+    expect(sentPictures(host)).toEqual([['addPicture', [0, 'A1', { contentType: 'image/png', bytes: png }]]]);
+    host.pictures.push({ ...picture, id: 'pasted', ...at(0, 0, 50, 50) });
+    await act(async () => { host.ack(host.sent[host.sent.length - 1]!, { paint: true, result: { pictureId: 'pasted' } }); });
+    await waitFor(() => expect(view.getByTestId('xlsx-picture-selection').getAttribute('data-chart-id')).toBe('pasted'));
+    await paste(view, {});
+    expect(sentPictures(host)).toHaveLength(2);
+  });
+
+  it('puts an image on the sheet from the menu, as one command and without touching cells', async () => {
+    const host = peerlessHarness();
+    replaceClipboard('readText', async () => '');
+    replaceClipboard('read', async () => [{ types: ['text/html', 'image/png'], getType: async () => new Blob([png], { type: 'image/png' }) }]);
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, { key: 'ContextMenu' });
+    fireEvent.click(view.getByRole('menuitem', { name: 'Paste' }));
+    await waitFor(() => expect(sentPictures(host)).toEqual([['addPicture', [0, 'A1', { contentType: 'image/png', bytes: png }]]]));
+    expect(host.sent.filter(({ kind }) => kind === 'editCells')).toEqual([]);
+    host.pictures.push({ ...picture, id: 'pasted', ...at(0, 0, 50, 50) });
+    await act(async () => { host.ack(host.sent[host.sent.length - 1]!, { paint: true, result: { pictureId: 'pasted' } }); });
+    await waitFor(() => expect(view.getByTestId('xlsx-picture-selection').getAttribute('data-chart-id')).toBe('pasted'));
+  });
+
+  it('says that a picture was declined, whichever way it was pasted', async () => {
+    const host = peerlessHarness();
+    replaceClipboard('readText', async () => '');
+    replaceClipboard('read', async () => [{ types: ['image/png'], getType: async () => new Blob([png], { type: 'image/png' }) }]);
+    const view = await host.mount();
+    const declined = async () => {
+      await waitFor(() => expect(host.sent[host.sent.length - 1]?.kind).toBe('addPicture'));
+      await act(async () => { host.ack(host.sent[host.sent.length - 1]!, { status: 'refused' }); });
+      await waitFor(() => expect(view.getByText("This edit can't be applied here. The workbook is unchanged.")).toBeTruthy());
+    };
+    await paste(view, {});
+    await declined();
+    fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'ContextMenu' });
+    fireEvent.click(view.getByRole('menuitem', { name: 'Paste' }));
+    await waitFor(() => expect(sentPictures(host)).toHaveLength(2));
+    await declined();
+    expect(view.queryByTestId('xlsx-picture-selection')).toBeNull();
+  });
+
+  it('ends a paste from the menu as failed when the file is no image the workbook takes', async () => {
+    const host = peerlessHarness();
+    replaceClipboard('readText', async () => '');
+    replaceClipboard('read', async () => [{ types: ['image/png'], getType: async () => new Blob(['no image'], { type: 'image/png' }) }]);
+    const view = await host.mount();
+    let pasted: unknown;
+    await act(async () => { pasted = await host.commands().execute('paste', null); });
+    expect(pasted).toMatchObject({ ok: false });
+    expect(view.getByText("This image can't be inserted.")).toBeTruthy();
+    expect(host.sent).toEqual([]);
+  });
+
+  it('leaves cells that were copied with an image to the cell paste', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    await paste(view, { 'text/plain': '1', 'text/html': '<table><tr><td>1</td></tr></table>' });
+    expect(sentPictures(host)).toEqual([]);
+    expect(host.sent.some(({ kind }) => kind === 'editCells' || kind === 'editCell')).toBe(true);
+  });
+
+  it('keeps text typed behind a jump when a picture is clicked, and gives it the keys that follow', async () => {
+    const host = peerlessHarness();
+    const answer = deferred<xlsx.SelectionData>();
+    host.selectionData.mockReturnValueOnce(answer.promise);
+    host.pictures.push(picture);
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    fireEvent.keyDown(scroll, { key: 'ArrowUp', ctrlKey: true });
+    fireEvent.keyDown(scroll, { key: 'x' });
+    press(view, 120, 120);
+    fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+    await act(async () => answer.resolve({ edge: { row: 0, col: 0 } }));
+    await waitFor(() => expect(host.sent.filter((sent) => sent.kind === 'editCell').map(({ payload }) => payload))
+      .toMatchObject([{ args: [0, 0, 0, 'x'] }]));
+    await waitFor(() => expect(sentPictures(host)).toEqual([['movePicture', [0, 'picture', 1, 0]]]));
+  });
+
+  const slowPicture = (data: Uint8Array = png) => {
+    const bytes = deferred<ArrayBuffer>();
+    const file = new File([data.slice()], 'slow.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: () => bytes.promise });
+    return { file, arrive: () => act(async () => { bytes.resolve(data.slice().buffer); await new Promise((resolve) => setTimeout(resolve, 20)); }) };
+  };
+  const pick = (view: ReturnType<typeof render>, file: File) =>
+    fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+
+  /** Leaves B2 marked on Second, goes back to First and holds back what the next switch asks. */
+  const slowSwitch = async (host: ReturnType<typeof peerlessHarness>, view: ReturnType<typeof render>) => {
+    const acknowledge = async () => {
+      const command = host.sent[host.sent.length - 1]!;
+      if (command.kind !== 'setActiveSheet') throw new Error('Expected a sheet tab command');
+      await act(async () => host.ack(command, { selection: command.payload.selection, paint: true }));
+    };
+    await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Second' })); });
+    await acknowledge();
+    await act(async () => { for (const key of ['ArrowRight', 'ArrowDown']) fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key }); });
+    await act(async () => { for (const moved of host.sent.filter(({ kind }) => kind === 'select')) host.ack(moved); });
+    await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'First' })); });
+    await acknowledge();
+    const answer = deferred<xlsx.SelectionData>();
+    host.selectionData.mockImplementation(() => answer.promise);
+    return { answer, acknowledge };
+  };
+
+  for (const kind of ['picture', 'chart'] as const) {
+    const regions = (host: ReturnType<typeof peerlessHarness>) => host[kind === 'picture' ? 'pictures' : 'charts'];
+    const moves = (host: ReturnType<typeof peerlessHarness>) => host.sent
+      .filter((sent) => sent.kind === (kind === 'picture' ? 'movePicture' : 'moveChart')).map(({ payload }) => (payload as { args: unknown[] }).args);
+
+    it(`takes keys behind a jump in their order: Delete empties cells before a click on a ${kind}, and none after it`, async () => {
+      for (const [steps, emptied] of [[['Delete', 'click'], 1], [['click', 'Delete'], 0], [['Delete', 'click', 'Delete'], 1]] as const) {
+        const host = peerlessHarness();
+        const answer = deferred<xlsx.SelectionData>();
+        host.selectionData.mockReturnValueOnce(answer.promise);
+        regions(host).push({ ...picture, id: kind });
+        const view = await host.mount();
+        const scroll = view.getByTestId('xlsx-scroll');
+        fireEvent.keyDown(scroll, { key: 'ArrowUp', ctrlKey: true });
+        for (const step of steps) {
+          if (step === 'click') press(view, 120, 120);
+          else fireEvent.keyDown(scroll, { key: step });
+        }
+        fireEvent.keyDown(scroll, { key: 'ArrowRight' });
+        await act(async () => answer.resolve({ edge: { row: 0, col: 0 } }));
+        await waitFor(() => expect(moves(host)).toEqual([[0, kind, 1, 0]]));
+        expect(host.sent.filter((sent) => sent.kind === 'applyOps')).toHaveLength(emptied);
+        view.unmount();
+      }
+    });
+
+    it(`leaves the next sheet alone when Delete follows a click on a ${kind} during the switch`, async () => {
+      const host = peerlessHarness();
+      promisedClipboard();
+      regions(host).push({ ...picture });
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      const { answer } = await slowSwitch(host, view);
+      const before = host.sent.length;
+      fireEvent.keyDown(scroll, { key: 'PageDown', ctrlKey: true });
+      fireEvent.keyDown(scroll, { ...mod, key: 'c' });
+      press(view, 120, 120);
+      fireEvent.keyDown(scroll, { key: 'Delete' });
+      expect(host.sent.slice(before).some(({ kind: sent }) => sent === 'setActiveSheet')).toBe(false);
+      await act(async () => { answer.resolve({ edge: null, merge: null }); await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(host.sent.slice(before).some(({ kind: sent }) => sent === 'setActiveSheet')).toBe(true);
+      for (let index = before; index < host.sent.length; index++) {
+        const sent = host.sent[index]!;
+        await act(async () => {
+          host.ack(sent, sent.kind === 'setActiveSheet' ? { selection: sent.payload.selection, paint: true } : {});
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        });
+      }
+      expect(host.sent.filter(({ kind: sent }) => sent === 'applyOps' || sent === 'editCells')).toEqual([]);
+      expect(sentPictures(host)).toEqual([]);
+    });
+
+    it(`moves each of two ${kind}s by the key pressed for it`, async () => {
+      const host = peerlessHarness();
+      promisedClipboard();
+      regions(host).push({ ...picture, id: 'one', ...at(100, 100, 80, 80) }, { ...picture, id: 'two', ...at(300, 100, 80, 80) });
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      const answer = deferred<xlsx.SelectionData>();
+      host.selectionData.mockReturnValueOnce(answer.promise);
+      fireEvent.keyDown(scroll, { key: 'ArrowUp', ctrlKey: true });
+      fireEvent.keyDown(scroll, { ...mod, key: 'c' });
+      for (const x of [120, 320]) { press(view, x, 120); fireEvent.keyDown(scroll, { key: 'ArrowRight' }); }
+      await act(async () => answer.resolve({ edge: { row: 0, col: 0 } }));
+      await waitFor(() => expect(moves(host)).toEqual([[0, 'one', 1, 0], [0, 'two', 1, 0]]));
+    });
+  }
+
+  for (const kind of ['picture', 'chart'] as const) {
+    it(`empties no cell with Delete after a click on a ${kind}, whatever an older jump marks behind it`, async () => {
+      const host = peerlessHarness();
+      host[kind === 'picture' ? 'pictures' : 'charts'].push({ ...picture });
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      const answer = deferred<xlsx.SelectionData>();
+      host.selectionData.mockReturnValueOnce(answer.promise);
+      fireEvent.keyDown(scroll, { key: 'ArrowDown', ctrlKey: true });
+      fireEvent.keyDown(scroll, { key: 'x' });
+      press(view, 120, 120);
+      fireEvent.keyDown(scroll, { key: 'Delete' });
+      await act(async () => { answer.resolve({ edge: { row: 3, col: 0 } }); await new Promise((resolve) => setTimeout(resolve, 20)); });
+      if (kind === 'picture') expect(host.sent.find(({ kind: sent }) => sent === 'editCell')).toMatchObject({ payload: { args: [0, 3, 0, 'x'] } });
+      for (const sent of [...host.sent]) await act(async () => { host.ack(sent); });
+      expect(host.sent.filter(({ kind: sent }) => sent === 'applyOps' || sent === 'editCells')).toEqual([]);
+    });
+  }
+
+  it('empties a marked row with Delete while a slow picture is on its way', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount(undefined, false, { showSheetHeaders: true });
+    const slow = slowPicture();
+    act(() => view.getByTestId('xlsx-scroll').focus());
+    await act(async () => pick(view, slow.file));
+    await act(async () => { fireEvent.mouseDown(view.getByTestId('xlsx-row-headers').querySelector('[data-row="1"]')!, { button: 0 }); });
+    await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'Delete' }); });
+    await slow.arrive();
+    for (let index = 0; index < host.sent.length; index++) await act(async () => { host.ack(host.sent[index]!, { result: { pictureId: 'slow' } }); });
+    await waitFor(() => expect(host.sent.filter(({ kind }) => kind === 'applyOps')).toHaveLength(1));
+    expect(sentPictures(host).map(([kind]) => kind)).toEqual(['addPicture']);
+  });
+
+  it('selects the newer of two pasted pictures', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const added = () => host.sent.filter(({ kind }) => (kind as string) === 'addPicture');
+    await paste(view, {});
+    await paste(view, {});
+    for (const [index, id] of ['older', 'newer'].entries()) {
+      await waitFor(() => expect(added().length).toBeGreaterThan(index));
+      host.pictures.push({ ...picture, id, ...at(0, 0, 50, 50) });
+      await act(async () => { host.ack(added()[index]!, { paint: true, result: { pictureId: id } }); await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(view.queryByTestId('xlsx-picture-selection')?.getAttribute('data-chart-id') ?? null).toBe(id === 'newer' ? id : null);
+    }
+  });
+
+  for (const how of ['nothing was clicked', 'the person went on with the cells', 'the picture was declined'] as const) {
+    it(`empties the marked cells with Delete when ${how}`, async () => {
+      const host = peerlessHarness();
+      host.pictures.push(picture);
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      if (how !== 'nothing was clicked') await paste(view, {});
+      if (how === 'the picture was declined') {
+        await act(async () => { host.ack(host.sent.find(({ kind }) => (kind as string) === 'addPicture')!, { status: 'refused' }); await new Promise((resolve) => setTimeout(resolve, 20)); });
+      }
+      await act(async () => { if (how === 'the person went on with the cells') fireEvent.keyDown(scroll, { key: 'ArrowRight' }); });
+      await act(async () => { fireEvent.keyDown(scroll, { key: 'ArrowDown', shiftKey: true }); fireEvent.keyDown(scroll, { key: 'Delete' }); });
+      for (const sent of [...host.sent]) await act(async () => { host.ack(sent); });
+      await waitFor(() => expect(host.sent.filter(({ kind }) => kind === 'applyOps')).toHaveLength(1));
+      expect(sentPictures(host).filter(([kind]) => kind === 'removePicture')).toEqual([]);
+    });
+  }
+
+  for (const after of ['types into another cell', 'moves on', 'leaves for another field', 'waits'] as const) {
+    it(`puts a slow picture where it was meant when the person ${after}`, async () => {
+      const host = peerlessHarness();
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      const other = document.body.appendChild(document.createElement('input'));
+      restorers.push(() => other.remove());
+      const slow = slowPicture();
+      act(() => scroll.focus());
+      await act(async () => pick(view, slow.file));
+      if (after === 'types into another cell' || after === 'moves on') await act(async () => { fireEvent.keyDown(scroll, { key: 'ArrowRight' }); });
+      if (after === 'types into another cell') await act(async () => { fireEvent.keyDown(scroll, { key: '1' }); });
+      if (after === 'leaves for another field') act(() => other.focus());
+      const typing = view.queryByTestId('xlsx-cell-editor');
+      expect(typing !== null).toBe(after === 'types into another cell');
+      await slow.arrive();
+      expect(sentPictures(host)).toEqual([['addPicture', [0, 'A1', { contentType: 'image/png', bytes: png }]]]);
+      expect(view.queryByTestId('xlsx-cell-editor')).toBe(typing);
+      expect(host.sent.filter(({ kind }) => kind === 'editCell')).toEqual([]);
+      host.pictures.push({ ...picture, id: 'slow', ...at(0, 0, 50, 50) });
+      const added = host.sent.find(({ kind }) => (kind as string) === 'addPicture')!;
+      await act(async () => { host.ack(added, { paint: true, result: { pictureId: 'slow' } }); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+      expect(view.queryByTestId('xlsx-picture-selection')?.getAttribute('data-chart-id') ?? null).toBe(after === 'waits' ? 'slow' : null);
+      expect(view.queryByTestId('xlsx-cell-editor')).toBe(typing);
+      if (after === 'leaves for another field') expect(document.activeElement).toBe(other);
+    });
+  }
+
+  for (const reason of ['the file is no image', 'the workbook declines it'] as const) {
+    it(`keeps what was typed after a picture when ${reason}`, async () => {
+      const host = peerlessHarness();
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      const slow = slowPicture(reason === 'the file is no image' ? new TextEncoder().encode('no image') : png);
+      act(() => scroll.focus());
+      await act(async () => pick(view, slow.file));
+      await act(async () => { for (const key of ['ArrowRight', '5', 'Enter']) fireEvent.keyDown(scroll, { key }); });
+      expect(host.sent.some(({ kind }) => kind === 'editCell')).toBe(false);
+      await slow.arrive();
+      if (reason === 'the workbook declines it') {
+        await waitFor(() => expect(sentPictures(host)).toHaveLength(1));
+        await act(async () => { host.ack(host.sent.find(({ kind }) => (kind as string) === 'addPicture')!, { status: 'refused' }); });
+      } else expect(sentPictures(host)).toEqual([]);
+      await waitFor(() => expect(host.sent.find(({ kind }) => kind === 'editCell')).toMatchObject({ payload: { args: [0, 0, 1, '5'] } }));
+      expect(host.sent.find(({ kind }) => kind === 'editCell')?.afterSeq).toBeUndefined();
+      expect(view.getByText(reason === 'the file is no image' ? "This image can't be inserted."
+        : "This edit can't be applied here. The workbook is unchanged.")).toBeTruthy();
+    });
+  }
+
+  it('lets nothing hang on a picture: a declined one takes no entry and no paste of cells along', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    await paste(view, {});
+    const added = host.sent.find(({ kind }) => (kind as string) === 'addPicture')!;
+    press(view, 20, 10);
+    await act(async () => { fireEvent.keyDown(scroll, { key: '5' }); });
+    await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' }); });
+    await paste(view, { 'text/plain': '1', 'text/html': '<table><tr><td>1</td></tr></table>' });
+    expect(host.sent.slice(host.sent.indexOf(added) + 1).map(({ afterSeq }) => afterSeq)).not.toContain(added.seq);
+    await act(async () => { host.ack(added, { status: 'refused' }); });
+    for (let index = host.sent.indexOf(added) + 1; index < host.sent.length; index++) await act(async () => { host.ack(host.sent[index]!); });
+    await waitFor(() => expect(host.sent.map(({ kind }) => kind as string)).toEqual(expect.arrayContaining(['editCell', 'editCells'])));
+    expect(host.sent.find(({ kind }) => kind === 'editCell')).toMatchObject({ payload: { args: [0, 0, 0, '5'] } });
+  });
+
+  for (const answer of ['the file is no image', 'the workbook declines it', 'the workbook takes it'] as const) for (const between of ['nothing', 'a press on a cell'] as const) {
+    it(`undoes nothing older than a picture that has no answer yet: ${answer}, ${between} in between`, async () => {
+      const host = peerlessHarness();
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      const kinds = () => host.sent.map(({ kind }) => kind as string);
+      let answered = 0;
+      const answerNext = async () => {
+        const command = host.sent[answered++]!;
+        const refused = (command.kind as string) === 'addPicture' && answer === 'the workbook declines it';
+        await act(async () => { host.ack(command, refused ? { status: 'refused' } : {}); });
+      };
+      const answerAll = async () => { while (answered < host.sent.length) await answerNext(); };
+      const slow = slowPicture(answer === 'the file is no image' ? new TextEncoder().encode('no image') : png);
+      act(() => scroll.focus());
+      await act(async () => pick(view, slow.file));
+      if (between === 'a press on a cell') press(view, 20, 10);
+      let undone: unknown;
+      await act(async () => { void host.commands().execute('undo', null).then((result) => { undone = result; }); });
+      await act(async () => { fireEvent.keyDown(scroll, { key: '5' }); });
+      await act(async () => { fireEvent.keyDown(view.getByTestId('xlsx-cell-editor'), { key: 'Enter' }); });
+      await paste(view, { 'text/plain': '1', 'text/html': '<table><tr><td>1</td></tr></table>' });
+      await slow.arrive();
+      if (answer !== 'the file is no image') {
+        await waitFor(() => expect(kinds()).toContain('addPicture'));
+        expect(kinds()).not.toContain('undo');
+        await answerNext();
+      }
+      if (answer !== 'the workbook takes it') await waitFor(() => expect(view.getByText(answer === 'the file is no image' ? "This image can't be inserted."
+        : "This edit can't be applied here. The workbook is unchanged.")).toBeTruthy());
+      await answerAll();
+      await waitFor(() => expect(undone).toMatchObject({ ok: true }));
+      await answerAll();
+      await waitFor(() => expect(kinds()).toEqual(expect.arrayContaining(['editCell', 'editCells'])));
+      expect(kinds().filter((kind) => kind === 'undo')).toHaveLength(answer === 'the workbook takes it' ? 1 : 0);
+      await act(async () => { void host.commands().execute('undo', null); });
+      expect(kinds().filter((kind) => kind === 'undo')).toHaveLength(answer === 'the workbook takes it' ? 2 : 1);
+    });
+  }
+
+  it('refuses a picture with more points than a workbook takes before it is sent', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const large = png.slice();
+    new DataView(large.buffer).setUint32(16, 5000);
+    new DataView(large.buffer).setUint32(20, 4000);
+    await act(async () => pick(view, new File([large], 'large.png', { type: 'image/png' })));
+    await waitFor(() => expect(view.getByText("This image can't be inserted.")).toBeTruthy());
+    expect(sentPictures(host)).toEqual([]);
+  });
+
+  it('leaves a chart that is being resized alone when a picture arrives', async () => {
+    const host = peerlessHarness();
+    host.charts.push({ id: 'chart', label: 'Chart', movable: true, resizable: true, ...at(100, 100, 200, 100) });
+    const view = await host.mount();
+    await act(async () => { press(view, 120, 120); });
+    await paste(view, {});
+    fireEvent.pointerDown(handle(view, 'se'), { pointerId: 1, clientX: 0, clientY: 0, button: 0 });
+    fireEvent.pointerMove(window, { pointerId: 1, clientX: 40, clientY: 20 });
+    host.pictures.push({ ...picture, id: 'pasted', ...at(0, 0, 50, 50) });
+    await act(async () => {
+      host.ack(host.sent.find(({ kind }) => (kind as string) === 'addPicture')!, { paint: true, result: { pictureId: 'pasted' } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 40, clientY: 20, button: 0 });
+    await waitFor(() => expect(host.sent.filter(({ kind }) => kind === 'resizeChart').map(({ payload }) => payload))
+      .toMatchObject([{ args: [0, 'chart', { left: 0, top: 0, right: 40, bottom: 20 }] }]));
+    expect(view.getByTestId('xlsx-chart-selection').getAttribute('data-chart-id')).toBe('chart');
+    expect(sentPictures(host).map(([kind]) => kind)).toEqual(['addPicture']);
+  });
+
+  it('writes an open entry before the picture that is picked over it', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    act(() => scroll.focus());
+    await act(async () => { fireEvent.keyDown(scroll, { key: '7' }); });
+    await act(async () => { pick(view, new File([png], 'logo.png', { type: 'image/png' })); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    await act(async () => { host.ack(host.sent.find(({ kind }) => kind === 'editCell')!); });
+    await waitFor(() => expect(sentPictures(host)).toHaveLength(1));
+    expect(host.sent.map(({ kind }) => kind as string).filter((kind) => kind === 'editCell' || kind === 'addPicture')).toEqual(['editCell', 'addPicture']);
+    expect(host.sent.find(({ kind }) => kind === 'editCell')).toMatchObject({ payload: { args: [0, 0, 0, '7'] } });
+  });
+
+  it('pastes a picture on the sheet a pending switch leads to', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const scroll = view.getByTestId('xlsx-scroll');
+    const { answer, acknowledge } = await slowSwitch(host, view);
+    act(() => scroll.focus());
+    fireEvent.keyDown(scroll, { key: 'PageDown', ctrlKey: true });
+    await paste(view, {});
+    expect(sentPictures(host)).toEqual([]);
+    await act(async () => { answer.resolve({ edge: null, merge: null }); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    await acknowledge();
+    await waitFor(() => expect(sentPictures(host)).toHaveLength(1));
+    expect(sentPictures(host)).toEqual([['addPicture', [1, 'B2', { contentType: 'image/png', bytes: png }]]]);
+  });
+
+  it('offers no picture handle or key in a read-only workbook', async () => {
+    const host = peerlessHarness();
+    host.pictures.push(picture);
+    const view = await host.mount(undefined, true);
+    press(view, 120, 120);
+    expect(view.getByTestId('xlsx-picture-selection')).toBeTruthy();
+    expect(view.queryAllByTestId('xlsx-chart-resize-handle')).toEqual([]);
+    expect(host.commands().getState('removeImage')).toMatchObject({ enabled: false, disabledReason: { code: 'read-only' } });
+    for (const key of ['Delete', 'ArrowRight']) fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    expect(sentPictures(host)).toEqual([]);
+  });
+});
+
+describe('a picture answers as a chart does', () => {
+  type Marked = 'cells' | 'chart' | 'picture' | 'other' | 'new';
+  type Start = 'cells' | 'chart' | 'picture' | 'waiting';
+  const at = (x: number, w = 80) => ({ rect: { x, y: 100, w, h: 80 }, clip: { x, y: 100, w, h: 80 } });
+  const object = { label: '', movable: true, resizable: true };
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),
+    (byte) => byte.charCodeAt(0));
+
+  const setUp = async (start: Start) => {
+    const host = peerlessHarness();
+    host.charts.push({ ...object, id: 'chart', ...at(100) });
+    host.pictures.push({ ...object, id: 'picture', ...at(200) }, { ...object, id: 'other', ...at(300) });
+    const view = await host.mount(undefined, false, { showSheetHeaders: true });
+    const scroll = view.getByTestId('xlsx-scroll');
+    let answered = 0;
+    const answer = async (options: { refuse?: boolean; selection?: string } = {}) => {
+      for (; answered < host.sent.length; answered++) {
+        const sent = host.sent[answered]!;
+        if ((sent.kind as string) === 'addPicture' && !options.refuse) host.pictures.push({ ...object, id: 'new', ...at(400) });
+        await act(async () => {
+          host.ack(sent, { paint: true, ...(options.refuse && (sent.kind as string) === 'addPicture' ? { status: 'refused' as const } : {}),
+            ...((sent.kind as string) === 'addPicture' ? { result: { pictureId: 'new' } } : {}),
+            ...(sent.kind === 'setActiveSheet' ? { selection: sent.payload.selection } : {}),
+            ...(sent.kind === 'undo' && options.selection ? { selection: { sheetId: 'sheet:0', range: { kind: 'a1' as const, a1: options.selection } } } : {}) });
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        });
+      }
+    };
+    const key = (name: string, more: object = {}) => act(async () => { fireEvent.keyDown(scroll, { key: name, ...more }); });
+    const press = (x: number, y = 120) => act(async () => {
+      fireEvent.mouseDown(scroll, { clientX: x, clientY: y, button: 0 });
+      fireEvent.mouseUp(window, { clientX: x, clientY: y, button: 0 });
+    });
+    const paste = async (files: File[], texts: Record<string, string> = {}) => {
+      act(() => scroll.focus());
+      await key('v', { ...mod, code: 'KeyV' });
+      await act(async () => {
+        fireEvent.paste(scroll, { clipboardData: { files, types: [...files.length ? ['Files'] : [], ...Object.keys(texts)],
+          getData: (type: string) => texts[type] ?? '' } });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+    };
+    const marked = (): Marked => {
+      const frame = view.queryByTestId('xlsx-chart-selection') ?? view.queryByTestId('xlsx-picture-selection');
+      const cells = view.queryByTestId('xlsx-selection') !== null || view.queryByTestId('xlsx-active-cell') !== null;
+      if (Boolean(frame) === cells) throw new Error(frame ? 'Two things are marked at once' : 'Nothing is marked');
+      return frame ? frame.getAttribute('data-chart-id') as Marked : 'cells';
+    };
+    act(() => scroll.focus());
+    await key('ArrowDown');
+    await answer();
+    if (start === 'chart') await press(120);
+    if (start === 'picture') await press(220);
+    if (start === 'waiting') await paste([new File([png], 'shot.png', { type: 'image/png' })]);
+    expect(marked()).toBe(start === 'waiting' ? 'cells' : start);
+    return { host, view, scroll, answer, key, press, paste, marked };
+  };
+  type Bench = Awaited<ReturnType<typeof setUp>>;
+
+  const stays = { cells: 'cells', chart: 'chart', picture: 'picture', waiting: 'cells' } as const;
+  const all = (to: Marked) => ({ cells: to, chart: to, picture: to, waiting: to });
+  const ways: [string, (bench: Bench) => Promise<unknown>, Partial<Record<Start, Marked>>][] = [
+    ['a press on a chart', ({ press }) => press(120), all('chart')],
+    ['a press on another picture', ({ press }) => press(320), all('other')],
+    ['a right press on another picture', ({ scroll }) => act(async () => { fireEvent.contextMenu(scroll, { button: 2, clientX: 320, clientY: 120 }); }), all('other')],
+    ['a press on the cell marked already', ({ press }) => press(20, 30), all('cells')],
+    ['a right press on that cell', ({ scroll }) => act(async () => { fireEvent.contextMenu(scroll, { button: 2, clientX: 20, clientY: 30 }); }), all('cells')],
+    ['a press on a row header', ({ view }) => act(async () => {
+      fireEvent.mouseDown(view.getByTestId('xlsx-row-headers').querySelector('[data-row="1"]')!, { button: 0 });
+    }), all('cells')],
+    ['the corner', ({ view }) => act(async () => { fireEvent.click(view.getByTestId('xlsx-grid-corner')); }), all('cells')],
+    ['an arrow', ({ key }) => key('ArrowRight'), stays],
+    ['a typed entry', async ({ key, view }) => {
+      await key('x');
+      const editor = view.queryByTestId('xlsx-cell-editor');
+      if (editor) await act(async () => { fireEvent.keyDown(editor, { key: 'Enter' }); });
+    }, stays],
+    ['Escape', ({ key }) => key('Escape'), all('cells')],
+    ['the Name box with another cell', async ({ view }) => {
+      const name = view.getByTestId('xlsx-name-box');
+      await act(async () => { name.focus(); fireEvent.change(name, { target: { value: 'B3' } }); });
+      await act(async () => { fireEvent.keyDown(name, { key: 'Enter' }); });
+    }, all('cells')],
+    ['another sheet', async ({ view, answer }) => {
+      await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Second' })); });
+      await answer();
+      await waitFor(async () => { await advance(); expect(view.queryByTestId('xlsx-active-cell')).not.toBeNull(); });
+    }, all('cells')],
+    ['an undo that marks another cell', async ({ host, answer }) => {
+      await act(async () => { void host.commands().execute('undo', null); });
+      await answer({ selection: 'A1' });
+    }, all('cells')],
+    ['an undo that leaves the cells', async ({ host, answer }) => {
+      await act(async () => { void host.commands().execute('undo', null); });
+      await answer();
+    }, { cells: 'cells', chart: 'chart', picture: 'picture' }],
+    ['an undo that takes the picture away', async ({ host, answer }) => {
+      host.pictures.splice(0, 1);
+      await act(async () => { void host.commands().execute('undo', null); });
+      await answer();
+    }, { picture: 'cells' }],
+    ['an undo right after a pasted picture arrived', async ({ paste, host, answer }) => {
+      await paste([new File([png], 'next.png', { type: 'image/png' })]);
+      await answer();
+      host.pictures.splice(2);
+      await act(async () => { void host.commands().execute('undo', null); });
+      await answer();
+    }, { cells: 'cells' }],
+    ['the command that removes it', async ({ host, answer }) => {
+      await act(async () => { void host.commands().execute('removeImage', null); });
+      host.pictures.splice(0, 1);
+      await answer();
+    }, { picture: 'cells' }],
+    ['the formula field', ({ view }) => act(async () => { view.getByTestId('xlsx-formula-input').focus(); }), stays],
+    ['F6 round to the sheet', async ({ scroll }) => {
+      for (let turn = 0; turn < 3; turn++) {
+        await act(async () => { fireEvent.keyDown(document.activeElement!, { key: 'F6' }); });
+        if (scroll.contains(document.activeElement)) break;
+      }
+      expect(scroll.contains(document.activeElement)).toBe(true);
+    }, stays],
+    ['a paste of cells', ({ paste }) => paste([], { 'text/plain': '1' }), stays],
+    ['a paste of a picture on its way', ({ paste }) => paste([new File([png], 'next.png', { type: 'image/png' })]), stays],
+    ['a pasted picture that arrives', async ({ paste, answer }) => {
+      await paste([new File([png], 'next.png', { type: 'image/png' })]);
+      await answer();
+      await answer();
+    }, all('new')],
+    ['a pasted picture that is declined', async ({ paste, answer }) => {
+      await paste([new File([png], 'next.png', { type: 'image/png' })]);
+      await answer({ refuse: true });
+      await answer({ refuse: true });
+    }, stays],
+    ['a pasted file that is no image', async ({ paste, answer }) => {
+      await paste([new File(['no image'], 'next.png', { type: 'image/png' })]);
+      await answer({ refuse: true });
+    }, stays],
+    ['Delete held on', async ({ key, answer }) => {
+      await key('Delete');
+      for (let held = 0; held < 3; held++) await key('Delete', { repeat: true });
+      await answer({ refuse: true });
+    }, stays],
+  ];
+
+  for (const [way, go, expected] of ways) for (const [start, to] of Object.entries(expected) as [Start, Marked][]) {
+    it(`${way}, from ${start}: ${to}`, async () => {
+      const bench = await setUp(start);
+      const { host, answer, key, marked } = bench;
+      await go(bench);
+      expect(marked()).toBe(to);
+      const since = host.sent.length;
+      for (const name of ['Delete', 'Backspace']) for (const more of [{}, { repeat: true }, { ctrlKey: true }]) await key(name, more);
+      const done = () => host.sent.slice(since).filter(({ kind }) => ['applyOps', 'removePicture'].includes(kind));
+      if (to === 'cells') {
+        await answer();
+        await waitFor(() => expect(done().length).toBeGreaterThan(0));
+        expect(done().every(({ kind }) => kind === 'applyOps')).toBe(true);
+      } else expect(done()).toEqual([]);
+    });
+  }
+
+  it('offers the cell commands and copying for cells, a new picture always and removing for a picture', async () => {
+    const reason = 'Not available while a chart or image is selected.';
+    for (const [start, cells, remove] of [['cells', null, false], ['chart', reason, false], ['picture', reason, true]] as const) {
+      const { host } = await setUp(start);
+      for (const id of ['bold', 'copy'] as const) {
+        expect([start, id, host.commands().getState(id).disabledReason?.message ?? null]).toEqual([start, id, cells]);
+      }
+      expect(host.commands().getState('insertImage').enabled).toBe(true);
+      expect([start, host.commands().getState('removeImage').enabled]).toEqual([start, remove]);
+      cleanup();
+    }
   });
 });

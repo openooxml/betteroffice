@@ -174,7 +174,7 @@ impl DocxAgentDocument {
         }
         let slot = self.proposals.slot(|_| true)?;
         let mut fork = self.document.fork();
-        let application = apply(&mut fork, edits.clone())?;
+        let application = apply(&mut fork, edits.clone()).map_err(Error::placed)?;
         let (baseline, changes) = baseline::stage(&self.document, fork, &edits, &application)?;
         let pending = Pending { edits, baseline };
         Ok(self.proposals.insert(slot, author, note, changes, pending))

@@ -79,6 +79,7 @@
 //! host with a single number type.
 
 use crate::fmath;
+use crate::label_mark::{MARK_LEN, marks, plain_label_runs};
 use crate::mark_style::{
     BarPaint, Line, LineStyle, MarkBase, MarkColor, MarkStyle, MarkStyles, preset,
 };
@@ -2446,6 +2447,9 @@ pub(crate) struct ParaAttrsIn {
     /// Pre-computed list marker text.
     #[serde(default)]
     list_marker: Option<String>,
+    /// `list_marker` as it is drawn, where the two differ.
+    #[serde(default)]
+    list_marker_drawn: Option<String>,
     #[serde(default)]
     list_is_bullet: Option<bool>,
     /// w:vanish on the numbering level rPr — a hidden marker reserves no slot
@@ -4481,9 +4485,13 @@ fn hyperlink_href(fmt: &RunFormattingIn) -> Option<String> {
 }
 
 // Strong directional character ranges for automatic paragraph direction.
-fn is_rtl_strong(c: char) -> bool {
+pub(crate) fn is_rtl_strong(c: char) -> bool {
     matches!(u32::from(c),
         0x0590..=0x085F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+fn is_rtl_letter(ch: char) -> bool {
+    is_rtl_strong(ch) && ch.is_alphabetic() && !ooxml_text::shape::is_nonspacing_mark(ch)
 }
 
 fn is_ltr_strong(c: char) -> bool {
@@ -4500,31 +4508,19 @@ fn paragraph_base_is_rtl(block: &ParagraphBlockIn) -> bool {
 }
 
 fn runs_base_is_rtl(runs: &[RunIn]) -> bool {
-    let mut has_rtl_run = false;
-    for run in runs {
-        if let RunIn::Text(t) = run
-            && t.fmt.rtl == Some(true)
-        {
-            has_rtl_run = true;
-            break;
-        }
-    }
-    if !has_rtl_run {
-        return false;
-    }
-    for run in runs {
-        if let RunIn::Text(t) = run {
-            for c in t.text.chars() {
-                if is_rtl_strong(c) {
-                    return true;
-                }
-                if is_ltr_strong(c) {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    texts_base_is_rtl(runs.iter().filter_map(|run| match run {
+        RunIn::Text(text) => Some((text.text.as_str(), text.fmt.rtl == Some(true))),
+        _ => None,
+    }))
+}
+
+/// [`paragraph_base_is_rtl`] over the text of each run and whether the run carries `w:rtl`.
+pub(crate) fn texts_base_is_rtl<'a>(texts: impl Iterator<Item = (&'a str, bool)> + Clone) -> bool {
+    texts.clone().any(|(_, rtl)| rtl)
+        && texts
+            .flat_map(|(text, _)| text.chars())
+            .find(|&ch| is_rtl_strong(ch) || is_ltr_strong(ch))
+            .is_none_or(is_rtl_strong)
 }
 
 /// Returns whether an image is positioned outside inline flow.
@@ -5250,10 +5246,29 @@ fn bidi_char_levels(text: &str, base: ooxml_text::BaseDirection) -> Vec<u8> {
 }
 
 impl TextRunPrimitive {
+    /// Per-character levels for fields, marked list labels and text without a direction.
     pub(crate) fn field_levels(&self) -> Vec<u8> {
-        self.attrs.field.as_ref().map_or_else(Vec::new, |_| {
-            field_levels(&self.text, u8::from(self.rtl == Some(true)))
-        })
+        let level = u8::from(self.rtl == Some(true));
+        if self.attrs.field.is_some() {
+            return field_levels(&self.text, level);
+        }
+        let Some((label, marks)) = self
+            .paint_text
+            .as_deref()
+            .filter(|_| self.attrs.list_marker == Some(true))
+            .and_then(|label| Some((label, marks(&self.text, label)?)))
+        else {
+            return if self.rtl.is_none() {
+                field_levels(&self.text, 0)
+            } else {
+                Vec::new()
+            };
+        };
+        field_levels(label, level)
+            .into_iter()
+            .zip(marks)
+            .filter_map(|(level, mark)| (!mark).then_some(level))
+            .collect()
     }
 }
 
@@ -9012,12 +9027,14 @@ fn emit_line<'a>(
                     .map(|tag| ooxml_text::ShapeFeature { tag, value: 1 }),
             );
         }
-        let shaped = if let Some(marker) = inline_marker {
+        let drawn = attrs.and_then(|attrs| attrs.list_marker_drawn.as_deref());
+        let shaped = if let Some(inline) = inline_marker {
             ctx.shape.is_some_and(|fonts| {
                 emit_inline_list_marker_glyphs(
                     prims,
                     fonts.store,
                     marker,
+                    inline,
                     &marker_format,
                     marker_x,
                     baseline,
@@ -9059,8 +9076,9 @@ fn emit_line<'a>(
                 slot_width
             });
             prims.push(Primitive::Text(TextRunPrimitive {
-                text: marker.to_owned(),
-                paint_text: text_paint_override(ctx.shape, marker, &marker_format).map(Box::new),
+                paint_text: text_paint_override(ctx.shape, drawn.unwrap_or(marker), &marker_format)
+                    .or_else(|| drawn.map(str::to_owned))
+                    .map(Box::new),
                 x: px(marker_x),
                 baseline_y: px(baseline),
                 width: width.clone(),
@@ -9085,6 +9103,7 @@ fn emit_line<'a>(
                     base_bidi_level(geom.is_rtl),
                     false,
                 ),
+                text: marker.to_owned(),
                 all_caps: false,
                 small_caps: false,
                 hidden: false,
@@ -10106,6 +10125,8 @@ fn emit_text_segment(
             word_spacing,
             rtl: if ooxml_text::level_is_rtl(bidi_level) {
                 Some(true)
+            } else if field.is_none() && text.chars().any(is_rtl_letter) {
+                Some(false)
             } else {
                 None
             },
@@ -10430,6 +10451,7 @@ fn glyph_run_primitive(
 fn emit_inline_list_marker_glyphs(
     prims: &mut Vec<Primitive>,
     store: &ooxml_text::FontStore,
+    label: &str,
     marker: &ooxml_text::measure::InlineListMarker<f64>,
     fmt: &RunFormattingIn,
     x: f64,
@@ -10453,11 +10475,16 @@ fn emit_inline_list_marker_glyphs(
         return false;
     }
     let levels: Vec<_> = shape.runs.iter().map(|run| run.level).collect();
+    let texts = plain_label_runs(label, shape.runs.iter().map(|run| run.text.as_str()));
     let size_px = f64::from(shape.size_pt * 96.0 / 72.0);
     let mut pen = x;
     let right = x + marker.width;
     for index in ooxml_text::visual_order_for_levels(&levels) {
         let run = &shape.runs[index];
+        let (text, marks) = &texts[index];
+        if text.is_empty() {
+            continue;
+        }
         let glyphs = run
             .glyphs
             .iter()
@@ -10467,7 +10494,10 @@ fn emit_inline_list_marker_glyphs(
                     id: glyph.glyph_id,
                     x: round3(pen + f64::from(glyph.x_offset)),
                     y: round3(baseline - f64::from(glyph.y_offset)),
-                    cluster: glyph.cluster,
+                    cluster: marks
+                        .iter()
+                        .filter(|&&mark| mark < glyph.cluster)
+                        .fold(glyph.cluster, |cluster, _| cluster - MARK_LEN),
                     advance: round3(round3(next.min(right)) - round3(pen.min(right))),
                     logical_order: None,
                     bidi_level: None,
@@ -10480,7 +10510,7 @@ fn emit_inline_list_marker_glyphs(
             store,
             font_id(run.font_id),
             size_px,
-            run.text.clone(),
+            text.clone(),
             glyphs,
             None,
             fmt,
@@ -12396,6 +12426,7 @@ fn plot_chart_from(chart: &ChartIn) -> PlotChart<'_> {
             })
             .collect(),
         axes: chart.axis_list.iter().map(plot_axis_from).collect(),
+        display_blanks_as: None,
         text: PlotChartText {
             chart: plot_text_from(chart.text.as_ref()),
             title: plot_text_from(chart.title_text.as_ref()),
@@ -12548,6 +12579,8 @@ fn plot_series_from<'a>(
         marker: plot_marker_from(series.marker.as_ref()),
         x_values: &series.x_values,
         bubble_sizes: &series.bubble_sizes,
+        not_available_indices: &[],
+        error_indices: &[],
         smooth: series.smooth,
         labels,
         line: None,

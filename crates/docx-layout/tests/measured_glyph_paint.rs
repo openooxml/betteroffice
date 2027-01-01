@@ -2940,3 +2940,73 @@ fn small_capitals_with_a_dashed_outline_stay_with_the_browser() {
         assert_eq!(browser_text(&list).concat(), expected, "{dash}");
     }
 }
+
+fn assert_number_right_of_letters(font: &[u8], letters: &str, number: &str) {
+    let fixture = fixture(font);
+    let label = format!("{letters}{number}");
+    let digit = number.find(|ch: char| ch.is_ascii_digit()).unwrap();
+    let marked = format!("{letters}{}\u{200e}{}", &number[..digit], &number[digit..]);
+    for hanging in [0.0, 72.0] {
+        let built = build(
+            &fixture,
+            json!([text_run("Item", 1)]),
+            json!({
+                "listMarker": label, "listMarkerDrawn": marked,
+                "listMarkerFontFamily": "Face", "listMarkerFontSize": 12,
+                "indent": {"left": hanging, "hanging": hanging}
+            }),
+            FRAG_WIDTH,
+        );
+        let list = painted(&fixture, &built);
+        if hanging > 0.0 {
+            let text = list.pages[0]
+                .primitives
+                .iter()
+                .find_map(|primitive| match primitive {
+                    Primitive::Text(run) if run.attrs.list_marker == Some(true) => Some(run),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(text.text, label);
+            assert_eq!(text.paint_text.as_deref(), Some(&marked));
+            continue;
+        }
+        let runs: Vec<_> = glyph_runs(&list)
+            .into_iter()
+            .filter(|run| run.attrs.list_marker == Some(true))
+            .collect();
+        let texts: Vec<_> = runs.iter().map(|run| run.text.as_str()).collect();
+        assert_eq!(texts.concat(), label);
+        assert_eq!(texts[0], letters);
+        for run in &runs {
+            assert!(!run.glyphs.is_empty());
+            for glyph in &run.glyphs {
+                assert_ne!(glyph.id, 0);
+                assert!(run.text[glyph.cluster as usize..].chars().next().is_some());
+            }
+        }
+        let left_of = |text: &str| {
+            let (from, to) = (label.find(text).unwrap(), label.len());
+            let mut start = 0;
+            runs.iter()
+                .flat_map(|run| {
+                    let offset = start;
+                    start += run.text.len();
+                    run.glyphs.iter().filter(move |glyph| {
+                        (from..to).contains(&(offset + glyph.cluster as usize))
+                    })
+                })
+                .map(|glyph| glyph.x)
+                .fold(f64::INFINITY, f64::min)
+        };
+        let letters_end = right_edge(&runs[..1]);
+        assert!(left_of(&number[digit..]) >= letters_end - 0.01);
+    }
+}
+
+#[test]
+fn a_marked_label_paints_its_number_to_the_right_of_its_letters() {
+    assert_number_right_of_letters(LATIN, "אבג", "1");
+    assert_number_right_of_letters(LATIN, "אבג", " 1.2)");
+    assert_number_right_of_letters(NASKH, "ابج", "12.");
+}

@@ -301,8 +301,9 @@ pub struct CommentWrite {
     pub y_emu: i64,
     pub status: Option<String>,
     pub replies: Vec<CommentWrite>,
-    /// Source slide part and comment ID for a copy.
-    pub source: Option<(String, String)>,
+    /// Source slide part and the comment's place among the comments and replies of that part.
+    /// Without one, a comment of the slide is known by its ID.
+    pub source: Option<(String, usize)>,
 }
 
 impl CommentsWrite {

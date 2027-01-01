@@ -696,6 +696,9 @@ pub struct ParagraphAttrs {
     pub num_pr: Option<ListNumPr>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_marker: Option<String>,
+    /// `list_marker` as layout measures and draws it, where the two differ.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_marker_drawn: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_is_bullet: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

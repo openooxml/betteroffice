@@ -11,40 +11,55 @@ use serde_json::json;
 use xlsx_parse::SheetAxes;
 
 use super::XlsxAgentWorkbook;
+use super::comments::ambiguous;
 use super::proposals::target;
 use crate::attribution::{changed, cut};
 use crate::proposals::AcceptResult;
 use crate::{DocumentToolError, Result};
 
-/// What an accepted proposal did to a cell, for the comment on it.
+/// What the saved file says about a cell.
 #[derive(Clone)]
 pub(super) struct Note {
-    place: Place,
-    holds: Content,
-    /// The number of the structure when the proposal was accepted.
-    structure: i64,
-    author: String,
-    date: String,
-    text: String,
+    /// Of the comment, for good: it never names another one.
+    pub id: String,
+    pub place: Place,
+    pub says: Says,
+    /// The number of the structure when it was made.
+    pub structure: i64,
+    pub author: String,
+    pub date: String,
+    pub text: String,
 }
 
 #[derive(Clone)]
-enum Place {
+pub(super) enum Says {
+    /// What an accepted proposal did to a cell, for as long as the cell holds this.
+    Change(Content),
+    Reply,
+    /// Whether the thread is resolved.
+    Resolved(bool),
+}
+
+#[derive(Clone)]
+pub(super) enum Place {
     /// In the opened file, by the index of its sheet there.
     Opened(usize, CellRef),
     /// In a row, column or sheet made since, for as long as the structure stays the same.
     Made(SheetId, CellRef),
+    /// In a thread of the opened file, wherever that is, by the index of its sheet there and the
+    /// ID of its first comment.
+    Thread(usize, String),
 }
 
 /// Where the cells of the opened file are now.
-struct Places<'a> {
+pub(super) struct Places<'a> {
     origins: &'a [Option<usize>],
     axes: &'a [Option<SheetAxes>],
-    structure: i64,
+    pub structure: i64,
 }
 
 impl<'a> Places<'a> {
-    fn of(book: &'a Workbook) -> Result<Self> {
+    pub(super) fn of(book: &'a Workbook) -> Result<Self> {
         let (origins, axes, structure) = book.opened_places()?;
         Ok(Self {
             origins,
@@ -62,24 +77,38 @@ impl<'a> Places<'a> {
         Some(Place::Opened(origin, cell))
     }
 
+    /// The index in the opened file of the sheet that is `sheet` now.
+    pub(super) fn origin(&self, sheet: SheetId) -> Option<usize> {
+        *self.origins.get(sheet.0 as usize)?
+    }
+
+    fn sheet(&self, origin: usize) -> Option<SheetId> {
+        let index = self.origins.iter().position(|one| *one == Some(origin))?;
+        Some(SheetId(index as u32))
+    }
+
     fn now(&self, note: &Note) -> Option<(SheetId, CellRef)> {
         let (origin, cell) = match note.place {
             Place::Opened(origin, cell) => (origin, cell),
             Place::Made(sheet, cell) => {
                 return (note.structure == self.structure).then_some((sheet, cell));
             }
+            Place::Thread(..) => return None,
         };
-        let index = self.origins.iter().position(|one| *one == Some(origin))?;
-        let axes = self.axes.get(index)?.as_ref()?;
+        let sheet = self.sheet(origin)?;
+        let axes = self.axes.get(sheet.0 as usize)?.as_ref()?;
         let row = axes.rows.current(cell.row)?;
         let cell = CellRef::new(row, axes.cols.current(cell.col)?);
-        Some((SheetId(index as u32), cell))
+        Some((sheet, cell))
     }
 
     /// Whether a cell with `content` still holds what `note` tells of. A new structure rewrites
     /// formulas, and then nothing tells the one of the proposal from another.
     fn stands(&self, note: &Note, content: &Content) -> bool {
-        *content == note.holds && (content.0.is_none() || note.structure == self.structure)
+        let Says::Change(holds) = &note.says else {
+            return true;
+        };
+        content == holds && (content.0.is_none() || note.structure == self.structure)
     }
 }
 
@@ -121,10 +150,11 @@ impl XlsxAgentWorkbook {
             let cell = CellRef::parse_a1(&change.a1).map_err(DocumentToolError::engine)?;
             places.push((sheet, cell));
             notes.push(Note {
+                id: String::new(),
                 place: known
                     .opened(sheet, cell)
                     .unwrap_or(Place::Made(sheet, cell)),
-                holds: content(&self.workbook, sheet, cell),
+                says: Says::Change(content(&self.workbook, sheet, cell)),
                 structure: known.structure,
                 author: proposal.author.clone(),
                 date: date.clone(),
@@ -132,7 +162,7 @@ impl XlsxAgentWorkbook {
             });
         }
         // A file that cannot take the comments is refused before anything changes.
-        commented(&self.workbook, &notes)?;
+        let file = identifier(&[&commented(&self.workbook, &notes)?]);
         let mut result = self.accept(id)?;
         let ranges = places
             .iter()
@@ -146,12 +176,14 @@ impl XlsxAgentWorkbook {
         let told_of = places.into_iter().zip(&proposal.changes).zip(after);
         for (mut note, (((sheet, cell), change), after)) in notes.into_iter().zip(told_of) {
             let holds = content(&self.workbook, sheet, cell);
-            if holds != note.holds {
+            if !matches!(&note.says, Says::Change(before) if *before == holds) {
                 if holds.0.is_some() || matches!(note.place, Place::Made(..)) {
                     fixed.push(change.reference.as_str());
                 }
                 note.text = told(&change.before, after);
-                note.holds = holds;
+                let says = format!("{} {} {holds:?} {}", sheet.0, cell.to_a1(), note.text);
+                note.id = self.new_id(&file, &says);
+                note.says = Says::Change(holds);
                 self.notes.push(note);
             }
         }
@@ -162,14 +194,21 @@ impl XlsxAgentWorkbook {
                 fixed.join(", ")
             ));
         }
+        self.comments = Default::default();
         Ok(result)
     }
 }
 
-/// The notes of a sheet by row and column.
-type Noted<'a> = BTreeMap<(u32, u32), (CellRef, &'a Note)>;
+/// The notes of a sheet, each with its number among all.
+#[derive(Default)]
+struct Noted<'a> {
+    /// By row and column.
+    changes: BTreeMap<(u32, u32), (usize, CellRef, &'a Note)>,
+    /// Each with the ID of its thread.
+    answers: Vec<(usize, &'a str, &'a Note)>,
+}
 
-/// Saves `book` with those of `notes` whose cell still holds what they tell of, one for each cell.
+/// Saves `book` with those of `notes` that still stand, and of the changes of a cell with the last.
 pub(super) fn commented(book: &Workbook, notes: &[Note]) -> Result<Vec<u8>> {
     let bytes = book.save()?;
     if notes.is_empty() {
@@ -177,12 +216,18 @@ pub(super) fn commented(book: &Workbook, notes: &[Note]) -> Result<Vec<u8>> {
     }
     let places = Places::of(book)?;
     let mut sheets: BTreeMap<u32, Noted<'_>> = BTreeMap::new();
-    for note in notes {
-        if let Some((sheet, cell)) = places.now(note)
+    for (number, note) in notes.iter().enumerate() {
+        if let Place::Thread(origin, thread) = &note.place {
+            if let Some(sheet) = places.sheet(*origin) {
+                let held = sheets.entry(sheet.0).or_default();
+                held.answers.push((number, thread, note));
+            }
+        } else if let Some((sheet, cell)) = places.now(note)
             && places.stands(note, &content(book, sheet, cell))
         {
-            let cells = sheets.entry(sheet.0).or_default();
-            cells.insert((cell.row, cell.col), (cell, note));
+            let held = sheets.entry(sheet.0).or_default();
+            let at = (cell.row, cell.col);
+            held.changes.insert(at, (number, cell, note));
         }
     }
     if sheets.is_empty() {
@@ -197,7 +242,6 @@ pub(super) fn commented(book: &Workbook, notes: &[Note]) -> Result<Vec<u8>> {
     .map_err(DocumentToolError::engine)?;
     for (sheet, notes) in sheets {
         let name = &book.model().sheets[sheet as usize].name;
-        let notes: Vec<_> = notes.into_values().collect();
         package.comment(&main, (sheet, name), &notes)?;
     }
     ooxml_opc::rezip_parts_preserving(&package.parts, &bytes).map_err(DocumentToolError::engine)
@@ -256,8 +300,8 @@ const BEHIND: [&str; 9] = [
 /// What Excel writes for versions that know notes only.
 const OLDER: &str = "[Threaded comment]\n\nYour version of Excel allows you to read this threaded comment; however, any edits to it will get removed if the file is opened in a newer version of Excel. Learn more: https://go.microsoft.com/fwlink/?linkid=870924\n\nComment:\n    ";
 
-struct Package {
-    parts: Vec<(String, Vec<u8>)>,
+pub(super) struct Package {
+    pub(super) parts: Vec<(String, Vec<u8>)>,
 }
 
 impl Package {
@@ -289,7 +333,7 @@ impl Package {
         paths.find(|path| !taken(path)).unwrap_or_default()
     }
 
-    fn relations(&self, part: &str) -> Result<RelationshipMap> {
+    pub(super) fn relations(&self, part: &str) -> Result<RelationshipMap> {
         let path = xlsx_parse::relationship_part_of(part);
         let xml = self.text(&path)?.unwrap_or_default();
         parse_relationships(
@@ -321,12 +365,7 @@ impl Package {
         })
     }
 
-    fn comment(
-        &mut self,
-        main: &str,
-        sheet: (u32, &str),
-        notes: &[(CellRef, &Note)],
-    ) -> Result<()> {
+    fn comment(&mut self, main: &str, sheet: (u32, &str), notes: &Noted<'_>) -> Result<()> {
         let part = self.sheet_part(main, sheet.1)?;
         let relations = self.relations(&part)?;
         let related = |kind: &str| {
@@ -334,9 +373,13 @@ impl Package {
             inside(&part, found)
         };
         let (threads, plain) = (related("/threadedComment"), related("/comments"));
-        let open = self.threads(threads.as_deref())?;
+        let opened = self.threads(threads.as_deref())?;
+        let mut open: HashMap<_, _> = (opened.iter())
+            .map(|(cell, id)| (cell.to_a1(), id.clone()))
+            .collect();
         let held = self.noted(plain.as_deref())?;
-        let blocked: Vec<_> = (notes.iter().map(|(cell, _)| cell.to_a1()))
+        let blocked: Vec<_> = (notes.changes.values())
+            .map(|(_, cell, _)| cell.to_a1())
             .filter(|cell| held.contains(cell) && !open.contains_key(cell))
             .collect();
         if !blocked.is_empty() {
@@ -352,44 +395,55 @@ impl Package {
                 )
             });
         }
-        let known = match &threads {
-            Some(path) => self.text(path)?.unwrap_or_default().to_owned(),
-            None => String::new(),
-        };
-        let (mut threaded, mut first) = (String::new(), Vec::new());
-        for &(at, note) in notes {
-            let (cell, person) = (at.to_a1(), self.person(main, &note.author)?);
-            let mut ids = (0..).map(|again: u32| {
-                identifier(&[
-                    &part,
-                    &cell,
-                    &note.author,
-                    &note.date,
-                    &note.text,
-                    &again.to_string(),
-                ])
-            });
-            let id = ids.find(|id| !known.contains(id)).unwrap_or_default();
-            let parent = open.get(&cell);
-            let under = parent.map_or_else(String::new, |id| format!(r#" parentId="{id}""#));
-            threaded += &format!(
-                r#"<threadedComment ref="{cell}" dT="{}" personId="{person}" id="{id}"{under}><text>{}</text></threadedComment>"#,
-                note.date.trim_end_matches('Z'),
-                escaped(&note.text)
-            );
+        let (mut written, mut first, mut resolved) = (Vec::new(), Vec::new(), Vec::new());
+        for &(number, at, note) in notes.changes.values() {
+            let parent = open.get(&at.to_a1()).cloned();
             if parent.is_none() {
-                first.push((at, note, id));
+                open.insert(at.to_a1(), note.id.clone());
+                first.push((at, note));
+            }
+            written.push((at, number, note, parent));
+        }
+        for &(number, thread, note) in &notes.answers {
+            // A thread goes with its cell, and its answers with it.
+            let roots: Vec<_> = opened.iter().filter(|(_, id)| id == thread).collect();
+            let at = match roots[..] {
+                [] => continue,
+                [(at, _)] => *at,
+                _ => {
+                    let cells = roots.iter().map(|(at, _)| (sheet.1, *at));
+                    return Err(ambiguous(thread, cells));
+                }
+            };
+            match note.says {
+                Says::Resolved(done) => resolved.push((thread, done)),
+                _ => written.push((at, number, note, Some(thread.to_owned()))),
             }
         }
-        match &threads {
+        written.sort_by_key(|(at, number, ..)| (at.row, at.col, *number));
+        let mut threaded = String::new();
+        for (at, _, note, parent) in written {
+            let person = self.person(main, &note.author)?;
+            let under = parent.map_or_else(String::new, |id| format!(r#" parentId="{id}""#));
+            threaded += &format!(
+                r#"<threadedComment ref="{}" dT="{}" personId="{person}" id="{}"{under}><text>{}</text></threadedComment>"#,
+                at.to_a1(),
+                note.date.trim_end_matches('Z'),
+                note.id,
+                escaped(&note.text)
+            );
+        }
+        let threads = match threads {
+            _ if threaded.is_empty() => threads,
             Some(path) => {
                 let binds = format!(r#"xmlns="{THREADS}""#);
-                self.append(path, "ThreadedComments", |prefix| match prefix {
+                self.append(&path, "ThreadedComments", |prefix| match prefix {
                     "" => threaded,
                     _ => {
                         threaded.replace("<threadedComment ", &format!("<threadedComment {binds} "))
                     }
                 })?;
+                Some(path)
             }
             None => {
                 let path = self.free("xl/threadedComments/threadedComment", ".xml");
@@ -398,6 +452,12 @@ impl Package {
                 self.set(&path, format!("{DECLARATION}{xml}"));
                 self.declare(&path, "application/vnd.ms-excel.threadedcomments+xml")?;
                 self.relate(&part, &format!("{THREADED}/threadedComment"), &path)?;
+                Some(path)
+            }
+        };
+        if let Some(path) = threads {
+            for (thread, done) in resolved {
+                self.mark(&path, thread, done)?;
             }
         }
         if first.is_empty() {
@@ -407,7 +467,29 @@ impl Package {
         self.shapes(&part, sheet.0, &first)
     }
 
-    fn sheet_part(&self, main: &str, name: &str) -> Result<String> {
+    /// Sets the thread that the comment `id` starts to resolved or open.
+    fn mark(&mut self, path: &str, id: &str, done: bool) -> Result<()> {
+        let root = self.root(path)?;
+        let index = root.child_elements().position(|one| {
+            one.local_name() == "threadedComment" && one.attribute(None, "id") == Some(id)
+        });
+        let xml = self.text(path)?.unwrap_or_default();
+        let whole = index.and_then(|index| {
+            let span = element_span(xml, &[index as u32])?;
+            let end = span.start + tag_end(&xml[span.clone()])?;
+            let mut tag = without(&xml[span.start..end], "done")?;
+            if done {
+                let at = tag.trim_end_matches('/').trim_end().len();
+                tag.insert_str(at, r#" done="1""#);
+            }
+            Some([&xml[..span.start], &tag, &xml[end..]].concat())
+        });
+        let whole = whole.ok_or_else(|| unreadable(path))?;
+        self.set(path, whole);
+        Ok(())
+    }
+
+    pub(super) fn sheet_part(&self, main: &str, name: &str) -> Result<String> {
         let book = self.root(main)?;
         let sheets = book.child_by_local_name("sheets");
         let sheet = sheets
@@ -420,7 +502,7 @@ impl Package {
         target.ok_or_else(|| unreadable(main))
     }
 
-    fn root(&self, path: &str) -> Result<XmlElement> {
+    pub(super) fn root(&self, path: &str) -> Result<XmlElement> {
         let xml = self.text(path)?.ok_or_else(|| unreadable(path))?;
         let parsed = parse_xml(
             xml.as_bytes(),
@@ -436,17 +518,17 @@ impl Package {
     }
 
     /// The cells with a thread, each with the id of its first comment.
-    fn threads(&self, path: Option<&str>) -> Result<HashMap<String, String>> {
+    fn threads(&self, path: Option<&str>) -> Result<Vec<(CellRef, String)>> {
         let Some(path) = path else {
-            return Ok(HashMap::new());
+            return Ok(Vec::new());
         };
         let root = self.root(path)?;
         let comments = root.children_by_local_name("threadedComment");
         Ok(comments
             .filter(|comment| comment.attribute(None, "parentId").is_none())
             .filter_map(|comment| {
-                let text = |name| comment.attribute(None, name).map(str::to_owned);
-                Some((text("ref")?, text("id")?))
+                let cell = CellRef::parse_a1(comment.attribute(None, "ref")?).ok()?;
+                Some((cell, comment.attribute(None, "id")?.to_owned()))
             })
             .collect())
     }
@@ -466,9 +548,9 @@ impl Package {
             .collect())
     }
 
-    /// The id of `author` among the people of the workbook, who are added to them.
+    /// The id of `author` among the people of the workbook, who is added to them if nobody has
+    /// that name. A name alone does not make somebody the owner of an account.
     fn person(&mut self, main: &str, author: &str) -> Result<String> {
-        let id = identifier(&["person", author]);
         let relations = self.relations(main)?;
         let people = (relations.values()).find(|one| one.relationship_type.ends_with("/person"));
         let path = match people.and_then(|people| inside(main, people)) {
@@ -484,14 +566,27 @@ impl Package {
                 path
             }
         };
-        if !self.text(&path)?.unwrap_or_default().contains(&id) {
-            let name = escaped(author);
-            self.append(&path, "personList", |prefix| {
-                format!(
-                    r#"<{prefix}person displayName="{name}" id="{id}" userId="{name}" providerId="None"/>"#
-                )
-            })?;
+        let root = self.root(&path)?;
+        let people = || root.children_by_local_name("person");
+        let known = people().find(|person| {
+            let named = person.attribute(None, "displayName") == Some(author);
+            named && person.attribute(None, "providerId").unwrap_or("None") == "None"
+        });
+        let known = known.and_then(|person| person.attribute(None, "id").map(str::to_owned));
+        if let Some(known) = known {
+            return Ok(known);
         }
+        let others = (2..).map(|number: u32| identifier(&["person", author, &number.to_string()]));
+        let mut free = std::iter::once(identifier(&["person", author])).chain(others);
+        let taken =
+            |id: &String| people().any(|one| one.attribute(None, "id") == Some(id.as_str()));
+        let id = free.find(|id| !taken(id)).unwrap_or_default();
+        let name = escaped(author);
+        self.append(&path, "personList", |prefix| {
+            format!(
+                r#"<{prefix}person displayName="{name}" id="{id}" userId="{name}" providerId="None"/>"#
+            )
+        })?;
         Ok(id)
     }
 
@@ -500,7 +595,7 @@ impl Package {
         &mut self,
         part: &str,
         path: Option<String>,
-        first: &[(CellRef, &Note, String)],
+        first: &[(CellRef, &Note)],
     ) -> Result<()> {
         let path = match path {
             Some(path) => path,
@@ -526,15 +621,16 @@ impl Package {
         let before = authors.map_or(0, |list| list.child_elements().count());
         self.append(&path, "authors", |p| {
             (first.iter())
-                .map(|(.., id)| format!("<{p}author>tc={id}</{p}author>"))
+                .map(|(_, note)| format!("<{p}author>tc={}</{p}author>", note.id))
                 .collect()
         })?;
         self.append(&path, "commentList", |p| {
-            let comment = |(index, (cell, note, id)): (usize, &(CellRef, &Note, String))| {
+            let comment = |(index, (cell, note)): (usize, &(CellRef, &Note))| {
                 format!(
-                    r#"<{p}comment ref="{}" authorId="{}" shapeId="0"{binds} xr:uid="{id}"><{p}text><{p}t xml:space="preserve">{OLDER}{}</{p}t></{p}text></{p}comment>"#,
+                    r#"<{p}comment ref="{}" authorId="{}" shapeId="0"{binds} xr:uid="{}"><{p}text><{p}t xml:space="preserve">{OLDER}{}</{p}t></{p}text></{p}comment>"#,
                     cell.to_a1(),
                     before + index,
+                    note.id,
                     escaped(&note.text)
                 )
             };
@@ -543,7 +639,7 @@ impl Package {
     }
 
     /// The boxes of the notes, without which Excel does not show them.
-    fn shapes(&mut self, part: &str, sheet: u32, first: &[(CellRef, &Note, String)]) -> Result<()> {
+    fn shapes(&mut self, part: &str, sheet: u32, first: &[(CellRef, &Note)]) -> Result<()> {
         let xml = self.text(part)?.ok_or_else(|| unreadable(part))?;
         let place = behind_cells(xml).ok_or_else(|| unreadable(part))?;
         let path = match place {
@@ -611,11 +707,14 @@ impl Package {
     }
 }
 
-fn unreadable(part: &str) -> DocumentToolError {
-    DocumentToolError::engine(format!("{part} cannot take a comment"))
+pub(super) fn unreadable(part: &str) -> DocumentToolError {
+    DocumentToolError::engine(format!("{part} cannot be read or take a comment"))
 }
 
-fn inside(part: &str, relation: &docx_parse::relationships::Relationship) -> Option<String> {
+pub(super) fn inside(
+    part: &str,
+    relation: &docx_parse::relationships::Relationship,
+) -> Option<String> {
     match resolve_relationship_target(part, relation) {
         Ok(RelationshipTarget::Internal(path)) => Some(path),
         _ => None,
@@ -703,10 +802,45 @@ fn escaped(text: &str) -> String {
     whole
 }
 
+/// Where the first tag of `element` ends, before its `>`.
+fn tag_end(element: &str) -> Option<usize> {
+    let mut quote = None;
+    let end = element.char_indices().find(|(_, c)| {
+        match quote {
+            Some(open) if open == *c => quote = None,
+            None if matches!(c, '"' | '\'') => quote = Some(*c),
+            None if *c == '>' => return true,
+            _ => {}
+        }
+        false
+    });
+    end.map(|(at, _)| at)
+}
+
+/// `tag` without its attribute `name`, and whole if it has none.
+fn without(tag: &str, name: &str) -> Option<String> {
+    let blank = |c: char| c.is_ascii_whitespace();
+    let mut at = tag.find(blank).unwrap_or(tag.len());
+    loop {
+        let rest = tag[at..].trim_start_matches(blank);
+        if rest.is_empty() || rest == "/" {
+            return Some(tag.to_owned());
+        }
+        let (key, value) = rest.split_once('=')?;
+        let value = value.trim_start_matches(blank);
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let end = tag.len() - value.len() + value[1..].find(quote)? + 2;
+        if key.trim_end_matches(blank) == name {
+            return Some([&tag[..at], &tag[end..]].concat());
+        }
+        at = end;
+    }
+}
+
 /// A GUID that says nothing but which `parts` it was made from, so equal files stay equal.
-fn identifier(parts: &[&str]) -> String {
+pub(super) fn identifier<T: AsRef<[u8]> + ?Sized>(parts: &[&T]) -> String {
     let mut hash = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128;
-    for byte in parts.iter().flat_map(|part| part.bytes().chain([0xff])) {
+    for byte in (parts.iter()).flat_map(|part| part.as_ref().iter().copied().chain([0xff])) {
         hash = (hash ^ u128::from(byte)).wrapping_mul((1 << 88) + 0x13b);
     }
     let text = format!("{hash:032X}");

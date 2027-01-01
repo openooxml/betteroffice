@@ -9,6 +9,8 @@ This package is not published yet. Use it from this repository's workspace.
 
 Peer dependencies: `react` and `react-dom` 18 or 19.
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 ## Usage
 
 ```tsx

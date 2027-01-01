@@ -176,6 +176,16 @@ impl From<EngineError> for JsValue {
                 );
                 value.into()
             }
+            EngineErrorKind::LockedContent => {
+                let value = js_sys::Error::new(&error.message);
+                value.set_name("LockedContentError");
+                let _ = js_sys::Reflect::set(
+                    &value,
+                    &JsValue::from_str("code"),
+                    &JsValue::from_str("locked-target"),
+                );
+                value.into()
+            }
         }
     }
 }
@@ -2936,6 +2946,11 @@ impl EditSession {
     /// Whether the document has a story with this id.
     pub fn has_story(&self, story: &str) -> bool {
         self.core.has_story(story)
+    }
+
+    /// Whether the nearest content control around the contents of `story` locks them. @internal
+    pub fn content_locked(&self, story: &str) -> bool {
+        self.core.content_locked(story)
     }
 
     /// `{"revision","stories":[…]}`: the current story revision and the sorted

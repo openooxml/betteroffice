@@ -1247,6 +1247,115 @@ test('a fit names the lock of a table that is not laid out yet', async () => {
   }
 }, TIMEOUT);
 
+test('Tab adds no row to a table whose content control locks its contents and still moves between its cells', async () => {
+  for (const [lock, status] of [['contentLocked', 'refused'], ['sdtContentLocked', 'refused'], ['sdtLocked', 'applied']] as const) {
+    const held = `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>` +
+      `${table([cell('A') + cell('B'), cell('C') + cell('D')])}</w:sdtContent></w:sdt>`;
+    const arm = await inCell('C', paragraph('Before') + held + paragraph('After'));
+    const tab = () => execute(arm, tableCommand(arm, 'navigateCell', { direction: 'forward', extend: false, createLastRow: true }));
+    const moved = tab();
+    expect(moved.selection?.focus.story).toBe(cellStory(arm, 'D'));
+    const vector = arm.engine.encodeStateVector();
+    const result = tab();
+    expect([lock, result.status]).toEqual([lock, status]);
+    const story = cellStory(arm, 'A');
+    expect(payload(arm, story.slice(0, story.lastIndexOf(':t')))!.rows).toHaveLength(status === 'refused' ? 2 : 3);
+    if (status === 'refused') {
+      expect(result).toMatchObject({ reason: 'locked-target' });
+      expect(arm.engine.encodeStateVector()).toEqual(vector);
+    }
+  }
+}, TIMEOUT);
+
+const W15 = 'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"';
+const sdt = (properties: string, content: string) => `<w:sdt><w:sdtPr>${properties}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+const LOCKED = '<w:lock w:val="contentLocked"/>';
+/** A locked area with a table of its own, and an open field in it with another one. */
+const LOCKED_AREAS: Record<string, (own: string, field: string) => string> = {
+  control: (own, field) => sdt(`<w:id w:val="9"/>${LOCKED}`, own + field),
+  group: (own, field) => sdt(`<w:id w:val="9"/>${LOCKED}<w:group/>`, own + field),
+  section: (own, field) => sdt(`<w:id w:val="9"/>${LOCKED}<w15:repeatingSection ${W15}/>`, sdt(`<w:id w:val="10"/><w15:repeatingSectionItem ${W15}/>`, own + field)),
+};
+
+test('an open field in a locked area can be edited, and what stands beside it cannot', async () => {
+  for (const [area, xml] of Object.entries(LOCKED_AREAS)) for (const lock of ['', '<w:lock w:val="sdtLocked"/>']) {
+    const own = paragraph('Beside') + table([cell('A') + cell('B')]) + paragraph('Behind');
+    const field = sdt(`<w:id w:val="11"/>${lock}`, paragraph('Open') + table([cell('C') + cell('D')]) + paragraph('End'));
+    const bodyXml = paragraph('Before') + xml(own, field) + paragraph('After');
+    for (const [text, open] of [['B', false], ['D', true]] as const) {
+      const status = open ? 'applied' : 'refused';
+      for (const [kind, values] of [['insertTableRow', { side: 'below' }], ['setTableProperties', { op: 'patch', patch: { justification: 'center' } }],
+        ['navigateCell', { direction: 'forward', extend: false, createLastRow: true }]] as const) {
+        const arm = await inCell(text, bodyXml);
+        const result = execute(arm, tableCommand(arm, kind, values));
+        expect([area, lock, text, kind, result.status, 'reason' in result ? result.reason : undefined])
+          .toEqual([area, lock, text, kind, status, open ? undefined : 'locked-target']);
+      }
+    }
+    const arm = await openCommandEngine([], { bodyXml });
+    const at = (text: string) => {
+      const story = arm.engine.geometryReader.storyIds().find((id) => arm.engine.paragraphs(id).some((entry) => entry.text === text))!;
+      return { story, paraId: arm.engine.paragraphs(story).find((entry) => entry.text === text)!.paraId };
+    };
+    for (const [text, open] of [['Beside', false], ['B', false], ['Open', true], ['D', true]] as const) {
+      expect([area, lock, text, arm.engine.contentLocked(at(text).story)]).toEqual([area, lock, text, !open]);
+    }
+    closeCommandEngines();
+  }
+}, TIMEOUT * 3);
+
+/** What the saved file says after a command, by its payloads in `EVERY_TABLE_COMMAND`. */
+const WRITTEN: Partial<Record<TableCommandIntent['kind'], string[]>> = {
+  mergeTableCells: ['<w:gridSpan w:val="2"'], setTableCellShading: ['w:fill="FF0000"'], setTableBorders: ['w:color="FF0000"'],
+  setTableProperties: ['<w:jc w:val="center"', 'w:val="567"', '<w:textDirection w:val="btLr"'], setTableHeaderRows: ['<w:tblHeader'],
+};
+
+test('a table changed in an open field of a locked area is saved and opens again the same', async () => {
+  const cells = (arm: Arm, story: string) => payload(arm, story)?.rows.map((row) => row.cells.length);
+  for (const [area, xml] of Object.entries(LOCKED_AREAS)) {
+    const field = sdt('<w:id w:val="11"/>', paragraph('Open') + table([cell('A') + cell('B'), cell('C') + cell('D')]) + paragraph('End'));
+    const bodyXml = paragraph('Before') + xml(paragraph('Beside'), field) + paragraph('After');
+    for (const [kind, payloads] of Object.entries(EVERY_TABLE_COMMAND)) for (const [index, values] of payloads.entries()) {
+      const arm = await inCell('A', bodyXml);
+      const held = cellStory(arm, 'A').replace(/:t\d+:r\d+c\d+$/, '');
+      if (kind === 'mergeTableCells') execute(arm, tableCommand(arm, 'selectTableCells', { target: 'row' }));
+      expect([area, kind, execute(arm, tableCommand(arm, kind, values)).status]).toEqual([area, kind, 'applied']);
+      const saved = new Uint8Array(await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false }));
+      const reopened = await openCommandEngine([], { bytes: saved });
+      expect([area, kind, cells(reopened, held)]).toEqual([area, kind, cells(arm, held)]);
+      const written = WRITTEN[kind as TableCommandIntent['kind']]?.[index];
+      if (written) expect(new TextDecoder().decode(unzipContainer(saved)['word/document.xml'])).toContain(written);
+      expect(reopened.engine.contentLocked(held)).toBe(false);
+      expect(reopened.engine.contentLocked(held.slice(0, held.lastIndexOf(':')))).toBe(true);
+      closeCommandEngines();
+    }
+  }
+}, TIMEOUT * 6);
+
+test('Tab adds no row in a locked control that was moved into another one and the next command works', async () => {
+  const control = (id: number, lock: string, content: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${lock}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const arm = await openCommandEngine([], { bodyXml: paragraph('Before') +
+    control(9, '<w:lock w:val="contentLocked"/>', table([cell('A') + cell('B')])) + control(10, '', paragraph('Holder')) + paragraph('After') });
+  const held = arm.engine.storySegments('body').find((segment) => segment.kind === 'embed' && segment.payload.story === 'body:sdt0');
+  if (held?.kind !== 'embed') throw new Error('Control missing');
+  // Its story keeps the name of the first place.
+  arm.engine.applyRawOps('body:sdt1', [{ op: 'insertEmbed', index: 0, kind: 'blockSdt', payload: held.payload }]);
+  arm.engine.applyRawOps('body', [{ op: 'delete', index: 'Before'.length + 1, len: 1 }]);
+  await inCellOn(arm, 'B');
+  const vector = arm.engine.encodeStateVector();
+  const tab = (direction: 'forward' | 'backward') => execute(arm, tableCommand(arm, 'navigateCell', { direction, extend: false, createLastRow: true }));
+  expect(tab('forward')).toMatchObject({ status: 'refused', reason: 'locked-target' });
+  expect(tab('backward').selection?.focus.story).toBe(cellStory(arm, 'A'));
+  execute(arm, tableCommand(arm, 'selectTableCells', { target: 'row' }));
+  const selected = arm.engine.cellSelection();
+  expect(selected).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 1 } });
+  for (const [kind, side] of [['insertTableRow', 'below'], ['insertTableColumn', 'right']] as const) {
+    expect(execute(arm, tableCommand(arm, kind, { side }))).toMatchObject({ status: 'refused', reason: 'locked-target' });
+    expect(arm.engine.cellSelection()).toEqual(selected);
+  }
+  expect(arm.engine.encodeStateVector()).toEqual(vector);
+}, TIMEOUT);
+
 test('no table command changes a table whose content control locks its contents', async () => {
   const held = (lock: string) => paragraph('Before') + `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>` +
     `${table([cell('A') + cell('B'), cell('C') + cell('D')])}</w:sdtContent></w:sdt>${paragraph('After')}`;

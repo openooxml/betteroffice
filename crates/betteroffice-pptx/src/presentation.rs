@@ -1131,6 +1131,13 @@ impl Presentation {
         Ok(self.session.set_comment_flavor(context, flavor)?)
     }
 
+    /// The comment that each copied one was made from, by their IDs. For betteroffice-agents, no
+    /// promise.
+    #[doc(hidden)]
+    pub fn comment_origins(&self) -> Result<std::collections::HashMap<String, String>> {
+        Ok(self.session.comment_origins()?)
+    }
+
     pub fn comments(&self) -> Result<Vec<CommentSnapshot>> {
         Ok(self.session.comments()?)
     }

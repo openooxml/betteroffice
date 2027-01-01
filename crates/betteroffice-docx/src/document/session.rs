@@ -519,7 +519,7 @@ impl Document {
     /// | lies beside a hyperlink or bookmark in a document with a permission range, or in a paragraph with a tracked change | `Unsupported::Paragraph` |
     /// | holds a field or content control | `EditFailureCode::Unsupported`, which names it |
     /// | overlaps the tracked change of another author | `EditFailureCode::TrackedRevisionConflict` |
-    /// | lies in a paragraph with a comment | `Unsupported::Comments` |
+    /// | lies in a document with a comment on some text | `Unsupported::Comments` |
     pub fn apply_edits(
         &mut self,
         request: &EditRequest,

@@ -706,6 +706,12 @@ fn map_error(env: Env, error: EngineError) -> Error {
                 exception.set_named_property("code", "cell-has-no-story")?;
                 env.throw(exception)
             }
+            EngineErrorKind::LockedContent => {
+                let mut exception = env.create_error(Error::from_reason(error.message.clone()))?;
+                exception.set_named_property("name", "LockedContentError")?;
+                exception.set_named_property("code", "locked-target")?;
+                env.throw(exception)
+            }
         }
     })();
     match result {
@@ -2676,6 +2682,12 @@ impl EditSession {
     pub fn has_story(&self, env: Env, story: String) -> Result<bool> {
         let _call = EngineCall::new(env);
         Ok(self.document(env)?.has_story(&story))
+    }
+
+    #[napi(catch_unwind, js_name = "content_locked")]
+    pub fn content_locked(&self, env: Env, story: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        Ok(self.document(env)?.content_locked(&story))
     }
 
     #[napi(catch_unwind, js_name = "header_footer_aliases_json")]

@@ -1,4 +1,6 @@
 use super::*;
+use skrifa::MetadataProvider;
+use skrifa::instance::{LocationRef, Size};
 use xlsx_render::{
     GeometryPathCommand, GridMeta, HyperlinkRegion, ImageCrop, PathStroke, PatternType,
 };
@@ -18,6 +20,7 @@ fn frame(commands: Vec<DrawCmd>) -> DisplayList {
         grid: GridMeta::default(),
         hyperlinks: Vec::new(),
         charts: Vec::new(),
+        pictures: Vec::new(),
         truncated: false,
     }
 }
@@ -225,8 +228,10 @@ fn right_aligned_pdf_glyphs_repaint_the_png_exactly() {
     paint.set_color(tiny_skia::Color::BLACK);
     paint.anti_alias = true;
     let data = &doc.fonts[run.font.0 as usize].data;
-    let font = rustybuzz::Face::from_slice(data, 0).unwrap();
-    let scale = run.size / font.units_per_em() as f32;
+    let metrics = skrifa::FontRef::new(data)
+        .unwrap()
+        .metrics(Size::unscaled(), LocationRef::default());
+    let scale = run.size / f32::from(metrics.units_per_em);
     crate::font::with_embedded(|face| {
         let mut cache = face.cache.borrow_mut();
         for (glyph, ch) in run.glyphs.iter().zip(run.text.chars()) {

@@ -6,6 +6,7 @@ import { createCommandSvgDecoder } from './commandSvgDecoding';
 import { isHostMessage, transferable, type TransferResult } from '../../../../shared/office-session/protocol';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
 import type { MethodHandlers } from '../../../../shared/office-session/types';
+import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { compileSessionWasm } from '../../../../shared/office-session/wasm';
 import { MAX_TIFF_BYTES, isTiff } from '../../../../shared/media';
 import type { PptxFontFace, SlideDisplayList } from '../types';
@@ -56,8 +57,9 @@ export async function initializePresentationEditorWasm(source?: ArrayBuffer | We
     await initWasm(source);
     return undefined;
   }
-  const module = source instanceof WebAssembly.Module ? source : source === undefined
-    ? await compileSessionWasm(wasmAssetUrl()) : await WebAssembly.compile(source);
+  const module = source instanceof WebAssembly.Module ? source : await (source === undefined
+    ? compileSessionWasm(wasmAssetUrl()) : WebAssembly.compile(source)
+  ).catch((error: unknown) => { throw engineStartError(error); });
   await initWasm(module);
   return module;
 }

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use docx_layout::label_mark::mark_label;
 use docx_layout::types::{
     AxisPosition, BlockId, BoxEdges, FieldRun, ImageRunPosition, LineBreakRun, ParagraphAttrs,
     ParagraphBlock, Run, RunFormatting, ShapeBlock, TabRun, TextRun,
@@ -752,7 +753,7 @@ fn shape_paragraph(
             formatting.hidden != Some(true)
         }
     });
-    ParagraphBlock {
+    let mut block = ParagraphBlock {
         sdt_groups: None,
         id: BlockId::Str(block_id),
         para_id: string(paragraph, "paraId"),
@@ -760,7 +761,9 @@ fn shape_paragraph(
         attrs: Some(attrs),
         pm_start: None,
         pm_end: None,
-    }
+    };
+    mark_label(&mut block);
+    block
 }
 
 fn shape_content_runs(

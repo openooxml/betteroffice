@@ -283,8 +283,8 @@ the same names, with the same arguments. Formulas that depend on moved cells
 are rewritten and recalculated. A collaborative workbook accepts freeze panes,
 merges, single-range hyperlinks, single defined names, added and removed
 conditional formats, filters and sheets added at the end, and refuses the other
-structural ops (row and column inserts and deletes, data validations, other
-sheet changes and charts) with
+structural ops (row and column inserts and deletes, data validations, sheet
+pictures, other sheet changes and charts) with
 `CollaborativeStructureError`. `undo` raises it too when undoing an added sheet
 would remove another collaborator's edits. An op the engine refuses raises
 `OperationError`; both carry the message TypeScript throws.
@@ -345,6 +345,7 @@ editing.
 | `wb.apply_ops(ops)` | raw structural ops as one undo step |
 | `wb.move_range(...)` / `set_hyperlink` / `remove_hyperlink` | move cells, link or unlink a range |
 | `wb.edit_charts(edits)` / `move_chart(...)` | retitle or repoint charts, slide a chart frame |
+| `wb.apply_ops(ops)` with `AddPictureOp`, `SetPictureAnchorOp` or `RemovePictureOp` | insert a base64-encoded PNG or JPEG, move, resize or remove a picture on a sheet |
 | `wb.capture_format(sheet, range)` / `apply_format(...)` | copy formats between ranges |
 | `wb.diff(sv)` / `apply_update(u)` / `state_vector()` / `state_as_update()` | exchange Yrs updates |
 | `wb.client_id` / `wb.is_collaborative` | which kind of workbook you are holding |

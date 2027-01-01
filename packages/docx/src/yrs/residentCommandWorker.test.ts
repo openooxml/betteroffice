@@ -4197,6 +4197,43 @@ test('a cell holding only a block control has a working object handle', async ()
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('worker refuses to drag the borders of a table in a locked content control and takes the next command', async () => {
+  const bodyXml = THREE_COLUMNS.replace('<w:tbl>', '<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:tbl>') +
+    '<w:p><w:r><w:t>Held</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>';
+  const { client, engine, initial } = await openWorker({ bodyXml });
+  try {
+    const cell = initial.frame.payload.geometry!.objects.find(object => object.kind === 'cell')!;
+    const held = JSON.stringify(engine.tablePayload('body:sdt0', 0));
+    for (const [index, drag] of [{ columnEdge: 1, deltaTwips: 600 }, { paintedRowTwips: 300, rowDeltaTwips: 450 }].entries()) {
+      const refused = await client.edit(intent(index + 1, 0, 'resizeObject', {
+        handle: cell.handle, expectVersion: initial.frame.payload.documentVersion!, ...drag,
+      }));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'locked-target' });
+    }
+    expect(JSON.stringify(engine.tablePayload('body:sdt0', 0))).toBe(held);
+    const at = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 };
+    expect((await client.edit(intent(3, 0, 'select', { selection: { anchor: at, focus: at } }))).outcomes[0]?.status).toBe('noop');
+    expect((await client.edit(intent(4, 0, 'insertText', { text: 'x' }))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs('body')[0]?.text).toBe('xSeed');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test('worker drags the borders of a table in an open field of a locked content control', async () => {
+  const control = (properties: string, content: string) => `<w:sdt><w:sdtPr>${properties}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
+  const [seed, held] = [THREE_COLUMNS.slice(0, THREE_COLUMNS.indexOf('<w:tbl>')), THREE_COLUMNS.slice(THREE_COLUMNS.indexOf('<w:tbl>'))];
+  const end = '<w:p><w:r><w:t>End</w:t></w:r></w:p>';
+  const { client, engine, initial } = await openWorker({ bodyXml: seed +
+    control('<w:id w:val="9"/><w:lock w:val="contentLocked"/>', control('<w:id w:val="10"/>', held + end) + end) + end });
+  try {
+    const cell = initial.frame.payload.geometry!.objects.find(object => object.kind === 'cell')!;
+    const dragged = await client.edit(intent(1, 0, 'resizeObject', {
+      handle: cell.handle, expectVersion: initial.frame.payload.documentVersion!, columnEdge: 1, deltaTwips: 600,
+    }));
+    expect(dragged.outcomes[0]?.status).toBe('applied');
+    expect(engine.tablePayload('body:sdt0:sdt0', 0)).toHaveProperty('grid', [2040, 840, 1440]);
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker row border drags set an at-least height in one undo step and never start below the stored height', async () => {
   const { client, engine, initial } = await openWorker({ bodyXml: THREE_COLUMNS });
   try {

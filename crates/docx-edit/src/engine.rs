@@ -9445,7 +9445,12 @@ impl EngineSession {
         for watermark in regions.header_watermarks.values() {
             collector.collect_watermark(watermark);
         }
-        let requirements = collector.finish();
+        let requirements = collector.finish_with_alternates(
+            self.doc
+                .source_metadata()
+                .as_deref()
+                .map(crate::seed::SourceMetadata::font_alternates),
+        );
         let preview_superset_safe = stable_markers
             && requirements
                 .values()
@@ -23441,6 +23446,46 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
+    fn typing_that_turns_a_list_item_moves_the_mark_of_its_label() {
+        let item = local_patch_list_paragraph(
+            "10000001",
+            1,
+            0,
+            "",
+            "<w:r><w:rPr><w:rtl/></w:rPr><w:t>1a</w:t></w:r>",
+        );
+        let bytes = lowering_fixture::Package::new(&item)
+            .numbering(&local_patch_numbering("decimal", "א%1 1"))
+            .bytes();
+        for enabled in [false, true] {
+            docx_layout::clear_measure_fonts();
+            let (engine, request) = local_patch_laid_out(&bytes, 9611, enabled);
+            let label = || {
+                let render = engine.render.borrow();
+                let LayoutBlock::Paragraph(paragraph) =
+                    render.stories["body"].blocks.shared()[0].as_ref()
+                else {
+                    panic!("expected a paragraph");
+                };
+                let attrs = paragraph.attrs.as_ref().unwrap();
+                assert_eq!(attrs.list_marker.as_deref(), Some("א1 1"));
+                attrs.list_marker_drawn.clone()
+            };
+            let marked = Some("א\u{200e}1 1".to_owned());
+            assert_eq!(label(), marked);
+            for (edit, patched, expected) in [
+                ((2, 2, Some("b")), true, &marked),
+                ((1, 1, Some("ב")), false, &None),
+                ((2, 2, Some("ג")), true, &None),
+                ((1, 3, None), false, &marked),
+            ] {
+                local_patch_step(&engine, &request, "body", edit, patched);
+                assert_eq!(&label(), expected, "{edit:?} enabled={enabled}");
+            }
+        }
+    }
+
+    #[test]
     fn resident_plain_text_patch_matches_cold_full() {
         for enabled in [false, true] {
             resident_plain_text_patch_matches_cold_full_in(enabled);
@@ -31673,6 +31718,59 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         assert!(requirements[0].get("blocks").is_none());
         assert_eq!(engine.stats().layout_epoch, 0);
         assert_eq!(engine.stats().retained_measured_blocks, 0);
+    }
+
+    #[test]
+    fn region_font_preflight_names_alternates_without_asking_for_them() {
+        let run = |family: &str| {
+            format!(
+                r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}"/></w:rPr><w:t>Silver</w:t></w:r></w:p>"#
+            )
+        };
+        let font_table = format!(
+            r#"<w:fonts {}><w:font w:name="Garden"><w:altName w:val="Orchard, Willow"/></w:font></w:fonts>"#,
+            lowering_fixture::NS
+        );
+        let bytes = lowering_fixture::Package::new(&(run("Garden") + &run("Aptos Narrow")))
+            .part(
+                "fontTable.xml",
+                "rIdFonts",
+                "fontTable",
+                "fontTable",
+                &font_table,
+            )
+            .bytes();
+        let engine = EngineSession::new(1372);
+        crate::seed::seed_stories(engine.doc(), &bytes).unwrap();
+        let requirements: Vec<serde_json::Value> = serde_json::from_str(
+            &engine
+                .layout_font_requirements_json(r#"{"bodyStory":"body","renderEnv":{}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let named: Vec<_> = requirements
+            .iter()
+            .filter(|requirement| requirement["family"] != "Calibri")
+            .map(|requirement| {
+                json!([
+                    requirement["key"],
+                    requirement["alternates"],
+                    requirement["exactAlternates"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                json!(["aptos narrow|0|0", ["Calibri"], true]),
+                json!(["garden|0|0", ["Orchard", "Willow"], null]),
+            ]
+        );
+        assert!(
+            requirements
+                .iter()
+                .all(|requirement| requirement["family"] != "Orchard")
+        );
     }
 
     #[test]

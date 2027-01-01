@@ -167,6 +167,11 @@ pub struct Paragraph {
     /// source ordinals.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_ordinal: Option<u32>,
+    /// Which fields of the opened file its fields are, set by a session's save for a line it writes
+    /// anew.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_origins: Option<crate::serializer::FieldOrigins>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_id: Option<String>,
     /// Attributes the model does not type, kept in authored form so a save
@@ -344,6 +349,7 @@ pub(crate) fn parse_paragraph_with_story_context(
         source_ordinal: element
             .paragraph_ordinal
             .filter(|_| budget.records_source_ordinals()),
+        field_origins: None,
         text_id: paragraph_text_id(element, ids),
         formatting: None,
         property_changes: None,
@@ -1911,6 +1917,32 @@ fn single_text_box_drawing(branch: &XmlElement) -> Option<&XmlElement> {
     let drawing = drawings.next()?;
     (drawings.next().is_none() && drawing.local_name() == "drawing" && is_text_box_drawing(drawing))
         .then_some(drawing)
+}
+
+/// The text box drawing of an `mc:AlternateContent` that gives the model nothing else: one
+/// `mc:Choice` with only that drawing, and a `mc:Fallback` the parser takes nothing from.
+pub(crate) fn wrapped_text_box<'a>(
+    wrapper: &'a XmlElement,
+    budget: &mut ParseBudget<'_>,
+) -> Option<&'a XmlElement> {
+    let mut branches = wrapper.child_elements();
+    let choice = branches
+        .next()
+        .filter(|branch| branch.local_name() == "Choice")?;
+    if branches
+        .next()
+        .is_some_and(|branch| branch.local_name() != "Fallback")
+        || branches.next().is_some()
+        || choice.child_elements().count() != 1
+    {
+        return None;
+    }
+    let drawing = single_text_box_drawing(choice)?;
+    matches!(
+        parse_alternate_content_branch(wrapper, None, budget, None, false),
+        Ok(None)
+    )
+    .then_some(drawing)
 }
 
 fn contains_drawing_owned_content(element: &XmlElement) -> bool {

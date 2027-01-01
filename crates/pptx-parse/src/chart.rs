@@ -86,20 +86,63 @@ impl ChartXml for ChartElement<'_> {
 /// Parse a `c:chartSpace` root, resolving its colours through `theme`.
 pub(crate) fn parse_chart_part(root: &XmlElement, theme: &Theme) -> Option<ChartSpace> {
     let mut budget = MAX_CHART_ELEMENTS;
-    parse_chart_space(&ChartElement::new(root, theme, &mut budget, 0))
+    let mut space = parse_chart_space(&ChartElement::new(root, theme, &mut budget, 0))?;
+    // A shared deck keeps its charts as JSON, which leaves these out: every reader of the deck
+    // draws a blank the same way.
+    space.display_blanks_as = None;
+    for series in space
+        .plot_groups
+        .iter_mut()
+        .flat_map(|group| &mut group.series)
+    {
+        series.not_available_indices.clear();
+        series.error_indices.clear();
+    }
+    Some(space)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::xml::{ParseBudget, ParseLimits, parse_xml};
-    use ooxml_drawingml::chart::{ChartFill, ChartLine};
+    use ooxml_drawingml::chart::{ChartFill, ChartLine, PlotChart, PlotRect, plot_chart};
 
     fn parse(xml: &str, theme: &Theme) -> Option<ChartSpace> {
         let limits = ParseLimits::default();
         let mut budget = ParseBudget::new(&limits);
         let root = parse_xml(xml.as_bytes(), "ppt/charts/chart1.xml", &mut budget).unwrap();
         parse_chart_part(&root, theme)
+    }
+
+    /// A line on a slide draws a blank and an error the same whatever the chart says of them, and
+    /// the same for one who opened the file as for one who got the deck's JSON.
+    #[test]
+    fn a_slide_draws_a_blank_alike_for_all_who_have_it_open() {
+        let points = r##"<c:pt idx="0"><c:v>2</c:v></c:pt><c:pt idx="2"><c:v>4</c:v></c:pt><c:pt idx="3"><c:v>#N/A</c:v></c:pt><c:pt idx="4"><c:v>#REF!</c:v></c:pt><c:pt idx="5"><c:v>6</c:v></c:pt>"##;
+        let line = fixture("c:")
+            .replace("c:barChart", "c:lineChart")
+            .replace("stacked", "standard")
+            .replace("<c:pt><c:v>7</c:v></c:pt>", points);
+        let bare = line.replace("#N/A", "").replace("#REF!", "");
+        let gap = line.replace(
+            "</c:plotArea>",
+            r#"</c:plotArea><c:dispBlanksAs val="gap"/>"#,
+        );
+        let drawn = |space: &ChartSpace| {
+            let rect = PlotRect {
+                x: 0.0,
+                y: 0.0,
+                w: 300.0,
+                h: 200.0,
+            };
+            plot_chart(&PlotChart::from(space), rect)
+        };
+        let [bare, gap] = [bare, gap].map(|xml| parse(&xml, &Theme::default()).unwrap());
+        assert_eq!(gap.series[0].values.len(), 6);
+        let json = serde_json::to_string(&gap).unwrap();
+        let shared = serde_json::from_str::<ChartSpace>(&json).unwrap();
+        assert_eq!(drawn(&gap), drawn(&shared));
+        assert_eq!(drawn(&gap), drawn(&bare));
     }
 
     /// The same chart with every element name qualified by `ns`.

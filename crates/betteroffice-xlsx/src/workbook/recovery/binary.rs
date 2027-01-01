@@ -2,6 +2,7 @@ use crate::authority::snapshot::{
     Codec, CreatedTableRecord, EditedChart, StyledTable, created_table, edited_charts, styled_table,
 };
 use crate::snapshot::SnapshotError;
+use xlsx_model::workbook::{AddedPicture, ChangedPicture, PictureEdits};
 use xlsx_model::{CellFormat, Color, ErrorValue, Font, NumberFormat, Table};
 use xlsx_ops::{BorderPatch, KeptFacets, PreservedCellFormat, StyleProperty};
 
@@ -74,13 +75,16 @@ macro_rules! tagged_codec {
     };
 }
 
+record_codec!(AddedPicture = 0 { id, media, anchor, alt_text });
+record_codec!(ChangedPicture = 0 { media, anchor, removed });
+record_codec!(PictureEdits = 0 { added, changed });
 record_codec!(RecoveryCheckpoint = 0 {
     engine, through_seq, header, calculation, proposals, proposal_id_counter, axes, history
 }; collaborative = false);
 record_codec!(RecoveryHeader = 0 {
     edited_since_open, recalculated_since_open, moved_references_since_open, active_sheet,
     rand_seed, version_nonce, committed_changes, last_calculation, calculation_context,
-    client_id, next_sheet_id, formula_locale, written
+    client_id, next_sheet_id, formula_locale, written, calculated_now
 });
 record_codec!(RecoveryDiagnostics = 0 { cycle_cells, limited_cells, budget_exhausted });
 record_codec!(CalculationOptions = 0 { now_serial } => validate_calculation_options);
@@ -847,6 +851,50 @@ impl Codec for Op {
                     .collect::<Vec<StyledTable>>()
                     .write(w);
             }
+            Self::AddPicture {
+                sheet,
+                picture,
+                anchor,
+                content_type,
+                data,
+                alt_text,
+                index,
+            } => {
+                w.u8(51);
+                sheet.write(w);
+                picture.write(w);
+                anchor.write(w);
+                content_type.write(w);
+                w.bytes(data);
+                alt_text.write(w);
+                index.write(w);
+            }
+            Self::SetPictureAnchor {
+                sheet,
+                picture,
+                part,
+                from,
+                to,
+            } => {
+                w.u8(52);
+                sheet.write(w);
+                picture.write(w);
+                part.write(w);
+                from.write(w);
+                to.write(w);
+            }
+            Self::RemovePicture {
+                sheet,
+                picture,
+                part,
+                from,
+            } => {
+                w.u8(53);
+                sheet.write(w);
+                picture.write(w);
+                part.write(w);
+                from.write(w);
+            }
             Self::RestoreTableColumn { .. } => {
                 unreachable!("table column history must use absolute recovery operations")
             }
@@ -1109,6 +1157,28 @@ impl Codec for Op {
                     .map(|edit| crate::data_validation::decode_edit(edit))
                     .collect::<std::result::Result<_, _>>()
                     .map_err(SnapshotError::new)?,
+            },
+            51 => Self::AddPicture {
+                sheet: Codec::read(r)?,
+                picture: Codec::read(r)?,
+                anchor: Codec::read(r)?,
+                content_type: Codec::read(r)?,
+                data: Arc::from(r.bytes()?),
+                alt_text: Codec::read(r)?,
+                index: Codec::read(r)?,
+            },
+            52 => Self::SetPictureAnchor {
+                sheet: Codec::read(r)?,
+                picture: Codec::read(r)?,
+                part: Codec::read(r)?,
+                from: Codec::read(r)?,
+                to: Codec::read(r)?,
+            },
+            53 => Self::RemovePicture {
+                sheet: Codec::read(r)?,
+                picture: Codec::read(r)?,
+                part: Codec::read(r)?,
+                from: Codec::read(r)?,
             },
             _ => return Err(SnapshotError::new("invalid recovery Op")),
         })

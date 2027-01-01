@@ -40,7 +40,7 @@ pub use context::{
     DroppedParagraph, DroppedStructure, KeptParagraph, S13SaveReport, SerializerContext,
 };
 #[doc(hidden)]
-pub use field_data::like_ones_beside;
+pub use field_data::{FieldOrigins, like_ones_beside, with_other_field_data};
 pub use foundation::{
     BorderSide, serialize_border, serialize_conditional_format_style, serialize_table_grid,
 };

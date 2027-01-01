@@ -254,6 +254,42 @@ fn word_draws_aptos_narrow_by_its_stand_in_and_other_families_by_their_glyph_fal
 }
 
 #[test]
+fn a_family_with_a_face_by_its_name_or_widths_has_more_than_a_general_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    deploy_flat(root.path());
+    let packs = [vec![(FontPack::Latin, root.path().into())], Vec::new()];
+    let [latin, none] = packs.map(|packs| {
+        let fonts = BundledFonts::from_pack_directories(packs).unwrap();
+        FontManager::new(
+            &FontSource::Provider(Arc::new(fonts)),
+            FontLoading::OnDemand,
+        )
+        .unwrap()
+    });
+    let draws = |manager: &FontManager, family: &str| {
+        [(false, false), (true, false), (false, true)].map(|(bold, italic)| {
+            manager.draws_family(family, bold, italic, LastResortOffice::Word)
+        })
+    };
+    for family in [
+        "Montserrat Light",
+        "Poppins Medium",
+        "Inter Black",
+        "DM Sans-ExtraBold",
+        "Calibri Thin",
+        "Calibri",
+        "DM Serif Display",
+        "Verdana",
+    ] {
+        assert_eq!(draws(&latin, family), [true; 3], "{family}");
+        assert_eq!(draws(&none, family), [false; 3], "{family}");
+    }
+    for family in ["Garden", "Garden Light", "Garden Black", "Menlo"] {
+        assert_eq!(draws(&latin, family), [false; 3], "{family}");
+    }
+}
+
+#[test]
 fn flat_pack_directories_reject_duplicate_packs_and_empty_paths() {
     let root = tempfile::tempdir().unwrap();
     assert!(matches!(
@@ -500,6 +536,54 @@ impl FontProvider for SuppliedProvider {
         _office: LastResortOffice,
     ) -> FontFaceHandle {
         self.resolve_family(family, bold, italic).unwrap()
+    }
+}
+
+/// Supplies `Garden` in bold alone.
+struct BoldProvider;
+
+impl FontProvider for BoldProvider {
+    fn resolve_family(&self, family: &str, bold: bool, italic: bool) -> Option<FontFaceHandle> {
+        (family == "Garden" && bold && !italic)
+            .then(|| SuppliedProvider.resolve_family(family, bold, italic))
+            .flatten()
+    }
+
+    fn resolve_script_fallback(&self, _: &str, _: bool, _: bool) -> Option<FontFaceHandle> {
+        None
+    }
+
+    fn resolve_glyph_fallback(
+        &self,
+        _: &str,
+        _: bool,
+        _: bool,
+        _: LastResortOffice,
+    ) -> Option<FontFaceHandle> {
+        None
+    }
+
+    fn resolve_last_resort(
+        &self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        office: LastResortOffice,
+    ) -> FontFaceHandle {
+        SuppliedProvider.resolve_last_resort(family, bold, italic, office)
+    }
+}
+
+#[test]
+fn a_family_supplied_in_one_style_alone_has_more_than_a_general_fallback() {
+    let fonts = FontManager::new(
+        &FontSource::Provider(Arc::new(BoldProvider)),
+        FontLoading::OnDemand,
+    )
+    .unwrap();
+    for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+        assert!(fonts.draws_family("Garden", bold, italic, LastResortOffice::Word));
+        assert!(!fonts.draws_family("Orchard", bold, italic, LastResortOffice::Word));
     }
 }
 

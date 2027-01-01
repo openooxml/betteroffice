@@ -4,6 +4,7 @@ import {
   resolveMetricCompatFace,
   resolveScriptFallbackFace,
   resolveLastResortChoice,
+  isGeneralFallback,
   resolveGlyphFallbackFace,
   resolveLightVariantFace,
   type BundledFontFace,
@@ -33,6 +34,8 @@ export type BundledFontLoader = (() => Promise<ArrayBuffer>) & {
 export interface BundledFontSource {
   /** @internal */
   resolveBaseLatin?(bold: boolean, italic: boolean): BundledFontLoader | undefined;
+  /** @internal Whether nothing but the lack of the family leads to its last-resort face. */
+  isGeneralFallback?(family: string, bold: boolean, italic: boolean): boolean;
   resolve(
     family: string,
     bold: boolean,
@@ -125,5 +128,6 @@ export function fontProvider(
       const { face, onlyIfPrimaryFails } = resolveLastResortChoice(family, bold, italic, office);
       return load(face, onlyIfPrimaryFails ? { onlyIfPrimaryFails } : undefined);
     },
+    isGeneralFallback,
   };
 }

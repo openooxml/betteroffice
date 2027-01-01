@@ -188,7 +188,8 @@ export async function readCellPaste(data: Pick<DataTransfer, 'types' | 'getData'
   return { text, html };
 }
 
-export async function readCellClipboard(): Promise<{ text: string; html?: string | null }> {
+/** What the clipboard holds: cells as text, or a picture when there is no text beside it. */
+export async function readCellClipboard(): Promise<{ text: string; html?: string | null; picture?: Blob }> {
   const reading = navigator.clipboard.readText().then(validateClipboardText);
   void reading.catch(() => {});
   if (typeof navigator.clipboard.read !== 'function') return { text: await reading };
@@ -197,6 +198,10 @@ export async function readCellClipboard(): Promise<{ text: string; html?: string
     const items = await navigator.clipboard.read();
     const item = items.find((item) => item.types.includes('text/plain'));
     if (item?.types.includes('text/html')) blob = await item.getType('text/html');
+    for (const held of item ? [] : items) {
+      const type = held.types.find((name) => name.startsWith('image/'));
+      if (type) return { text: '', html: null, picture: await held.getType(type) };
+    }
   } catch {}
   if (blob && blob.size > MAX_CLIPBOARD_BYTES) throw new WorkerInputRefusal('Clipboard exceeds the 16 MiB limit');
   const html = blob ? await blob.text() : null;

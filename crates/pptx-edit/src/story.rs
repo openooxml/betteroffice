@@ -478,6 +478,7 @@ struct StorySource {
 
 /// What a paragraph break at one place writes.
 struct ParagraphBreak {
+    index: u32,
     has_fields: bool,
     properties: MapRef,
     own_xml: Option<String>,
@@ -1143,11 +1144,12 @@ impl DeckSession {
         if start == end && text == "\n" {
             return self.insert_paragraph_break(context, story_id, start);
         }
-        let (link, joins, linked) = {
+        let (start, end, link, joins, linked) = {
             let txn = self.doc.transact();
             let story = story_ref(&txn, story_id)?;
             check_text_bounds(&story, &txn, start, end)?;
             let diffs = story.diff(&txn, YChange::identity);
+            let (start, end) = whole_characters(&diffs, start, end);
             let joins = markers_in(&diffs)
                 .iter()
                 .any(|(at, _)| (start..end).contains(at));
@@ -1163,7 +1165,7 @@ impl DeckSession {
                     mark
                 }
             });
-            (link, joins, link_beside(&diffs, start, end))
+            (start, end, link, joins, link_beside(&diffs, start, end))
         };
         if !joins && !text.contains('\n') {
             let mode = TextInsertion::Input(link, end);
@@ -1254,6 +1256,7 @@ impl DeckSession {
         let (family, link) = if !text.is_empty() {
             let txn = self.doc.transact();
             let diffs = story_ref(&txn, story_id)?.diff(&txn, YChange::identity);
+            let (start, end) = whole_characters(&diffs, start, end);
             let family = font_at(&diffs, start)
                 .filter(|_| start < end)
                 .filter(|(latin, _)| *latin == style.font_family.as_deref())
@@ -1266,7 +1269,7 @@ impl DeckSession {
         } else {
             (None, None)
         };
-        self.delete_text(context, story_id, start, end)?;
+        let start = self.delete_text(context, story_id, start, end)?.start;
         if !text.is_empty() {
             let mode = TextInsertion::WithEastAsian {
                 family: family.as_deref(),
@@ -1282,7 +1285,7 @@ impl DeckSession {
         &self,
         context: &crate::EditCtx,
         story_id: &str,
-        index: u32,
+        mut index: u32,
         text: &str,
         insertion: (&TextStyle, TextInsertion<'_>),
     ) -> EditResult<TextReceipt> {
@@ -1313,6 +1316,7 @@ impl DeckSession {
         if !text.is_empty() {
             let mut style = style.clone();
             let diffs = story.diff(&txn, YChange::identity);
+            (index, _) = whole_characters(&diffs, index, index);
             let clear_strike = style.strike.as_deref() == Some("noStrike") && {
                 let paragraph = markers_in(&diffs)
                     .iter()
@@ -1381,8 +1385,14 @@ impl DeckSession {
     ) -> EditResult<TextReceipt> {
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
-        check_text_range(&story, &txn, start, end)?;
-        let text = text_in_range(&story, &txn, start, end);
+        check_text_bounds(&story, &txn, start, end)?;
+        let diffs = story.diff(&txn, YChange::identity);
+        let (start, end) = whole_characters(&diffs, start, end);
+        let mut markers = markers_in(&diffs).into_iter();
+        if markers.any(|(index, _)| start <= index && index < end) {
+            return Err(EditError::ParagraphBoundary { start, end });
+        }
+        let text = text_in_range(&diffs, start, end);
         if end > start {
             story.remove_range(&mut txn, start, end - start);
             if context.origin == crate::EditOrigin::Local {
@@ -1417,7 +1427,9 @@ impl DeckSession {
         if start <= final_index && final_index < end {
             return Err(EditError::ParagraphBoundary { start, end });
         }
-        let markers = paragraph_markers(&story, &txn);
+        let diffs = story.diff(&txn, YChange::identity);
+        let (start, end) = whole_characters(&diffs, start, end);
+        let markers = markers_in(&diffs);
         let first = markers
             .iter()
             .position(|(index, _)| *index >= start)
@@ -1489,7 +1501,7 @@ impl DeckSession {
             record.insert(&mut txn, "joinSupersedes", Any::Array(supersedes));
             record.insert(&mut txn, "sourceParagraphs", source_json);
         }
-        let text = text_in_range(&story, &txn, start, end);
+        let text = text_in_range(&diffs, start, end);
         if end > start {
             story.remove_range(&mut txn, start, end - start);
             if context.origin == crate::EditOrigin::Local {
@@ -1530,7 +1542,9 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
-        let text = text_in_range(&story, &txn, start, end);
+        let diffs = story.diff(&txn, YChange::identity);
+        let (start, end) = whole_characters(&diffs, start, end);
+        let text = text_in_range(&diffs, start, end);
         if let Some(color) = patch.color.as_deref() {
             let ranges = link_color_changes(&story, &txn, start, end, color);
             links::apply_links(&story, &mut txn, ranges);
@@ -1553,7 +1567,8 @@ impl DeckSession {
                 }
             }
             if let Some(family) = patch.font_family.as_deref() {
-                let segment_text = text_in_range(&story, &txn, segment_start, segment_end);
+                let diffs = story.diff(&txn, YChange::identity);
+                let segment_text = text_in_range(&diffs, segment_start, segment_end);
                 if uses_east_asian_slot(&segment_text) {
                     let attrs =
                         Attrs::from([(Arc::from(EAST_ASIAN_FONT_FAMILY), Any::from(family))]);
@@ -1583,7 +1598,8 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let story = self.story_mut(&txn, story_id)?;
         check_text_bounds(&story, &txn, start, end)?;
-        let text = text_in_range(&story, &txn, start, end);
+        let diffs = story.diff(&txn, YChange::identity);
+        let text = text_in_range(&diffs, start, end);
         let pilcrows = selected_pilcrows(&story, &txn, story_id, start, end);
         for pilcrow in pilcrows {
             match alignment {
@@ -1701,7 +1717,8 @@ impl DeckSession {
                 }
                 changes.push((pilcrow, margins));
             }
-            (text_in_range(&story, &txn, start, end), changes)
+            let diffs = story.diff(&txn, YChange::identity);
+            (text_in_range(&diffs, start, end), changes)
         };
         if !changes.is_empty() {
             if bullet.is_some() {
@@ -1737,7 +1754,9 @@ impl DeckSession {
         index: u32,
     ) -> EditResult<TextReceipt> {
         let source = self.story_source(story_id)?;
-        self.insert_paragraph_break_from(context, &source, story_id, (index, None))?;
+        let paragraph =
+            self.insert_paragraph_break_from(context, &source, story_id, (index, None))?;
+        let index = paragraph.index;
         Ok(TextReceipt {
             story_id: story_id.to_owned(),
             start: index,
@@ -1802,10 +1821,13 @@ impl DeckSession {
                         .cloned()
                 })
                 .and_then(|xml| pptx_parse::paragraph_properties_template(&xml).ok());
-            let attrs = link_in_range(&story.diff(&txn, YChange::identity), index, index, None)
+            let diffs = story.diff(&txn, YChange::identity);
+            let (index, _) = whole_characters(&diffs, index, index);
+            let attrs = link_in_range(&diffs, index, index, None)
                 .map(|mark| Attrs::from([("link".into(), mark)]))
                 .unwrap_or_default();
             let paragraph = ParagraphBreak {
+                index,
                 has_fields,
                 properties,
                 own_xml,
@@ -1819,7 +1841,7 @@ impl DeckSession {
         let mut txn = self.transact_for(context);
         let pilcrow = story.insert_embed_with_attributes(
             &mut txn,
-            index,
+            paragraph.index,
             MapPrelim::default(),
             paragraph.attrs.clone(),
         );
@@ -2227,14 +2249,30 @@ fn final_pilcrow_index<T: ReadTxn>(story: &TextRef, txn: &T) -> EditResult<u32> 
     Ok(story.len(txn) - 1)
 }
 
-fn check_text_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> EditResult<()> {
-    check_text_bounds(story, txn, start, end)?;
-    for (index, _) in paragraph_markers(story, txn) {
-        if start <= index && index < end {
-            return Err(EditError::ParagraphBoundary { start, end });
-        }
+/// `start..end` widened to whole characters; a place inside one moves to its front. yrs inserts
+/// and cuts between the two UTF-16 units of a character, and numbers what follows wrongly.
+fn whole_characters(diffs: &[Diff<YChange>], start: u32, end: u32) -> (u32, u32) {
+    let inside = |index: u32| {
+        let mut offset = 0;
+        diffs.iter().any(|diff| {
+            let from = offset;
+            offset += out_len(&diff.insert);
+            let Out::Any(Any::String(text)) = &diff.insert else {
+                return false;
+            };
+            (from..offset).contains(&index)
+                && text
+                    .encode_utf16()
+                    .nth((index - from) as usize)
+                    .is_some_and(|unit| (0xDC00..0xE000).contains(&unit))
+        })
+    };
+    let first = start - u32::from(inside(start));
+    if start == end {
+        (first, first)
+    } else {
+        (first, end + u32::from(inside(end)))
     }
-    Ok(())
 }
 
 /// Whether a link stands in `start..end`, or right in front of it or behind it.
@@ -2498,10 +2536,10 @@ fn paragraph_text_segments<T: ReadTxn>(
     segments
 }
 
-fn text_in_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> String {
+fn text_in_range(diffs: &[Diff<YChange>], start: u32, end: u32) -> String {
     let mut output = String::new();
     let mut offset = 0;
-    for diff in story.diff(txn, YChange::identity) {
+    for (at, diff) in diffs.iter().enumerate() {
         let length = out_len(&diff.insert);
         if let Out::Any(Any::String(ref text)) = diff.insert {
             let overlap_start = start.saturating_sub(offset).min(length);
@@ -2515,7 +2553,7 @@ fn text_in_range<T: ReadTxn>(story: &TextRef, txn: &T, start: u32, end: u32) -> 
         } else if matches!(diff.insert, Out::YMap(_))
             && start <= offset
             && offset < end
-            && offset < story.len(txn) - 1
+            && at + 1 < diffs.len()
         {
             output.push('\n');
         }

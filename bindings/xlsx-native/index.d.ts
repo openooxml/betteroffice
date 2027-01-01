@@ -35,6 +35,11 @@ export declare class XlsxDocument {
   displayListProfiledJson(viewportJson: string): string
   chartAtPointJson(args: string): string
   mediaBytes(assetId: string): Uint8Array
+  picturesJson(sheet: number): string
+  addPictureJson(args: string, bytes: Uint8Array): string
+  movePictureJson(args: string): string
+  resizePictureJson(args: string): string
+  removePictureJson(args: string): string
   moveChartJson(args: string): string
   resizeChartJson(args: string): string
   exportPdf(optionsJson: string): PdfExportReport

@@ -1,4 +1,5 @@
 import type { ChartInfo, ChartMutation, ChartResizeEdges } from '../charts';
+import { isPictureBytes, newPictureId, replayPictureId, type PictureInfo, type XlsxPictureDraft } from '../pictures';
 /**
  * Wasm loader for the xlsx-wasm core.
  *
@@ -36,6 +37,7 @@ export const decodeFontFace: FontDecoder = async (bytes, { codec, dict, maxOutpu
 };
 import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
+import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { pngFontReaders, workbookPngFonts } from './pngDisplayList';
 import { renderPng as renderEnginePng, type XlsxPngEngine } from './enginePng';
 import { pngDisplayList, resolvePngTarget } from './pngResolve';
@@ -689,6 +691,11 @@ export interface WorkbookHandle extends CollaborationReplica {
    * which a save can rewrite.
    */
   resizeChart(sheet: number, chart: string, edges: ChartResizeEdges, options?: XlsxWriteOptions): EditResult;
+  pictures(sheet: number): PictureInfo[];
+  addPicture(sheet: number, at: string, picture: XlsxPictureDraft, options?: XlsxWriteOptions): EditResult & { pictureId: string };
+  movePicture(sheet: number, picture: string, dx: number, dy: number, options?: XlsxWriteOptions): EditResult;
+  resizePicture(sheet: number, picture: string, edges: ChartResizeEdges, options?: XlsxWriteOptions): EditResult;
+  removePicture(sheet: number, picture: string, options?: XlsxWriteOptions): EditResult;
   setActiveSheet(index: number): void;
   /**
    * apply one user input to a cell (parses number/bool/formula/text) and
@@ -905,6 +912,8 @@ export function initWasm(
     },
     (error: unknown) => {
       initialization = undefined;
+      const failure = engineStartError(error);
+      if (failure !== error) throw failure;
       throw asset && engineKind !== 'native' ? packagedWasmError(asset, error) : toError(error);
     }
   );
@@ -1371,6 +1380,35 @@ function wrapWorkbookDocument(
     resizeChart(sheet: number, chart: string, edges: ChartResizeEdges, options?: XlsxWriteOptions): EditResult {
       return parseJson(() => doc.resizeChartJson(JSON.stringify({
         sheet, chart, ...edges, protectedSheets: options?.protectedSheets,
+      })), true);
+    },
+    pictures(sheet: number): PictureInfo[] {
+      return parseJson(() => doc.picturesJson(sheet));
+    },
+    addPicture(sheet, at, draft, options) {
+      const { contentType, bytes, width, height, altText } = draft;
+      if (!isPictureBytes(bytes)) throw new TypeError('A picture\'s bytes must be a Uint8Array');
+      if ([width, height].some((size) => size != null && !Number.isFinite(size))) {
+        throw new TypeError('A picture\'s width and height must be finite numbers');
+      }
+      const picture = replayPictureId in draft ? draft[replayPictureId] : newPictureId();
+      return parseJson<EditResult & { pictureId: string }>(() => doc.addPictureJson(JSON.stringify({
+        sheet, at, picture, contentType, width, height, altText, protectedSheets: options?.protectedSheets,
+      }), bytes), true);
+    },
+    movePicture(sheet, picture, dx, dy, options): EditResult {
+      return parseJson(() => doc.movePictureJson(JSON.stringify({
+        sheet, picture, dx, dy, protectedSheets: options?.protectedSheets,
+      })), true);
+    },
+    resizePicture(sheet, picture, { left, top, right, bottom }, options): EditResult {
+      return parseJson(() => doc.resizePictureJson(JSON.stringify({
+        sheet, picture, left, top, right, bottom, protectedSheets: options?.protectedSheets,
+      })), true);
+    },
+    removePicture(sheet, picture, options): EditResult {
+      return parseJson(() => doc.removePictureJson(JSON.stringify({
+        sheet, picture, protectedSheets: options?.protectedSheets,
       })), true);
     },
     setActiveSheet(index: number): void {

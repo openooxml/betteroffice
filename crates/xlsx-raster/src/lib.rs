@@ -1278,6 +1278,7 @@ mod tests {
             grid: xlsx_render::GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
         };
 
         let png = render_png(&dl).unwrap();
@@ -1329,6 +1330,7 @@ mod tests {
             grid: xlsx_render::GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
         };
         let pixels = Pixmap::decode_png(&render_png(&dl).unwrap()).unwrap();
         let mut ink: Vec<(u32, u32)> = Vec::new();
@@ -1393,6 +1395,7 @@ mod tests {
             grid: xlsx_render::GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 
@@ -1813,6 +1816,7 @@ mod tests {
             grid: xlsx_render::GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
         };
         assert!(render_png(&dl).is_err());
     }
@@ -1861,6 +1865,7 @@ mod tests {
             grid: xlsx_render::GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
         }
     }
 
