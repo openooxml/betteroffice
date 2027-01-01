@@ -40,13 +40,19 @@ pub struct XlsxAgentWorkbook {
     catalog: Mutex<SheetCatalog>,
     checkpoints: Checkpoints<checkpoint::State>,
     comments: Mutex<Option<comments::Held>>,
+    /// How many IDs of comments were given.
+    made: u64,
     notes: Vec<attribution::Note>,
     proposals: proposals::Store,
+    /// Names the opened file, and a workbook that was attached by its version, for those IDs.
+    source: String,
     workbook: Workbook,
 }
 
 pub fn open_xlsx(bytes: &[u8]) -> Result<XlsxAgentWorkbook> {
-    Ok(attach_xlsx(Workbook::open(bytes)?))
+    let mut book = attach_xlsx(Workbook::open(bytes)?);
+    book.source = attribution::identifier(&[bytes]);
+    Ok(book)
 }
 
 pub fn attach_xlsx(workbook: Workbook) -> XlsxAgentWorkbook {
@@ -54,8 +60,10 @@ pub fn attach_xlsx(workbook: Workbook) -> XlsxAgentWorkbook {
         catalog: Mutex::new(SheetCatalog::new(&workbook)),
         checkpoints: Default::default(),
         comments: Default::default(),
+        made: 0,
         notes: Vec::new(),
         proposals: Default::default(),
+        source: workbook.version().to_string(),
         workbook,
     }
 }

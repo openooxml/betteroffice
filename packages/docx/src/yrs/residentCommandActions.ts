@@ -1038,7 +1038,7 @@ export function preflightDocxCommand(
     if (!tableResolved.ok) return refuse(tableResolved.reason);
     const tabled = preflightTableCommand(engine, command as TableCommandIntent, tableResolved.selection);
     if ('reason' in tabled) return refuse(tabled.reason);
-    if (storyInsideLockedBlockControl(engine, tabled.target.table.story)) return refuse('locked-target');
+    if (engine.contentLocked(tabled.target.table.story)) return refuse('locked-target');
     if (tabled.target.fittedColumns === null) return refuse('layout-pending');
     return { status: 'ready', prepared: {
       command: structuredClone(command), selection: tableResolved.selection, range: tableResolved.range, table: tabled.target,
