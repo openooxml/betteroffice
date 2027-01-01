@@ -5,7 +5,7 @@ import { WorkerInputRefusal } from './commands/workerInputErrors';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from './sheetLimits';
 
 const MAX_CLIPBOARD_CELLS = 100_000;
-const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
+export const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
 
 type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean; isPicture?: boolean }[][];
 

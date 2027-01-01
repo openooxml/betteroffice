@@ -14238,7 +14238,74 @@ describe('worksheet pictures', () => {
     });
   }
 
-  it('refuses a picture with more points than a workbook takes before it is sent', async () => {
+  for (const after of ['waits', 'undoes and redoes it', 'undoes it, presses Escape and redoes it', 'presses F6', 'presses F6 before the answer', 'presses a tab before the answer', 'presses a cell', 'types', 'leaves for another field', 'clicks beside the editor', 'goes to another sheet'] as const) {
+    it(`brings a picture out of sight into view, and selects it there only if the person waits: ${after}`, async () => {
+      const host = peerlessHarness();
+      const view = await host.mount();
+      const scroll = view.getByTestId('xlsx-scroll');
+      const other = document.body.appendChild(document.createElement('input'));
+      restorers.push(() => other.remove());
+      const selected = () => host.commands().getState('removeImage').enabled;
+      const show = async (top: number) => { scroll.scrollTop = top; fireEvent.scroll(scroll); await advance(); };
+      const geometry = host.cellGeometry.getMockImplementation()!;
+      await show(500);
+      await paste(view, {});
+      const looked = deferred<void>();
+      host.cellGeometry.mockImplementation(async (...cell) => { await looked.promise; return geometry(...cell); });
+      if (after === 'presses F6 before the answer') await act(async () => { fireEvent.keyDown(document.activeElement!, { key: 'F6' }); });
+      if (after === 'presses a tab before the answer') {
+        fireEvent.pointerDown(view.getByRole('tab', { name: 'First' }));
+        act(() => view.getByRole('tab', { name: 'First' }).focus());
+      }
+      await act(async () => { host.ack(host.sent.find(({ kind }) => (kind as string) === 'addPicture')!, { paint: true, result: { pictureId: 'pasted' } }); });
+      expect(selected()).toBe(false);
+      const undone = after.startsWith('undoes');
+      const answer = async (kind: 'undo' | 'redo') => {
+        await waitFor(() => expect(host.sent.some((sent) => sent.kind === kind)).toBe(true));
+        await act(async () => { host.ack(host.sent.find((sent) => sent.kind === kind)!, { paint: true }); });
+      };
+      if (undone) {
+        await act(async () => { fireEvent.keyDown(scroll, { ...mod, key: 'z' }); });
+        await answer('undo');
+      }
+      if (after.includes('Escape')) await act(async () => { fireEvent.keyDown(scroll, { key: 'Escape' }); });
+      if (after === 'presses F6') await act(async () => { fireEvent.keyDown(document.activeElement!, { key: 'F6' }); });
+      if (after === 'presses a cell') press(view, 20, 10);
+      if (after === 'types') await act(async () => { fireEvent.keyDown(scroll, { key: '5' }); });
+      if (after === 'leaves for another field') act(() => other.focus());
+      if (after === 'clicks beside the editor') act(() => (document.activeElement as HTMLElement).blur());
+      if (after === 'goes to another sheet') await act(async () => { fireEvent.click(view.getByRole('tab', { name: 'Second' })); });
+      const focused = document.activeElement;
+      if (!undone) host.pictures.push({ ...picture, id: 'pasted', ...at(0, 0, 50, 50) });
+      await act(async () => { looked.resolve(); });
+      if (after === 'waits' || undone) await waitFor(() => expect(scroll.scrollTop).toBe(0));
+      await show(0);
+      expect(selected()).toBe(after === 'waits');
+      if (undone) {
+        host.pictures.push({ ...picture, id: 'pasted', ...at(0, 0, 50, 50) });
+        await act(async () => { void host.commands().execute('redo', null); });
+        await answer('redo');
+      }
+      await show(24);
+      expect(selected()).toBe(after === 'waits');
+      expect(view.queryByTestId('xlsx-picture-selection')?.getAttribute('data-chart-id') ?? null).toBe(after === 'waits' ? 'pasted' : null);
+      expect(document.activeElement).toBe(focused);
+    });
+  }
+
+  it('puts a picture larger than the visible part of the sheet into it, whole', async () => {
+    const host = peerlessHarness();
+    const view = await host.mount();
+    const { clientWidth, clientHeight } = view.getByTestId('xlsx-scroll');
+    const large = png.slice();
+    new DataView(large.buffer).setUint32(16, 4000);
+    new DataView(large.buffer).setUint32(20, 3000);
+    await act(async () => pick(view, new File([large], 'large.png', { type: 'image/png' })));
+    await waitFor(() => expect(sentPictures(host)).toHaveLength(1));
+    expect(sentPictures(host)[0]![1][2]).toEqual({ contentType: 'image/png', bytes: large, width: 4000 * Math.min(clientWidth / 4000, clientHeight / 3000) });
+  });
+
+  it('sends nothing of a picture that is too large and cannot be drawn smaller', async () => {
     const host = peerlessHarness();
     const view = await host.mount();
     const large = png.slice();

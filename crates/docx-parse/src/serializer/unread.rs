@@ -3,6 +3,9 @@
 
 pub(super) mod restore;
 
+#[doc(hidden)]
+pub use restore::{MarkChange, change_numbers, change_of_mark};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 

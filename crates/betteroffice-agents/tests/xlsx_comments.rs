@@ -309,7 +309,7 @@ fn a_reply_joins_its_thread_and_a_thread_is_resolved_and_opened() {
     let mut book = open_xlsx(&workbook()).unwrap();
     let before = parts(&book.export(None).unwrap());
     let reply = book
-        .reply_to_comment("{T2}", "Agreed & <done>.\nThank you.", &cleo())
+        .reply_comment("{T2}", "Agreed & <done>.\nThank you.", &cleo())
         .unwrap();
     book.resolve_comment("{T2}", true, &cleo()).unwrap();
     book.resolve_comment("{T3}", false, &cleo()).unwrap();
@@ -342,10 +342,106 @@ fn a_reply_joins_its_thread_and_a_thread_is_resolved_and_opened() {
 }
 
 #[test]
+fn a_person_of_the_workbook_is_not_listed_twice() {
+    let people = "xl/persons/person.xml";
+    let held = |bytes: &[u8], name: &str| {
+        let part = parts(bytes).into_iter().find(|(part, _)| part == name);
+        String::from_utf8(part.unwrap().1).unwrap()
+    };
+    let bytes = changed(&workbook(), people, |xml| {
+        assert_eq!(xml.matches("Ann Lee").count(), 1);
+        xml.replace("Ann Lee", "Ann &amp; Lee").into_bytes()
+    });
+    let ann = CommentBy {
+        author: "Ann & Lee".into(),
+        ..cleo()
+    };
+    let mut book = open_xlsx(&bytes).unwrap();
+    book.reply_comment("{T2}", "Agreed.", &ann).unwrap();
+    accept(&mut book, &[("B1", "1")]);
+    let saved = book.export(None).unwrap();
+    assert_eq!(held(&saved, people), held(&bytes, people));
+    let by = |name: &str, text: &str| {
+        let xml = held(&saved, name);
+        let (before, _) = xml.split_once(text).unwrap();
+        let (_, id) = before.rsplit_once("personId=\"").unwrap();
+        id.split('"').next().unwrap().to_owned()
+    };
+    assert_eq!(by(FIRST, "Agreed."), "{P1}");
+    assert_eq!(
+        by("xl/threadedComments/threadedComment2.xml", "Added "),
+        "{P2}"
+    );
+
+    // One account of that name, and two.
+    let account = |user: &str| format!(r#"userId="S::{user}@example.com::1" providerId="AD""#);
+    let one = changed(&bytes, people, |xml| {
+        let own = r#"userId="ann" providerId="None""#;
+        assert_eq!(xml.matches(own).count(), 1);
+        xml.replace(own, &account("ann")).into_bytes()
+    });
+    let two = changed(&one, people, |xml| {
+        let own = r#"displayName="Ben Ode" id="{P2}" userId="ben" providerId="None""#;
+        assert_eq!(xml.matches(own).count(), 1);
+        let other = format!(
+            r#"displayName="Ann &amp; Lee" id="{{P2}}" {}"#,
+            account("other")
+        );
+        xml.replace(own, &other).into_bytes()
+    });
+    // And one that has the ID this crate makes from the name.
+    let mut book = open_xlsx(&workbook()).unwrap();
+    book.reply_comment("{T2}", "Agreed.", &cleo()).unwrap();
+    let saved = held(&book.export(None).unwrap(), people);
+    let (_, cleo_id) = saved.split_once(r#"displayName="Cleo" id=""#).unwrap();
+    // As an account, and as somebody with another name.
+    for (bytes, name) in [(&one, "Cleo"), (&workbook(), "Cleopatra")] {
+        let own = changed(bytes, people, |xml| {
+            let xml = xml.replace("Ann &amp; Lee", name).replace("Ann Lee", name);
+            xml.replace("{P1}", &cleo_id[..38]).into_bytes()
+        });
+        let mut book = open_xlsx(&own).unwrap();
+        for text in ["First.", "Second."] {
+            book.reply_comment("{T2}", text, &cleo()).unwrap();
+        }
+        let bytes = book.export(None).unwrap();
+        let listed = held(&bytes, people);
+        assert_eq!(listed.matches("<person ").count(), 3, "{listed}");
+        let (_, id) = listed.rsplit_once(r#"displayName="Cleo" id=""#).unwrap();
+        assert_ne!(id[..38], cleo_id[..38]);
+        let xml = held(&bytes, FIRST);
+        for text in ["First.", "Second."] {
+            let (before, _) = xml.split_once(text).unwrap();
+            let (_, by) = before.rsplit_once("personId=\"").unwrap();
+            assert_eq!(by[..38], id[..38], "{xml}");
+        }
+    }
+    for bytes in [one, two] {
+        let mut book = open_xlsx(&bytes).unwrap();
+        book.reply_comment("{T2}", "Agreed.", &ann).unwrap();
+        let xml = held(&book.export(None).unwrap(), FIRST);
+        let (before, _) = xml.split_once("Agreed.").unwrap();
+        let (_, id) = before.rsplit_once("personId=\"").unwrap();
+        assert!(!id.starts_with("{P1}") && !id.starts_with("{P2}"), "{xml}");
+    }
+
+    book.reply_comment("{T2}", "Me too.", &cleo()).unwrap();
+    book.reply_comment("{T2}", "And again.", &cleo()).unwrap();
+    let saved = held(&book.export(None).unwrap(), people);
+    assert_eq!(
+        (
+            saved.matches("<person ").count(),
+            saved.matches("\"Cleo\" id=").count()
+        ),
+        (3, 1)
+    );
+}
+
+#[test]
 fn an_answer_goes_where_its_thread_goes() {
     use betteroffice_xlsx::{CalculationOptions, CellRange, CellRef, SheetId};
     let mut book = open_xlsx(&workbook()).unwrap();
-    let reply = book.reply_to_comment("{T2}", "Agreed.", &cleo()).unwrap();
+    let reply = book.reply_comment("{T2}", "Agreed.", &cleo()).unwrap();
     book.resolve_comment("{T2}", true, &cleo()).unwrap();
     let answered = all(&book);
     let target = json!({ "sheetId": "sheet:0", "range": { "kind": "a1", "a1": "A2" } });
@@ -401,28 +497,29 @@ fn what_is_no_comment_or_no_answer_is_refused() {
     let (before, by) = (all(&book), cleo());
     let code = |refused: Result<String, DocumentToolError>| refused.unwrap_err().code;
     assert_eq!(
-        code(book.reply_to_comment("{T9}", "a", &by)),
+        code(book.reply_comment("{T9}", "a", &by)),
         "UNKNOWN_COMMENT"
     );
     assert_eq!(
-        code(book.reply_to_comment(&before[1].id, "a", &by)),
+        code(book.reply_comment(&before[1].id, "a", &by)),
         "UNSUPPORTED"
     );
     let refused = book.resolve_comment(&before[1].id, true, &by);
     assert_eq!(refused.unwrap_err().code, "UNSUPPORTED");
     for text in ["", " \n", "a\u{1}"] {
         assert_eq!(
-            code(book.reply_to_comment("{T2}", text, &by)),
+            code(book.reply_comment("{T2}", text, &by)),
             "INVALID_ARGUMENT"
         );
     }
-    for (author, date) in [("", by.date.as_str()), ("Cleo", "yesterday")] {
+    let now = by.date.as_str();
+    for (author, date) in [("", now), ("Cl\u{92}eo", now), ("Cleo", "yesterday")] {
         let by = CommentBy {
             author: author.into(),
             date: date.into(),
         };
         assert_eq!(
-            code(book.reply_to_comment("{T2}", "a", &by)),
+            code(book.reply_comment("{T2}", "a", &by)),
             "INVALID_ARGUMENT"
         );
     }
@@ -448,8 +545,7 @@ fn an_id_two_sheets_have_names_no_thread() {
     let before = all(&book);
     assert_eq!(before[0].id, before[3].id);
     for refused in [
-        book.reply_to_comment("{T1}", "To whom?", &cleo())
-            .unwrap_err(),
+        book.reply_comment("{T1}", "To whom?", &cleo()).unwrap_err(),
         book.resolve_comment("{T1}", true, &cleo()).unwrap_err(),
     ] {
         assert_eq!(refused.code, "AMBIGUOUS_COMMENT");
@@ -469,9 +565,9 @@ fn of_two_threads_on_a_cell_the_named_one_is_answered() {
         format!("{held}{second}</{end}").into_bytes()
     });
     let mut book = open_xlsx(&bytes).unwrap();
-    book.reply_to_comment("{T2}", "To the first.", &cleo())
+    book.reply_comment("{T2}", "To the first.", &cleo())
         .unwrap();
-    book.reply_to_comment("{T7}", "To the second.", &cleo())
+    book.reply_comment("{T7}", "To the second.", &cleo())
         .unwrap();
     book.resolve_comment("{T7}", true, &cleo()).unwrap();
     let threads = after_saving(&book);
@@ -494,7 +590,7 @@ fn an_answer_to_one_of_two_threads_with_the_same_id_is_refused() {
     let mut book = open_xlsx(&bytes).unwrap();
     let before = all(&book);
     for id in ["{T3}", "{T9}"] {
-        let refused = book.reply_to_comment(id, "a", &cleo()).unwrap_err();
+        let refused = book.reply_comment(id, "a", &cleo()).unwrap_err();
         assert_eq!(refused.code, "AMBIGUOUS_COMMENT");
         assert!(refused.message.contains("{T3}"), "{refused:?}");
     }
@@ -536,7 +632,7 @@ fn an_answer_to_an_answer_is_in_the_thread_and_one_without_it_takes_none() {
         format!("{held}{deep}{lost}</{end}").into_bytes()
     });
     let mut book = open_xlsx(&bytes).unwrap();
-    book.reply_to_comment("{T5}", "The one in May Street.", &cleo())
+    book.reply_comment("{T5}", "The one in May Street.", &cleo())
         .unwrap();
     let threads = after_saving(&book);
     let first = threads
@@ -544,7 +640,7 @@ fn an_answer_to_an_answer_is_in_the_thread_and_one_without_it_takes_none() {
         .find(|thread| thread.text == "Too high?")
         .unwrap();
     assert_eq!(first.replies.len(), 3);
-    let refused = book.reply_to_comment("{T6}", "a", &cleo()).unwrap_err();
+    let refused = book.reply_comment("{T6}", "a", &cleo()).unwrap_err();
     assert_eq!(refused.code, "UNSUPPORTED");
     assert_eq!(after_saving(&book), threads);
 }
@@ -590,16 +686,16 @@ fn a_thread_made_here_is_answered_once_it_is_in_the_file() {
         book.resolve_comment(own, true, &cleo()).unwrap_err().code,
         "UNSUPPORTED"
     );
-    let refused = book.reply_to_comment(own, "a", &cleo()).unwrap_err();
+    let refused = book.reply_comment(own, "a", &cleo()).unwrap_err();
     assert_eq!(refused.code, "UNSUPPORTED");
     assert!(refused.message.contains("open it again"), "{refused:?}");
-    book.reply_to_comment(joined, "Good.", &cleo()).unwrap();
+    book.reply_comment(joined, "Good.", &cleo()).unwrap();
     assert_eq!(on_plan(&book)[0].replies.len(), 2);
     type_on_plan(&mut book, "A1", "2");
     assert_eq!(on_plan(&book)[0].replies[0].text, "Good.");
 
     let mut book = open_xlsx(&book.export(None).unwrap()).unwrap();
-    book.reply_to_comment(own, "Thank you.", &cleo()).unwrap();
+    book.reply_comment(own, "Thank you.", &cleo()).unwrap();
     book.resolve_comment(own, true, &cleo()).unwrap();
     type_on_plan(&mut book, "B1", "2");
     let threads = on_plan(&book);
@@ -630,8 +726,8 @@ fn an_id_names_its_comment_for_good() {
     let point = book.checkpoint().unwrap();
     let mut given = Vec::new();
     for _ in 0..2 {
-        given.push(book.reply_to_comment("{T2}", "Done.", &cleo()).unwrap());
-        given.push(book.reply_to_comment("{T2}", "Done.", &cleo()).unwrap());
+        given.push(book.reply_comment("{T2}", "Done.", &cleo()).unwrap());
+        given.push(book.reply_comment("{T2}", "Done.", &cleo()).unwrap());
         accept(&mut book, &[("B1", "1")]);
         given.push(ids(&book)[0].1.clone());
         book.restore(&point.id).unwrap();
@@ -651,7 +747,7 @@ fn two_copies_of_a_file_give_different_comments_different_ids() {
     };
     let reply = |id: &str, text: &str| {
         let mut book = open_xlsx(&workbook()).unwrap();
-        book.reply_to_comment(id, text, &cleo()).unwrap()
+        book.reply_comment(id, text, &cleo()).unwrap()
     };
     let beside_a_change = |answered: bool| {
         let mut book = open_xlsx(&workbook()).unwrap();
@@ -660,7 +756,7 @@ fn two_copies_of_a_file_give_different_comments_different_ids() {
             true => on_plan(&book)[0].replies[0].id.clone(),
             false => "{T2}".to_owned(),
         };
-        book.reply_to_comment(&id, "Yes.", &cleo()).unwrap()
+        book.reply_comment(&id, "Yes.", &cleo()).unwrap()
     };
     let on_renamed = |sheet: usize, cell: &str| {
         let mut book = open_xlsx(&workbook()).unwrap();
@@ -809,7 +905,7 @@ fn comments_go_back_with_a_checkpoint() {
     let mut book = open_xlsx(&workbook()).unwrap();
     let before = all(&book);
     let point = book.checkpoint().unwrap();
-    book.reply_to_comment("{T2}", "New.", &cleo()).unwrap();
+    book.reply_comment("{T2}", "New.", &cleo()).unwrap();
     book.resolve_comment("{T2}", true, &cleo()).unwrap();
     assert_ne!(all(&book), before);
     book.restore(&point.id).unwrap();

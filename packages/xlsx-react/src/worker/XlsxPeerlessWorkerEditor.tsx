@@ -529,6 +529,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   /** When a text was last dropped, and when the user last pressed something: its message stays until they go on. */
   const droppedAt = useRef(0);
   const pressedAt = useRef(0);
+  /** Counts the keys and presses of the user. */
+  const acts = useRef(0);
   const report = useCallback((error: unknown) => {
     if (error instanceof XlsxHostRefusalError) {
       setRefusal({ code: error.code, message: error.message });
@@ -1638,6 +1640,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
         if (selectedRegion(painted.displayList, selected)) seenPicture.current = seen;
         else if (seenPicture.current === seen) setSelectedChart(null);
       }
+      if (!painted.provisional) queueMicrotask(() => { if (arriving.current?.()) arriving.current = null; });
       const canvas = canvasRef.current;
       if (canvas) {
         canvas.dataset.paintedSheet = String(painted.request.sheet);
@@ -1778,7 +1781,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     const owner = ownerRef.current;
     return Boolean(owner?.ready && !owner.failure && selectionRef.current && (kind === 'copy' || editable()));
   };
-  const clipboardAccess = (kind: 'copy' | 'cut' | 'paste'): { read?: Promise<{ text: string; html?: string | null; picture?: Blob }>; picture?: true; paste?: number;
+  const clipboardAccess = (kind: 'copy' | 'cut' | 'paste'): { read?: Promise<{ text: string; html?: string | null; picture?: Blob }>; picture?: true; paste?: number; did?: number;
     write?: Promise<void>; resolve?: (blob: Blob) => void; reject?: (error: unknown) => void; refused?: { error: unknown };
     marker?: string } => {
     if (kind === 'paste') {
@@ -1836,13 +1839,15 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       let pasted: CellPaste | null = null;
       const held = chartRef.current?.id;
       const paste = access.paste ?? ++pastes.current;
+      const did = access.did ?? acts.current;
+      const room = capture()?.viewport;
       const ticket = coordinator.clipboard<{ edits: CellInputEdit[]; unasked: CellInputEdit[] | null; next: Selection } | { picture: SheetPicture }>(() => {
         const reading = access.read!;
         const writing = cellClipboard.pending;
         return coordinator.runAfterPendingInput(async () => {
           await writing;
           const { text, html, picture } = await reading;
-          if (picture) return { picture: await readSheetPicture(picture instanceof File ? picture : new File([picture], 'image', { type: picture.type })) };
+          if (picture) return { picture: await readSheetPicture(picture instanceof File ? picture : new File([picture], 'image', { type: picture.type }), room) };
           pasted = cellClipboard.paste(owner, text, range, html, sheet, accepted);
           const rows = pasted ? [] : parseCellClipboardText(text);
           const edits: CellInputEdit[] = pasted?.edits ?? [];
@@ -1880,12 +1885,24 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       const settled = ticket.result.then((status) => {
         if (pasted) cellClipboard.consume(pasted, status.status === 'applied' && status.committed === true);
         const id = (status.result as { pictureId?: string } | undefined)?.pictureId;
-        if (!id || ownerRef.current !== owner || navigation.current !== at || paste !== pastes.current || chartRef.current?.id !== held ||
-          chartResizeActive() || chartDrag.current || dragging.current ||
-          draftController.ownsFocus || selectionNavigation.isPending(navigationContext()) || typesElsewhere()) return;
-        flushNudgeRef.current();
-        selectObject({ id, picture: true, movable: true, resizable: true, placeholder: false });
-        focus();
+        if (!id) return;
+        const object = { id, picture: true, movable: true, resizable: true, placeholder: false };
+        /** Selects the picture once a frame shows it, unless the user did anything since the paste. */
+        const select = () => {
+          if (acts.current !== did || ownerRef.current !== owner || navigation.current !== at || paste !== pastes.current || chartRef.current?.id !== held ||
+            chartResizeActive() || chartDrag.current || dragging.current ||
+            draftController.ownsFocus || selectionNavigation.isPending(navigationContext()) || typesElsewhere()) return true;
+          if (!selectedRegion(sourceRef.current?.painted?.displayList, object)) return false;
+          flushNudgeRef.current();
+          selectObject(object);
+          focus();
+          return true;
+        };
+        if (select()) return;
+        const page = rootRef.current!.getRootNode() as Document | ShadowRoot;
+        const focused = page.activeElement;
+        arriving.current = () => page.activeElement !== focused || select();
+        reveal(sheet, selected.anchor);
       });
       void settled.catch((error) => { if (!access.picture || ownerRef.current === owner) reportPicture(error); });
       return settled;
@@ -1943,7 +1960,7 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
     } }, task, cancel, reads)) task();
   };
   const clipboardInTurn = (kind: 'copy' | 'cut' | 'paste', access: ReturnType<typeof clipboardAccess>) => {
-    if (kind === 'paste') access.paste = ++pastes.current;
+    if (kind === 'paste') { access.paste = ++pastes.current; access.did = acts.current; }
     const refuse = () => access.reject?.(new XlsxCommandAdmissionError('editor-unavailable'));
     afterNavigation(() => { if (draftController.getSnapshot().cell) refuse(); else void clipboard(kind, access); }, refuse, kind === 'copy');
   };
@@ -2083,6 +2100,8 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
   };
   const pictureInput = useRef<HTMLInputElement>(null);
   const seenPicture = useRef('');
+  /** Selects a picture that is in the workbook, but in no frame yet. */
+  const arriving = useRef<(() => boolean) | null>(null);
   const flushNudge = (retained = false) => {
     const pending = nudge.current;
     nudge.current = null;
@@ -2691,9 +2710,10 @@ export function XlsxPeerlessWorkerEditor(props: PeerlessSessionWorkbookProps) {
       selectedChart={selectedChart !== null} error={Boolean(error)} readOnly={Boolean(props.readOnly)} navigation={navigation}
       cellEditable={typingAllowed} gateRevision={pluginHost.activations}>
       <div dir="ltr" ref={rootRef} className={props.className} role="application" aria-label={t('editor.appLabel')}
-        onPointerDownCapture={(event) => { pressedAt.current = performance.now(); draftController.tapped = event.pointerType === 'touch'; }}
+        onPointerDownCapture={(event) => { pressedAt.current = performance.now(); acts.current++; draftController.tapped = event.pointerType === 'touch'; }}
         onKeyDownCapture={(event) => {
           pressedAt.current = performance.now();
+          if (!event.repeat) acts.current++;
           if (!fromPlugin(event) && event.key === 'Escape' && !(event.target instanceof Element && event.target.closest('[role="menu"]'))) {
             cellClipboard.cancelCut(); setFormatToken(null); commands.refresh();
           }
