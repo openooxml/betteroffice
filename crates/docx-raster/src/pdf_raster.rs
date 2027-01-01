@@ -60,13 +60,10 @@ impl PictureRaster for PdfPictureRaster {
     }
 
     fn decode_reduced_picture(&mut self, bytes: &[u8], max_pixels: u64) -> Option<ImageSource> {
-        ooxml_raster::downscale::decode_reduced(bytes, max_pixels).map(|(pixels, width, height)| {
-            ImageSource::Rgba8 {
-                width,
-                height,
-                pixels: pixels.into(),
-            }
-        })
+        match ooxml_raster::downscale::within_pixels(bytes, max_pixels, u64::MAX) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(smaller) => Some(ImageSource::Encoded(smaller.into())),
+        }
     }
 
     fn prepare_raster_picture(
@@ -111,6 +108,28 @@ impl PictureRaster for PdfPictureRaster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_past_the_cap_stays_a_file_of_its_kind() {
+        let photo = image::RgbImage::from_fn(80, 60, |x, y| image::Rgb([x as u8, y as u8, 90]));
+        for (format, mark) in [
+            (image::ImageFormat::Jpeg, &[0xFF, 0xD8][..]),
+            (image::ImageFormat::Png, b"\x89PNG"),
+        ] {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            photo.write_to(&mut bytes, format).unwrap();
+            let bytes = bytes.into_inner();
+            let mut raster = PdfPictureRaster::new();
+            let Some(ImageSource::Encoded(smaller)) = raster.decode_reduced_picture(&bytes, 1_200)
+            else {
+                panic!("{format:?} is not handed on as a file");
+            };
+            assert!(smaller.starts_with(mark));
+            let smaller = image::load_from_memory(&smaller).unwrap();
+            assert!(smaller.width() * smaller.height() <= 1_200);
+            assert!(raster.decode_reduced_picture(&bytes, 4_800).is_none());
+        }
+    }
 
     #[test]
     fn begin_page_restores_an_exhausted_replay_budget() {
