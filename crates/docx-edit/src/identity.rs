@@ -5931,7 +5931,13 @@ impl EditingDoc {
                     }
                     for line in &mut spliced.legacy_paragraphs {
                         line.front = front_of(line.ordinal).map(|front| front.ordinal);
-                        if let Some(reason) = refused.remove(&line.ordinal) {
+                        // Its own reason may write the whole part where that of the one in front
+                        // does not.
+                        let whole = crate::paragraph_patch_plan::writes_whole_part;
+                        if let Some(reason) = refused.remove(&line.ordinal)
+                            && whole(line)
+                            && !whole(&reason)
+                        {
                             (line.code, line.detail) = (reason.code, reason.detail);
                         }
                     }

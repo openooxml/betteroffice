@@ -230,7 +230,11 @@ pub fn holds_content(xml: &str) -> bool {
         return true;
     };
     let held = tags.get(1).filter(|tag| !tag.end && tag.name == "w:pPr");
-    let last = if held.is_some() { closing(&tags, 1) } else { Some(0) };
+    let last = if held.is_some() {
+        closing(&tags, 1)
+    } else {
+        Some(0)
+    };
     last.is_none_or(|last| tags.get(last + 1).is_some_and(|tag| !tag.end))
 }
 

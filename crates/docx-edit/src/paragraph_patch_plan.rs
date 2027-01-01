@@ -1954,7 +1954,7 @@ fn simple_field_reason(
 }
 
 /// Whether a save writes the whole part from the model for this refusal.
-fn writes_whole_part(legacy: &LegacyParagraphV1) -> bool {
+pub(crate) fn writes_whole_part(legacy: &LegacyParagraphV1) -> bool {
     ["marker:", "key:pageBreak", "key:columnBreak"]
         .iter()
         .any(|reason| legacy.detail.starts_with(reason))
