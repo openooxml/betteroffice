@@ -70,6 +70,9 @@ export interface TableContextInfo {
   columnWidth?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  cellMargins?: DocxTableValue['cellMargins'];
+  cellNoWrap?: boolean;
+  cellVerticalAlign?: DocxTableValue['cellVerticalAlign'];
   cellTextDirection?: string;
   cellDiagonals?: { down: boolean; up: boolean };
 }

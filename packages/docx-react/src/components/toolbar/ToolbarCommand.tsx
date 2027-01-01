@@ -648,7 +648,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
         'verticalAlignment',
         t('tableAdvanced.verticalAlignment'),
         VERTICAL_ALIGNMENTS.map((entry) =>
-          item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey))
+          item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey), value?.cellVerticalAlign === entry.align)
         )
       ),
       submenu(
@@ -667,7 +667,11 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
       item(sortAtCursor(value, 'descending'), t('table.sort.descending')),
       item({ type: 'openTableSort' }, t('table.sort.more')),
       { kind: 'separator', id: 'tableAction-separator-options' },
-      ...TABLE_OPTIONS.map((entry) => item(entry.action, t(entry.labelKey))),
+      ...TABLE_OPTIONS.map((entry) =>
+        typeof entry.action === 'object' && entry.action.type === 'toggleNoWrap'
+          ? item(entry.action, t(entry.labelKey), value?.cellNoWrap === true, false)
+          : item(entry.action, t(entry.labelKey))
+      ),
     ],
   };
 }
@@ -1287,6 +1291,8 @@ function CommandTableControls() {
           isInTable: state.enabled,
           sort: value,
           table: value?.justification ? { attrs: { justification: value.justification } } : undefined,
+          cellNoWrap: value?.cellNoWrap,
+          cellVerticalAlign: value?.cellVerticalAlign,
         }}
         actionState={(action) => {
           const itemState = store.getState('tableAction', action);

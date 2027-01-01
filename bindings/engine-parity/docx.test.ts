@@ -132,6 +132,7 @@ let pageTotalFixture: Uint8Array;
 let rawMarkFixture: Uint8Array;
 let rowStyleFixture: Uint8Array;
 let contentsFixture: Uint8Array;
+let noWrapFixture: Uint8Array;
 
 const SECOND_RUN = '<w:r><w:t xml:space="preserve">Second body paragraph, alpha again.</w:t></w:r>';
 
@@ -223,6 +224,13 @@ function embeddedFontParts(): Record<string, string | Uint8Array> {
   };
 }
 
+/** A default table style that keeps the text of the first row on one line. */
+function noWrapParts(): Record<string, string> {
+  return { 'word/styles.xml': patched('word/styles.xml', '</w:styles>', '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/>' +
+    '<w:tblStylePr w:type="firstRow"><w:tcPr><w:noWrap/></w:tcPr></w:tblStylePr></w:style></w:styles>'),
+  'word/document.xml': patched('word/document.xml', '<w:tblW w:w="0" w:type="auto"/>', '<w:tblW w:w="0" w:type="auto"/><w:tblLook w:firstRow="1"/>') };
+}
+
 // The fixture table in a style that keeps every row but the first on one page.
 function rowStyleParts(): Record<string, string> {
   return {
@@ -247,6 +255,7 @@ beforeAll(async () => {
   rawMarkFixture = await buildFixture(rawMarkParts());
   rowStyleFixture = await buildFixture(rowStyleParts());
   contentsFixture = await buildFixture(contentsParts());
+  noWrapFixture = await buildFixture(noWrapParts());
 });
 
 // version() is "{nonce:016x}-{epoch}"; mint_nonce in crates/docx-edit/src/batch.rs mixes host entropy and the clock.
@@ -1495,6 +1504,19 @@ const rows: Row<Docx>[] = [
     mutates: true,
     call: ({ session: s }) => s.set_cell_text_format(cellRange([0, 0], [1, 1]), JSON.stringify({ margins: { left: 240, right: 108 } })),
   },
+  defineRow({
+    method: 'EditSession.style_no_wrap',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(noWrapFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const found = [f.style_no_wrap(cellLoc(0, 0)), f.style_no_wrap(cellLoc(1, 0))];
+      if (found.join() !== 'true,false') throw new Error(`no-wrap was found in ${found.join()}`);
+      return found;
+    },
+  }),
   {
     method: 'EditSession.set_cell_borders',
     mutates: true,

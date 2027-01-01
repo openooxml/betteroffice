@@ -591,6 +591,7 @@ fn write_package(
         let patched =
             build_source_patched_document_xml(&request.document, original, sources, &mut context)?;
         package.set_text("word/document.xml", patched);
+        keep_marks_once(&mut package, &mut context);
         update_core_part(&request.options, &mut package, context.now());
         let bytes = rezip_package(&package, source)?;
         return Ok((bytes, context.take_report(), context.patched_paragraphs));
@@ -1103,6 +1104,7 @@ fn write_package(
         }
     }
     number_copied_groups(&mut package);
+    keep_marks_once(&mut package, &mut context);
     update_core_part(&request.options, &mut package, context.now());
     let bytes = rezip_package(&package, source)?;
     Ok((bytes, context.take_report(), context.patched_paragraphs))
@@ -1166,6 +1168,36 @@ fn restore_field_data<'a>(
         }
     }
     lost
+}
+
+/// Takes every second mark of a comment or note out of the parts this save writes with text (see
+/// [`super::single_marks`]) and reports those of notes.
+fn keep_marks_once(package: &mut Package, context: &mut SerializerContext) {
+    fn text(bytes: &[u8]) -> Option<&str> {
+        std::str::from_utf8(bytes).ok()
+    }
+
+    let links = document_relationships(package);
+    let document = package.document_path.clone();
+    let notes = ["/footnotes", "/endnotes"]
+        .map(|kind| part_links::related_part(&links, &document, kind, package.paths()));
+    for path in [Some(document)].into_iter().chain(notes).flatten() {
+        let source = package.original_bytes(&path).and_then(text);
+        let written = package.bytes(&path).and_then(text);
+        let Some((xml, lost)) = written.and_then(|written| {
+            super::single_marks::marks_once(written, source.unwrap_or_default())
+        }) else {
+            continue;
+        };
+        if !lost.is_empty() {
+            context.add_structure_dropped(super::context::DroppedStructure {
+                part: path.clone(),
+                dropped: lost.into_iter().map(str::to_owned).collect(),
+                paragraphs: Vec::new(),
+            });
+        }
+        package.set_text(path, xml);
+    }
 }
 
 /// Gives a copied group, canvas or text box, as an added item of a repeating section brings along,

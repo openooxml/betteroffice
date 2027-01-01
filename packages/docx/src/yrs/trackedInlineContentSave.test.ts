@@ -947,6 +947,325 @@ describe('what a document others can have open leaves out of a tracked change', 
     expect(await documentOf(session)).toBe(gone);
   });
 
+  const LATER: Record<string, (session: YrsSession) => void> = {
+    Enter: session => session.splitParagraph(at(0)),
+    'Enter twice': session => {
+      for (let time = 0; time < 2; time += 1) session.splitParagraph({ ...at(0), paraId: session.paragraphs('body').at(-1)!.paraId });
+    },
+    'a suggested Enter': session => session.splitParagraph(at(0), SUGGESTER),
+    'a suggested Enter, accepted': session => acceptedEnter(session, 0),
+    'a word and Enter': session => {
+      session.insertText(at(0), 'Word');
+      session.splitParagraph(at(4));
+    },
+  };
+  for (const change of [INS, DEL]) {
+    for (const how of ['acceptChange', 'rejectChange'] as const) {
+      for (const [name, act] of Object.entries(LATER)) {
+        const goes = (change === INS) === (how === 'rejectChange');
+        it(`${name} in a last line whose ${change.kind} was ${how.replace('Change', 'ed')} ${goes ? 'does not bring back' : 'leaves'} what stood in it`, async () => {
+          const bytes = docx(`${MORE}${suggestedLine(change, FIELDS['a page number']!(change === DEL))}`);
+          const session = await opened(bytes);
+          decideAll(session, how);
+          act(session);
+          for (const from of [session, await joined(bytes, session)]) expect((await documentOf(from)).includes(' PAGE ')).toBe(!goes);
+        });
+      }
+    }
+  }
+
+  // Where a story holds one line or two, an Enter adds as many lines as it was opened with.
+  for (const [place, { name, file }] of Object.entries(PLACES)) {
+    for (const only of [true, false]) {
+      for (const change of [INS, DEL]) {
+        for (const how of ['acceptChange', 'rejectChange'] as const) {
+          for (const word of ['', 'Word']) {
+            const goes = (change === INS) === (how === 'rejectChange');
+            // The only line of a document is not told from one the editor added.
+            if (goes && only && place === 'the text') continue;
+            it(`${word && 'a word and '}Enter in the ${only ? 'only' : 'last of two'} line${only ? '' : 's'} of ${place} ${goes ? 'does not bring back' : 'leaves'} the page number of its ${change.kind}, ${how.replace('Change', 'ed')}`, async () => {
+              const last = suggestedLine(change, FIELDS['a page number']!(change === DEL));
+              const bytes = file(`${only ? '' : `<w:p w14:paraId="1A2B3C07">${t('One')}</w:p>`}${last}`);
+              const session = await opened(bytes);
+              const story = session.storyIds().find(story => session.paragraphs(story).some(({ paraId }) => paraId === '1A2B3C08'))!;
+              decideAll(session, how);
+              if (word) session.insertText({ ...at(0), story }, word);
+              session.splitParagraph({ ...at(word.length), story });
+              for (const from of [session, await joined(bytes, session)]) expect(part(await save(from), name).includes(' PAGE ')).toBe(!goes);
+            });
+          }
+        }
+      }
+    }
+  }
+
+  for (const kind of ['pPrIns', 'pPrDel'] as const) {
+    for (const how of ['acceptChange', 'rejectChange'] as const) {
+      it(`Enter in a last line inserted by one and deleted by another keeps what stands in it: ${how} of its ${kind} alone`, async () => {
+        const struck = LAST.replace('</w:rPr></w:pPr>', '<w:del w:id="77" w:author="Ada" w:date="2026-01-01T00:00:00Z"/></w:rPr></w:pPr>');
+        const session = await opened(docx(`${MORE}${struck}`));
+        session[how]({ revisionId: session.listRevisions().find(change => String(change.kind) === kind)!.revisionId });
+        session.splitParagraph(at(0));
+        expect(await documentOf(session)).toContain(' PAGE ');
+      });
+    }
+  }
+
+  it('undo behind an Enter brings a rejected last line back as it was', async () => {
+    const session = await opened(docx(`${MORE}${LAST}`));
+    session.beginUndoCapture();
+    session.addUndoBoundary();
+    decideAll(session, 'rejectChange');
+    session.addUndoBoundary();
+    session.splitParagraph(at(0));
+    session.undo();
+    expect(await documentOf(session)).not.toContain('PAGE');
+    session.undo();
+    expect(await documentOf(session)).toContain(LAST);
+  });
+
+  describe('a decision on a last line that is taken back after an Enter in it', () => {
+    type People = { first: YrsSession; second: YrsSession; third: YrsSession; sync(): void };
+    /** `again` decides as the first one did, `otherwise` the other way; `kept` asks for what was decided to stay. */
+    type Later = { again(session: YrsSession): void; otherwise(session: YrsSession): void; kept(): Promise<void> };
+    const LAST_ID = '1A2B3C08';
+    const end = (session: YrsSession) => ({ ...at(0), paraId: session.paragraphs('body').at(-1)!.paraId });
+    const step = (session: YrsSession, act: () => void) => {
+      session.addUndoBoundary();
+      act();
+      session.addUndoBoundary();
+    };
+    /** Each act by itself; `open` and `decided` ask all three people what they save. */
+    const STORIES: Record<string, (people: People, open: () => Promise<void>, decided: () => Promise<void>, later: Later) => Promise<void>> = {
+      'the other one pressed Enter': async ({ first, second, sync }, open, decided) => {
+        step(second, () => second.splitParagraph(at(0)));
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await open();
+        first.redo();
+        sync();
+        await decided();
+      },
+      'the other one pressed Enter twice': async ({ first, second, sync }, open, decided) => {
+        for (let time = 0; time < 2; time += 1) step(second, () => second.splitParagraph(end(second)));
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await open();
+      },
+      'the other one pressed Enter in the line above and in it': async ({ first, second, sync }, open, decided) => {
+        step(second, () => second.splitParagraph({ ...at(2), paraId: '1A2B3C23' }));
+        step(second, () => second.splitParagraph(end(second)));
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await open();
+      },
+      'the other one typed a word and pressed Enter': async ({ first, second, sync }, open) => {
+        step(second, () => second.insertText(at(0), 'Word'));
+        step(second, () => second.splitParagraph(at(4)));
+        sync();
+        first.undo();
+        sync();
+        await open();
+      },
+      'the other one pressed Enter and takes it back later': async ({ first, second, sync }, open, decided) => {
+        step(second, () => second.splitParagraph(at(0)));
+        sync();
+        first.undo();
+        sync();
+        await open();
+        second.undo();
+        sync();
+        await open();
+        first.redo();
+        sync();
+        await decided();
+      },
+      'the other one pressed Enter and took it back before': async ({ first, second, sync }, open, decided) => {
+        step(second, () => second.splitParagraph(at(0)));
+        sync();
+        second.undo();
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await open();
+      },
+      'the other one pressed Enter and joined the two lines': async ({ first, second, sync }, open, decided) => {
+        step(second, () => second.splitParagraph(at(0)));
+        step(second, () => second.mergeParagraphs('body', LAST_ID));
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await open();
+      },
+      'the other one suggested an Enter': async ({ first, second, sync }, open, decided) => {
+        step(second, () => second.splitParagraph(at(0), SUGGESTER));
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await open();
+      },
+      'two others pressed Enter': async ({ first, second, third, sync }, open, decided) => {
+        step(second, () => second.splitParagraph(at(0)));
+        sync();
+        step(third, () => third.splitParagraph(end(third)));
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await open();
+      },
+      'the other one pressed Enter at the same moment': async ({ first, second, sync }, open) => {
+        first.undo();
+        step(second, () => second.splitParagraph(at(0)));
+        sync();
+        await open();
+      },
+      'the same one pressed Enter': async ({ first, sync }, open, decided) => {
+        step(first, () => first.splitParagraph(at(0)));
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await decided();
+        first.undo();
+        sync();
+        await open();
+        first.redo();
+        first.redo();
+        sync();
+        await decided();
+      },
+      'the other one pressed Enter, and after it is taken back it is decided the other way': async ({ first, second, sync }, open, _decided, { otherwise, kept }) => {
+        step(second, () => second.splitParagraph(at(0)));
+        sync();
+        first.undo();
+        sync();
+        await open();
+        step(second, () => otherwise(second));
+        sync();
+        await kept();
+      },
+      'the other one pressed Enter, and after it is taken back it is decided the same way again': async ({ first, second, sync }, open, decided, { again }) => {
+        step(second, () => second.splitParagraph(at(0)));
+        sync();
+        first.undo();
+        sync();
+        await open();
+        step(second, () => again(second));
+        sync();
+        await decided();
+      },
+      'the other one pressed Enter, and after it is taken back somebody presses Enter at the end': async ({ first, second, third, sync }, open, _decided, { otherwise, kept }) => {
+        step(second, () => second.splitParagraph(at(0)));
+        sync();
+        first.undo();
+        sync();
+        step(third, () => third.splitParagraph(end(third)));
+        sync();
+        await open();
+        step(first, () => otherwise(first));
+        sync();
+        await kept();
+      },
+      'the other one presses Enter while it is taken back and Enter is pressed here': async ({ first, second, sync }, open) => {
+        step(second, () => second.splitParagraph(at(0)));
+        first.undo();
+        step(first, () => first.splitParagraph(end(first)));
+        sync();
+        sync();
+        await open();
+      },
+    };
+    for (const [change, how] of [[INS, 'rejectChange'], [DEL, 'acceptChange']] as const) {
+      for (const [name, story] of Object.entries(STORIES)) {
+        it(`${change.kind} ${how.replace('Change', 'ed')}: ${name}`, async () => {
+          const bytes = docx(`${MORE}${suggestedLine(change, FIELDS['a page number']!(change === DEL))}`);
+          const first = await opened(bytes);
+          const [second, third] = [await joined(bytes, first), await joined(bytes, first)];
+          const all = [first, second, third];
+          for (const person of all) person.beginUndoCapture();
+          const sync = () => {
+            for (const from of all) for (const to of all) if (from !== to) to.applyUpdate(from.encodeStateAsUpdate(to.encodeStateVector()));
+          };
+          const saved = async (holds: boolean, listed = holds) => {
+            for (const person of all) expect((await documentOf(person)).includes(' PAGE ')).toBe(holds);
+            expect(first.listRevisions().some(({ author }) => author === 'Grace')).toBe(listed);
+          };
+          const opposite = how === 'rejectChange' ? 'acceptChange' : 'rejectChange';
+          const later = { again: (session: YrsSession) => decideAll(session, how), otherwise: (session: YrsSession) => decideAll(session, opposite), kept: () => saved(true, false) };
+          step(first, () => decideAll(first, how));
+          sync();
+          await saved(false);
+          await story({ first, second, third, sync }, () => saved(true), () => saved(false), later);
+        });
+      }
+    }
+
+    for (const [change, how] of [[INS, 'rejectChange'], [DEL, 'acceptChange']] as const) {
+      it(`${change.kind} ${how.replace('Change', 'ed')}: another line of the file has the same paragraph ID`, async () => {
+        const bytes = docx(`<w:p ${LINE}>${t('Same')}</w:p>${MORE}${suggestedLine(change, FIELDS['a page number']!(change === DEL))}`);
+        const first = await opened(bytes);
+        const second = await joined(bytes, first);
+        const sync = () => {
+          for (const [from, to] of [[first, second], [second, first]] as const) to.applyUpdate(from.encodeStateAsUpdate(to.encodeStateVector()));
+        };
+        const saved = async (holds: boolean) => {
+          for (const person of [first, second]) expect((await documentOf(person)).includes(' PAGE ')).toBe(holds);
+        };
+        first.beginUndoCapture();
+        await saved(true);
+        step(first, () => decideAll(first, how));
+        sync();
+        await saved(false);
+        first.undo();
+        sync();
+        await saved(true);
+      });
+    }
+
+    it('a change written back with its number as a text is the same change', async () => {
+      const bytes = docx(`${MORE}${LAST}`);
+      const first = await opened(bytes);
+      const second = await joined(bytes, first);
+      const mark = second.listRevisions().find(({ kind }) => String(kind) === 'pPrIns')!;
+      const [known, other] = [first.encodeStateVector(), second.encodeStateVector()];
+      decideAll(first, 'rejectChange');
+      const value = { id: mark.revisionId, author: mark.author, date: mark.date };
+      second.applyRawOps('body', [{ op: 'setEmbedAttr', index: second.locateParagraph('body', LAST_ID).end, key: 'pPrIns', value }]);
+      const [mine, theirs] = [first.encodeStateAsUpdate(other), second.encodeStateAsUpdate(known)];
+      first.applyUpdate(theirs);
+      second.applyUpdate(mine);
+      for (const person of [first, second]) {
+        expect(person.listRevisions()).toHaveLength(1);
+        expect(await documentOf(person)).toContain(' PAGE ');
+      }
+    });
+  });
+
+  it('a last line split by one while another rejects it stays open in both', async () => {
+    const bytes = docx(`${MORE}${LAST}`);
+    const first = await opened(bytes);
+    const second = await joined(bytes, first);
+    decideAll(first, 'rejectChange');
+    second.splitParagraph(at(0));
+    const [mine, theirs] = [first.encodeStateAsUpdate(second.encodeStateVector()), second.encodeStateAsUpdate(first.encodeStateVector())];
+    first.applyUpdate(theirs);
+    second.applyUpdate(mine);
+    for (const person of [first, second]) {
+      expect(person.listRevisions()).toHaveLength(1);
+      expect(await documentOf(person)).toContain(GRACES);
+    }
+  });
+
   it('a rejected last line keeps its name, its caret and what is typed in it', async () => {
     const session = await opened(docx(`${MORE}${LAST}`));
     const names = session.paragraphs('body').map(({ paraId }) => paraId);

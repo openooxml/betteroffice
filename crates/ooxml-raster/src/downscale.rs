@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use image::{DynamicImage, ImageDecoder, RgbaImage};
+use image::RgbaImage;
 
 /// Pictures decoded through [`decode_reduced`], for tests.
 #[doc(hidden)]
@@ -258,9 +258,6 @@ fn jpeg(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
         jpeg_decoder::PixelFormat::L8 => 1,
         _ => return None,
     };
-    let orientation = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes))
-        .and_then(|mut header| header.orientation())
-        .ok()?;
     let pixels = decoder.decode().ok()?;
     let (out_width, out_height) = (target_width.min(width), target_height.min(height));
     let mut reducer = BoxReducer::new(width, height, out_width, out_height);
@@ -272,9 +269,7 @@ fn jpeg(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
         reducer.push_row(row, samples)?;
     }
     drop(pixels);
-    let mut reduced = DynamicImage::ImageRgba8(reducer.finish()?);
-    reduced.apply_orientation(orientation);
-    Some(reduced.into_rgba8())
+    reducer.finish()
 }
 
 fn png(bytes: &[u8], max_pixels: u64) -> Option<RgbaImage> {
@@ -486,5 +481,20 @@ mod tests {
         let (whole, rest) = pixels.as_chunks::<4>();
         assert!(rest.is_empty());
         assert!(whole.iter().all(|pixel| *pixel == [0x11, 0x66, 0xcc, 0xff]));
+    }
+
+    #[test]
+    fn a_photo_is_reduced_as_its_pixels_are_stored() {
+        let mut photo = include_bytes!("../tests/fixtures/quarters.jpg").to_vec();
+        photo[30] = 6;
+        let (pixels, width, height) = decode_reduced(&photo, 20_000).expect("reduced");
+        assert!(width > height);
+        let corner = |x: u32, y: u32| {
+            let at = ((y * width + x) * 4) as usize;
+            [pixels[at] > 128, pixels[at + 1] > 128, pixels[at + 2] > 128]
+        };
+        assert_eq!(corner(4, 4), [true, false, false]);
+        assert_eq!(corner(width - 5, 4), [false, true, false]);
+        assert_eq!(corner(4, height - 5), [false, false, true]);
     }
 }

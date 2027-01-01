@@ -269,6 +269,7 @@ pub enum ChartFill {
 #[serde(rename_all = "camelCase")]
 pub struct ChartLine {
     /// `a:ln/a:noFill`: the outline is declared and switched off.
+    #[serde(default)]
     pub none: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -388,6 +389,7 @@ pub struct ChartSeries {
     pub categories: Vec<String>,
     #[serde(with = "blank_numbers")]
     pub values: Vec<f64>,
+    /// Clear for the slices or bubbles of a series without a fill.
     pub color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<f64>,
@@ -458,7 +460,11 @@ pub struct ChartPoint {
     pub index: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explosion: Option<f64>,
+    /// Clear for a slice or bubble without a fill.
     pub color: String,
+    /// `c:dPt/c:spPr/a:ln`, overriding the series outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<ChartLine>,
 }
 
 /// A `c:dLbls`, every switch optional so an unset one inherits its parent.
