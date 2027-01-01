@@ -71,8 +71,6 @@ for (const shared of [false, true]) describe(shared ? 'in a shared document' : '
     const count = name.startsWith('two') ? 2 : 1;
     const last = `${name.startsWith('the reference') ? at(1) : ''}${run('Last')}`;
     const source = makeDocx(line(inner) + line(last), Array.from({ length: count }, (_, index) => remark(index + 1)).join(''));
-    // A line with a tracked change, or one a comment is deleted in, is written from the model, which holds no data of a field.
-    const written = (text: string) => (name.startsWith('an insertion') ? text.replace('=', '') : text);
     const withReplies = (text: string, ids: readonly number[]) => text
       .replace('[1', `[1${ids.map((id) => `[${id}`).join('')}`)
       .replace(']1', `]1${ids.map((id) => `]${id}@${id}`).join('')}`);
@@ -84,7 +82,7 @@ for (const shared of [false, true]) describe(shared ? 'in a shared document' : '
         type(0, offset, 'X');
         const without = read(await save(comments));
         expect(without).toContain('X');
-        expect(without.replace('X', '')).toBe(written(read(source)));
+        expect(without.replace('X', '')).toBe(read(source));
         const list = [...comments, reply(10, 1, comments)];
         type(0, offset, 'Y');
         const saved = await save(list);
@@ -102,7 +100,7 @@ for (const shared of [false, true]) describe(shared ? 'in a shared document' : '
       const { comments, type, save } = await opened(source, shared);
       type(0, 0, 'X');
       const saved = await save([...comments, reply(10, 1, comments), reply(11, 1, comments, true)]);
-      expect(read(saved)).toBe(`X${withReplies(written(read(source)), [10, 11])}`);
+      expect(read(saved)).toBe(`X${withReplies(read(source), [10, 11])}`);
     });
 
     test('a reply has its place when a letter is typed in another line', async () => {
@@ -120,7 +118,7 @@ for (const shared of [false, true]) describe(shared ? 'in a shared document' : '
       const list = [...comments, reply(10, 1, comments)];
       expect(read(await save(list))).toContain('@10');
       type(0, 0, 'X');
-      expect(read(await save(list))).toBe(`X${withReplies(written(read(source)), [10])}`);
+      expect(read(await save(list))).toBe(`X${withReplies(read(source), [10])}`);
     });
 
     test('a deleted comment takes its marks and those of its reply along', async () => {
