@@ -2540,6 +2540,24 @@ pub(crate) fn resolve_table_row_revisions(
     Ok(removed_tables)
 }
 
+/// Refuses to delete the cells of `cells` that `gone` names when one of them holds a content control
+/// locked against deletion.
+fn refuse_undeletable_cells<T: ReadTxn>(
+    txn: &T,
+    cells: &[CellAnchor],
+    gone: impl Fn(&CellAnchor) -> bool,
+) -> OpResult<()> {
+    let stories = cells
+        .iter()
+        .filter(|anchor| gone(anchor))
+        .map(|anchor| anchor.cell.story.clone())
+        .collect();
+    if crate::policy::hold_undeletable(txn, stories) {
+        return Err(OpError::LockedSdt);
+    }
+    Ok(())
+}
+
 fn delete_table_in_txn(
     txn: &mut TransactionMut<'_>,
     locator: &TableLocator,
@@ -3381,8 +3399,15 @@ impl EditingDoc {
         let (parent_story, table, table_story_index) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
+        let rows = if ctx.is_suggesting() {
+            rows_without_deletion(&data, rect.top..rect.bottom)
+        } else {
+            (rect.top..rect.bottom).collect()
+        };
+        refuse_undeletable_cells(&txn, &anchors(&data)?.0, |anchor| {
+            rows.binary_search(&anchor.row).is_ok() && anchor.row + anchor.rowspan <= rect.bottom
+        })?;
         if ctx.is_suggesting() {
-            let rows = rows_without_deletion(&data, rect.top..rect.bottom);
             return self.suggest_row_deletion(ctx, &mut txn, locator, &table, data, rows);
         }
         if rect.top == 0 && rect.bottom == data.rows.len() {
@@ -3436,7 +3461,10 @@ impl EditingDoc {
         let (parent_story, table, table_story_index) = self.table_to_change(&txn, &locator)?;
         let mut data = read_table(&table, &txn)?;
         let rect = checked_rect(&data, range)?;
-        let (_, columns) = anchors(&data)?;
+        let (cell_anchors, columns) = anchors(&data)?;
+        refuse_undeletable_cells(&txn, &cell_anchors, |anchor| {
+            anchor.column >= rect.left && anchor.column + anchor.colspan <= rect.right
+        })?;
         if rect.left == 0 && rect.right == columns {
             return delete_table_in_txn(
                 &mut txn,
@@ -3447,7 +3475,6 @@ impl EditingDoc {
             );
         }
         let removed_columns = rect.right - rect.left;
-        let (cell_anchors, _) = anchors(&data)?;
         let ends = row_cell_ends(data.rows.len(), &cell_anchors);
         let ratio = width_over_grid(&data, columns);
         let grid = stated_grid(&data, columns).filter(|_| ratio.is_some());
@@ -3518,7 +3545,13 @@ impl EditingDoc {
         self.refuse_locked(&txn, &locator.story)?;
         if ctx.is_suggesting() {
             let rows = rows_without_deletion(&data, 0..data.rows.len());
+            refuse_undeletable_cells(&txn, &anchors(&data)?.0, |anchor| {
+                rows.binary_search(&anchor.row).is_ok()
+            })?;
             return self.suggest_row_deletion(ctx, &mut txn, locator.clone(), &table, data, rows);
+        }
+        if crate::policy::undeletable(&txn, &table) {
+            return Err(OpError::LockedSdt);
         }
         delete_table_in_txn(&mut txn, locator, &parent_story, table_story_index, &data)
     }
