@@ -6267,18 +6267,27 @@ impl EditingDoc {
                             && source_paragraph(ordinal)
                                 .is_some_and(|xml| leaves_out(xml, source.fields_in_changes))
                     };
+                    let lost_its_breaks = |ordinal: u32| {
+                        let told = spliced.breaks.iter().flat_map(|told| &told.lines);
+                        let gone = told.filter(|(at, ..)| *at == ordinal);
+                        let gone = gone.map(|(_, gone, _)| gone.len()).sum::<usize>();
+                        source_paragraph(ordinal)
+                            .and_then(docx_parse::serializer::breaks_of_line)
+                            .is_some_and(|(breaks, _)| gone > 0 && breaks.len() == gone)
+                    };
                     // Why each such line cannot be written from the source of the one in front.
                     let mut refused = HashMap::new();
                     for (own, equal, front) in spliced
                         .changed
                         .iter()
                         .flat_map(|&ordinal| {
-                            // Of the breaks in the source of the one in front nothing is told.
+                            // Nothing is told of the breaks in the source of the one in front, and
+                            // that source has none of this one.
                             let front = front_of(ordinal).filter(|front| {
-                                let mut sources =
-                                    [ordinal, front.ordinal].into_iter().map(source_paragraph);
+                                let holds = |at| source_paragraph(at).is_none_or(holds_break);
                                 !written_anew.contains(&ordinal)
-                                    && !sources.any(|xml| xml.is_none_or(holds_break))
+                                    && !holds(front.ordinal)
+                                    && (!holds(ordinal) || lost_its_breaks(ordinal))
                             });
                             let front = front.map(|front| (ordinal, None, Some(front)));
                             let (first, last) = match front {

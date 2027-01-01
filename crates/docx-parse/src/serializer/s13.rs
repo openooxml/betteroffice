@@ -2741,12 +2741,19 @@ impl StoryParts<'_> {
         serialize: &dyn Fn(&mut SerializerContext) -> Result<String, ParseError>,
     ) -> Result<StoryWrite, ParseError> {
         let mut patched = patched_paragraphs(source, part, context)?;
-        for told in part.breaks.iter().flat_map(|told| &told.lines) {
+        let fronts = super::splice::fronts(part);
+        for (at, gone, ahead) in part.breaks.iter().flat_map(|told| &told.lines) {
+            // Those that are gone are of its own source, not of that of the one in front.
+            let gone = match fronts.contains_key(at) {
+                true => Vec::new(),
+                false => gone.clone(),
+            };
             // One whose breaks the patch moved is written from the model.
-            if let Some(line) = patched.remove(&told.0)
-                && let Some(line) = super::splice::line_with_told_breaks(&line, told)
+            if let Some(line) = patched.remove(at)
+                && let Some(line) =
+                    super::splice::line_with_told_breaks(&line, &(*at, gone, ahead.clone()))
             {
-                patched.insert(told.0, line);
+                patched.insert(*at, line);
             }
         }
         let carried = &context.field_spans.carried;
