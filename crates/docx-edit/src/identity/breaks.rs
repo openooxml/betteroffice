@@ -136,7 +136,7 @@ pub(super) fn beside_the_body(part: &SourcePart, units: [&UnitIndex<'_>; 2]) -> 
 }
 
 /// Whether a page break opens the words of `line`, which is a setting of its mark.
-fn opens(line: &UnitState) -> bool {
+pub(super) fn opens(line: &UnitState) -> bool {
     line.segments.iter().flatten().any(|segment| {
         matches!(&segment.content, crate::SegmentContent::Pilcrow(mark)
             if mark.values.get("pageBreakBeforeRun") == Some(&Any::Bool(true)))

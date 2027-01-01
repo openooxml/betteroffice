@@ -6298,10 +6298,22 @@ impl EditingDoc {
                                 leaves_out(xml, source.fields_in_changes, passages)
                             })
                     };
+                    // A page break that opens a line is a setting of its mark: where the body holds
+                    // no other break, nothing is told.
+                    let opens_no_more = |ordinal: u32| {
+                        let key = part.backed.get(&ordinal)?.first()?.as_str();
+                        let (_, was) = seeded_units.get(key)?;
+                        let (_, now) = live_units.get(key)?;
+                        Some(now.segments.is_some() && breaks::opens(was) && !breaks::opens(now))
+                    };
                     let lost_its_breaks = |ordinal: u32| {
-                        let told = spliced.breaks.iter().flat_map(|told| &told.lines);
-                        let gone = told.filter(|(at, ..)| *at == ordinal);
-                        let gone = gone.map(|(_, gone, _)| gone.len()).sum::<usize>();
+                        let gone = spliced.breaks.as_ref().map_or_else(
+                            || usize::from(opens_no_more(ordinal) == Some(true)),
+                            |told| {
+                                let gone = told.lines.iter().filter(|(at, ..)| *at == ordinal);
+                                gone.map(|(_, gone, _)| gone.len()).sum()
+                            },
+                        );
                         source_paragraph(ordinal)
                             .and_then(docx_parse::serializer::breaks_of_line)
                             .is_some_and(|(breaks, _)| gone > 0 && breaks.len() == gone)
