@@ -267,6 +267,7 @@ export const editsession_story_segment_units: (a: number, b: number, c: number, 
 export const editsession_story_segments: (a: number, b: number, c: number) => [number, number, number, number];
 export const editsession_style_cant_split: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const editsession_style_languages_json: (a: number) => [number, number];
+export const editsession_style_no_wrap: (a: number, b: number, c: number) => [number, number, number];
 export const editsession_table_has_header_row: (a: number, b: number, c: number) => [number, number, number];
 export const editsession_table_payload: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const editsession_table_rows_sharing_ranges: (a: number, b: number, c: number) => [number, number, number, number];

@@ -69,6 +69,9 @@ export interface DocxStoredMarks {
   delta: YrsInlineFormatDelta;
 }
 
+/** Cell margins in twips. */
+export interface DocxCellMargins { top: number; right: number; bottom: number; left: number }
+
 /** Orders the rows of a table by up to three columns, the first being the most important. */
 export interface DocxTableSortPatch {
   keys: DocxTableSortKey[];
@@ -103,6 +106,10 @@ export interface DocxTableColumnPatch { width: number | 'equal' }
 export interface DocxTableCellPatch {
   /** Turns the text to read upwards (`btLr`), downwards (`tbRl`) or horizontally (`null`). */
   textDirection?: 'btLr' | 'tbRl' | null;
+  /** A side left out keeps its margin. */
+  margins?: Partial<DocxCellMargins>;
+  noWrap?: boolean;
+  verticalAlign?: 'top' | 'center' | 'bottom';
 }
 
 export interface DocxCommandTableContext {
@@ -138,6 +145,12 @@ export interface DocxCommandTableContext {
   columnWidth?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  /** Margins of the cell holding the caret; a side left out follows the table style. */
+  cellMargins?: Partial<DocxCellMargins>;
+  /** Whether the text of the cell holding the caret stays on one line. */
+  cellNoWrap?: boolean;
+  /** Set only when the cell holding the caret has its own vertical alignment. */
+  cellVerticalAlign?: 'top' | 'center' | 'bottom';
   /** The cell's `w:textDirection`, when it has one. */
   cellTextDirection?: string;
   /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */

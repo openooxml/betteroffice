@@ -3593,6 +3593,14 @@ impl EditSession {
             .map_err(|error| map_error(env, error))
     }
 
+    #[napi(catch_unwind, js_name = "style_no_wrap")]
+    pub fn style_no_wrap(&self, env: Env, at_json: String) -> Result<bool> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .style_no_wrap(&at_json)
+            .map_err(|error| map_error(env, error))
+    }
+
     #[napi(catch_unwind, js_name = "set_column_width")]
     pub fn set_column_width(&self, env: Env, at_json: String, width_twips: f64) -> Result<String> {
         let _call = EngineCall::new(env);

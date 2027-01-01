@@ -251,7 +251,7 @@ function validTableSort(value: unknown): boolean {
   });
 }
 
-/** Word's largest row height and column width, 22 inches. */
+/** Word's largest row height, column width and cell margin, 22 inches. */
 const twipsFrom = (low: number) => (value: unknown) =>
   Number.isSafeInteger(value) && (value as number) >= low && (value as number) <= MAX_TABLE_TWIPS;
 
@@ -270,7 +270,14 @@ function validColumnPatch(value: unknown): boolean {
 }
 
 function validCellPatch(value: unknown): boolean {
-  return object(value) && Object.keys(value).length > 0 && fields(value, { textDirection: nullable(oneOf('btLr', 'tbRl')) });
+  const margin = twipsFrom(0);
+  return object(value) && Object.keys(value).length > 0 && fields(value, {
+    textDirection: nullable(oneOf('btLr', 'tbRl')),
+    margins: (entry) => object(entry) && Object.keys(entry).length > 0 &&
+      fields(entry, { top: margin, right: margin, bottom: margin, left: margin }),
+    noWrap: boolean,
+    verticalAlign: oneOf('top', 'center', 'bottom'),
+  });
 }
 
 const TABLE_PROPERTY_PATCHES: Record<string, (value: unknown) => boolean> = {
