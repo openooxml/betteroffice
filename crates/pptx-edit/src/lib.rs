@@ -35,6 +35,8 @@ mod proposal_diff;
 mod proposals;
 mod remote_cleanup;
 #[cfg(test)]
+mod remote_package_tests;
+#[cfg(test)]
 mod reopened_ids_tests;
 mod replay;
 mod save;
@@ -152,6 +154,16 @@ pub struct DeckSession {
     kept_slides: RefCell<(u64, std::collections::HashMap<String, String>)>,
     story_owners: story_owners::StoryOwners,
     broken_shapes: broken_shapes::BrokenShapes,
+    stored_package: deck::StoredPackage,
+}
+
+/// A copy of the deck that has taken a remote update in.
+struct StagedUpdate {
+    doc: Doc,
+    /// The deletions the update brought.
+    carried: IdSet,
+    /// Whether the update left the stored package alone.
+    keeps_package: bool,
 }
 
 fn watch_epoch(doc: &Doc) -> EditResult<(Arc<AtomicU64>, UpdateSubscription)> {
@@ -265,6 +277,7 @@ impl DeckSession {
     ) -> EditResult<Self> {
         let undo = DeckUndoManager::new(&doc, client_id)?;
         let (epoch, _epoch_observer) = watch_epoch(&doc)?;
+        let stored_package = deck::StoredPackage::new(&doc, Arc::clone(&package));
         Ok(Self {
             doc,
             client_id,
@@ -292,6 +305,7 @@ impl DeckSession {
             kept_slides: Default::default(),
             story_owners: Default::default(),
             broken_shapes: Default::default(),
+            stored_package,
         })
     }
 
@@ -339,7 +353,7 @@ impl DeckSession {
         self.attach_source_package(package)
     }
 
-    fn attach_source_package(self, mut package: PptxPackage) -> EditResult<Self> {
+    fn attach_source_package(mut self, mut package: PptxPackage) -> EditResult<Self> {
         let mut import = deck::SourceImport::new(self.package().clone(), &package);
         comments::import_source_comments(&self, &mut import)?;
         deck::import_source_render_data(&self.doc, &mut import)?;
@@ -362,11 +376,14 @@ impl DeckSession {
         source_run_properties::import_links(&self, &mut import)?;
         story::import_source_numbering_restarts(&self.doc, import.source)?;
         outline_gradients::import_source(&self, &mut import)?;
-        import.sync_package_json(&self.doc, self.package())?;
+        if let Some(stored) = import.sync_package_json(&self.doc, self.package())? {
+            self.stored_package.set(Arc::new(stored));
+        }
         effects::preserve_theme_styles(&mut package, self.package());
+        self.package = Arc::new(package);
+        self.stored_package.drop_media();
         collect_garbage(&self.doc, None);
         Ok(Self {
-            package: Arc::new(package),
             baseline_epoch: self.epoch(),
             #[cfg(any(feature = "engine", test))]
             kept_slides: Default::default(),
@@ -446,19 +463,23 @@ impl DeckSession {
         }
         let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
         let deletes = !incoming.delete_set().is_empty();
-        let (mut staged, mut carried) = self.stage_update(incoming)?;
+        let mut staged = self.stage_update(incoming)?;
         let lost = if deletes {
-            broken_shapes::lacking(Some(&self.doc), &staged)
+            broken_shapes::lacking(Some(&self.doc), &staged.doc)
         } else {
             Vec::new()
         };
         if !lost.is_empty() {
             let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
             if let Some(rest) = broken_shapes::without(&self.state_update_v1(), &incoming, lost) {
-                (staged, carried) = self.stage_update(rest)?;
+                staged = self.stage_update(rest)?;
             }
         }
-        let (_, snapshot) = deck::validate_doc(&staged)?;
+        let stored = self.stored_package.get().filter(|_| staged.keeps_package);
+        let snapshot = match stored {
+            Some(package) => deck::validated_snapshot(&staged.doc, package)?,
+            None => deck::validate_doc(&staged.doc)?.1,
+        };
         let watched: std::collections::BTreeSet<String> = self
             .undo
             .borrow()
@@ -472,6 +493,7 @@ impl DeckSession {
             .collect();
 
         let diff = staged
+            .doc
             .transact()
             .encode_state_as_update_v1(&self.doc.transact().state_vector());
         let diff = decode_update_v1(&diff).map_err(EditError::InvalidUpdate)?;
@@ -479,7 +501,7 @@ impl DeckSession {
         let mut integration = self
             .remote_deletions
             .integrate(self.doc.transact_mut_with(REMOTE_ORIGIN));
-        integration.carry(&carried);
+        integration.carry(&staged.carried);
         integration
             .apply_update(diff)
             .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
@@ -496,21 +518,25 @@ impl DeckSession {
             }
         }
         if !self.undo.borrow().ever_kept() {
-            collect_garbage(&self.doc, Some(&carried));
+            collect_garbage(&self.doc, Some(&staged.carried));
         }
         Ok(snapshot)
     }
 
-    /// A copy of the deck that has taken `incoming` in, and the deletions that brought.
-    fn stage_update(&self, incoming: Update) -> EditResult<(Doc, IdSet)> {
-        let staged = doc_with_client_id(self.client_id);
-        hydrate_doc(&staged, &self.state_update_v1())?;
+    fn stage_update(&self, incoming: Update) -> EditResult<StagedUpdate> {
+        let doc = doc_with_client_id(self.client_id);
+        hydrate_doc(&doc, &self.state_update_v1())?;
+        let package = deck::StoredPackage::new(&doc, Arc::clone(&self.package));
         let carried = remote_cleanup::apply_staged_update(
-            &mut staged.transact_mut_with(REMOTE_ORIGIN),
+            &mut doc.transact_mut_with(REMOTE_ORIGIN),
             incoming,
         )
         .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
-        Ok((staged, carried))
+        Ok(StagedUpdate {
+            keeps_package: package.get().is_some(),
+            doc,
+            carried,
+        })
     }
 
     /// A remote update whose integration also deleted formatting it did not carry is followed by

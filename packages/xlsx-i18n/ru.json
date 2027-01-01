@@ -164,7 +164,6 @@
       "cellSelectionRequired": "Сначала выберите ячейки.",
       "imageSelectionRequired": "Сначала выберите рисунок.",
       "unsupportedSelection": "Недоступно, пока выбраны диаграмма или рисунок.",
-      "imageTooLarge": "Рисунок больше 8 МБ.",
       "imageUnsupported": "Не удается вставить этот рисунок.",
       "multipleCellsRequired": "Выберите несколько ячеек.",
       "multipleColumnsRequired": "Выберите несколько столбцов.",

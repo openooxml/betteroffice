@@ -75,6 +75,19 @@ describe('WorkerCellEcho', () => {
     expect(order).toEqual(['typed', under, over]);
   });
 
+  test('range paste echoes numbers and literal text without a guard quote', () => {
+    const { echo, text } = harness();
+    echo.pasteRange(1, { sheet: 0, top: 0, left: 0, bottom: 1, right: 1 }, [['-5', "'-5"], ['@name', '+item']]);
+    expect(text).toEqual(['-5', '-5', '@name', '+item']);
+  });
+
+  test('range paste echoes nothing over a cell it keeps', () => {
+    const { echo, text } = harness();
+    echo.pasteRange(1, { sheet: 0, top: 0, left: 0, bottom: 1, right: 1 }, [['#VALUE!', 'x']], [{ row: 0, col: 0 }]);
+    expect(text.filter((shown) => shown === '#VALUE!')).toHaveLength(1);
+    expect(text.filter((shown) => shown === 'x')).toHaveLength(2);
+  });
+
   test('paste inspects visible entries after an offscreen prefix within its budget', () => {
     const { echo, request, install, text } = harness(2);
     request.viewport.y = 999 * 24;

@@ -466,11 +466,14 @@ test('the table insert button hides and inserts nothing once the editor turns re
     cell(1, 1),
   ];
   const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+  const start = (row: number, col: number) => 5 + row * 4 + col * 2;
+  const table = { start: 3, cells: [[0, 0], [0, 1], [1, 0], [1, 1]].map(([row, col]) => ({ story: `body:t0:r${row}c${col}`, start: start(row!, col!) })) };
   const projection = {
     size: 100,
     targetAt: (position: number) => ({ story: 'body', displayPosition: position, cell: at }),
-    tableAtPosition: () => ({ start: 3 }),
-    cellPosition: (_start: number, row: number, col: number) => 5 + row * 4 + col * 2,
+    allTables: () => [table],
+    tableAtPosition: () => table,
+    cellPosition: (_start: number, row: number, col: number) => start(row, col),
     nodeAt: () => null,
   } as unknown as YrsPositionProjection;
   for (const switched of [false, true]) {

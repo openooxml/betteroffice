@@ -1,11 +1,13 @@
 import type { YrsCellLoc, YrsLoc, YrsTableLoc, YrsTableRange } from './index';
 import { cellSelectionContainsCaret } from './cellSelectionFormatting';
-import { cellsInRange, tableAnchors, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { cellsInRange, embedPlainText, leadingHeaderRows, tableAnchors, tableRowGrid, type TableCellAnchor, type TablePayload } from './storyPlainText';
+import { sortRows } from './tableSort';
 import type {
   DocxCommandIntent,
   DocxCommandSelection,
   DocxRowFormat,
   DocxTableColumnPatch,
+  DocxTableSortPatch,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
 } from './residentCommandProtocol';
@@ -35,6 +37,8 @@ export interface DocxTableCommandTarget {
   range: YrsTableRange;
   table: YrsTableLoc;
   near: YrsLoc | null;
+  /** Current row indexes in their sorted order. */
+  order?: number[];
   /** Grid widths that fit the content, none when the table already has them, `null` until the document is laid out. */
   fittedColumns?: number[] | null;
 }
@@ -133,7 +137,7 @@ type TableFormat = Extract<Extract<TableCommandIntent, { kind: 'setTableProperti
 function tableFormat(payload: Extract<TableCommandIntent, { kind: 'setTableProperties' }>['payload']): TableFormat {
   switch (payload.op) {
     case 'patch': return { table: payload.patch };
-    case 'equalRows': return {};
+    case 'equalRows': case 'sort': return {};
     case 'format': return payload.patch;
   }
 }
@@ -211,6 +215,10 @@ export function preflightTableCommand(
     command.payload.expectVersion !== engine.proposalEngine.version()) {
     return { reason: 'stale-version' };
   }
+  if (command.kind === 'setTableProperties' && command.payload.op === 'sort') {
+    const order = sortedOrder(engine, resolved, command.payload.patch);
+    return typeof order === 'string' ? { reason: order } : { target: { ...resolved, near: null, order } };
+  }
   if (command.kind === 'autoFitTable') {
     return { target: { ...resolved, near: null, fittedColumns: engine.fittedColumnWidths(resolved.table) } };
   }
@@ -239,6 +247,45 @@ export function preflightTableCommand(
   }
   const removes = command.kind === 'deleteTable' || command.kind === 'deleteTableRow' || command.kind === 'deleteTableColumn';
   return { target: { ...resolved, near: removes ? nearTable(engine, resolved.table) : null } };
+}
+
+/** What a cell shows, without text suggested for deletion. */
+function cellText(engine: DocxWorkerCommandEngine, story: string): string {
+  return engine.geometryReader.storySegments(story).map((part) => {
+    if (part.kind === 'pilcrow') return '\n';
+    if (part.attributes.del) return '';
+    return part.kind === 'text' ? part.text : embedPlainText(engine.geometryReader, part.embedKind, part.payload);
+  }).join('').trim();
+}
+
+/** The sorted order of all rows of the table, or the reason it cannot be sorted. */
+function sortedOrder(
+  engine: DocxWorkerCommandEngine,
+  { table, range }: { table: YrsTableLoc; range: YrsTableRange },
+  { keys, header, rows: chosen, language = 'en' }: DocxTableSortPatch
+): number[] | string {
+  const payload = engine.tablePayload(table.story, table.tableIndex) as TablePayload | null;
+  if (!payload || isUnavailableTablePayload(payload) || !payload.rows?.length) return 'invalid-cell-target';
+  const { rows } = payload;
+  const columns = rows[0]!.cells.length;
+  if (rows.some((row) => row.trPr?.trIns || row.trPr?.trDel)) return 'pending-revisions';
+  // A cell that the file merges with the one above, but that holds something of its own, has no span here.
+  const continuesMerge = (cell: { tcPr?: Record<string, unknown> }) =>
+    (cell.tcPr?._originalFormatting as { vMerge?: unknown } | null | undefined)?.vMerge === 'continue';
+  if (rows.some((row) => row.cells.length !== columns || tableRowGrid(row.trPr).before || tableRowGrid(row.trPr).after || row.cells.some(continuesMerge)) ||
+    tableAnchors(payload).anchors.some((cell) => cell.rowspan > 1 || cell.colspan > 1)) return 'merged-cells';
+  if (keys.some((key) => key.column >= columns)) return 'invalid-cell-target';
+  const [top, last] = chosen === 'all' ? [0, rows.length - 1]
+    : [Math.min(range.anchor.row, range.head.row), Math.max(range.anchor.row, range.head.row)];
+  // Rows repeated on every page have to stay first, so they are the header of the whole table.
+  let first = Math.max(top, leadingHeaderRows(payload));
+  if (header && first === top) first += 1;
+  if (last <= first) return 'too-few-rows';
+  const moved = sortRows(rows.slice(first, last + 1).map((row) => row.cells.map((cell) => cellText(engine, cell.story))), keys, language);
+  if (typeof moved === 'string') return moved;
+  const order = rows.map((_, row) => row < first || row > last ? row : first + moved[row - first]!);
+  return order.every((from, to) => from === to) || !engine.tableRowsSharingRanges(table).some((row) => order[row] !== row)
+    ? order : 'range-across-rows';
 }
 
 function liveAnchors(engine: DocxWorkerCommandEngine, at: YrsCellLoc) {
@@ -412,6 +459,14 @@ export function applyTableCommand(
       engine.setCellBorders(target.range, command.payload.borders);
       break;
     case 'setTableProperties': {
+      if (command.payload.op === 'sort') {
+        if (target.order?.some((from, to) => from !== to)) {
+          engine.reorderTableRows(target.table, target.order);
+          if (command.payload.patch.rows === 'all') place(caretInCellStory(engine, keep.story, keep));
+          else engine.setCellSelection(target.range);
+        }
+        break;
+      }
       const { table, cells } = tableFormat(command.payload);
       const { columnWidths, fixedWidth, rowFormats } = target;
       if (fixedWidth || table) engine.setTableProperties(target.table, { ...fixedWidth, ...table });

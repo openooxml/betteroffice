@@ -194,6 +194,7 @@ dependencies = [
  "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "foldhash",
+ "hyperfly-core",
  "image",
  "js-sys",
  "libm",
@@ -1386,6 +1387,28 @@ name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+
+[[package]]
+name = "hyperfly-core"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a58244d411e27d3bd52d023a3042bcd813800b7f3b190aa21338386bf0edf846"
+dependencies = [
+ "hyperfly-derive",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "hyperfly-derive"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d6ff97e760bece77495e1d71107b3712a2f9ae1d9ac3313572b1b11a4b40bf5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "i_float"

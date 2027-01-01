@@ -319,11 +319,18 @@
          "type": "array"
         },
         "type": "array"
+       },
+       "sourceInputs": {
+        "items": {
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "type": "array"
        }
       },
-      "required": [
-       "cells"
-      ],
+      "required": [],
       "type": [
        "object",
        "null"
@@ -999,6 +1006,29 @@
           },
           "op": {
            "const": "moveRange"
+          },
+          "source": {
+           "$ref": "#/$defs/target"
+          },
+          "target": {
+           "$ref": "#/$defs/target"
+          }
+         },
+         "required": [
+          "op",
+          "source",
+          "target"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "properties": {
+          "expect": {
+           "$ref": "#/$defs/expect"
+          },
+          "op": {
+           "const": "copyRange"
           },
           "source": {
            "$ref": "#/$defs/target"
@@ -2283,5 +2313,5 @@
    }
   }
  },
- "version": "4b845d67ac055e32"
+ "version": "c4562075c1ae1ab7"
 }

@@ -61,8 +61,8 @@ use pptx_render::{
     Transform as SlideTransform,
 };
 use tiny_skia::{
-    Color, ColorU8, FillRule, FilterQuality, GradientStop, IntRect, IntSize, LinearGradient, Mask,
-    Paint, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, RadialGradient, Rect, Shader,
+    Color, FillRule, FilterQuality, GradientStop, IntRect, IntSize, LinearGradient, Mask, Paint,
+    Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, RadialGradient, Rect, Shader,
     SpreadMode, Stroke, StrokeDash, Transform,
 };
 
@@ -1141,17 +1141,7 @@ impl ShadowPainter {
             &mut scratch,
             Transform::from_translate(-left, -top).pre_concat(placed),
         )?;
-        for pixel in scratch.pixels_mut() {
-            let alpha = (f32::from(pixel.alpha()) * color.alpha()).round() as u8;
-            *pixel = ColorU8::from_rgba(
-                (color.red() * 255.0).round() as u8,
-                (color.green() * 255.0).round() as u8,
-                (color.blue() * 255.0).round() as u8,
-                alpha,
-            )
-            .premultiply();
-        }
-        blur::blur(&mut scratch, radius);
+        blur::shadow(&mut scratch, color, radius);
         Ok(Some(ShadowLayer { left, top, scratch }))
     }
 }
@@ -2026,6 +2016,7 @@ pub(crate) fn parse_color(value: &str) -> Result<Color, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tiny_skia::ColorU8;
 
     #[test]
     fn overlapping_clipped_dashes_preserve_stroke_opacity() {

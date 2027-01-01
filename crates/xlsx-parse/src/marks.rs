@@ -15,25 +15,14 @@ pub(crate) fn first_block(input: &[u8]) -> Marks {
     marks(&tail)
 }
 
-#[allow(dead_code)]
-pub(crate) fn scalar(block: &[u8; 64]) -> Marks {
-    let mut out = Marks::default();
-    for (i, &byte) in block.iter().enumerate() {
-        let bit = 1u64 << i;
-        match byte {
-            b'<' => out.lt |= bit,
-            b'>' => out.gt |= bit,
-            b'"' => out.quote |= bit,
-            b'&' | b'\r' => out.not_plain |= bit,
-            _ => {}
-        }
-    }
-    out
-}
-
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-#[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-pub(crate) use scalar as marks;
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "wasm32"
+)))]
+compile_error!(
+    "betteroffice-xlsx-parse supports 64-bit x86 (x86_64), 64-bit ARM (aarch64) and WebAssembly (wasm32)"
+);
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn marks(block: &[u8; 64]) -> Marks {
@@ -61,7 +50,8 @@ fn sse2(block: &[u8; 64]) -> Marks {
     out
 }
 
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[cfg(target_arch = "wasm32")]
+#[target_feature(enable = "simd128")]
 pub(crate) fn marks(block: &[u8; 64]) -> Marks {
     use core::arch::wasm32::*;
 
@@ -117,6 +107,22 @@ fn neon(block: &[u8; 64]) -> Marks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One byte after the other: the judge of the vector forms.
+    fn scalar(block: &[u8; 64]) -> Marks {
+        let mut out = Marks::default();
+        for (i, &byte) in block.iter().enumerate() {
+            let bit = 1u64 << i;
+            match byte {
+                b'<' => out.lt |= bit,
+                b'>' => out.gt |= bit,
+                b'"' => out.quote |= bit,
+                b'&' | b'\r' => out.not_plain |= bit,
+                _ => {}
+            }
+        }
+        out
+    }
 
     #[test]
     fn only_ampersand_and_carriage_return_interrupt_plain_text() {
