@@ -16,6 +16,9 @@ use crate::{Document, DocumentPages, Error, ParseLimits, Result};
 #[cfg(feature = "raster")]
 use crate::{RenderOptions, RenderedPage};
 
+/// What was laid out, with the stand-in fonts it was laid out in and the report of them.
+pub(crate) type LaidOut<T> = (T, BackstopFonts, Vec<FontSubstitution>);
+
 #[cfg(feature = "raster")]
 type RetainedDisplayList = (
     DisplayList,
@@ -56,15 +59,41 @@ impl Document {
     #[cfg(feature = "raster")]
     pub(crate) fn model_display_list(
         &self,
-        policy: FontPolicy,
+        pages: &docx_edit::LaidOutPages,
         build: &dyn Fn(usize) -> bool,
-    ) -> Result<(
-        Option<RetainedDisplayList>,
-        BackstopFonts,
-        Vec<FontSubstitution>,
-    )> {
-        self.with_model_layout(policy, |engine, chains| {
-            Ok(engine.retained_pages_display_list(chains, build).ok())
+    ) -> Option<RetainedDisplayList> {
+        let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
+        docx_layout::with_measure_font_store(&mut fonts.store, || pages.display_list(build)).ok()
+    }
+
+    /// Lays the whole document out from the model.
+    #[cfg(feature = "raster")]
+    pub(crate) fn lay_out_model(
+        &self,
+        policy: FontPolicy,
+    ) -> Result<(LaidOut<docx_edit::LaidOutPages>, Option<usize>)> {
+        let (engine, package) = self.model_engine()?;
+        let ((chains, aliases, report), registrations) =
+            self.lay_out_request(&engine, &package, policy, |request, chains| {
+                engine
+                    .layout_document_with_regions_retained(request)
+                    .map_err(render_error)?;
+                Ok(chains.clone())
+            })?;
+        let pages = engine.into_laid_out_pages(&chains).map_err(render_error)?;
+        Ok(((pages, aliases, report), registrations))
+    }
+
+    /// Saves the document and lays the whole copy out.
+    #[cfg(feature = "raster")]
+    pub(crate) fn lay_out_saved(
+        &self,
+        policy: FontPolicy,
+    ) -> Result<(LaidOut<DisplayList>, Option<usize>)> {
+        self.with_saved_engine(&ParseLimits::default(), |engine, package, depth| {
+            self.lay_out_request(engine, package, policy, |request, chains| {
+                saved_display_list(engine, request, chains, depth)
+            })
         })
     }
 
@@ -178,6 +207,7 @@ impl Document {
         })
     }
 
+    #[cfg(any(feature = "pdf", test))]
     pub(crate) fn with_saved_display_list<T>(
         &self,
         policy: FontPolicy,
@@ -279,10 +309,24 @@ impl Document {
         package: &Value,
         policy: FontPolicy,
         layout: impl FnOnce(&str, &BTreeMap<String, Vec<u32>>) -> Result<T>,
-    ) -> Result<(T, BackstopFonts, Vec<FontSubstitution>)> {
+    ) -> Result<LaidOut<T>> {
+        let (laid_out, _) = self.lay_out_request(engine, package, policy, layout)?;
+        Ok(laid_out)
+    }
+
+    /// The layout with the count of font registrations it was made at, or `None` where a font did
+    /// not load that a later layout may find.
+    fn lay_out_request<T>(
+        &self,
+        engine: &docx_edit::EngineSession,
+        package: &Value,
+        policy: FontPolicy,
+        layout: impl FnOnce(&str, &BTreeMap<String, Vec<u32>>) -> Result<T>,
+    ) -> Result<(LaidOut<T>, Option<usize>)> {
         let mut request = docx_edit::layout_request::region_layout_request(package, 24.0);
         request["measurement"] = docx_edit::layout_request::measurement(package);
         let mut fonts = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
+        let unloaded = fonts.unloaded;
         let requirements = engine_requirements(engine, &request)?;
         #[cfg(feature = "fonts")]
         fonts.resolve(&self.font_manager, &requirements)?;
@@ -309,8 +353,12 @@ impl Document {
         let display_list = docx_layout::with_measure_font_store(&mut fonts.store, || {
             layout(request.as_str(), &chains)
         });
+        let steady = fonts.unloaded == unloaded;
+        #[cfg(feature = "fonts")]
+        let steady = steady && !self.font_manager.asks_application();
+        let registrations = steady.then_some(fonts.registrations);
         drop(fonts);
-        Ok((display_list?, aliases, report))
+        Ok(((display_list?, aliases, report), registrations))
     }
 }
 
@@ -362,6 +410,12 @@ pub(crate) fn display_font_chains(
 
 #[cfg(all(test, feature = "raster"))]
 mod font_table_tests {
+    #[cfg(feature = "fonts")]
+    use betteroffice_fonts::{
+        BundledFontOptions, BundledFonts, FontFaceHandle, FontManager, FontPack, FontSource,
+        LastResortOffice,
+    };
+
     use super::*;
     use crate::{PngTarget, RenderOptions};
 
@@ -446,9 +500,7 @@ mod font_table_tests {
                 .collect();
             (glyphs[0].font_id, width, report)
         };
-        let (list, _, report) = doc
-            .model_display_list(FontPolicy::Fallback, &|_| true)
-            .unwrap();
+        let (list, _, report) = model_display_list(doc).unwrap();
         let model = read(&list.unwrap().0, &report);
         doc.with_saved_display_list(FontPolicy::Fallback, |list, _, report, _| {
             assert_eq!(read(list, &report), model);
@@ -464,6 +516,18 @@ mod font_table_tests {
         model
     }
 
+    fn model_display_list(
+        doc: &Document,
+    ) -> Result<(
+        Option<RetainedDisplayList>,
+        BackstopFonts,
+        Vec<FontSubstitution>,
+    )> {
+        let layout = doc.kept_model_layout(FontPolicy::Fallback)?;
+        let list = doc.model_display_list(&layout.pages, &|_| true);
+        Ok((list, layout.aliases.clone(), layout.report.clone()))
+    }
+
     fn families(doc: &Document) -> Vec<String> {
         let needs = doc.fonts_used().unwrap();
         needs.into_iter().map(|need| need.family).collect()
@@ -476,18 +540,24 @@ mod font_table_tests {
     }
 
     #[cfg(feature = "fonts")]
-    fn with_missing_pack(family: &str, hints: &str) -> Document {
-        use betteroffice_fonts::{BundledFontOptions, FontManager, FontPack, FontSource};
-
-        let mut doc = open(family, "", hints);
-        let source = FontSource::Bundled(BundledFontOptions {
+    fn missing_pack() -> BundledFontOptions {
+        BundledFontOptions {
             packs: vec![FontPack::Intl],
             base_url: Some("missing-font-pack".into()),
-        });
-        doc.font_manager = FontManager::new(&source, Default::default())
-            .unwrap()
-            .into();
+        }
+    }
+
+    #[cfg(feature = "fonts")]
+    fn with_source(source: &FontSource, family: &str, hints: &str) -> Document {
+        let mut doc = open(family, "", hints);
+        let manager = FontManager::new(source, Default::default()).unwrap();
+        doc.font_manager = manager.into();
         doc
+    }
+
+    #[cfg(feature = "fonts")]
+    fn with_missing_pack(family: &str, hints: &str) -> Document {
+        with_source(&FontSource::Bundled(missing_pack()), family, hints)
     }
 
     #[cfg(feature = "fonts")]
@@ -500,12 +570,90 @@ mod font_table_tests {
         let (face, _, report) = drawn(&doc);
         assert_eq!(face, registered);
         assert_eq!(report, ["Garden -> Noto Sans Thai"]);
-        let (_, aliases, _) = doc
-            .model_display_list(FontPolicy::Fallback, &|_| true)
-            .unwrap();
+        let (_, aliases, _) = model_display_list(&doc).unwrap();
         let chain = &aliases["garden|0|0"].0;
         assert_eq!(chain[0].to_u32(), registered);
         assert_eq!(chain[1..], [ooxml_text::FontId::base_latin(false, false)]);
+    }
+
+    #[cfg(all(feature = "fonts", feature = "raster"))]
+    #[test]
+    fn a_layout_without_a_missing_pack_file_is_not_kept() {
+        for (hints, kept) in [(String::new(), true), (alt_name("Noto Sans Thai"), false)] {
+            let doc = with_missing_pack("Garden", &hints);
+            assert_eq!(png(&doc), png(&doc));
+            assert_eq!(keeps_a_layout(&doc), kept, "{hints}");
+        }
+    }
+
+    /// An application's source that has `Orchard` only once it is `ready`.
+    #[cfg(feature = "fonts")]
+    #[derive(Default)]
+    struct LateOrchard {
+        ready: std::sync::atomic::AtomicBool,
+    }
+
+    #[cfg(feature = "fonts")]
+    impl betteroffice_fonts::FontProvider for LateOrchard {
+        fn resolve_family(&self, family: &str, bold: bool, italic: bool) -> Option<FontFaceHandle> {
+            let ready = self.ready.load(std::sync::atomic::Ordering::Relaxed);
+            (ready && family == "Orchard")
+                .then(|| FontFaceHandle::new(family, bold, italic, || Ok(CARLITO.to_vec())))
+        }
+
+        fn resolve_script_fallback(&self, _: &str, _: bool, _: bool) -> Option<FontFaceHandle> {
+            None
+        }
+
+        fn resolve_glyph_fallback(
+            &self,
+            _: &str,
+            _: bool,
+            _: bool,
+            _: LastResortOffice,
+        ) -> Option<FontFaceHandle> {
+            None
+        }
+
+        fn resolve_last_resort(
+            &self,
+            _: &str,
+            bold: bool,
+            italic: bool,
+            _: LastResortOffice,
+        ) -> FontFaceHandle {
+            FontFaceHandle::new("Liberation Sans", bold, italic, || Ok(LIBERATION.to_vec()))
+        }
+    }
+
+    #[cfg(feature = "fonts")]
+    fn keeps_a_layout(doc: &Document) -> bool {
+        let mut layouts = doc.kept_layouts.lock().unwrap();
+        matches!(layouts.model(), crate::kept_layout::Slot::Kept(..))
+    }
+
+    #[cfg(feature = "fonts")]
+    #[test]
+    fn a_layout_in_fonts_of_an_application_is_not_kept() {
+        let forwarded = std::sync::Arc::new(BundledFonts::new(missing_pack()).unwrap());
+        let late = std::sync::Arc::new(LateOrchard::default());
+        let opened = |source: &FontSource| with_source(source, "Garden", &alt_name("Orchard"));
+        for (source, kept) in [
+            (FontSource::Bundled(missing_pack()), true),
+            (FontSource::Backstop, true),
+            (FontSource::Provider(forwarded), false),
+            (FontSource::Provider(late.clone()), false),
+        ] {
+            let doc = opened(&source);
+            assert_eq!(png(&doc), png(&doc));
+            assert_eq!(keeps_a_layout(&doc), kept, "{source:?}");
+        }
+
+        let doc = opened(&FontSource::Provider(late.clone()));
+        let before = [(); 2].map(|()| png(&doc));
+        late.ready.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(png(&doc) != before[1]);
+        assert_eq!(drawn(&doc).2, ["Garden -> Orchard"]);
     }
 
     #[cfg(feature = "fonts")]
@@ -518,11 +666,7 @@ mod font_table_tests {
             .register_font("Orchard", false, false, CARLITO)
             .unwrap();
         assert_eq!(drawn(&next).0, orchard);
-        assert!(
-            with_missing_pack("Noto Sans Thai", "")
-                .model_display_list(FontPolicy::Fallback, &|_| true)
-                .is_err()
-        );
+        assert!(model_display_list(&with_missing_pack("Noto Sans Thai", "")).is_err());
     }
 
     #[cfg(feature = "fonts-latin")]
@@ -562,9 +706,7 @@ mod font_table_tests {
         let mut doc = open("Garden", "", &alt_name("Orchard"));
         doc.register_font("Orchard", false, false, CARLITO).unwrap();
         let render = |family: &str| {
-            let (list, aliases, report) = doc
-                .model_display_list(FontPolicy::Fallback, &|_| true)
-                .unwrap();
+            let (list, aliases, report) = model_display_list(&doc).unwrap();
             let mut list = list.unwrap().0;
             let marker = serde_json::from_value(json!({
                 "kind": "text", "listMarker": true, "text": "ب", "x": 48, "baselineY": 96,
