@@ -1143,6 +1143,17 @@ export function useDocxCommandBinding(inputs: DocxCommandInputs, showTableGridli
             for (const revisionId of requested) {
               if (byId.has(revisionId)) accept({ revisionId });
             }
+            // What somebody else wrote in a new fraction of an equation is listed once that one is
+            // accepted. A change of the file has a plain number, one just made in an editor has not.
+            const known = new Set([...stories.values()].flat().map(({ revisionId }) => revisionId));
+            for (let more = byId.size > 0 && requested.size === sidebarIds.size; more;) {
+              const next = session.listRevisions().filter(({ revisionId }) => /^\d+$/.test(revisionId) && !known.has(revisionId));
+              for (const { revisionId } of next) {
+                known.add(revisionId);
+                accept({ revisionId });
+              }
+              more = next.length > 0;
+            }
           } finally {
             if (grouped && latest.current.session === session) {
               try {
