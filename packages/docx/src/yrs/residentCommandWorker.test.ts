@@ -7450,7 +7450,7 @@ test('a selection that reaches over a control locked against deletion takes no s
       const [first, last] = [engine.paragraphs('body')[0]!, engine.paragraphs('body').at(-1)!], before = engine.storySegments('body');
       const selection = { anchor: { story: 'body', paraId: first.paraId, offset: 0 }, focus: { story: 'body', paraId: last.paraId, offset: last.text.length } };
       const refused = await client.edit(intent(1, 0, 'insertShape', { selection, shape: FLOATING_SHAPE }));
-      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid shape: the selection holds a locked content control' });
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'locked-target' });
       expect(engine.storySegments('body')).toEqual(before);
     } finally { client.destroy(); }
   }
