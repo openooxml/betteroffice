@@ -437,7 +437,45 @@ function withSourceOrdinals(
   });
 }
 
-type TouchedParts = Array<NonNullable<RustParagraphIds['touchedParts']>[number] & { opened?: string }>;
+type TouchedParts = Array<NonNullable<RustParagraphIds['touchedParts']>[number] & { opened?: string; names?: LineNames }>;
+/** What the plan calls the lines written without an ID, in the order they are written, by the note they stand in. */
+type LineNames = Array<[note: string | null, names: Array<string | null>]>;
+
+/** `touched` with the names of the lines `document` is written with, for a part where the plan goes by them. */
+function withLineNames(touched: TouchedParts, document: Document, bodyPart: string | undefined): TouchedParts {
+  const pkg = document.package;
+  let boxed = false;
+  // A block kept as XML is written with the lines it holds, and a cell without one gets one.
+  const names = (content: BlockContent[]): Array<string | null> => content.flatMap((block): Array<string | null> => {
+    if (block.type === 'table') return block.rows.flatMap(({ cells }) => cells.flatMap((cell) =>
+      cell.content.every((inner) => inner.type === 'rawXml' && /^\s*<w:bookmark(?:Start|End)\b/.test(inner.xml)) ? [null] : names(cell.content)));
+    if (block.type === 'blockSdt') return names(block.content);
+    boxed ||= block.type === 'rawXml' && block.xml.includes('txbxContent');
+    if (block.type === 'rawXml') return Array.from(block.xml.matchAll(/<w:p[\s/>]/g), () => null);
+    const key = projectedSessionKey(block);
+    return [block.paraId || key === undefined ? null : `#${key}`];
+  });
+  // Lines in a text box are no lines of the story: with one in such a block none has a name.
+  const named = (note: string | null, content: BlockContent[]): LineNames => {
+    boxed = false;
+    const lines = names(content);
+    return boxed ? [] : [[note, lines]];
+  };
+  const written = (part: string): LineNames => {
+    if (part === bodyPart) return named(null, pkg.document.content);
+    const related = [...pkg.relationships ?? []].filter(([, { target }]) => partPath(target) === part.toLowerCase());
+    const [story] = related.flatMap(([id]) => pkg.headers?.get(id) ?? pkg.footers?.get(id) ?? []);
+    if (story) return named(null, story.content);
+    const relation = related[0]?.[1];
+    const notes = relation?.type.endsWith('/footnotes') ? pkg.footnotes : relation?.type.endsWith('/endnotes') ? pkg.endnotes : undefined;
+    return (notes ?? []).flatMap(({ id, content }) => named(String(id), content));
+  };
+  return touched.map((entry) => {
+    const { unedited = [], lines } = entry;
+    const called = [...unedited, ...lines?.edited ?? []].map(([, name]) => name).concat(lines?.made ?? []);
+    return called.some((name) => name.startsWith('#')) ? { ...entry, names: written(entry.part) } : entry;
+  });
+}
 
 /** The text of one part of `file`, whose pictures stay as they are packed. */
 function partText(file: ArrayBuffer, part: string): string | null {
@@ -873,6 +911,7 @@ async function writeSessionSaveInternal(
       plan.openedFields = [...new Set(fieldOrigins.map(([, { part }]) => part))].map((part) => [part, opened ? partText(opened, part) : null]);
     }
     const modelled = withSourceOrdinals(written, spliced, new Map(fieldOrigins), anew?.twice ?? breaksInTheirPlaces(written, capture.plan));
+    if (plan.touchedParts) plan.touchedParts = withLineNames(plan.touchedParts, written, bodyPart);
     const bodyOrdinals = planned
       ? undefined
       : wholeBodySourceOrdinals(written, capture.identities);

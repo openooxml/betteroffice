@@ -280,6 +280,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
                         part,
                         touched,
                         opened: None,
+                        names: Vec::new(),
                     }
                 })
                 .collect(),
