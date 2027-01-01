@@ -127,6 +127,14 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
   const decisions = new WeakMap<CommandTicket, PeerlessRevisionIntent['payload']>();
   /** What waits for the answer to a decision, and what was admitted behind it. */
   const waiting = new WeakSet<CommandTicket>();
+  /** Equations, by whether the engine has answered: what is typed right behind a refused one stays. */
+  const equations = new WeakMap<CommandTicket, boolean>();
+  /** What waits for the answer to an equation, and what was admitted behind it, by that equation. */
+  const behindEquation = new WeakMap<CommandTicket, CommandTicket>();
+  const movedByEquation = (ticket: CommandTicket): boolean => {
+    const equation = behindEquation.get(ticket);
+    return equation !== undefined && (!equations.get(equation) || movedByEquation(equation));
+  };
   const deferred = new WeakMap<CommandTicket, Promise<{ ticket?: CommandTicket; blocked?: boolean }>>();
   const cancellations = new Set<() => void>();
   const held: Array<{ run(): PeerlessAdmissionResult; release(result: PeerlessAdmissionResult): void; drop(error: Error): void }> = [];
@@ -286,6 +294,8 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
     const ready = new Promise<{ ticket?: CommandTicket; blocked?: boolean }>((resolve) => { resolveReady = resolve; });
     deferred.set(ticket, ready);
     if (after && waiting.has(after)) waiting.add(ticket);
+    const equation = after && (waitForSelection && equations.has(after) ? after : behindEquation.get(after));
+    if (equation) behindEquation.set(ticket, equation);
     const cancel = (reason = 'disposed') => {
       resolveAck({ status: 'cancelled', reason });
       resolvePresented('dropped');
@@ -365,7 +375,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const captured = target?.kind === 'worker-selection' ? target.snapshot.workerSelection
         : 'selection' in intent.payload ? intent.payload.selection : undefined;
       // A place in numbers holds for the version it was read at, and the decision changes that.
-      if (tail && waiting.has(tail) && captured && !(captured.anchor.sticky && captured.focus.sticky)) outdated = true;
+      if (tail && (waiting.has(tail) || movedByEquation(tail)) && captured && !(captured.anchor.sticky && captured.focus.sticky)) outdated = true;
       if (compositionSlot !== null && !target) {
         let release!: (result: PeerlessAdmissionResult) => void;
         let drop!: (error: Error) => void;
@@ -451,6 +461,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           if (barrier?.aborted) markUnechoed(ticket);
         }
         if (isRevision(intent)) reviewDependencies.set(ticket, dependencyOf(predecessor));
+        if (intent.kind === 'insertEquation') {
+          void ticket.ack.then(({ status }) => { if (status === 'refused') reviewDependencies.set(ticket, dependencyOf(predecessor)); }, () => {});
+        }
         if (onSubmitted) {
           try { onSubmitted(ticket); } catch (error) { console.error('[DocxEditor] submission observer failed', error); }
         }
@@ -478,7 +491,9 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const otherHalf = isRevision(intent) && before?.revisionId !== undefined && intent.payload.revisionId !== undefined && intent.payload.expectVersion !== undefined &&
         before.expectVersion === intent.payload.expectVersion && before.revisionId !== intent.payload.revisionId;
       const waitForSelection = shiftDelete !== undefined || tabDirection !== undefined || intent.kind === 'formatRange' ||
-        (isRevision(intent) && !otherHalf) || deletionExtension || vertical !== undefined;
+        (isRevision(intent) && !otherHalf) || deletionExtension || vertical !== undefined ||
+        // Everything behind an equation waits for its answer; only a place in numbers goes at once, with the version it was read at.
+        (after !== undefined && equations.has(after) && !(captured && !(captured.anchor.sticky && captured.focus.sticky)));
       // The worker drops what works at the caret of an older version, and a refused decision would take what hangs on it along.
       const behindDecision = after !== undefined && decisions.has(after) && !waitForSelection && !captured && worksAtCaret(intent);
       const sendBehindDecision = async (decision: CommandTicket | undefined) => {
@@ -495,6 +510,11 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
         : send(after) ?? defer(after, false, () => undefined));
       if (behindDecision) waiting.add(ticket);
       if (isRevision(intent)) decisions.set(ticket, intent.payload);
+      if (intent.kind === 'insertEquation') {
+        equations.set(ticket, false);
+        const answered = () => { equations.set(ticket, true); };
+        void ticket.ack.then(answered, answered);
+      }
       if (fenceEcho && barrier) barrier.ticket = ticket;
       if (isText(intent) && !echo && !echoTicket && (!fenceEcho || source === 'composition')) markUnechoed(ticket);
       if (echoTicket) {
@@ -505,7 +525,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
           if (outcome.status === 'refused' || outcome.status === 'cancelled') drop();
         }, drop);
       }
-      track(ticket, isRevision(intent), tabDirection !== undefined);
+      track(ticket, isRevision(intent) || intent.kind === 'insertEquation', tabDirection !== undefined);
       if (!environment) {
         pendingInputs += 1;
         const done = () => {
@@ -557,7 +577,7 @@ export function createInputAdmission(_options: PeerlessInputAdmissionOptions): P
       const after = tail;
       const metadata = pasteOptions.inputTime === undefined ? {} : { inputTime: pasteOptions.inputTime };
       let ticket!: CommandTicket;
-      ticket = defer(after, false, async (predecessor) => {
+      ticket = defer(after, after !== undefined && equations.has(after), async (predecessor) => {
         const isCurrent = () => !disposed && !readOnly() && pasteOptions.isCurrent();
         let submitted: CommandTicket | undefined;
         let used = false;
