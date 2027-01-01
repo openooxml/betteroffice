@@ -61,13 +61,14 @@ async function saved(session: YrsSession) {
   const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
   const line = xml.match(/<w:p[ >].*?<\/w:p>/s)![0];
   const shown = line
-    .replace(/<m:oMath.*?<\/m:oMath>/gs, (equation) => `${/<w:del [^>]*>/.exec(equation)?.[0] ?? ''}=${equation.includes('<w:del ') ? '</w:del>' : ''}`)
+    .replace(/<m:oMath.*?<\/m:oMath>/gs, (equation) => /<w:del [^>]*>/.test(equation) ? `${/<w:del [^>]*>/.exec(equation)![0]}#</w:del>` : '=')
     .replace(/<w:del [^>]*w:author="(\w+)"[^>]*>/g, '[$1: ')
     .replaceAll('</w:del>', ']')
     .replace(/<[^>]+>/g, '')
     // A deletion ends ahead of an equation it is written in, and goes on behind it.
-    .replace(/\[(\w+): ([^[\]]*)\]\[\1: =\]/g, '[$1: $2=]')
-    .replace(/\[(\w+): ([^[\]]*=)\]\[\1: /g, '[$1: $2');
+    .replace(/\[(\w+): ([^[\]]*)\]\[\1: #\]/g, '[$1: $2#]')
+    .replace(/\[(\w+): ([^[\]]*#)\]\[\1: /g, '[$1: $2')
+    .replaceAll('#', '=');
   return { bytes, line: shown, around: around(line), words: around(line, 'words'), equations: xml.match(/<m:oMath[ >]/g)?.length ?? 0 };
 }
 
@@ -121,7 +122,7 @@ describe('an equation in a change goes with the words around it', () => {
       const { around, words, line: written } = await saved(session);
       expect(words).toHaveLength(1);
       expect(words[0]).toContain(holder);
-      if (shown) expect([around, written]).toEqual([[[]], holder === 'del Ada' ? '[Bob: ab ][Ada: in = on][Bob:  cd]' : '[Bob: ab ][Bob: in = on][Bob:  cd]']);
+      if (shown) expect([around, written]).toEqual([[holder === 'del Ada' ? [] : [holder]], holder === 'del Ada' ? '[Bob: ab ][Ada: in = on][Bob:  cd]' : '[Bob: ab ][Bob: in = on][Bob:  cd]']);
       else expect(around).toEqual(words);
     });
 
