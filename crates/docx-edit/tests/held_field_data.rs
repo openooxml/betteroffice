@@ -65,9 +65,12 @@ fn origins(doc: &EditingDoc) -> Vec<(usize, String)> {
     let lines = doc.paragraphs("body").unwrap();
     let place = |key: &str| lines.iter().position(|line| line.para_id == *key).unwrap();
     let plan = doc.paragraph_save_plan();
-    // A part is written in one way only.
-    let spliced = plan.spliced_parts.iter().map(|part| &part.part);
-    for part in spliced {
+    // A part with an edited line is written in one way only. One without an edit has an empty splice
+    // beside its IDs.
+    let edited = plan.spliced_parts.iter().filter(|part| {
+        !(part.changed.is_empty() && part.inserted.is_empty() && part.removed.is_empty())
+    });
+    for part in edited.map(|part| &part.part) {
         assert!(
             plan.patched_parts
                 .iter()
