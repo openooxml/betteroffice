@@ -1695,6 +1695,9 @@ with that code. The nearest control around the text decides, so an open field in
 a locked control can be edited, as in Word. A format over a larger selection changes its
 open text, and `keptUnchanged.locked` counts the locked paragraphs in it. Comments, undo
 and answers to tracked changes work in locked contents too.
+A control whose `lock` is `sdtLocked` or `sdtContentLocked` cannot be deleted: a deletion
+over it, or over a cell, row, column or table that holds it, is refused the same way, and
+the text around it is kept.
 
 ## Compare DOCX files into tracked changes
 

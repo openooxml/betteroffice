@@ -832,8 +832,11 @@ export interface DocxWorkerCommandState {
   remoteMerges?: { from: number; to: number };
   /** What the last local typing command wrote, until the next local command that edits or selects. */
   typed?: DocxTypedText;
-  /** The range the latest paste replaced and the document version right after it; any later edit makes it stale. */
-  lastPaste?: { range: YrsStoryRange; version: string; storedMarks: DocxStoredMarks | null } | null;
+  /**
+   * The range the latest paste replaced and the document version right after it; any later edit makes it stale. Where the range
+   * holds a control locked against deletion that was struck already, `only` a suggestion of that author can replace the paste.
+   */
+  lastPaste?: { range: YrsStoryRange; version: string; storedMarks: DocxStoredMarks | null; only?: string } | null;
   /** The version a lost worker gave out last, and the one this worker had when it had played all that one accepted. */
   lost?: { version: string; here?: string };
 }
