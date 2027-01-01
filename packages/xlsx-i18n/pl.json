@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Nie udało się otworzyć tego skoroszytu",
     "openErrorDescription": "Plik może być uszkodzony albo zawiera elementy, których ten edytor jeszcze nie potrafi odczytać.",
+    "joinError": "Nie udało się dołączyć do udostępnionego skoroszytu",
+    "joinErrorDescription": "Sam plik jest w porządku, ale nie udało się wczytać zmian innych osób. Poproś kogoś z nich o przesłanie kopii.",
     "stoppedError": "W edytorze wystąpił problem",
     "stoppedErrorDescription": "Otwórz skoroszyt ponownie, aby kontynuować edycję.",
     "recoveryDescription": "Edycja jest niedostępna. Pobierz odzyskany skoroszyt, aby zachować zmiany.",

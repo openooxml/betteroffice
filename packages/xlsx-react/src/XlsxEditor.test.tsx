@@ -5153,6 +5153,23 @@ describe('XlsxEditor host controls', () => {
     try { expect(reopened.cell(0, 0, 0).input).toBe('Host-owned save'); } finally { reopened.dispose(); }
   });
 
+  it.each([
+    ['in a worker', undefined, 'join', "Couldn't join the shared workbook"],
+    ['in the page', false, 'join', "Couldn't join the shared workbook"],
+    ['in a worker', undefined, 'open', "Couldn't open this workbook"],
+    ['in the page', false, 'open', "Couldn't open this workbook"],
+  ] as const)('blames the file only when the file does not open (%s, %p, %s)', async (_where, worker, failure, title) => {
+    const onError = mock((_error: Error) => {});
+    const file = failure === 'open' ? Uint8Array.of(1, 2, 3) : plain.bytes.slice();
+    const view = render(<XlsxEditor experimentalWorkerOpen={worker} file={file} onError={onError}
+      collaboration={{ clientId: 4301, initialUpdate: Uint8Array.of(7) }} />);
+    await waitFor(() => expect(onError).toHaveBeenCalled(), MOUNTED);
+    const shown = await view.findByTestId('xlsx-error');
+    expect(shown.getAttribute('data-failure')).toBe(failure);
+    expect(shown.textContent).toContain(title);
+    expect(shown.textContent!.includes('The file may be damaged')).toBe(failure === 'open');
+  });
+
   it('closes the in-thread workbook when onReady throws', async () => {
     const failure = new Error('Host ready failed');
     const onError = mock((_error: Error) => {});
