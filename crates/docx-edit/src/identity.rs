@@ -6176,14 +6176,12 @@ impl EditingDoc {
                     spliced.changed.dedup();
                 }
                 let anchors = spliced.inserted.iter().map(|anchor| anchor.position().0);
-                // A line in front of one that closes a section is written there when they are joined.
-                let removed = spliced.removed.iter().map(|&ordinal| {
-                    let key = part
-                        .backed
-                        .get(&(ordinal + 1))
-                        .and_then(|keys| keys.first());
-                    let next = key.and_then(|key| seeded_units.get(key.as_str()));
-                    ordinal + u32::from(next.is_some_and(|(_, unit)| unit.closes_section))
+                // One joined with the line behind it that closes a section is written there, and what
+                // stands beside it stays where it is.
+                let removed = spliced.removed.iter().copied().filter(|ordinal| {
+                    let next = part.backed.get(&(ordinal + 1));
+                    let next = next.and_then(|keys| seeded_units.get(keys.first()?.as_str()));
+                    !next.is_some_and(|(_, unit)| unit.closes_section)
                 });
                 let moved: Vec<u32> = anchors.chain(removed).collect();
                 let tables = !spliced.table_patches.is_empty();
@@ -6504,6 +6502,10 @@ impl EditingDoc {
                             (&was.markers, &now.markers)
                         };
                         let checked = checked.filter(|_| !told);
+                        // A line joined with an empty one reads as it did, whatever a patch of it
+                        // could not write.
+                        let unchanged =
+                            front.is_some() && seeded == live && was_markers == now_markers;
                         let widths = (units_width(seeded), units_width(live));
                         let shown = (holds_unit(seeded) || holds_unit(live))
                             .then(|| (Shown::new(seeded), Shown::new(live)));
@@ -6561,6 +6563,9 @@ impl EditingDoc {
                         // Such a line may keep only the letters that are left, not the same ones
                         // typed anew: what is not read stands between them.
                         let leaves_out = || hides(ordinal);
+                        let same =
+                            || crate::paragraph_patch_plan::unchanged_paragraph(ordinal, key);
+                        let same = unchanged.then(|| (same(), false));
                         let recorded_patch = equal.or(checked.as_ref()).and_then(|proof| {
                             let proven = shown.as_ref().map(|(was, now)| was.proof(now, proof));
                             let proof = proven.as_ref().unwrap_or(proof);
@@ -6594,7 +6599,7 @@ impl EditingDoc {
                             spliced.format_only.push(ordinal);
                         }
                         let modelled = equal.is_none() && needs_model(ordinal);
-                        let patch = match recorded_patch {
+                        let patch = match same.or(recorded_patch) {
                             // Such a line reads as when it was opened, and keeps its source.
                             Some((patch, _))
                                 if equal.is_some()

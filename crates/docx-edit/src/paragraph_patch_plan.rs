@@ -1646,6 +1646,30 @@ pub(crate) fn unproven_paragraph(ordinal: u32) -> LegacyParagraphV1 {
     }
 }
 
+/// A paragraph nobody edited, whose source another one takes, whatever it holds.
+pub(crate) fn unchanged_paragraph(ordinal: u32, session_key: &str) -> ParagraphPatchV1 {
+    ParagraphPatchV1 {
+        ordinal,
+        session_key: session_key.to_owned(),
+        seed: SeedV1 {
+            units: Vec::new(),
+            properties: Attrs::new(),
+            unit_sha256: String::new(),
+            inherit: InheritanceV1::default(),
+        },
+        control_text: None,
+        atom_edits: Vec::new(),
+        text_edits: Vec::new(),
+        run_edits: Vec::new(),
+        para_deltas: Vec::new(),
+        para_inherit: Attrs::new(),
+        mark_inherit: Attrs::new(),
+        result_sha256: String::new(),
+        inheritance: InheritanceStateV1::Unknown,
+        front: None,
+    }
+}
+
 /// A changed paragraph a patch could write, but only the model reads what its source holds.
 pub(crate) fn modelled_paragraph(ordinal: u32) -> LegacyParagraphV1 {
     LegacyParagraphV1 {

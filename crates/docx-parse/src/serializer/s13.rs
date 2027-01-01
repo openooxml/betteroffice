@@ -2181,6 +2181,7 @@ fn patched_paragraphs(
         // A joined line nobody edited since is its source, whatever that holds.
         let untouched = patch.front.is_some()
             && patch.control_text.is_none()
+            && patch.atom_edits.is_empty()
             && patch.text_edits.is_empty()
             && patch.run_edits.is_empty()
             && patch.para_deltas.is_empty();

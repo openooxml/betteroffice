@@ -3826,15 +3826,17 @@ fn keeps_unusual_spots(
     patched: &BTreeMap<u32, String>,
 ) -> bool {
     let anchors = part.inserted.iter().map(|anchor| anchor.ordinal());
-    // A paragraph joined with the one behind it is written there, from its own source.
+    // A paragraph joined with the one behind it is written there, from its own source, and what
+    // stands beside it stays where it is.
     let fronts = fronts(part);
-    let joined: BTreeMap<u32, u32> = fronts.iter().map(|(at, front)| (*front, *at)).collect();
-    let of = |known: &BTreeMap<u32, u32>, ordinal| known.get(&ordinal).copied().unwrap_or(ordinal);
-    let removed = part.removed.iter().map(|ordinal| of(&joined, *ordinal));
-    !patched
-        .keys()
-        .any(|ordinal| spots.needs_model(of(&fronts, *ordinal)))
-        && spots.admits(anchors.chain(removed), !part.table_patches.is_empty())
+    let joined: BTreeSet<&u32> = fronts.values().collect();
+    let removed = part.removed.iter().filter(|at| !joined.contains(at));
+    let source = |at: &u32| fronts.get(at).copied().unwrap_or(*at);
+    !patched.keys().any(|at| spots.needs_model(source(at)))
+        && spots.admits(
+            anchors.chain(removed.copied()),
+            !part.table_patches.is_empty(),
+        )
 }
 
 fn splice_story_part_inner(

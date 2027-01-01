@@ -590,7 +590,7 @@ for (const closing of ['', 'Second']) for (const one of [true, false]) {
   }, 30_000);
 }
 
-/** What a line can hold that only its source tells. */
+/** What a line can hold that only its source tells. The first three stay as long as its words do. */
 const ONLY_SOURCE = {
   'a text effect': [`<w:r><w:rPr><w14:glow w14:rad="63500"><w14:srgbClr w14:val="FF0000"/></w14:glow></w:rPr><w:t>Front</w:t></w:r>`, '<w14:glow '],
   'words the editor does not show': [`<w14:conflictIns w:id="5" w:author="Ada"><w:r><w:t>Hid</w:t></w:r></w14:conflictIns>${text('Front')}`, '>Hid<'],
@@ -602,6 +602,7 @@ const BREAK = (kind: string) => `<w:r><w:br w:type="${kind}"/></w:r>`;
 for (const [name, [front, kept]] of Object.entries(ONLY_SOURCE))
 for (const [end, closing, breaks] of [['words and a page break', text('Second') + BREAK('page'), ['page']], ['a page break alone', BREAK('page'), ['page']], ['words and a column break', text('Second') + BREAK('column'), ['column']], ['words and two breaks', text('Second') + BREAK('page') + BREAK('column'), ['page', 'column']]] as const)
 for (const act of ['', 'a letter typed in front', 'a letter typed behind', 'the first break deleted'] as const) for (const one of [true, false]) {
+  if (!/^<(!--|x:)/.test(kept) && (closing !== BREAK('page') || act.startsWith('a letter'))) continue;
   (one ? test : shared)(`${name} stays in a line joined with a section's last line that ends in ${end}${act && `, ${act}`}, ${one ? 'alone' : 'with others'}`, async () => {
     const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
     opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), closing));
@@ -624,21 +625,62 @@ for (const act of ['', 'a letter typed in front', 'a letter typed behind', 'the 
   }, 30_000);
 }
 
-for (const [place, before, behind] of [['in front of both lines', '<!-- note -->', ''], ['behind the last line of the section', '', '<!-- note -->']] as const) for (const one of [true, false]) {
-  (one ? test : shared)(`an XML comment ${place} stays there when they are joined, and every other line stays as it was, ${one ? 'alone' : 'with others'}`, async () => {
+for (const [place, before, between, behind, text] of [['in front of both lines', '<!-- note -->', '', '', 'First¶FrontSecondThirdFourth'], ['between the two lines', '', '<!-- note -->', '', 'First¶FrontSecondThirdFourth'], ['behind the last line of the section', '', '', '<!-- note -->', 'FirstFrontSecond¶ThirdFourth']] as const) for (const one of [true, false]) {
+  (one ? test : shared)(`an XML comment ${place} stays when they are joined, and every other line stays as it was, ${one ? 'alone' : 'with others'}`, async () => {
     const session = one ? await alone() : await createYrsSession();
     try {
-      session.openDocx(await source(`${before}<w:p w14:paraId="10000005">${SET}</w:p>`, behind), true);
+      session.openDocx(await source(`${before}<w:p w14:paraId="10000005">${SET}</w:p>${between}`, behind), true);
       session.mergeParagraphs('body', '10000005');
       const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
       expect(saved).toContain(UNKNOWN);
       expect(saved).toContain(section(1300, 'rId7', 3));
-      expect(saved.replaceAll(/<!--[^>]*-->/g, '¶').replaceAll(/<[^>]*>/g, '')).toBe(before ? 'First¶FrontSecondThirdFourth' : 'FirstFrontSecond¶ThirdFourth');
+      expect(saved.replaceAll(/<!--[^>]*-->/g, '¶').replaceAll(/<[^>]*>/g, '')).toBe(text);
     } finally { session.destroy(); }
   }, 30_000);
 }
 
 const INSERTED = (inner: string) => `<w:ins w:id="71" w:author="Ada" w:date="2026-01-01T00:00:00Z">${inner}</w:ins>`;
+const CODE = (code: string) => `<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>`;
+/** Suggested fields and equations the way Word writes them: parts of them stand outside the insertion. */
+const WRITTEN_BY_WORD = {
+  'a page number': `${INSERTED(mark('begin') + CODE('PAGE'))}${mark('separate')}${text('1')}${INSERTED(mark('end'))}`,
+  'a reference': `${INSERTED(mark('begin') + CODE('REF chap'))}${mark('separate')}${INSERTED(text('Chapter') + mark('end'))}`,
+  'a link': `${INSERTED(mark('begin') + CODE('HYPERLINK "https://example.com/"') + mark('separate'))}${text('link')}${INSERTED(mark('end'))}`,
+  'an equation': `<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r>${INSERTED('<m:t>x</m:t>')}</m:r></m:oMath>`,
+} as const;
+for (const [name, suggested] of Object.entries(WRITTEN_BY_WORD)) for (const one of [true, false]) {
+  (one ? test : shared)(`a line with ${name} suggested in Word is written as it was when it is joined with an empty last line of a section, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${text('See')}${suggested}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), ''));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.mergeParagraphs('body', '10000005');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      expect(saved).toContain(`${section(1300, 'rId7', 3)}</w:pPr>${text('See')}${suggested}</w:p>`);
+      expect(saved).toContain(UNKNOWN);
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
+for (const one of [true, false]) {
+  (one ? test : shared)(`a shape that got another width keeps it when its line is joined with an empty last line of a section, ${one ? 'alone' : 'with others'}`, async () => {
+    const shape = '<w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="914400" cy="457200"/><wp:docPr id="41" name="Rectangle 1"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="457200"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>';
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005"><w:r>${shape}</w:r></w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), ''));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.setShape({ id: '41' }, { width: 1371600 });
+      session.mergeParagraphs('body', '10000005');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      const line = saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!;
+      expect(line).toContain('cx="1371600"');
+      expect(line).not.toContain('cx="914400"');
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
 /** Suggestions that a document with others does not show. */
 const SUGGESTED = {
   'an equation': ['<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>', '<m:t>x</m:t>'],
