@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 
 const root = resolve(import.meta.dirname, '..');
 const EMU = 9525;
+/** How far the middles of the photos in a file are apart. */
 export const STEP = 110;
 export const LYING = [100, 50] as const;
 export const STANDING = [50, 100] as const;
@@ -46,8 +47,8 @@ const types = (overrides: Record<string, string>) =>
     `<Override PartName="${part}" ContentType="application/vnd.openxmlformats-officedocument.${type}+xml"/>`).join('')}</Types>`;
 
 /** A `pic:pic`, or the same element of another format, whose box is centred in its step of the row. */
-const picture = (prefix: string, index: number, [, [w, h], rotation]: Photo, y: number) => {
-  const x = (index + 0.5) * STEP + 20 - w / 2;
+const picture = (prefix: string, index: number, [, [w, h], rotation]: Photo, y: number, step = STEP) => {
+  const x = (index + 0.5) * step + 20 - w / 2;
   return `<${prefix}:pic><${prefix}:nvPicPr><${prefix}:cNvPr id="${index + 10}" name="photo"/><${prefix}:cNvPicPr/>${prefix === 'p' ? '<p:nvPr/>' : ''}</${prefix}:nvPicPr>
   <${prefix}:blipFill><a:blip r:embed="rIdPhoto${index}"/><a:stretch><a:fillRect/></a:stretch></${prefix}:blipFill>
   <${prefix}:spPr><a:xfrm${rotation ? ` rot="${rotation * 60_000}"` : ''}><a:off x="${prefix === 'p' ? x * EMU : 0}" y="${prefix === 'p' ? (y - h / 2) * EMU : 0}"/><a:ext cx="${w * EMU}" cy="${h * EMU}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></${prefix}:spPr></${prefix}:pic>`;
@@ -56,7 +57,7 @@ const photoParts = (photos: readonly Photo[]) => photos.map((_, index) =>
   [`rIdPhoto${index}`, 'image', `../media/photo${index}.jpeg`] as [string, string, string]);
 
 const FILES = {
-  async docx(photos: readonly Photo[]) {
+  async docx(photos: readonly Photo[], step: number) {
     const zip = new JSZip();
     zip.file('[Content_Types].xml', types({ '/word/document.xml': 'wordprocessingml.document.main' }));
     zip.file('_rels/.rels', relationships(['rId1', 'officeDocument', 'word/document.xml']));
@@ -65,7 +66,7 @@ const FILES = {
     const anchors = photos.map((entry, index) => {
       const [, [w, h]] = entry;
       return `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${index + 1}" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
-      <wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>${((index + 0.5) * STEP + 20 - w / 2) * EMU}</wp:posOffset></wp:positionH>
+      <wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>${((index + 0.5) * step + 20 - w / 2) * EMU}</wp:posOffset></wp:positionH>
       <wp:positionV relativeFrom="page"><wp:posOffset>${(200 - h / 2) * EMU}</wp:posOffset></wp:positionV><wp:extent cx="${w * EMU}" cy="${h * EMU}"/><wp:wrapNone/>
       <wp:docPr id="${index + 10}" name="photo"/><a:graphic><a:graphicData uri="${drawing}/picture">${picture('pic', index, entry, 0)}</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`;
     }).join('');
@@ -74,7 +75,7 @@ const FILES = {
       <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>`);
     return zip;
   },
-  async pptx(photos: readonly Photo[]) {
+  async pptx(photos: readonly Photo[], step: number) {
     const zip = await JSZip.loadAsync(await readFile(resolve(root, 'apps/demo/public/betteroffice-demo.pptx')));
     const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
     if (!contentTypes.includes('Extension="jpeg"')) {
@@ -85,7 +86,7 @@ const FILES = {
     zip.file(rels, relationships(['rIdLayout', 'slideLayout', layout], ...photoParts(photos)));
     zip.file('ppt/slides/slide1.xml', `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="${drawing}/main" xmlns:r="${office}">
       <p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
-      ${photos.map((entry, index) => picture('p', index, entry, 300)).join('')}</p:spTree></p:cSld></p:sld>`);
+      ${photos.map((entry, index) => picture('p', index, entry, 300, step)).join('')}</p:spTree></p:cSld></p:sld>`);
     return zip;
   },
   async xlsx(photos: readonly Photo[]) {
@@ -111,8 +112,8 @@ const FILES = {
 };
 
 /** A file with these photos side by side. */
-export async function photoFile(editor: keyof typeof FILES, photos: readonly Photo[]): Promise<Buffer> {
-  const zip = await FILES[editor](photos);
+export async function photoFile(editor: keyof typeof FILES, photos: readonly Photo[], step = STEP): Promise<Buffer> {
+  const zip = await FILES[editor](photos, step);
   const media = { docx: 'word/media', pptx: 'ppt/media', xlsx: 'xl/media' }[editor];
   for (const [index, [orientation]] of photos.entries()) zip.file(`${media}/photo${index}.jpeg`, await photo(orientation));
   return zip.generateAsync({ type: 'nodebuffer' });
