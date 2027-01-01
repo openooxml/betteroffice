@@ -76,6 +76,7 @@ COPY --from=build --chown=root:root /app/packages/fonts/dist/remote.js ./package
 COPY --from=build --chown=root:root /app/packages/fonts-latin/assets ./packages/fonts-latin/assets
 COPY --from=build --chown=root:root /app/packages/fonts-intl/assets ./packages/fonts-intl/assets
 COPY --from=build --chown=root:root /app/packages/fonts-cjk/assets ./packages/fonts-cjk/assets
+COPY --from=build --chown=root:root /app/shared/cameraTag.ts ./shared/cameraTag.ts
 COPY --from=build --chown=root:root /app/shared/clipboard-picture/imageHeader.ts ./shared/clipboard-picture/imageHeader.ts
 COPY --from=build --chown=root:root /app/shared/collaboration-errors.ts ./shared/collaboration-errors.ts
 COPY --from=build --chown=root:root /app/shared/collaboration-limits.ts ./shared/collaboration-limits.ts

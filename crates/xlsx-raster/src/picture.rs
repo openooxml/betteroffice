@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
+use ooxml_drawingml::camera::QuarterTurn;
 use tiny_skia::{
     FilterQuality, IntRect, IntSize, Paint, Pattern, Pixmap, Rect, SpreadMode, Transform,
 };
@@ -69,12 +70,19 @@ impl<'a> Pictures<'a> {
         let Some(Some(image)) = self.decoded.get(key) else {
             return Ok(());
         };
+        let crop = [crop.left, crop.top, crop.right, crop.bottom];
+        let upright =
+            QuarterTurn::read(bytes).and_then(|turn| turn.upright([*x, *y, *w, *h], crop));
+        let ([a, b, c, d, e, f], [left, top, shown_w, shown_h], crop) = match upright {
+            Some(photo) => (photo.matrix, photo.rect, photo.crop),
+            None => ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [*x, *y, *w, *h], crop),
+        };
         let (width, height) = (image.width() as f32, image.height() as f32);
         let kept = IntRect::from_ltrb(
-            (crop.left * width).round() as i32,
-            (crop.top * height).round() as i32,
-            ((1.0 - crop.right) * width).round() as i32,
-            ((1.0 - crop.bottom) * height).round() as i32,
+            (crop[0] * width).round() as i32,
+            (crop[1] * height).round() as i32,
+            ((1.0 - crop[2]) * width).round() as i32,
+            ((1.0 - crop[3]) * height).round() as i32,
         );
         let (Some(rect), Some(kept)) = (Rect::from_xywh(*x, *y, *w, *h), kept) else {
             return Ok(());
@@ -104,14 +112,14 @@ impl<'a> Pictures<'a> {
                 SpreadMode::Pad,
                 FilterQuality::Bilinear,
                 1.0,
-                Transform::from_row(
-                    w / source.width() as f32,
+                Transform::from_row(a, b, c, d, e, f).pre_concat(Transform::from_row(
+                    shown_w / source.width() as f32,
                     0.0,
                     0.0,
-                    h / source.height() as f32,
-                    *x,
-                    *y,
-                ),
+                    shown_h / source.height() as f32,
+                    left,
+                    top,
+                )),
             ),
             anti_alias: true,
             ..Paint::default()
@@ -179,10 +187,7 @@ pub(crate) fn decode_rgba(
     limits.max_image_height = Some(height);
     limits.max_alloc = Some(cost);
     decoder.set_limits(limits)?;
-    let orientation = decoder.orientation()?;
-    let mut decoded = image::DynamicImage::from_decoder(decoder)?;
-    decoded.apply_orientation(orientation);
-    Ok(decoded.into_rgba8())
+    Ok(image::DynamicImage::from_decoder(decoder)?.into_rgba8())
 }
 
 #[cfg(test)]
@@ -417,5 +422,89 @@ mod tests {
             let pixmap = paint(ImageCrop::default(), None, &images);
             assert_eq!(rgb(&pixmap, 2), (255, 255, 255));
         }
+    }
+
+    /// A 240 x 120 photo, red, green, blue and yellow by quarters, with the given camera tag.
+    fn photo(orientation: u8) -> Vec<u8> {
+        let mut bytes = include_bytes!("../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+        bytes[30] = orientation;
+        bytes
+    }
+
+    /// The quarters of a box around the middle of a 200 x 200 page, read row by row.
+    fn quarters(page: &[u8], width: u32, height: u32) -> String {
+        let page = image::load_from_memory(page).unwrap().into_rgba8();
+        let at = |x: u32, y: u32| {
+            let [red, green, blue, _] = page.get_pixel(x, y).0;
+            match (red > 128, green > 128, blue > 128) {
+                (true, true, false) => 'Y',
+                (true, false, false) => 'R',
+                (false, true, false) => 'G',
+                (false, false, true) => 'B',
+                _ => '?',
+            }
+        };
+        let (left, right) = (100 - width / 4, 100 + width / 4);
+        let (top, bottom) = (100 - height / 4, 100 + height / 4);
+        [
+            at(left, top),
+            at(right, top),
+            at(left, bottom),
+            at(right, bottom),
+        ]
+        .iter()
+        .collect()
+    }
+
+    fn photo_sheet(orientation: u8, w: u32, h: u32, crop: ImageCrop) -> String {
+        let bytes = photo(orientation);
+        let images = ImageMap::from([("xl/media/photo.jpeg", bytes.as_slice())]);
+        let list = DisplayList {
+            width: 200.0,
+            height: 200.0,
+            commands: vec![DrawCmd::Image {
+                x: 100.0 - w as f32 / 2.0,
+                y: 100.0 - h as f32 / 2.0,
+                w: w as f32,
+                h: h as f32,
+                asset_id: "xl/media/photo.jpeg".into(),
+                crop,
+                clip: None,
+            }],
+            grid: Default::default(),
+            hyperlinks: Vec::new(),
+            charts: Vec::new(),
+            pictures: Vec::new(),
+            truncated: false,
+        };
+        quarters(
+            &crate::render_png_with_images(&list, &images).unwrap(),
+            w,
+            h,
+        )
+    }
+
+    #[test]
+    fn a_photo_is_placed_by_its_box_and_not_by_its_camera_tag() {
+        for (orientation, w, h, expected) in [
+            (1, 120, 60, "RGBY"),
+            (3, 120, 60, "RGBY"),
+            (6, 120, 60, "RGBY"),
+            (6, 120, 100, "RGBY"),
+            (6, 60, 100, "BRYG"),
+            (3, 60, 120, "RGBY"),
+            (5, 60, 120, "RBGY"),
+            (6, 60, 120, "BRYG"),
+            (7, 60, 120, "YGBR"),
+            (8, 60, 120, "GYRB"),
+        ] {
+            let shown = photo_sheet(orientation, w, h, ImageCrop::default());
+            assert_eq!(shown, expected, "{orientation} {w}x{h}");
+        }
+        let crop = ImageCrop {
+            top: 0.5,
+            ..ImageCrop::default()
+        };
+        assert_eq!(photo_sheet(6, 60, 60, crop), "YGYG");
     }
 }
