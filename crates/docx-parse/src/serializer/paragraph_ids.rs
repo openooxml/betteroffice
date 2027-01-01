@@ -132,6 +132,17 @@ pub struct S13TouchedPart {
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<S13EditedLines>,
+    /// The part as it was opened, whose paragraphs `unedited` and `lines` name, for a save over the
+    /// file of an earlier one.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened: Option<String>,
+    /// What `unedited` and `lines` call the paragraphs written without an ID, in the order they are
+    /// written, under the note they stand in; `None` is one with an ID, and those in text boxes
+    /// are left out.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<(Option<String>, Vec<Option<String>>)>,
 }
 
 /// The units left of edited paragraphs, in a part written without a plan for each paragraph.

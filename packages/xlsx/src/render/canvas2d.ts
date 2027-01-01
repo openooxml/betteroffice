@@ -184,7 +184,7 @@ function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, dpr: number, o
     ctx.scale(turn.flipH ? -1 : 1, turn.flipV ? -1 : 1);
   }
   const box = turn ? { x: -cmd.w / 2, y: -cmd.h / 2, w: cmd.w, h: cmd.h } : cmd;
-  drawStored(ctx, quarterTurnOf(image), box, cmd.crop, ({ x, y, w, h }, crop = {}) => {
+  drawStored(ctx, turn ? undefined : quarterTurnOf(image), box, cmd.crop, ({ x, y, w, h }, crop = {}) => {
     const { left = 0, top = 0, right = 0, bottom = 0 } = crop;
     const sw = width * (1 - left - right);
     const sh = height * (1 - top - bottom);

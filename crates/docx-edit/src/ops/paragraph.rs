@@ -2716,6 +2716,18 @@ fn apply_para_delta(txn: &mut TransactionMut<'_>, map: &MapRef, delta: &ParaAttr
     for (key, value) in &delta.other {
         set_or_remove(txn, map, key, value.clone());
     }
+    // An editor says by `other` whether the first line hangs.
+    if matches!(delta.indent_first_line, Patch::Set(_))
+        || delta.hanging_indent != Patch::Keep
+        || delta.other.contains_key("hangingIndent")
+    {
+        sync_original_formatting(
+            txn,
+            map,
+            &["indentFirstLine", "hangingIndent"],
+            &["indentFirstLineChars", "hangingIndentChars"],
+        );
+    }
     let moved = before
         .is_some_and(|before| !crate::list_definitions::same_list(&before, &list_keys(txn, map)));
     if moved {

@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Couldn't open this workbook",
     "openErrorDescription": "The file may be damaged, or it uses something this editor can't read yet.",
+    "joinError": "Couldn't join the shared workbook",
+    "joinErrorDescription": "The file itself is fine, but the other people's changes couldn't be loaded. Ask one of them to send you a copy.",
     "stoppedError": "The editor ran into a problem",
     "stoppedErrorDescription": "Reopen the workbook to keep editing.",
     "recoveryDescription": "Editing is unavailable. Download the recovered workbook to keep your changes.",

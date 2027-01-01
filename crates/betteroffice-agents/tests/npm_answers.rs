@@ -132,6 +132,7 @@ const WORD: Alone = (
         "overview.workflow",
         "read.runs",
         "read.table?",
+        "verify.structure?",
     ],
     &[
         "grep.matches.anchor",
@@ -148,6 +149,8 @@ const WORD: Alone = (
         "review.changes.kind",
         "review.stale",
         "review.version",
+        "verify.lost?",
+        "verify.parts?",
     ],
 );
 
@@ -184,6 +187,7 @@ const EXCEL: Alone = (
         "review refused.details",
         "review.changes.valueAfter",
         "review.staleRefs",
+        "verify refused.details",
     ],
 );
 
@@ -218,6 +222,7 @@ const POWERPOINT: Alone = (
         "review refused.details",
         "review.changes.slideId?",
         "review.staleRefs",
+        "verify refused.details",
     ],
 );
 
@@ -264,6 +269,8 @@ const COMMENTS_IN_WORD: Alone = (&[], &[]);
 
 const COMMENTS_IN_POWERPOINT: Alone = (
     &[
+        "edit.applied",
+        "edit.results",
         "overview.capabilities",
         "overview.name",
         "overview.workflow",
@@ -320,6 +327,7 @@ fn word_file(file: &[u8]) -> Asked {
             "accept" => json!(file.accept(id(), &read(given, 1))?),
             "reject" => json!(file.reject(id())?),
             "discard" => json!(file.discard(id())?),
+            "verify" => json!(file.verify(given.first().and_then(Value::as_str), &read(given, 1))?),
             _ => panic!("no method {method}"),
         })
     })
@@ -341,6 +349,7 @@ fn excel_file(file: &[u8]) -> Asked {
             "accept" => json!(file.accept(id())?),
             "reject" => json!(file.reject(id())?),
             "discard" => json!(file.discard(id())?),
+            "verify" => json!(file.verify(given.first().and_then(Value::as_str))?),
             _ => panic!("no method {method}"),
         })
     })
@@ -362,6 +371,16 @@ fn powerpoint_file(file: &[u8]) -> Asked {
             "accept" => json!(file.accept(id())?),
             "reject" => json!(file.reject(id())?),
             "discard" => json!(file.discard(id())?),
+            "verify" => json!(file.verify(given.first().and_then(Value::as_str))?),
+            "edit" => {
+                // A step of a batch there is a call of its own here.
+                for step in given[0]["edits"].as_array().unwrap() {
+                    let mut step = step.as_object().unwrap().clone();
+                    assert_eq!(step.remove("op"), Some(json!("add_comment")));
+                    file.add_comment(&serde_json::from_value(json!(step)).unwrap())?;
+                }
+                json!({ "version": file.presentation().version().to_string() })
+            }
             _ => panic!("no method {method}"),
         })
     })

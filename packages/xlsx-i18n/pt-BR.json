@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Não foi possível abrir esta pasta de trabalho",
     "openErrorDescription": "O arquivo pode estar danificado ou usa algo que este editor ainda não consegue ler.",
+    "joinError": "Não foi possível entrar na pasta de trabalho compartilhada",
+    "joinErrorDescription": "O arquivo em si está íntegro, mas não foi possível carregar as alterações das outras pessoas. Peça a uma delas que envie uma cópia para você.",
     "stoppedError": "O editor encontrou um problema",
     "stoppedErrorDescription": "Reabra a pasta de trabalho para continuar editando.",
     "recoveryDescription": "A edição está indisponível. Baixe a pasta de trabalho recuperada para manter suas alterações.",

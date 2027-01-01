@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crate::paragraph_identity::{ParagraphOccurrence, Tag, attribute, tags, unescaped};
-use crate::serializer::paragraph_ids::{S13StayedUnits, S13WrittenParagraph};
+use crate::serializer::paragraph_ids::{S13StayedRun, S13StayedUnits, S13WrittenParagraph};
 use crate::serializer::splice::paragraph_span;
 
 use super::{CHANGES, DRAWN, holds_change, holds_lone_mark, holds_passage};
@@ -255,15 +255,16 @@ fn put_back(
         Paragraph::new(source, &source_tags)?.left_out(fields, stayed.alone(), passage)?;
     let spans: Vec<_> = left_out.iter().map(|gone| gone.span.clone()).collect();
     let line = Line::new(source, &source_tags, &spans)?;
-    let counted = |run: &crate::serializer::paragraph_ids::S13StayedRun| {
-        let line = lines.get(&run.paragraph);
-        line.is_some_and(|line| line.width == run.width)
+    let counted = |run: &S13StayedRun| {
+        let written = lines.get(&run.paragraph);
+        written.is_some_and(|written| written.width == run.width && line.reads_as(written, run))
     };
     if line.width != stayed.width || !stayed.runs.iter().all(counted) {
         return None;
     }
     let lines = Lines {
         source: &line,
+        left_out: &left_out,
         stayed,
         written: lines,
         alone: fields,
@@ -336,6 +337,8 @@ struct Live {
 
 struct Lines<'l, 't, 'a> {
     source: &'l Line<'t, 'a>,
+    /// What the model leaves out of the source.
+    left_out: &'l [Gone],
     stayed: &'l S13StayedUnits,
     written: &'l HashMap<S13WrittenParagraph, Line<'t, 'a>>,
     /// Whether one person has the document open.
@@ -604,7 +607,8 @@ impl<'a> Lines<'_, '_, 'a> {
             }
             _ => return None,
         };
-        let hosts = self.hosts(&around, next, neighbour)?;
+        let equation = source.xml[gone.clone()].starts_with("<m:oMath");
+        let mut hosts = self.hosts(&around, next, neighbour, equation)?;
         if field && hosts.iter().any(|host| host.standing.is_none()) {
             return None;
         }
@@ -613,7 +617,21 @@ impl<'a> Lines<'_, '_, 'a> {
         let rest = self.rest(gone, &stand)?;
         let line = &self.written[&live.at];
         let cut = line.cut(live.piece, behind);
-        let (cut, anchor) = match self.beside_marker(gone, live.at, cut.at) {
+        let beside = self.beside_marker(gone, live.at, cut.at);
+        if equation && beside.is_none() {
+            let here = |host: &Host| {
+                let standing = host.standing.as_ref();
+                let standing = standing.filter(|standing| standing.at == live.at);
+                standing.map(|standing| standing.element)
+            };
+            let known: Vec<_> = hosts.iter().map(here).collect();
+            let struck = self.struck(gone, live, behind).into_iter();
+            hosts.extend(struck.filter(|host| !known.contains(&here(host))));
+            if hosts.len() > known.len() {
+                hosts.sort_by_key(here);
+            }
+        }
+        let (cut, anchor) = match beside {
             Some((at, marker)) => (Cut::whole(at), marker),
             None => (cut, line.pieces[live.piece].anchor()),
         };
@@ -688,10 +706,94 @@ impl<'a> Lines<'_, '_, 'a> {
         around.find(|&other| source.same_host(host, &line.paragraph, other))
     }
 
+    /// The deletions made since the file was opened that an equation goes into, `behind` or ahead of
+    /// the character `live`: those that hold both characters it stood between in the source, and both
+    /// beside that place now. At an edge of the line they hold all of its characters. One with the
+    /// same author and date is the same deletion. Where it ends at that place, nothing but equations
+    /// was left out there: anything else goes beside it, and all of them in their order.
+    fn struck(&self, gone: &Range<usize>, live: Live, behind: bool) -> Vec<Host> {
+        let Some(stood) = self.stood_between(gone) else {
+            return Vec::new();
+        };
+        let line = &self.written[&live.at];
+        let shows = |piece: &usize| line.pieces[*piece].width > 0;
+        let at = live.piece + usize::from(behind);
+        let left = (0..at).rev().find(shows);
+        let right = (at..line.pieces.len()).find(shows);
+        let within = |other: Live, element: usize| {
+            let into = &self.written[&other.at];
+            let around = into.paragraph.around(into.pieces[other.piece].anchor());
+            let same = |&at: &usize| line.paragraph.same_host(element, &into.paragraph, at);
+            around.iter().any(same)
+        };
+        let here = |piece: usize| Live { at: live.at, piece };
+        let holds = |element: usize| match (left, right) {
+            (Some(left), Some(right)) => {
+                let one = [left, right].iter().all(|&piece| {
+                    let around = line.paragraph.around(line.pieces[piece].anchor());
+                    around.contains(&element)
+                });
+                let both = within(here(left), element) && within(here(right), element);
+                both && (one || self.between_equations(gone))
+            }
+            _ => {
+                let mut shown = (0..line.pieces.len()).filter(shows);
+                self.between_equations(gone) && shown.all(|piece| within(here(piece), element))
+            }
+        };
+        let source = &self.source.paragraph;
+        let new = |element: usize| {
+            let same = |at: usize| source.same_host(at, &line.paragraph, element);
+            !(1..source.elements.len()).any(same)
+        };
+        let goes = |element: &usize| {
+            matches!(line.paragraph.name(*element), "w:del" | "w:moveFrom")
+                && stood.iter().all(|stood| within(*stood, *element))
+                && holds(*element)
+                && new(*element)
+        };
+        let around = line.paragraph.around(line.pieces[live.piece].anchor());
+        let host = |element: usize| Host {
+            name: line.paragraph.name(element).to_owned(),
+            standing: Some(Standing {
+                at: live.at,
+                element,
+                tag: line.paragraph.open(element).to_owned(),
+            }),
+        };
+        around.into_iter().filter(goes).map(host).collect()
+    }
+
+    /// Where the characters `gone` stood between are now, one where it stood at an edge of its line.
+    /// `None` where one of them is not left: the other is not enough to tell.
+    fn stood_between(&self, gone: &Range<usize>) -> Option<Vec<Live>> {
+        let (_, left, right) = self.neighbours(gone);
+        let beside = [left, right].into_iter().flatten();
+        beside.map(|at| self.live(at)).collect()
+    }
+
+    /// Whether the model leaves out nothing but equations between the characters `gone` stood between.
+    fn between_equations(&self, gone: &Range<usize>) -> bool {
+        let (_, left, right) = self.neighbours(gone);
+        let source = self.source;
+        let from = left.map_or(0, |at| source.pieces[at].span.end);
+        let to = right.map_or(usize::MAX, |at| source.pieces[at].span.start);
+        let beside = |other: &&Gone| (from..to).contains(&other.span.start);
+        let mut others = self.left_out.iter().filter(beside);
+        others.all(|other| source.paragraph.xml[other.span.clone()].starts_with("<m:oMath"))
+    }
+
     /// The changes and links `around` something that stood ahead of the piece `next` as they stand
     /// now: at its `neighbour`, or at the nearest character left of those they showed. Those that
-    /// were decided or taken away there say so. `None` when one of them shows nothing any more.
-    fn hosts(&self, around: &[usize], next: usize, neighbour: Option<usize>) -> Option<Vec<Host>> {
+    /// were decided or taken away there say so. `None` when one of them shows nothing any more, and
+    /// for all but an `equation` in a shared document where another change of the kind stands there.
+    fn hosts(
+        &self,
+        around: &[usize],
+        next: usize,
+        neighbour: Option<usize>,
+        equation: bool,
+    ) -> Option<Vec<Host>> {
         let source = &self.source.paragraph;
         let count = self.source.pieces.len();
         let mut hosts = Vec::new();
@@ -705,8 +807,7 @@ impl<'a> Lines<'_, '_, 'a> {
             let line = &self.written[&live.at].paragraph;
             let standing = self.stands(host, live);
             let name = source.name(host);
-            // Another change of its kind there may be this one, written with other values.
-            if standing.is_none() && !self.alone && CHANGES.contains(&name) {
+            if standing.is_none() && !self.alone && !equation && CHANGES.contains(&name) {
                 let anchor = self.written[&live.at].pieces[live.piece].anchor();
                 if line.around(anchor).iter().any(|&at| line.name(at) == name) {
                     return None;
@@ -746,6 +847,21 @@ impl Piece {
 }
 
 impl<'t, 'a> Line<'t, 'a> {
+    /// Whether the letters of `run` stand in `written`, where it has no ID to know it by.
+    fn reads_as(&self, written: &Self, run: &S13StayedRun) -> bool {
+        let letter = |line: &Self, unit: u32| {
+            let piece = &line.pieces[line.starts.binary_search(&unit).ok()?];
+            let text = &line.paragraph.xml[piece.span.clone()];
+            (!text.starts_with(['<', '&'])).then_some(text)
+        };
+        let same = |at: u32| {
+            let pair = letter(self, run.from + at).zip(letter(written, run.at + at));
+            pair.is_none_or(|(was, now)| was == now)
+        };
+        written.paragraph.value(0, "w14:paraId").is_some()
+            || (0..run.to.saturating_sub(run.from)).all(same)
+    }
+
     pub(in crate::serializer) fn new(
         xml: &'a str,
         tags: &'t [Tag<'a>],
@@ -1632,7 +1748,6 @@ impl Cut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::serializer::paragraph_ids::S13StayedRun;
     use S13WrittenParagraph::{Inserted, Source};
 
     const FIELD: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF a </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>12</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;

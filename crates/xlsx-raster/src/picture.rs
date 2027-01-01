@@ -163,7 +163,9 @@ impl<'a> Pictures<'a> {
         let (rect, placed) = turned(*turn, around);
         let sides = [rect.x, rect.y, rect.w, rect.h];
         let crop = [crop.left, crop.top, crop.right, crop.bottom];
-        let upright = QuarterTurn::read(bytes).and_then(|photo| photo.upright(sides, crop));
+        let upright = QuarterTurn::read(bytes)
+            .filter(|_| turn.is_none())
+            .and_then(|photo| photo.upright(sides, crop));
         let ([a, b, c, d, e, f], [left, top, shown_w, shown_h], crop) = match upright {
             Some(photo) => (photo.matrix, photo.rect, photo.crop),
             None => ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], sides, crop),
@@ -912,12 +914,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_rotation_of_a_box_turns_a_photo_from_where_it_shows() {
+    fn the_rotation_of_a_box_turns_a_photo_from_where_it_is_stored() {
         let turned = |orientation, w, h, rotation| {
             turned_photo(orientation, w, h, ImageCrop::default(), rotation)
         };
         assert_eq!(turned(6, 120, 60, 90.0), "BRYG");
         assert_eq!(turned(3, 120, 60, 180.0), "YBGR");
-        assert_eq!(turned(6, 60, 120, 90.0), "YBGR");
+        assert_eq!(turned(6, 60, 120, 90.0), "BRYG");
     }
 }
