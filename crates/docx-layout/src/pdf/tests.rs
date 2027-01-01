@@ -405,6 +405,19 @@ fn malformed_encoded_image_never_reaches_the_writer() {
     assert_eq!(resources.warnings[0].kind, PdfWarningKind::ImageUndecodable);
 }
 
+#[test]
+fn a_png_without_its_closing_chunk_is_drawn_without_a_raster_helper() {
+    let mut png = png_pixel();
+    assert!(png.ends_with(b"IEND\xaeB`\x82"));
+    png.truncate(png.len() - 12);
+    let mut resources = Resources::new(None, None, None);
+    let page = display_page(vec![image(&inline_picture("image/png", &png), 10.0, 10.0)]);
+    resources.document.pages = vec![paint_display(&page, &mut resources).unwrap()];
+    assert!(resources.warnings.is_empty());
+    let output = ooxml_pdf::write(&resources.document, &Default::default()).unwrap();
+    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+}
+
 struct SvgStub;
 
 impl super::PictureRaster for SvgStub {
