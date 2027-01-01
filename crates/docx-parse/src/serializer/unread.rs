@@ -272,6 +272,7 @@ pub(super) fn keep(
 /// `xml`, a part written whole, with what the model leaves out of the paragraphs of `source`: the
 /// paragraph itself where `part` names it unedited, by ordinal and by the ID it is written with.
 pub(super) fn keep_unedited(source: &str, part: &S13TouchedPart, xml: String) -> String {
+    let source = part.opened.as_deref().unwrap_or(source);
     match with_unedited(source, part, &xml) {
         Some(whole) => whole,
         None => xml,

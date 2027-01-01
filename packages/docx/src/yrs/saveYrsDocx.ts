@@ -437,7 +437,7 @@ function withSourceOrdinals(
   });
 }
 
-type TouchedParts = NonNullable<RustParagraphIds['touchedParts']>;
+type TouchedParts = Array<NonNullable<RustParagraphIds['touchedParts']>[number] & { opened?: string }>;
 
 /** The text of one part of `file`, whose pictures stay as they are packed. */
 function partText(file: ArrayBuffer, part: string): string | null {
@@ -461,15 +461,17 @@ type SavePlan = RustParagraphIds & {
 /**
  * `touched`, which names paragraphs by their place in the source, for `written`, a file of the
  * same session, where they may stand elsewhere: every paragraph whose ID is not known as one
- * nobody touched. One without an ID keeps its place.
+ * nobody touched. One without an ID keeps its place. What nobody is shown comes back from the
+ * `opened` file, whose paragraphs the rest of each entry names.
  */
 function touchedInWritten(
-  touched: TouchedParts, written: ArrayBuffer, { paragraphs }: DocxParagraphIdentitySnapshot
+  touched: TouchedParts, written: ArrayBuffer, { paragraphs }: DocxParagraphIdentitySnapshot, opened?: ArrayBuffer
 ): TouchedParts {
   const files = unzipContainer(new Uint8Array(written));
   // What was edited since the opening says nothing of what was edited since that file.
-  return touched.map(({ part, touched }) => {
-    const entry = { part, touched };
+  return touched.map(({ part, touched, ...shown }) => {
+    const source = opened && Object.keys(shown).length ? partText(opened, part) : null;
+    const entry = { part, touched, ...(source === null ? {} : { ...shown, opened: source }) };
     if (entry.touched.length === 0) return entry;
     const edited = new Set(entry.touched), same = new Set<string>();
     for (const { source, ooxmlParaId } of paragraphs) {
@@ -796,15 +798,17 @@ async function writeSessionSaveInternal(
     const { pageNumbers } = capture.plan;
     const patched = capture.plan.patchedParts.filter(({ part }) => patches(part) && !rewritten(part) && (sectionPlan === undefined || part !== bodyPart));
     // A part nobody edited is named too when it is written from the model all the same.
+    const { uneditedParts = [] } = capture.plan as { uneditedParts?: Array<Pick<TouchedParts[number], 'part' | 'unedited'>> };
     const inSource = [
       ...(capture.plan.touchedParts ?? []),
-      ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry)).map(({ part }) => ({ part, touched: [] })),
+      ...capture.plan.patchedParts.filter((entry) => !patched.includes(entry))
+        .map(({ part }) => ({ part, touched: [], ...uneditedParts.find((entry) => entry.part === part) })),
     ];
     let touched: TouchedParts = [];
     if (own || (sectionEdits && openedBuffer)) touched = inSource;
     else if (files.size && files.has((await fileDigest(originalBuffer)) ?? '')) {
       await preloadOpcWasm();
-      touched = touchedInWritten(inSource, originalBuffer, capture.identities);
+      touched = touchedInWritten(inSource, originalBuffer, capture.identities, openedBuffer);
     }
     const plan: SavePlan = {
       ...(options.commentBaseline ? {
