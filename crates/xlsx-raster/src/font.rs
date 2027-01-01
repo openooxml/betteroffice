@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 
 use ooxml_raster::{CachedGlyph, GlyphCache};
+use ooxml_text::shape::{ShapeContext, shape_in_context};
 use ooxml_text::{FontId, FontStore, ShapeDirection, ShapedGlyph};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
@@ -792,18 +793,18 @@ pub fn paint_stacked_text(pixmap: &mut Pixmap, run: &TextRun, cell: &DlRect, val
 /// `text` shaped at the face's units per em, so advances and offsets come
 /// back as exact font units.
 pub(crate) fn shape(face: RunFace<'_>, text: &str) -> Vec<ShapedGlyph> {
-    shape_towards(face, text, ShapeDirection::Auto)
+    shape_towards(face, text, ShapeDirection::Auto, ShapeContext::default())
 }
 
-/// [`shape`] for a piece of a line whose writing direction is known.
+/// [`shape`] for a piece of a line whose writing direction is known, and the letters it joins with.
 pub(crate) fn shape_towards(
     face: RunFace<'_>,
     text: &str,
     direction: ShapeDirection,
+    around: ShapeContext<'_>,
 ) -> Vec<ShapedGlyph> {
-    let size = face.units_per_em() as f32;
-    ooxml_text::shape_with_direction(face.store, face.id, text, size, &[], direction)
-        .unwrap_or_default()
+    let (store, size) = (face.store, face.units_per_em() as f32);
+    shape_in_context(store, face.id, text, size, &[], direction, None, around).unwrap_or_default()
 }
 
 /// The summed advances of `glyphs`, in font units, added as integers.
@@ -1286,6 +1287,6 @@ mod native;
 #[cfg(feature = "fonts")]
 pub use native::FontStack;
 #[cfg(feature = "fonts")]
-pub(crate) use native::{FontFace, measure_text_with_fonts};
+pub(crate) use native::{FontFace, InLine, measure_piece, measure_text_with_fonts, paint_piece};
 #[cfg(feature = "fonts")]
 pub use native::{TextRun, paint_rotated_text, paint_stacked_text, paint_text};

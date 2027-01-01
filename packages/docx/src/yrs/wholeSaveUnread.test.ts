@@ -97,7 +97,7 @@ const ownLine = (bytes: ArrayBuffer, place: Place, alone = false) => {
   const saved = new TextDecoder().decode(unzipContainer(new Uint8Array(bytes))[PARTS[place]]);
   const xml = alone ? around(saved) : saved;
   const lines = [...xml.matchAll(/<w:p(?: [^>]*)?>(.*?)<\/w:p>/gs)].map(([, inner]) => inner!);
-  return lines.find(inner => inner.includes('>abc<'))?.replaceAll(' xml:space="preserve"', '').replaceAll(t(''), '');
+  return lines.find(inner => inner.includes('abc<'))?.replaceAll(' xml:space="preserve"', '').replaceAll(t(''), '');
 };
 
 describe('what nobody is shown in a line stays in every file the editor saves', () => {
@@ -131,6 +131,59 @@ function open(session: YrsSession, bytes: Uint8Array, ids: boolean): void {
   const named = (text: string) => lines.find(line => line.text.includes(text))?.paraId;
   [HEAD, OWN, LAST] = ids ? IDS : [named('First')!, named('abc') ?? '', named('Last')!];
 }
+
+/** `bytes` with its notes in parts of other names and, where `left`, parts nothing links under the usual ones. */
+function withOtherNames(bytes: Uint8Array, names: Record<'footnotes' | 'endnotes', string>, left: boolean): Uint8Array {
+  const parts = new Map(Object.entries(unzipContainer(bytes)));
+  for (const [kind, name] of Object.entries(names)) {
+    parts.set(`word/${name}`, parts.get(`word/${kind}.xml`)!);
+    parts.delete(`word/${kind}.xml`);
+    if (left) parts.set(`word/${kind}.xml`, toBytes(`<w:${kind} ${NAMESPACES}><w:${kind.slice(0, -1)} w:id="2">${line(IDS[1]!, t('left over'))}</w:${kind.slice(0, -1)}></w:${kind}>`));
+    for (const part of ['[Content_Types].xml', 'word/_rels/document.xml.rels']) {
+      parts.set(part, toBytes(new TextDecoder().decode(parts.get(part)).replace(`${kind}.xml"`, `${name}"`)));
+    }
+  }
+  return new Uint8Array(rezipPartsToArrayBuffer(parts));
+}
+/** A letter at the start of the line that holds what nobody is shown. */
+const beside = (session: YrsSession): void => {
+  for (const story of session.storyIds()) {
+    const own = session.paragraphs(story).find(({ text }) => text.includes('abc'));
+    if (own) session.insertText({ story, paraId: own.paraId, offset: 0 }, 'Q');
+  }
+};
+const TWO_SAVES: Record<string, Step[]> = {
+  'a letter beside it, then a new footer': [beside, (_, document) => withFooter(document)],
+  'a new footer, then a letter beside it': [(_, document) => withFooter(document), beside],
+};
+describe('a document whose notes are in parts of other names is saved twice as one with the usual names', () => {
+  const NAMED = [{ footnotes: 'footnotes2.xml', endnotes: 'endnotes2.xml' }, { footnotes: 'notes/f.xml', endnotes: 'notes/e.xml' }];
+  for (const ids of [true, false]) for (const alone of readFieldsInChanges ? [true, false] : [false]) for (const place of ['the body', 'the header', 'a footnote', 'an endnote'] as const) {
+    for (const [name, hidden] of Object.entries(HIDDEN)) for (const [route, steps] of Object.entries(TWO_SAVES)) {
+      it(`${name} in ${place}, ${route}, ${alone ? 'one person alone' : 'shared'}${ids ? '' : ', without IDs'}`, async () => {
+        readFieldsInChanges?.(alone);
+        const saved = async (bytes: Uint8Array) => {
+          const session = openedAsSet(await createYrsSession({ clientId: (clientId += 1) }));
+          sessions.push(session);
+          session.openDocx(bytes, true);
+          const record: EditorSaveRecord = { full: false }, lines: Array<string | undefined> = [];
+          let document = session.materializeDocx()!;
+          for (const step of steps) {
+            document = yrsToDocument(session, step(session, document) ?? document);
+            document.originalBuffer = await saveEditorDocument(session, document, [], record);
+            lines.push(ownLine(document.originalBuffer, place));
+          }
+          return { lines, dropped: record.structureDropped ?? [] };
+        };
+        const source = ids ? docx(hidden, place) : withoutIds(docx(hidden, place)), usual = await saved(source);
+        for (const line of usual.lines) expect(line).toContain(hidden);
+        for (const names of NAMED) for (const left of [false, true]) {
+          expect(await saved(withOtherNames(source, names, left)), `${names.footnotes}, left over: ${left}`).toEqual(usual);
+        }
+      });
+    }
+  }
+});
 
 const inOwn = (offset: number) => ({ story: 'body', paraId: OWN!, offset });
 const span = (from: number, to: number) => ({ story: 'body', start: inOwn(from), end: inOwn(to) });

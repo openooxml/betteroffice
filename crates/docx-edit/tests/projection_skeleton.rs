@@ -332,6 +332,11 @@ const READ1_NOTE_RELS: &str = concat!(
     r#"<Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="extra-notes.xml"/>"#,
     r#"<Relationship Id="endnotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="extra-endnotes.xml"/>"#,
 );
+/// The usual footnotes, and a second part of that kind, which is not read.
+const READ1_TWO_NOTE_RELS: &str = concat!(
+    r#"<Relationship Id="usual" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>"#,
+    r#"<Relationship Id="notes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="extra-notes.xml"/>"#,
+);
 
 #[test]
 fn read1_n3_reserves_ids_without_parsing_note_targets() {
@@ -339,7 +344,7 @@ fn read1_n3_reserves_ids_without_parsing_note_targets() {
     let bytes = package_with_parts(
         READ1_BODY,
         "",
-        READ1_NOTE_RELS,
+        READ1_TWO_NOTE_RELS,
         &[
             (
                 "word/footnotes.xml",
@@ -371,15 +376,36 @@ fn read1_n5_allows_save_with_malformed_unread_note_target() {
     let doc = seeded_with_parts(
         READ1_BODY,
         "",
-        READ1_NOTE_RELS,
-        &[(
-            "word/extra-notes.xml",
-            format!(r#"<w:footnotes xmlns:w="{WORD}"><w:p></w:footnotes>"#),
-        )],
+        READ1_TWO_NOTE_RELS,
+        &[
+            (
+                "word/footnotes.xml",
+                format!(r#"<w:footnotes xmlns:w="{WORD}"/>"#),
+            ),
+            (
+                "word/extra-notes.xml",
+                format!(r#"<w:footnotes xmlns:w="{WORD}"><w:p></w:footnotes>"#),
+            ),
+        ],
     );
     suggest_insertion(&doc, "41:1");
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="1" w:author="Ada""#), "{xml}");
+}
+
+#[test]
+fn malformed_notes_are_refused_whatever_their_part_is_named() {
+    let notes = format!(r#"<w:footnotes xmlns:w="{WORD}"><w:p></w:footnotes>"#);
+    let refusal = |name: &str| {
+        let rels = READ1_NOTE_RELS.replace("extra-notes.xml", name);
+        let path = format!("word/{name}");
+        let bytes = package_with_parts(READ1_BODY, "", &rels, &[(path.as_str(), notes.clone())]);
+        let seeded = seed_from_docx(&EditingDoc::new(41), &bytes);
+        seeded.map(|_| ()).unwrap_err().to_string()
+    };
+    let usual = refusal("footnotes.xml");
+    assert!(usual.contains("malformed XML"), "{usual}");
+    assert_eq!(refusal("extra-notes.xml"), usual);
 }
 
 #[test]
@@ -405,7 +431,7 @@ fn read1_u1_reserves_ids_from_all_parts_and_prefixes() {
             ),
         ],
     );
-    suggest_insertion(&doc, "41:2");
+    suggest_insertion(&doc, "41:1");
     let xml = saved_document_xml(&doc);
     assert!(
         xml.contains(r#"<w:ins w:id="1000" w:author="Ada""#),
@@ -426,7 +452,7 @@ fn suggested_insertion_reserves_id_from_non_default_footnotes_target() {
             ),
         )],
     );
-    suggest_insertion(&doc, "41:1");
+    suggest_insertion(&doc, "41:2");
     let xml = saved_document_xml(&doc);
     assert!(xml.contains(r#"<w:ins w:id="2" w:author="Ada""#), "{xml}");
 }

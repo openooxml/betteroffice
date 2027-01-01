@@ -4182,11 +4182,21 @@ mod tests {
             StoryRange::new(HEADER, 0, 4),
         ];
         for peer_first in [false, true] {
-            for (left, right) in [(&moves[0], &moves[1]), (&moves[0], &moves[0])] {
+            for (left, right, struck) in [
+                (&moves[0], &moves[1], false),
+                (&moves[0], &moves[1], true),
+                (&moves[0], &moves[0], false),
+            ] {
                 let doc = EditingDoc::new(808);
                 let peer = referenced(&doc);
                 doc.set_comment_ranges("1", std::slice::from_ref(left))
                     .unwrap();
+                if struck {
+                    let at = reference_offsets(&doc, "body")[0];
+                    let reference = StoryRange::new("body", at, at + 1);
+                    doc.delete_range(&local("Ada").suggesting(), reference)
+                        .unwrap();
+                }
                 peer.set_comment_ranges("1", std::slice::from_ref(right))
                     .unwrap();
                 let (first, second) = if peer_first {

@@ -706,6 +706,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "libm",
  "serde",
+ "unicode-bidi",
  "unicode-segmentation",
 ]
 
