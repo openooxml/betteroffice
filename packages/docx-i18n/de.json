@@ -616,6 +616,7 @@
     "failedToLoadUnsupported": "Dieses Dokument enthält etwas, das dieser Editor noch nicht lesen kann.",
     "editorUnavailable": "Der Editor konnte nicht geladen werden",
     "editorUnavailableDescription": "Überprüfen Sie Ihre Verbindung und laden Sie die Seite neu.",
+    "browserTooOld": "Dieser Browser ist zu alt für den Editor.",
     "reloadPage": "Seite neu laden",
     "unableToParse": "Dokument konnte nicht verarbeitet werden",
     "somethingWentWrong": "Ein Fehler ist aufgetreten",

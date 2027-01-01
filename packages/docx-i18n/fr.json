@@ -616,6 +616,7 @@
     "failedToLoadUnsupported": "Ce document utilise un élément que cet éditeur ne sait pas encore lire.",
     "editorUnavailable": "L’éditeur n’a pas pu se charger",
     "editorUnavailableDescription": "Vérifiez votre connexion, puis rechargez la page.",
+    "browserTooOld": "Ce navigateur est trop ancien pour l’éditeur.",
     "reloadPage": "Recharger la page",
     "unableToParse": "Impossible d'analyser le document",
     "somethingWentWrong": "Une erreur est survenue",

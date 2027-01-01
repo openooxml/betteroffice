@@ -1,7 +1,9 @@
 import type { CSSProperties } from 'react';
 import { ToolbarSymbol } from '../../../../../shared/react-toolbar/icons';
 import {
+  addPhotoAlternate,
   add,
+  deleteSymbol,
   arrowDropDown,
   borderAll,
   borderColor,
@@ -55,6 +57,8 @@ const SYMBOLS = {
   check,
   save: download,
   image,
+  insertImage: addPhotoAlternate,
+  removeImage: deleteSymbol,
   proposals: rateReview,
 };
 

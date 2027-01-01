@@ -445,6 +445,19 @@ describe('PPTX wasm boundary', () => {
     ).toThrow();
   });
 
+  test('numbers a paragraph, reflows the text box, and undoes in one step', () => {
+    const story = firstStory(handle.snapshot().slides.flatMap((slide) => slide.shapes));
+    const before = handle.story(story.id).paragraphs[0];
+    handle.setParagraphBullet(story.id, 0, 0, { type: 'autoNumber', scheme: 'romanUcPeriod' });
+    const numbered = handle.story(story.id).paragraphs[0];
+    expect(JSON.parse(numbered.bulletJson!)).toMatchObject({ type: 'autoNumber', scheme: 'romanUcPeriod', startAt: 1 });
+    expect(handle.undo().applied).toBe(true);
+    expect(handle.story(story.id).paragraphs[0]).toEqual(before);
+    expect(() =>
+      handle.setParagraphBullet(story.id, 0, 0, { type: 'autoNumber', scheme: 'stars' as never })
+    ).toThrow();
+  });
+
   test('sets a shape rectangle in one update and one undo step', () => {
     const source = openPresentation(fixture, { clientId: 9011 });
     const slide = source.snapshot().slides[0];
@@ -1846,5 +1859,34 @@ test('a new slide size reaches the layout, survives saving, and undoes', () => {
     source.redo();
     expect(source.snapshot().widthEmu).toBe(9_144_000);
     expect(() => source.setSlideSize(1, 9_144_000)).toThrow('914400 to 51206400');
+  } finally { source.dispose(); }
+});
+
+test('one transition reaches every slide, reopens, and is undone in one step', async () => {
+  const source = openPresentation(await readFile(resolve(root, 'crates/pptx-edit/tests/fixtures/proposal-slide-props.pptx')));
+  try {
+    source.insertSlide(1);
+    const before = source.snapshot();
+    const ids = before.slides.map((slide) => slide.id);
+    const transition = { effect: { type: 'split', orientation: 'vertical', motion: 'in' }, durationMs: 1200, advanceOnClick: false, advanceAfterMs: 3000 } as const;
+    const receipt = source.setSlideTransition(ids, transition);
+    expect(receipt).toEqual({ changedSlides: ids, after: { ...transition, speed: 'slow' } });
+    expect(source.setSlideTransition(ids, transition).changedSlides).toEqual([]);
+    const reopened = openPresentation(source.save());
+    try {
+      expect(reopened.snapshot().slides.map((slide) => slide.transition)).toEqual(ids.map(() => receipt.after!));
+      expect(reopened.setSlideTransition([reopened.snapshot().slides[0]!.id], null)).toMatchObject({ after: null });
+      expect(reopened.snapshot().slides[0]!.transition).toBeUndefined();
+    } finally { reopened.dispose(); }
+    source.undo();
+    expect(source.snapshot()).toEqual(before);
+    expect(() => source.setSlideTransition(ids, undefined as never)).toThrow();
+    expect(() => source.setSlideTransition([ids[0]!, 'missing'], null)).toThrow();
+    expect(() => source.setSlideTransition(ids, { effect: { type: 'other', name: 'vortex' } })).toThrow('can only be kept');
+    for (const time of [NaN, Infinity, -1, 1.5]) {
+      expect(() => source.setSlideTransition(ids, { effect: { type: 'fade' }, advanceOnClick: false, advanceAfterMs: time })).toThrow();
+      expect(() => source.setSlideTransition(ids, { effect: { type: 'fade' }, durationMs: time })).toThrow();
+    }
+    expect(source.snapshot()).toEqual(before);
   } finally { source.dispose(); }
 });

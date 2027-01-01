@@ -616,6 +616,7 @@
     "failedToLoadUnsupported": "此文件使用了此編輯器尚無法讀取的內容。",
     "editorUnavailable": "編輯器無法載入",
     "editorUnavailableDescription": "請檢查連線，然後重新載入頁面。",
+    "browserTooOld": "此瀏覽器版本過舊，無法使用編輯器。",
     "reloadPage": "重新載入頁面",
     "unableToParse": "無法剖析文件",
     "somethingWentWrong": "發生錯誤",

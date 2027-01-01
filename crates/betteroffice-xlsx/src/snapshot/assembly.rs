@@ -99,6 +99,9 @@ impl Lineage {
             calculated_now: _,
         } = workbook;
         workbook.require_snapshot_standalone()?;
+        if model.sheets.iter().any(|sheet| !sheet.pictures.is_empty()) {
+            return Err(error("Use a recovery checkpoint for edited pictures."));
+        }
         if *edited_since_open
             || *moved_references_since_open
             || undo.can_undo()

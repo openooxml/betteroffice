@@ -5,6 +5,11 @@ import { type ResolvedStyleOption } from '../utils/stylePreview';
 export interface DocxToolbarMetadata {
     styles: ResolvedStyleOption[];
     fontFamilies: string[];
+    /** The font of a paragraph that names no style. */
+    defaultText?: {
+        fontFamily: string;
+        fontSizePt: number;
+    };
 }
 export declare function readResidentToolbarMetadata(hostJson: string): DocxToolbarMetadata;
 /** The metadata a source open reports, read from a parsed document: its font table and every font its values name. */

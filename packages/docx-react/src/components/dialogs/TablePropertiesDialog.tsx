@@ -5,8 +5,8 @@
  * - Preferred width (twips or percentage)
  * - Alignment (left, center, right)
  * - Indent from the left margin (twips)
- * - Title and description for screen readers
  * - Height and page splitting of the selected rows, width of the selected columns
+ * - Title and description for screen readers
  */
 
 import React, { useState, useEffect, useId } from 'react';
@@ -69,6 +69,7 @@ function startHeight(sizes: TableSizes | undefined, rule: string) {
 export interface TablePropertiesDialogProps {
   isOpen: boolean;
   onClose: () => void;
+  /** Called with the changed properties and sizes only, and not at all when nothing changed. */
   onApply: (props: TableProperties, change?: TableSizeChange) => void;
   currentProps?: Record<string, unknown>;
   /** Shows the row and column fields. */
@@ -99,21 +100,31 @@ const dialogStyle: CSSProperties = {
   minWidth: 360,
   maxWidth: 440,
   width: '100%',
+  maxHeight: 'calc(100% - 40px)',
   margin: 20,
+  display: 'flex',
+  flexDirection: 'column',
 };
 
 const headerStyle: CSSProperties = {
+  flexShrink: 0,
   padding: '16px 20px 12px',
   borderBottom: '1px solid var(--doc-border)',
   fontSize: 16,
   fontWeight: 600,
 };
 
-const bodyStyle: CSSProperties = {
-  padding: '16px 20px',
+const fieldsStyle: CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
   gap: 12,
+};
+
+/** Scrolls in a low window, so that the title and the buttons stay in sight. */
+const bodyStyle: CSSProperties = {
+  ...fieldsStyle,
+  padding: '16px 20px',
+  overflowY: 'auto',
 };
 
 const rowStyle: CSSProperties = {
@@ -148,6 +159,7 @@ const textareaStyle: CSSProperties = {
 };
 
 const footerStyle: CSSProperties = {
+  flexShrink: 0,
   padding: '12px 20px 16px',
   borderTop: '1px solid var(--doc-border)',
   display: 'flex',
@@ -173,6 +185,10 @@ const ALT_TEXT_FIELDS = [
   ['caption', 'dialogs.tableProperties.altText.title', 'input'],
   ['description', 'dialogs.tableProperties.altText.description', 'textarea'],
 ] as const;
+
+/** The text as its field shows it: one line in an input, plain line feeds in a textarea. */
+const fieldText = (field: 'input' | 'textarea', text: string | null | undefined): string =>
+  (text ?? '').replace(/\r\n?|\n/g, field === 'input' ? '' : '\n');
 
 // ============================================================================
 // COMPONENT
@@ -241,9 +257,9 @@ export function TablePropertiesDialog({
     };
     const indent = Math.round(Number(indentText));
     if (indentChanged && indent !== shown?.indent) props.indent = indent;
-    for (const [key] of ALT_TEXT_FIELDS) {
+    for (const [key, , field] of ALT_TEXT_FIELDS) {
       const text = edits[key];
-      if (text !== undefined && text !== (shown?.[key] ?? '')) props[key] = text || null;
+      if (text !== undefined && text !== fieldText(field, shown?.[key])) props[key] = text || null;
     }
     const rows: NonNullable<TableSizeChange['rows']> = {};
     if (heightChanged) {
@@ -261,7 +277,8 @@ export function TablePropertiesDialog({
       ...(Object.keys(rows).length > 0 ? { rows } : {}),
       ...(columnChanged ? { columns: { width: sizes.columnWidth } } : {}),
     };
-    onApply(props, Object.keys(change).length > 0 ? change : undefined);
+    const resized = Object.keys(change).length > 0;
+    if (resized || Object.keys(props).length > 0) onApply(props, resized ? change : undefined);
     onClose();
   };
 
@@ -398,25 +415,6 @@ export function TablePropertiesDialog({
                   {t('dialogs.tableProperties.indentRange', { min: -MAX_TWIPS, max: MAX_TWIPS })}
                 </div>
               )}
-              <fieldset style={{ ...bodyStyle, border: 0, margin: 0, padding: 0 }}>
-                <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
-                  {t('dialogs.imageProperties.altText')}
-                </legend>
-                {ALT_TEXT_FIELDS.map(([key, label, Field]) => (
-                  <div key={key} style={rowStyle}>
-                    <label htmlFor={`${id}-${key}`} style={labelStyle}>{t(label)}</label>
-                    <Field
-                      id={`${id}-${key}`}
-                      style={Field === 'textarea' ? textareaStyle : inputStyle}
-                      value={edits[key] ?? shown[key] ?? ''}
-                      onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-                        const { value } = e.target;
-                        setEdits((current) => ({ ...current, [key]: value }));
-                      }}
-                    />
-                  </div>
-                ))}
-              </fieldset>
             </>
           )}
 
@@ -464,6 +462,28 @@ export function TablePropertiesDialog({
                 )}
               </div>
             </>
+          )}
+
+          {shown && (
+            <fieldset style={{ ...fieldsStyle, border: 0, margin: 0, padding: 0 }}>
+              <legend style={{ padding: '0 0 8px', fontSize: 13, fontWeight: 600 }}>
+                {t('dialogs.imageProperties.altText')}
+              </legend>
+              {ALT_TEXT_FIELDS.map(([key, label, Field]) => (
+                <div key={key} style={rowStyle}>
+                  <label htmlFor={`${id}-${key}`} style={labelStyle}>{t(label)}</label>
+                  <Field
+                    id={`${id}-${key}`}
+                    style={Field === 'textarea' ? textareaStyle : inputStyle}
+                    value={edits[key] ?? fieldText(Field, shown[key])}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+                      const { value } = e.target;
+                      setEdits((current) => ({ ...current, [key]: value }));
+                    }}
+                  />
+                </div>
+              ))}
+            </fieldset>
           )}
         </div>
 

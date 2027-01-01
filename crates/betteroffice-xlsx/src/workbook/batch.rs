@@ -3298,6 +3298,7 @@ impl Workbook {
                 };
                 let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
                 let names = defined.visible_from(Some(sheet));
+                let pictures = self.known_pictures(sheet);
                 ops.retain_mut(|op| {
                     let Op::SetCell { sheet, at, cell } = op else {
                         return true;
@@ -3306,7 +3307,7 @@ impl Workbook {
                     cell.formula = cell.formula.take().map(|formula| {
                         committed_formula(formula, current.formula.as_deref(), names)
                     });
-                    *cell != current
+                    *cell != current || pictures.contains(at)
                 });
                 planned.effect = Effect::FillRange(ops);
             }
@@ -3545,9 +3546,10 @@ impl Workbook {
                 let sheet = planned.resolved.sheet.0 as usize;
                 let before = &self.model.sheets[sheet];
                 let after = &preview.sheets[sheet];
+                let pictures = self.known_pictures(planned.resolved.sheet);
                 change.cells.retain(|&(_, row, col)| {
                     let at = CellRef::new(row, col);
-                    before.cell(at) != after.cell(at)
+                    before.cell(at) != after.cell(at) || pictures.contains(&at)
                 });
             }
         }
@@ -3651,6 +3653,7 @@ impl Workbook {
                 None,
                 self.active_sheet,
                 false,
+                &self.picture_plan(&prepared.model),
             )
         {
             if matches!(error, xlsx_parse::ParseError::UnsupportedEdit(_)) {
@@ -3765,18 +3768,18 @@ impl Workbook {
         self.apply_edits_with_policy(request, false)
     }
 
-    /// Ends the pictures in the cells `steps` wrote, and whether there were any.
-    fn end_pictures_under<'a>(&mut self, steps: impl Iterator<Item = &'a Planned>) -> bool {
-        let mut ended = false;
-        for step in steps.filter(|step| step.claims.content && step.replace.is_none()) {
+    /// Ends the pictures in the cells `steps` wrote. `undoable` where the last step of the history
+    /// is that write.
+    fn end_pictures_under(&mut self, steps: &[Planned], undoable: bool) {
+        let written = |step: &&Planned| step.claims.content && step.replace.is_none();
+        for step in steps.iter().filter(written) {
             let range = match step.effect {
                 Effect::MoveRange { destination, .. } => destination,
                 _ => step.resolved.range,
             };
             let kept = step.claims.fill_source;
-            ended |= self.end_overwritten_pictures(step.resolved.sheet, range, kept);
+            self.end_overwritten_pictures(step.resolved.sheet, range, kept, undoable);
         }
-        ended
     }
 
     fn apply_edits_with_policy(
@@ -3804,13 +3807,6 @@ impl Workbook {
             Err(refusal) => return Ok(Err(refusal)),
         };
         let Some((prepared, recalculated)) = outcome else {
-            // of the steps that changed nothing, only a fill tells that it put another picture there
-            let fills = steps
-                .iter()
-                .filter(|step| step.claims.fill_source.is_some());
-            if self.end_pictures_under(fills) {
-                self.bump_model_epoch();
-            }
             return Ok(Ok(application));
         };
         let moved_answers = move_answers(&steps);
@@ -3834,7 +3830,7 @@ impl Workbook {
             }
             Err(error) => return Err(error),
         };
-        self.end_pictures_under(steps.iter());
+        self.end_pictures_under(&steps, request.history == EditHistory::Separate);
         let options = CalculationOptions {
             now_serial: request.calculation.now_serial,
         };

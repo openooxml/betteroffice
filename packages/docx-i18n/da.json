@@ -616,6 +616,7 @@
     "failedToLoadUnsupported": "Dokumentet bruger noget, som denne editor endnu ikke kan læse.",
     "editorUnavailable": "Editoren kunne ikke indlæses",
     "editorUnavailableDescription": "Kontrollér din forbindelse, og genindlæs derefter siden.",
+    "browserTooOld": "Denne browser er for gammel til editoren.",
     "reloadPage": "Genindlæs siden",
     "unableToParse": "Dokumentet kan ikke fortolkes",
     "somethingWentWrong": "Der opstod en fejl",

@@ -616,6 +616,7 @@
     "failedToLoadUnsupported": "يستخدم هذا المستند شيئًا لا يستطيع هذا المحرر قراءته بعد.",
     "editorUnavailable": "تعذر تحميل المحرر",
     "editorUnavailableDescription": "تحقق من اتصالك، ثم أعد تحميل الصفحة.",
+    "browserTooOld": "هذا المتصفح قديم جدًا بالنسبة إلى المحرر.",
     "reloadPage": "إعادة تحميل الصفحة",
     "unableToParse": "تعذر تحليل المستند",
     "somethingWentWrong": "حدث خطأ ما",

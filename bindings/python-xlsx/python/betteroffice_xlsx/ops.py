@@ -361,6 +361,45 @@ SetChartAnchorOp = TypedDict(
 )
 
 
+class _AddPictureOp(TypedDict):
+    type: Literal["addPicture"]
+    sheet: int
+    picture: str
+    anchor: OneCellAnchor
+    contentType: Literal["image/png", "image/jpeg"]
+    data: str
+
+
+class AddPictureOp(_AddPictureOp, total=False):
+    altText: Optional[str]
+    index: Optional[int]
+
+
+SetPictureAnchorOp = TypedDict(
+    "SetPictureAnchorOp",
+    {
+        "type": Literal["setPictureAnchor"],
+        "sheet": int,
+        "picture": str,
+        "part": str,
+        "from": ChartAnchor,
+        "to": ChartAnchor,
+    },
+)
+
+
+RemovePictureOp = TypedDict(
+    "RemovePictureOp",
+    {
+        "type": Literal["removePicture"],
+        "sheet": int,
+        "picture": str,
+        "part": str,
+        "from": ChartAnchor,
+    },
+)
+
+
 class MergeCellsOp(TypedDict):
     type: Literal["mergeCells"]
     sheet: int
@@ -459,6 +498,9 @@ XlsxOp = Union[
     AddDataValidationOp,
     RemoveDataValidationOp,
     SetChartAnchorOp,
+    AddPictureOp,
+    SetPictureAnchorOp,
+    RemovePictureOp,
     MergeCellsOp,
     UnmergeCellsOp,
     PatchRangeStyleOp,

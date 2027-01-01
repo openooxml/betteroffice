@@ -616,6 +616,7 @@
     "failedToLoadUnsupported": "Dit document gebruikt iets dat deze editor nog niet kan lezen.",
     "editorUnavailable": "De editor kan niet worden geladen",
     "editorUnavailableDescription": "Controleer uw verbinding en laad de pagina opnieuw.",
+    "browserTooOld": "Deze browser is te oud voor de editor.",
     "reloadPage": "Pagina opnieuw laden",
     "unableToParse": "Kan document niet parseren",
     "somethingWentWrong": "Er is iets misgegaan",

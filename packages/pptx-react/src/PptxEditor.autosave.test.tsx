@@ -179,6 +179,29 @@ describe('PptxEditor autosave', () => {
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   }, 30_000);
 
+  test('keeps an edit unsaved when the host takes onSave away while a save runs', async () => {
+    const autosave = { idleMs: 20, maxMs: 500 };
+    const states: AutosaveState[] = [];
+    const taken = mock((_bytes: Uint8Array) => {});
+    const saved = mock((_bytes: Uint8Array) => {});
+    let away = false;
+    const onSaveState = (state: AutosaveState) => {
+      states.push(state);
+      if (state !== 'saving' || away) return;
+      away = true;
+      queueMicrotask(() => initial.view.rerender(initial.ui(undefined, false, { onSave: undefined })));
+    };
+    const initial = await open({ autosave, onSaveState, onSave: taken });
+    await insertSlide(initial.api);
+    await waitFor(() => expect(transitions(states).slice(-2)).toEqual(['saving', 'dirty']), { timeout: 10_000 });
+    expect(taken).not.toHaveBeenCalled();
+    expect(states).not.toContain('saved');
+
+    initial.view.rerender(initial.ui(undefined, false, { autosave, onSaveState, onSave: saved }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1), { timeout: 10_000 });
+    expect(transitions(states).filter((state) => state === 'saving')).toHaveLength(2);
+  }, 30_000);
+
   test('holds an edit while read-only and saves it once editable again', async () => {
     const saved = mock((_bytes: Uint8Array) => {});
     const initial = await open({ autosave: { idleMs: 300, maxMs: 10_000 }, onSave: saved });

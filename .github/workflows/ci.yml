@@ -218,6 +218,11 @@ jobs:
           BETTEROFFICE_REQUIRE_WASM: "1"
         run: bun test scripts/wasm-artifact-size.test.ts
 
+      - name: Check that every Wasm artifact runs in the supported browsers
+        env:
+          BETTEROFFICE_REQUIRE_WASM: "1"
+        run: bun test scripts/wasm-simd.test.ts
+
       - name: Check exact JSON number parsing in every artifact
         run: bun test scripts/serde-json-exact.test.ts
 
@@ -416,7 +421,7 @@ jobs:
     needs: route
     if: ${{ !cancelled() && needs.route.outputs.superseded != 'true' }}
     runs-on: ${{ vars.BO_CI_RUNNER || vars.BO_CI_SPILL != 'off' && needs.route.outputs.rust || 'kyora-8x16' }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-Wl,--compress-debug-sections=zlib
     steps:

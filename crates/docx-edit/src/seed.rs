@@ -384,6 +384,8 @@ pub(crate) enum Restoration {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceStructure {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    font_alternates: BTreeMap<String, Vec<String>>,
     /// Source block order of the stories that hold raw XML blocks.
     #[serde(with = "crate::peer_bootstrap::sorted_map")]
     blocks: HashMap<String, Vec<SourceBlock>>,
@@ -929,6 +931,11 @@ const GRID_KEYS: [&str; 5] = [
 ];
 
 impl SourceMetadata {
+    /// The families the font table offers for a missing one, by lowercase family.
+    pub(crate) fn font_alternates(&self) -> &BTreeMap<String, Vec<String>> {
+        &self.structure.font_alternates
+    }
+
     #[cfg(feature = "pdf")]
     pub(crate) fn default_language(&self) -> Option<String> {
         let language = field(field(self.styles.doc_defaults.as_ref(), "rPr"), "language");
@@ -1120,6 +1127,13 @@ impl SourceMetadata {
             .get(&offset)?;
         (slot.field_payload.as_ref() == field_payload && slot.attributes == *attributes)
             .then_some((slot.node, slot.run_item))
+    }
+
+    /// The paragraph of the body that was opened with the inline at `offset`.
+    pub(crate) fn body_inline_owner(&self, offset: u32) -> Option<&str> {
+        let mut paragraphs = self.structure.body_inline_slots.iter();
+        let owner = paragraphs.find(|(_, slots)| slots.contains_key(&offset));
+        owner.map(|(paragraph, _)| paragraph.as_str())
     }
 
     pub(crate) fn changed_body_paragraph_property(
@@ -8932,6 +8946,77 @@ fn collect_fonts_from_value(value: &Value, fonts: &mut BTreeSet<String>) {
     }
 }
 
+fn condensed_face(font: &docx_parse::FontInfo) -> Option<&'static str> {
+    let panose = font.panose1.as_deref()?.as_bytes();
+    if panose.len() != 20
+        || !panose.iter().all(u8::is_ascii_hexdigit)
+        || &panose[..2] != b"02"
+        || !matches!(&panose[6..8], b"06" | b"08")
+        || !matches!(font.pitch.as_deref(), None | Some("variable" | "default"))
+        || !matches!(font.charset.as_deref(), None | Some("00" | "01"))
+    {
+        return None;
+    }
+    match font.family.as_deref()? {
+        "swiss" => Some("Calibri"),
+        "roman" => Some("Cambria"),
+        _ => None,
+    }
+}
+
+fn has_font_metrics(name: &str) -> bool {
+    let known = |family: &str| {
+        ooxml_text::word_fonts::requested_line_metrics(family).is_some()
+            || ooxml_text::family_metrics::family_metrics(family, false, false).is_some()
+    };
+    if known(name) {
+        return true;
+    }
+    let mut words = name.split(|ch: char| ch.is_whitespace() || ch == '-');
+    let weight = words.next_back().unwrap_or_default();
+    let light = matches!(
+        weight,
+        "thin" | "hairline" | "extralight" | "ultralight" | "semilight" | "light" | "medium"
+    );
+    let heavy = matches!(
+        weight,
+        "semibold" | "black" | "heavy" | "extrabold" | "ultrabold" | "extrablack" | "ultra"
+    );
+    let base = words.filter(|word| !word.is_empty());
+    (light || heavy) && known(&base.collect::<Vec<_>>().join(" "))
+}
+
+/// The families `font` may be drawn with, in order: those `w:altName` lists,
+/// then the condensed one its typeface hints describe.
+fn table_alternates(font: &docx_parse::FontInfo) -> Option<(String, Vec<String>)> {
+    let name = font.name.trim();
+    let key = name.to_lowercase();
+    // A compound name such as `Garden,Bold` is painted under its first family.
+    let compound = docx_layout::measure_blocks::css_primary_family(name) != name;
+    if name.is_empty() || compound || name.contains('|') || has_font_metrics(&key) {
+        return None;
+    }
+    let mut alternates: Vec<String> = Vec::new();
+    for family in font
+        .alt_name
+        .iter()
+        .flat_map(|names| names.split(','))
+        .chain(condensed_face(font))
+        .map(str::trim)
+    {
+        if !family.is_empty()
+            && !family.contains('|')
+            && !name.eq_ignore_ascii_case(family)
+            && !alternates
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(family))
+        {
+            alternates.push(family.to_owned());
+        }
+    }
+    (!alternates.is_empty()).then_some((key, alternates))
+}
+
 fn collect_font_table_fonts(envelope: &docx_parse::S9WireEnvelope, fonts: &mut BTreeSet<String>) {
     for font in &envelope.document.package.font_table.fonts {
         if !font.name.trim().is_empty() {
@@ -9399,6 +9484,14 @@ fn lower_docx_with(
     let relationships = envelope.document.package.relationship_entries.clone();
     let mut referenced_fonts = BTreeSet::new();
     collect_font_table_fonts(&envelope, &mut referenced_fonts);
+    let alternates = envelope
+        .document
+        .package
+        .font_table
+        .fonts
+        .iter()
+        .filter_map(table_alternates)
+        .collect();
     let mut script_fonts = ScriptFontUse::new(depth);
     script_fonts.font_table(&envelope.document.package.font_table.fonts);
     let mut parsed = serde_json::to_value(&envelope.document).map_err(|error| error.to_string())?;
@@ -9430,6 +9523,7 @@ fn lower_docx_with(
         warnings(&parsed),
     );
     let (mut context, roots) = lower_package(package, source_json, depth);
+    context.source.font_alternates = alternates;
     let shape_styles = crate::shape_styles::for_package(package, &context.styles);
     drop(parsed);
     if docx_parse::xml::reads_fields_in_changes() {
@@ -10564,6 +10658,88 @@ mod header_footer_alias_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn condensed_fonts_use_table_hints_without_rewriting_the_requested_face() {
+        const SWISS: &str = "020F0506020204030204";
+        const LIGHT: &str = "020B0306020204030204";
+        const ROMAN: &str = "02020506020204030204";
+        const VERY_CONDENSED: &str = "020F0508020204030204";
+        const REGULAR: &str = "020F0503020204030204";
+        let latin = ("variable", "00");
+        let calibri: &[&str] = &["Calibri"];
+        let cambria: &[&str] = &["Cambria"];
+        let none: &[&str] = &[];
+        for (face, alternate, family, panose, (pitch, charset), expected) in [
+            ("Garden", "", "swiss", SWISS, latin, calibri),
+            ("Orchard", "", "roman", ROMAN, latin, cambria),
+            (
+                "Garden",
+                "Arial",
+                "swiss",
+                "020f0506020204030204",
+                latin,
+                &["Arial", "Calibri"],
+            ),
+            (
+                "Garden",
+                "Willow, Orch Sans ,,garden,WILLOW",
+                "",
+                "",
+                latin,
+                &["Willow", "Orch Sans"],
+            ),
+            ("Garden", "calibri", "swiss", SWISS, latin, &["calibri"]),
+            ("Aptos Narrow", "Arial", "swiss", SWISS, latin, none),
+            ("Open Sans Light", "", "swiss", LIGHT, latin, none),
+            ("Open Sans ExtraBold", "", "swiss", SWISS, latin, none),
+            ("Impact", "", "swiss", SWISS, latin, none),
+            ("Garden Light", "", "swiss", SWISS, latin, calibri),
+            ("Lucida Grande", "Segoe UI", "swiss", REGULAR, latin, none),
+            ("Verdana,Bold", "Arial", "swiss", REGULAR, latin, none),
+            ("Garden,Bold", "Arial", "swiss", REGULAR, latin, none),
+            ("Garden", "", "roman", SWISS, latin, cambria),
+            ("Garden", "", "swiss", ROMAN, latin, calibri),
+            ("Garden", "", "swiss", VERY_CONDENSED, latin, calibri),
+            ("Narrow street", "", "swiss", REGULAR, latin, none),
+            ("Garden", "", "swiss", "020F0506", latin, none),
+            ("Garden", "", "swiss", "020F05060202040302zz", latin, none),
+            ("Garden", "", "swiss", SWISS, ("fixed", "00"), none),
+            ("Garden", "", "swiss", SWISS, ("variable", "02"), none),
+            ("Garden", "", "decorative", SWISS, latin, none),
+            ("Garden", "", "swiss", "050F0506020204030204", latin, none),
+            ("Garden", "Willow|0|1", "swiss", SWISS, latin, calibri),
+        ] {
+            let body = format!(
+                r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{face}" w:hAnsi="{face}"/></w:rPr><w:t>Silver lanterns</w:t></w:r></w:p>"#
+            );
+            let fonts = format!(
+                r#"<w:fonts {}><w:font w:name="{face}"><w:altName w:val="{alternate}"/><w:panose1 w:val="{panose}"/><w:charset w:val="{charset}"/><w:family w:val="{family}"/><w:pitch w:val="{pitch}"/></w:font></w:fonts>"#,
+                fixture::NS
+            );
+            let bytes = fixture::Package::new(&body)
+                .part(
+                    "fontTable.xml",
+                    "rIdFonts",
+                    "fontTable",
+                    "fontTable",
+                    &fonts,
+                )
+                .bytes();
+            let doc = EditingDoc::new(1);
+            seed_stories(&doc, &bytes).unwrap();
+            let source = doc.source_metadata().unwrap();
+            assert_eq!(
+                source
+                    .font_alternates()
+                    .get(&face.to_lowercase())
+                    .map_or(&[][..], Vec::as_slice),
+                expected,
+                "{face} {family} {panose} {pitch} {charset}"
+            );
+            assert_eq!(doc.save_docx().unwrap().bytes, bytes);
+        }
+    }
+
     #[test]
     fn preview_checks_the_main_part_before_seeding_cell_spacing() {
         let styles = format!(

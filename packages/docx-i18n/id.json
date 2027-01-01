@@ -616,6 +616,7 @@
     "failedToLoadUnsupported": "Dokumen ini menggunakan sesuatu yang belum dapat dibaca editor ini.",
     "editorUnavailable": "Editor tidak dapat dimuat",
     "editorUnavailableDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
+    "browserTooOld": "Versi browser ini terlalu lama untuk editor.",
     "reloadPage": "Muat ulang halaman",
     "unableToParse": "Tidak Dapat Membaca Dokumen",
     "somethingWentWrong": "Terjadi kesalahan",

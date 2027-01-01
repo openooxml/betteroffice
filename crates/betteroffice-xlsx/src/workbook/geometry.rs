@@ -111,6 +111,9 @@ impl Workbook {
                 | Op::RestoreAutoFilter { .. }
                 | Op::SetCharts { .. }
                 | Op::SetChartAnchor { .. }
+                | Op::AddPicture { .. }
+                | Op::SetPictureAnchor { .. }
+                | Op::RemovePicture { .. }
                 | Op::SetDefinedName { .. }
                 | Op::DeleteDefinedName { .. }
                 | Op::SetDefinedNames { .. }

@@ -182,6 +182,22 @@ describe('cell clipboard', () => {
     expect(clipboard.paste(owner, text, range, token.marker)).toBeNull();
   });
 
+  test('a copy repeated over its own row leaves the picture in it and fills the rows below', () => {
+    const clipboard = new CellClipboard();
+    const row = [['1'], ['#VALUE!', true], ['x']].map(([input, isPicture]) =>
+      ({ input: String(input), isFormula: false, ...(isPicture ? { isPicture: true } : {}) }));
+    const from = { top: 1, left: 0, bottom: 1, right: 2 };
+    const token = clipboard.begin();
+    clipboard.capture(token, { owner, sheet: 0, range: from, cells: [row], cut: false }, true);
+    const copied = clipboard.current!.text;
+    const written = (sheet: number, top: number) => clipboard.paste(owner, copied, { ...from, top, bottom: 4 }, token.marker, sheet)!
+      .edits.filter((edit) => edit.col === 1).map((edit) => edit.row);
+    expect(written(0, 1)).toEqual([2, 3, 4]);
+    expect(written(0, 2)).toEqual([2, 3, 4]);
+    expect(written(1, 1)).toEqual([1, 2, 3, 4]);
+    expect(clipboard.paste(owner, copied, from, token.marker, 0)!.edits.map((edit) => edit.col)).toEqual([0, 2]);
+  });
+
   test('escape after a cut is accepted keeps it from arming when its write starts later', () => {
     const clipboard = new CellClipboard();
     const accepted = clipboard.escaped;
@@ -289,6 +305,17 @@ describe('cell clipboard', () => {
       const { clipboard } = captured(true);
       expect(clipboard.paste(owner, data.text, range, data.html)).toBeNull();
       expect(parseCellClipboardText(data.text)).toEqual([[text]]);
+    });
+  });
+
+  test('takes a picture only where no text lies beside it', async () => {
+    const blob = new Blob(['pixels'], { type: 'image/png' });
+    const holding = (types: string[]) => ({ types, getType: async () => blob }) as unknown as ClipboardItem;
+    await withClipboard({ readText: async () => '', read: async () => [holding(['text/html', 'image/png'])] }, async () => {
+      expect(await readCellClipboard()).toEqual({ text: '', html: null, picture: blob });
+    });
+    await withClipboard({ readText: async () => '1', read: async () => [holding(['text/plain', 'image/png'])] }, async () => {
+      expect(await readCellClipboard()).toEqual({ text: '1', html: null });
     });
   });
 

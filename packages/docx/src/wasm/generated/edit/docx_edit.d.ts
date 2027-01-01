@@ -290,6 +290,10 @@ export class EditSession {
     compare_docx_json(original: Uint8Array, revised: Uint8Array, options: string): string;
     content_control_targets_json(): string;
     /**
+     * Whether the nearest content control around the contents of `story` locks them. @internal
+     */
+    content_locked(story: string): boolean;
+    /**
      * Adds a story holding one paragraph with `initial_text` (which must not
      * contain paragraph breaks), `p_style` and `alignment`. Receipt:
      * `{"paraId"}` — the paragraph ending at the story's pilcrow. Errors when
@@ -551,6 +555,17 @@ export class EditSession {
      * when no comparison awaits its saved bytes.
      */
     finish_compared_docx_json(bytes: Uint8Array): string;
+    /**
+     * Gives the table `table_json` ([`TableLocator`]) names the grid `widths`, in twips, and
+     * automatic table and cell widths. Always a plain local edit.
+     */
+    fit_table_columns(table_json: string, widths: Float64Array): string;
+    /**
+     * The grid widths, in twips, that fit the columns of the body table `table_json`
+     * ([`TableLocator`]) names to their content. Empty when the table already is that way,
+     * `undefined` while the layout is not of the current document.
+     */
+    fitted_column_widths(table_json: string): Float64Array | undefined;
     /**
      * Applies a set-valued, tri-state inline formatting delta over
      * `[start, end)` in one transaction. An omitted key keeps the current
@@ -1981,6 +1996,7 @@ export interface InitOutput {
     readonly editsession_comment_text_target_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_compare_docx_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly editsession_content_control_targets_json: (a: number) => [number, number, number, number];
+    readonly editsession_content_locked: (a: number, b: number, c: number) => number;
     readonly editsession_create_story: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number, number, number];
     readonly editsession_created_list_definitions_json: (a: number) => [number, number];
     readonly editsession_decode_font: (a: number, b: number, c: number) => [number, number, number, number];
@@ -2022,6 +2038,8 @@ export interface InitOutput {
     readonly editsession_find_content_controls_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_find_text_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_finish_compared_docx_json: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly editsession_fit_table_columns: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly editsession_fitted_column_widths: (a: number, b: number, c: number) => [number, number, number, number];
     readonly editsession_format_range: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number) => [number, number, number, number];
     readonly editsession_format_text_target_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly editsession_geometry_position_outline_json: (a: number, b: number, c: number) => [number, number, number, number];

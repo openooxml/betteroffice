@@ -308,6 +308,11 @@ pub(crate) const DOCX: &[(&str, Answer, &[&str])] = &[
         Incomplete,
         &["unsupported_drawing_namespaces_are_incomplete"],
     ),
+    (
+        "wordprocessingShape",
+        Modelled,
+        &["text_box_style_cascade_matches_body_except_own_languages_including_headers"],
+    ),
     ("image", NotPainted, &[]),
     ("hyperlink", NotPainted, &[]),
     ("customXml", NotPainted, &[]),

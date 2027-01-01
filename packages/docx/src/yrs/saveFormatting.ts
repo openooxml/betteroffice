@@ -240,7 +240,7 @@ export interface TableSaveAttrs extends Record<string, unknown> {
   tblPrChange?: TablePropertyChange[] | null;
 }
 
-/** Table properties that seeding keeps only in the original formatting and an edit moves out of it. */
+/** Table properties that an opened table keeps in the original formatting and an inserted one on itself. */
 const OWN_TABLE_KEYS = ['indent', 'caption', 'description'] as const;
 
 export function tableAttrsToFormatting(attrs: TableSaveAttrs): TableFormatting | undefined {

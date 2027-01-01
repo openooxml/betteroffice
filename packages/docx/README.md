@@ -9,6 +9,8 @@ Rust/WebAssembly. Use it for document processing or a custom editor adapter.
 bun add @betteroffice/docx
 ```
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 No peer dependencies. `@betteroffice/fonts` is installed with it as a dependency; the CJK and international font packs are optional.
 
 ## Usage

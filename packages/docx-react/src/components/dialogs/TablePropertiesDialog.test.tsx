@@ -28,7 +28,7 @@ test('without sizes the dialog shows only the table settings and applies the one
   fireEvent.click(button);
   fireEvent.change(widthType!, { target: { value: 'auto' } });
   fireEvent.click(button);
-  expect(onApply.mock.calls).toEqual([[{}, undefined], [{ justification: 'center' }, undefined],
+  expect(onApply.mock.calls).toEqual([[{ justification: 'center' }, undefined],
     [{ width: null, widthType: 'auto', justification: 'center' }, undefined]]);
 });
 
@@ -48,7 +48,7 @@ test('sizes that differ among the selected cells start empty, and any of them ca
   const field = (label: string) => (view.getByLabelText(label) as HTMLInputElement).value;
   expect([field('Row height'), splits.indeterminate, field('Column width')]).toEqual(['', true, '']);
   fireEvent.click(button);
-  expect(onApply.mock.lastCall).toEqual([{}, undefined]);
+  expect(onApply).not.toHaveBeenCalled();
   change('Row height', 'auto');
   fireEvent.click(splits);
   change('Column width', '2500');
@@ -60,7 +60,7 @@ test('sizes that differ among the selected cells start empty, and any of them ca
 test('only changed sizes are applied, and a new column width decides the table width', () => {
   const { view, onApply, button, change } = open({ rowHeight: { atLeast: 340 }, rowCantSplit: false, columnWidth: 1701 });
   fireEvent.click(button);
-  expect(onApply.mock.lastCall).toEqual([{}, undefined]);
+  expect(onApply).not.toHaveBeenCalled();
   change('Row height', 'exact');
   fireEvent.click(button);
   expect(onApply.mock.lastCall).toEqual([{}, { rows: { height: { exact: 340 } } }]);
@@ -125,7 +125,7 @@ test('applies only the changed indent, title and description', () => {
   const change = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
   expect(['Indent from left', 'Title', 'Description'].map((name) => field(name).value)).toEqual(['0', 'Orders', '']);
   fireEvent.click(view.getByText('Apply'));
-  expect(onApply).toHaveBeenLastCalledWith({}, undefined);
+  expect(onApply).not.toHaveBeenCalled();
   change('Indent from left', '-120.4');
   change('Title', '');
   change('Description', 'By month');
@@ -181,14 +181,14 @@ test('shows no indent, title or description where the editor does not report the
   expect(onApply).toHaveBeenCalledWith({ width: 2500, widthType: 'pct' }, undefined);
 });
 
-test('Apply without a change closes the dialog and changes no property', () => {
+test('Apply without a change closes the dialog and sets nothing', () => {
   const onApply = mock(() => {});
   const onClose = mock(() => {});
   const currentProps = { width: null, widthType: 'auto', justification: null, ...details };
   const view = render(<TablePropertiesDialog isOpen currentProps={currentProps} onApply={onApply} onClose={onClose} />);
   fireEvent.change(view.getByLabelText('Indent from left'), { target: { value: '' } });
   fireEvent.click(view.getByText('Apply'));
-  expect(onApply).toHaveBeenCalledWith({}, undefined);
+  expect(onApply).not.toHaveBeenCalled();
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 
@@ -230,4 +230,18 @@ test('Enter that confirms composed text keeps the dialog open', () => {
   expect(onApply).not.toHaveBeenCalled();
   fireEvent.keyDown(view.getByLabelText('Title'), { key: 'Enter' });
   expect(onApply).toHaveBeenCalledTimes(1);
+});
+
+test('a title or description typed back to what the field showed sets nothing', () => {
+  const onApply = mock(() => {});
+  const currentProps = { ...styled, ...details, caption: 'Orders\nand sales', description: 'By month\r\nand region' };
+  const view = render(<TablePropertiesDialog isOpen currentProps={currentProps} onApply={onApply} onClose={() => {}} />);
+  for (const [name, text] of [['Title', 'Ordersand sales'], ['Description', 'By month\nand region']] as const) {
+    const field = view.getByLabelText(name) as HTMLInputElement;
+    expect(field.value).toBe(text);
+    fireEvent.change(field, { target: { value: `${text}s` } });
+    fireEvent.change(field, { target: { value: text } });
+  }
+  fireEvent.click(view.getByText('Apply'));
+  expect(onApply).not.toHaveBeenCalled();
 });

@@ -7,7 +7,7 @@ mod fixture;
 use std::collections::HashMap;
 
 use docx_edit::bridge::{RenderEnv, yrs_doc_to_layout_blocks};
-use docx_edit::{EditCtx, EditingDoc, OpError, TableLocator, seed_from_docx};
+use docx_edit::{EditCtx, EditingDoc, OpError, Position, TableLocator, seed_from_docx};
 use docx_layout::types::LayoutBlock;
 use serde_json::{Value, json};
 use yrs::Any;
@@ -76,11 +76,21 @@ fn a_title_and_description_replace_the_old_ones_and_empty_ones_are_removed() {
     for doc in [open(""), open(described)] {
         for key in ["caption", "description"] {
             patch(&doc, key, json!("Orders\u{1} by month")).unwrap();
-            assert_eq!(property(&doc, key), [json!("Orders by month"), Value::Null]);
+            assert_eq!(property(&doc, key), [Value::Null, json!("Orders by month")]);
             patch(&doc, key, json!("")).unwrap();
             assert_eq!(property(&doc, key), [Value::Null, Value::Null]);
         }
     }
+}
+
+#[test]
+fn an_inserted_table_gains_no_original_formatting() {
+    let doc = open("");
+    let ctx = EditCtx::local("Ada", "2026-07-14T10:00:00Z");
+    doc.insert_table(&ctx, Position::new("body", 0), 1, 1)
+        .unwrap();
+    patch(&doc, "caption", json!("Orders")).unwrap();
+    assert_eq!(property(&doc, "caption"), [json!("Orders"), Value::Null]);
 }
 
 #[test]

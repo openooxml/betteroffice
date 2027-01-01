@@ -616,6 +616,7 @@
     "failedToLoadUnsupported": "У цьому документі є те, що цей редактор поки не вміє читати.",
     "editorUnavailable": "Не вдалося завантажити редактор",
     "editorUnavailableDescription": "Перевірте підключення та перезавантажте сторінку.",
+    "browserTooOld": "Цей браузер застарий для редактора.",
     "reloadPage": "Перезавантажити сторінку",
     "unableToParse": "Не вдалося проаналізувати документ",
     "somethingWentWrong": "Щось пішло не так",

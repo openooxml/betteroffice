@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef } from "react";
+import { useInsertionEffect, useLayoutEffect, useRef } from "react";
+import { useDocumentLayoutEffect } from "../documentEffect";
 import {
   AUTOSAVE_DEFAULTS,
   createAutosaveController,
@@ -49,13 +50,16 @@ export interface UseAutosaveOptions extends AutosaveProps {
  */
 export function useAutosave(options: UseAutosaveOptions, document?: unknown): void {
   const latest = useRef(options);
-  latest.current = options;
   const policy = useRef({ ...AUTOSAVE_DEFAULTS });
-  Object.assign(policy.current, resolveAutosavePolicy(options.autosave));
+  // Only a committed render may choose where a pending save goes.
+  useInsertionEffect(() => {
+    latest.current = options;
+    Object.assign(policy.current, resolveAutosavePolicy(options.autosave));
+  });
   const paused = !options.autosave || Boolean(options.blocked);
   const controller = useRef<AutosaveController | null>(null);
 
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     const created = createAutosaveController({
       policy: policy.current,
       save: () => latest.current.save(),
