@@ -28,7 +28,17 @@ pub(crate) fn upper(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 }
 
 pub(crate) fn lower(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    map_text(args, ctx, |s| s.to_lowercase())
+    map_text(args, ctx, |s| {
+        if s.is_ascii() || !s.contains('Σ') {
+            return s.to_lowercase();
+        }
+        let mut out = String::with_capacity(s.len());
+        let mut characters = s.chars();
+        while let Some(ch) = characters.next() {
+            push_small(&mut out, ch, &characters);
+        }
+        out
+    })
 }
 
 /// TRIM: collapse runs of spaces to one and strip the ends (excel trims only
@@ -45,43 +55,113 @@ pub(crate) fn textafter(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     split_at_delimiter(args, ctx, false)
 }
 
-/// byte spans in `source` that `delimiter` matches, left to right and
-/// non-overlapping. the end is returned rather than assumed from the
-/// delimiter's own length, because a case-insensitive match can cover a
-/// different number of bytes than it.
-fn delimiter_spans(source: &str, delimiter: &str, insensitive: bool) -> Vec<(usize, usize)> {
-    let span_at = |rest: &str| -> Option<usize> {
-        if !insensitive {
-            return rest.starts_with(delimiter).then_some(delimiter.len());
-        }
-        let mut wanted = delimiter.chars().flat_map(char::to_lowercase).peekable();
-        let mut taken = 0;
-        for character in rest.chars() {
-            if wanted.peek().is_none() {
-                break;
-            }
-            for lowered in character.to_lowercase() {
-                match wanted.next() {
-                    Some(expected) if expected == lowered => {}
-                    _ => return None,
-                }
-            }
-            taken += character.len_utf8();
-        }
-        wanted.peek().is_none().then_some(taken)
-    };
+/// a text as it is compared with a delimiter: in small letters where case does not count,
+/// one for each of its characters.
+pub(crate) fn compared(text: &str, insensitive: bool) -> Cow<'_, str> {
+    if !insensitive {
+        return Cow::Borrowed(text);
+    }
+    if text.is_ascii() {
+        return Cow::Owned(text.to_ascii_lowercase());
+    }
+    let mut small = String::with_capacity(text.len());
+    let mut characters = text.chars();
+    while let Some(character) = characters.next() {
+        small.push(match character {
+            'Σ' => small_sigma(characters.clone().next()),
+            // their small letter is the one of another letter: `ẞ` is not `ß`
+            'ẞ' | 'ϴ' | '\u{2126}' | '\u{212a}' | '\u{212b}' => character,
+            _ => character.to_lowercase().next().unwrap_or(character),
+        });
+    }
+    Cow::Owned(small)
+}
+
+/// for each byte of `small` the one of `text` its character begins at, where a small
+/// letter takes more or fewer bytes; `None` where all take the same.
+pub(crate) fn places(text: &str, small: &str) -> Option<Vec<usize>> {
+    let widths = || text.chars().zip(small.chars());
+    if text.is_ascii() || widths().all(|(one, other)| one.len_utf8() == other.len_utf8()) {
+        return None;
+    }
+    let of_letter = (text.char_indices().zip(small.chars()))
+        .flat_map(|((at, _), small)| std::iter::repeat_n(at, small.len_utf8()));
+    Some(of_letter.chain([text.len()]).collect())
+}
+
+/// the bytes of `text` the delimiters cover, from left to right and none of them twice;
+/// the longest delimiter where several begin. no byte that begins a letter stands inside
+/// another one, so a span begins and ends between letters.
+pub(crate) fn delimiter_spans(
+    text: &str,
+    delimiters: &[String],
+    insensitive: bool,
+) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
-    let mut at = 0;
-    while at < source.len() {
-        match span_at(&source[at..]).filter(|length| *length > 0) {
-            Some(length) => {
-                spans.push((at, at + length));
-                at += length;
-            }
-            None => at += source[at..].chars().next().map_or(1, char::len_utf8),
+    if text.is_empty() || delimiters.is_empty() {
+        return spans;
+    }
+    // a small letter has at least half of its letter's bytes, an ASCII one all of them
+    let fits = |delimiter: &&String| {
+        delimiter.len() <= text.len() || delimiter.len() <= 2 * text.len() && !delimiter.is_ascii()
+    };
+    if let [delimiter] = delimiters {
+        if fits(&delimiter) {
+            let delimiter = compared(delimiter, insensitive);
+            each_place(text, &delimiter, false, |from, to| spans.push((from, to)));
         }
+        return spans;
+    }
+    let mut longest = vec![0; text.len()];
+    for delimiter in delimiters.iter().filter(fits) {
+        let delimiter = compared(delimiter, insensitive);
+        each_place(text, &delimiter, true, |from, to| {
+            longest[from] = longest[from].max(to - from);
+        });
+    }
+    let mut at = 0;
+    while at < text.len() {
+        if longest[at] > 0 {
+            spans.push((at, at + longest[at]));
+        }
+        at += longest[at].max(1);
     }
     spans
+}
+
+/// every place of `wanted` in `text`, in one pass: a long one does not begin again at
+/// every letter. those that overlap the place before only where `all` are asked for.
+fn each_place(text: &str, wanted: &str, all: bool, mut found: impl FnMut(usize, usize)) {
+    let (text, wanted) = (text.as_bytes(), wanted.as_bytes());
+    if wanted.is_empty() || wanted.len() > text.len() {
+        return;
+    }
+    if let [byte] = wanted {
+        let places = text.iter().enumerate().filter(|(_, other)| *other == byte);
+        places.for_each(|(at, _)| found(at, at + 1));
+        return;
+    }
+    // at each byte of `wanted`, how much of its beginning ends there again
+    let mut again = vec![0; wanted.len()];
+    let with = |mut matched: usize, byte: u8, again: &[usize]| {
+        while matched > 0 && wanted.get(matched) != Some(&byte) {
+            matched = again[matched - 1];
+        }
+        matched + usize::from(wanted[matched] == byte)
+    };
+    for at in 1..wanted.len() {
+        again[at] = with(again[at - 1], wanted[at], &again);
+    }
+    let mut matched = 0;
+    for (at, byte) in text.iter().enumerate() {
+        matched = with(matched, *byte, &again);
+        if matched == wanted.len() {
+            found(at + 1 - matched, at + 1);
+            if !all {
+                matched = 0;
+            }
+        }
+    }
 }
 
 fn split_at_delimiter(args: &[Expr], ctx: &EvalContext<'_>, before: bool) -> CellValue {
@@ -121,12 +201,10 @@ fn split_at_delimiter(args: &[Expr], ctx: &EvalContext<'_>, before: bool) -> Cel
     if delimiter.is_empty() {
         return text(ctx, if before { String::new() } else { source });
     }
-    // offsets must index `source`, so a case-insensitive search compares in
-    // place rather than searching a lowercased copy: unicode case mappings
-    // change byte length, and `İ` would slide every later offset.
-    let mut spans = delimiter_spans(&source, &delimiter, insensitive);
+    let small = compared(&source, insensitive);
+    let mut spans = delimiter_spans(&small, &[delimiter], insensitive);
     if match_end {
-        spans.push((source.len(), source.len()));
+        spans.push((small.len(), small.len()));
     }
     let index = if instance > 0 {
         instance as usize - 1
@@ -139,10 +217,12 @@ fn split_at_delimiter(args: &[Expr], ctx: &EvalContext<'_>, before: bool) -> Cel
     let Some(&(start, end)) = spans.get(index) else {
         return not_found(args, ctx);
     };
+    let places = places(&source, &small);
+    let place = |at: usize| places.as_ref().map_or(at, |places| places[at]);
     let out = if before {
-        source[..start].to_owned()
+        source[..place(start)].to_owned()
     } else {
-        source[end..].to_owned()
+        source[place(end)..].to_owned()
     };
     text(ctx, out)
 }
@@ -175,10 +255,11 @@ pub(crate) fn proper(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     map_text(args, ctx, |s| {
         let mut out = String::with_capacity(s.len());
         let mut prev_alpha = false;
-        for ch in s.chars() {
+        let mut characters = s.chars();
+        while let Some(ch) = characters.next() {
             if ch.is_alphabetic() {
                 if prev_alpha {
-                    out.extend(ch.to_lowercase());
+                    push_small(&mut out, ch, &characters);
                 } else {
                     out.extend(ch.to_uppercase());
                 }
@@ -841,12 +922,40 @@ fn case_insensitive_char_index_of(haystack: &str, needle: &str) -> Option<usize>
     if needle.is_empty() {
         return Some(0);
     }
-    let folded_index = char_index_of(&haystack.to_lowercase(), &needle.to_lowercase())?;
+    let folded = |text: &str| match text.is_ascii() {
+        true => text.to_ascii_lowercase(),
+        false => text.chars().flat_map(caseless).collect::<String>(),
+    };
+    let folded_index = char_index_of(&folded(haystack), &folded(needle))?;
     haystack
         .chars()
         .enumerate()
-        .flat_map(|(index, character)| character.to_lowercase().map(move |_| index))
+        .flat_map(|(index, character)| caseless(character).map(move |_| index))
         .nth(folded_index)
+}
+
+/// the small letter of a `Σ` before `next`: `ς` at the end of a text and before these
+/// characters, `σ` before every other one.
+fn small_sigma(next: Option<char>) -> char {
+    match next {
+        Some(next) if !"\t\n\r !\"#$%&'+,-./:;<=>?@[\\]_{|}".contains(next) => 'σ',
+        _ => 'ς',
+    }
+}
+
+#[inline(always)]
+fn push_small(out: &mut String, character: char, rest: &std::str::Chars<'_>) {
+    match character {
+        'Σ' => out.push(small_sigma(rest.clone().next())),
+        _ => out.extend(character.to_lowercase()),
+    }
+}
+
+/// a character in small letters, wherever in a word it stands: a whole text in small
+/// letters ends a word in `ς`, and its `Σ` is no longer found by itself.
+fn caseless(character: char) -> impl Iterator<Item = char> {
+    let lower = character.to_lowercase();
+    lower.map(|lower| if lower == 'ς' { 'σ' } else { lower })
 }
 
 /// position of `needle` in `haystack` measured in characters, not bytes.

@@ -679,8 +679,34 @@ function withoutSourceOrdinal(key: string, value: unknown): unknown {
   return key === 'sourceOrdinal' ? undefined : value;
 }
 
+/** Leaves each `noWrap` out that is off, and the formatting and changes that held nothing else. */
+function dropNoWrapOff(value: unknown): void {
+  if (!value || typeof value !== 'object') return;
+  const holder = value as Record<string, unknown>;
+  for (const [key, entry] of Object.entries(holder)) {
+    if (key === 'noWrap' && entry === false) {
+      delete holder[key];
+      continue;
+    }
+    if (!entry || typeof entry !== 'object' || Object.keys(entry).length === 0) continue;
+    dropNoWrapOff(entry);
+    if (Array.isArray(entry)) {
+      holder[key] = entry.filter((item) => item?.type !== 'tableCellPropertyChange' || item.previousFormatting || item.currentFormatting);
+    }
+    if (Object.keys(holder[key] as object).length === 0) delete holder[key];
+  }
+}
+
+/** Display JSON as every version stores it: without a `w:noWrap` that is off. */
+function storedJson(json: string): string {
+  if (!json.includes('"noWrap":false')) return json;
+  const value: unknown = JSON.parse(json);
+  dropNoWrapOff(value);
+  return JSON.stringify(value);
+}
+
 function shapePayload(shape: Shape): Attrs {
-  return { shapeJson: JSON.stringify(shape) };
+  return { shapeJson: storedJson(JSON.stringify(shape)) };
 }
 
 function chartPayload(chart: Chart): Attrs {
@@ -866,7 +892,7 @@ function fieldPayload(
       dirty: field.dirty ?? false,
       displayMode,
       hasCachedResult: cachedText.length > 0,
-      fieldData: JSON.stringify(field),
+      fieldData: storedJson(JSON.stringify(field)),
       modelKind: 'field',
     },
     marks: formattingToMarks(mergeTextFormatting(styleFormatting, formatting)),
@@ -1160,7 +1186,7 @@ function runContentToUnits(
         xml: content.xml,
         ...(content.preview ? { preview: imagePayload(content.preview) } : {}),
         ...(content.previews?.length ? { previews: content.previews.map(imagePayload) } : {}),
-        ...(content.textBox ? { textBoxJson: JSON.stringify(content.textBox, withoutSourceOrdinal) } : {}),
+        ...(content.textBox ? { textBoxJson: storedJson(JSON.stringify(content.textBox, withoutSourceOrdinal)) } : {}),
         ...(content.drawing ? { docPr: content.drawing } : {}),
       }, drawingMarks(marks))];
     case 'footnoteRef':
@@ -1857,6 +1883,23 @@ function cellBorders(
     : undefined;
 }
 
+/** A cell's formatting as every version stores it: without a `w:noWrap` that is off, which the save reads from the source. */
+function storedCellFormatting(formatting: TableCellFormatting | undefined): TableCellFormatting | null {
+  if (formatting?.noWrap !== false) return formatting ?? null;
+  const stored = { ...formatting };
+  delete stored.noWrap;
+  return Object.keys(stored).length > 0 ? stored : null;
+}
+
+function storedCellChanges(changes: TableCell['propertyChanges']): NonNullable<TableCell['propertyChanges']> {
+  return (changes ?? []).flatMap(({ previousFormatting, currentFormatting, ...change }) => {
+    const previous = storedCellFormatting(previousFormatting);
+    const current = storedCellFormatting(currentFormatting);
+    return previous || current
+      ? [{ ...change, ...(previous ? { previousFormatting: previous } : {}), ...(current ? { currentFormatting: current } : {}) }] : [];
+  });
+}
+
 function projectCell(
   cell: TableCell,
   options: {
@@ -1917,7 +1960,7 @@ function projectCell(
         : (options.defaultMargins ?? null),
     textDirection: formatting?.textDirection ?? null,
     noWrap: formatting?.noWrap ?? false,
-    _originalFormatting: formatting ?? null,
+    _originalFormatting: storedCellFormatting(formatting),
     _originalResolvedFill: backgroundColor ?? null,
   };
   if (cell.structuralChange) {
@@ -1934,7 +1977,8 @@ function projectCell(
       };
     }
   }
-  if (cell.propertyChanges?.length) attrs.tcPrChange = cell.propertyChanges;
+  const changes = storedCellChanges(cell.propertyChanges);
+  if (changes.length > 0) attrs.tcPrChange = changes;
   return {
     attrs: tableCellAttrsToTcPr(attrs, options.isHeader),
     content:

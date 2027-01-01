@@ -557,9 +557,6 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                         let top = f64::from(y) + f64::from(height);
                         let flip = canonical_number(-height);
                         out.emit(format_args!("{width} 0 0 {flip} {x} {top} cm\n"))?;
-                        if let Some([a, b, c, d, e, f]) = reference.transform() {
-                            out.emit(format_args!("{a} {b} {c} {d} {e} {f} cm\n"))?;
-                        }
                         out.emit(format_args!("/Im{} Do\n", reference.object))?;
                     } else {
                         self.bad_images.insert(image.0);

@@ -131,7 +131,11 @@ pub(crate) fn anchored_control(
     })
 }
 
-fn descendant<'a>(element: &'a Element, local: &str, depth: usize) -> Option<&'a Element> {
+pub(crate) fn descendant<'a>(
+    element: &'a Element,
+    local: &str,
+    depth: usize,
+) -> Option<&'a Element> {
     if element.local_name() == local {
         return Some(element);
     }

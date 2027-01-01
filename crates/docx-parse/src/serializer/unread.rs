@@ -9,7 +9,9 @@ pub use restore::{MarkChange, change_numbers, change_of_mark};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use crate::paragraph_identity::{Tag, attribute, paragraph_occurrences, tags, unescaped};
+use crate::paragraph_identity::{
+    ParagraphOccurrence, Tag, attribute, paragraph_occurrences, tags, unescaped,
+};
 
 use super::context::RecordedParagraphs;
 use super::paragraph_ids::{
@@ -20,6 +22,42 @@ use super::splice::{paragraph_span, required_prefixes, root_binds};
 
 const CHANGES: [&str; 4] = ["w:ins", "w:del", "w:moveFrom", "w:moveTo"];
 
+/// What is not read in a link: ruby text and a character with a form for other apps, as an emoji,
+/// which are not read in a change either, and a control.
+const UNREAD: [&str; 3] = ["<w:ruby", "<mc:AlternateContent", "<w:sdt"];
+
+/// What the model reads in a simple field and does not write.
+const IN_A_FIELD: [&str; 8] = [
+    "<w:ruby",
+    "<mc:AlternateContent",
+    "<w:sdt",
+    "<w:hyperlink",
+    "<w:fldSimple",
+    "<w:fldChar",
+    "<w:bookmarkStart",
+    "<m:oMath",
+];
+
+const DRAWN: [&str; 3] = ["<w:drawing", "<w:pict", "<w:object"];
+
+/// Whether what an element `name` of `xml` holds `has` something, and no drawing.
+fn holds(xml: &str, name: &str, has: impl Fn(&str) -> bool) -> bool {
+    let end = format!("</{name}");
+    xml.match_indices(&format!("<{name}")).any(|(at, start)| {
+        let rest = &xml[at + start.len()..];
+        // An empty one has no end to look for.
+        if rest.find('>').is_none_or(|end| rest[..end].ends_with('/')) {
+            return false;
+        }
+        let held = &rest[..rest.find(&end).unwrap_or(rest.len())];
+        has(held) && !any(held, &DRAWN)
+    })
+}
+
+fn any(xml: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| xml.contains(name))
+}
+
 /// Whether `xml` holds a tracked change.
 #[doc(hidden)]
 pub fn holds_change(xml: &str) -> bool {
@@ -28,6 +66,81 @@ pub fn holds_change(xml: &str) -> bool {
         let end = name.find(|next: char| next.is_whitespace() || next == '>' || next == '/');
         end.is_some_and(|end| CHANGES.contains(&&name[..end]))
     })
+}
+
+/// Whether a link of `xml` holds something that is not read there.
+fn link_holds_more(xml: &str) -> bool {
+    holds(xml, "w:hyperlink", |held| any(held, &UNREAD))
+}
+
+/// Whether a simple field of `xml` holds something the model reads and does not write.
+fn field_holds_more(xml: &str) -> bool {
+    holds(xml, "w:fldSimple", |held| {
+        any(held, &IN_A_FIELD) || holds_change(held)
+    })
+}
+
+/// Whether the paragraph `xml` holds a mark of a passage only some may edit. In such a paragraph only
+/// what a tracked change or a link with one leaves out comes back, which [`restore`] places by these
+/// marks.
+fn holds_passage(xml: &str) -> bool {
+    any(xml, &["<w:permStart", "<w:permEnd"])
+}
+
+/// Whether a paragraph of the part `xml` may hold something [`holds_unwritten`] looks for.
+#[doc(hidden)]
+pub fn may_hold_unwritten(xml: &str) -> bool {
+    holds_change(xml) || link_holds_more(xml) || field_holds_more(xml)
+}
+
+/// Whether the paragraph `xml` holds something a save from the model would lose and [`keep`] can put
+/// back.
+#[doc(hidden)]
+pub fn holds_unwritten(xml: &str) -> bool {
+    holds_change(xml) || !holds_passage(xml) && may_hold_unwritten(xml)
+}
+
+/// Whether the text of the paragraph `xml` lacks a part that a save can put back; `fields` as in
+/// [`given_back_in`].
+#[doc(hidden)]
+pub fn leaves_out(xml: &str, fields: bool) -> bool {
+    (holds_change(xml) || link_holds_more(xml)) && given_back_in(xml, fields)
+}
+
+/// Whether a save puts something back into the edited paragraph `xml`. In a document one person has
+/// open, which reads `fields` inside changes, not where the paragraph has a tracked change.
+fn given_back_in(xml: &str, fields: bool) -> bool {
+    holds_unwritten(xml) && !(fields && holds_change(xml))
+}
+
+/// The written paragraphs that hold something of a line of `source` with a mark of a passage. Lines
+/// each joined to the next are one stretch, from the start of the first to the end of the last: a
+/// mark anywhere in it counts for all of them.
+fn beside_passages(
+    source: &str,
+    occurrences: &[ParagraphOccurrence],
+    stayed: &[S13StayedUnits],
+) -> HashSet<S13WrittenParagraph> {
+    let mut lines: Vec<(Range<usize>, &S13StayedUnits)> = Vec::with_capacity(stayed.len());
+    for stayed in stayed {
+        let occurrence = occurrences.get(stayed.ordinal as usize);
+        let span = occurrence.and_then(|occurrence| paragraph_span(source, occurrence));
+        lines.extend(span.map(|span| (span, stayed)));
+    }
+    lines.sort_by_key(|(span, _)| span.start);
+    let mut found = HashSet::new();
+    for stretch in lines.chunk_by(|(_, line), (_, next)| line.joined_behind || next.joined_ahead) {
+        // A line it met that is not known stands somewhere ahead of it, or behind.
+        let ahead = stretch.first().filter(|(_, line)| !line.joined_ahead);
+        let from = ahead.map_or(0, |(span, _)| span.start);
+        let behind = stretch.last().filter(|(_, line)| !line.joined_behind);
+        let end = stretch.iter().map(|(span, _)| span.end).max();
+        let to = behind.and(end).unwrap_or(source.len());
+        if holds_passage(&source[from..to]) {
+            found.extend(stretch.iter().flat_map(|(_, line)| line.paragraphs()));
+        }
+    }
+    found
 }
 
 /// Whether `xml` holds a mark a save may write beside another paragraph or take away with what it
@@ -70,7 +183,7 @@ pub(super) fn keep(
     recorded: &mut RecordedParagraphs,
     serialized: &mut String,
 ) {
-    if recorded.conflict || !holds_change(source) {
+    if recorded.conflict || !may_hold_unwritten(source) {
         return;
     }
     let Some(occurrences) = paragraph_occurrences(source) else {
@@ -91,17 +204,17 @@ pub(super) fn keep(
         .iter()
         .filter(|&(ordinal, _)| !edited.contains(ordinal))
         .filter_map(|(&ordinal, written)| {
-            let paragraph = paragraph(ordinal).filter(|xml| holds_change(xml))?;
+            let paragraph = paragraph(ordinal).filter(|xml| holds_unwritten(xml))?;
             let kept = unedited(paragraph, written)?;
             (bound(&kept) == Some(true)).then_some((ordinal, kept))
         })
         .collect();
-    let read = crate::xml::reads_fields_in_changes();
-    let stayed = part.stayed.iter().filter(|_| !read);
-    let lines: Vec<_> = stayed
+    let fields = crate::xml::reads_fields_in_changes();
+    let passages = beside_passages(source, &occurrences, &part.stayed);
+    let lines: Vec<_> = (part.stayed.iter())
         .filter(|stayed| !kept.contains_key(&stayed.ordinal))
         .filter_map(|stayed| Some((paragraph(stayed.ordinal)?, stayed)))
-        .filter(|(line, _)| holds_change(line))
+        .filter(|(line, _)| given_back_in(line, fields))
         .collect();
     let known = recorded.inserted.len() == part.inserted.len();
     let written = |at| match at {
@@ -122,7 +235,8 @@ pub(super) fn keep(
     let saved = fewer(lines).into_iter().find_map(|lines| {
         let (mut kept, mut inserted) = (kept.clone(), HashMap::new());
         let bound = |xml: &str| bound(xml) == Some(true);
-        for (at, whole) in given_back(count, paragraph, beside, &mut kept, &lines, written, bound) {
+        drop_parted_fields(count, paragraph, beside, &mut kept);
+        for (at, whole) in restore::restored(&lines, &passages, written, bound) {
             match at {
                 S13WrittenParagraph::Source(ordinal) => {
                     kept.insert(ordinal, whole);
@@ -158,7 +272,6 @@ pub(super) fn keep_unedited(source: &str, part: &S13TouchedPart, xml: String) ->
 
 fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<String> {
     let edited = part.lines.as_ref();
-    let edited = edited.filter(|_| !crate::xml::reads_fields_in_changes());
     if part.unedited.is_empty() && edited.is_none() {
         return None;
     }
@@ -188,7 +301,7 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
         let Some(span) = span_of(id) else {
             continue;
         };
-        let line = paragraph(*ordinal).filter(|line| holds_change(line));
+        let line = paragraph(*ordinal).filter(|line| holds_unwritten(line));
         let Some(line) = line.and_then(|line| unedited(line, &xml[span.clone()])) else {
             continue;
         };
@@ -199,7 +312,7 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
         }
     }
     let mut stands: HashMap<S13WrittenParagraph, Range<usize>> = HashMap::new();
-    let mut stayed = Vec::new();
+    let (mut stayed, mut passages) = (Vec::new(), HashSet::new());
     if let Some(edited) = edited {
         let made = edited.made.iter().enumerate();
         let made = made.map(|(at, id)| (S13WrittenParagraph::Inserted(at as u32), id));
@@ -211,8 +324,12 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
         let free = |span: &Range<usize>| !spans.contains_key(&span.start);
         let own = own.chain(made);
         stands.extend(own.filter_map(|(at, id)| Some((at, span_of(id).filter(free)?))));
-        let source = edited.stayed.iter();
-        stayed.extend(source.filter_map(|stayed| Some((paragraph(stayed.ordinal)?, stayed))));
+        let fields = crate::xml::reads_fields_in_changes();
+        let lines = (edited.stayed.iter())
+            .filter_map(|stayed| Some((paragraph(stayed.ordinal)?, stayed)))
+            .filter(|(line, _)| given_back_in(line, fields));
+        stayed.extend(lines);
+        passages = beside_passages(source, &occurrences, &edited.stayed);
     }
     let written = |at| stands.get(&at).map(|span| &xml[span.clone()]);
     let beside = |from: u32, to: u32| {
@@ -223,7 +340,8 @@ fn with_unedited(source: &str, part: &S13TouchedPart, xml: &str) -> Option<Strin
     fewer(stayed).into_iter().find_map(|stayed| {
         let mut kept = kept.clone();
         let bound = |line: &str| bound(line) == Some(true);
-        let back = given_back(count, paragraph, beside, &mut kept, &stayed, written, bound);
+        drop_parted_fields(count, paragraph, beside, &mut kept);
+        let back = restore::restored(&stayed, &passages, written, bound);
         let mut lines: BTreeMap<usize, (usize, String)> = BTreeMap::new();
         for (&start, &(end, ordinal)) in &spans {
             if let Some(line) = kept.remove(&ordinal) {
@@ -296,22 +414,6 @@ fn field_faults(xml: &str) -> (usize, usize) {
         }
     }
     (stray, open.len())
-}
-
-/// The paragraphs `written` with what the model leaves out of `edited`, source paragraphs with what
-/// the shared document says of them. A field of several paragraphs stays when each of them is in
-/// `kept`, and as far from the next as in the source, which `beside` says.
-fn given_back<'x, 'w>(
-    paragraphs: u32,
-    paragraph: impl Fn(u32) -> Option<&'x str>,
-    beside: impl Fn(u32, u32) -> bool,
-    kept: &mut HashMap<u32, String>,
-    edited: &[EditedLine<'_>],
-    written: impl Fn(S13WrittenParagraph) -> Option<&'w str>,
-    bound: impl Fn(&str) -> bool,
-) -> HashMap<S13WrittenParagraph, String> {
-    drop_parted_fields(paragraphs, paragraph, beside, kept);
-    restore::restored(edited, written, bound)
 }
 
 /// Takes the paragraphs of a field out of `kept` when the model may leave out a mark of it and not
@@ -458,8 +560,11 @@ fn content_start(tags: &[Tag<'_>]) -> Option<usize> {
 }
 
 /// Where in a paragraph the model may leave something out: the changes that hold a field, a
-/// formula, a link or another change, and the links that hold a change.
+/// formula, a link, another change, ruby text or an emoji, the links that hold a change or something
+/// else [`UNREAD`], and the simple fields that hold any of these or a bookmark. Only the changes and
+/// the links that hold one in a paragraph [`holds_passage`] tells.
 fn unread(tags: &[Tag<'_>]) -> Vec<Range<usize>> {
+    let passage = (tags.iter()).any(|tag| matches!(tag.name, "w:permStart" | "w:permEnd"));
     let mut open: Vec<(&str, usize, bool)> = Vec::new();
     let mut found = Vec::new();
     for tag in tags {
@@ -473,8 +578,12 @@ fn unread(tags: &[Tag<'_>]) -> Vec<Range<usize>> {
         let inner = change
             || matches!(tag.name, "w:fldSimple" | "w:fldChar" | "w:hyperlink")
             || tag.name.starts_with("m:oMath");
+        let unread = !passage && matches!(tag.name, "w:ruby" | "mc:AlternateContent" | "w:sdt");
+        let in_field = !passage && (inner || unread || tag.name == "w:bookmarkStart");
         for (name, _, holds) in &mut open {
-            *holds |= inner && CHANGES.contains(name) || change && *name == "w:hyperlink";
+            *holds |= (inner || unread && tag.name != "w:sdt") && CHANGES.contains(name)
+                || (change || unread) && *name == "w:hyperlink"
+                || in_field && *name == "w:fldSimple";
         }
         if !tag.empty {
             open.push((tag.name, tag.range.start, false));
@@ -1061,6 +1170,51 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_of_a_passage_between_joined_lines_counts_for_all_of_them() {
+        let names = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+        let line = format!("<w:p>{RUN}</w:p>");
+        let source = |mark: usize, count: usize| {
+            let mut lines = vec![line.as_str(); count];
+            lines.insert(mark, "<w:permEnd w:id=\"5\"/>");
+            let lines = lines.concat();
+            format!("<w:document {names}><w:body>{lines}</w:body></w:document>")
+        };
+        // The line that is left takes the first and the last; of those between nothing is left.
+        let joined = |count: usize, joined: bool| -> Vec<S13StayedUnits> {
+            let line = |at: usize| S13StayedUnits {
+                ordinal: at as u32,
+                runs: vec![S13StayedRun {
+                    from: 0,
+                    to: 1,
+                    at: at as u32,
+                    width: 2,
+                    paragraph: S13WrittenParagraph::Source(if joined { 0 } else { at as u32 }),
+                }],
+                joined_ahead: joined && at > 0,
+                joined_behind: joined && at + 1 < count,
+                ..S13StayedUnits::default()
+            };
+            let mut lines: Vec<_> = (0..count).map(line).collect();
+            let between = lines.iter_mut().skip(1).take(count.saturating_sub(2));
+            between.for_each(|line| line.runs.clear());
+            lines
+        };
+        for count in 2..=5 {
+            for mark in 0..=count {
+                let source = source(mark, count);
+                let occurrences = paragraph_occurrences(&source).unwrap();
+                let beside = |lines: &[S13StayedUnits]| {
+                    let found = beside_passages(&source, &occurrences, lines);
+                    found.contains(&S13WrittenParagraph::Source(0))
+                };
+                let between = (1..count).contains(&mark);
+                assert_eq!(beside(&joined(count, true)), between, "{mark} of {count}");
+                assert!(!beside(&joined(count, false)), "{mark} of {count}");
+            }
+        }
+    }
+
+    #[test]
     fn a_line_nobody_edited_takes_no_part_of_its_source() {
         let names = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml""#;
         let part = |inner: &str| {
@@ -1236,8 +1390,40 @@ mod tests {
             ("<w:p><w:ins\n w:id=\"1\"/></w:p>", true),
             ("<w:p><w:del w:id=\"1\"/></w:p>", true),
             ("<w:p><w:insideH/><w:delText>x</w:delText></w:p>", false),
+            ("<w:hyperlink><w:r><w:ruby/></w:r></w:hyperlink>", true),
+            (
+                "<w:hyperlink><w:r/></w:hyperlink><w:r><w:ruby/></w:r>",
+                false,
+            ),
+            (
+                "<w:hyperlink><mc:AlternateContent><w:drawing/></w:hyperlink>",
+                false,
+            ),
+            ("<w:fldSimple><m:oMath/></w:fldSimple>", true),
+            (
+                "<w:hyperlink><w:r/></w:hyperlink ><w:r><w:ruby/></w:r>",
+                false,
+            ),
+            ("<w:fldSimple><w:r/></w:fldSimple><m:oMath/>", false),
+            ("<w:fldSimple/><m:oMath/><w:fldSimple></w:fldSimple>", false),
         ] {
-            assert_eq!(holds_change(xml), holds, "{xml}");
+            assert_eq!(holds_unwritten(xml), holds, "{xml}");
+        }
+        assert!(!holds_change("<w:fldSimple><m:oMath/></w:fldSimple>"));
+        for held in [
+            "<w:hyperlink><w:r><w:ruby/></w:r></w:hyperlink>",
+            "<w:fldSimple><m:oMath/></w:fldSimple>",
+        ] {
+            let beside = format!("{held}<w:permStart w:id=\"5\"/>");
+            assert!(
+                holds_unwritten(held) && may_hold_unwritten(&beside),
+                "{held}"
+            );
+            assert!(!holds_unwritten(&beside) && !leaves_out(&beside, false));
+        }
+        for (held, more) in [("<w:ins w:id=\"1\"/>", true), ("<w:instrText/>", false)] {
+            let field = format!("<w:fldSimple>{held}</w:fldSimple>");
+            assert_eq!(field_holds_more(&field), more, "{held}");
         }
     }
 

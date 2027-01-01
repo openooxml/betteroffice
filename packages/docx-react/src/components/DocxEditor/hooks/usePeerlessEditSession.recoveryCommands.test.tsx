@@ -73,8 +73,8 @@ let sample: Uint8Array;
 beforeAll(async () => { sample = await sampleDocx(); });
 
 interface Faults {
-  /** Ends the worker at this command, given by its kind or its number, as often as given. */
-  ends?: { at: string | number; times: number };
+  /** Ends the worker at this command, given by its kind or its number, as often as given; `done` when only its answer is lost. */
+  ends?: { at: string | number; times: number; done?: boolean };
   /** The new worker refuses this command. */
   refuses?: string;
   /** The new worker puts the caret elsewhere at this command. */
@@ -96,6 +96,8 @@ async function openEditor(bytes: Uint8Array, faults: Faults = {}, lineage: Linea
   let checkpoints = 0;
   /** How often a save was played again. */
   let savesReplayed = 0;
+  /** How many commands a worker had done when it was lost with its answer. */
+  let answersLost = 0;
   /** How the document is set to be shown: a new worker opens it like that. */
   let renderEnv: Record<string, unknown> = {};
   let client!: DocxSourceWorkerClient;
@@ -126,7 +128,8 @@ async function openEditor(bytes: Uint8Array, faults: Faults = {}, lineage: Linea
       if (command.kind === 'setRenderEnvironment') renderEnv = command.payload as Record<string, unknown>;
       if (faults.ends && faults.ends.times > 0 && (command.kind === faults.ends.at || command.seq === faults.ends.at)) {
         faults.ends.times -= 1;
-        queueMicrotask(() => worker.onerror?.({ message: 'Worker stopped' } as ErrorEvent));
+        const done = faults.ends.done ? edit(command).then(() => { answersLost += 1; }) : Promise.resolve();
+        void done.then(() => worker.onerror?.({ message: 'Worker stopped' } as ErrorEvent));
         return new Promise(() => {});
       }
       if (resume && command.replay && command.kind === faults.refuses) return edit({ ...command, payload: { broken: true } as never });
@@ -162,7 +165,7 @@ async function openEditor(bytes: Uint8Array, faults: Faults = {}, lineage: Linea
     engine, session, workers, phases, failures, leftOut, lineage, faults, hook,
     /** The last command before each save. */
     savedBehind: [] as number[],
-    client: () => client, checkpoints: () => checkpoints, savesReplayed: () => savesReplayed, frame: () => frame!, objects: () => objects,
+    client: () => client, checkpoints: () => checkpoints, savesReplayed: () => savesReplayed, answersLost: () => answersLost, frame: () => frame!, objects: () => objects,
     version: () => engine().proposalEngine.version(),
     async send(kind: string, payload: Record<string, unknown> = {}, inputTime?: number) {
       const outcome = await session.submit(kind as 'insertText', payload as never, { fence: true, inputTime }).ack;
@@ -201,6 +204,12 @@ async function openEditor(bytes: Uint8Array, faults: Faults = {}, lineage: Linea
       await waitFor(() => expect(checkpoints).toBe(made + 1), { timeout: 5_000 });
     },
     text: () => engine().paragraphs('body').map(paragraph => paragraph.text).join('\n'),
+    /** The tables of the body with their settings, rows and cells in order. */
+    tables() {
+      const found: unknown[] = [];
+      for (let table = engine().tablePayload('body', 0); table; table = engine().tablePayload('body', found.length)) found.push(table);
+      return found as { tblPr?: Record<string, unknown>; rows: { cells: { story: string }[] }[] }[];
+    },
     /** The paragraph that holds `text`. */
     line(text: string, story = 'body') {
       const paragraphs = engine().paragraphs(story);
@@ -270,6 +279,9 @@ const COMMANDS: Record<string, (editor: Editor) => Promise<unknown>> = {
   'a tab stop removed': async editor => { await editor.caret('Last'); await editor.send('removeTabStop', { positionTwips: 1440, expectVersion: editor.version() }); },
   'table settings': async editor => { const { story } = cellStory(editor, 'One'); await editor.caret('One', story);
     await editor.send('setTableProperties', { op: 'patch', patch: { justification: 'center' }, expectVersion: editor.version() }); },
+  'the indent, title and description of a table': async editor => { const { story } = cellStory(editor, 'One'); await editor.caret('One', story);
+    await editor.send('setTableProperties', { op: 'patch', patch: { indent: 720, caption: 'Title', description: 'Text' } }); },
+  'a table sorted': async editor => { await threeRows(editor); await editor.send('setTableProperties', SORT); },
   'a table fitted to its contents': async editor => { const { story } = cellStory(editor, 'One'); await editor.caret('One', story);
     await editor.send('insertText', { text: ' with a few more words', selection: editor.selection() }); await editor.send('autoFitTable'); },
   'the text of a cell turned and typed in': async editor => { const { story } = cellStory(editor, 'One'); await editor.caret('One', story);
@@ -366,12 +378,26 @@ function cellStory(editor: Editor, text: string) {
   return { story };
 }
 
+const SORT = { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all', language: 'en' } };
+
+/** Gives the table of the sample the rows One, Two and Three. */
+async function threeRows(editor: Editor) {
+  for (const [above, text] of [['One', 'Two rows'], ['Two rows', 'Three rows']] as const) {
+    await editor.caret(above, cellStory(editor, above).story);
+    await editor.send('insertTableRow', { side: 'below' });
+    const story = editor.tables()[0]!.rows.at(-1)!.cells[0]!.story;
+    const at = { story, paraId: editor.engine().paragraphs(story)[0]!.paraId, offset: 0 };
+    await editor.send('select', { selection: { anchor: at, focus: at } });
+    await editor.send('insertText', { text, selection: editor.selection() });
+  }
+}
+
 /** Everything the document holds, with its ids, the caret and how much each client wrote. */
 async function contents(editor: Editor): Promise<string> {
   const engine = editor.engine();
   const review = await editor.client().documentRead({ kind: 'reviewSnapshot' });
   return JSON.stringify([
-    engine.geometryReader.storyIds().map(story => [story, engine.paragraphs(story), engine.geometryReader.storySegments(story)]),
+    engine.geometryReader.storyIds().map(story => [story, engine.paragraphs(story), engine.geometryReader.storySegments(story)]), editor.tables(),
     engine.listComments(), engine.geometryReader.listRevisions(), engine.sectionProperties([]).sections, editor.session.state.selection, review.value?.proposals, engine.encodeStateVector(),
   ], (key, value: unknown) => value instanceof Uint8Array ? Array.from(value) : key === 'version' || key === 'previewVersion' ? undefined : value);
 }
@@ -408,6 +434,33 @@ for (const checkpointed of [false, true]) {
     }, 30_000);
   }
 }
+
+const firstCells = (editor: Editor) => editor.tables()[0]!.rows.map(({ cells }) => editor.engine().paragraphs(cells[0]!.story).map(({ text }) => text).join());
+const indent = (editor: Editor) => {
+  const { tblPr } = editor.tables()[0]!;
+  return ((tblPr?._originalFormatting as Record<string, unknown> | undefined)?.indent as { value?: number } | undefined)?.value ?? null;
+};
+for (const done of [false, true]) test(`a sorted table and a new indent are made once when the worker is lost ${done ? 'with the answer' : 'before it does them'}`, async () => {
+  for (const [payload, read, made] of [
+    [SORT, firstCells, ['Two rows', 'Three rows', 'One']],
+    [{ op: 'patch', patch: { indent: 720 } }, indent, 720],
+  ] as [Record<string, unknown>, (editor: Editor) => unknown, unknown][]) {
+    const editor = await openEditor(sample);
+    await threeRows(editor);
+    const before = read(editor);
+    expect(before).not.toEqual(made);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    editor.faults.ends = { at: 'setTableProperties', times: 1, done };
+    await editor.send('setTableProperties', payload);
+    expect([editor.phases.at(-1), editor.answersLost(), editor.leftOut]).toEqual(['recovered', Number(done), []]);
+    expect(read(editor)).toEqual(made);
+    // One step takes it back whole, and one brings it back.
+    await editor.send('undo');
+    expect(read(editor)).toEqual(before);
+    await editor.send('redo');
+    expect(read(editor)).toEqual(made);
+  }
+}, 60_000);
 
 test('a click goes where it went, though the lines stand elsewhere when the new worker opens', async () => {
   const shown = { themeColors: {}, showHiddenText: true };

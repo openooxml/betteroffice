@@ -3,6 +3,7 @@ import { W, W14, documentXml, setupStructuralPackageSaves, structuralFixture } f
 import { rezipPartsToArrayBuffer, toBytes } from '../docx/rezip/parts';
 import { unzipContainer } from '../wasm/opc';
 import { fieldsInChangesSessions, readingFieldsInChanges } from './fieldsInChanges';
+import { engineKind } from '../wasm/engineEdit';
 import { readFieldsInChanges } from './fieldsInChanges.support';
 import { DirtyProjectionStories, mergeDocxHostMetadata, saveEditorDocument } from './editorSave';
 import { createYrsSession, saveYrsDocx, type YrsSession } from './index';
@@ -148,4 +149,8 @@ test.each([true, false])('a copy put into another line has no data, the one it r
   if (gone) session.deleteRange(over(session, 4, 5));
   session.applyRawOps('body', [{ op: 'insertEmbed', index: session.storyLength('body') - 1, kind: 'field', payload: field.payload }]);
   expect((await saved(session)).cited).toEqual([...(gone ? [] : ['[1]=one+one']), '[1]=-']);
+});
+
+test.skipIf(engineKind === 'native')('the rows with changes run where the engine reads them', () => {
+  expect(readFieldsInChanges).toBeFunction();
 });

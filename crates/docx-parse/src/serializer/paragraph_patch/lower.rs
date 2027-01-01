@@ -239,15 +239,23 @@ pub(super) fn lower(
     if !xml.nodes[0].word("p") {
         return Err(Failure::structure("paragraph is not an editable w:p"));
     }
-    let mut drawing_end = 0;
+    let passage = |node: &Node| node.word("permStart") || node.word("permEnd");
+    let passage = xml.nodes.iter().any(passage);
+    let mut passed = 0;
     for node in &xml.nodes {
         #[cfg(test)]
         super::work::add(1);
-        if node.span.start < drawing_end || (node.word("sdt") && node.parent == Some(0)) {
+        if node.span.start < passed || (node.word("sdt") && node.parent == Some(0)) {
             continue;
         }
-        if drawing(node) || (language_only && node.word("rPrChange")) || unread_change(&xml, node) {
-            drawing_end = node.span.end;
+        // A simple field is kept as it stands or refused below, whatever it holds. Beside a passage
+        // only some may edit it is not looked past.
+        if drawing(node)
+            || (!passage && node.word("fldSimple"))
+            || (language_only && node.word("rPrChange"))
+            || unread_change(&xml, node)
+        {
+            passed = node.span.end;
             continue;
         }
         let unsupported_word = node.namespace == WORD

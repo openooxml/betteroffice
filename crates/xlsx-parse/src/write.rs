@@ -43,6 +43,7 @@ use crate::xml::{
 mod annotations;
 pub(crate) mod app_titles;
 pub(crate) mod cell_links;
+pub(crate) mod controls;
 mod created_tables;
 mod data_validations;
 mod fragment_rename;
@@ -831,7 +832,8 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
         let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
-        let patched_template = match source.filter(|source| source.is_worksheet()) {
+        let worksheet = source.filter(|source| source.is_worksheet());
+        let followed = match worksheet {
             Some(source) if sheet.data_validation_edits.is_empty() => {
                 followed_template(source, &edits, axes, &axes_by_name)?
             }
@@ -841,6 +843,16 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                 followed_with_validations(source, own, names, &edits, axes, &axes_by_name)?
             }
             None => None,
+        };
+        let moved = axes.filter(|axes| !axes.is_identity());
+        let held = plan.origin.filter(|_| moved.is_some());
+        let held = held.and_then(|origin| package.form_controls().get(origin));
+        let patched_template = match worksheet.zip(held) {
+            Some((source, held)) => {
+                let template = followed.as_ref().unwrap_or(&source.template);
+                controls::followed_controls(template, held, &source.path, axes)?.or(followed)
+            }
+            None => followed,
         };
         let original = plan
             .origin
@@ -1750,6 +1762,10 @@ pub(crate) fn annotations_follow(
             continue;
         };
         let axes = sheet_axes.get(index).and_then(Option::as_ref);
+        if let Some(held) = origin.and_then(|at| package.form_controls().get(at)) {
+            let template = &source.template;
+            moves |= controls::followed_controls(template, held, &source.path, axes)?.is_some();
+        }
         let own = &wb.sheets[index].data_validation_edits;
         let numbered = match own.is_empty() {
             true => None,

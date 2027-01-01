@@ -21,6 +21,7 @@ import type { DocxProposalRegistry, DocxProposalRegistryState, DocxProposalReque
 import type { DocxCommentPatch } from './residentReview';
 import type { DocxCellNavigationPlan } from './residentCommandCells';
 import type { DocxTableCommandTarget } from './residentCommandTables';
+import type { DocxTableSortKey } from './tableSort';
 import type { DocxPartTarget, ResidentPartTarget, ResidentPartGeometry } from './residentParts';
 import type { SectionProperties, Watermark, FootnoteProperties, EndnoteProperties } from '../types/document';
 import type { DocxSectionMargins } from './residentSections';
@@ -38,6 +39,22 @@ export interface DocxStoredMarks {
     clear: boolean;
     delta: YrsInlineFormatDelta;
 }
+/** Cell margins in twips. */
+export interface DocxCellMargins {
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+}
+/** Orders the rows of a table by up to three columns, the first being the most important. */
+export interface DocxTableSortPatch {
+    keys: DocxTableSortKey[];
+    /** The first of the sorted rows stays where it is. Rows that repeat on every page always do. */
+    header: boolean;
+    rows: 'all' | 'selected';
+    /** Language tag that numbers, dates and letters are read in; English when omitted. */
+    language?: string;
+}
 /** A row height in twips, or `auto` for the height its content needs. */
 export type DocxRowHeight = 'auto' | {
     atLeast: number;
@@ -48,6 +65,11 @@ export interface DocxTablePatch {
     width?: number | null;
     widthType?: string | null;
     justification?: 'left' | 'center' | 'right' | null;
+    /** Whole twips from the left margin (the right one in a right-to-left table); negative reaches into the margin. */
+    indent?: number | null;
+    /** Title and description for screen readers. */
+    caption?: string | null;
+    description?: string | null;
 }
 /** @internal Rows `first` to `last` of a table and what to set on them. */
 export type DocxRowFormat = readonly [first: number, last: number, format: DocxTableRowPatch];
@@ -64,6 +86,10 @@ export interface DocxTableColumnPatch {
 export interface DocxTableCellPatch {
     /** Turns the text to read upwards (`btLr`), downwards (`tbRl`) or horizontally (`null`). */
     textDirection?: 'btLr' | 'tbRl' | null;
+    /** A side left out keeps its margin. */
+    margins?: Partial<DocxCellMargins>;
+    noWrap?: boolean;
+    verticalAlign?: 'top' | 'center' | 'bottom';
 }
 export interface DocxCommandTableContext {
     story: string;
@@ -86,6 +112,13 @@ export interface DocxCommandTableContext {
     rowSpan?: number;
     columnSpan?: number;
     justification?: string;
+    /** Distance in twips of the table from the left margin (the right one in a right-to-left table). */
+    tableIndent?: number;
+    /** Title and description of the table for screen readers. */
+    tableCaption?: string;
+    tableDescription?: string;
+    /** Whether the table formats its first row as a header. */
+    headerRow?: boolean;
     /** Height of the selected rows; left out when it differs among them. */
     rowHeight?: DocxRowHeight;
     /** Whether the selected rows stay on one page; left out when it differs among them. */
@@ -94,6 +127,12 @@ export interface DocxCommandTableContext {
     columnWidth?: number;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
+    /** Margins of the cell holding the caret; a side left out follows the table style. */
+    cellMargins?: Partial<DocxCellMargins>;
+    /** Whether the text of the cell holding the caret stays on one line. */
+    cellNoWrap?: boolean;
+    /** Set only when the cell holding the caret has its own vertical alignment. */
+    cellVerticalAlign?: 'top' | 'center' | 'bottom';
     /** The cell's `w:textDirection`, when it has one. */
     cellTextDirection?: string;
     /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
@@ -515,6 +554,9 @@ export interface DocxCommandPayloads {
             columns?: DocxTableColumnPatch;
             cells?: DocxTableCellPatch;
         };
+    } | {
+        op: 'sort';
+        patch: DocxTableSortPatch;
     });
     pasteFragment: DocxSelectionIntent & {
         fragment: DocxClipboardFragment;

@@ -27,14 +27,11 @@ const build = spawnSync(
     '--',
     '-C',
     'link-arg=--max-memory=1073741824',
+    // Stripping symbols drops this section too; wasm-simd.test.ts reads it.
+    '-C',
+    'link-arg=--keep-section=target_features',
   ],
-  {
-    cwd: root,
-    stdio: 'inherit',
-    // Without the SIMD of the engines (.cargo/config.toml): the fonts package runs on its own
-    // in browsers that have none, and wasm-opt below refuses a module that uses it.
-    env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: '-Ctarget-feature=-simd128' },
-  },
+  { cwd: root, stdio: 'inherit' },
 );
 if (build.error) throw build.error;
 if (build.status !== 0) process.exit(build.status ?? 1);
@@ -52,6 +49,7 @@ const features = [
   '--enable-mutable-globals',
   '--enable-reference-types',
   '--enable-multivalue',
+  '--enable-simd',
 ];
 const optimize = spawnSync('wasm-opt', ['-Oz', ...features, artifact, '-o', optimized], {
   cwd: root,

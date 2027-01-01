@@ -203,6 +203,13 @@ test('worker table properties dialog reads and applies after typing', async ({ p
   await input.focus();
   await openTableProperties(page);
   await expect(dialog).toBeVisible();
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: size.width, height: 400 });
+  await dialog.locator('textarea').scrollIntoViewIfNeeded();
+  for (const shown of [dialog.getByText('Table Properties', { exact: true }), dialog.locator('textarea'), ...['Cancel', 'Apply'].map((name) => dialog.getByRole('button', { name, exact: true }))]) {
+    await expect(shown).toBeInViewport({ ratio: 1 });
+  }
+  await page.setViewportSize(size);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toBeHidden();
   saved = await savedTable(page, info, 'cancel');

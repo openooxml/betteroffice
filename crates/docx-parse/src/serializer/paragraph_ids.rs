@@ -80,6 +80,12 @@ impl S13StayedUnits {
             && !self.joined_behind
             && self.runs.iter().all(|run| run.paragraph == own)
     }
+
+    /// The paragraphs its units stand in, and the one that is its own.
+    pub(crate) fn paragraphs(&self) -> impl Iterator<Item = S13WrittenParagraph> {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        self.runs.iter().map(|run| run.paragraph).chain([own])
+    }
 }
 
 /// The units `from..to` of a source paragraph, side by side at `at` in a paragraph this save

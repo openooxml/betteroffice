@@ -47,6 +47,8 @@ struct Mark<'a> {
     data: Option<Data<'a>>,
     /// The code of the field it begins, and whether one of the field's marks holds data.
     begins: Option<(String, bool)>,
+    /// Whether one of those in this line does.
+    holds_here: bool,
     within: Within,
 }
 
@@ -78,9 +80,24 @@ pub(super) struct HeldData {
     marks: Vec<Option<(Option<String>, String)>>,
 }
 
-/// What the fields of each line of a part hold, by the ordinal of the line, and what they stand in.
+/// The fields of each line of a part that has any, by the ordinal of the line.
 #[derive(Clone, Debug, Default)]
-pub(super) struct OpenedFields(BTreeMap<u32, Vec<(Within, Option<HeldData>)>>);
+pub(super) struct OpenedFields(BTreeMap<u32, OpenedLine>);
+
+#[derive(Clone, Debug)]
+struct OpenedLine {
+    holds_data: bool,
+    fields: Vec<OpenedField>,
+}
+
+#[derive(Clone, Debug)]
+struct OpenedField {
+    code: String,
+    within: Within,
+    /// Whether it ends in a later line.
+    open: bool,
+    held: Option<HeldData>,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Data<'a> {
@@ -151,12 +168,55 @@ fn data_in<'a>(xml: &'a str, tags: &[Tag<'a>], at: usize) -> Option<Data<'a>> {
 }
 
 impl Paragraph<'_> {
-    /// What one of its [`outer_fields`](Self::outer_fields) stands in.
-    fn within(&self, (reads, marks): &(String, Range<usize>)) -> Within {
-        if reads.ends_with([END, CLOSE]) {
-            self.marks[marks.start].within
+    /// The marks of its [`outer_fields`](Self::outer_fields) as they begin, and whether each ends
+    /// in a later line.
+    fn fields_in_order(&self) -> Vec<(Range<usize>, bool)> {
+        let fields = self.outer_fields().into_iter().map(|(reads, marks)| {
+            let count = |marks: [char; 2]| reads.matches(marks).count();
+            (marks, count([BEGIN, SIMPLE]) != count([END, CLOSE]))
+        });
+        let mut fields: Vec<_> = fields.collect();
+        fields.sort_unstable_by_key(|(marks, _)| marks.start);
+        fields
+    }
+
+    fn code(&self, (marks, _): &(Range<usize>, bool)) -> Option<&str> {
+        let (code, _) = self.marks[marks.start].begins.as_ref()?;
+        Some(code)
+    }
+
+    /// The fields behind the begin of one that ends in a later line, without those it shows there.
+    /// They stand right behind it and are told by their codes: some of what it had `shown` when it
+    /// was opened, in that order, or all of it if one the plan names `may_have` such a code.
+    fn not_shown(
+        &self,
+        mut behind: Vec<(Range<usize>, bool)>,
+        shown: &[OpenedField],
+        may_have: impl Fn(&str) -> bool,
+    ) -> Option<Vec<(Range<usize>, bool)>> {
+        let mut codes = behind.iter().map(|field| self.code(field));
+        let (mut count, mut left) = (0, shown.iter());
+        if shown.iter().any(|was| may_have(&was.code)) {
+            let same = left.all(|was| codes.next() == Some(Some(&*was.code)));
+            same.then_some(())?;
+            count = shown.len();
         } else {
+            let shows = |code: &Option<&str>| shown.iter().any(|was| Some(&*was.code) == *code);
+            for code in codes.take_while(shows) {
+                left.find(|was| Some(&*was.code) == code)?;
+                count += 1;
+            }
+        }
+        Some(behind.split_off(count))
+    }
+
+    /// What a field stands in. One that ends in a later line is sure only if it holds no data here.
+    fn within(&self, (marks, open): &(Range<usize>, bool)) -> Within {
+        let begin = &self.marks[marks.start];
+        if *open && begin.holds_here {
             Within::Lines
+        } else {
+            begin.within
         }
     }
 
@@ -344,13 +404,16 @@ fn paragraphs(xml: &str) -> Option<Vec<Paragraph<'_>>> {
                 empty: tag.empty,
                 data,
                 begins: begins.then_some((code, false)),
+                holds_here: false,
                 within: within.unwrap_or_default(),
             });
             if data.is_some()
-                && let Some(&(paragraph, mark)) = open.last()
-                && let Some((_, holds)) = &mut all[paragraph].marks[mark].begins
+                && let Some(&(line, mark)) = open.last()
+                && let begin = &mut all[line].marks[mark]
+                && let Some((_, holds)) = &mut begin.begins
             {
                 *holds = true;
+                begin.holds_here |= line == paragraph;
             }
         }
         if matches!(mark, END | CLOSE) || (mark == SIMPLE && tag.empty) {
@@ -770,15 +833,6 @@ fn line_feeds(data: &str) -> Cow<'_, str> {
     }
 }
 
-/// The fields of an opened line, if a plan that names `count` of them names each. Nobody sees more
-/// than there are, but not every session looks into a change, and a control or a link shows some of
-/// its fields as words. So beside one in those nothing is certain.
-fn planned<T>(fields: Vec<(Within, T)>, count: usize) -> Option<Vec<T>> {
-    let seen = |(within, _): &(Within, T)| matches!(within, Within::Paragraph | Within::Change);
-    let all = fields.len() == count && fields.iter().all(seen);
-    all.then(|| fields.into_iter().map(|(_, field)| field).collect())
-}
-
 /// Leaves of the `lines` of a part, by their ordinals, those whose fields held anything else than
 /// the ones at their places in `source`. It has to be certain what they held; where it is not for
 /// those places, the line counts as one with other data.
@@ -797,44 +851,78 @@ pub fn with_other_field_data(source: &str, lines: &mut Vec<(u32, FieldOrigins)>)
 impl OpenedFields {
     pub(super) fn new(xml: &str) -> Option<Self> {
         let (lines, places) = (paragraphs(xml)?, paragraph_occurrences(xml)?);
-        let held = |line: &Paragraph<'_>, (reads, marks): (String, Range<usize>)| {
-            let (code, _) = line.marks[marks.start].begins.as_ref()?;
+        let read = |line: &Paragraph<'_>, field: (Range<usize>, bool)| {
+            let code = line.code(&field)?.to_owned();
+            let within = line.within(&field);
+            let (marks, open) = field;
             let marks = line.marks[marks].iter().map(|mark| {
                 let data = mark.data?;
                 Some((data.space.map(str::to_owned), data.text.to_owned()))
             });
-            let (code, marks) = (code.clone(), marks.collect::<Vec<_>>());
+            let marks: Vec<_> = marks.collect();
             // One that ends in a later line has marks there, too.
-            let whole = reads.ends_with([END, CLOSE]);
-            (whole && marks.iter().any(Option::is_some)).then_some(HeldData { code, marks })
+            let held = !open && marks.iter().any(Option::is_some);
+            let held = held.then(|| HeldData {
+                code: code.clone(),
+                marks,
+            });
+            Some(OpenedField {
+                code,
+                within,
+                open,
+                held,
+            })
         };
-        let of = |line: &Paragraph<'_>| -> Vec<_> {
-            let fields = line.outer_fields().into_iter();
-            fields
-                .map(|field| (line.within(&field), held(line, field)))
-                .collect()
+        let of = |line: &Paragraph<'_>| {
+            let fields = line.fields_in_order().into_iter();
+            Some(OpenedLine {
+                holds_data: line.data().next().is_some(),
+                fields: fields
+                    .map(|field| read(line, field))
+                    .collect::<Option<_>>()?,
+            })
         };
         if lines.len() != places.len() {
             return None;
         }
         let lines = lines.iter().zip(&places);
-        let lines = lines.filter(|(line, _)| line.data().next().is_some());
-        Some(Self(
-            lines
-                .map(|(line, place)| (place.ordinal, of(line)))
-                .collect(),
-        ))
+        let lines = lines.filter(|(line, _)| !line.marks.is_empty());
+        let lines = lines.map(|(line, place)| Some((place.ordinal, of(line)?)));
+        Some(Self(lines.collect::<Option<_>>()?))
+    }
+
+    /// The opened field a plan names, and those that it shows behind its begin if it ends in a
+    /// later line: they stand in it, and no plan names them. `None` if its line reads in another
+    /// way here. Nobody sees more fields than there are, but not every session looks into a
+    /// change, and a control or a link shows some of its fields as words. So beside one in those
+    /// nothing is certain.
+    fn named(&self, at: (u32, u32, u32)) -> Option<(&OpenedField, &[OpenedField])> {
+        let (line, rank, count) = at;
+        let fields = &self.0.get(&line)?.fields;
+        let open = fields.iter().position(|field| field.open);
+        let (fields, shown) = fields.split_at(open.map_or(fields.len(), |open| open + 1));
+        // Suggested fields of a line with an open one may be written in front of its begin.
+        let change = open.is_none();
+        let seen = |field: &OpenedField| match field.within {
+            Within::Paragraph => true,
+            Within::Change => change,
+            _ => false,
+        };
+        (fields.len() == count as usize && fields.iter().all(seen)).then_some(())?;
+        let field = fields.get(rank as usize)?;
+        Some((field, if field.open { shown } else { &[] }))
+    }
+
+    fn holds_data(&self, line: u32) -> bool {
+        self.0.get(&line).is_some_and(|line| line.holds_data)
     }
 
     /// What an opened field held, if anything. `None` if its line reads in another way here.
-    fn held(&self, (line, rank, count): (u32, u32, u32)) -> Option<Option<&HeldData>> {
-        let Some(line) = self.0.get(&line) else {
+    fn held(&self, at: (u32, u32, u32)) -> Option<Option<&HeldData>> {
+        if !self.holds_data(at.0) {
             return Some(None);
-        };
-        let line = line.iter().map(|(within, held)| (*within, held.as_ref()));
-        planned(line.collect(), count as usize)?
-            .get(rank as usize)
-            .copied()
+        }
+        Some(self.named(at)?.0.held.as_ref())
     }
 
     /// The written `line` with what its fields held, if there is anything to put into it, and if it
@@ -842,20 +930,46 @@ impl OpenedFields {
     pub(super) fn put_back(&self, line: &str, origins: &FieldOrigins) -> Option<String> {
         let lines = paragraphs(line)?;
         let line_read = lines.first()?;
-        let fields = line_read.outer_fields();
+        let mut fields = line_read.fields_in_order();
+        let mut open = (0..fields.len()).filter(|at| fields[*at].1);
+        // One that ends in a later line, as a table of contents does, has to stand where the plan
+        // names it, and each of the others has to be the one it names. Of a line that held no data
+        // it may be unsure which one that is: then it must not look like one that did.
+        if let Some(at) = open.next() {
+            open.next().is_none().then_some(())?;
+            let named = origins.fields.iter().map(|origin| {
+                let named = self.named(*origin);
+                (named.is_some() || !self.holds_data(origin.0)).then_some(named)
+            });
+            let named = named.collect::<Option<Vec<_>>>()?;
+            let (list, shown) = (*named.get(at)?)?;
+            list.open.then_some(())?;
+            let sure = || named.iter().flatten().map(|(field, _)| *field);
+            let unsure = named.iter().any(Option::is_none);
+            let may_have = |code: &str| unsure || sure().any(|field| field.code == code);
+            let behind = fields.split_off(at + 1);
+            fields.extend(line_read.not_shown(behind, shown, may_have)?);
+            let is = |now, field: &OpenedField| line_read.code(now) == Some(&*field.code);
+            let mut pairs = fields.iter().zip(&named);
+            let same = pairs.all(|(now, was)| match was {
+                Some((field, _)) => is(now, field),
+                None => !sure().any(|field| field.held.is_some() && is(now, field)),
+            });
+            same.then_some(())?;
+        }
         // One that is named may have been written as words, and another one stand there.
         let free = fields
             .iter()
             .all(|field| line_read.within(field) == Within::Paragraph);
         (free && fields.len() == origins.fields.len()).then_some(())?;
         let mut inserted = Vec::new();
-        for ((_, marks), origin) in fields.into_iter().zip(&origins.fields) {
+        for (field, origin) in fields.iter().zip(&origins.fields) {
             let Some(held) = self.held(*origin)? else {
                 continue;
             };
-            let marks = &line_read.marks[marks];
-            let (code, _) = marks.first()?.begins.as_ref()?;
-            (marks.len() == held.marks.len() && *code == held.code).then_some(())?;
+            let marks = &line_read.marks[field.0.clone()];
+            (marks.len() == held.marks.len() && line_read.code(field)? == held.code)
+                .then_some(())?;
             for (mark, held) in marks.iter().zip(&held.marks) {
                 if let Some((space, text)) = held.as_ref().filter(|_| mark.data.is_none()) {
                     let space = space.as_deref();
@@ -1734,6 +1848,203 @@ mod tests {
         let opened = OpenedFields::new(&part(&[(1, change + &cite("(1)", "MjIy"))])).unwrap();
         let held = |rank, count| opened.held((0, rank, count)).flatten().is_some();
         assert!(held(0, 2) && held(1, 2) && !held(0, 1));
+    }
+
+    #[test]
+    fn a_citation_takes_its_data_beside_a_table_of_contents() {
+        let begin = mark("begin", "") + &code("TOC") + &mark("separate", "");
+        let page = mark("begin", "") + &code("PAGEREF") + &mark("separate", "") + &text("1");
+        let page = text("First") + &page + &mark("end", "");
+        let linked = format!(r#"<w:hyperlink w:anchor="a">{page}</w:hyperlink>"#);
+        let end = (9, text("Last") + &mark("end", ""));
+        let opened = |lines: &[&str]| {
+            let lines = (1..).zip(lines).map(|(id, line)| (id, line.to_string()));
+            OpenedFields::new(&part(&lines.chain([end.clone()]).collect::<Vec<_>>())).unwrap()
+        };
+        let line = |of: &[&str]| format!("<w:p>{}</w:p>", of.concat());
+        let put = |opened: &OpenedFields, of: &[&str], fields: &[(u32, u32, u32)]| {
+            let (part, fields) = (String::new(), fields.to_vec());
+            opened.put_back(&line(of), &FieldOrigins { part, fields })
+        };
+        let [one, two, bare] = ["MTEx", "MjIy", ""].map(|data| cite("(1)", data));
+        let (one, two, bare) = (one.as_str(), two.as_str(), bare.as_str());
+        // What the first entry shows: words, its page number, both in a link, a citation beside it.
+        for entry in [text("First"), page.clone(), linked, two.to_owned() + &page] {
+            let list = &*(begin.clone() + &entry);
+            let apart = opened(&[one, two, list, bare, &page]);
+            let [c1, c2, toc, none] = [(0, 0, 1), (1, 0, 1), (2, 0, 1), (3, 0, 1)];
+            // Joined to the line in front of it, to the one behind it, and to both.
+            assert_eq!(
+                put(&apart, &[bare, list], &[c1, toc]),
+                Some(line(&[one, list]))
+            );
+            assert_eq!(
+                put(&apart, &[list, bare], &[toc, c1]),
+                Some(line(&[list, one]))
+            );
+            let both = put(&apart, &[bare, list, bare], &[c1, toc, c2]);
+            assert_eq!(both, Some(line(&[one, list, two])));
+            // One that held none stays as it is, and the one behind it takes its own.
+            let both = put(&apart, &[bare, bare, list], &[none, c2, toc]);
+            assert_eq!(both, Some(line(&[bare, two, list])));
+            // Opened in one line.
+            let together = opened(&[&(one.to_owned() + list)]);
+            let fields = [(0, 0, 2), (0, 1, 2)];
+            assert_eq!(
+                put(&together, &["x", bare, list], &fields),
+                Some(line(&["x", one, list]))
+            );
+            // The list elsewhere than the plan names it, one that is not named, and two lists.
+            assert_eq!(put(&apart, &[list, bare, bare], &[none, c2, toc]), None);
+            assert_eq!(put(&apart, &[bare, list], &[c1]), None);
+            assert_eq!(put(&apart, &[bare, list, bare], &[c1, toc]), None);
+            assert_eq!(put(&apart, &[bare, list, list], &[c1, toc, toc]), None);
+            // A page number the plan names is words now, and a citation stands in its place.
+            let other = put(&apart, &[bare, bare, list], &[(4, 0, 1), c2, toc]);
+            assert_eq!(other, None);
+            // It holds data of its own in this line, or only in a later one.
+            for kind in ["begin", "separate", "end"] {
+                let own = |of: &str| of.replacen(&mark(kind, ""), &mark(kind, "MzMz"), 1);
+                let later = kind == "end";
+                let last = if later { own(&end.1) } else { end.1.clone() };
+                let first = if later { list.to_owned() } else { own(list) };
+                let lines = [(1, one.to_owned()), (2, first), (9, last)];
+                let opened = OpenedFields::new(&part(&lines)).unwrap();
+                let put = put(&opened, &[bare, list], &[c1, (1, 0, 1)]);
+                assert_eq!(put, later.then(|| line(&[one, list])), "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_citation_beside_a_table_of_contents_never_takes_the_data_of_another() {
+        type Rows<'a> = &'a [(&'a [&'a str], &'a [(u32, u32, u32)])];
+        let begin = mark("begin", "") + &code("TOC") + &mark("separate", "");
+        let field = |name: &str| cite("1", "").replace(CITE, name);
+        let [one, two, three, bare] = ["MTEx", "MjIy", "MzMz", ""].map(|data| cite("(1)", data));
+        let (page, other) = (field("PAGEREF"), field("REF"));
+        let linked = format!(r#"<w:hyperlink w:anchor="a">{page}</w:hyperlink>"#);
+        let end = mark("end", "");
+        let opened = |lines: &[&str]| {
+            let lines = (1..).zip(lines).map(|(id, line)| (id, line.to_string()));
+            OpenedFields::new(&part(&lines.collect::<Vec<_>>())).unwrap()
+        };
+        let line = |of: &[&str]| format!("<w:p>{}</w:p>", of.concat());
+        let put = |opened: &OpenedFields, of: &[&str], fields: &[(u32, u32, u32)]| {
+            let (part, fields) = (String::new(), fields.to_vec());
+            opened.put_back(&line(of), &FieldOrigins { part, fields })
+        };
+        let [c1, toc, c3, none, pages] = [0, 1, 2, 3, 4].map(|line| (line, 0, 1));
+        let (b, t, p) = (&*bare, &*begin, &*page);
+
+        // The first entry shows a citation too, with data of its own.
+        let entry = begin.clone() + &two + &page;
+        let cited = opened(&[&one, &entry, &three, &bare, &page, &end]);
+        assert_eq!(
+            put(&cited, &[t, b, p, b], &[toc, c1]),
+            Some(line(&[t, b, p, &one]))
+        );
+        assert_eq!(
+            put(&cited, &[b, t, b, p], &[c1, toc]),
+            Some(line(&[&one, t, b, p]))
+        );
+        let nothing: Rows<'_> = &[
+            // It is gone, and the one behind the table stands in its place, or the other way round.
+            (&[t, p, b], &[toc, c1]),
+            (&[t, b], &[toc, c1]),
+            (&[t, b, p], &[toc, c1]),
+            (&[t, p, b, b], &[toc, c1, c3]),
+            (&[t, p, b, b], &[toc, none, c1]),
+            (&[t, b, b], &[toc, c1, c3]),
+            // Only the page number is gone, with one on either side of the table.
+            (&[b, t, b, b], &[c1, toc, c3]),
+            // A copy of it in the entry, on either side of it, and the two in another order.
+            (&[t, b, b, p, b], &[toc, c1]),
+            (&[t, b, p, b, b], &[toc, c1]),
+            (&[t, p, b, b], &[toc, c1]),
+            // It is written in front of the table, as a suggested one is.
+            (&[b, t, p], &[c1, toc]),
+            (&[b, t, p], &[toc, c1]),
+            // Two tables begin in the line.
+            (&[t, b, p, t, b], &[toc, toc, c1]),
+        ];
+        for (of, fields) in nothing {
+            assert_eq!(put(&cited, of, fields), None, "{of:?} {fields:?}");
+        }
+
+        // It shows a page number: whatever is left of that, no citation stands in it.
+        let entry = begin.clone() + &page;
+        let paged = opened(&[&one, &entry, &three, &bare, &page, &end]);
+        for shows in ["", p] {
+            let behind = put(&paged, &[t, shows, b], &[toc, c1]);
+            assert_eq!(behind, Some(line(&[t, shows, &one])));
+            let both = put(&paged, &[b, t, shows, b], &[c1, toc, c3]);
+            assert_eq!(both, Some(line(&[&one, t, shows, &three])));
+        }
+        // One of the same code that the plan names stands behind the table.
+        let named = put(&paged, &[t, p, p, b], &[toc, pages, c1]);
+        assert_eq!(named, Some(line(&[t, p, p, &one])));
+        let nothing: Rows<'_> = &[
+            (&[t, p, b], &[toc, pages, c1]),
+            // More than it showed, one further along the line, and one that nobody names.
+            (&[t, p, p, b], &[toc, c1]),
+            (&[t, b, p], &[toc, c1]),
+            (&[t, p, b, b], &[toc, c1]),
+            (&[t, p, &other], &[toc, c1]),
+        ];
+        for (of, fields) in nothing {
+            assert_eq!(put(&paged, of, fields), None, "{of:?} {fields:?}");
+        }
+
+        // Of a line without data it may be unsure which field is which: the plan names one of two.
+        let unsure = opened(&[&one, &entry, &(other.clone() + &linked), &end]);
+        let beside = put(&unsure, &[b, &other, t, p], &[c1, c3, toc]);
+        assert_eq!(beside, Some(line(&[&one, &other, t, p])));
+        assert_eq!(put(&unsure, &[b, b, t, p], &[c1, c3, toc]), None);
+        assert_eq!(put(&unsure, &[b, &other, t], &[c1, c3, toc]), None);
+
+        // Opened beside the table, and alone now. With a suggested one there it is unsure.
+        let together = opened(&[&(one.clone() + &entry), &end]);
+        assert_eq!(put(&together, &[b], &[(0, 0, 2)]), Some(line(&[&one])));
+        let change = format!(r#"<w:ins w:id="1">{two}</w:ins>"#);
+        let together = opened(&[&(change + &one + &entry), &end]);
+        assert_eq!(put(&together, &[b], &[(0, 1, 3)]), None);
+    }
+
+    #[test]
+    fn a_field_with_data_over_several_lines_is_left_alone_where_it_holds_it() {
+        let begin = |data: &str| mark("begin", data) + &code(CITE);
+        let [one, bare] = ["MTEx", ""].map(|data| cite("(1)", data));
+        let put = |lines: &[String], of: String| {
+            let lines = (1..).zip(lines.iter().cloned()).collect::<Vec<_>>();
+            let (part, opened) = (String::new(), OpenedFields::new(&part(&lines)).unwrap());
+            let fields = vec![(0, 0, 1), (1, 0, 1)];
+            opened.put_back(&format!("<w:p>{of}</w:p>"), &FieldOrigins { part, fields })
+        };
+        let [separate, end] = ["separate", "end"].map(|kind| move |data: &str| mark(kind, data));
+        let whole = |line: &str| Some(format!("<w:p>{one}{line}</w:p>"));
+        // Another citation that runs over two lines, by where it holds its data.
+        let open = begin("") + &separate("") + &text("(2)");
+        for (first, last, sure) in [
+            (begin("MjIy") + &separate(""), end(""), false),
+            (begin("") + &separate("MjIy"), end(""), false),
+            (begin(""), separate("MjIy") + &end(""), true),
+            (begin("") + &separate(""), end("MjIy"), true),
+        ] {
+            let written = put(&[one.clone(), first, last], bare.clone() + &open);
+            assert_eq!(written, whole(&open).filter(|_| sure));
+        }
+        // The one of a closed one is not its own, and it stays without any where it is closed now.
+        let lines = [
+            one.clone(),
+            begin("") + &separate("") + &cite("(3)", "MzMz"),
+            end(""),
+        ];
+        let closed = begin("") + &separate("") + &cite("(3)", "") + &end("");
+        assert_eq!(put(&lines, bare.clone() + &closed), whole(&closed));
+        // The plan names closed ones, and one that goes on stands there with as many marks.
+        let goes_on = begin("") + &separate("") + &separate("");
+        assert_eq!(put(&[bare.clone(), one], bare + &goes_on), None);
     }
 
     #[test]

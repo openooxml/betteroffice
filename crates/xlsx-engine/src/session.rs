@@ -83,16 +83,16 @@ struct EditArgs {
     row: u32,
     col: u32,
     input: String,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Deserialize)]
 struct EditBatchArgs {
     sheet: u32,
     edits: Vec<CellEditInput>,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Deserialize)]
@@ -198,8 +198,8 @@ struct MoveChartArgs {
     chart: String,
     dx: f32,
     dy: f32,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 /// Pixel movement of each frame edge; an omitted edge stays put.
@@ -216,8 +216,8 @@ struct ResizeChartArgs {
     right: f32,
     #[serde(default)]
     bottom: f32,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 /// The arguments of every picture method, in one type to keep the engine small.
@@ -241,8 +241,8 @@ struct PictureArgs {
     right: f32,
     #[serde(default)]
     bottom: f32,
-    #[serde(default, deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default)]
+    protected_sheets: Protection,
 }
 
 fn picture_args(args: &str) -> Result<PictureArgs, String> {
@@ -254,8 +254,8 @@ struct StyleArgs {
     sheet: u32,
     range: String,
     patch: StylePatch,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Deserialize)]
@@ -263,8 +263,8 @@ struct NumberFormatArgs {
     sheet: u32,
     range: String,
     format: NumberFormatMutation,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Deserialize)]
@@ -272,8 +272,8 @@ struct ApplyFormatArgs {
     sheet: u32,
     range: String,
     format: CapturedFormat,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Serialize)]
@@ -794,7 +794,7 @@ impl Session {
                 args.dx,
                 args.dy,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -819,7 +819,7 @@ impl Session {
                     bottom: args.bottom,
                 },
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -881,7 +881,7 @@ impl Session {
                 args.height,
                 args.alt_text,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         serde_json::to_string(&Added {
@@ -908,7 +908,7 @@ impl Session {
                 dx,
                 dy,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -932,7 +932,7 @@ impl Session {
                     bottom: args.bottom,
                 },
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -950,7 +950,7 @@ impl Session {
                 SheetId(args.sheet),
                 &args.picture,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1201,7 +1201,7 @@ impl Session {
                 CellRef::new(args.row, args.col),
                 &args.input,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
                 &args.conventions,
             )
             .map_err(|error| error.to_string())?;
@@ -1224,7 +1224,7 @@ impl Session {
                 CellRef::new(args.row, args.col),
                 &args.input,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
                 now,
             )
             .map_err(|error| error.to_string())?;
@@ -1238,7 +1238,7 @@ impl Session {
     ) -> Result<String, String> {
         let args: EditBatchArgs =
             serde_json::from_str(args).map_err(|error| format!("bad edit args: {error}"))?;
-        let protection = protected_sheets(args.protected_sheets.as_ref())?;
+        let protection = args.protected_sheets.policy()?;
         let (edits, copied): (Vec<_>, Vec<_>) = args
             .edits
             .into_iter()
@@ -1460,7 +1460,7 @@ impl Session {
                 range,
                 args.patch,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1481,7 +1481,7 @@ impl Session {
                 range,
                 args.format,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1520,7 +1520,7 @@ impl Session {
                 range,
                 args.format,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1831,22 +1831,40 @@ fn parse_range(range: &str) -> Result<CellRange, String> {
     CellRange::parse_a1(&range.to_ascii_uppercase()).map_err(|error| format!("bad range: {error}"))
 }
 
-/// Keeps a supplied `null` apart from an absent field, which `default` leaves `None`.
-fn supplied<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<serde_json::Value>, D::Error> {
-    serde_json::Value::deserialize(deserializer).map(Some)
+/// A direct write's `protectedSheets`: absent means `refuse`, and a supplied value other
+/// than the strings `refuse` and `allow`, `null` too, is refused once the write is made.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(from = "SuppliedProtection")]
+struct Protection(Option<ProtectedSheets>);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SuppliedProtection {
+    Named(String),
+    Other(serde::de::IgnoredAny),
 }
 
-/// A direct write's `protectedSheets` option: absent means `refuse`, and a supplied value
-/// other than the strings `refuse` and `allow` is an invalid request.
-fn protected_sheets(value: Option<&serde_json::Value>) -> Result<ProtectedSheets, String> {
-    match value {
-        None => Ok(ProtectedSheets::Refuse),
-        Some(serde_json::Value::String(value)) => ProtectedSheets::parse(value),
-        Some(_) => ProtectedSheets::parse(""),
+impl From<SuppliedProtection> for Protection {
+    fn from(supplied: SuppliedProtection) -> Self {
+        Self(match supplied {
+            SuppliedProtection::Named(name) => ProtectedSheets::parse(&name).ok(),
+            SuppliedProtection::Other(_) => None,
+        })
     }
-    .map_err(|error| error.to_string())
+}
+
+impl Default for Protection {
+    fn default() -> Self {
+        Self(Some(ProtectedSheets::Refuse))
+    }
+}
+
+impl Protection {
+    fn policy(self) -> Result<ProtectedSheets, String> {
+        self.0
+            .map_or_else(|| ProtectedSheets::parse(""), Ok)
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -1901,41 +1919,69 @@ mod tests {
 
     #[test]
     fn protected_sheets_supplied_values_other_than_refuse_or_allow_are_invalid_requests() {
+        type Door = fn(&mut Session, &str) -> Result<String, String>;
         let mut session = Session::open(&sample_xlsx(), None).unwrap();
+        let captured = session
+            .capture_format_json(r#"{"sheet":0,"range":"A1"}"#)
+            .unwrap();
+        let format = format!(r#""range":"A1","format":{captured}"#);
+        let doors: [(&str, Door); 12] = [
+            (r#""row":0,"col":0,"input":"written""#, |session, args| {
+                session.edit_cell_json(args, None)
+            }),
+            (r#""row":0,"col":0,"input":"written""#, |session, args| {
+                session.edit_cell_profiled_json(args, None, &mut || 0.0)
+            }),
+            (
+                r#""edits":[{"row":0,"col":0,"input":"written"}]"#,
+                |session, args| session.edit_cells_json(args, None),
+            ),
+            (r#""range":"A1","patch":{"bold":true}"#, |session, args| {
+                session.patch_range_style_json(args, None)
+            }),
+            (
+                r#""range":"A1","format":{"type":"percent"}"#,
+                |session, args| session.set_range_number_format_json(args, None),
+            ),
+            (&format, |session, args| {
+                session.apply_format_json(args, None)
+            }),
+            (r#""chart":"none","dx":1,"dy":1"#, |session, args| {
+                session.move_chart_json(args, None)
+            }),
+            (r#""chart":"none","right":1"#, |session, args| {
+                session.resize_chart_json(args, None)
+            }),
+            (
+                r#""picture":"none","at":"B2","contentType":"image/png""#,
+                |session, args| session.add_picture_json(args, b"", None),
+            ),
+            (r#""picture":"none","dx":1,"dy":1"#, |session, args| {
+                session.move_picture_json(args, None)
+            }),
+            (r#""picture":"none","right":1"#, |session, args| {
+                session.resize_picture_json(args, None)
+            }),
+            (r#""picture":"none""#, |session, args| {
+                session.remove_picture_json(args, None)
+            }),
+        ];
         let invalid = Err("malformed request: protectedSheets must be refuse or allow".to_owned());
-        for value in [
-            "null",
-            "5",
-            "true",
-            "\"Allow\"",
-            "\"\"",
-            "{}",
-            "[\"allow\"]",
-        ] {
-            let cell = format!(
-                r#"{{"sheet":0,"row":0,"col":0,"input":"written","protectedSheets":{value}}}"#
-            );
-            let cells = format!(
-                r#"{{"sheet":0,"edits":[{{"row":0,"col":0,"input":"written"}}],"protectedSheets":{value}}}"#
-            );
-            let style = format!(
-                r#"{{"sheet":0,"range":"A1","patch":{{"bold":true}},"protectedSheets":{value}}}"#
-            );
-            let format = format!(
-                r#"{{"sheet":0,"range":"A1","format":{{"type":"percent"}},"protectedSheets":{value}}}"#
-            );
-            assert_eq!(session.edit_cell_json(&cell, None), invalid, "{cell}");
-            assert_eq!(session.edit_cells_json(&cells, None), invalid, "{cells}");
-            assert_eq!(
-                session.patch_range_style_json(&style, None),
-                invalid,
-                "{style}"
-            );
-            assert_eq!(
-                session.set_range_number_format_json(&format, None),
-                invalid,
-                "{format}"
-            );
+        for (args, door) in doors {
+            for value in [
+                "null",
+                "5",
+                "-1.5",
+                "true",
+                "\"Allow\"",
+                "\"\"",
+                "{}",
+                r#"{"allow":[1]}"#,
+                "[\"allow\"]",
+            ] {
+                let request = format!(r#"{{"sheet":0,{args},"protectedSheets":{value}}}"#);
+                assert_eq!(door(&mut session, &request), invalid, "{request}");
+            }
         }
         let read = || -> serde_json::Value {
             serde_json::from_str(&session.cell_json(r#"{"sheet":0,"row":0,"col":0}"#).unwrap())

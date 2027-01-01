@@ -2,6 +2,8 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { initWasm, openPresentation } from '../wasm/loader';
+import { keepQuarterTurn, quarterTurnOf } from '../../../../shared/cameraTag';
+import { imageDecodeScale, rasterizeAndCloseBitmap, setImageDecodeScale } from './browserImage';
 import { decodePresentationImage, metafileImageBytes, needsElementDecode, presentationImageBlob } from './image';
 
 function record(command: number, payload: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -450,4 +452,23 @@ describe('engine metafile SVG display copies', () => {
       expect(metafileImageBytes(bytes, () => { throw new Error('unexpected replay'); })).toBe(bytes);
     }
   });
+});
+
+test('a picture copied off its bitmap keeps its size and its quarter turn', () => {
+  const scope = globalThis as { OffscreenCanvas?: unknown };
+  const previous = scope.OffscreenCanvas;
+  scope.OffscreenCanvas = class {
+    constructor(readonly width: number, readonly height: number) {}
+    getContext() { return { drawImage() {} }; }
+  };
+  try {
+    let closed = 0;
+    const turn = { orientation: 6, width: 240, height: 120 };
+    const bitmap = keepQuarterTurn({ width: 120, height: 60, close() { closed += 1; } } as ImageBitmap, turn);
+    setImageDecodeScale(bitmap, { x: 2, y: 2 });
+    const copy = rasterizeAndCloseBitmap(bitmap)!;
+    expect(quarterTurnOf(copy)).toEqual(turn);
+    expect(imageDecodeScale(copy)).toEqual({ x: 2, y: 2 });
+    expect(closed).toBe(1);
+  } finally { scope.OffscreenCanvas = previous; }
 });

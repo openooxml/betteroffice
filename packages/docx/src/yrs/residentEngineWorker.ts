@@ -31,7 +31,7 @@ import { residentSourceMetadata, validateResidentSource, type DocxSourceOpenRequ
 import { decodeDocxHostJson } from './yrsSessionFacade';
 import { extractEmbeddedFontFaces, getEmbeddedFontFaces, type EmbeddedFontFace } from '../utils/embeddedFonts';
 import { buildResidentRegionLayoutRequest } from '../editor/computeLayout';
-import { residentMediaImages } from './residentMediaImages';
+import { fetchStoredBitmap, residentMediaImages } from './residentMediaImages';
 import { commandMayNeedNewFonts, ResidentSessionFonts, type DocxFontEnvironment } from './residentFontEnvironment';
 import type {
   DocxCommandApplyContext,
@@ -98,6 +98,7 @@ import { partMetadata } from './residentParts';
 import { readControlHandles } from './residentControls';
 import { readResidentProperties } from './residentProperties';
 import { readResidentFrameGeometry, readResidentCellSelectionRects, selectsImage } from './residentObjectGeometry';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { cellSelectionHeadPosition, readCellSelection, rootOf, shownStory } from './residentCommandTableSelection';
 import {
   resolveBookmarkPosition,
@@ -1081,7 +1082,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
               try {
                 const resolved = /^media:(0|[1-9]\d*)$/.test(source) ? engine.mediaDataUrl(source) : source;
                 if (!resolved || (!resolved.startsWith('data:') && !resolved.startsWith('blob:'))) return null;
-                image = await createImageBitmap(await (await fetch(resolved)).blob());
+                image = await fetchStoredBitmap(resolved);
                 images.set(source, image);
               } catch {
                 failedImages.add(source);
@@ -1148,7 +1149,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         for (const page of stagedPages) pendingOffscreenPageIds.delete(page.pageId);
         const shown: ReturnType<typeof presentLayout> = init.provisionalPages === undefined ? {} : presentLayout();
         const selected = hooks.selection();
-        const cells = readCellSelection(engine);
+        const held = readCellSelection(engine);
+        // Rows that somebody else sorts can leave the caret outside the cells: the commands then take its cell alone.
+        const cells = held && selected && !cellSelectionContainsCaret(engine, held, selected.focus.story) ? null : held;
         const cellsShown = !shown.layoutProvisional && (!cells || !selected ||
           (rootOf(cells.anchor.story) === 'body' && rootOf(selected.focus.story) === 'body') ||
           hooks.editState().tableContext?.hasMultiCellSelection);

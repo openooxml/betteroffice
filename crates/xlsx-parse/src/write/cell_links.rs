@@ -1,11 +1,13 @@
-//! A shape whose text is a cell's and a picture of a range name their cells in a drawing part,
-//! which the model does not hold. A save writes those names where the cells are now. A link whose
-//! cells are all deleted ends, and the shape keeps the text it showed last.
+//! A shape whose text is a cell's, a picture of a range and a form control name their cells in a
+//! drawing part, a control property part or a VML drawing, which the model does not hold. A save
+//! writes those names where the cells are now. A link whose cells are all deleted becomes `#REF!`,
+//! as Excel writes it: the shape keeps the text it showed last, and the control its state.
 
 use std::collections::HashSet;
 
+use memchr::memmem;
 use quick_xml::escape::unescape;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use xlsx_model::CellRef;
 use xlsx_model::sheet_qualifier::{is_path_qualifier, parse_sheet_token};
 
@@ -16,34 +18,72 @@ use super::fragment_rename::{SheetEdits, xml_writable};
 use crate::ParseError;
 use crate::axis::SheetAxes;
 use crate::chart::{chart_user_shapes_path, sheet_drawing_paths};
-use crate::package::{PreservedPackage, relationship_part_path};
-use crate::xml::attribute_text;
+use crate::package::{PreservedPackage, parse_relationships, relationship_part_path};
+use crate::xml::{attribute_text, resolve_part_name};
 
-const SHAPE_LINK: &[u8] = b"textlink";
-const PICTURE_LINK: &[u8] = b"cellRange";
 const CHART_SHAPES: &[u8] = b"chartUserShapes";
+/// The attributes that name cells in a drawing and in the properties of a control.
+const ATTRIBUTES: [&str; 6] = [
+    "textlink",
+    "cellRange",
+    "fmlaLink",
+    "fmlaRange",
+    "fmlaTxbx",
+    "fmlaGroup",
+];
+/// The elements that name cells in a VML drawing; the last is a picture's or an object's.
+const ELEMENTS: [&str; 5] = [
+    "FmlaLink",
+    "FmlaRange",
+    "FmlaTxbx",
+    "FmlaGroup",
+    VML_PICTURE,
+];
+const VML_PICTURE: &str = "FmlaPict";
 
-/// Whether a drawing part holds a link that is not empty.
+/// Whether a part holds a link that is not empty.
 #[doc(hidden)]
 pub fn names_cells(part: &[u8]) -> bool {
-    [SHAPE_LINK, PICTURE_LINK].into_iter().any(|name| {
-        part.windows(name.len() + 3).any(|at| {
-            at.starts_with(name)
-                && at[name.len()] == b'='
-                && at[name.len() + 1] != at[name.len() + 2]
-        })
-    })
+    let after = |name: &'static str| {
+        memmem::find_iter(part, name).map(move |at| part.get(at + name.len()..).unwrap_or(&[]))
+    };
+    let attributes = ATTRIBUTES.into_iter().flat_map(after);
+    let mut elements = ELEMENTS.into_iter().flat_map(after);
+    attributes
+        .into_iter()
+        .any(|rest| matches!(rest, [b'=', quote, next, ..] if quote != next))
+        || elements.any(|rest| rest.first() == Some(&b'>'))
 }
 
-/// Per source sheet, its drawings and the shapes laid over its charts that name cells.
-pub(crate) fn linked_parts(package: &PreservedPackage) -> Vec<Vec<String>> {
+/// A part that names cells, and whether its sheet relates to it as a VML drawing.
+#[derive(Clone, Debug)]
+pub(crate) struct LinkedPart {
+    path: String,
+    vml: bool,
+}
+
+/// Per source sheet, its drawings, the shapes laid over its charts and the parts of its controls
+/// that name cells.
+pub(crate) fn linked_parts(package: &PreservedPackage) -> Vec<Vec<LinkedPart>> {
     let part = |path: &str| package.part_bytes(path);
     let sheets = package.sheets.iter().zip(&package.original_workbook.sheets);
     sheets
         .map(|(source, sheet)| {
-            let drawings = part(&relationship_part_path(&source.path))
+            let rels = part(&relationship_part_path(&source.path));
+            let drawings = rels
                 .and_then(|rels| sheet_drawing_paths(rels, &source.path).ok())
                 .unwrap_or_default();
+            let base = source.path.rsplit_once('/').map_or("", |(base, _)| base);
+            let controls = rels
+                .and_then(|rels| parse_relationships(rels).ok())
+                .into_iter()
+                .flatten()
+                .filter_map(|it| {
+                    let vml = it.has_type("vmlDrawing");
+                    let path = (vml || it.has_type("ctrlProp")).then(|| it.target())??;
+                    let path = resolve_part_name(base, path);
+                    Some(LinkedPart { path, vml })
+                });
             let shapes = sheet.charts.iter().filter_map(|chart| {
                 let rels = part(&relationship_part_path(&chart.part))?;
                 rels.windows(CHART_SHAPES.len())
@@ -51,8 +91,10 @@ pub(crate) fn linked_parts(package: &PreservedPackage) -> Vec<Vec<String>> {
                 chart_user_shapes_path(&chart.part, part(&chart.part)?, rels)
             });
             let parts = drawings.into_iter().chain(shapes);
+            let parts = parts.map(|path| LinkedPart { path, vml: false });
             parts
-                .filter(|path| part(path).is_some_and(names_cells))
+                .chain(controls)
+                .filter(|linked| part(&linked.path).is_some_and(names_cells))
                 .collect()
         })
         .collect()
@@ -85,11 +127,11 @@ pub(super) fn followed<'p>(
             renames,
             moved,
         };
-        for path in linked.into_iter().flatten() {
+        for LinkedPart { path, vml } in linked.into_iter().flatten() {
             let Some(bytes) = read(path).filter(|_| seen.insert(path)) else {
                 continue;
             };
-            match links.follow(bytes) {
+            match links.follow(bytes, *vml) {
                 Ok(followed) => patched.extend(followed.map(|bytes| (path.clone(), bytes))),
                 Err(refusal) if moved => return Err(refusal.in_part(path)),
                 Err(_) => {}
@@ -106,24 +148,51 @@ struct Links<'a> {
 }
 
 impl Links<'_> {
-    fn follow(&self, part: &[u8]) -> Result<Option<Vec<u8>>, Refusal> {
+    fn follow(&self, part: &[u8], vml: bool) -> Result<Option<Vec<u8>>, Refusal> {
         let source = std::str::from_utf8(part).map_err(|_| Refusal::Unreadable)?;
-        let (mut reader, _) = xml_reader(source);
+        let (mut reader, offset) = xml_reader(source);
+        // VML from older writers leaves tags such as `<br>` open
+        reader.config_mut().check_end_names = !vml;
+        let mut picture = false;
         let mut edits: Vec<Edit> = Vec::new();
+        let mut text: Option<usize> = None;
         loop {
-            match reader.read_event().map_err(|_| Refusal::Unreadable)? {
+            let start = offset + reader.buffer_position() as usize;
+            let event = reader.read_event().map_err(|_| Refusal::Unreadable)?;
+            let end = offset + reader.buffer_position() as usize;
+            match event {
                 Event::Start(ref element) | Event::Empty(ref element) => {
-                    let name = match element.local_name().as_ref() {
-                        b"cameraTool" => PICTURE_LINK,
-                        _ => SHAPE_LINK,
-                    };
-                    let Some((span, link)) = attribute_span(source, element, name)? else {
+                    if !vml {
+                        self.attributes(source, element, &mut edits)?;
+                    } else if element.local_name().as_ref() == b"ClientData" {
+                        let kind = attribute_span(source, element, b"ObjectType")?;
+                        picture = kind.is_some_and(|(_, kind)| kind == "Pict");
+                    }
+                    let opens = vml && matches!(event, Event::Start(_));
+                    text = opens.then_some(end);
+                }
+                Event::End(element) => {
+                    let name = element.local_name();
+                    let Some(content) = text.take() else {
                         continue;
                     };
-                    let link = unescape(link).map_err(|_| Refusal::Unreadable)?;
-                    let now = self.current(&link)?;
+                    let Some(name) = ELEMENTS.iter().find(|it| it.as_bytes() == name.as_ref())
+                    else {
+                        continue;
+                    };
+                    // the other links of a picture are an ActiveX control's, kept as they are
+                    if picture != (*name == VML_PICTURE) {
+                        continue;
+                    }
+                    let link = unescape(source[content..start].trim());
+                    let link = link.map_err(|_| Refusal::Unreadable)?;
+                    let now = match self.current(&link) {
+                        // what an embedded object is drawn from need not be a cell
+                        Err(_) if *name == VML_PICTURE => continue,
+                        now => now?,
+                    };
                     if now != link {
-                        edits.push((span, attribute_text(&now)));
+                        edits.push((content..start, attribute_text(&now)));
                     }
                 }
                 Event::Eof => return Ok(splice(source, edits)),
@@ -132,13 +201,38 @@ impl Links<'_> {
         }
     }
 
+    fn attributes(
+        &self,
+        source: &str,
+        element: &BytesStart<'_>,
+        edits: &mut Vec<Edit>,
+    ) -> Result<(), Refusal> {
+        let [shape, picture, control @ ..] = &ATTRIBUTES;
+        let names = match element.local_name().as_ref() {
+            b"cameraTool" => std::slice::from_ref(picture),
+            b"formControlPr" => &control[..],
+            _ => std::slice::from_ref(shape),
+        };
+        for name in names {
+            let Some((span, link)) = attribute_span(source, element, name.as_bytes())? else {
+                continue;
+            };
+            let link = unescape(link).map_err(|_| Refusal::Unreadable)?;
+            let now = self.current(&link)?;
+            if now != link {
+                edits.push((span, attribute_text(&now)));
+            }
+        }
+        Ok(())
+    }
+
     /// `link` with its cells where they are now. One into another workbook stays, and so does one
     /// whose sheet has a name that XML cannot hold.
     fn current(&self, link: &str) -> Result<String, Refusal> {
         const DELETED: &str = "#REF!";
         let elsewhere = link.trim_start_matches('\'').starts_with('[')
             || parse_sheet_token(link, 0).is_some_and(|sheet| is_path_qualifier(&sheet.name));
-        if link.is_empty() || elsewhere || link.contains(DELETED) {
+        if link.is_empty() || elsewhere {
             return Ok(link.to_owned());
         }
         let mut now = link.to_owned();
@@ -155,12 +249,13 @@ impl Links<'_> {
                 before: CellRef::new(0, 0),
                 after: CellRef::new(0, 0),
             };
-            now = self.cells.formula(&now, still)?.unwrap_or(now);
+            if let Some(moved) = self.cells.formula(&now, still)? {
+                // the sheet of a deleted cell stays in front of it
+                let sheet = now.rfind('!').filter(|_| moved == DELETED);
+                now = now[..sheet.map_or(0, |at| at + 1)].to_owned() + &moved;
+            }
         }
-        Ok(match now.contains(DELETED) {
-            true => String::new(),
-            false => now,
-        })
+        Ok(now)
     }
 }
 
@@ -201,8 +296,9 @@ mod tests {
             ("$A$1", "$A$1"),
             ("$A$4:$B$5", "$A$5:$B$6"),
             ("$B$8:$B$12", "$B$9:$B$11"),
-            ("$B$9", ""),
-            ("Data!$B$9:$C$10", ""),
+            ("$B$9", "#REF!"),
+            ("Data!$B$9:$C$10", "Data!#REF!"),
+            ("Data!#REF!", "Data!#REF!"),
             ("'R&D'!$B$5", "'R&D'!$B$5"),
             ("[1]Data!$B$5", "[1]Data!$B$5"),
             ("'[Q1 2026.xlsx]Data'!$B$5", "'[Q1 2026.xlsx]Data'!$B$5"),
@@ -223,6 +319,8 @@ mod tests {
             ("Data!$B$5", &swap[..], "'R&D'!$B$5"),
             ("'R&D'!$B$5", &swap[..], "Data!$B$6"),
             ("Old!$B$5", &[("Old", "a\u{b}b")][..], "Old!$B$5"),
+            ("Old!$B$9", &[("Old", "It's")][..], "'It''s'!#REF!"),
+            ("Old!#REF!", &[("Old", "It's")][..], "'It''s'!#REF!"),
         ] {
             assert_eq!(now(link, renames).as_deref(), Some(expected), "{renames:?}");
         }
@@ -235,5 +333,10 @@ mod tests {
         assert!(names_cells(b"<a14:cameraTool cellRange='A1'/>"));
         assert!(!names_cells(br#"<xdr:sp macro="" textlink="">"#));
         assert!(!names_cells(b"textlink"));
+        assert!(names_cells(
+            br#"<formControlPr objectType="List" fmlaRange="A1:A3"/>"#
+        ));
+        assert!(names_cells(b"<x:FmlaLink>$B$5</x:FmlaLink>"));
+        assert!(!names_cells(b"<x:FmlaMacro>[0]!Run</x:FmlaMacro>"));
     }
 }
