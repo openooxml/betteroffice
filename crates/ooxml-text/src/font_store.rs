@@ -647,8 +647,8 @@ impl FontStore {
     }
 
     /// Advances on every [`FontStore::update_outlines`]: outline caches keyed by
-    /// [`FontId`] drop what they hold when it changes. Metrics and shaping never
-    /// change with it.
+    /// [`FontId`] drop what they hold when it changes. Metrics never change with
+    /// it; shaping may, where a mark is placed by its base's outline.
     pub fn outline_revision(&self) -> u64 {
         self.outline_revision
     }

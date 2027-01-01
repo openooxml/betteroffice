@@ -260,7 +260,6 @@ pub fn shape_in_context(
             buffer.push(codepoint as u32, byte as u32);
         }
     }
-    // Adding text resets the post-context, so this follows it.
     buffer.set_pre_context(context.before);
     buffer.set_post_context(context.after);
     match direction {
@@ -715,6 +714,28 @@ mod tests {
             3,
             "different features are a distinct plan"
         );
+    }
+
+    #[test]
+    fn each_language_shapes_with_its_own_plan() {
+        let korean = || {
+            let mut store = FontStore::new();
+            let font = store.register(KOREAN.to_vec()).unwrap();
+            (store, font)
+        };
+        let ids = |(store, font): &(FontStore, FontId), language| -> Vec<u32> {
+            let direction = ShapeDirection::Ltr;
+            shape_with_properties(store, *font, "0.", 16.0, &[], direction, language)
+                .unwrap()
+                .iter()
+                .map(|glyph| glyph.glyph_id)
+                .collect()
+        };
+        let languages = [None, Some("ko-KR")];
+        let alone = languages.map(|language| ids(&korean(), language));
+        assert_ne!(alone[0], alone[1]);
+        let shared = korean();
+        assert_eq!(languages.map(|language| ids(&shared, language)), alone);
     }
 
     #[test]
