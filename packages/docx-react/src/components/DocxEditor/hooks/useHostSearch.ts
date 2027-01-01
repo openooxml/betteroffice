@@ -44,6 +44,7 @@ interface SearchMatch extends CanvasFindMatch {
   story: string;
   paraId: string;
   start: number;
+  text: string;
 }
 
 interface SearchRun {
@@ -82,7 +83,7 @@ function collectMatches(
     const displayFrom = editor.yrsLocToDisplayPosition({ ...loc, offset: hit.start });
     const displayTo = editor.yrsLocToDisplayPosition({ ...loc, offset: hit.end });
     if (displayFrom == null || displayTo == null || displayFrom >= displayTo) continue;
-    matches.push({ displayFrom, displayTo, story: hit.story, paraId: hit.paraId, start: hit.start });
+    matches.push({ displayFrom, displayTo, story: hit.story, paraId: hit.paraId, start: hit.start, text: hit.text });
   }
   // Rust walks block content controls after the body; display order puts them in place.
   return matches.sort((a, b) => a.displayFrom - b.displayFrom);

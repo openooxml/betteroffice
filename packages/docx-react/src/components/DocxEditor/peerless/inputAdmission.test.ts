@@ -210,6 +210,20 @@ test('a place read after a decision was refused is used behind the arrow key tha
   } finally { h.admission.dispose(); }
 });
 
+test.each([['undefined', undefined, false], ['the words', { text: 'cat', version: 'v' }, true]] as const)('a place behind a decision with %s as the words found', async (_name, found, sent) => {
+  const h = lane();
+  try {
+    const at = (offset: number) => ({ story: 'body', paraId: 'old', offset });
+    admitIntent(h.admission, { kind: 'rejectRevision', payload: { revisionId: '7', expectVersion: 'v1' } });
+    admitIntent(h.admission, { kind: 'navigate', payload: { unit: 'character', direction: 'forward', extend: false } });
+    admitIntent(h.admission, { kind: 'select', payload: { selection: { anchor: at(1), focus: at(4) }, found } });
+    h.submitted[0]!.settle({ status: 'applied', seq: 1 });
+    await h.waitForSubmitted(2);
+    for (let turn = 0; turn < 40; turn++) await Promise.resolve();
+    expect(h.submitted.map(({ kind }) => kind)).toEqual(['rejectRevision', 'navigate', ...(sent ? ['select'] : [])]);
+  } finally { h.admission.dispose(); }
+});
+
 test('whoever waits for the last command waits for a picture before it, although the place behind the picture is refused, and what is typed there', async () => {
   const h = lane();
   try {

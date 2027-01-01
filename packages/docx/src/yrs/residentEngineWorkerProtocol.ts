@@ -167,7 +167,13 @@ export type DocxDocumentRead =
   | { kind: 'findMatches'; searchText: string; options: FindOptions; expectVersion: string }
   | { kind: 'searchText'; query: string; caseSensitive: boolean; carry?: YrsStickyPosition | null }
   | ({ kind: 'findParagraphs'; query: string } & DocxFindParagraphsOptions)
-  | { kind: 'stickyAnchors'; locs: YrsLoc[]; version: string }
+  | {
+      kind: 'stickyAnchors';
+      locs: YrsLoc[];
+      version: string;
+      /** @internal The words to stand at each place, a unit for a letter: where they do not, there is no anchor. */
+      words?: readonly (string | null)[];
+    }
   | { kind: 'navigationTarget'; story: string; paraId: string }
   | { kind: 'bookmarkTarget'; story: string; name: string }
   | { kind: 'anchorTargets'; targets: Exclude<AnchorGeometryTarget, { kind: 'proposal' }>[] }

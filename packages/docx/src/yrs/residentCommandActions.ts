@@ -199,6 +199,8 @@ function validParagraphAnchor(value: unknown): boolean {
 
 const nullable = (validate: (value: unknown) => boolean) => (value: unknown) => value === null || validate(value);
 const boolean = (value: unknown) => typeof value === 'boolean';
+const place = (value: unknown) => object(value) && string(value.story) && string(value.paraId) && Number.isSafeInteger(value.offset) && Number(value.offset) >= 0 &&
+  (value.sticky === undefined || value.sticky instanceof Uint8Array);
 const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
 const positive = (value: unknown) => number(value) && (value as number) > 0 && Number.isFinite((value as number) * 2);
 const MIN_ROW_TWIPS = 15;
@@ -411,7 +413,7 @@ const DOCX_COMMAND_POLICIES = {
   propose: { keys: reviewCommandKeys.propose, exact: true },
   setProposalStates: { keys: reviewCommandKeys.setProposalStates, exact: true },
   withdrawProposals: { keys: reviewCommandKeys.withdrawProposals, exact: true },
-  select: { keys: ['selection', 'object'] }, insertText: { keys: ['text', 'replaceBefore'] }, replaceSelection: { keys: ['text'] },
+  select: { keys: ['selection', 'object', 'found'] }, insertText: { keys: ['text', 'replaceBefore'] }, replaceSelection: { keys: ['text'] },
   navigate: { keys: ['unit', 'direction', 'extend', 'goalX', 'distance'], exact: true },
   navigateCell: { keys: ['direction', 'extend', 'createLastRow'] },
   selectTableCells: { keys: ['target', 'cells'] },
@@ -642,6 +644,20 @@ function textRangeBefore(engine: DocxWorkerCommandEngine, range: YrsStoryRange, 
   const start = { paraId: end.paraId, offset: end.offset - expected.length };
   return commandSelectionRange(engine, { anchor: { story: range.story, ...start }, focus: { story: range.story, ...end } })
     ? { story: range.story, start, end } : null;
+}
+
+/** @internal Whether `words` stand at a place, each unit of the line being the letter it shows: a page number in a link is one unit. */
+export function holdsWords(engine: DocxWorkerCommandEngine, { story, paraId, offset }: YrsLoc, words: string): boolean {
+  const end = offset + words.length;
+  return engine.geometryReader.hasStory(story) && paragraphTextTo(engine, story, paraId, end)?.slice(offset, end) === words;
+}
+
+/** Where the words found stand now: at the selection's anchor, sticky or not; null when they are not whole there. */
+function foundSelection(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, { anchor }: DocxCommandSelection, words: string): DocxCommandSelection | null {
+  // A restarted worker has issued no positions, so the anchor is read as it is: the words themselves are the check.
+  const held = anchor.sticky && engine.resolveStickyPosition({ story: anchor.story, encoded: anchor.sticky });
+  const { story, paraId, offset } = held || anchor, at = { story, paraId, offset };
+  return holdsWords(engine, at, words) ? mintCommandSelection(engine, state, { anchor: at, focus: { ...at, offset: offset + words.length } }) : null;
 }
 
 /** A paragraph's text up to at least `offset`, objects as U+FFFC; null when the paragraph is not in the story. */
@@ -1104,6 +1120,17 @@ export function preflightDocxCommand(
     if (!target || target.kind !== 'image') return refuse('stale-object');
     const at = { story: target.story, paraId: target.paraId, offset: target.offset };
     objectSelection = { anchor: at, focus: { ...at, offset: at.offset + 1 } };
+  }
+  if (command.kind === 'select' && command.payload.found !== undefined) {
+    const { selection, found } = command.payload;
+    if (!object(found) || !string(found.text) || !found.text || !string(found.version) || !object(selection) || ![selection.anchor, selection.focus].every(place) ||
+      selection.anchor.story !== selection.focus.story || selection.anchor.paraId !== selection.focus.paraId || !selection.anchor.sticky || selection.focus.sticky ||
+      selection.focus.offset - selection.anchor.offset !== found.text.length) return refuse('invalid-payload');
+    const now = found.version === engine.proposalEngine.version() ? { ...selection, anchor: { ...selection.anchor, sticky: undefined } }
+      : foundSelection(engine, state, selection, found.text);
+    const caret = state.selection?.focus;
+    if (!now && (!caret || (command.replay && !context.replayPreviouslyApplied))) return refuse('stale-anchor');
+    objectSelection = now ?? { anchor: caret!, focus: caret! };
   }
   if ((command.kind === 'select' || command.kind === 'formatRange') && command.payload.selection === undefined && !objectSelection) return refuse('invalid-selection');
   if (isTableCommandKind(command.kind)) {

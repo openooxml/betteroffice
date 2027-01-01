@@ -19,7 +19,7 @@ import { isTransferResult, type TransferResult } from '../../../../shared/office
 import { SessionFailure } from '../../../../shared/office-session/types';
 import { buildCommandFrame, exactFrameBuffer, packResidentFrame } from './residentCommandFrame';
 import { createResidentCommandHost, isSelectionStepCommand } from './residentCommandHost';
-import { createResidentDocxCommandHooks } from './residentCommandActions';
+import { createResidentDocxCommandHooks, holdsWords } from './residentCommandActions';
 import { readDocxSelectionFocus, releaseResidentSelectionReads } from './residentCommandSelection';
 import { currentSelectionRange, readCommandStickyPosition } from './residentCommandAnchors';
 import { selectedShape, shapeRefusal } from './shapeDraft';
@@ -2755,9 +2755,11 @@ async function handle(request: ScheduledRequest): Promise<void> {
       }
       case 'stickyAnchors': {
         const currentSession = session;
-        value = request.read.locs.map((loc) => {
+        const { locs, words } = request.read;
+        value = locs.map((loc, index) => {
           try {
-            return readCommandStickyPosition(currentSession, loc);
+            const held = words?.[index];
+            return held && !holdsWords(currentSession, loc, held) ? null : readCommandStickyPosition(currentSession, loc);
           } catch {
             return null;
           }
