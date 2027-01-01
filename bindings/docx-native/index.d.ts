@@ -107,7 +107,7 @@ export declare class EditSession {
   delete_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_row(rangeJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   delete_story(storyId: string): void
-  delete_table(tableJson: string): string
+  delete_table(tableJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   document_properties_json(): string
   drain_update_event(): Uint8Array
   edit_text_resident(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, text?: string | undefined | null): string
@@ -122,6 +122,7 @@ export declare class EditSession {
   encode_sticky_position(story: string, paraId: string, offset: number): Uint8Array
   encoded_selection(): string
   end_shared_reads(): void
+  equal_row_heights(tableJson: string, firstRow: number, lastRow: number): string | undefined
   export_markdown_json(options: string, markdownOptions?: string | undefined | null): string
   export_snapshot_with_private_fonts_json(fonts: Uint8Array, fontLengths: Uint32Array, request: string, options: string): string
   export_structured_json(options: string): string
@@ -130,6 +131,8 @@ export declare class EditSession {
   find_content_controls_json(query: string, options: string): string
   find_text_json(request: string): string
   finish_compared_docx_json(bytes: Uint8Array): string
+  fit_table_columns(tableJson: string, widths: Float64Array): string
+  fitted_column_widths(tableJson: string): Float64Array | undefined
   format_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, deltaJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   format_text_target_json(targetJson: string, deltaJson: string): string
   geometry_position_outline_json(root: string): string
@@ -137,6 +140,7 @@ export declare class EditSession {
   has_live_comment_anchor(commentId: string): boolean
   has_pending_update(): boolean
   has_story(story: string): boolean
+  content_locked(story: string): boolean
   header_footer_aliases_json(): string
   headings_json(story: string): string
   history_stories(): string[]
@@ -224,6 +228,8 @@ export declare class EditSession {
   set_cell_shading(rangeJson: string, color?: string | undefined | null): string
   set_cell_text_format(rangeJson: string, patchJson: string): string
   set_column_width(atJson: string, widthTwips: number): string
+  set_column_widths(tableJson: string, widthsJson: string): string
+  set_row_formats(tableJson: string, formatsJson: string): string
   set_row_height(atJson: string, heightTwips: number, rule: string): string
   set_comment_ranges(commentId: string, rangesJson: string): void
   set_content_control_value_at(story: string, paraId: string, offset: number, valueJson: string): void
@@ -250,10 +256,12 @@ export declare class EditSession {
   set_section_margins(section: string, json: string): boolean
   set_selection(story: string, anchorPara: string, anchorOffset: number, headPara: string, headOffset: number): void
   set_table_properties(tableJson: string, patchJson: string): string
+  set_table_header_rows(tableJson: string, count: number): string
   set_table_width(tableJson: string, widthTwips: number): string
   set_undo_capture_mode(mode: string): void
   set_undo_input_time(first: number, last: number): void
   settle_revisions_json(request: string): string
+  shown_column_widths(tableJson: string): string | undefined
   split_cell(atJson: string, rows?: number | undefined | null, columns?: number | undefined | null): string
   split_paragraph(story: string, paraId: string, offset: number, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   /**
@@ -276,10 +284,12 @@ export declare class EditSession {
   paragraph_segments(story: string, paraId: string): string
   /** @internal */
   work_counts(): string
+  style_cant_split(tableJson: string, firstRow: number, lastRow: number): string
   table_payload(story: string, tableIndex: number): string | undefined
   toggle_mark(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, markJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   track_undo(): void
   undo_capture_mode(): string
+  undo_steps(): number
   undo(): boolean
   update_comment_metadata_json(commentId: string, patchJson: string): void
   validate_edits_json(request: string): string

@@ -38,7 +38,7 @@ pub(super) fn created_parts(
     if workbook.tables.iter().all(|table| table.created.is_none()) {
         return Ok(Vec::new());
     }
-    let defined = DefinedFunctionNames::new(&workbook.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&workbook.defined_names, None);
     let mut number = 0_u32;
     workbook
         .tables

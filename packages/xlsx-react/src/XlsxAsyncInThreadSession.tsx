@@ -1,25 +1,32 @@
 import { useCallback, useRef } from 'react';
-import type { XlsxAsyncEditorProps, XlsxEditorApi } from './XlsxEditor.types';
+import { useEditorRef } from '../../../shared/editorRef';
+import type { XlsxAsyncSessionProps, XlsxEditorApi } from './XlsxEditor.types';
 import { XlsxEditorContent, type XlsxInThreadHostFunctions } from './XlsxEditorContent';
 import { XlsxCommandAdmissionError } from './commands/createXlsxCommandStore';
 import { createInThreadAsyncEditorApi } from './createInThreadAsyncEditorApi';
+import { useInThreadFonts } from './useInThreadFonts';
 
-export function XlsxAsyncInThreadSession(props: Omit<XlsxAsyncEditorProps, 'file'> & { file?: Uint8Array }) {
+export function XlsxAsyncInThreadSession(props: XlsxAsyncSessionProps) {
+  const publish = useEditorRef(props.editorRef, props.file);
   const latest = useRef(props);
   latest.current = props;
   const current = useRef<XlsxEditorApi | null>(null);
   const asyncHostRef = useRef<XlsxInThreadHostFunctions | undefined>(undefined);
+  const openedFonts = useInThreadFonts(props);
+  const latestFonts = useRef(openedFonts);
+  latestFonts.current = openedFonts;
   const ready = useCallback((api: XlsxEditorApi) => {
     const host = asyncHostRef.current;
     asyncHostRef.current = undefined;
     current.current = api;
-    const cleanup = props.onReady?.(createInThreadAsyncEditorApi(api, props.collaboration !== undefined, () => {
+    const cleanup = publish(() => createInThreadAsyncEditorApi(api, props.collaboration !== undefined, () => {
       if (current.current !== api) throw new XlsxCommandAdmissionError('document-replaced');
-    }, () => latest.current.onSave, () => latest.current.defaultFonts, host?.saveWithWarnings, host?.afterInput, host?.recalculate));
+    }, () => latest.current.onSave, () => latest.current.defaultFonts, host?.saveWithWarnings, host?.afterInput, host?.recalculate,
+    () => latestFonts.current), props.onReady, () => host?.isOpen() ?? true);
     return () => {
       if (current.current === api) current.current = null;
-      cleanup?.();
+      cleanup();
     };
-  }, [props.onReady, props.collaboration]);
-  return <XlsxEditorContent {...props} experimentalWorkerOpen={false} onReady={ready} asyncHostRef={asyncHostRef} />;
+  }, [props.onReady, props.collaboration, publish]);
+  return <XlsxEditorContent {...props} experimentalWorkerOpen={false} onReady={ready} asyncHostRef={asyncHostRef} openedFonts={openedFonts} />;
 }

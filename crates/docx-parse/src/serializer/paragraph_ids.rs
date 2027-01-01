@@ -41,14 +41,97 @@ pub struct S13ParagraphIds {
     /// New page numbers, written into the source before this save reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_numbers: Option<super::page_numbers::S13PageNumbers>,
+    /// The text watermark each header of the opened file had, by relationship id, for a save over
+    /// the file of an earlier one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_watermarks: Vec<(String, Option<crate::vml::Watermark>)>,
+    /// The parts that the [`super::FieldOrigins`] of the paragraphs name, as they were opened, for a
+    /// save over the file of an earlier one. Without its text a part is the one of the source.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_fields: Vec<(String, Option<String>)>,
+}
+
+/// Which units of a source paragraph the story still holds, and where they stand now.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct S13StayedUnits {
+    pub ordinal: u32,
+    /// How many units the paragraph was opened with.
+    pub width: u32,
+    pub runs: Vec<S13StayedRun>,
+    /// Whether it goes on behind the paragraph that stood ahead of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined_ahead: bool,
+    /// Whether the paragraph that stood behind it goes on in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined_behind: bool,
+    /// Whether somebody decided on its mark that it goes, where the mark had to stay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub went: bool,
+}
+
+impl S13StayedUnits {
+    /// Whether nothing of the paragraph went to another one and none was joined to it.
+    pub(crate) fn alone(&self) -> bool {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        !self.joined_ahead
+            && !self.joined_behind
+            && self.runs.iter().all(|run| run.paragraph == own)
+    }
+}
+
+/// The units `from..to` of a source paragraph, side by side at `at` in a paragraph this save
+/// writes, which holds `width` units.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct S13StayedRun {
+    pub from: u32,
+    pub to: u32,
+    pub at: u32,
+    pub width: u32,
+    pub paragraph: S13WrittenParagraph,
+}
+
+/// A paragraph a save writes: by its `sourceOrdinal`, or by its place in
+/// [`S13SplicedPart::inserted`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum S13WrittenParagraph {
+    Source(u32),
+    Inserted(u32),
 }
 
 /// A part of [`S13ParagraphIds::touched_parts`], with the ordinals of those paragraphs.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13TouchedPart {
     pub part: String,
     pub touched: Vec<u32>,
+    /// `(ordinal, ID)` of each paragraph with a tracked change that nobody edited, by the ID this
+    /// save writes for it.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unedited: Vec<(u32, String)>,
+    /// What the shared document says of the paragraphs in `touched` that hold a tracked change.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<S13EditedLines>,
+}
+
+/// The units left of edited paragraphs, in a part written without a plan for each paragraph.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct S13EditedLines {
+    pub stayed: Vec<S13StayedUnits>,
+    /// `(ordinal, ID)` of each source paragraph `stayed` names, by the ID it is written with.
+    pub edited: Vec<(u32, String)>,
+    /// The IDs of the added paragraphs `stayed` names by their place here.
+    pub made: Vec<String>,
 }
 
 /// A part of [`S13ParagraphIds::whole_parts`], with the ordinals of its changed paragraphs.
@@ -65,7 +148,7 @@ pub struct S13WholePart {
 /// new: it is written as its source XML with only the paragraphs that changed, or whose written
 /// XML no longer agrees with their source on comments, revisions, notes or relationships,
 /// replaced, the removed ones dropped and the new ones inserted.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13SplicedPart {
     pub part: String,
@@ -100,6 +183,11 @@ pub struct S13SplicedPart {
     /// when its written XML would drop structure the source holds.
     #[serde(default)]
     pub format_only: Vec<u32>,
+    /// The changed and removed paragraphs that hold a tracked change, or all of a part with a
+    /// passage only some may edit, where the shared document says which of their units are left.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stayed: Vec<S13StayedUnits>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

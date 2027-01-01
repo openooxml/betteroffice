@@ -1,4 +1,5 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useDocumentLayoutEffect } from '../../../../../../shared/documentEffect';
 import type { DocxEchoRect } from '@betteroffice/docx/worker';
 import type { DocxCommandPageIdentity } from '@betteroffice/docx/worker';
 import { displayPageNoteAnchorRevision, displayPageRevision, loadedRustDisplayListQueryEngine, loadRustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
@@ -20,10 +21,12 @@ import { clientPointToPage } from './pagePoint';
 import { beginPictureDrag, floatingPictureAt, inlinePictureAt, movePictureDrag, pictureAt, pictureDropIntent, pictureInSelection, type PictureDrag } from './pictureDrag';
 import { beginPictureResize, movePictureResize, pictureResizeIntent, type PictureResize, type PictureResizeHandle } from './pictureResize';
 import { tableHandleAt, tableResizeHandles, tableResizeIntent, tableRowHandleAt, tableRowResizeHandles, tableRowResizeIntent, type TableResizeHandle, type TableRowHandle } from './tableResize';
+import { clampToTable, tableAt, tableSelectAt, tableSelectFragments, tableSelectHead, type TableSelectTarget } from './tableSelect';
 import type { PeerlessPropertyIntent } from './inputEvents';
 import { CanvasPageMirror } from '../CanvasPageMirror';
 import { createPageChromeHold, type PageChromeHold } from '../usePageChrome';
 import { CanvasA11yLiveRegion } from '../CanvasA11yLiveRegion';
+import { caretBar } from '../overlays/caretBar';
 import { DEFAULT_BLINK_INTERVAL } from '../overlays/SelectionOverlay';
 import { createPresentedPageQueries } from './presentedPageQueries';
 import { peerlessCaretPaint } from './caretColor';
@@ -65,18 +68,25 @@ function pageLayout(pages: readonly PageGeometry[]) {
   return layout;
 }
 
-function provisionalTextHitAtPoint(page: PageGeometry, x: number, y: number, cache: ReturnType<typeof createPresentedPageQueries>): { caret: DocxEchoRect | null } | null {
+function textHitAtPoint(page: PageGeometry, x: number, y: number, cache: ReturnType<typeof createPresentedPageQueries>): { body: boolean; caret: DocxEchoRect | null } | null {
   const engine = loadedRustDisplayListQueryEngine();
   if (!engine || !page.displayPage || page.displayPage.unbuilt) return null;
   const queries = cache.get(page.displayPage);
   if (!queries) return null;
   try {
     const hit = queries.hitTestRegions(0, x, y);
-    if (hit?.region !== 'body' || hit.pos === null) return null;
+    if (!hit) return null;
+    if (hit.region !== 'body') return { body: false, caret: null };
+    if (hit.pos === null) return null;
     const rect = queries.caretRect(hit.pos);
-    return { caret: rect && rect.pageIndex === 0 && rect.height > 0
-      ? { x: page.bounds.x + rect.x, y: page.bounds.y + rect.y, width: 1, height: rect.height } : null };
+    return { body: true, caret: rect && rect.pageIndex === 0 && rect.height > 0
+      ? { x: page.bounds.x + rect.x, y: page.bounds.y + rect.y, ...caretBar(rect, 1) } : null };
   } finally {}
+}
+
+function provisionalTextHitAtPoint(...at: Parameters<typeof textHitAtPoint>): { caret: DocxEchoRect | null } | null {
+  const hit = textHitAtPoint(...at);
+  return hit?.body ? hit : null;
 }
 
 /**
@@ -681,6 +691,10 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     [canResizeTables, geometry, tablePageIndices]);
   const tableRowHandles = useMemo(() => canResizeTables ? tableRowResizeHandles(geometry, tablePageIndices) : [],
     [canResizeTables, geometry, tablePageIndices]);
+  const tableSelects = useMemo(() => tableSelectFragments(geometry, tablePageIndices), [geometry, tablePageIndices]);
+  const tableSelect = useRef<{ from: TableSelectTarget; head: string; began: { pageIndex: number; x: number; y: number } } | null>(null);
+  const pressedTable = useRef<{ table: string; pageIndex: number; x: number; y: number } | null>(null);
+  const [tableSelectHover, setTableSelectHover] = useState<TableSelectTarget['target'] | null>(null);
   const tableDrag = useRef<(TableBorderDrag & { pointerId: number; start: number; scale: number; moved: boolean }) | null>(null);
   const [tableDragPreview, setTableDragPreview] = useState<{ border: string; axis: 'x' | 'y'; delta: number } | null>(null);
   const [tableHover, setTableHover] = useState<{ id: string; axis: 'x' | 'y' } | null>(null);
@@ -706,6 +720,38 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     const row = tableRowHandleAt(tableRowHandles, point.page.page.pageIndex, point.x, point.y, tolerance);
     if (column && (!row || Math.abs(point.x - column.x) <= Math.abs(point.y - row.y))) return columnDrag(column);
     return row ? rowDrag(row) : null;
+  };
+  const tableSelectionAt = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'touch' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || tableSelects.length === 0) return null;
+    const point = clientPointToPage(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), zoom, pages);
+    if (!point) return null;
+    const { page, x, y } = point;
+    // While the page cannot say what text it shows there, a press sets the caret.
+    const queries = page.displayPage && pageQueries.get(page.displayPage);
+    if (!queries) return null;
+    const from = tableSelectAt(tableSelects, page.page.pageIndex, x, y, 1 / zoom, page.displayPage?.contentBounds?.x, () => queries.lineAt(x, y));
+    // Headers, footers and notes keep their clicks, also where they touch a table.
+    return from && textHitAtPoint(page, x, y, pageQueries)?.body !== false ? { from, began: { pageIndex: page.page.pageIndex, x, y } } : null;
+  };
+  const selectTableLines = ({ from, head }: NonNullable<typeof tableSelect.current>) =>
+    binding.commands.submit({ kind: 'selectTableCells', payload: { target: from.target, cells: { anchor: from.cell, head } } }, { source: 'selection', fence: true });
+  const armTableSelect = (event: PointerEvent<HTMLDivElement>) => {
+    const target = tableSelectionAt(event);
+    tableSelect.current = target && { ...target, head: target.from.cell };
+    if (!tableSelect.current) return false;
+    event.preventDefault();
+    click.current = null;
+    pressedTable.current = null;
+    selectTableLines(tableSelect.current);
+    input.current?.focus({ preventScroll: true });
+    return true;
+  };
+  const moveTableSelect = (active: NonNullable<typeof tableSelect.current>, event: PointerEvent<HTMLDivElement>) => {
+    const point = clientPointToPage(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect(), zoom, pages);
+    const head = point && tableSelectHead(tableSelects, active.from, point.page.page.pageIndex, point.x, point.y, active.began);
+    if (!head || head === active.head) return;
+    active.head = head;
+    extendDrag(() => selectTableLines(active));
   };
   const armTableDrag = (event: PointerEvent<HTMLDivElement>) => {
     if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || tableDrag.current || !tables?.canResize()) return false;
@@ -739,9 +785,16 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     if (bounds.width === 0 || bounds.height === 0) return;
     const point = clientPointToPage(event.clientX, event.clientY, bounds, zoom, current.pages);
     if (!point) return;
-    const { page, x } = point;
-    let { y } = point;
+    let { page, x, y } = point;
     if (!drag && (x < 0 || x > page.bounds.width || y < 0 || y > page.bounds.height)) return;
+    if (!drag) {
+      const table = tableAt(tableSelects, page.page.pageIndex, x, y);
+      pressedTable.current = table === null ? null : { table, pageIndex: page.page.pageIndex, x, y };
+    } else if (pressedTable.current) {
+      const held = clampToTable(tableSelects, pressedTable.current.table, page.page.pageIndex, x, y, pressedTable.current);
+      page = current.pages.find((candidate) => candidate.page.pageIndex === held.pageIndex) ?? page;
+      ({ x, y } = held);
+    }
     let clickCount = 1;
     let opening = false;
     if (!drag) {
@@ -802,7 +855,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     return result;
   };
   // One drag extension in flight; moves meanwhile keep only the latest point, sent when its ack lands.
-  const dragExtend = useRef<{ inFlight: boolean; active: boolean; next: { event: PointerEvent<HTMLDivElement>; host: HTMLDivElement } | null }>(
+  const dragExtend = useRef<{ inFlight: boolean; active: boolean; next: (() => ReturnType<typeof onPoint>) | null }>(
     { inFlight: false, active: false, next: null });
   const takeQueued = () => {
     const state = dragExtend.current;
@@ -811,33 +864,30 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     holdPointerExtension(binding.admission, null);
     return next;
   };
-  const flushQueued = () => {
-    const next = takeQueued();
-    if (next) onPoint(next.event, true, next.host);
-  };
-  const sendExtend = (event: PointerEvent<HTMLDivElement>, host: HTMLDivElement) => {
+  const flushQueued = () => { takeQueued()?.(); };
+  const sendExtend = (send: () => ReturnType<typeof onPoint>) => {
     const state = dragExtend.current;
     if (state.inFlight) {
-      state.next = { event, host };
+      state.next = send;
       holdPointerExtension(binding.admission, flushQueued);
       return;
     }
-    const result = onPoint(event, true, host);
+    const result = send();
     if (typeof result !== 'object' || result.status !== 'submitted') return;
     state.inFlight = true;
     const settle = () => {
       state.inFlight = false;
       const next = takeQueued();
-      if (next) sendExtend(next.event, next.host);
+      if (next) sendExtend(next);
     };
     void result.ticket.ack.then(settle, settle);
   };
-  const extendDrag = (event: PointerEvent<HTMLDivElement>) => {
+  const extendDrag = (send: () => ReturnType<typeof onPoint>) => {
     if (!dragExtend.current.active) {
       dragExtend.current.active = true;
       onDragSelectionChange?.(true);
     }
-    sendExtend(event, event.currentTarget);
+    sendExtend(send);
   };
   const endDrag = () => {
     flushQueued();
@@ -867,6 +917,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
     if (picture.current?.pointerId === event.pointerId) endPicture();
     if (dragPointer.current !== event.pointerId) return;
     dragPointer.current = null;
+    tableSelect.current = null;
     endDrag();
     if (touchSelection.current) {
       touchSelection.current.style.touchAction = 'manipulation';
@@ -886,7 +937,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
       <div ref={pageImages} data-docx-page-images
         style={{ position: 'relative', width: 0, height: 0, marginRight: layoutZoom ? width * zoom : width, pointerEvents: 'none' }} />
       <PageImagePlane.Provider value={plane}>
-      <div data-docx-pages-host data-table-resize={tableAxis && (tableAxis === 'x' ? 'col' : 'row')} style={{ position: 'relative', width, height, zoom: layoutZoom, transform: `scale(${layoutZoom ? 1 : zoom})`, transformOrigin: 'top left', touchAction: 'manipulation' }}
+      <div data-docx-pages-host data-table-resize={tableAxis && (tableAxis === 'x' ? 'col' : 'row')} data-table-select={tableSelectHover ?? undefined} style={{ position: 'relative', width, height, zoom: layoutZoom, transform: `scale(${layoutZoom ? 1 : zoom})`, transformOrigin: 'top left', touchAction: 'manipulation' }}
         onMouseDown={(event) => {
           if (event.button === 0 && !(event.target as HTMLElement).closest('button, input, select, [data-docx-escape-layer]')) event.preventDefault();
         }}
@@ -914,7 +965,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
             }, TOUCH_LONG_PRESS_MS);
             return;
           }
-          if (!onPoint(event, false)) { picture.current = null; return; }
+          if (!armTableSelect(event) && !onPoint(event, false)) { picture.current = null; return; }
           event.currentTarget.setPointerCapture(event.pointerId);
           dragPointer.current = event.pointerId;
         }}
@@ -926,6 +977,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
           }
           if (event.buttons === 0) {
             const border = tableBorderAt(event);
+            setTableSelectHover(border ? null : tableSelectionAt(event)?.from.target ?? null);
             if (border?.id !== tableHover?.id) setTableHover(border && { id: border.id, axis: border.axis });
           }
           const resizing = resize.current;
@@ -955,7 +1007,11 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
               width: drag.target.rect.width, height: drag.target.rect.height });
             return;
           }
-          if (dragPointer.current === event.pointerId && (event.buttons === 1 || touchSelection.current)) extendDrag(event);
+          if (dragPointer.current === event.pointerId && (event.buttons === 1 || touchSelection.current)) {
+            const host = event.currentTarget;
+            if (tableSelect.current) moveTableSelect(tableSelect.current, event);
+            else extendDrag(() => onPoint(event, true, host));
+          }
         }}
         onPointerUp={(event) => {
           const dragging = tableDrag.current;
@@ -986,7 +1042,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
           }
           releasePointer(event);
         }}
-        onPointerLeave={() => setTableHover(null)}
+        onPointerLeave={() => { setTableHover(null); setTableSelectHover(null); }}
         onPointerCancel={releasePointer}
         onLostPointerCapture={(event) => {
           if (event.target === event.currentTarget) releasePointer(event);
@@ -1004,7 +1060,7 @@ function PeerlessReady({ binding, canvasForPage, zoom, fitToWidth, autoFocus, in
         {picturePreview && <div className="paged-editor__picture-drag-preview" aria-hidden style={{ position: 'absolute', left: picturePreview.x, top: picturePreview.y,
           width: picturePreview.width, height: picturePreview.height, outline: '1px dashed rgb(59, 130, 246)', background: 'rgba(59, 130, 246, 0.12)', pointerEvents: 'none', cursor: 'move' }} />}
         {pictureDropCaret && <div className="paged-editor__picture-drop-caret" aria-hidden style={{ position: 'absolute', left: pictureDropCaret.x, top: pictureDropCaret.y,
-          width: 1, height: pictureDropCaret.height, background: '#2563eb', pointerEvents: 'none', zIndex: 16 }} />}
+          width: pictureDropCaret.width, height: pictureDropCaret.height, background: '#2563eb', pointerEvents: 'none', zIndex: 16 }} />}
         {selected && selectedPage && <div className="canvas-image-selection-overlay" aria-hidden style={{ position: 'absolute',
           left: selectedPage.bounds.x + selected.rect.x, top: selectedPage.bounds.y + selected.rect.y,
           width: selected.rect.width, height: selected.rect.height, outline: '2px solid #2563eb', pointerEvents: 'none', zIndex: 15 }}>
@@ -1179,8 +1235,9 @@ export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, clas
     }
     return geometry;
   }, [options.prepareGeometry, canvasForPage]);
-  const session = usePeerlessEditSession(useMemo(() => ({ ...options, rasterScale, canvasForPage: residentCanvasForPage, prepareGeometry }), [
-    options.source, options.openConnection, options.recovery, prepareGeometry, options.onError, options.onRecoverableError,
+  const session = usePeerlessEditSession(useMemo(() => ({ ...options, rasterScale, canvasForPage: residentCanvasForPage, prepareGeometry,
+    onLeftOut: (typed, more) => { if (typed) retainText(typed); if (more) options.onLeftOut?.(typed, more); } }), [
+    options.source, options.openConnection, options.recovery, prepareGeometry, options.onError, options.onRecoverableError, options.onLeftOut, retainText,
     residentCanvasForPage, rasterScale,
   ]));
   useLayoutEffect(() => {
@@ -1211,7 +1268,7 @@ export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, clas
     const geometry = session.binding.viewStore.getSnapshot().geometry;
     if (geometry) evictCanvases(geometry);
   }, [session, pageWindow, evictCanvases]);
-  useLayoutEffect(() => () => {
+  useDocumentLayoutEffect(() => () => {
     for (const canvas of canvases.current.values()) {
       canvas.remove();
       canvas.width = 0;

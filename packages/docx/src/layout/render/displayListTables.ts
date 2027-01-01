@@ -502,6 +502,8 @@ interface CellGridAccum {
   maxX: number;
   maxY: number;
   exactClip?: GeoRect;
+  /** What all its clips show together from left to right. */
+  sides?: { left: number; right: number };
   /** What all its clips show together, never more than the cell. */
   shown?: { top: number; bottom: number };
   repeatedHeader?: boolean;
@@ -516,9 +518,12 @@ interface TableGridAccum {
   cells: Map<string, CellGridAccum>;
   verticalLines: number[];
   horizontalLines: number[];
+  columnCount?: number;
   /** The width of the widest horizontal line. */
   stroke: number;
   part: string;
+  /** The part of the table on its page that this grid is, each in a text column of its own. */
+  place: number;
   /** Whether several parts of the table, or a table nested in it, share this grid. */
   split: boolean;
 }
@@ -526,6 +531,9 @@ interface TableGridAccum {
 function cellKey(row: number, col: number): string {
   return `${row}:${col}`;
 }
+
+/** The part of its table on the page that `p` belongs to: 0, or a later one in a later text column. */
+const placeOf = (p: DisplayPrimitive): number => (p.table as { place?: number } | undefined)?.place ?? 0;
 
 /** The part of a table `p` belongs to: one that goes on in the next text column has several on a page. */
 function tablePart(p: DisplayPrimitive): string {
@@ -556,7 +564,13 @@ function upsertCellGrid(
     if (exactClip && before && (exactClip.x >= before.x + before.w || before.x >= exactClip.x + exactClip.w)) {
       a.split = true;
     }
-    if (exactClip) existing.exactClip = exactClip;
+    if (exactClip) {
+      const { left, right } = existing.sides ?? { left: Infinity, right: -Infinity };
+      const end = exactClip.x + exactClip.w;
+      existing.sides = exactClip.x < right && end > left
+        ? { left: Math.min(left, exactClip.x), right: Math.max(right, end) } : { left: exactClip.x, right: end };
+      existing.exactClip = exactClip;
+    }
     if (shown) {
       existing.shown = {
         top: Math.min(shown.top, existing.shown?.top ?? shown.top),
@@ -576,6 +590,7 @@ function upsertCellGrid(
       maxX: r.x + r.w,
       maxY: r.y + r.h,
       exactClip: exactClip ?? undefined,
+      sides: exactClip ? { left: exactClip.x, right: exactClip.x + exactClip.w } : undefined,
       shown,
     });
   }
@@ -592,6 +607,7 @@ function deriveTableGridsForPrimitives(
   identities: TableIdentityMap
 ): TableGridAccum[] {
   const accums = new Map<string, TableGridAccum>();
+  const keyOf = (tableKey: string, place: number) => `${place}:${tableKey}`;
 
   for (const p of primitives) {
     if (p.kind === 'line') continue;
@@ -601,7 +617,8 @@ function deriveTableGridsForPrimitives(
     if (!identity) continue;
     const tableKey = identity.tableKey;
     const r = primitiveRect(p);
-    let a = accums.get(tableKey);
+    const place = placeOf(p);
+    let a = accums.get(keyOf(tableKey, place));
     if (!a) {
       a = {
         tableKey,
@@ -612,11 +629,13 @@ function deriveTableGridsForPrimitives(
         cells: new Map(),
         verticalLines: [],
         horizontalLines: [],
+        columnCount: p.table?.columnCount,
         stroke: 0,
         part: tablePart(p),
+        place,
         split: false,
       };
-      accums.set(tableKey, a);
+      accums.set(keyOf(tableKey, place), a);
     }
     if (tablePart(p) !== a.part) a.split = true;
     a.contentMinX = Math.min(a.contentMinX, r.x);
@@ -643,13 +662,16 @@ function deriveTableGridsForPrimitives(
 
     // ownership metadata associates the line exactly; geometric distance is
     // only the pre-contract fallback
-    const owned = ownedLineAccum(p, identities, accums);
+    const tableKey = p.table?.tableId === undefined ? undefined : identities.get(p.table.tableId)?.tableKey;
+    const owned = tableKey === undefined ? undefined : accums.get(keyOf(tableKey, placeOf(p)));
     if (owned) {
       if (tablePart(p) !== owned.part) owned.split = true;
       if (vertical) owned.verticalLines.push(lineMinX);
       else addHorizontalLine(owned, lineMinY, p.strokeWidth);
       continue;
     }
+    // A part that shows only borders has no cells to place, and the lines are not those of another part.
+    if ([...accums.values()].some((a) => a.tableKey === tableKey)) continue;
 
     for (const a of accums.values()) {
       if (vertical) {
@@ -734,6 +756,32 @@ function rowBoundaryMap(table: TableGridAccum): Map<number, number> {
     }
   }
   return map;
+}
+
+type CellColumns = Pick<CellGridAccum, 'row' | 'col' | 'colSpan'>;
+
+/**
+ * Where a cell begins and ends from left to right: between its vertical lines `xs`, counted from the left or, in a
+ * table that runs right to left, from the right. Where a line is missing the count names other cells, which the parts
+ * of the cells that show tell; those parts are the answer then.
+ */
+function cellSides(table: TableGridAccum, xs: number[]): (cell: CellColumns) => (number | undefined)[] {
+  const counted = ({ col, colSpan }: CellColumns) => [xs[col], xs[col + colSpan]];
+  const mirrored = ({ col, colSpan }: CellColumns) => [xs[xs.length - 1 - col - colSpan], xs[xs.length - 1 - col]];
+  const showing = [...table.cells.values()].flatMap((cell) =>
+    cell.sides && cell.sides.right > cell.sides.left ? [{ cell, ...cell.sides }] : []);
+  if (showing.length === 0) return counted;
+  const complete = table.columnCount === undefined || xs.length === table.columnCount + 1;
+  for (const between of complete ? [counted, mirrored] : []) {
+    if (showing.every(({ cell, left, right }) => {
+      const [from, to] = between(cell);
+      return from !== undefined && to !== undefined && from <= left + 0.5 && to >= right - 0.5;
+    })) return between;
+  }
+  return (cell) => {
+    const sides = table.cells.get(cellKey(cell.row, cell.col))?.sides;
+    return sides ? [sides.left, sides.right] : counted(cell);
+  };
 }
 
 function fallbackCellRect(cell: CellGridAccum | undefined): {
@@ -824,12 +872,12 @@ export function deriveDisplayListSelectedCellRects(
       const selected = selectedByTable.get(table.tableKey);
       if (!selected) continue;
       const xs = sortedUnique(table.verticalLines);
+      const sidesOf = cellSides(table, xs);
       const rowYs = rowBoundaryMap(table);
 
       for (const spec of selected) {
         const contentCell = table.cells.get(cellKey(spec.row, spec.col));
-        let x = xs[spec.col];
-        let right = xs[spec.col + spec.colSpan];
+        let [x, right] = sidesOf(spec);
         let y = rowYs.get(spec.row);
         let bottom = rowYs.get(spec.row + spec.rowSpan);
         let exact = true;
@@ -862,6 +910,7 @@ export function deriveDisplayListSelectedCellRects(
           h: Math.max(1, bottom - y),
           exact,
           ...(contentCell?.repeatedHeader ? { repeatedHeader: true } : {}),
+          ...(table.place > 0 ? { place: table.place } : {}),
           region: regionPrims.kind,
           rId: regionPrims.rId,
         });

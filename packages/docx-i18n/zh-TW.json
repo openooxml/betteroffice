@@ -353,7 +353,14 @@
         "left": "左",
         "center": "置中",
         "right": "右"
-      }
+      },
+      "rowHeight": "列高",
+      "heightRules": {
+        "atLeast": "最小高度",
+        "exact": "固定高度"
+      },
+      "allowRowBreak": "允許列跨頁分割",
+      "columnWidth": "欄寬"
     },
     "footnoteProperties": {
       "title": "註腳與章節附註內容",
@@ -599,10 +606,12 @@
     "failedToLoad": "無法開啟此文件",
     "failedToLoadDescription": "檔案可能已損毀，或使用了此編輯器尚無法讀取的功能。",
     "recoveryFailedDescription": "編輯器已停止運作，無法還原您最近的變更。檔案本身並未損毀。",
+    "changesNotRestored": "編輯器已重新啟動。您最近的部分變更無法還原。",
     "failedToLoadDamaged": "檔案已損毀,或不是完整的 Word 文件。",
     "failedToLoadUnsupported": "此文件使用了此編輯器尚無法讀取的內容。",
     "editorUnavailable": "編輯器無法載入",
     "editorUnavailableDescription": "請檢查連線，然後重新載入頁面。",
+    "browserTooOld": "此瀏覽器版本過舊，無法使用編輯器。",
     "reloadPage": "重新載入頁面",
     "unableToParse": "無法剖析文件",
     "somethingWentWrong": "發生錯誤",
@@ -634,6 +643,8 @@
     "deleteRow": "刪除列",
     "deleteColumn": "刪除欄",
     "deleteTable": "刪除表格",
+    "selectRow": "選取列",
+    "selectColumn": "選取欄",
     "selectTable": "選取整個表格",
     "mergeCells": "合併儲存格",
     "splitCell": "分割儲存格",
@@ -654,6 +665,8 @@
       "bottom": "下框線",
       "left": "左框線",
       "right": "右框線",
+      "diagonalDown": "左斜框線",
+      "diagonalUp": "右斜框線",
       "styleAriaLabel": "框線樣式",
       "tooltip": "框線"
     },
@@ -685,6 +698,7 @@
     "toggleNoWrap": "切換不換列",
     "height": "高度",
     "toggleHeaderRow": "切換標題列",
+    "distributeRows": "平均分配列高",
     "distributeColumns": "平均分配欄寬",
     "autoFit": "依內容自動調整",
     "tableProperties": "表格內容…",
@@ -729,6 +743,12 @@
     "resolvedComment": "已解決的註解",
     "comment": "註解"
   },
+  "connection": {
+    "ended": "連線已中斷。",
+    "notShared": "其他人看不到您現在輸入的內容。",
+    "saveCopy": "請先儲存複本。",
+    "connectAgain": "重新連線"
+  },
   "editor": {
     "toggleCommentsSidebar": "切換註解側邊欄",
     "showDocumentOutline": "顯示文件大綱",
@@ -742,9 +762,11 @@
     "linkRemoved": "已移除連結",
     "linkCopied": "已將連結複製到剪貼簿",
     "pasteFailed": "無法完成貼上。未做任何變更。",
+    "tableChangeFailed": "無法完成表格變更。未做任何變更。",
     "cutRefused": "選取範圍包含無法剪下的物件。未做任何變更。",
     "failedToSave": "無法儲存文件。您的變更還在。",
     "documentInput": "文件輸入",
+    "leaveDocument": "若要將焦點移出文件，請按下並放開 Esc 鍵，然後按 Tab 鍵，或同時按 Shift 鍵和 Tab 鍵向後移動。",
     "documentPreview": "文件預覽",
     "closeNote": "關閉附註",
     "recoverableText": "可復原的文件文字",
@@ -830,6 +852,8 @@
     "removeRepeatingItem": "移除項目"
   },
   "commands": {
+    "insertFootnote": "插入註腳",
+    "deleteFootnote": "移除註腳",
     "paragraphStyle": "段落樣式",
     "fontFamily": "字型",
     "imageWrap": "文繞圖",

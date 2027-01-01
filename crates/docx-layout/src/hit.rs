@@ -48,8 +48,9 @@
 //! image, then a run's own box, then `in_typeable_area`.
 
 use crate::display_list::{
-    DisplayBounds, DisplayList, DisplayPage, DocAttrs, HfRegion, ImagePrimitive, NoteRegion,
-    Primitive, ShapePathCommand, ShapePrimitive, TableCellRef, doc_attrs, note_group_id,
+    DisplayBounds, DisplayList, DisplayPage, DocAttrs, GlyphRunPrimitive, HfRegion, ImagePrimitive,
+    NoteRegion, Primitive, ShapePathCommand, ShapePrimitive, TableCellRef, doc_attrs,
+    note_group_id,
 };
 use serde::Serialize;
 use serde_json::{Number, Value};
@@ -99,7 +100,67 @@ fn font_px(font: &str) -> f64 {
     14.666667 // 11pt default
 }
 
-/// a positioned text-bearing primitive flattened to shared hit geometry.
+/// A quarter turn of painted text, as in a table cell with a text direction. In its reading
+/// space x runs along the lines and y across them, for every run turned the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum QuarterTurn {
+    Clockwise,
+    Counterclockwise,
+}
+
+impl QuarterTurn {
+    /// Other angles have no upright boxes and keep the unturned one.
+    fn of(degrees: f64) -> Option<Self> {
+        match degrees.rem_euclid(360.0) {
+            90.0 => Some(Self::Clockwise),
+            270.0 => Some(Self::Counterclockwise),
+            _ => None,
+        }
+    }
+
+    /// The left edge and baseline of a run in reading space. The painters turn a run about the
+    /// middle of its width, a fifth of the font size above the baseline. Runs of one line turn
+    /// about their own middles; rounding gives them exactly the same baseline again.
+    fn origin(self, x: f64, width: f64, baseline: f64, em: f64) -> (f64, f64) {
+        let (cx, cy) = (x + width / 2.0, baseline - em * 0.2);
+        let (along, across) = self.to_reading(cx, cy);
+        let baseline = baseline + (across - cy);
+        (x + (along - cx), (baseline * 1e6).round() / 1e6)
+    }
+
+    fn degrees(self) -> f64 {
+        match self {
+            Self::Clockwise => 90.0,
+            Self::Counterclockwise => -90.0,
+        }
+    }
+
+    fn to_reading(self, x: f64, y: f64) -> (f64, f64) {
+        match self {
+            Self::Clockwise => (y, -x),
+            Self::Counterclockwise => (-y, x),
+        }
+    }
+
+    fn to_page(self, x: f64, y: f64) -> (f64, f64) {
+        match self {
+            Self::Clockwise => (-y, x),
+            Self::Counterclockwise => (y, -x),
+        }
+    }
+
+    /// The upright page box `(left, top, right, bottom)` of a box in reading space. Kept out of
+    /// line: copied into every caller, it and `page_center` more than double what turned text
+    /// adds to the module.
+    #[inline(never)]
+    fn page_box(self, left: f64, top: f64, right: f64, bottom: f64) -> (f64, f64, f64, f64) {
+        let (a, b) = (self.to_page(left, top), self.to_page(right, bottom));
+        (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
+    }
+}
+
+/// a positioned text-bearing primitive flattened to shared hit geometry, in page
+/// coordinates or, for turned text, in the reading space of its turn.
 /// Caret stops are built lazily: most queries walk every text primitive of a
 /// region for range overlap but resolve caret x for only the few that
 /// intersect, and stop construction is the expensive part.
@@ -112,6 +173,7 @@ struct TextHit<'a> {
     bottom: f64,
     doc_start: i64,
     doc_end: i64,
+    turn: Option<QuarterTurn>,
     stops_source: StopsSource<'a>,
     caret_stops: StopsCell<'a>,
 }
@@ -125,14 +187,36 @@ enum StopsCell<'a> {
 
 enum StopsSource<'a> {
     Text(&'a crate::display_list::TextRunPrimitive),
-    Glyphs {
-        text: &'a str,
-        glyphs: &'a [crate::display_list::PlacedGlyph],
-        rtl: bool,
-    },
+    ReorderedField,
+    Glyphs(&'a GlyphRunPrimitive),
 }
 
 impl TextHit<'_> {
+    /// Whether its cell shows nothing of this turned text.
+    fn is_cut_off(&self) -> bool {
+        if self.turn.is_none() || self.width <= 0.0 {
+            return false;
+        }
+        let (left, top, right, bottom) = self.page_box();
+        left >= right || top >= bottom
+    }
+
+    /// The page point in the space of this hit's box.
+    fn reading_point(&self, x: f64, y: f64) -> (f64, f64) {
+        self.turn.map_or((x, y), |turn| turn.to_reading(x, y))
+    }
+
+    /// The painted box `(left, top, right, bottom)` in page coordinates. Turned text runs down
+    /// the page, so what its cell cuts off would lie over the text around the table.
+    fn page_box(&self) -> (f64, f64, f64, f64) {
+        let right = self.x + self.width;
+        let Some(turn) = self.turn else {
+            return (self.x, self.top, right, self.bottom);
+        };
+        let page_box = turn.page_box(self.x, self.top, right, self.bottom);
+        cell_clip(self.attrs).map_or(page_box, |clip| clip.cut(page_box))
+    }
+
     fn stops(&self) -> &RunCaretStops {
         let cell = match &self.caret_stops {
             StopsCell::Own(cell) => cell,
@@ -141,8 +225,32 @@ impl TextHit<'_> {
         cell.get_or_init(|| {
             #[cfg(test)]
             CARET_STOPS_BUILD_COUNT.with(|count| count.set(count.get() + 1));
+            let turned = |stops: &mut Vec<CaretStop>| {
+                if self.turn.is_some() {
+                    let left = match self.stops_source {
+                        StopsSource::Text(run) => run.x.as_f64().unwrap_or(0.0),
+                        StopsSource::Glyphs(run) => left_edge(&run.glyphs),
+                        StopsSource::ReorderedField => self.x,
+                    };
+                    stops.iter_mut().for_each(|stop| stop.x += self.x - left);
+                }
+            };
             let stops = match self.stops_source {
+                StopsSource::ReorderedField => {
+                    let rtl = self.attrs.bidi_level.is_some_and(ooxml_text::level_is_rtl);
+                    edge_stops(
+                        self.x,
+                        self.x + self.width,
+                        rtl,
+                        self.doc_start,
+                        self.doc_end,
+                    )
+                }
                 StopsSource::Text(run) => canvas_caret_stops(run, self.doc_start, self.doc_end)
+                    .map(|mut stops| {
+                        turned(&mut stops);
+                        stops
+                    })
                     .unwrap_or_else(|| {
                         text_caret_stops(
                             &run.text,
@@ -153,11 +261,18 @@ impl TextHit<'_> {
                             self.doc_end,
                         )
                     }),
-                StopsSource::Glyphs { text, glyphs, rtl } => {
-                    let stops = glyph_caret_stops(text, glyphs, rtl, self.doc_start, self.doc_end);
+                StopsSource::Glyphs(run) => {
+                    let rtl = is_rtl(&run.attrs, run.rtl);
+                    let mut stops = glyph_caret_stops(
+                        &run.text,
+                        &run.glyphs,
+                        rtl,
+                        self.doc_start,
+                        self.doc_end,
+                    );
                     if stops.is_empty() {
                         text_caret_stops(
-                            text,
+                            &run.text,
                             self.x,
                             self.width,
                             rtl,
@@ -165,6 +280,7 @@ impl TextHit<'_> {
                             self.doc_end,
                         )
                     } else {
+                        turned(&mut stops);
                         stops
                     }
                 }
@@ -308,6 +424,19 @@ fn canvas_caret_stops(
     Some(stops)
 }
 
+fn edge_stops(left: f64, right: f64, rtl: bool, doc_start: i64, doc_end: i64) -> Vec<CaretStop> {
+    vec![
+        CaretStop {
+            x: left,
+            position: if rtl { doc_end } else { doc_start },
+        },
+        CaretStop {
+            x: right,
+            position: if rtl { doc_start } else { doc_end },
+        },
+    ]
+}
+
 /// Caret stops taken from shaped cluster bounds, so reordered clusters land on
 /// real boundaries rather than an even split across the run. Inside one Latin,
 /// Greek or Cyrillic cluster of several graphemes, such as an "ffi" ligature,
@@ -348,21 +477,7 @@ fn glyph_caret_stops(
             .iter()
             .map(|(_, _, right)| *right)
             .fold(f64::NEG_INFINITY, f64::max);
-        let (left_position, right_position) = if rtl {
-            (doc_end, doc_start)
-        } else {
-            (doc_start, doc_end)
-        };
-        return vec![
-            CaretStop {
-                x: left,
-                position: left_position,
-            },
-            CaretStop {
-                x: right,
-                position: right_position,
-            },
-        ];
+        return edge_stops(left, right, rtl, doc_start, doc_end);
     }
     let one_position_per_unit = doc_end - doc_start == utf16_len;
     let mut stops = Vec::with_capacity(clusters.len() * 2);
@@ -428,7 +543,19 @@ fn text_doc_range(primitive: &Primitive) -> Option<(i64, i64)> {
     }
 }
 
-fn text_hit(primitive: &Primitive) -> Option<TextHit<'_>> {
+fn quarter_turn(rotation: Option<&Number>) -> Option<QuarterTurn> {
+    QuarterTurn::of(rotation?.as_f64()?)
+}
+
+fn left_edge(glyphs: &[crate::display_list::PlacedGlyph]) -> f64 {
+    glyphs.iter().map(|gl| gl.x).fold(f64::INFINITY, f64::min)
+}
+
+/// The hit of an enumerated primitive of `prims`; the pieces of a reordered field answer as one.
+fn text_hit<'a>(
+    prims: &'a [Primitive],
+    (index, primitive): (usize, &'a Primitive),
+) -> Option<TextHit<'a>> {
     match primitive {
         Primitive::Text(t) => {
             let (Some(ds), Some(de)) = (t.attrs.doc_start, t.attrs.doc_end) else {
@@ -440,6 +567,11 @@ fn text_hit(primitive: &Primitive) -> Option<TextHit<'_>> {
             let baseline = t.baseline_y.as_f64().unwrap_or(0.0);
             let x = t.x.as_f64().unwrap_or(0.0);
             let width = t.width.as_f64().unwrap_or(0.0);
+            let turn = quarter_turn(t.rotation_deg.as_ref());
+            let (x, baseline) = match turn {
+                Some(turn) => turn.origin(x, width, baseline, fp),
+                None => (x, baseline),
+            };
             Some(TextHit {
                 attrs: &t.attrs,
                 x,
@@ -449,57 +581,118 @@ fn text_hit(primitive: &Primitive) -> Option<TextHit<'_>> {
                 bottom: baseline + fp * 0.25,
                 doc_start: ds,
                 doc_end: de,
+                turn,
                 stops_source: StopsSource::Text(t),
                 caret_stops: StopsCell::Own(std::cell::OnceCell::new()),
             })
         }
-        Primitive::GlyphRun(g) => {
-            let (Some(ds), Some(de)) = (g.attrs.doc_start, g.attrs.doc_end) else {
-                return None;
-            };
-            if g.glyphs.is_empty() {
-                return None;
-            }
-            #[cfg(test)]
-            TEXT_HIT_BUILD_COUNT.with(|count| count.set(count.get() + 1));
-            let fp = g.size;
-            // Bounds use glyph positions and advances; marks sit above the base baseline.
-            let baseline = g
-                .glyphs
-                .iter()
-                .map(|gl| gl.y)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let min_x = g.glyphs.iter().map(|gl| gl.x).fold(f64::INFINITY, f64::min);
-            let right = g
-                .glyphs
-                .iter()
-                .map(|gl| gl.x + gl.advance)
-                .fold(f64::NEG_INFINITY, f64::max);
-            let width = (right - min_x).max(0.0);
-            let rtl = is_rtl(&g.attrs, g.rtl);
-            Some(TextHit {
-                attrs: &g.attrs,
-                x: min_x,
-                width,
-                baseline,
-                top: baseline - fp,
-                bottom: baseline + fp * 0.25,
-                doc_start: ds,
-                doc_end: de,
-                stops_source: StopsSource::Glyphs {
-                    text: &g.text,
-                    glyphs: &g.glyphs,
-                    rtl,
-                },
-                caret_stops: StopsCell::Own(std::cell::OnceCell::new()),
-            })
+        Primitive::GlyphRun(run) if run.attrs.bidi_level.is_some() && run.attrs.field.is_some() => {
+            field_hit(prims, index, run)
         }
+        Primitive::GlyphRun(run) => glyph_hit(run),
         _ => None,
     }
 }
 
+#[inline]
+fn glyph_hit(g: &GlyphRunPrimitive) -> Option<TextHit<'_>> {
+    let (Some(ds), Some(de)) = (g.attrs.doc_start, g.attrs.doc_end) else {
+        return None;
+    };
+    if g.glyphs.is_empty() {
+        return None;
+    }
+    #[cfg(test)]
+    TEXT_HIT_BUILD_COUNT.with(|count| count.set(count.get() + 1));
+    let fp = g.size;
+    // Bounds use glyph positions and advances; marks sit above the base baseline.
+    // Plain comparisons take fewer instructions per glyph than `f64::max` and `f64::min`.
+    let (mut baseline, mut min_x, mut right) =
+        (f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for glyph in &g.glyphs {
+        let end = glyph.x + glyph.advance;
+        baseline = if glyph.y > baseline {
+            glyph.y
+        } else {
+            baseline
+        };
+        min_x = if glyph.x < min_x { glyph.x } else { min_x };
+        right = if end > right { end } else { right };
+    }
+    let width = (right - min_x).max(0.0);
+    let turn = quarter_turn(g.rotation_deg.as_ref());
+    let (x, baseline) = match turn {
+        Some(turn) => turn.origin(min_x, width, g.glyphs[0].y, fp),
+        None => (min_x, baseline),
+    };
+    Some(TextHit {
+        attrs: &g.attrs,
+        x,
+        width,
+        baseline,
+        top: baseline - fp,
+        bottom: baseline + fp * 0.25,
+        doc_start: ds,
+        doc_end: de,
+        turn,
+        stops_source: StopsSource::Glyphs(g),
+        caret_stops: StopsCell::Own(std::cell::OnceCell::new()),
+    })
+}
+
+// Only directionally split pieces share the field's whole range.
+fn same_field(attrs: &DocAttrs, primitive: &Primitive) -> bool {
+    matches!(primitive, Primitive::GlyphRun(piece) if piece.attrs.field.is_some()
+        && piece.attrs.bidi_level == attrs.bidi_level
+        && piece.attrs.doc_start == attrs.doc_start
+        && piece.attrs.doc_end == attrs.doc_end)
+}
+
+#[cold]
+#[inline(never)]
+fn field_hit<'a>(
+    prims: &'a [Primitive],
+    index: usize,
+    run: &'a GlyphRunPrimitive,
+) -> Option<TextHit<'a>> {
+    let mut hit = glyph_hit(run)?;
+    let in_field = |p: &&Primitive| same_field(&run.attrs, p);
+    let mut reordered = run.field_level_override().is_some();
+    for previous in prims[..index].iter().rev().take_while(in_field) {
+        if matches!(previous, Primitive::GlyphRun(piece) if !piece.glyphs.is_empty()) {
+            return None;
+        }
+        reordered = true;
+    }
+    let scale = run
+        .horizontal_scale
+        .as_ref()
+        .and_then(Number::as_f64)
+        .unwrap_or(100.0)
+        / 100.0;
+    let mut right = hit.x + hit.width * scale;
+    for next in prims[index + 1..].iter().take_while(in_field) {
+        reordered = true;
+        if let Primitive::GlyphRun(piece) = next
+            && let Some(piece) = glyph_hit(piece)
+        {
+            right = right.max(piece.x + piece.width * scale);
+            hit.x = hit.x.min(piece.x);
+        }
+    }
+    if reordered {
+        hit.stops_source = StopsSource::ReorderedField;
+        hit.width = right - hit.x;
+    }
+    Some(hit)
+}
+
 fn text_hits(prims: &[Primitive]) -> Vec<TextHit<'_>> {
-    prims.iter().filter_map(text_hit).collect()
+    prims
+        .iter()
+        .enumerate()
+        .filter_map(|item| text_hit(prims, item))
+        .collect()
 }
 
 fn position_in_run(hit: &TextHit<'_>, x: f64) -> i64 {
@@ -549,6 +742,19 @@ fn position_and_distance(hit: &TextHit<'_>, x: f64) -> (f64, i64) {
     }
 }
 
+/// How far `x` lies left or right of the painted box on the page.
+fn distance_beside(hit: &TextHit<'_>, x: f64) -> f64 {
+    let (left, _, right, _) = hit.page_box();
+    if x < left {
+        left - x
+    } else if x > right {
+        x - right
+    } else {
+        0.0
+    }
+}
+
+/// `x` is along the line, in the space of the hits.
 fn position_for_hits<'hit, 'data>(
     hits: impl IntoIterator<Item = &'hit TextHit<'data>>,
     x: f64,
@@ -629,14 +835,48 @@ impl VisualLine<'_> {
         (top + bottom) / 2.0
     }
 
-    fn position_at_x(&self, x: f64) -> i64 {
-        position_for_hits(&self.hits, x).expect("a visual line has at least one hit")
+    /// The page point in the space of this line's boxes.
+    fn reading_point(&self, x: f64, y: f64) -> (f64, f64) {
+        self.hits
+            .first()
+            .map_or((x, y), |hit| hit.reading_point(x, y))
     }
 
+    /// Where the line stands among the lines of the page. The lines of a turned cell all
+    /// stand at the middle of the cell and follow each other by [`Self::center`].
+    #[inline(never)]
+    fn page_center(&self) -> f64 {
+        let Some(hit) = self.hits.first().filter(|hit| hit.turn.is_some()) else {
+            return self.center();
+        };
+        if let Some(clip) = cell_clip(hit.attrs) {
+            return clip.top + clip.height / 2.0;
+        }
+        let (_, top, _, bottom) = hit.page_box();
+        (top + bottom) / 2.0
+    }
+
+    /// The position nearest to a page point, along the line.
+    fn position_at(&self, x: f64, y: f64) -> i64 {
+        position_for_hits(&self.hits, self.reading_point(x, y).0)
+            .expect("a visual line has at least one hit")
+    }
+
+    /// The last place of the line in front of `position`.
+    fn place_before(&self, position: i64) -> Option<i64> {
+        let places = self.hits.iter().flat_map(|hit| {
+            let stops = hit.stops();
+            let shift = hit.doc_start - stops.doc_start;
+            stops.stops.iter().map(move |stop| stop.position + shift)
+        });
+        places.filter(|place| *place < position).max()
+    }
+
+    /// The horizontal distance on the page.
     fn distance_at_x(&self, x: f64) -> f64 {
         self.hits
             .iter()
-            .map(|hit| position_and_distance(hit, x).0)
+            .map(|hit| distance_beside(hit, x))
             .fold(f64::INFINITY, f64::min)
     }
 
@@ -645,6 +885,14 @@ impl VisualLine<'_> {
             .iter()
             .map(|hit| hit.x)
             .fold(f64::INFINITY, f64::min)
+    }
+
+    fn is_turned(&self) -> bool {
+        self.hits.first().is_some_and(|hit| hit.turn.is_some())
+    }
+
+    fn cell_clip(&self) -> Option<CellClip> {
+        cell_clip(self.hits.first()?.attrs)
     }
 
     fn table_cell(&self) -> Option<(&str, &TableCellRef)> {
@@ -712,7 +960,12 @@ fn visual_lines(dl: &DisplayList, page_range: Range<usize>) -> Vec<VisualLine<'_
         let mut keyed_lines: HashMap<LineKey<'_>, usize> = HashMap::new();
         let mut unkeyed_lines: Vec<usize> = Vec::new();
         for hit in text_hits(&page.primitives) {
-            let center_x = hit.x + hit.width / 2.0;
+            let center_x = if hit.turn.is_some() {
+                let (left, _, right, _) = hit.page_box();
+                (left + right) / 2.0
+            } else {
+                hit.x + hit.width / 2.0
+            };
             let column_index = page
                 .column_bounds
                 .iter()
@@ -751,8 +1004,9 @@ fn visual_lines(dl: &DisplayList, page_range: Range<usize>) -> Vec<VisualLine<'_
         left.page_index
             .cmp(&right.page_index)
             .then(left.column_index.cmp(&right.column_index))
-            .then(left.center().total_cmp(&right.center()))
-            .then(left.left().total_cmp(&right.left()))
+            .then_with(|| left.page_center().total_cmp(&right.page_center()))
+            .then_with(|| left.center().total_cmp(&right.center()))
+            .then_with(|| left.left().total_cmp(&right.left()))
     });
     lines
 }
@@ -767,26 +1021,63 @@ fn cells_share_row(left: &TableCellRef, right: &TableCellRef) -> bool {
     left.row < right_end && right.row < left_end
 }
 
+fn holds_row(cell: &TableCellRef, row: u64) -> bool {
+    cell.row <= row && row <= last_row(cell)
+}
+
+fn last_row(cell: &TableCellRef) -> u64 {
+    cell.row.saturating_add(cell.row_span.saturating_sub(1))
+}
+
 fn table_row_target(
     lines: &[VisualLine<'_>],
     table_id: &str,
     row: u64,
     direction: VerticalDirection,
     goal_x: f64,
+    from: Option<&TableCellRef>,
 ) -> Option<usize> {
-    let candidates: Vec<usize> = lines
+    let lines_in = |holds: &dyn Fn(&TableCellRef) -> bool| -> Vec<usize> {
+        let cells = lines.iter().enumerate().filter_map(|(index, line)| {
+            let (candidate_table, cell) = line.table_cell()?;
+            (candidate_table == table_id && holds(cell)).then_some(index)
+        });
+        cells.collect()
+    };
+    let is_turned = |index: &usize| lines[*index].is_turned();
+    // A turned line is a narrow band in its cell, so its row is measured by the cells, also by
+    // merged ones that began in a row before.
+    let turned = lines_in(&|cell| cell.row <= row && row <= last_row(cell))
         .iter()
-        .enumerate()
-        .filter_map(|(index, line)| {
-            line.table_cell()
-                .filter(|(candidate_table, cell)| *candidate_table == table_id && cell.row == row)
-                .map(|_| index)
-        })
-        .collect();
+        .any(is_turned);
+    let candidates = lines_in(&|cell| {
+        if !turned {
+            return cell.row == row;
+        }
+        let beside = from.is_some_and(|from| cells_share_row(from, cell));
+        cell.row <= row && row <= last_row(cell) && !beside
+    });
+    let text_distance = |index: usize| lines[index].distance_at_x(goal_x);
+    let distance = |index: usize| match lines[index].cell_clip().filter(|_| turned) {
+        Some(clip) => (clip.left - goal_x)
+            .max(goal_x - clip.left - clip.width)
+            .max(0.0),
+        None => text_distance(index),
+    };
+    // On the border of two cells the caret stays in its column. Coming from outside the table, the
+    // nearer text decides.
+    let leaves_column = |index: usize| {
+        let cell = lines[index].table_cell().map(|(_, cell)| cell);
+        turned
+            && from.zip(cell).is_some_and(|(from, cell)| {
+                from.col < cell.col || from.col >= cell.col.saturating_add(cell.col_span)
+            })
+    };
     let seed = candidates.iter().copied().min_by(|left, right| {
-        lines[*left]
-            .distance_at_x(goal_x)
-            .total_cmp(&lines[*right].distance_at_x(goal_x))
+        distance(*left)
+            .total_cmp(&distance(*right))
+            .then_with(|| leaves_column(*left).cmp(&leaves_column(*right)))
+            .then_with(|| text_distance(*left).total_cmp(&text_distance(*right)))
     })?;
     let (_, selected_cell) = lines[seed].table_cell()?;
     candidates
@@ -809,6 +1100,19 @@ fn adjacent_visual_line(
     goal_x: f64,
 ) -> Option<usize> {
     let current_table = lines[current].table_cell();
+    // A turned cell stands at its middle, which can come before or after the text of its row. So
+    // going up, a merged cell is entered by its last row when turned text stands there.
+    let entered_row = |index: usize, cell: &TableCellRef| {
+        let table = lines[index].table_cell().map(|(table, _)| table);
+        let turned = |line: &VisualLine<'_>| {
+            let there = line.table_cell().filter(|(other, _)| Some(*other) == table);
+            line.is_turned() && there.is_some_and(|(_, other)| holds_row(other, last_row(cell)))
+        };
+        match direction {
+            VerticalDirection::Up if lines.iter().any(turned) => last_row(cell),
+            _ => cell.row,
+        }
+    };
     let mut candidate = current;
     loop {
         candidate = match direction {
@@ -828,13 +1132,40 @@ fn adjacent_visual_line(
                 if cells_share_row(current_cell, candidate_cell) {
                     continue;
                 }
-                return table_row_target(lines, current_id, candidate_cell.row, direction, goal_x);
+                return table_row_target(
+                    lines,
+                    current_id,
+                    entered_row(candidate, candidate_cell),
+                    direction,
+                    goal_x,
+                    Some(current_cell),
+                );
             }
             (None, Some((table_id, cell))) => {
-                return table_row_target(lines, table_id, cell.row, direction, goal_x);
+                let row = entered_row(candidate, cell);
+                return table_row_target(lines, table_id, row, direction, goal_x, None);
             }
             _ => return Some(candidate),
         }
+    }
+}
+
+/// Where the caret goes in the line at `index`. The end of a turned line that goes on in another
+/// one is the start of that one, and the caret would stand there.
+fn place_in(lines: &[VisualLine<'_>], index: usize, x: f64, y: f64) -> i64 {
+    let line = &lines[index];
+    let place = line.position_at(x, y);
+    let goes_on = || {
+        let others = lines
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index);
+        let mut hits = others.flat_map(|(_, other)| &other.hits);
+        line.hits.iter().all(|hit| hit.doc_end <= place) && hits.any(|hit| hit.doc_start == place)
+    };
+    match line.is_turned() && goes_on() {
+        true => line.place_before(place).unwrap_or(place),
+        false => place,
     }
 }
 
@@ -878,24 +1209,28 @@ pub fn vertical_move(
     goal_x: Option<f64>,
 ) -> Option<VerticalMove> {
     let caret = caret_rect(dl, position)?;
-    let goal_x = goal_x.filter(|x| x.is_finite()).unwrap_or(caret.x);
+    let (caret_x, caret_y) = match caret.width {
+        Some(width) => (caret.x + width / 2.0, caret.y),
+        None => (caret.x, caret.y + caret.height / 2.0),
+    };
+    let goal_x = goal_x.filter(|x| x.is_finite()).unwrap_or(caret_x);
     let first_page = caret.page_index.saturating_sub(1);
     let last_page = caret.page_index.saturating_add(2).min(dl.pages.len());
     let lines = visual_lines(dl, first_page..last_page);
-    let caret_center = caret.y + caret.height / 2.0;
     let current = lines
         .iter()
         .enumerate()
         .filter(|(_, line)| line.page_index == caret.page_index && line.contains_position(position))
         .min_by(|(_, left), (_, right)| {
-            (left.center() - caret_center)
-                .abs()
-                .total_cmp(&(right.center() - caret_center).abs())
+            let distance = |line: &VisualLine<'_>| {
+                (line.center() - line.reading_point(caret_x, caret_y).1).abs()
+            };
+            distance(left).total_cmp(&distance(right))
         })
         .map(|(index, _)| index)?;
     let target = adjacent_visual_line(&lines, current, direction, goal_x);
     Some(VerticalMove {
-        position: target.map_or(position, |index| lines[index].position_at_x(goal_x)),
+        position: target.map_or(position, |index| place_in(&lines, index, goal_x, caret_y)),
         goal_x,
     })
 }
@@ -1073,6 +1408,13 @@ impl CellClip {
     fn contains(&self, x: f64, y: f64) -> bool {
         self.left <= x && x < self.left + self.width && self.top <= y && y < self.top + self.height
     }
+
+    /// The part of a box `(left, top, right, bottom)` inside, empty at the edge for one outside.
+    fn cut(&self, (left, top, right, bottom): (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+        let across = |x: f64| x.min(self.left + self.width).max(self.left);
+        let down = |y: f64| y.min(self.top + self.height).max(self.top);
+        (across(left), down(top), across(right), down(bottom))
+    }
 }
 
 fn cell_clip(attrs: &DocAttrs) -> Option<CellClip> {
@@ -1184,7 +1526,7 @@ fn resolve_point_in<'a>(
     let image_target = over_selectable_image(prims, candidates.clone(), x, y);
     let mut hits: Vec<_> = candidates
         .clone()
-        .filter_map(|(_, p)| text_hit(p))
+        .filter_map(|item| text_hit(prims, item))
         .collect();
     // What the point earns once no run claims it. An area with no positionable
     // text is not typeable whatever it encloses: such a click is answered with
@@ -1203,16 +1545,19 @@ fn resolve_point_in<'a>(
         if h.width <= 0.0 {
             continue;
         }
+        let (along, across) = h.reading_point(x, y);
         // Inside a cell, neither overflowing glyphs nor pointer tolerance can extend a
-        // direct hit from another one. Floating text has no cell clip.
-        if x >= h.x
-            && x <= h.x + h.width
-            && y >= h.top - BAND_SLACK
-            && y <= h.bottom + BAND_SLACK
-            && (!in_cell || cell_clip(h.attrs).is_none_or(|clip| clip.contains(x, y)))
+        // direct hit from another one. Floating text has no cell clip. Turned text overflows
+        // onto the lines above or below the table, so it ends at its cell for every point.
+        if along >= h.x
+            && along <= h.x + h.width
+            && across >= h.top - BAND_SLACK
+            && across <= h.bottom + BAND_SLACK
+            && (!in_cell && h.turn.is_none()
+                || cell_clip(h.attrs).is_none_or(|clip| clip.contains(x, y)))
         {
             return PointResolution {
-                pos: Some(position_in_run(h, x)),
+                pos: Some(position_in_run(h, along)),
                 target: if image_target {
                     HoverTarget::Image
                 } else {
@@ -1268,6 +1613,8 @@ fn resolve_point_in<'a>(
             !table.is_some_and(|table| parents.contains(&table.table_id.as_str()))
         });
         drop_tables_behind(&mut hits, prims);
+    } else if hits.iter().any(|hit| !hit.is_cut_off()) {
+        hits.retain(|hit| !hit.is_cut_off());
     }
 
     if hits.is_empty() {
@@ -1278,11 +1625,19 @@ fn resolve_point_in<'a>(
         };
     }
 
-    // 3. nearest line by vertical center distance (blank-line markers included)
+    // 3. nearest line by center distance (blank-line markers included): across the lines
+    // inside a cell, but down the page around it, where turned text is one upright box
+    let center_distance = |h: &TextHit<'_>| {
+        if in_cell || h.turn.is_none() {
+            (h.reading_point(x, y).1 - (h.top + h.bottom) / 2.0).abs()
+        } else {
+            let (_, top, _, bottom) = h.page_box();
+            (y - (top + bottom) / 2.0).abs()
+        }
+    };
     let mut best_center = f64::INFINITY;
     for h in &hits {
-        let center = (h.top + h.bottom) / 2.0;
-        let d = (y - center).abs();
+        let d = center_distance(h);
         if d < best_center {
             best_center = d;
         }
@@ -1290,16 +1645,26 @@ fn resolve_point_in<'a>(
     // collect the hits on that nearest band (same center within epsilon)
     let mut line: Vec<&TextHit> = Vec::new();
     for h in &hits {
-        let center = (h.top + h.bottom) / 2.0;
-        if ((y - center).abs() - best_center).abs() < 0.5 {
+        if (center_distance(h) - best_center).abs() < 0.5 {
             line.push(h);
         }
     }
 
     // 4. nearest primitive on the line; inside -> interpolate, outside -> snap
     // to the closer edge's position
+    let nearest = line
+        .first()
+        .filter(|first| in_cell || first.turn.is_none())
+        .filter(|first| line.iter().all(|h| h.turn == first.turn))
+        .map(|first| first.reading_point(x, y).0);
     PointResolution {
-        pos: position_for_hits(line.iter().copied(), x),
+        pos: match nearest {
+            Some(along) => position_for_hits(line, along),
+            None => line
+                .into_iter()
+                .min_by(|a, b| distance_beside(a, x).total_cmp(&distance_beside(b, x)))
+                .map(|h| position_and_distance(h, h.reading_point(x, y).0).1),
+        },
         target,
         direct: false,
     }
@@ -1460,8 +1825,9 @@ fn text_box_distance_squared(prims: &[Primitive], x: f64, y: f64) -> f64 {
     text_hits(prims)
         .iter()
         .map(|hit| {
-            let dx = (hit.x - x).max(x - (hit.x + hit.width)).max(0.0);
-            let dy = (hit.top - y).max(y - hit.bottom).max(0.0);
+            let (left, top, right, bottom) = hit.page_box();
+            let dx = (left - x).max(x - right).max(0.0);
+            let dy = (top - y).max(y - bottom).max(0.0);
             dx * dx + dy * dy
         })
         .fold(f64::INFINITY, f64::min)
@@ -1469,7 +1835,9 @@ fn text_box_distance_squared(prims: &[Primitive], x: f64, y: f64) -> f64 {
 
 /// Whether `primitive` carries a document position and paints its hit box at
 /// the point, inside its clip as the canvas and raster painters draw it.
-fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y: f64) -> bool {
+fn painted_body_hit_at(prims: &[Primitive], index: usize, x: f64, y: f64) -> bool {
+    let primitive = &prims[index];
+    let preceding = &prims[..index];
     if let Primitive::Shape(shape) = primitive
         && is_connector(shape)
     {
@@ -1502,8 +1870,18 @@ fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y
     }
     let paints = match primitive {
         Primitive::Text(text) => !js_blank(&text.text) && !text_fill_none(attrs),
-        Primitive::GlyphRun(run) => {
-            !run.glyphs.is_empty() && !js_blank(&run.text) && !text_fill_none(attrs)
+        Primitive::GlyphRun(_) => {
+            let ink = |p: &Primitive| {
+                matches!(p, Primitive::GlyphRun(run)
+                if !run.glyphs.is_empty() && !js_blank(&run.text) && !text_fill_none(&run.attrs))
+            };
+            ink(primitive)
+                || (attrs.field.is_some()
+                    && attrs.bidi_level.is_some()
+                    && prims[index + 1..]
+                        .iter()
+                        .take_while(|p| same_field(attrs, p))
+                        .any(ink))
         }
         Primitive::Shape(shape) => shape_fill_paints(shape),
         _ => true,
@@ -1525,7 +1903,7 @@ fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y
             return false;
         }
     }
-    if let Some(hit) = text_hit(primitive) {
+    if let Some(hit) = text_hit(prims, (index, primitive)) {
         let (paint_clip, rotation, scale) = match primitive {
             Primitive::Text(text) => (
                 text.paint_clip.as_ref(),
@@ -1541,9 +1919,10 @@ fn painted_body_hit_at(primitive: &Primitive, preceding: &[Primitive], x: f64, y
         };
         // A turned or compressed run paints outside or short of its box.
         if rotation.and_then(Number::as_f64).unwrap_or(0.0) % 360.0 != 0.0
-            || scale
-                .and_then(Number::as_f64)
-                .is_some_and(|scale| scale < 100.0)
+            || (!matches!(hit.stops_source, StopsSource::ReorderedField)
+                && scale
+                    .and_then(Number::as_f64)
+                    .is_some_and(|scale| scale < 100.0))
         {
             return false;
         }
@@ -1771,9 +2150,7 @@ pub fn hit_test_regions(dl: &DisplayList, page_index: usize, x: f64, y: f64) -> 
                 .primitives
                 .iter()
                 .enumerate()
-                .filter(|(index, primitive)| {
-                    painted_body_hit_at(primitive, &page.primitives[..*index], x, y)
-                })
+                .filter(|(index, _)| painted_body_hit_at(&page.primitives, *index, x, y))
                 .collect();
             let body = resolve_point_in(&page.primitives, painted.into_iter(), false, x, y);
             if body.direct {
@@ -1830,6 +2207,50 @@ pub struct RangeRect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    /// The quarter turn of the text in degrees, 90 or -90. Internal.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_deg: Option<f64>,
+}
+
+/// The rect of a text hit in the space of its box: a page rect only for upright text.
+struct LineRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    turn: Option<QuarterTurn>,
+}
+
+impl LineRect {
+    fn on_page(self, page_index: usize) -> RangeRect {
+        let Self {
+            x,
+            y,
+            width,
+            height,
+            turn,
+        } = self;
+        let Some(turn) = turn else {
+            return RangeRect {
+                page_index,
+                x,
+                y,
+                width,
+                height,
+                rotation_deg: None,
+            };
+        };
+        let (left, top, right, bottom) = turn.page_box(x, y, x + width, y + height);
+        RangeRect {
+            page_index,
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+            rotation_deg: Some(turn.degrees()),
+        }
+    }
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -1839,6 +2260,35 @@ pub struct CaretRect {
     pub x: f64,
     pub y: f64,
     pub height: f64,
+    /// Set for a caret that lies across turned text: its length along x. `height` is then
+    /// only a short upright stand-in for readers without this field. Internal.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+}
+
+impl CaretRect {
+    fn at(hit: &TextHit<'_>, page_index: usize, position: i64) -> Self {
+        let x = x_at_position(hit, position);
+        let length = hit.bottom - hit.top;
+        let Some(turn) = hit.turn else {
+            return Self {
+                page_index,
+                x,
+                y: hit.top,
+                height: length,
+                width: None,
+            };
+        };
+        let (left, y, _, _) = turn.page_box(x, hit.top, x, hit.bottom);
+        Self {
+            page_index,
+            x: left,
+            y,
+            height: length / 2.0,
+            width: Some(length),
+        }
+    }
 }
 
 /// append the highlight rects covering `[from, to)` over ONE primitive list (a
@@ -1856,11 +2306,10 @@ fn collect_range_rects(
 ) {
     #[cfg(test)]
     RANGE_RECT_PAGE_VISITS.with(|visits| visits.borrow_mut().push(page_index));
-    let pending: Vec<(RectOwner<'_>, RangeRect)> = text_hits(prims)
-        .iter()
-        .filter_map(|hit| hit_rect(hit, page_index, from, to))
-        .collect();
-    merge_line_rects(pending, out);
+    let hits = text_hits(prims);
+    let mut pending = Vec::with_capacity(hits.len());
+    pending.extend(hits.iter().filter_map(|hit| hit_rect(hit, from, to)));
+    merge_line_rects(pending, page_index, out);
     out.extend(
         prims
             .iter()
@@ -1872,23 +2321,18 @@ fn collect_range_rects(
 
 /// The rect one text hit contributes to the range `[from, to)`: a proportional sub-span over
 /// the line band, or a thin sliver for a blank-line marker inside it.
-fn hit_rect<'a>(
-    h: &TextHit<'a>,
-    page_index: usize,
-    from: i64,
-    to: i64,
-) -> Option<(RectOwner<'a>, RangeRect)> {
+fn hit_rect<'a>(h: &TextHit<'a>, from: i64, to: i64) -> Option<(RectOwner<'a>, LineRect)> {
     // blank-line marker: zero-length span selects as a thin sliver
     if h.doc_start == h.doc_end {
         return (h.doc_start >= from && h.doc_start < to).then(|| {
             (
                 rect_owner(h),
-                RangeRect {
-                    page_index,
+                LineRect {
                     x: h.x,
                     y: h.top,
                     width: BLANK_LINE_SELECTION_WIDTH,
                     height: h.bottom - h.top,
+                    turn: h.turn,
                 },
             )
         });
@@ -1902,13 +2346,13 @@ fn hit_rect<'a>(
     let x1 = x_at_position(h, end);
     Some((
         rect_owner(h),
-        RangeRect {
-            page_index,
+        LineRect {
             x: x0.min(x1),
             y: h.top,
             // degenerate overlaps keep a 1px floor like lineSpanRect
             width: (x1 - x0).abs().max(1.0),
             height: h.bottom - h.top,
+            turn: h.turn,
         },
     ))
 }
@@ -1931,6 +2375,7 @@ fn atom_rect(primitive: &Primitive) -> Option<(i64, i64, RangeRect)> {
             y: y.as_f64().unwrap_or(0.0),
             width: w.as_f64().unwrap_or(0.0),
             height: h.as_f64().unwrap_or(0.0),
+            rotation_deg: None,
         },
     ))
 }
@@ -1983,12 +2428,14 @@ impl<'a> RangeRectIndex<'a> {
         let first = self
             .hits
             .partition_point(|hit| hit.doc_start < from.saturating_sub(self.widest));
-        let pending: Vec<_> = self.hits[first..]
-            .iter()
-            .take_while(|hit| hit.doc_start < to)
-            .filter_map(|hit| hit_rect(hit, self.page_index, from, to))
-            .collect();
-        merge_line_rects(pending, &mut out);
+        let last = self.hits.partition_point(|hit| hit.doc_start < to);
+        let mut pending = Vec::with_capacity(last - first);
+        pending.extend(
+            self.hits[first..last]
+                .iter()
+                .filter_map(|hit| hit_rect(hit, from, to)),
+        );
+        merge_line_rects(pending, self.page_index, &mut out);
         let first = self
             .atoms
             .partition_point(|(start, ..)| *start < from.saturating_sub(self.widest_atom));
@@ -2071,16 +2518,16 @@ fn glyph_key(glyph: &crate::display_list::PlacedGlyph) -> (u64, u64, u32) {
 
 impl KeptHit {
     fn view<'a>(&'a self, primitive: &'a Primitive) -> Option<TextHit<'a>> {
-        let (attrs, stops_source) = match primitive {
-            Primitive::Text(run) => (&run.attrs, StopsSource::Text(run)),
-            Primitive::GlyphRun(run) => (
-                &run.attrs,
-                StopsSource::Glyphs {
-                    text: &run.text,
-                    glyphs: &run.glyphs,
-                    rtl: is_rtl(&run.attrs, run.rtl),
-                },
-            ),
+        let (attrs, rotation, stops_source) = match primitive {
+            Primitive::Text(run) => (&run.attrs, &run.rotation_deg, StopsSource::Text(run)),
+            Primitive::GlyphRun(run) => {
+                let stops_source = if self.glyph_input.is_none() {
+                    StopsSource::ReorderedField
+                } else {
+                    StopsSource::Glyphs(run)
+                };
+                (&run.attrs, &run.rotation_deg, stops_source)
+            }
             _ => return None,
         };
         Some(TextHit {
@@ -2090,6 +2537,7 @@ impl KeptHit {
             baseline: self.baseline,
             top: self.top,
             bottom: self.bottom,
+            turn: quarter_turn(rotation.as_ref()),
             doc_start: attrs.doc_start?,
             doc_end: attrs.doc_end?,
             stops_source,
@@ -2104,23 +2552,19 @@ impl KeptRangePage {
         KEPT_RANGE_PAGE_BUILD_COUNT.with(|count| count.set(count.get() + 1));
         let mut texts = String::new();
         let mut glyphs = Vec::new();
-        let mut hits = Vec::new();
+        let mut hits = Vec::with_capacity(prims.len());
         let mut atoms = Vec::new();
         for (primitive, prim) in prims.iter().enumerate() {
-            if let Some(hit) = text_hit(prim) {
+            if let Some(hit) = text_hit(prims, (primitive, prim)) {
                 let glyph_input = match hit.stops_source {
-                    StopsSource::Glyphs {
-                        text,
-                        glyphs: run,
-                        rtl,
-                    } => {
-                        let text_range = texts.len()..texts.len() + text.len();
-                        texts.push_str(text);
-                        let glyph_range = glyphs.len()..glyphs.len() + run.len();
-                        glyphs.extend(run.iter().map(glyph_key));
-                        Some((text_range, glyph_range, rtl))
+                    StopsSource::Glyphs(run) => {
+                        let text_range = texts.len()..texts.len() + run.text.len();
+                        texts.push_str(&run.text);
+                        let glyph_range = glyphs.len()..glyphs.len() + run.glyphs.len();
+                        glyphs.extend(run.glyphs.iter().map(glyph_key));
+                        Some((text_range, glyph_range, is_rtl(&run.attrs, run.rtl)))
                     }
-                    StopsSource::Text(_) => None,
+                    StopsSource::Text(_) | StopsSource::ReorderedField => None,
                 };
                 hits.push(KeptHit {
                     primitive,
@@ -2195,7 +2639,7 @@ impl KeptRangePage {
         let mut hits = self.hits.iter_mut();
         let mut atoms = self.atoms.iter();
         for (primitive, prim) in prims.iter().enumerate() {
-            if let Some(hit) = text_hit(prim) {
+            if let Some(hit) = text_hit(prims, (primitive, prim)) {
                 let kept = hits.next()?;
                 let same_box = [hit.x, hit.width, hit.baseline, hit.top, hit.bottom]
                     .iter()
@@ -2210,25 +2654,24 @@ impl KeptRangePage {
                 }
                 moved(kept.doc_start, hit.doc_start)?;
                 match (&kept.glyph_input, hit.stops_source) {
-                    (None, StopsSource::Text(_)) => kept.stops = std::cell::OnceCell::new(),
-                    (
-                        Some((text_range, glyph_range, kept_rtl)),
-                        StopsSource::Glyphs { text, glyphs, rtl },
-                    ) => {
+                    (None, StopsSource::Text(_) | StopsSource::ReorderedField) => {
+                        kept.stops = std::cell::OnceCell::new()
+                    }
+                    (Some((text_range, glyph_range, kept_rtl)), StopsSource::Glyphs(run)) => {
                         if let Some(stops) = kept.stops.get()
                             && hit.doc_start != stops.doc_start
                         {
                             hit.doc_start.checked_sub(stops.doc_start)?;
-                            let len = i64::try_from(text.len()).ok()?;
+                            let len = i64::try_from(run.text.len()).ok()?;
                             stops.doc_start.checked_add(len)?;
                             hit.doc_start.checked_add(len)?;
                         }
-                        if *kept_rtl != rtl
-                            || self.texts[text_range.clone()] != *text
-                            || glyph_range.len() != glyphs.len()
+                        if *kept_rtl != is_rtl(&run.attrs, run.rtl)
+                            || self.texts[text_range.clone()] != run.text
+                            || glyph_range.len() != run.glyphs.len()
                             || !self.glyphs[glyph_range.clone()]
                                 .iter()
-                                .zip(glyphs)
+                                .zip(&run.glyphs)
                                 .all(|(kept, glyph)| *kept == glyph_key(glyph))
                         {
                             return None;
@@ -2270,9 +2713,9 @@ impl KeptRangePage {
             .iter()
             .map(|&hit| &self.hits[hit])
             .take_while(|hit| hit.doc_start + self.shift < to)
-            .filter_map(|hit| hit_rect(&hit.view(prims.get(hit.primitive)?)?, page_index, from, to))
+            .filter_map(|hit| hit_rect(&hit.view(prims.get(hit.primitive)?)?, from, to))
             .collect();
-        merge_line_rects(pending, &mut out);
+        merge_line_rects(pending, page_index, &mut out);
         let first = self.atoms_by_start.partition_point(|&atom| {
             self.atoms[atom].start + self.shift < from.saturating_sub(self.widest_atom)
         });
@@ -2392,9 +2835,33 @@ fn rect_owner<'a>(hit: &TextHit<'a>) -> RectOwner<'a> {
 /// same band that touch or nearly touch horizontally union into one. Selection
 /// highlights are per line visually, so per-run granularity only multiplies
 /// the rect count — a full-document selection must stay O(lines), not O(runs).
-fn merge_line_rects(mut pending: Vec<(RectOwner<'_>, RangeRect)>, out: &mut Vec<RangeRect>) {
+/// Turned text merges by itself, one turn after the other, behind the upright text.
+fn merge_line_rects(
+    mut pending: Vec<(RectOwner<'_>, LineRect)>,
+    page_index: usize,
+    out: &mut Vec<RangeRect>,
+) {
+    if pending.iter().all(|(_, rect)| rect.turn.is_none()) {
+        return merge_one_turn(pending, page_index, out);
+    }
+    let turned = [QuarterTurn::Clockwise, QuarterTurn::Counterclockwise].map(|turn| {
+        pending
+            .extract_if(.., |(_, rect)| rect.turn == Some(turn))
+            .collect()
+    });
+    merge_one_turn(pending, page_index, out);
+    for pending in turned {
+        merge_one_turn(pending, page_index, out);
+    }
+}
+
+fn merge_one_turn(
+    mut pending: Vec<(RectOwner<'_>, LineRect)>,
+    page_index: usize,
+    out: &mut Vec<RangeRect>,
+) {
     pending.sort_by(|a, b| a.1.y.total_cmp(&b.1.y).then(a.1.x.total_cmp(&b.1.x)));
-    let mut current: Option<(RectOwner<'_>, RangeRect)> = None;
+    let mut current: Option<(RectOwner<'_>, LineRect)> = None;
     for (owner, rect) in pending {
         if let Some((held_owner, held)) = current.as_mut()
             && held_owner.matches(&owner)
@@ -2411,12 +2878,12 @@ fn merge_line_rects(mut pending: Vec<(RectOwner<'_>, RangeRect)>, out: &mut Vec<
             continue;
         }
         if let Some((_, held)) = current.take() {
-            out.push(held);
+            out.push(held.on_page(page_index));
         }
         current = Some((owner, rect));
     }
     if let Some((_, held)) = current {
-        out.push(held);
+        out.push(held.on_page(page_index));
     }
 }
 
@@ -2430,20 +2897,17 @@ pub fn range_rects(dl: &DisplayList, from: i64, to: i64) -> Vec<RangeRect> {
 /// exactly at it.
 pub fn caret_rect(dl: &DisplayList, pos: i64) -> Option<CaretRect> {
     for (page_index, page) in dl.pages.iter().enumerate() {
-        if let Some(hit) = page.primitives.iter().find_map(|primitive| {
-            let (start, end) = text_doc_range(primitive)?;
-            if (start == end && pos == start) || (pos >= start && pos < end) {
-                text_hit(primitive)
-            } else {
-                None
-            }
-        }) {
-            return Some(CaretRect {
-                page_index,
-                x: x_at_position(&hit, pos),
-                y: hit.top,
-                height: hit.bottom - hit.top,
-            });
+        let mut rest = page.primitives.iter();
+        let mut covering = std::iter::from_fn(|| {
+            let primitive = rest.find(|primitive| {
+                text_doc_range(primitive).is_some_and(|(start, end)| {
+                    (start == end && pos == start) || (pos >= start && pos < end)
+                })
+            })?;
+            Some((page.primitives.len() - rest.len() - 1, primitive))
+        });
+        if let Some(hit) = covering.find_map(|item| text_hit(&page.primitives, item)) {
+            return Some(CaretRect::at(&hit, page_index, pos));
         }
         if let Some(image) = page.primitives.iter().find_map(|primitive| {
             let Primitive::Image(image) = primitive else {
@@ -2459,6 +2923,7 @@ pub fn caret_rect(dl: &DisplayList, pos: i64) -> Option<CaretRect> {
                 x: image.x.as_f64().unwrap_or(0.0),
                 y: image.y.as_f64().unwrap_or(0.0),
                 height: image.h.as_f64().unwrap_or(0.0),
+                width: None,
             });
         }
         if let Some(shape) = page.primitives.iter().find_map(|primitive| {
@@ -2478,6 +2943,7 @@ pub fn caret_rect(dl: &DisplayList, pos: i64) -> Option<CaretRect> {
                 x: shape.x.as_f64().unwrap_or(0.0),
                 y: shape.y.as_f64().unwrap_or(0.0),
                 height: shape.h.as_f64().unwrap_or(0.0),
+                width: None,
             });
         }
     }
@@ -2496,6 +2962,7 @@ pub fn caret_rect(dl: &DisplayList, pos: i64) -> Option<CaretRect> {
                 x: image.x.as_f64().unwrap_or(0.0) + image.w.as_f64().unwrap_or(0.0),
                 y: image.y.as_f64().unwrap_or(0.0),
                 height: image.h.as_f64().unwrap_or(0.0),
+                width: None,
             });
         }
         if let Some(shape) = page.primitives.iter().rev().find_map(|primitive| {
@@ -2515,22 +2982,18 @@ pub fn caret_rect(dl: &DisplayList, pos: i64) -> Option<CaretRect> {
                 x: shape.x.as_f64().unwrap_or(0.0) + shape.w.as_f64().unwrap_or(0.0),
                 y: shape.y.as_f64().unwrap_or(0.0),
                 height: shape.h.as_f64().unwrap_or(0.0),
+                width: None,
             });
         }
-        if let Some(hit) = page.primitives.iter().rev().find_map(|primitive| {
-            let (start, end) = text_doc_range(primitive)?;
-            if pos > start && pos <= end {
-                text_hit(primitive)
-            } else {
-                None
-            }
-        }) {
-            return Some(CaretRect {
-                page_index,
-                x: x_at_position(&hit, pos),
-                y: hit.top,
-                height: hit.bottom - hit.top,
-            });
+        let mut rest = page.primitives.iter();
+        let mut ending = std::iter::from_fn(|| {
+            let primitive = rest.rfind(|primitive| {
+                text_doc_range(primitive).is_some_and(|(start, end)| pos > start && pos <= end)
+            })?;
+            Some((rest.len(), primitive))
+        });
+        if let Some(hit) = ending.find_map(|item| text_hit(&page.primitives, item)) {
+            return Some(CaretRect::at(&hit, page_index, pos));
         }
     }
     None
@@ -5095,6 +5558,86 @@ mod tests {
             let (start_x, end_x) = if rtl { (158.0, 102.0) } else { (102.0, 158.0) };
             assert_eq!(hit_test(&dl, 0, start_x, 195.0), Some(10), "rtl={rtl}");
             assert_eq!(hit_test(&dl, 0, end_x, 195.0), Some(11), "rtl={rtl}");
+        }
+    }
+
+    fn rtl_field_piece(text: &str, x: i64, advance: i64, rtl: bool) -> serde_json::Value {
+        let mut run = ligature_run(
+            text,
+            10,
+            serde_json::json!([{
+                "id": 1, "x": x, "y": 200, "cluster": 0, "advance": advance
+            }]),
+        );
+        run["field"] = serde_json::json!({"type": "REF"});
+        run["docEnd"] = 11.into();
+        run["bidiLevel"] = 1.into();
+        run["rtl"] = rtl.into();
+        run
+    }
+
+    #[test]
+    fn a_body_field_with_a_leading_space_takes_clicks_over_the_header() {
+        let dl = band_page(
+            "header",
+            160.0,
+            vec![
+                rtl_field_piece(" ", 120, 5, true),
+                rtl_field_piece("12", 100, 20, false),
+            ],
+        );
+        for (x, position) in [(105.0, 11), (111.0, 11), (122.0, 10)] {
+            let hit = hit_test_regions(&dl, 0, x, 195.0).unwrap();
+            assert_eq!(hit.region, HitRegion::Body, "x {x}");
+            assert_eq!(hit.pos, Some(position), "x {x}");
+        }
+    }
+
+    #[test]
+    fn a_direction_mark_without_glyphs_preserves_the_field_hit_box() {
+        for index in 0..=2 {
+            let mut pieces = vec![
+                rtl_field_piece("אבג ", 120, 40, true),
+                rtl_field_piece("12", 100, 20, false),
+            ];
+            let mut mark = rtl_field_piece("\u{200f}", 0, 0, true);
+            mark["glyphs"] = serde_json::json!([]);
+            pieces.insert(index, mark);
+            let dl = page(serde_json::Value::Null, pieces);
+            assert_eq!(caret_rect(&dl, 10).unwrap().x, 160.0);
+            for (x, position) in [(105.0, 11), (119.0, 11), (131.0, 10)] {
+                assert_eq!(hit_test(&dl, 0, x, 195.0), Some(position), "x {x}");
+            }
+            assert_eq!(range_rects(&dl, 10, 11)[0].width, 60.0);
+        }
+    }
+
+    #[test]
+    fn a_mixed_rtl_field_takes_clicks_and_carets_only_at_its_outer_edges() {
+        let dl = page(
+            serde_json::Value::Null,
+            vec![
+                rtl_field_piece("אבג ", 120, 40, true),
+                rtl_field_piece("12", 100, 20, false),
+            ],
+        );
+        assert_eq!(caret_rect(&dl, 10).unwrap().x, 160.0);
+        assert_eq!(caret_rect(&dl, 11).unwrap().x, 100.0);
+        for (x, position) in [
+            (101.0, 11),
+            (119.0, 11),
+            (129.0, 11),
+            (131.0, 10),
+            (159.0, 10),
+        ] {
+            assert_eq!(hit_test(&dl, 0, x, 195.0), Some(position));
+        }
+        let rects = range_rects(&dl, 10, 11);
+        assert_eq!(rects.len(), 1);
+        assert_eq!((rects[0].x, rects[0].width), (100.0, 60.0));
+        let mut kept = RangeRectPages::default();
+        for _ in 0..2 {
+            assert_eq!(kept.rects(&dl.pages, &[(10, 11)])[0], rects);
         }
     }
 

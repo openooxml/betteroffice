@@ -86,10 +86,17 @@ test('indent and margin markers name their value in the ruler unit on hover, foc
   fireEvent.mouseUp(document);
   fireEvent.mouseLeave(marginZone);
   expect(queryByRole('tooltip')).toBeNull();
-  rerender(<HorizontalRuler editable showFirstLineIndent hangingIndent firstLineIndent={360} indentLeft={720}
-    onIndentLeftChange={() => {}} />);
-  fireEvent.mouseEnter(getByRole('slider', { name: 'First line indent' }));
-  expect(getByRole('tooltip').textContent).toBe('Hanging indent: 0.25"');
+  const marker = () => getByRole('slider', { name: 'First line indent' });
+  const places: string[] = [];
+  for (const amount of [360, -360]) {
+    rerender(<HorizontalRuler editable showFirstLineIndent hangingIndent firstLineIndent={amount} indentLeft={720}
+      onIndentLeftChange={() => {}} />);
+    fireEvent.mouseEnter(marker());
+    expect(getByRole('tooltip').textContent).toBe('Hanging indent: 0.25"');
+    places.push(marker().style.left);
+  }
+  expect(parseFloat(places[0]!)).toBeLessThan(parseFloat(getByRole('slider', { name: 'Left indent' }).style.left));
+  expect(places[1]).toBe(places[0]);
 });
 
 test('vertical margin markers name their value on hover and drag, and tab stops use the ruler unit', () => {
@@ -109,4 +116,24 @@ test('vertical margin markers name their value on hover and drag, and tab stops 
   expect(getByRole('tooltip').textContent).toBe('Top margin: 5.1 cm');
   fireEvent.mouseUp(document);
   expect(getByTitle('Left tab at 2.0 cm')).toBeTruthy();
+});
+
+test('a vertical ruler draws its ticks as one shape', () => {
+  const { container, rerender } = render(<VerticalRuler sectionProps={{ pageHeight: 15840 }} />);
+  const drawn = () => [...container.querySelectorAll('path')].map(path => path.getAttribute('d')!.split('M').length - 1);
+  const labels = () => [...container.querySelectorAll('text')].map(label => label.textContent);
+  expect(drawn()).toEqual([89]);
+  expect(labels()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+  expect(container.querySelector('path')!.getAttribute('d')).toStartWith('M10 0h10v1h-10zM18 12h2v1h-2z');
+  rerender(<VerticalRuler sectionProps={{ pageHeight: 5670 }} unit="cm" />);
+  expect(drawn()).toEqual([101]);
+  expect(labels()).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+});
+
+test('a refused drag leaves the margin where it is', () => {
+  const change = mock((_twips: number) => {});
+  const { getByRole } = render(<VerticalRuler editable onDragStart={() => false} onTopMarginChange={change} />);
+  fireEvent.mouseDown(getByRole('slider', { name: 'Top margin' }));
+  fireEvent.mouseMove(document, { clientY: 300 });
+  expect(change).not.toHaveBeenCalled();
 });

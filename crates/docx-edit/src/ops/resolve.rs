@@ -20,7 +20,8 @@
 //! delete, which models a user removing a paragraph mark rather than a
 //! revision being applied. A story's FINAL pilcrow is never removed, because a
 //! document always keeps its last paragraph mark; a join that would remove it
-//! clears the markers instead. A mark before a surviving block embed stays when
+//! clears the markers instead. A page or column break of the source, which the stream holds beside
+//! its paragraph without a stamp, goes with the last unit of its change. A mark before a surviving block embed stays when
 //! paragraph content would otherwise interrupt the block, inheriting any pending
 //! revision that could remove that block.
 //!
@@ -32,7 +33,7 @@
 //! revisions (`pPrChange`) resolve alongside them: accepting drops the record,
 //! rejecting restores the properties it captured.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use yrs::types::Attrs;
@@ -48,9 +49,11 @@ use crate::ops::{
     snapshot,
 };
 use crate::queries::revision_parts;
+use crate::structured::RevisionKind;
+use crate::structured::source::{InlineRecord, Provenance, Witness};
 use crate::{
-    DEL, EditCtx, EditingDoc, INS, PPR_CHANGE, PPR_DEL, PPR_INS, RevisionId, StoryRange,
-    check_range, story_ref,
+    DEL, EditCtx, EditingDoc, INS, PARA_ID, PPR_CHANGE, PPR_DEL, PPR_INS, RevisionId, StoryRange,
+    check_range, map_string, story_ref,
 };
 
 /// What a resolve op targets.
@@ -308,6 +311,186 @@ fn resolve_paragraph_property_changes(
     }
 }
 
+/// The breaks of a story that go with the resolved changes.
+#[derive(Default)]
+struct TrackedBreaks {
+    /// The units of the break embeds, which can lie beside the range whose change they go with.
+    embeds: BTreeSet<u32>,
+    /// The paragraphs whose `pageBreakBeforeRun` flag stands for the break.
+    leading: HashSet<String>,
+}
+
+/// A change by what tells it from others: whether it is a move, and its id, author and time.
+type ChangeKey = (bool, (String, String, String));
+
+fn change_key(stamp: &Any) -> Option<ChangeKey> {
+    Some((is_move_pair(stamp), revision_parts(stamp)?))
+}
+
+impl TrackedBreaks {
+    /// The tracked breaks of a story that resolving could take along, with the change each follows.
+    fn pending<'a>(
+        provenance: &'a Provenance,
+        story_id: &str,
+        mode: ResolveMode,
+        filter: Option<&str>,
+    ) -> Vec<(&'a InlineRecord, ChangeKey)> {
+        let records = provenance.by_story.get(story_id).into_iter();
+        records
+            .flat_map(|(records, _)| records)
+            .filter_map(|index| {
+                let record = &provenance.inline[*index];
+                let revision = record.follows.as_ref()?;
+                let moved = matches!(revision.kind, RevisionKind::MoveFrom | RevisionKind::MoveTo);
+                let deletion = matches!(
+                    revision.kind,
+                    RevisionKind::Deletion | RevisionKind::MoveFrom
+                );
+                if deletion != (mode == ResolveMode::Accept)
+                    || filter.is_some_and(|id| revision.id.as_deref() != Some(id))
+                {
+                    return None;
+                }
+                let text = |value: &Option<String>| value.clone().unwrap_or_default();
+                let parts = (
+                    text(&revision.id),
+                    text(&revision.author),
+                    text(&revision.date),
+                );
+                Some((record, (moved, parts)))
+            })
+            .collect()
+    }
+
+    fn of<T: ReadTxn>(
+        provenance: &Provenance,
+        txn: &T,
+        story_id: &str,
+        chunks: &[Chunk],
+        mode: ResolveMode,
+        span: (u32, u32),
+        filter: Option<&str>,
+    ) -> Self {
+        let mut breaks = Self::default();
+        let pending = Self::pending(provenance, story_id, mode, filter);
+        if pending.is_empty() {
+            return breaks;
+        }
+        let followed = pending.iter().map(|(_, change)| change).collect();
+        let mut removed = changes_removed_within(&followed, txn, chunks, mode, span);
+        // A break that is gone already asks for no look at the rest of the story.
+        let held: Vec<_> = pending
+            .iter()
+            .filter(|(_, change)| removed.contains(change))
+            .filter_map(|(record, change)| match record.witness {
+                Witness::Embed(index) => {
+                    let unit = provenance.relocated[index].pin.live(txn)?;
+                    Some((record, change, Some(unit)))
+                }
+                Witness::Leading => Some((record, change, None)),
+                Witness::Invisible => None,
+            })
+            .collect();
+        let followed: HashSet<_> = held.iter().map(|(_, change, _)| *change).collect();
+        removed.retain(|change| followed.contains(change));
+        keep_changes_shown_beside(&mut removed, txn, chunks, mode, span);
+        for (record, _, unit) in held
+            .iter()
+            .filter(|(_, change, _)| removed.contains(change))
+        {
+            match unit {
+                Some(unit) => breaks.embeds.insert(*unit),
+                None => breaks.leading.insert(record.para_id.clone()),
+            };
+        }
+        breaks
+    }
+}
+
+fn lies_within(chunk: &Chunk, (start, end): (u32, u32)) -> bool {
+    start <= chunk.start && chunk.end() <= end
+}
+
+/// Those of the changes `followed` of which resolving `span` removes something.
+fn changes_removed_within<T: ReadTxn>(
+    followed: &HashSet<&ChangeKey>,
+    txn: &T,
+    chunks: &[Chunk],
+    mode: ResolveMode,
+    span: (u32, u32),
+) -> HashSet<ChangeKey> {
+    let first = chunks.partition_point(|chunk| chunk.end() <= span.0);
+    let last = chunks.partition_point(|chunk| chunk.start < span.1);
+    let mut removed = HashSet::new();
+    for chunk in chunks[first..last]
+        .iter()
+        .filter(|chunk| lies_within(chunk, span))
+    {
+        visit_removed_stamps(chunk, txn, mode, &mut |stamp| {
+            removed.extend(change_key(stamp).filter(|change| followed.contains(change)));
+        });
+    }
+    removed
+}
+
+/// Takes the changes off `removed` of which the story shows something beside `span` too.
+fn keep_changes_shown_beside<T: ReadTxn>(
+    removed: &mut HashSet<ChangeKey>,
+    txn: &T,
+    chunks: &[Chunk],
+    mode: ResolveMode,
+    span: (u32, u32),
+) {
+    for chunk in chunks.iter().filter(|chunk| !lies_within(chunk, span)) {
+        if removed.is_empty() {
+            return;
+        }
+        visit_removed_stamps(chunk, txn, mode, &mut |stamp| {
+            if let Some(change) = change_key(stamp) {
+                removed.remove(&change);
+            }
+        });
+    }
+}
+
+/// The stamps by which resolving in `mode` removes something of `chunk`: its own, those of a
+/// paragraph mark, and those in the content of an inline control.
+fn visit_removed_stamps<T: ReadTxn>(
+    chunk: &Chunk,
+    txn: &T,
+    mode: ResolveMode,
+    visitor: &mut impl FnMut(&Any),
+) {
+    let (attr_key, ppr_key) = match mode {
+        ResolveMode::Accept => (DEL, PPR_DEL),
+        ResolveMode::Reject => (INS, PPR_INS),
+    };
+    if let Some(stamp) = chunk.attrs.get(attr_key) {
+        visitor(stamp);
+    }
+    match &chunk.kind {
+        ChunkKind::Pilcrow(map) => {
+            if let Some(stamp) = map_stamp(map, txn, ppr_key) {
+                visitor(&stamp);
+            }
+        }
+        ChunkKind::Embed(Some(map))
+            if map_string(map, txn, crate::KIND_KEY).as_deref() == Some("sdt") =>
+        {
+            if let Some(Out::Any(content)) = map.get(txn, "content") {
+                crate::inline_content::visit(&content, &mut |child| {
+                    if let Some(Any::Map(attrs)) = child.get("attrs")
+                        && let Some(stamp) = attrs.get(attr_key)
+                    {
+                        visitor(stamp);
+                    }
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
 fn removes_chunk<T: ReadTxn>(
     chunk: &Chunk,
     txn: &T,
@@ -410,22 +593,75 @@ fn remove_resolved_move_ranges(
     }
 }
 
+/// Removes the breaks that go with the changes resolved in `range` but lie beside it, and returns
+/// how many of them lay in front of it.
+fn remove_breaks_beside(
+    txn: &mut TransactionMut<'_>,
+    story_id: &str,
+    story: &TextRef,
+    provenance: &Provenance,
+    mode: ResolveMode,
+    range: std::ops::Range<u32>,
+) -> u32 {
+    if TrackedBreaks::pending(provenance, story_id, mode, None).is_empty() {
+        return 0;
+    }
+    let chunks = snapshot(story, txn);
+    let span = (range.start, range.end);
+    let breaks = TrackedBreaks::of(provenance, txn, story_id, &chunks, mode, span, None);
+    let beside: Vec<u32> = breaks
+        .embeds
+        .into_iter()
+        .filter(|unit| !range.contains(unit))
+        .collect();
+    let (Some(first), Some(last)) = (beside.first(), beside.last()) else {
+        return 0;
+    };
+    let carry = Carry::capture(story, txn, *first, *last + 1, None);
+    let mut changes = Vec::new();
+    for unit in beside.iter().rev() {
+        remove_units(txn, story, *unit, 1, &chunks, After::Changed);
+        changes.push(Change::Remove {
+            from: *unit,
+            to: *unit + 1,
+        });
+    }
+    if let Some(carry) = carry {
+        carry.apply(txn, &changes, &[]);
+    }
+    beside.partition_point(|unit| *unit < range.start) as u32
+}
+
 /// Resolves one story's tracked changes in place. `span` limits the walk to a story range
 /// (`None` = the whole story, the by-id path); `filter` limits it to one revision id.
 /// Returns the number of units physically removed inside `span`.
+#[allow(clippy::too_many_arguments)]
 fn resolve_story(
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
     story_id: &str,
     story: &TextRef,
     mode: ResolveMode,
     span: Option<(u32, u32)>,
     filter: Option<&str>,
+    provenance: Option<&Provenance>,
     resolved: &mut Vec<String>,
 ) -> u32 {
     let (span_start, span_end) = span.unwrap_or((0, u32::MAX));
+    let chunks = snapshot(story, txn);
+    let breaks = provenance.map_or_else(TrackedBreaks::default, |provenance| {
+        TrackedBreaks::of(
+            provenance,
+            txn,
+            story_id,
+            &chunks,
+            mode,
+            (span_start, span_end),
+            filter,
+        )
+    });
     let carry = Carry::capture(story, txn, span_start, span_end, None);
     let mut changes = Vec::new();
-    let chunks = snapshot(story, txn);
     // A range that ends inside a suggestion leaves a part of it, and opens that part again when it
     // takes the suggestion off the units before. Units it removes open nothing.
     let kept = match mode {
@@ -444,7 +680,8 @@ fn resolve_story(
         .map(|chunk| {
             let before = content;
             if Some(chunk.start) == final_pilcrow
-                || !removes_chunk(chunk, txn, mode, (span_start, span_end), filter)
+                || !(breaks.embeds.contains(&chunk.start)
+                    || removes_chunk(chunk, txn, mode, (span_start, span_end), filter))
             {
                 content =
                     !matches!(chunk.kind, ChunkKind::Pilcrow(_)) && !chunk.is_block_embed(txn);
@@ -452,6 +689,15 @@ fn resolve_story(
             before
         })
         .collect();
+    if !breaks.leading.is_empty() {
+        for chunk in &chunks {
+            if let ChunkKind::Pilcrow(map) = &chunk.kind
+                && map_string(map, txn, PARA_ID).is_some_and(|id| breaks.leading.contains(&id))
+            {
+                map.remove(txn, "pageBreakBeforeRun");
+            }
+        }
+    }
     let mut removed = 0;
     let mut next_block_revisions = None;
     // Reverse walk so physical removals never shift the indices still to be visited.
@@ -500,8 +746,8 @@ fn resolve_story(
                     continue;
                 }
                 for (ppr_key, attr_key, ppr_stamp, attr_stamp) in [
-                    (PPR_INS, INS, ppr_ins, attr_ins),
-                    (PPR_DEL, DEL, ppr_del, attr_del),
+                    (PPR_INS, INS, &ppr_ins, &attr_ins),
+                    (PPR_DEL, DEL, &ppr_del, &attr_del),
                 ] {
                     record(resolved, ppr_stamp.as_ref());
                     record(resolved, attr_stamp.as_ref());
@@ -512,11 +758,20 @@ fn resolve_story(
                         clear_attr(txn, story, chunk.start, 1, attr_key);
                     }
                 }
-                if join
-                    && Some(chunk.start) != final_pilcrow
-                    && let Some(revisions) = boundary_revisions
+                if join && Some(chunk.start) != final_pilcrow {
+                    if let Some(revisions) = boundary_revisions {
+                        inherit_block_revisions(txn, story, chunk.start, map, revisions);
+                    }
+                } else if join
+                    && chunks[..slot].last().is_none_or(|ahead| {
+                        matches!(ahead.kind, ChunkKind::Pilcrow(_)) || ahead.is_block_embed(txn)
+                    })
                 {
-                    inherit_block_revisions(txn, story, chunk.start, map, revisions);
+                    let change = match mode {
+                        ResolveMode::Accept => (true, ppr_del.as_ref()),
+                        ResolveMode::Reject => (false, ppr_ins.as_ref()),
+                    };
+                    crate::identity::went(doc, txn, map, change);
                 }
                 next_block_revisions = None;
             }
@@ -528,7 +783,7 @@ fn resolve_story(
                 let remove = match mode {
                     ResolveMode::Accept => del.is_some(),
                     ResolveMode::Reject => ins.is_some(),
-                };
+                } || breaks.embeds.contains(&chunk.start);
                 if remove {
                     resolve_run_property_changes(&chunk.attrs, mode, filter, resolved);
                     match mode {
@@ -634,6 +889,8 @@ impl EditingDoc {
         mode: ResolveMode,
     ) -> OpResult<Receipt> {
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
+        let source = self.own_layout();
+        let provenance = source.as_deref().map(|source| &source.read().provenance);
         let mut txn = self.transact_for(ctx);
         let mut resolved: Vec<String> = Vec::new();
         match target {
@@ -656,22 +913,30 @@ impl EditingDoc {
                     None,
                     &mut resolved,
                 )?;
+                let end = range.end - removed_tables;
+                let before = provenance.map_or(0, |provenance| {
+                    remove_breaks_beside(
+                        &mut txn,
+                        &range.story,
+                        &story,
+                        provenance,
+                        mode,
+                        range.start..end,
+                    )
+                });
+                let (start, end) = (range.start - before, end - before);
                 let removed = resolve_story(
+                    self,
                     &mut txn,
                     &range.story,
                     &story,
                     mode,
-                    Some((range.start, range.end - removed_tables)),
+                    Some((start, end)),
                     None,
+                    provenance,
                     &mut resolved,
                 );
-                let loc_range = loc_range_in_txn(
-                    &range.story,
-                    &story,
-                    &txn,
-                    range.start,
-                    range.end - removed_tables - removed,
-                )?;
+                let loc_range = loc_range_in_txn(&range.story, &story, &txn, start, end - removed)?;
                 Ok(Receipt {
                     new_para_ids: Vec::new(),
                     revision_ids: resolved,
@@ -721,12 +986,14 @@ impl EditingDoc {
                         &mut resolved,
                     )?;
                     resolve_story(
+                        self,
                         &mut txn,
                         story_id,
                         story,
                         mode,
                         None,
                         Some(resolve_id),
+                        provenance,
                         &mut resolved,
                     );
                 }

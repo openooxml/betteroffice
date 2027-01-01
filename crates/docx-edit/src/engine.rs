@@ -266,6 +266,14 @@ struct ResidentRegionState {
     fast_path: Option<RegionFastPathState>,
 }
 
+impl ResidentRegionState {
+    /// The sections and regions that `request_json` lays the document out with.
+    fn document_regions(&self) -> Option<DocumentRegions> {
+        let mut request: serde_json::Value = serde_json::from_str(&self.request_json).ok()?;
+        serde_json::from_value(request.get_mut("regions")?.take()).ok()
+    }
+}
+
 /// Retained region-pass configuration consumed by
 /// [`EngineSession::apply_and_layout_regions_resident`]. `Rc` keeps the
 /// per-keystroke handoff clone-free.
@@ -3326,6 +3334,10 @@ struct DisplayState {
     binary_frame_epoch: u64,
     encoded_doc_epoch: u64,
     encoded_layout_epoch: u64,
+    /// The document and the layout of the time `list` was built from JSON, and a fingerprint of
+    /// the layout and the text in that JSON.
+    #[cfg(feature = "pdf")]
+    json_layout: Option<(u64, u64, u64)>,
     pages: Vec<FramePageSnapshot>,
     next_page_id: u64,
     font_cache_identity: Option<(u64, u64)>,
@@ -3381,6 +3393,10 @@ pub struct ResidentCaretRect {
     pub x: f64,
     pub y: f64,
     pub height: f64,
+    /// See [`CaretRect::width`]. Internal.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -3488,6 +3504,119 @@ pub struct EngineSession {
     page_text_headings: RefCell<Option<(PageTextHeadingsRead, Rc<HashMap<String, u8>>)>>,
     #[cfg(test)]
     preview_refresh: Cell<bool>,
+}
+
+/// What the retained layout knows about a table.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LaidOutTable<T> {
+    /// The retained layout is not of the whole document as it is now.
+    Pending,
+    /// The layout does not hold the table.
+    Unknown,
+    Known(T),
+}
+
+/// Reads the measured table named `id` in `block`, at any depth of nesting. `read` also gets
+/// the width inside the cell the table is in, if any.
+fn find_measured_table<T>(
+    block: &LayoutBlock,
+    extent: &BlockExtent,
+    id: &BlockId,
+    room: Option<f64>,
+    read: &impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent, Option<f64>) -> T,
+) -> Option<T> {
+    let (LayoutBlock::Table(table), BlockExtent::Table(extent)) = (block, extent) else {
+        return None;
+    };
+    if table.id == *id {
+        return Some(read(table, extent, room));
+    }
+    table
+        .rows
+        .iter()
+        .zip(&extent.rows)
+        .find_map(|(row, extent)| {
+            row.cells
+                .iter()
+                .zip(&extent.cells)
+                .find_map(|(cell, extent)| {
+                    let padding = cell.padding.as_ref();
+                    let room = extent.width - padding.map_or(0.0, |sides| sides.left + sides.right);
+                    cell.blocks
+                        .iter()
+                        .zip(&extent.blocks)
+                        .find_map(|(block, extent)| {
+                            find_measured_table(block, extent, id, Some(room), read)
+                        })
+                })
+        })
+}
+
+/// The width of the column that block `index` stands in when the columns of its section differ: a
+/// block that the flow takes into the next column was first measured in the one before.
+fn settled_column_width(
+    input: &LayoutInput,
+    spacing: &[BlockSpacing],
+    regions: &DocumentRegions,
+    index: usize,
+) -> Option<f64> {
+    let blocks = input.measured.iter().map(|measured| &measured.block);
+    if !unequal_column_blocks(blocks, &input.options, regions)[index] {
+        return None;
+    }
+    let mut input = input.clone();
+    for (measured, spacing) in input.measured.iter_mut().zip(spacing) {
+        spacing.restore(&mut measured.block);
+    }
+    let id = input.measured[index].block.block_id()?.clone();
+    let (_, placed) = docx_layout::place::layout_document_with_column_widths(&mut input).ok()?;
+    placed
+        .into_iter()
+        .find_map(|(block, width)| (block == id).then_some(width))
+}
+
+/// The grid in twips that fits `block`, measured at `width`, to its content. Empty when the table
+/// already autofits at it or its indent leaves it no room.
+fn fitted_grid(
+    block: &docx_layout::types::TableBlock,
+    extent: &docx_layout::types::TableExtent,
+    width: f64,
+    measurement: &docx_layout::measure_blocks::MeasurementConfig,
+) -> Result<Vec<f64>, String> {
+    let widths =
+        docx_layout::measure_blocks::content_fitted_column_widths(block, width, measurement)?;
+    let Some(widths) = widths else {
+        return Ok(Vec::new());
+    };
+    let autofits = block.table_layout.as_deref() != Some("fixed")
+        && matches!(block.width_type.as_deref(), None | Some("auto"))
+        && block
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| cell.width_value.is_none());
+    let shown = widths.len() == extent.column_widths.len()
+        && widths
+            .iter()
+            .zip(&extent.column_widths)
+            .all(|(fitted, shown)| (fitted - shown).abs() < 0.5);
+    // Rounded up, so the text that sets a column's width still fits on its line.
+    let widths: Vec<f64> = widths
+        .into_iter()
+        .map(|px| (px * 15.0 - 1e-6).ceil().max(1.0))
+        .collect();
+    // Layout can show other widths than the grid it is given, a hanging indent for one.
+    let grid = block.column_widths.as_deref().unwrap_or_default();
+    let stored = widths.len() <= grid.len()
+        && widths
+            .iter()
+            .zip(grid)
+            .all(|(fitted, stored)| (fitted - stored * 15.0).abs() < 1.5);
+    Ok(if autofits && (shown || stored) {
+        Vec::new()
+    } else {
+        widths
+    })
 }
 
 struct RelayoutTriggerReset<'a>(&'a EngineSession);
@@ -9316,7 +9445,12 @@ impl EngineSession {
         for watermark in regions.header_watermarks.values() {
             collector.collect_watermark(watermark);
         }
-        let requirements = collector.finish();
+        let requirements = collector.finish_with_alternates(
+            self.doc
+                .source_metadata()
+                .as_deref()
+                .map(crate::seed::SourceMetadata::font_alternates),
+        );
         let preview_superset_safe = stable_markers
             && requirements
                 .values()
@@ -9413,6 +9547,168 @@ impl EngineSession {
                 .collect(),
             layout_shell_json,
         })
+    }
+
+    /// The grid widths in twips that fit the columns of a body table to their content, empty when
+    /// the table already autofits at them or its indent leaves it no room. `None` until the layout
+    /// of the document as it is now is retained.
+    pub fn fitted_column_widths(
+        &self,
+        table: &crate::TableLocator,
+    ) -> Result<Option<Vec<f64>>, String> {
+        let pagination = self.pagination.borrow();
+        let regions = self.regions.borrow();
+        let (Some(input), Some(regions)) = (
+            pagination
+                .input
+                .as_ref()
+                .filter(|_| pagination.doc_epoch == self.doc_epoch()),
+            regions.as_ref().filter(|state| !state.provisional),
+        ) else {
+            return Ok(None);
+        };
+        let story = self
+            .doc
+            .first_cell_story(table)
+            .map_err(|error| error.to_string())?;
+        let Some(story) = story else {
+            return Ok(None);
+        };
+        let id = BlockId::Str(format!("{}:table:{story}", table.story));
+        input
+            .measured
+            .iter()
+            .zip(&pagination.measured_widths)
+            .enumerate()
+            .find_map(|(index, (entry, width))| {
+                find_measured_table(
+                    &entry.block,
+                    &entry.measure,
+                    &id,
+                    None,
+                    &|table, extent, room| {
+                        let settled = || {
+                            let spacing = &pagination.measured_spacing;
+                            settled_column_width(
+                                input,
+                                spacing,
+                                &regions.document_regions()?,
+                                index,
+                            )
+                        };
+                        let width = room.or_else(settled).unwrap_or(*width);
+                        fitted_grid(table, extent, width, &regions.measurement)
+                    },
+                )
+            })
+            .transpose()
+    }
+
+    /// The heights that paint the rows `first..=last` of `table` equally high, by row. A row that
+    /// has an exact height keeps that rule. With each goes the exact height, in twips, that paints
+    /// the row the same.
+    pub fn equal_row_heights(
+        &self,
+        table: &crate::TableLocator,
+        first: u32,
+        last: u32,
+    ) -> Result<LaidOutTable<Vec<(u32, crate::RowHeight, f64)>>, String> {
+        self.read_laid_out_table(table, |table, extent, room| {
+            docx_layout::measure_blocks::equal_row_heights(
+                table,
+                extent,
+                first as usize,
+                last as usize,
+                room.is_some(),
+            )
+            .into_iter()
+            .map(|row| {
+                // Whole twips rounded down, so repeating the command cannot raise the rows.
+                let whole = |px: f64| (px * 15.0 + 1e-6).floor();
+                let twips = row.height.map_or(0.0, whole);
+                let height = match (twips > 0.0, row.exact) {
+                    (false, _) => crate::RowHeight::Auto,
+                    (true, true) => crate::RowHeight::Exact(twips),
+                    (true, false) => crate::RowHeight::AtLeast(twips),
+                };
+                (row.source_row as u32, height, whole(row.exact_height))
+            })
+            .collect()
+        })
+    }
+
+    /// The width in twips each column of `table` is laid out at, which autofit can move away
+    /// from the stored grid.
+    pub fn shown_column_widths(
+        &self,
+        table: &crate::TableLocator,
+    ) -> Result<LaidOutTable<Vec<f64>>, String> {
+        self.read_laid_out_table(table, |_, extent, _| {
+            extent
+                .column_widths
+                .iter()
+                .map(|px| (px * 15.0).round())
+                .collect()
+        })
+    }
+
+    /// Reads `table` in the retained layout, in the body, a header, a footer or a note.
+    /// [`LaidOutTable::Pending`] until the layout of the whole document as it is now is retained.
+    fn read_laid_out_table<T>(
+        &self,
+        table: &crate::TableLocator,
+        read: impl Fn(
+            &docx_layout::types::TableBlock,
+            &docx_layout::types::TableExtent,
+            Option<f64>,
+        ) -> T,
+    ) -> Result<LaidOutTable<T>, String> {
+        let pagination = self.pagination.borrow();
+        let provisional = self
+            .regions
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.provisional);
+        if provisional || pagination.doc_epoch != self.doc_epoch() {
+            return Ok(LaidOutTable::Pending);
+        }
+        let Some(input) = pagination.input.as_ref() else {
+            return Ok(LaidOutTable::Pending);
+        };
+        let story = self
+            .doc
+            .first_cell_story(table)
+            .map_err(|error| error.to_string())?;
+        let Some(story) = story else {
+            return Ok(LaidOutTable::Unknown);
+        };
+        let id = BlockId::Str(format!("{}:table:{story}", table.story));
+        let measured = |blocks: &[MeasuredBlock]| {
+            blocks.iter().find_map(|entry| {
+                find_measured_table(&entry.block, &entry.measure, &id, None, &read)
+            })
+        };
+        let found = measured(&input.measured)
+            .or_else(|| {
+                let capture = self.capture.borrow();
+                let bands = capture.as_ref()?.headers_footers.as_ref()?;
+                bands
+                    .variants
+                    .iter()
+                    .find_map(|variant| measured(&variant.measured))
+            })
+            .or_else(|| {
+                let render = self.render.borrow();
+                render.notes.entries.values().find_map(|note| {
+                    note.blocks
+                        .iter()
+                        .zip(&note.measures)
+                        .find_map(|(block, extent)| {
+                            find_measured_table(block, extent, &id, None, &read)
+                        })
+                })
+            });
+        Ok(found.map_or(LaidOutTable::Unknown, LaidOutTable::Known))
     }
 
     pub fn retained_layout_json(&self) -> Result<String, String> {
@@ -14564,11 +14860,28 @@ impl EngineSession {
 
     /// Builds and retains the typed display list.
     pub fn build_display_list_json(&self, input_json: &str) -> Result<String, String> {
+        #[cfg(feature = "pdf")]
+        let (list, print) = {
+            let input: serde_json::Value =
+                serde_json::from_str(input_json).map_err(|error| format!("parse: {error}"))?;
+            let blocks = input["measured"].as_array().into_iter().flatten();
+            let print = crate::page_references::pdf::layout_print(
+                &input["layout"],
+                blocks.map(|measured| &measured["block"]),
+            );
+            (docx_layout::build_display_list_from_layout(input)?, print)
+        };
+        #[cfg(not(feature = "pdf"))]
         let list = docx_layout::build_display_list_value(input_json)?;
         let display_json =
             serde_json::to_string(&list).map_err(|error| format!("serialize: {error}"))?;
         let mut display = self.display.borrow_mut();
         display.list = Some(list);
+        #[cfg(feature = "pdf")]
+        {
+            let layout_epoch = self.pagination.borrow().layout_epoch;
+            display.json_layout = Some((self.doc_epoch(), layout_epoch, print));
+        }
         *display.range_rect_pages.get_mut() = Default::default();
         display.resident_input = None;
         display.frame_epoch = display.frame_epoch.wrapping_add(1);
@@ -15235,6 +15548,54 @@ impl EngineSession {
         )
     }
 
+    /// Whether `pages` of `list` are those of the list built last, and that from the layout of now.
+    #[cfg(feature = "pdf")]
+    pub(crate) fn shows_current_layout(&self, list: &DisplayList, pages: &[u32]) -> bool {
+        let display = self.display.borrow();
+        let (Some((doc_epoch, layout_epoch, print)), Some(built)) =
+            (display.json_layout, &display.list)
+        else {
+            return false;
+        };
+        let current = || {
+            let pagination = self.pagination.borrow();
+            let json = serde_json::to_string(pagination.layout.as_ref()?).ok()?;
+            let layout = serde_json::from_str(&json).ok()?;
+            let blocks = pagination.input.as_ref()?.measured.iter();
+            Some(crate::page_references::pdf::layout_print(
+                &layout,
+                blocks.map(|measured| serde_json::to_value(&measured.block).unwrap_or_default()),
+            ))
+        };
+        doc_epoch == self.doc_epoch()
+            && layout_epoch == self.pagination.borrow().layout_epoch
+            && crate::page_references::pdf::same_runs(list, built, pages)
+            && current() == Some(print)
+    }
+
+    #[cfg(feature = "pdf")]
+    #[doc(hidden)]
+    pub fn pdf_navigation(&self, list: &DisplayList) -> docx_layout::pdf::Navigation {
+        let pagination = self.pagination.borrow();
+        if let (Some((epoch, map)), Some(input), Some(layout)) = (
+            &pagination.input_lowering,
+            &pagination.input,
+            &pagination.layout,
+        ) && *epoch == self.doc_epoch()
+            && map.stories.first().is_some_and(|story| story == "body")
+            && layout.pages.len() == list.pages.len()
+        {
+            return crate::page_references::pdf::build(
+                self.doc(),
+                map,
+                layout,
+                &input.measured,
+                list,
+            );
+        }
+        Default::default()
+    }
+
     #[doc(hidden)]
     pub fn retained_pages_display_list(
         &self,
@@ -15414,6 +15775,7 @@ impl EngineSession {
                     x: rect.x,
                     y: rect.y,
                     height: rect.height,
+                    width: rect.width,
                 })
             });
         Ok(ResidentCaretSnapshot {
@@ -23084,6 +23446,46 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
+    fn typing_that_turns_a_list_item_moves_the_mark_of_its_label() {
+        let item = local_patch_list_paragraph(
+            "10000001",
+            1,
+            0,
+            "",
+            "<w:r><w:rPr><w:rtl/></w:rPr><w:t>1a</w:t></w:r>",
+        );
+        let bytes = lowering_fixture::Package::new(&item)
+            .numbering(&local_patch_numbering("decimal", "א%1 1"))
+            .bytes();
+        for enabled in [false, true] {
+            docx_layout::clear_measure_fonts();
+            let (engine, request) = local_patch_laid_out(&bytes, 9611, enabled);
+            let label = || {
+                let render = engine.render.borrow();
+                let LayoutBlock::Paragraph(paragraph) =
+                    render.stories["body"].blocks.shared()[0].as_ref()
+                else {
+                    panic!("expected a paragraph");
+                };
+                let attrs = paragraph.attrs.as_ref().unwrap();
+                assert_eq!(attrs.list_marker.as_deref(), Some("א1 1"));
+                attrs.list_marker_drawn.clone()
+            };
+            let marked = Some("א\u{200e}1 1".to_owned());
+            assert_eq!(label(), marked);
+            for (edit, patched, expected) in [
+                ((2, 2, Some("b")), true, &marked),
+                ((1, 1, Some("ב")), false, &None),
+                ((2, 2, Some("ג")), true, &None),
+                ((1, 3, None), false, &marked),
+            ] {
+                local_patch_step(&engine, &request, "body", edit, patched);
+                assert_eq!(&label(), expected, "{edit:?} enabled={enabled}");
+            }
+        }
+    }
+
+    #[test]
     fn resident_plain_text_patch_matches_cold_full() {
         for enabled in [false, true] {
             resident_plain_text_patch_matches_cold_full_in(enabled);
@@ -28229,6 +28631,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     fn resident_stateful_preview_matches_cold_full(kind: &str) {
+        docx_parse::xml::read_fields_in_changes(true);
         use super::lowering_fixture::{Package, para, run};
 
         for instruction in ["REF mark", "PAGEREF mark"] {
@@ -28283,7 +28686,7 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
                         &request,
                         &format!("{kind} {instruction} preview enabled={enabled}"),
                     );
-                    local_patch_paragraph_edits(&engine, &request, 1, content == &field);
+                    local_patch_paragraph_edits(&engine, &request, 1, false);
                     local_patch_paragraph_edits(&engine, &request, 0, false);
                     local_patch_paragraph_edits(&engine, &request, 2, true);
                 }
@@ -31318,6 +31721,59 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
     }
 
     #[test]
+    fn region_font_preflight_names_alternates_without_asking_for_them() {
+        let run = |family: &str| {
+            format!(
+                r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}"/></w:rPr><w:t>Silver</w:t></w:r></w:p>"#
+            )
+        };
+        let font_table = format!(
+            r#"<w:fonts {}><w:font w:name="Garden"><w:altName w:val="Orchard, Willow"/></w:font></w:fonts>"#,
+            lowering_fixture::NS
+        );
+        let bytes = lowering_fixture::Package::new(&(run("Garden") + &run("Aptos Narrow")))
+            .part(
+                "fontTable.xml",
+                "rIdFonts",
+                "fontTable",
+                "fontTable",
+                &font_table,
+            )
+            .bytes();
+        let engine = EngineSession::new(1372);
+        crate::seed::seed_stories(engine.doc(), &bytes).unwrap();
+        let requirements: Vec<serde_json::Value> = serde_json::from_str(
+            &engine
+                .layout_font_requirements_json(r#"{"bodyStory":"body","renderEnv":{}}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let named: Vec<_> = requirements
+            .iter()
+            .filter(|requirement| requirement["family"] != "Calibri")
+            .map(|requirement| {
+                json!([
+                    requirement["key"],
+                    requirement["alternates"],
+                    requirement["exactAlternates"]
+                ])
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                json!(["aptos narrow|0|0", ["Calibri"], true]),
+                json!(["garden|0|0", ["Orchard", "Willow"], null]),
+            ]
+        );
+        assert!(
+            requirements
+                .iter()
+                .all(|requirement| requirement["family"] != "Orchard")
+        );
+    }
+
+    #[test]
     fn region_font_preflight_covers_generated_note_labels() {
         for (prefix, note_kind) in [("fn", "footnote"), ("en", "endnote")] {
             let engine = EngineSession::new(1371);
@@ -32072,11 +32528,16 @@ w:tblpY="0" w:leftFromText="150" w:rightFromText="150"/>
         let markup =
             crate::bridge::yrs_doc_to_layout_blocks(engine.doc(), "body", &RenderEnv::default())
                 .unwrap();
-        assert!(
-            !markup
-                .iter()
-                .any(|block| matches!(block, LayoutBlock::Paragraph(_)))
-        );
+        let markers: Vec<_> = markup
+            .iter()
+            .filter_map(|block| match block {
+                LayoutBlock::Paragraph(paragraph) => {
+                    paragraph.attrs.as_ref()?.list_marker.as_deref()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(markers, ["1."]);
         let exact = assert_preview_font_preflight_covers(
             &engine,
             "8",

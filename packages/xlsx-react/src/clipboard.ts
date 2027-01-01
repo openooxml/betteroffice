@@ -3,9 +3,14 @@ import type { CellInputEdit, CellRange } from '@betteroffice/xlsx';
 import { WorkerInputRefusal } from './commands/workerInputErrors';
 
 const MAX_CLIPBOARD_CELLS = 100_000;
-const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
+export const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
 
-type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean }[][];
+type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean; isPicture?: boolean }[][];
+
+/** Whether one of `cells` holds a picture, which a cut would lose. */
+export function holdsPicture(cells: readonly (readonly { isPicture?: boolean }[])[]): boolean {
+  return cells.some((row) => row.some((cell) => cell.isPicture));
+}
 type Capture = { owner: object; sheet: number; range: CellRange; cells: ClipboardCells; cut: boolean; cleared?: boolean };
 type Token = { revision: number; cancellation: number; escapes: number; marker: string };
 export type CellCapture = Capture & { text: string; marker: string };
@@ -106,11 +111,15 @@ export class CellClipboard {
     if (height * width > MAX_CLIPBOARD_CELLS) throw new WorkerInputRefusal('Paste exceeds the 100000-cell limit');
     const inputs = parseCellClipboardText(source.text);
     const edits: CellInputEdit[] = [];
+    const inPlace = !source.cut && source.sheet === sheet;
     for (let dr = 0; dr < height; dr++) {
       for (let dc = 0; dc < width; dc++) {
         const row = dr % rows;
         const col = dc % cols;
         const cell = source.cells[row]?.[col];
+        // The text of a picture written over the picture itself would end it.
+        if (inPlace && cell?.isPicture && target.top + dr === source.range.top + row &&
+          target.left + dc === source.range.left + col) continue;
         const input = pasteInput(cell, inputs[row]?.[col] ?? '');
         edits.push({ row: target.top + dr, col: target.left + dc, input,
           ...(cell?.isFormula ? {
@@ -179,7 +188,8 @@ export async function readCellPaste(data: Pick<DataTransfer, 'types' | 'getData'
   return { text, html };
 }
 
-export async function readCellClipboard(): Promise<{ text: string; html?: string | null }> {
+/** What the clipboard holds: cells as text, or a picture when there is no text beside it. */
+export async function readCellClipboard(): Promise<{ text: string; html?: string | null; picture?: Blob }> {
   const reading = navigator.clipboard.readText().then(validateClipboardText);
   void reading.catch(() => {});
   if (typeof navigator.clipboard.read !== 'function') return { text: await reading };
@@ -188,6 +198,10 @@ export async function readCellClipboard(): Promise<{ text: string; html?: string
     const items = await navigator.clipboard.read();
     const item = items.find((item) => item.types.includes('text/plain'));
     if (item?.types.includes('text/html')) blob = await item.getType('text/html');
+    for (const held of item ? [] : items) {
+      const type = held.types.find((name) => name.startsWith('image/'));
+      if (type) return { text: '', html: null, picture: await held.getType(type) };
+    }
   } catch {}
   if (blob && blob.size > MAX_CLIPBOARD_BYTES) throw new WorkerInputRefusal('Clipboard exceeds the 16 MiB limit');
   const html = blob ? await blob.text() : null;

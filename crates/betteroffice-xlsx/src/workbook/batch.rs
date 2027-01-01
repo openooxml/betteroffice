@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::LazyLock;
 
-use serde::de::{DeserializeOwned, Error as _};
+use serde::de::{DeserializeOwned, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -17,8 +17,8 @@ use xlsx_calc::parser::parse_formula_for_cell;
 use xlsx_calc::{RecalcResult, recalc_after_with_seed};
 use xlsx_model::numfmt::{format_renders_date, format_value};
 use xlsx_model::{
-    CellRange, CellRef, CellValue, DifferentialFormat, FreezePane, MAX_COLS, MAX_ROWS, Sheet,
-    SheetId,
+    CellRange, CellRef, CellValue, DataValidationRule, DifferentialFormat, FreezePane, MAX_COLS,
+    MAX_ROWS, Sheet, SheetId,
 };
 use xlsx_ops::{
     CapturedFormat, CellState, NumberFormatMutation, Op, OpError, StylePatch, StyleProperty,
@@ -40,13 +40,15 @@ use super::{
     PreparedOps, StagedApply, Workbook, authority_error, calculation_result,
     cell_states_semantically_equal, cell_write_is_unchanged, cells_in, committed_formula,
     current_cell_state, edit_cell_state, entered_formula, entered_text, reached_sheets,
-    refuse_collaborative_structure, refuse_rule_growth, typed_formula_fails,
+    refuse_collaborative_structure, refuse_rule_growth, typed_error, typed_formula_fails,
     validate_cell_input_state, validate_model_sheets, validate_op, validate_sheet_name,
     written_cell_style,
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
+use crate::data_validation::FileRules;
 use crate::fill::{FillError, validate_fill_geometry};
 use crate::move_range::{MoveBudget, MoveError, MovedAnswer};
+use crate::sorted_json::tagged_json;
 use crate::{
     CalculationOptions, CellAddress, Error, MutationResult, ProposedCellChange, RecalculatedCell,
     Result,
@@ -185,15 +187,47 @@ impl ReplaceWithin {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(
-    tag = "op",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-#[non_exhaustive]
-pub enum EditOperation {
+/// One definition for both directions. Reading goes through a second enum with the tag outside:
+/// serde would read one tagged by its own field from a buffer, with another set of readers for
+/// everything in it.
+macro_rules! edit_operation {
+    ($($variants:tt)*) => {
+        #[derive(Clone, Debug, PartialEq, Serialize)]
+        #[serde(
+            tag = "op",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[non_exhaustive]
+        pub enum EditOperation { $($variants)* }
+
+        #[derive(Deserialize)]
+        #[serde(
+            remote = "EditOperation",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[allow(dead_code)]
+        enum EditOperationDef { $($variants)* }
+
+        /// The reading serde derives for the wire form, which the other one has to equal.
+        #[cfg(test)]
+        #[derive(Deserialize)]
+        #[serde(
+            tag = "op",
+            remote = "EditOperation",
+            rename_all = "camelCase",
+            rename_all_fields = "camelCase",
+            deny_unknown_fields
+        )]
+        #[allow(dead_code)]
+        enum EditOperationTagged { $($variants)* }
+    };
+}
+
+edit_operation! {
     /// What a user would type into each cell, parsed against the cell's current number format.
     SetCellInputs {
         target: RangeTarget,
@@ -311,6 +345,15 @@ pub enum EditOperation {
         target: RangeTarget,
         rule_id: String,
     },
+    /// Puts `rule` on the target, taking its cells from the rules they had.
+    AddDataValidation {
+        target: RangeTarget,
+        rule: Box<DataValidationRule>,
+    },
+    /// Leaves the target's cells without a data validation.
+    RemoveDataValidation {
+        target: RangeTarget,
+    },
     SetDefinedName {
         name: String,
         refers_to: String,
@@ -396,6 +439,56 @@ pub enum EditOperation {
     },
 }
 
+impl<'de> Deserialize<'de> for EditOperation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Fields;
+
+        impl<'de> Visitor<'de> for Fields {
+            type Value = EditOperation;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("internally tagged enum EditOperation")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some(field) = map.next_key::<String>()? {
+                    if fields.contains_key(&field) {
+                        let twice = format!("duplicate field `{field}`");
+                        return Err(A::Error::custom(twice));
+                    }
+                    fields.insert(field, map.next_value()?);
+                }
+                let name = fields.remove("op");
+                read_operation(name, Value::Object(fields), |text| {
+                    EditOperationDef::deserialize(text)
+                })
+                .map_err(A::Error::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let name = list.next_element()?;
+                let mut items = Vec::new();
+                while let Some(item) = list.next_element()? {
+                    items.push(item);
+                }
+                read_operation(name, Value::Array(items), |text| {
+                    EditOperationDef::deserialize(text)
+                })
+                .map_err(A::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_any(Fields)
+    }
+}
+
 impl EditOperation {
     /// Returns the operation's target.
     /// Sheet removal, movement and renaming use a whole-sheet target.
@@ -425,6 +518,8 @@ impl EditOperation {
             | Self::AddTable { target, .. }
             | Self::AddConditionalFormat { target, .. }
             | Self::RemoveConditionalFormat { target, .. }
+            | Self::AddDataValidation { target, .. }
+            | Self::RemoveDataValidation { target }
             | Self::ReplaceText { target, .. }
             | Self::InsertRows { target, .. }
             | Self::InsertColumns { target, .. }
@@ -468,6 +563,13 @@ impl EditOperation {
         matches!(
             self,
             Self::SetDefinedName { .. } | Self::DeleteDefinedName { .. }
+        )
+    }
+
+    fn is_data_validation(&self) -> bool {
+        matches!(
+            self,
+            Self::AddDataValidation { .. } | Self::RemoveDataValidation { .. }
         )
     }
 
@@ -605,7 +707,7 @@ fn number_format<'de, D: Deserializer<'de>>(
         Value::String(kind) => serde_json::json!({ "type": kind }),
         value => value,
     };
-    serde_json::from_value(value).map_err(D::Error::custom)
+    read_value(value).map_err(D::Error::custom)
 }
 
 #[doc(hidden)]
@@ -635,7 +737,6 @@ impl CopyFrom {
 
 #[derive(Deserialize)]
 #[serde(
-    tag = "op",
     rename_all = "camelCase",
     rename_all_fields = "camelCase",
     deny_unknown_fields
@@ -684,18 +785,22 @@ impl Serialize for EditStep {
 
 impl<'de> Deserialize<'de> for EditStep {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let mut value = Value::deserialize(deserializer)?;
-        let object = value
-            .as_object_mut()
-            .ok_or_else(|| D::Error::custom("an edit step must be an object"))?;
-        let expect = object.remove("expect").unwrap_or(Value::Null);
-        let expect = serde_json::from_value(expect).map_err(D::Error::custom)?;
-        let operation = if object.contains_key("copyFrom")
+        let Value::Object(mut fields) = Value::deserialize(deserializer)? else {
+            return Err(D::Error::custom("an edit step must be an object"));
+        };
+        let expect = fields.remove("expect").unwrap_or(Value::Null);
+        let expect = read_value(expect).map_err(D::Error::custom)?;
+        let name = fields.remove("op");
+        let operation = if fields.contains_key("copyFrom")
             && matches!(
-                object.get("op").and_then(Value::as_str),
+                name.as_ref().and_then(Value::as_str),
                 Some("setCellInputs" | "setFormulas")
             ) {
-            match serde_json::from_value(value).map_err(D::Error::custom)? {
+            match read_operation(name, Value::Object(fields), |text| {
+                CopiedEdit::deserialize(text)
+            })
+            .map_err(D::Error::custom)?
+            {
                 CopiedEdit::SetCellInputs {
                     target,
                     inputs,
@@ -716,7 +821,10 @@ impl<'de> Deserialize<'de> for EditStep {
                 },
             }
         } else {
-            serde_json::from_value(value).map_err(D::Error::custom)?
+            read_operation(name, Value::Object(fields), |text| {
+                EditOperationDef::deserialize(text)
+            })
+            .map_err(D::Error::custom)?
         };
         Ok(Self { operation, expect })
     }
@@ -914,14 +1022,124 @@ pub type EditOutcome = std::result::Result<EditApplication, EditRefusal>;
 pub fn outcome_json<T: Serialize>(
     outcome: &std::result::Result<T, EditRefusal>,
 ) -> serde_json::Result<String> {
-    let mut value = match outcome {
-        Ok(body) => serde_json::to_value(body)?,
-        Err(refusal) => serde_json::to_value(refusal)?,
-    };
-    if let Value::Object(object) = &mut value {
-        object.insert("ok".to_owned(), Value::Bool(outcome.is_ok()));
+    match outcome {
+        Ok(body) => tagged_json(body, true),
+        Err(refusal) => tagged_json(refusal, false),
     }
-    serde_json::to_string(&value)
+}
+
+/// Reads `value` by way of its text. Read straight from a [`Value`] it would need the readers of
+/// everything in it a second time. A tree takes many times the room of its text, so it goes before
+/// the text is read.
+fn read_value<T: DeserializeOwned>(value: Value) -> std::result::Result<T, String> {
+    let text = value.to_string();
+    drop(value);
+    serde_json::from_str(&text).map_err(|error| read_error(&error, &text))
+}
+
+/// Reads the operation `name` with the `fields` that stand beside its `op`, or after it in a list.
+fn read_operation<T>(
+    name: Option<Value>,
+    mut fields: Value,
+    read: impl FnOnce(
+        &mut serde_json::Deserializer<serde_json::de::StrRead<'_>>,
+    ) -> serde_json::Result<T>,
+) -> std::result::Result<T, String> {
+    let name = match name {
+        Some(name) if name.is_string() => name,
+        Some(name) => return Err(unexpected(&name, "variant identifier")),
+        None => return Err("missing field `op`".to_owned()),
+    };
+    name_kinds(&mut fields);
+    let text = format!("{{{name}:{fields}}}");
+    drop(fields);
+    read(&mut serde_json::Deserializer::from_str(&text)).map_err(|error| read_error(&error, &text))
+}
+
+/// Writes the names of ranges and values whose `kind` is given by its number, as a request may.
+fn name_kinds(fields: &mut Value) {
+    fn name(tagged: Option<&mut Value>, kinds: &[&str]) {
+        let kind = match tagged {
+            Some(Value::Object(fields)) => fields.get_mut("kind"),
+            Some(Value::Array(items)) => items.first_mut(),
+            _ => None,
+        };
+        let Some(kind) = kind else { return };
+        let index = kind.as_u64().and_then(|index| usize::try_from(index).ok());
+        if let Some(name) = index.and_then(|index| kinds.get(index)) {
+            *kind = Value::from(*name);
+        }
+    }
+    fn in_target(target: &mut Value) {
+        let range = match target {
+            Value::Object(target) => target.get_mut("range"),
+            Value::Array(target) => target.get_mut(1),
+            _ => None,
+        };
+        name(range, &["a1", "rowCol"]);
+    }
+    fn in_rows(rows: &mut Value) {
+        let rows = rows.as_array_mut().into_iter().flatten();
+        for cell in rows.filter_map(Value::as_array_mut).flatten() {
+            name(Some(cell), &["empty", "number", "text", "bool", "error"]);
+        }
+    }
+    match fields {
+        Value::Object(fields) => {
+            for (field, value) in fields {
+                match field.as_str() {
+                    "target" | "source" => in_target(value),
+                    "values" => in_rows(value),
+                    _ => {}
+                }
+            }
+        }
+        // in a list a target begins with the id of its sheet, values begin with a row
+        Value::Array(items) => {
+            for item in items {
+                let row = item.get(0).is_some_and(Value::is_array);
+                if row { in_rows(item) } else { in_target(item) }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The words of an `error` in `text`, which nobody sees, so without its place there. Where a name
+/// was expected they say what stood there, as they do for a value.
+fn read_error(error: &serde_json::Error, text: &str) -> String {
+    let words = error.to_string();
+    let place = format!(" at line {} column {}", error.line(), error.column());
+    let words = words.strip_suffix(&place).unwrap_or(&words);
+    let rest = text.get(error.column().saturating_sub(1)..).unwrap_or("");
+    if words != "expected value" {
+        return words.to_owned();
+    }
+    if rest.starts_with('}') {
+        return "invalid value: map, expected map with a single key".to_owned();
+    }
+    match Value::deserialize(&mut serde_json::Deserializer::from_str(rest)) {
+        Ok(found) => unexpected(&found, "string or map"),
+        Err(_) => words.to_owned(),
+    }
+}
+
+/// serde's words for `found` where `expected` should stand.
+fn unexpected(found: &Value, expected: &str) -> String {
+    use serde::de::Unexpected;
+    let found = match found {
+        Value::Null => Unexpected::Unit,
+        Value::Bool(value) => Unexpected::Bool(*value),
+        Value::Number(value) => match (value.as_u64(), value.as_i64()) {
+            (Some(value), _) => Unexpected::Unsigned(value),
+            (_, Some(value)) => Unexpected::Signed(value),
+            _ => Unexpected::Float(value.as_f64().unwrap_or(f64::NAN)),
+        },
+        Value::String(value) => Unexpected::Str(value),
+        Value::Array(_) => Unexpected::Seq,
+        Value::Object(_) => Unexpected::Map,
+    };
+    serde_json::Error::invalid_type(found, &expected).to_string()
 }
 
 /// The properties a style patch writes, clears included.
@@ -962,6 +1180,7 @@ enum LayoutClaim {
     Merge,
     AutoFilter,
     ConditionalFormat,
+    DataValidation,
     Table,
 }
 
@@ -978,6 +1197,8 @@ impl LayoutClaim {
             EditOperation::AddTable { .. } => Self::Table,
             EditOperation::AddConditionalFormat { .. }
             | EditOperation::RemoveConditionalFormat { .. } => Self::ConditionalFormat,
+            EditOperation::AddDataValidation { .. }
+            | EditOperation::RemoveDataValidation { .. } => Self::DataValidation,
             _ => return None,
         })
     }
@@ -987,7 +1208,7 @@ impl LayoutClaim {
             Self::Columns => left.start.col <= right.end.col && right.start.col <= left.end.col,
             Self::Rows => left.start.row <= right.end.row && right.start.row <= left.end.row,
             Self::FreezePane | Self::AutoFilter | Self::ConditionalFormat => true,
-            Self::Merge | Self::Table => left.overlaps(&right),
+            Self::Merge | Self::Table | Self::DataValidation => left.overlaps(&right),
         }
     }
 }
@@ -1080,6 +1301,7 @@ enum Effect {
     MoveRange {
         ops: Vec<Op>,
         answers: Vec<MovedAnswer>,
+        destination: CellRange,
     },
     Layout(Vec<Op>),
 }
@@ -1346,6 +1568,14 @@ fn layout_ops(
                 id: rule_id.clone(),
             }]
         }
+        EditOperation::AddDataValidation { rule, .. } => vec![Op::AddDataValidation {
+            sheet,
+            range,
+            rule: (**rule).clone(),
+        }],
+        EditOperation::RemoveDataValidation { .. } => {
+            vec![Op::RemoveDataValidation { sheet, range }]
+        }
         _ => unreachable!("only layout operations lower to layout ops"),
     })
 }
@@ -1376,8 +1606,21 @@ fn layout_changed(model: &xlsx_model::Workbook, sheet: SheetId, inverse: &[Op]) 
             sheet.is_some_and(|sheet| sheet.auto_filter != *filter)
         }
         Op::SetDefinedNames { defined_names } => model.defined_names != *defined_names,
+        Op::SetDataValidations { from, edits, .. } => {
+            sheet.is_some_and(|sheet| sheet.data_validation_edits[*from as usize..] != *edits)
+        }
         _ => true,
     })
+}
+
+/// Whether `ops` only take data validations from cells that have none.
+fn operation_clears_nothing(workbook: &Workbook, ops: &[Op]) -> Result<bool> {
+    match ops {
+        [Op::RemoveDataValidation { sheet, range }] => {
+            Ok(workbook.data_validations(*sheet, Some(*range))?.is_empty())
+        }
+        _ => Ok(false),
+    }
 }
 
 fn layout_failure(error: &Error) -> Option<EditFailureCode> {
@@ -1397,6 +1640,7 @@ fn layout_failure(error: &Error) -> Option<EditFailureCode> {
             OpError::InvalidAutoFilter(_)
             | OpError::InvalidTable(_)
             | OpError::InvalidConditionalFormat(_)
+            | OpError::InvalidDataValidation(_)
             | OpError::InvalidDefinedName(_),
         ) => EditFailureCode::InvalidStep,
         _ => return None,
@@ -1698,7 +1942,7 @@ impl Workbook {
             let existing = self.model.defined_names.iter().find(|defined| {
                 defined.local_sheet == scope && defined.name.eq_ignore_ascii_case(name)
             });
-            let names = DefinedFunctionNames::new(&self.model.defined_names);
+            let names = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
             Op::SetDefinedName {
                 name: name.clone(),
                 refers_to: committed_formula(
@@ -1840,7 +2084,7 @@ impl Workbook {
                 return refuse(EditFailureCode::LimitExceeded, text_limit());
             }
         }
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         if let Some(guard) = &step.expect {
             if !matrix_fits(&guard.cells, requested) {
                 return refuse(
@@ -1921,7 +2165,11 @@ impl Workbook {
             resolved: requested,
             target: requested.target(keys),
             claims: Claims::of(&step.operation),
-            effect: Effect::MoveRange { ops, answers },
+            effect: Effect::MoveRange {
+                ops,
+                answers,
+                destination,
+            },
             replace: None,
         }))
     }
@@ -1949,7 +2197,7 @@ impl Workbook {
         let at = |code, message: String| failure(code, message, Some(requested.clone()));
         let resolved = self.resolve_target(keys, requested)?;
         let target = resolved.target(keys);
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         let names = defined.visible_from(Some(resolved.sheet));
         let replaces = matches!(step.operation, EditOperation::ReplaceText { .. });
         let mut claims = Claims::of(&step.operation);
@@ -2065,6 +2313,17 @@ impl Workbook {
             } => {
                 text += formulas
                     .iter()
+                    .map(|source| utf16_units(source))
+                    .sum::<u64>();
+            }
+            EditOperation::AddDataValidation { rule, .. } => {
+                text += rule
+                    .formulas()
+                    .chain(&rule.values)
+                    .chain(&rule.error_title)
+                    .chain(&rule.error)
+                    .chain(&rule.prompt_title)
+                    .chain(&rule.prompt)
                     .map(|source| utf16_units(source))
                     .sum::<u64>();
             }
@@ -2477,6 +2736,9 @@ impl Workbook {
                         refuse_cell(&mut stats, cell, reason);
                         continue;
                     }
+                    // a text `#N/A` keeps only another such word a text
+                    let freed = typed_error(&entered).is_some() && typed_error(&next).is_none();
+                    let prefix = if freed { "" } else { prefix };
                     let input = format!("{prefix}{next}");
                     let header =
                         table_header_at(&self.model.tables, resolved.sheet, cell).is_some();
@@ -2608,7 +2870,13 @@ impl Workbook {
                         }
                     }
                 }
-                Effect::Layout(ops)
+                let nothing = operation_clears_nothing(self, &ops)
+                    .map_err(|error| at(EditFailureCode::Unsupported, error.to_string()))?;
+                if nothing {
+                    Effect::Layout(Vec::new())
+                } else {
+                    Effect::Layout(ops)
+                }
             }
         };
         Ok(Planned {
@@ -2921,6 +3189,7 @@ impl Workbook {
             step.operation.is_structure()
                 || step.operation.is_defined_name()
                 || step.operation.is_conditional_format()
+                || step.operation.is_data_validation()
                 || matches!(step.operation, EditOperation::AddTable { .. })
         });
         if request.steps.len() > MAX_STEPS
@@ -2942,6 +3211,8 @@ impl Workbook {
                 EditOperation::AddTable { .. }
             ) {
                 "addTable edits must be recorded in history"
+            } else if request.steps[index].operation.is_data_validation() {
+                "data-validation edits must be recorded in history"
             } else {
                 "conditional-format and defined-name edits must be recorded in history"
             };
@@ -3025,8 +3296,9 @@ impl Workbook {
                         );
                     }
                 };
-                let defined = DefinedFunctionNames::new(&self.model.defined_names);
+                let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
                 let names = defined.visible_from(Some(sheet));
+                let pictures = self.known_pictures(sheet);
                 ops.retain_mut(|op| {
                     let Op::SetCell { sheet, at, cell } = op else {
                         return true;
@@ -3035,7 +3307,7 @@ impl Workbook {
                     cell.formula = cell.formula.take().map(|formula| {
                         committed_formula(formula, current.formula.as_deref(), names)
                     });
-                    *cell != current
+                    *cell != current || pictures.contains(at)
                 });
                 planned.effect = Effect::FillRange(ops);
             }
@@ -3144,7 +3416,8 @@ impl Workbook {
         let mut preview = self.model.clone();
         let mut changed = vec![StepChanges::default(); steps.len()];
         let mut pending = Vec::with_capacity(ops.len());
-        for (step, op) in ops {
+        let mut file_rules = FileRules::default();
+        for (step, mut op) in ops {
             let planned = &steps[step as usize];
             let change = &mut changed[step as usize];
             let layout = planned.claims.layout.is_some() || name_table_operation(&op);
@@ -3159,6 +3432,11 @@ impl Workbook {
                 }
                 if !layout {
                     validate_op(&preview, &op)?;
+                }
+                let (origins, axes) = (&self.preserved.origins, &self.preserved.axes);
+                let read = |sheet| self.file_data_validations(&preview, sheet, origins, axes);
+                if let Some(taken) = file_rules.taken_over(&preview, &op, read)? {
+                    op = taken;
                 }
                 if let Op::SetCell { sheet, at, cell } = &op
                     && table_header_at(&preview.tables, *sheet, *at).is_some()
@@ -3268,9 +3546,10 @@ impl Workbook {
                 let sheet = planned.resolved.sheet.0 as usize;
                 let before = &self.model.sheets[sheet];
                 let after = &preview.sheets[sheet];
+                let pictures = self.known_pictures(planned.resolved.sheet);
                 change.cells.retain(|&(_, row, col)| {
                     let at = CellRef::new(row, col);
-                    before.cell(at) != after.cell(at)
+                    before.cell(at) != after.cell(at) || pictures.contains(&at)
                 });
             }
         }
@@ -3356,7 +3635,9 @@ impl Workbook {
         if prepared.ops.iter().any(|op| {
             matches!(
                 op,
-                Op::AddConditionalFormat { .. } | Op::RemoveConditionalFormat { .. }
+                Op::AddConditionalFormat { .. }
+                    | Op::RemoveConditionalFormat { .. }
+                    | Op::SetDataValidations { .. }
             )
         }) && let Some(package) = &self.source_package
             && let Err(error) = xlsx_parse::serialize_workbook_with_package_and_axes(
@@ -3369,8 +3650,10 @@ impl Workbook {
                     changed: true,
                     moved_references: self.moved_references_since_open,
                 },
+                None,
                 self.active_sheet,
                 false,
+                &self.picture_plan(&prepared.model),
             )
         {
             if matches!(error, xlsx_parse::ParseError::UnsupportedEdit(_)) {
@@ -3485,6 +3768,20 @@ impl Workbook {
         self.apply_edits_with_policy(request, false)
     }
 
+    /// Ends the pictures in the cells `steps` wrote. `undoable` where the last step of the history
+    /// is that write.
+    fn end_pictures_under(&mut self, steps: &[Planned], undoable: bool) {
+        let written = |step: &&Planned| step.claims.content && step.replace.is_none();
+        for step in steps.iter().filter(written) {
+            let range = match step.effect {
+                Effect::MoveRange { destination, .. } => destination,
+                _ => step.resolved.range,
+            };
+            let kept = step.claims.fill_source;
+            self.end_overwritten_pictures(step.resolved.sheet, range, kept, undoable);
+        }
+    }
+
     fn apply_edits_with_policy(
         &mut self,
         request: &EditRequest,
@@ -3533,6 +3830,7 @@ impl Workbook {
             }
             Err(error) => return Err(error),
         };
+        self.end_pictures_under(&steps, request.history == EditHistory::Separate);
         let options = CalculationOptions {
             now_serial: request.calculation.now_serial,
         };
@@ -3936,8 +4234,7 @@ impl Workbook {
                 ));
             }
         };
-        let request: EditRequest = serde_json::from_value(value)
-            .map_err(|error| Error::InvalidRequest(error.to_string()))?;
+        let request: EditRequest = read_value(value).map_err(Error::InvalidRequest)?;
         if allow && (request.source != EditSource::Agent || self.is_collaborative()) {
             return Err(Error::InvalidRequest(
                 super::target::PROTECTED_SHEETS_STANDALONE.to_owned(),
@@ -4067,6 +4364,10 @@ fn capped_targets(keys: &[String], cells: &[(SheetId, CellRef)]) -> (Vec<CellTar
         .collect();
     (targets, cells.len() > MAX_DIAGNOSTIC_CELLS)
 }
+
+#[cfg(test)]
+#[path = "batch_wire_tests.rs"]
+mod wire_tests;
 
 #[cfg(test)]
 mod tests {

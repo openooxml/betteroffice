@@ -5,7 +5,6 @@ import { fontPreflightFixture } from '../../packages/xlsx/src/wasm/__fixtures__/
 import { readFileSync } from 'node:fs';
 import JSZip from 'jszip';
 import { beforeAll, describe, expect, test } from 'bun:test';
-import JSZip from 'jszip';
 import * as wasm from '../../packages/xlsx/src/wasm/loader';
 import { FORMATS } from '../../scripts/api-surface';
 import { expectSavedPartsEqual } from '../native-parity';
@@ -120,6 +119,18 @@ async function compare<T>(script: (workbook: WorkbookHandle) => T, bytes: Uint8A
 }
 
 describe('xlsx native/wasm package parity', () => {
+  test('only native workbook handles expose PDF export', () => {
+    const nativeWorkbook = native.openWorkbook(fixture, { calculation });
+    const wasmWorkbook = wasm.openWorkbook(fixture, { calculation });
+    try {
+      expect(typeof nativeWorkbook.exportPdf).toBe('function');
+      expect('exportPdf' in wasmWorkbook).toBe(false);
+    } finally {
+      nativeWorkbook.dispose();
+      wasmWorkbook.dispose();
+    }
+  });
+
   test('each entry exports the names of the matching @betteroffice/xlsx entry', async () => {
     const manifest = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
     expect(Object.keys(FORMATS.xlsx.entries)).toEqual(Object.keys(manifest.exports));

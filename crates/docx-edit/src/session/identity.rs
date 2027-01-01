@@ -202,6 +202,8 @@ impl EditSessionCore {
                 use_local_provenance,
                 &mut provenance_net,
                 Some(&mut page_numbers),
+                false,
+                true,
             );
             let mut wire = json!({
                 "assignments": plan
@@ -240,16 +242,30 @@ impl EditSessionCore {
                                 .collect::<Vec<_>>(),
                             "removed": part.removed,
                         });
+                        if !part.stayed.is_empty() {
+                            entry["stayed"] = json!(part.stayed);
+                        }
                         if !part.replaced.is_empty() {
                             entry["replaced"] = json!(part.replaced);
                         }
                         entry
                     })
                     .collect::<Vec<_>>(),
-                "touchedParts": plan.touched_parts.iter().map(|(part, touched)| json!({
-                    "part": part,
-                    "touched": touched,
-                })).collect::<Vec<_>>(),
+                "fieldOrigins": plan.field_origins,
+                "touchedParts": plan.touched_parts.iter().map(|(part, touched)| {
+                    let mut entry = json!({ "part": part, "touched": touched });
+                    if let Some((_, lines)) =
+                        plan.unedited_parts.iter().find(|(path, _)| path == part)
+                    {
+                        entry["unedited"] = json!(lines);
+                    }
+                    if let Some((_, lines)) =
+                        plan.edited_parts.iter().find(|(path, _)| path == part)
+                    {
+                        entry["lines"] = json!(lines);
+                    }
+                    entry
+                }).collect::<Vec<_>>(),
                 "wholeParts": plan.whole_parts.iter().map(|part| json!({
                     "part": part.part,
                     "sha256": part.sha256,

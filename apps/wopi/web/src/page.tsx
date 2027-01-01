@@ -116,6 +116,8 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
   const { config, api, bridge } = loaded;
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [conflictName, setConflictName] = useState<string | null>(null);
+  /** What the banner says once the connection has ended; the editor says it while another banner is up. */
+  const [cutOff, setCutOff] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(
     recoveryName ? `Your edits were saved as ${recoveryName}.` : config.viewOnlyReason === "lockedElsewhere" ? LOCKED_ELSEWHERE_MESSAGE : null,
   );
@@ -611,7 +613,7 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
           </button>
         ) : null}
       </header>
-      {banner ? <div className="wopi-banner" role="alert">
+      {banner ? <div className={banner === CUT_OFF_MESSAGE || banner === cutOff ? "wopi-banner wopi-cut-off" : "wopi-banner"} role="alert">
         {banner}
         {localRecovery ? <button type="button" onClick={downloadRecovery}>Download recovered document</button> : null}
         {recoveryFailed ? <button type="button" onClick={() => recover(rejoining.current ? "baseline" : "local")}>Retry</button> : null}
@@ -651,10 +653,12 @@ function WopiEditor({ loaded, onRejoin, recoveryName }: { loaded: Loaded; onRejo
               bridge.modified(true);
             }
           }}
-          onError={(error) => {
+          onError={(error, ended) => {
             if (lifetime.signal.aborted) return;
             if (!loadedSent.current) bridge.bootFailed();
-            setBanner("code" in error && error.code === "backpressure" ? CUT_OFF_MESSAGE : error.message);
+            const message = "code" in error && error.code === "backpressure" ? CUT_OFF_MESSAGE : error.message;
+            if (ended) setCutOff(message);
+            setBanner(message);
           }}
           onReady={(ready) => {
             if (!ready) compositionActive.current = false;

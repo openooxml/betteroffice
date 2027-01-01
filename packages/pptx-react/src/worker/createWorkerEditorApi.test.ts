@@ -5,7 +5,7 @@ import {
 } from '@betteroffice/pptx/worker';
 import type { PptxEditRequest } from '@betteroffice/pptx';
 import type { PptxWorkerEditorAccess, PptxWorkerEditorSession, PptxWorkerEditorState } from '@betteroffice/pptx/worker';
-import { PptxEditor } from '../PptxEditor';
+import { PptxEditor, renderPptxEditor } from '../PptxEditor';
 import type { PptxEditorApi, PptxEditorProps, PptxLegacyEditorProps, PptxWorkerViewerApi } from '../PptxEditor';
 import { createWorkerEditorApi, type PptxWorkerEditorApi } from './createWorkerEditorApi';
 import type { PptxWorkerEditorProps } from './PptxWorkerEditor';
@@ -46,20 +46,20 @@ test('legacy_contextual_api_types_are_unchanged', () => {
   assertType<Equal<Parameters<typeof PptxEditor>[0], PptxEditorProps>>();
   assertType<Equal<ComponentProps<typeof PptxEditor>, PptxEditorProps>>();
   const editor: PptxLegacyEditorProps = { legacySyncApi: true, experimentalWorkerOpen: false, fonts: [], onReady(api) { assertType<Equal<typeof api, PptxEditorApi>>(); } };
-  const viewer = PptxEditor({ legacySyncApi: true, fonts: [], readOnly: true, experimentalWorkerOpen: true, onReady(api) {
+  const viewer = renderPptxEditor({ legacySyncApi: true, fonts: [], readOnly: true, experimentalWorkerOpen: true, onReady(api) {
     assertType<Equal<typeof api, PptxWorkerViewerApi>>();
   } });
   const worker: PptxWorkerEditorProps = { legacySyncApi: true, fonts: [], experimentalWorkerOpen: true,
     onReady(api) { assertType<Equal<typeof api, PptxWorkerEditorApi>>(); } };
-  const editable = PptxEditor({ ...worker, readOnly: false, onReady(api) {
+  const editable = renderPptxEditor({ ...worker, readOnly: false, onReady(api) {
     assertType<Equal<typeof api, PptxWorkerEditorApi>>();
   } });
   const dynamic = { legacySyncApi: true as const, fonts: worker.fonts, experimentalWorkerOpen: true as const,
     readOnly: Boolean(editor.readOnly), onReady(_api: PptxWorkerEditorApi | PptxWorkerViewerApi) {} };
-  const dynamicEditor = PptxEditor(dynamic);
+  const dynamicEditor = renderPptxEditor(dynamic);
   // @ts-expect-error
-  const editorOnly = PptxEditor({ ...dynamic, onReady: (_api: PptxWorkerEditorApi) => {} });
-  const toggled = PptxEditor({ legacySyncApi: true, fonts: [], experimentalWorkerOpen: true, readOnly: dynamic.readOnly, onReady(api) {
+  const editorOnly = renderPptxEditor({ ...dynamic, onReady: (_api: PptxWorkerEditorApi) => {} });
+  const toggled = renderPptxEditor({ legacySyncApi: true, fonts: [], experimentalWorkerOpen: true, readOnly: dynamic.readOnly, onReady(api) {
     assertType<Equal<typeof api, PptxWorkerEditorApi | PptxWorkerViewerApi>>();
   } });
   expect(editor.fonts).toEqual(worker.fonts);

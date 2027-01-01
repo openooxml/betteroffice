@@ -17,7 +17,7 @@ pub(super) fn embedding(face: &Face<'_>) -> Embedding {
         || (face.cff.is_none() && face.table(b"glyf").is_none())
     {
         Embedding::Forbidden
-    } else if rights & 0x0100 != 0 || face.cff.is_some() {
+    } else if rights & 0x0100 != 0 || face.cff.as_ref().is_some_and(|cff| cff.charset.is_none()) {
         Embedding::Full
     } else {
         Embedding::Subset

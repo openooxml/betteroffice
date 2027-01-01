@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/yrsToDocument.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { Document, BlockContent, Paragraph, Run, RunContent, TextFormatting, HyperlinkContent, ComplexField } from '../types/document';
+import type { Document, BlockContent, Paragraph, ParagraphContent, Run, RunContent, TextFormatting, HyperlinkContent, ComplexField } from '../types/document';
 import type { YrsSession } from './index';
 type Attrs = Record<string, unknown>;
 /** @internal */
@@ -46,6 +46,10 @@ export declare function projectedSessionKey(paragraph: Paragraph): string | unde
  * projection the next one reuses. @internal
  */
 export declare function ownProjectedParagraphs(blocks: readonly BlockContent[]): BlockContent[];
+type BlockBreakKind = 'page' | 'column';
+type FlowToken = BlockBreakKind | 'visible';
+/** The page and column breaks of `content` and what stands between them, in order. @internal */
+export declare function flowTokens(content: readonly ParagraphContent[], tokens?: FlowToken[]): FlowToken[];
 /** Stories a committed op touched; `all` invalidates the whole session. */
 export declare function noteYrsStoriesDirty(session: YrsSession, stories: 'all' | string | Iterable<string>): void;
 /**

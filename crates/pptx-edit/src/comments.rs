@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use pptx_parse::{CommentFlavor, PptxPackage};
 use sha2::{Digest, Sha256};
 use yrs::types::AsPrelim;
@@ -13,12 +15,43 @@ pub(crate) fn seeded_comment_id(index: usize, source_id: &str) -> String {
     format!("comment:{index}:{source_id}")
 }
 
+/// For every comment of the file the thread it replies to. Modern replies follow their thread in
+/// the file, so an ID that another comment has as well does not matter; legacy ones only name it.
+fn seeded_parent_ids(package: &PptxPackage) -> Vec<Option<String>> {
+    let comments = &package.comments;
+    let mut named: HashMap<(&str, &str), usize> = HashMap::new();
+    for (index, comment) in comments.iter().enumerate() {
+        named
+            .entry((&comment.slide_part_path, &comment.id))
+            .or_insert(index);
+    }
+    let mut thread = None;
+    comments
+        .iter()
+        .enumerate()
+        .map(|(index, comment)| {
+            let Some(parent) = &comment.parent_id else {
+                thread = Some(index);
+                return None;
+            };
+            let parent_index = match comment.flavor {
+                CommentFlavor::Modern => thread,
+                CommentFlavor::Legacy => named
+                    .get(&(comment.slide_part_path.as_str(), parent.as_str()))
+                    .copied(),
+            };
+            parent_index.map(|index| seeded_comment_id(index, parent))
+        })
+        .collect()
+}
+
 pub(crate) fn seed_comments(
     txn: &mut TransactionMut<'_>,
     package: &PptxPackage,
     slide_id_by_part: &dyn Fn(&str) -> Option<String>,
 ) -> EditResult<()> {
     let comments = txn.get_or_insert_map(COMMENTS);
+    let parent_ids = seeded_parent_ids(package);
     for (index, comment) in package.comments.iter().enumerate() {
         let Some(slide_id) = slide_id_by_part(&comment.slide_part_path) else {
             continue;
@@ -47,17 +80,8 @@ pub(crate) fn seed_comments(
         }
         entry.insert(txn, "x", comment.x_emu as f64);
         entry.insert(txn, "y", comment.y_emu as f64);
-        if let Some(parent) = &comment.parent_id {
-            let parent_index = package.comments.iter().position(|candidate| {
-                &candidate.id == parent && candidate.slide_part_path == comment.slide_part_path
-            });
-            if let Some(parent_index) = parent_index {
-                entry.insert(
-                    txn,
-                    "parentId",
-                    seeded_comment_id(parent_index, parent).as_str(),
-                );
-            }
+        if let Some(parent_id) = &parent_ids[index] {
+            entry.insert(txn, "parentId", parent_id.as_str());
         }
         entry.insert(
             txn,
@@ -211,6 +235,7 @@ pub(crate) fn baseline_comments(
     let mut parents: std::collections::HashMap<String, Option<String>> =
         std::collections::HashMap::new();
     let mut comments = Vec::new();
+    let parent_ids = seeded_parent_ids(package);
     for (index, comment) in package.comments.iter().enumerate() {
         let Some(slide_id) = slide_id_by_part(&comment.slide_part_path) else {
             continue;
@@ -220,15 +245,7 @@ pub(crate) fn baseline_comments(
             .iter()
             .find(|author| author.id == comment.author_id);
         let id = seeded_comment_id(index, &comment.id);
-        let parent_id = comment.parent_id.as_ref().and_then(|parent| {
-            package
-                .comments
-                .iter()
-                .position(|candidate| {
-                    &candidate.id == parent && candidate.slide_part_path == comment.slide_part_path
-                })
-                .map(|parent_index| seeded_comment_id(parent_index, parent))
-        });
+        let parent_id = parent_ids[index].clone();
         parents.insert(id.clone(), parent_id.clone());
         comments.push(CommentSnapshot {
             id,
@@ -347,6 +364,19 @@ pub(crate) fn flavor_key(flavor: CommentFlavor) -> &'static str {
         CommentFlavor::Legacy => "legacy",
         CommentFlavor::Modern => "modern",
     }
+}
+
+/// The ID a comment gets in the file: the first made from its own that no comment of the opened
+/// file has, so everyone who opened that file writes the same one, in every save. No comment's own
+/// ID holds a `#`, so two new comments never get the same.
+pub(crate) fn file_comment_id(id: &str, opened: &HashSet<&str>) -> String {
+    let mut file_id = derived_guid(id);
+    let mut next = 1;
+    while opened.contains(file_id.as_str()) {
+        file_id = derived_guid(&format!("{id}#{next}"));
+        next += 1;
+    }
+    file_id
 }
 
 pub(crate) fn derived_guid(seed: &str) -> String {
@@ -586,6 +616,13 @@ impl DeckSession {
         drop(txn);
         self.automatic_undo_barrier();
         Ok(flavor)
+    }
+
+    /// The comment that each copied one was made from, by their IDs. For betteroffice-agents, no
+    /// promise.
+    #[doc(hidden)]
+    pub fn comment_origins(&self) -> EditResult<std::collections::HashMap<String, String>> {
+        comment_copy_origins(&self.doc.transact())
     }
 
     pub fn comments(&self) -> EditResult<Vec<CommentSnapshot>> {

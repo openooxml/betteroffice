@@ -130,6 +130,30 @@ fn an_expression_rule_shifts_its_relative_references_per_cell() {
     assert_eq!(fills(&workbook, &viewport(0.0)), red(&[0, 2]));
 }
 
+/// The formula of a rule on several areas counts from the top left corner of the rectangle around
+/// them, in whatever order they stand, also where that corner is in none of them.
+#[test]
+fn a_rule_on_areas_in_any_order_counts_from_their_corner() {
+    let values = [
+        ("E1", "0"),
+        ("E2", "0"),
+        ("E4", "1"),
+        ("E5", "0"),
+        ("E6", "1"),
+    ];
+    let painted = |areas: &str, formula: &str| {
+        let format = rule(areas, &expression(1, formula));
+        fills(&workbook(&values, &format, &[&fill(RED)]), &viewport(0.0))
+    };
+    for areas in ["A1:A2 A4:A6", "A4:A6 A1:A2"] {
+        assert_eq!(painted(areas, "E1=1"), red(&[3, 5]), "{areas}");
+    }
+    // counted from A2: A4 reads E4, and C2 reads G2, which is empty
+    for areas in ["A4 C2", "C2 A4"] {
+        assert_eq!(painted(areas, "E2=1"), red(&[3]), "{areas}");
+    }
+}
+
 #[test]
 fn priority_and_stop_if_true_pick_each_property() {
     let workbook = workbook(
@@ -1224,4 +1248,120 @@ fn a_rich_text_cell_left_its_own_font_is_counted() {
         let stats = workbook.conditional_stats();
         assert_eq!(stats.withheld_rich_text, kept, "{font}");
     }
+}
+
+/// A striped table, a rule on today's date and a rule whose fill has two colors.
+fn looks() -> Vec<u8> {
+    let rels = |links: &[(&str, &str)]| {
+        let links: String = links
+            .iter()
+            .enumerate()
+            .map(|(index, (kind, target))| {
+                format!(
+                    r#"<Relationship Id="rId{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/>"#,
+                    index + 1
+                )
+            })
+            .collect();
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{links}</Relationships>"#
+        )
+    };
+    let rule = |at: &str, dxf: u32, formula: &str| {
+        format!(
+            r#"<conditionalFormatting sqref="{at}"><cfRule type="expression" dxfId="{dxf}" priority="{}"><formula>{formula}</formula></cfRule></conditionalFormatting>"#,
+            dxf + 1
+        )
+    };
+    let mixed = r#"<fill><patternFill patternType="solid"><fgColor rgb="FFFFC7CE"/><bgColor rgb="FFC6EFCE"/></patternFill></fill>"#;
+    let parts: Vec<(String, Vec<u8>)> = [
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#.to_owned(),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            rels(&[("worksheet", "worksheets/sheet1.xml"), ("styles", "styles.xml")]),
+        ),
+        (
+            "xl/styles.xml",
+            format!(
+                r#"<styleSheet><cellXfs count="1"><xf/></cellXfs><dxfs count="2"><dxf>{}</dxf><dxf>{mixed}</dxf></dxfs></styleSheet>"#,
+                fill(BLUE)
+            ),
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            format!(
+                r#"<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="B1" t="inlineStr"><is><t>b</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row><row r="5"><c r="A5"><v>46000</v></c><c r="B5"><v>3</v></c></row></sheetData>{}{}<tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>"#,
+                rule("A5", 0, "A5=TODAY()"),
+                rule("B5", 1, "B5=3")
+            ),
+        ),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            rels(&[("table", "../tables/table1.xml")]),
+        ),
+        (
+            "xl/tables/table1.xml",
+            r#"<table id="1" name="T" displayName="T" ref="A1:B3"><tableColumns count="2"><tableColumn id="1" name="a"/><tableColumn id="2" name="b"/></tableColumns><tableStyleInfo name="TableStyleMedium2" showRowStripes="1"/></table>"#.to_owned(),
+        ),
+    ]
+    .into_iter()
+    .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
+    .collect();
+    ooxml_opc::rezip_parts(&parts).unwrap()
+}
+
+/// What a workbook restored from its checkpoint paints is what the open one paints.
+#[test]
+fn a_checkpoint_keeps_table_styles_the_clock_of_rules_and_withheld_fills() {
+    let bytes = looks();
+    let painted = |workbook: &Workbook| {
+        serde_json::to_value(workbook.display_list(&viewport(0.0)).unwrap()).unwrap()
+    };
+    for edit in [false, true] {
+        let mut open = Workbook::open(&bytes).unwrap();
+        let options = CalculationOptions {
+            now_serial: Some(46_000.25),
+        };
+        open.recalculate_all(options);
+        if edit {
+            open.edit_cell(SheetId(0), CellRef::new(7, 0), "later", options)
+                .unwrap();
+        }
+        assert!(!open.model().tables[0].style.is_empty());
+        assert_eq!(
+            fills(&open, &viewport(0.0))
+                .iter()
+                .filter(|(_, color)| [RED, BLUE].contains(&color.as_str()))
+                .collect::<Vec<_>>(),
+            [&((4, 0), BLUE.to_owned())]
+        );
+        let shown = painted(&open);
+        let checkpoint = open.recovery_checkpoint(0, None).unwrap();
+        let (restored, ..) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
+        assert_eq!(restored.model().tables, open.model().tables);
+        assert_eq!(painted(&restored), shown);
+        let state = open.state().unwrap();
+        open.edit_cell(SheetId(0), CellRef::new(8, 0), "gone", options)
+            .unwrap();
+        open.replace_state(&state).unwrap();
+        assert_eq!(painted(&open), shown);
+    }
+}
+
+#[test]
+fn a_workbook_restored_from_its_checkpoint_saves_the_same_file() {
+    let options = CalculationOptions {
+        now_serial: Some(46_000.25),
+    };
+    let mut open = Workbook::open(&looks()).unwrap();
+    open.recalculate_all(options);
+    open.edit_cell(SheetId(0), CellRef::new(1, 1), "typed", options)
+        .unwrap();
+    let checkpoint = open.recovery_checkpoint(0, None).unwrap();
+    let (restored, ..) = Workbook::restore_recovery_checkpoint(&checkpoint).unwrap();
+    let parts = |book: &Workbook| ooxml_opc::unzip_parts(&book.save().unwrap()).unwrap();
+    assert_eq!(parts(&restored), parts(&open));
 }

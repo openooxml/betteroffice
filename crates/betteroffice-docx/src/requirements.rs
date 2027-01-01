@@ -2,6 +2,7 @@
 
 use docx_parse::notes::Note;
 use docx_parse::s9::S9SectionWire;
+use docx_parse::vml::Watermark;
 use serde_json::{Value, json};
 
 use betteroffice_fonts::FontNeed;
@@ -62,6 +63,32 @@ pub(crate) fn layout_package(model: &DocumentModel) -> Result<Value> {
     if let Some(styles) = &model.styles {
         package["styles"] = serde_json::to_value(styles).map_err(json_error)?;
     }
+    let mut headers = Vec::new();
+    for (id, header) in &model.headers {
+        let Some(watermark) = &header.watermark else {
+            continue;
+        };
+        let mut shape_box = serde_json::to_value(&header.watermark_box).map_err(json_error)?;
+        let part = if let Some(paint) = shape_box.get_mut("paint") {
+            if paint["watermark"]["kind"] != "text" {
+                continue;
+            }
+            paint.take()
+        } else {
+            if !matches!(watermark, Watermark::Text { .. }) {
+                continue;
+            }
+            let mut part = json!({"watermark": watermark});
+            if !shape_box.is_null() {
+                part["watermarkBox"] = shape_box;
+            }
+            part
+        };
+        headers.push(Value::Array(vec![Value::String(id.clone()), part]));
+    }
+    if !headers.is_empty() {
+        package["headerEntries"] = Value::Array(headers);
+    }
     Ok(package)
 }
 
@@ -91,6 +118,13 @@ pub(crate) fn engine_requirements(
             runs: value["runs"]
                 .as_u64()
                 .map_or(0, |runs| runs.min(u64::from(u32::MAX)) as u32),
+            alternates: value["alternates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|family| family.as_str().map(str::to_owned))
+                .collect(),
+            exact_alternates: value["exactAlternates"].as_bool().unwrap_or(false),
         })
         .collect())
 }

@@ -1,9 +1,10 @@
 // @betteroffice/agents declaration pptx.d.ts
 // Regenerate: bun scripts/api-surface.ts --write agents
 import { type PptxAgentBatch, type PptxProposalEdit } from './pptx-schema';
-import type { PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PresentationHandle, ShapeSnapshot } from '@betteroffice/pptx';
+import type { PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PresentationHandle, ShapeFill, ShapeSnapshot, SlideTransition, StorySnapshot } from '@betteroffice/pptx';
 import { type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { PrototypeDocument, type PrototypeOptions, type AgentProposal } from './prototype';
+/** What a slide proposal changes. The texts are empty where no text changes; `before` and `after` hold only what differs, in the words of `pptx_outline` and `pptx_read_slide`. */
 export interface SlideTextChange {
     ref: string;
     slide: number;
@@ -11,10 +12,56 @@ export interface SlideTextChange {
     start: number;
     oldText: string;
     newText: string;
-    kind?: 'content' | 'inserted' | 'deleted' | 'moved';
+    kind?: 'content' | 'inserted' | 'deleted' | 'moved' | 'resized' | 'reordered' | 'changed' | 'layout' | 'background' | 'hidden' | 'shown';
+    before?: SlideChangeState;
+    after?: SlideChangeState;
     slideId?: string;
     beforeIndex?: number | null;
     afterIndex?: number | null;
+}
+interface SlideChangeState {
+    title?: string;
+    layoutId?: string | null;
+    layoutName?: string | null;
+    background?: ShapeFill | null;
+    transition?: SlideTransition | null;
+    placeholders?: {
+        shape: string;
+        layoutPlaceholder: string;
+    }[];
+    name?: string;
+    type?: ShapeSnapshot['kind'];
+    geometry?: string | null;
+    position?: {
+        points: Partial<Rectangle>;
+    };
+    rotationDeg?: number;
+    flipH?: boolean;
+    flipV?: boolean;
+    fill?: string | ShapeFill | null;
+    outline?: {
+        color?: string | null;
+        widthPt?: number | null;
+    } | null;
+    adjustments?: Record<string, number | null> | null;
+    table?: {
+        rows?: number;
+        columns?: number;
+    };
+    childCount?: number;
+    parentId?: string | null;
+    paragraphs?: {
+        id: string;
+        alignment?: string | null;
+        level?: number;
+        bullet?: string | null;
+        runs?: {
+            text: string;
+            formatting: Partial<StorySnapshot['paragraphs'][number]['runs'][number]['style']>;
+        }[];
+        runCount?: number;
+    }[];
+    paragraphCount?: number;
 }
 type Rectangle = {
     x: number;

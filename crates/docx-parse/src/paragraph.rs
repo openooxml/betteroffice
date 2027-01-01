@@ -167,6 +167,11 @@ pub struct Paragraph {
     /// source ordinals.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_ordinal: Option<u32>,
+    /// Which fields of the opened file its fields are, set by a session's save for a line it writes
+    /// anew.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_origins: Option<crate::serializer::FieldOrigins>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_id: Option<String>,
     /// Attributes the model does not type, kept in authored form so a save
@@ -344,6 +349,7 @@ pub(crate) fn parse_paragraph_with_story_context(
         source_ordinal: element
             .paragraph_ordinal
             .filter(|_| budget.records_source_ordinals()),
+        field_origins: None,
         text_id: paragraph_text_id(element, ids),
         formatting: None,
         property_changes: None,
@@ -602,13 +608,13 @@ fn parse_paragraph_contents(
         let scopes = [scopes, inner.as_slice()].concat();
         let normalized;
         let child = if tracked_context == TrackedContext::Deletion
-            && (in_control || matches!(child.local_name(), "r" | "sdt"))
+            && (in_control || matches!(child.local_name(), "r" | "sdt" | "fldSimple"))
         {
             normalized = normalize_deletion_element(child);
             &normalized
         } else if tracked_context == TrackedContext::Deletion
             && child.local_name() == "hyperlink"
-            && !holds_field(child)
+            && (budget.reads_fields_in_changes() || !holds_field(child))
         {
             let mut link = child.clone();
             normalize_deleted_link(&mut link);
@@ -670,6 +676,29 @@ fn parse_paragraph_contents(
                 );
             }
             "hyperlink" => {
+                let whole = in_control || !fields.is_empty() || is_revision(element);
+                if budget.reads_fields_in_changes()
+                    && !whole
+                    && let Some(parts) = link_inside_its_changes(child)
+                    && !holds_flow_break(element)
+                {
+                    output.extend(parse_paragraph_contents(
+                        &parts,
+                        relationships,
+                        theme,
+                        styles,
+                        doc_defaults,
+                        part,
+                        budget,
+                        drawing.as_deref_mut(),
+                        depth + 1,
+                        false,
+                        false,
+                        context,
+                        &scopes,
+                    )?);
+                    continue;
+                }
                 let hyperlink = parse_hyperlink_composed(
                     child,
                     relationships,
@@ -793,6 +822,10 @@ fn parse_paragraph_contents(
                                 | InlineNode::Hyperlink(_)
                                 | InlineNode::InlineSdt(_)),
                             ) => Some(node),
+                            ParagraphContent::Inline(
+                                node @ (InlineNode::SimpleField(_) | InlineNode::ComplexField(_)),
+                            ) => (budget.reads_fields_in_changes() && fields.is_empty())
+                                .then_some(node),
                             ParagraphContent::Tracked(change) => {
                                 let node = InlineNode::Tracked(Box::new(change));
                                 node.has_tracked_control(false, true).then_some(node)
@@ -871,10 +904,13 @@ fn parse_paragraph_contents(
         let completed = field.finish();
         if let Some(parent) = fields.last_mut() {
             parent.absorb_nested(completed);
-        } else {
+        } else if in_control || !is_revision(element) || !budget.reads_fields_in_changes() {
             output.push(ParagraphContent::Inline(InlineNode::ComplexField(
                 Box::new(completed),
             )));
+        } else {
+            let result = completed.structured_result.and_then(|part| part.inline);
+            output.extend(result.into_iter().flatten().map(ParagraphContent::Inline));
         }
     }
     assign_marker_offsets(&mut output);
@@ -1193,6 +1229,66 @@ fn filter_field_inline(content: Vec<ParagraphContent>, control: bool) -> Vec<Inl
         .collect()
 }
 
+/// `link` cut at the tracked changes directly in it, each change now around its part of the link:
+/// an edit session holds a change around a link, never one inside it. `None` for a link without a
+/// change, and where a field begins in one part and ends in another.
+fn link_inside_its_changes(link: &XmlElement) -> Option<XmlElement> {
+    if !link.child_elements().any(is_revision) {
+        return None;
+    }
+    let is_change = |node: &XmlNode| matches!(node, XmlNode::Element(child) if is_revision(child));
+    let mut shell = link.clone();
+    shell.children.clear();
+    let mut parts = Vec::new();
+    for nodes in link
+        .children
+        .chunk_by(|left, right| !is_change(left) && !is_change(right))
+    {
+        let mut part = shell.clone();
+        if let [XmlNode::Element(change)] = nodes
+            && is_revision(change)
+        {
+            part.children.clone_from(&change.children);
+            let mut around = change.clone();
+            around.children = vec![XmlNode::Element(part)];
+            part = around;
+        } else {
+            part.children = nodes.to_vec();
+        }
+        let mut open = 0;
+        if !closes_its_fields(&part, &mut open) || open > 0 {
+            return None;
+        }
+        parts.push(XmlNode::Element(part));
+    }
+    shell.children = parts;
+    Some(shell)
+}
+
+/// Whether no field ends in `element` that began before it, given how many are `open`.
+fn closes_its_fields(element: &XmlElement, open: &mut usize) -> bool {
+    match element.attribute(Some("w"), "fldCharType") {
+        Some("begin") => *open += 1,
+        Some("end") if *open == 0 => return false,
+        Some("end") => *open -= 1,
+        _ => {}
+    }
+    element
+        .child_elements()
+        .all(|child| closes_its_fields(child, open))
+}
+
+/// Whether `element` holds a page or column break, whose place is told from the runs of its
+/// paragraph and of the links directly in it.
+fn holds_flow_break(element: &XmlElement) -> bool {
+    let is_flow_break = element.local_name() == "br"
+        && matches!(
+            element.attribute(Some("w"), "type"),
+            Some("page" | "column")
+        );
+    is_flow_break || element.child_elements().any(holds_flow_break)
+}
+
 fn holds_field(element: &XmlElement) -> bool {
     matches!(
         element.local_name(),
@@ -1203,13 +1299,17 @@ fn holds_field(element: &XmlElement) -> bool {
         .any(|node| matches!(node, XmlNode::Element(child) if holds_field(child)))
 }
 
+fn is_revision(element: &XmlElement) -> bool {
+    matches!(element.local_name(), "ins" | "del" | "moveFrom" | "moveTo")
+}
+
 /// Normalizes the runs and controls of a deleted link; children the model keeps as raw XML,
 /// such as a nested revision or link, stay as they are.
 fn normalize_deleted_link(link: &mut XmlElement) {
     for node in &mut link.children {
         if let XmlNode::Element(child) = node {
             match child.local_name() {
-                "r" | "sdt" => *child = normalize_deletion_element(child),
+                "r" | "sdt" | "fldSimple" => *child = normalize_deletion_element(child),
                 "smartTag" | "customXml" | "dir" | "bdo" => normalize_deleted_link(child),
                 _ => {}
             }
@@ -1819,11 +1919,47 @@ fn single_text_box_drawing(branch: &XmlElement) -> Option<&XmlElement> {
         .then_some(drawing)
 }
 
+/// The text box drawing of an `mc:AlternateContent` that gives the model nothing else: one
+/// `mc:Choice` with only that drawing, and a `mc:Fallback` the parser takes nothing from.
+pub(crate) fn wrapped_text_box<'a>(
+    wrapper: &'a XmlElement,
+    budget: &mut ParseBudget<'_>,
+) -> Option<&'a XmlElement> {
+    let mut branches = wrapper.child_elements();
+    let choice = branches
+        .next()
+        .filter(|branch| branch.local_name() == "Choice")?;
+    if branches
+        .next()
+        .is_some_and(|branch| branch.local_name() != "Fallback")
+        || branches.next().is_some()
+        || choice.child_elements().count() != 1
+    {
+        return None;
+    }
+    let drawing = single_text_box_drawing(choice)?;
+    matches!(
+        parse_alternate_content_branch(wrapper, None, budget, None, false),
+        Ok(None)
+    )
+    .then_some(drawing)
+}
+
 fn contains_drawing_owned_content(element: &XmlElement) -> bool {
     element.child_elements().any(|child| {
         matches!(child.local_name(), "drawing" | "pict" | "object")
             || contains_drawing_owned_content(child)
     })
+}
+
+/// Whether `picture`, a `w:pict` of a header, is in none of its runs, but only read as the header's
+/// watermark.
+pub(crate) fn is_only_watermark(picture: &XmlElement) -> bool {
+    !crate::text_box::has_bookmarked_text_box(picture)
+        && parse_horizontal_rule(picture).is_none()
+        && !has_ole_object(picture, 0)
+        && has_vml_image_data(picture, 0)
+        && vml_image_contents(picture, None, None, None).is_empty()
 }
 
 fn has_vml_image_data(element: &XmlElement, depth: usize) -> bool {

@@ -39,9 +39,10 @@ use docx_parse::s9::{
     S9WireEnvelope,
 };
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
+use docx_parse::serializer::s13::write_docx_s13_parts_with_used_patches;
 use docx_parse::serializer::{
-    S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport, S13SaveRequest,
-    S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
+    FieldOrigins, S13ParagraphId, S13ParagraphIds, S13PatchedPart, S13SaveOptions, S13SaveReport,
+    S13SaveRequest, S13SpliceAnchor, S13SplicedPart, SerializerDeterminism,
     write_docx_s13_parts_with_complete_changes, write_docx_s13_parts_with_report,
 };
 use docx_parse::table::Table;
@@ -112,6 +113,7 @@ pub struct Document {
 struct EmptyInsertion {
     xml: Arc<str>,
     paragraph: Arc<Paragraph>,
+    kept_markup: Option<Unsupported>,
 }
 
 struct ModelSlot(Option<DocumentModel>);
@@ -834,11 +836,24 @@ impl Document {
                     options.modified_by,
                     self.session_plan.clone(),
                 );
-                let (bytes, report) = write_docx_s13_parts_with_complete_changes(
+                let (bytes, report, used) = write_docx_s13_parts_with_used_patches(
                     request,
                     &self.original_parts,
                     Some(&self.source),
                 )?;
+                let patched = self
+                    .session_plan
+                    .iter()
+                    .flat_map(|plan| &plan.spliced_parts)
+                    .find(|part| !part.changed.is_empty())
+                    .and_then(|part| used.get(&part.part));
+                for (ordinal, entry) in &self.empty_insertions {
+                    if let Some(refusal) = &entry.kept_markup
+                        && !patched.is_some_and(|set| set.contains(ordinal))
+                    {
+                        return Err(Error::SessionSave(refusal.clone().into()));
+                    }
+                }
                 return Ok(save_report(bytes, report, false));
             }
             if self.dirty == Dirty::Clean
@@ -853,10 +868,17 @@ impl Document {
                     whole_model_write: false,
                 });
             }
-            let paragraph_ids = self.session_save_plan()?;
+            let (paragraph_ids, origins) = self.session_save_plan()?.unzip();
             let whole_model_write = paragraph_ids.is_none();
+            let mut body = Self::with_authored_ids(self.model.body.clone(), &self.authored_ids);
+            for (ordinal, origins) in origins.into_iter().flatten() {
+                let line = find_paragraph_mut(&mut body.content, Locator::Ordinal(ordinal));
+                if let Some(line) = line {
+                    line.field_origins = Some(origins);
+                }
+            }
             let request = self.save_request(
-                Self::with_authored_ids(self.model.body.clone(), &self.authored_ids),
+                body,
                 determinism,
                 options.update_modified_date,
                 options.modified_by,
@@ -903,8 +925,9 @@ impl Document {
     }
 
     /// The editing session's paragraph save plan for the current model, as the
-    /// product's session save writes it; `None` saves the whole model.
-    fn session_save_plan(&self) -> Result<Option<S13ParagraphIds>> {
+    /// product's session save writes it, with which opened fields those of the lines it writes anew
+    /// are, by the ordinals of the lines; `None` saves the whole model.
+    fn session_save_plan(&self) -> Result<Option<(S13ParagraphIds, LineOrigins)>> {
         if self.dirty == Dirty::ModelChanged {
             return Ok(None);
         }
@@ -949,7 +972,22 @@ impl Document {
             Some(replayed) if self.session_agrees(baseline, &seeded, &replayed) => {}
             _ => return Ok(None),
         }
-        let mut plan = session_paragraph_ids(session.paragraph_save_plan());
+        let mut plan = session.paragraph_save_plan();
+        let mut origins: BTreeMap<_, _> = std::mem::take(&mut plan.field_origins)
+            .into_iter()
+            .collect();
+        let lines = plan
+            .spliced_parts
+            .iter()
+            .filter(|part| part.part == body_part);
+        let lines = lines.flat_map(|part| &part.paragraphs);
+        let origins: Vec<_> = lines
+            .filter_map(|(ordinal, key)| Some((*ordinal, origins.remove(key)?)))
+            .collect();
+        let mut plan = session_paragraph_ids(plan);
+        if !origins.is_empty() {
+            plan.opened_fields.push((body_part.clone(), None));
+        }
         if !reassigned.is_empty() {
             if let Some(patched) = plan
                 .patched_parts
@@ -980,7 +1018,7 @@ impl Document {
                 return Ok(None);
             }
         }
-        Ok(Some(plan))
+        Ok(Some((plan, origins)))
     }
 
     /// Whether each changed body paragraph saves from the session as the model holds it.
@@ -1358,6 +1396,9 @@ fn body_part(identities: &ParagraphIdentities) -> String {
         .unwrap_or_else(|| "word/document.xml".to_owned())
 }
 
+/// Which opened fields those of a line are, by the ordinals of the lines.
+type LineOrigins = Vec<(u32, FieldOrigins)>;
+
 /// `plan` as the package writer's request field, every planned part kept.
 fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
     S13ParagraphIds {
@@ -1403,6 +1444,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                 legacy_paragraphs: part.legacy_paragraphs,
                 table_patches: part.table_patches,
                 format_only: part.format_only,
+                stayed: part.stayed,
             })
             .collect(),
         whole_parts: plan
@@ -1417,9 +1459,20 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
         touched_parts: plan
             .touched_parts
             .into_iter()
-            .map(|(part, touched)| S13TouchedPart { part, touched })
+            .map(|(part, touched)| {
+                let unedited = plan.unedited_parts.iter().find(|(path, _)| *path == part);
+                let lines = plan.edited_parts.iter().find(|(path, _)| *path == part);
+                S13TouchedPart {
+                    unedited: unedited.map_or_else(Vec::new, |(_, lines)| lines.clone()),
+                    lines: lines.map(|(_, lines)| lines.clone()),
+                    part,
+                    touched,
+                }
+            })
             .collect(),
         page_numbers: None,
+        opened_watermarks: Vec::new(),
+        opened_fields: Vec::new(),
     }
 }
 

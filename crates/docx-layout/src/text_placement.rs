@@ -240,6 +240,7 @@ pub struct PreparedText<'a> {
     run: &'a TextRunPrimitive,
     font: &'a ParsedFont,
     kind: TextKind<'a>,
+    pub(crate) field_levels: Vec<u8>,
 }
 
 enum TextKind<'a> {
@@ -266,13 +267,18 @@ impl<'a> PreparedText<'a> {
         font: &'a ParsedFont,
         mut emit: impl FnMut(PlacementEvent<'_>) -> Result<(), String>,
     ) -> Result<Self, String> {
+        let mut field_levels = Vec::new();
         let kind = if run.text.is_empty() {
             TextKind::Empty
         } else if let Some(leader) = active_leader(run.attrs.leader_glyphs.as_deref()) {
             TextKind::Leader(leader)
         } else {
             emit(PlacementEvent::Charge(painted_chars(run)))?;
-            let upper = run.all_caps.then(|| {
+            // Native placement and PDF source ranges both index the original UTF-8 bytes.
+            for (level, ch) in run.field_levels().into_iter().zip(run.text.chars()) {
+                field_levels.extend(std::iter::repeat_n(level, ch.len_utf8()));
+            }
+            let upper = (run.all_caps && field_levels.is_empty()).then(|| {
                 let mut segment = CaseSegment::default();
                 for (start, ch) in run.text.char_indices() {
                     segment.push(start..start + ch.len_utf8(), ch.to_uppercase());
@@ -306,7 +312,12 @@ impl<'a> PreparedText<'a> {
                 features,
             })
         };
-        Ok(Self { run, font, kind })
+        Ok(Self {
+            run,
+            font,
+            kind,
+            field_levels,
+        })
     }
 
     pub fn is_leader(&self) -> bool {
@@ -335,6 +346,7 @@ pub fn place_text(
 
 pub struct PreparedGlyphRun<'a> {
     run: &'a GlyphRunPrimitive,
+    size: f64,
 }
 
 impl<'a> PreparedGlyphRun<'a> {
@@ -346,10 +358,13 @@ impl<'a> PreparedGlyphRun<'a> {
         if run.glyphs.is_empty() {
             return Ok(None);
         }
-        if !run.size.is_finite() || run.size <= 0.0 || run.size > f32::MAX as f64 {
+        let size = run.small_caps_scale.map_or(run.size, |percentage| {
+            run.size * f64::from(percentage.get()) / 100.0
+        });
+        if !size.is_finite() || size <= 0.0 || size > f32::MAX as f64 {
             return Err("glyph run size must be finite and positive".to_string());
         }
-        Ok(Some(Self { run }))
+        Ok(Some(Self { run, size }))
     }
 }
 
@@ -357,11 +372,11 @@ pub fn place_glyph_run(
     run: &PreparedGlyphRun<'_>,
     mut emit: impl FnMut(PlacementEvent<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let run = run.run;
+    let PreparedGlyphRun { run, size } = *run;
     let bounds = cluster_bounds(&run.text, run.glyphs.iter().map(|glyph| glyph.cluster));
     emit(PlacementEvent::Segment(PlacementSegment {
         font: FontId::from_u32(run.font_id),
-        size: run.size as f32,
+        size: size as f32,
         synthetic_bold: run.synthetic_bold,
         skew: run.synthetic_italic,
         fill: &run.color,
@@ -392,6 +407,7 @@ fn number_f32(number: &Number) -> Result<f32, String> {
 struct CaseSegment {
     text: String,
     source: Vec<(usize, Range<usize>)>,
+    level: u8,
     small: bool,
     expanded: bool,
 }
@@ -455,7 +471,7 @@ where
         let font = prepared.font;
         let spec = &font.spec;
         let small_caps = (run.small_caps || spec.small_caps) && !run.all_caps;
-        if !small_caps {
+        if !small_caps && prepared.field_levels.is_empty() {
             let (text, source) = match &shape.upper {
                 Some(upper) => (upper.text.as_str(), Some(upper.source.as_slice())),
                 None => (run.text.as_str(), None),
@@ -467,6 +483,7 @@ where
                 spec,
                 &font.chain_key,
                 shape,
+                shape.rtl,
                 shape.letter_spacing,
                 &run.color,
             );
@@ -475,21 +492,38 @@ where
         let mut segments: Vec<CaseSegment> = Vec::new();
         for (start, ch) in run.text.char_indices() {
             let source = start..start + ch.len_utf8();
-            if !ch.is_lowercase() {
-                if segments.last().is_none_or(|segment| segment.small) {
-                    segments.push(CaseSegment::default());
+            let level = prepared
+                .field_levels
+                .get(start)
+                .copied()
+                .unwrap_or(u8::from(shape.rtl));
+            if !small_caps || !ch.is_lowercase() {
+                if segments
+                    .last()
+                    .is_none_or(|segment| segment.small || segment.level != level)
+                {
+                    segments.push(CaseSegment {
+                        level,
+                        ..CaseSegment::default()
+                    });
                 }
-                segments.last_mut().unwrap().push(source, [ch]);
+                let segment = segments.last_mut().unwrap();
+                if run.all_caps {
+                    segment.push(source, ch.to_uppercase());
+                } else {
+                    segment.push(source, [ch]);
+                }
                 continue;
             }
             let upper = ooxml_text::uppercase_for_language(ch, shape.language);
             let expanded = upper.len() > 1;
             if expanded
-                || segments
-                    .last()
-                    .is_none_or(|segment| !segment.small || segment.expanded)
+                || segments.last().is_none_or(|segment| {
+                    !segment.small || segment.expanded || segment.level != level
+                })
             {
                 segments.push(CaseSegment {
+                    level,
                     small: true,
                     expanded,
                     ..CaseSegment::default()
@@ -497,7 +531,13 @@ where
             }
             segments.last_mut().unwrap().push(source, upper);
         }
-        if shape.rtl {
+        if !prepared.field_levels.is_empty() {
+            let levels: Vec<_> = segments.iter().map(|segment| segment.level).collect();
+            segments = ooxml_text::visual_order_for_levels(&levels)
+                .into_iter()
+                .map(|index| std::mem::take(&mut segments[index]))
+                .collect();
+        } else if shape.rtl {
             segments.reverse();
         }
         let small_spec = FontSpec {
@@ -519,6 +559,7 @@ where
                 if segment.small { &small_spec } else { spec },
                 &font.chain_key,
                 shape,
+                ooxml_text::level_is_rtl(segment.level),
                 spacing,
                 &run.color,
             )?;
@@ -538,14 +579,15 @@ where
         spec: &FontSpec,
         key: &str,
         shape: &TextShape<'_>,
+        rtl: bool,
         letter_spacing: f32,
         fill: &str,
     ) -> Result<f32, String> {
         let segments = self.resolve_segments(text, spec, key)?;
         let mut pen = x;
-        let direction = direction(shape.rtl);
+        let direction = direction(rtl);
         for index in 0..segments.len() {
-            let segment_index = if shape.rtl {
+            let segment_index = if rtl {
                 segments.len() - 1 - index
             } else {
                 index
@@ -597,7 +639,7 @@ where
                         pen += shape.word_spacing;
                     }
                     let has_more = glyph_index + 1 < glyphs.len()
-                        || if shape.rtl {
+                        || if rtl {
                             segment_index > 0
                         } else {
                             segment_index + 1 < segments.len()
@@ -923,6 +965,199 @@ mod tests {
 
     fn id_of(fonts: &FontStore, id: FontId, ch: char) -> u32 {
         u32::from(fonts.glyph_id(id, ch).unwrap().unwrap())
+    }
+
+    fn mono_fonts() -> (FontStore, FontId, FontChains) {
+        let mut fonts = FontStore::new();
+        let bytes = include_bytes!("../../../packages/fonts/assets/LiberationMono-Regular.ttf");
+        let id = fonts.register_slice(bytes).unwrap();
+        let chains = FontChains::from([("liberation mono|0|0".to_string(), vec![id])]);
+        (fonts, id, chains)
+    }
+
+    #[test]
+    fn undirected_text_paints_in_canvas_order() {
+        let (fonts, id, chains) = mono_fonts();
+        let kern = |value| {
+            Some(Box::new(vec![ShapeFeature {
+                tag: *b"kern",
+                value,
+            }]))
+        };
+        for features in [None, kern(1), kern(0)] {
+            let mut caps = text_run("aאבz");
+            caps.all_caps = true;
+            let mut small = text_run("aאבz");
+            small.small_caps = true;
+            let mut ltr = text_run("אב");
+            ltr.rtl = Some(false);
+            for (mut run, painted) in [
+                (text_run("AאבZ"), "AבאZ"),
+                (text_run("אב 12"), "12 בא"),
+                (text_run("a א ב z"), "a ב א z"),
+                (text_run("\u{202d}אב\u{202c}"), "אב"),
+                (text_run("\u{202e}AZ\u{202c}"), "ZA"),
+                (text_run("AV 12"), "AV 12"),
+                (text_run("a (אב) b"), "a (בא) b"),
+                (caps, "AבאZ"),
+                (small, "AבאZ"),
+                (ltr, "אב"),
+            ] {
+                run.font = "16px Liberation Mono".to_string();
+                run.attrs.font_features = features.clone();
+                let painted: Vec<_> = painted.chars().map(|ch| id_of(&fonts, id, ch)).collect();
+                let placed = glyphs(&run, &fonts, &chains);
+                let mut pen = 2.25;
+                for glyph in &placed {
+                    assert!((glyph.x - pen).abs() < 0.01, "{:?}", run.text);
+                    pen += glyph.advance;
+                }
+                let drawn: Vec<_> = placed
+                    .iter()
+                    .filter(|glyph| glyph.advance > 0.0)
+                    .map(|glyph| glyph.id)
+                    .collect();
+                assert_eq!(drawn, painted, "{run:?}");
+            }
+        }
+    }
+
+    fn paragraph_runs(text: &str, attrs: serde_json::Value) -> Vec<TextRunPrimitive> {
+        use crate::display_list::{Primitive, build_display_list};
+
+        let len = text.encode_utf16().count();
+        let input = serde_json::from_value(json!({
+            "measured": [{
+                "block": {"kind": "paragraph", "id": 0, "attrs": attrs, "runs": [{
+                    "kind": "text", "text": text, "fontFamily": "Liberation Sans",
+                    "fontSize": 12, "smallCaps": true, "kerningMinPt": 8,
+                    "pmStart": 1, "pmEnd": len + 1
+                }]},
+                "measure": {"kind": "paragraph", "totalHeight": 20, "lines": [{
+                    "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": len,
+                    "width": 80, "ascent": 16, "descent": 4, "lineHeight": 20
+                }]}
+            }],
+            "options": {},
+            "layout": {"pages": [{"size": {"w": 300, "h": 200}, "fragments": [{
+                "kind": "paragraph", "blockId": 0, "width": 300, "height": 20, "toLine": 1
+            }]}]}
+        }))
+        .unwrap();
+        build_display_list(&input, &FontStore::new())
+            .pages
+            .remove(0)
+            .primitives
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Text(run) => Some(run),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn small_caps_keep_the_paragraph_direction_override() {
+        let (fonts, id, chains) = fonts();
+        let runs = paragraph_runs("\u{202d}אב\u{202c}", json!({}));
+        let hebrew = runs.iter().find(|run| run.text.contains("אב")).unwrap();
+        assert_eq!(hebrew.rtl, Some(false));
+        let drawn: Vec<_> = glyphs(hebrew, &fonts, &chains)
+            .into_iter()
+            .filter(|glyph| glyph.advance > 0.0)
+            .map(|glyph| glyph.id)
+            .collect();
+        assert_eq!(drawn, ['א', 'ב'].map(|ch| id_of(&fonts, id, ch)));
+
+        for text in ["Latin", "١٢", "a\u{5b0}"] {
+            let runs = paragraph_runs(text, json!({}));
+            assert!(!runs.is_empty());
+            assert!(runs.iter().all(|run| run.rtl.is_none()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_hebrew_equation_chart_title_and_watermark_paint_right_to_left() {
+        use crate::display_list::{Primitive, build_display_list};
+
+        let input = serde_json::from_value(json!({
+            "measured": [{
+                "block": {"kind": "paragraph", "id": 0, "runs": [{
+                    "kind": "image", "src": "", "width": 30, "height": 16, "pmStart": 1, "pmEnd": 2,
+                    "inlineMath": {"width": 30, "ascent": 12, "depth": 4, "items": [{
+                        "kind": "glyph", "text": "אב1", "x": 0, "y": 0, "size": 16, "width": 30,
+                        "italic": false, "bold": false
+                    }]}
+                }]},
+                "measure": {"kind": "paragraph", "totalHeight": 20, "lines": [{
+                    "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                    "width": 30, "ascent": 16, "descent": 4, "lineHeight": 20
+                }]}
+            }, {
+                "block": {
+                    "kind": "chart", "id": 1, "width": 260, "height": 180,
+                    "chart": {
+                        "type": "chart", "chartType": "column", "title": "גד2",
+                        "series": [{"name": "A", "categories": ["B"], "values": [1]}]
+                    }
+                },
+                "measure": {"kind": "chart", "width": 260, "height": 180}
+            }],
+            "options": {},
+            "headersFooters": {"variants": [], "watermark": {
+                "kind": "text", "text": "הו3", "font": "Calibri", "color": "#C0C0C0",
+                "semitransparent": true, "layout": "diagonal"
+            }},
+            "layout": {"pages": [{"number": 1, "size": {"w": 400, "h": 500}, "margins": {},
+                "fragments": [
+                    {"kind": "paragraph", "blockId": 0, "width": 300, "height": 20, "toLine": 1},
+                    {"kind": "chart", "blockId": 1, "y": 40, "width": 260, "height": 180}
+                ]
+            }]}
+        }))
+        .unwrap();
+        let mut page = build_display_list(&input, &FontStore::new())
+            .pages
+            .remove(0);
+        let (fonts, id, chains) = mono_fonts();
+        for (text, painted) in [
+            ("אב1", ['1', 'ב', 'א']),
+            ("גד2", ['2', 'ד', 'ג']),
+            ("הו3", ['3', 'ו', 'ה']),
+        ] {
+            let run = page
+                .primitives
+                .iter_mut()
+                .find_map(|primitive| match primitive {
+                    Primitive::Text(run) if run.text == text => Some(run),
+                    _ => None,
+                });
+            let run = run.unwrap_or_else(|| panic!("no {text}"));
+            run.font = "16px Liberation Mono".to_string();
+            let drawn: Vec<_> = glyphs(run, &fonts, &chains).iter().map(|g| g.id).collect();
+            assert_eq!(drawn, painted.map(|ch| id_of(&fonts, id, ch)), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unmarked_hanging_label_paints_right_to_left() {
+        let (fonts, id, chains) = mono_fonts();
+        let attrs = json!({
+            "listMarker": "אבג", "listMarkerFontFamily": "Liberation Mono",
+            "listMarkerFontSize": 12, "indent": {"left": 72, "hanging": 72}
+        });
+        let runs = paragraph_runs("Item", attrs);
+        let label = runs
+            .iter()
+            .find(|run| run.attrs.list_marker == Some(true))
+            .unwrap();
+        assert_eq!(label.text, "אבג");
+        assert!(label.paint_text.is_none());
+        let drawn: Vec<_> = glyphs(label, &fonts, &chains)
+            .iter()
+            .map(|g| g.id)
+            .collect();
+        assert_eq!(drawn, ['ג', 'ב', 'א'].map(|ch| id_of(&fonts, id, ch)));
     }
 
     #[test]
@@ -1329,6 +1564,27 @@ mod tests {
         }
         assert!(oversized.entries.is_empty());
         assert_eq!(oversized.key_bytes, 0);
+    }
+
+    #[test]
+    fn glyphs_are_placed_at_their_share_of_the_text_size() {
+        for (scale, expected) in [(None, 16.0), (Some(80), 12.8)] {
+            let run = serde_json::from_value(serde_json::json!({
+                "fontId": 0, "size": 16.0, "color": "#000000", "text": "b", "smallCapsScale": scale,
+                "glyphs": [{ "id": 1, "x": 0.0, "y": 0.0, "cluster": 0, "advance": 8.0 }]
+            }))
+            .unwrap();
+            let prepared = PreparedGlyphRun::new(&run, |_| Ok(())).unwrap().unwrap();
+            let mut size = 0.0;
+            place_glyph_run(&prepared, |event| {
+                if let PlacementEvent::Segment(segment) = event {
+                    size = segment.size;
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert!((size - expected).abs() < 0.001, "{size}");
+        }
     }
 
     #[test]

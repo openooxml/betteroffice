@@ -127,6 +127,44 @@ test('recovery retains typing after an edited automatic checkpoint', async () =>
   } finally { checkpoint.mockRestore(); }
 });
 
+for (const checkpointed of [false, true]) test(`recovery keeps a program's steps between typed words${checkpointed ? ' after a checkpoint' : ''}`, async () => {
+  const error = mock(() => {});
+  const value = await open({ onError: error });
+  const target = await story(value.api);
+  const at = { slideId: target.slideId, shapeId: target.shapeId, storyId: target.storyId };
+  await act(async () => { await value.api.selectText({ slide: 1, shapeId: target.shapeId, storyId: target.storyId, start: 0, end: 0 }); });
+  const input = value.view.getByLabelText('Slide text');
+  const write = async (text: string) => { await act(async () => { type(input, text); await value.api.flushPendingInput(); }); };
+  const program = async (text: string) => { await act(async () => {
+    expect(await value.api.applyEdits({ expectVersion: value.client.state.version, steps: [
+      { op: 'insertText', target: { kind: 'search', within: at, text: 'x' }, at: 'end', text },
+    ] })).toMatchObject({ ok: true, applied: true });
+  }); };
+  await write('A');
+  if (checkpointed) {
+    const checkpoint = spyOn(value.client, 'checkpoint');
+    await fireCheckpointTimer();
+    await waitFor(() => expect(checkpoint).toHaveBeenCalledTimes(1), { timeout: 3000 });
+    await act(async () => { await checkpoint.mock.results[0]!.value; });
+    checkpoint.mockRestore();
+  }
+  await write('B');
+  await program(' one');
+  await write('C');
+  await program(' two');
+  await write('D');
+  await act(async () => { faultControl.crash(); });
+  await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+  const recovered = await value.api.recoverySave();
+  expect(recovered.unrecoveredIntents ?? []).toEqual([]);
+  const saved = wasm.openPresentation(recovered.bytes);
+  try {
+    const content = saved.readContent();
+    if (!content.ok) throw new Error(content.failure.message);
+    expect(content.stories[0]!.text).toBe(`ABCD${target.text.replace('x', 'x two one')}`);
+  } finally { saved.dispose(); }
+});
+
 test('recovery retains acknowledged typing before the first checkpoint', async () => {
   const error = mock(() => {});
   const value = await open({ onError: error });
@@ -171,13 +209,79 @@ test('recovery reports typing the worker never acknowledged before it failed ins
   expect(recovered.unrecoveredIntents?.length).toBeGreaterThan(0);
   expect(recovered.unrecoveredIntents!.every((intent) => intent.reason === 'unknown-outcome')).toBe(true);
   expect(recovered.unrecoveredIntents!.map((intent) => intent.kind)).toContain('insertText');
-  expect(error.mock.calls.some(([reported]) => /left out \d+ edit/.test(reported.message))).toBe(true);
-  const saved = wasm.openPresentation(recovered.bytes);
+  expect(error.mock.calls.find(([reported]) => /left out \d+ edit/.test(reported.message))).toHaveLength(1);
+  expect(value.view.queryByText('Your last changes may be missing.')).toBeNull();
+  const files: Blob[] = [];
+  const url = spyOn(URL, 'createObjectURL').mockImplementation((file) => { files.push(file as Blob); return 'blob:recovered'; });
+  const link = spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   try {
-    const content = saved.readContent();
-    if (!content.ok) throw new Error(content.failure.message);
-    expect(content.stories[0]!.text).toBe(`Accepted${target.text}`);
-  } finally { saved.dispose(); }
+    await act(async () => { value.view.getByRole('button', { name: 'Download recovered presentation' }).click(); });
+    await waitFor(() => expect(link).toHaveBeenCalledTimes(1));
+  } finally { url.mockRestore(); link.mockRestore(); }
+  await waitFor(() => expect(value.view.getByText('Your last changes may be missing.').closest('[role="alert"]')).not.toBeNull());
+  const downloaded = files.find(({ type }) => type.endsWith('presentationml.presentation'))!;
+  for (const bytes of [recovered.bytes, new Uint8Array(await downloaded.arrayBuffer())]) {
+    const saved = wasm.openPresentation(bytes);
+    try {
+      const content = saved.readContent();
+      if (!content.ok) throw new Error(content.failure.message);
+      expect(content.stories[0]!.text).toBe(`Accepted${target.text}`);
+    } finally { saved.dispose(); }
+  }
+});
+
+test('a presentation that cannot be recovered is offered as it was saved last, and no more once another one is open', async () => {
+  const error = mock(() => {});
+  const value = await open({ onError: error, fileName: 'Budget.pptx' });
+  const other = await deck(true);
+  const target = await story(value.api);
+  await act(async () => { await value.api.selectText({ slide: 1, shapeId: target.shapeId, storyId: target.storyId, start: 0, end: 0 }); });
+  const checkpoint = spyOn(value.client, 'checkpoint');
+  const input = value.view.getByLabelText('Slide text');
+  await act(async () => { type(input, 'FIRST'); await value.api.flushPendingInput(); });
+  await fireCheckpointTimer();
+  await waitFor(() => expect(checkpoint).toHaveBeenCalledTimes(1), { timeout: 3000 });
+  await act(async () => { await checkpoint.mock.results[0]!.value; });
+  checkpoint.mockRestore();
+  await act(async () => { type(input, 'SECOND'); await value.api.flushPendingInput(); faultControl.crash(); });
+  await waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+
+  const opener = spyOn(peerlessSessionOpener, 'open');
+  const openSession = opener.getMockImplementation()!;
+  let answered = Promise.resolve();
+  opener.mockImplementation(((...args: Parameters<typeof openSession>) =>
+    'observeChanges' in args[1]! ? openSession(...args)
+      : { ready: answered.then(() => { throw new Error('Recovery update refused'); }), dispose: async () => {} }) as typeof openSession);
+  const files: { name: string; blob: Blob }[] = [];
+  let blob: Blob;
+  const url = spyOn(URL, 'createObjectURL').mockImplementation((value) => { blob = value as Blob; return 'blob:recovered'; });
+  const link = spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { files.push({ name: this.download, blob }); });
+  try {
+    const press = () => act(async () => { value.view.getByRole('button', { name: /^Download recovered presentation/ }).click(); });
+    await press();
+    await waitFor(() => expect(value.view.getByText(/could not be recovered/)).toBeTruthy());
+    expect(files).toEqual([]);
+    await press();
+    await waitFor(() => expect(files).toHaveLength(1));
+    expect(files[0]!.name).toMatch(/^Budget \d{4}-\d\d-\d\d \d\d-\d\d\.pptx$/);
+    const saved = wasm.openPresentation(new Uint8Array(await files[0]!.blob.arrayBuffer()));
+    try {
+      const content = saved.readContent();
+      if (!content.ok) throw new Error(content.failure.message);
+      expect(content.stories[0]!.text).toBe(`FIRST${target.text}`);
+    } finally { saved.dispose(); }
+
+    let refuse!: () => void;
+    answered = new Promise<void>((resolve) => { refuse = resolve; });
+    const recoveries = opener.mock.calls.length;
+    await press();
+    await waitFor(() => expect(opener.mock.calls).toHaveLength(recoveries + 1));
+    const opened = mock(() => {});
+    await act(async () => { value.view.rerender(value.ui(undefined, false, { file: other, onReady: opened })); });
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    await act(async () => { refuse(); await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(files).toHaveLength(1);
+  } finally { opener.mockImplementation(openSession); url.mockRestore(); link.mockRestore(); }
 });
 
 test('recovery after a crash on a deck whose state exceeds the update cap', async () => {
@@ -273,7 +377,7 @@ test('unknown_outcome', async () => {
   const recovered = await value.api.recoverySave();
   expect(recovered.bytes).toEqual(checkpoint.bytes);
   expect(value.view.getByRole('button', { name: 'Download recovered presentation' })).toBeDefined();
-  expect(value.stage.getAttribute('aria-readonly')).toBe('true');
+  expect(value.stage.getAttribute('aria-description')).toBe('The presentation is read-only.');
   await expect(value.api.saveAsync()).rejects.toThrow();
   value.view.unmount();
   await expect(value.api.recoverySave()).rejects.toThrow();

@@ -18,6 +18,7 @@ mod broken_shapes;
 mod comments;
 mod deck;
 mod effects;
+mod group;
 mod inherit;
 #[doc(hidden)]
 pub mod links;
@@ -27,6 +28,8 @@ mod outline_gradients;
 #[cfg(test)]
 mod owner_lookup_tests;
 pub mod paragraph;
+#[cfg(all(test, feature = "engine"))]
+mod pasted_lines_tests;
 mod peer;
 mod proposal_diff;
 mod proposals;
@@ -123,6 +126,13 @@ pub struct DeckSession {
     table_edits: RefCell<std::collections::HashMap<String, Vec<String>>>,
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
+    /// Set once shapes were grouped or ungrouped here, which undo must not repeat once shared; in
+    /// a stage with what that did.
+    regrouped: RefCell<Option<undo::Regrouped>>,
+    /// Whether an edit was made here that the previous release would not save.
+    newer: std::cell::Cell<bool>,
+    /// Whether this is a private replica whose changes another session adopts.
+    staged: bool,
     proposals: RefCell<proposals::ProposalStore>,
     /// Bumped on every committed transaction via `_epoch_observer`, so a value
     /// uniquely identifies the doc's state for memoized computations.
@@ -136,6 +146,10 @@ pub struct DeckSession {
     remote_deletions: remote_cleanup::RemoteDeletions,
     metafile_svgs: RefCell<MetafileSvgCache>,
     added_parts: RefCell<Vec<u8>>,
+    /// The number of the last save and the slides it found as in the file, each with its part. One
+    /// that nothing has touched since is not read again.
+    #[cfg(any(feature = "engine", test))]
+    kept_slides: RefCell<(u64, std::collections::HashMap<String, String>)>,
     story_owners: story_owners::StoryOwners,
     broken_shapes: broken_shapes::BrokenShapes,
 }
@@ -218,8 +232,17 @@ impl DeckSession {
                 "update exceeds {MAX_UPDATE_BYTES} bytes"
             )));
         }
-        let doc = session_doc(client_id);
+        let mut doc = session_doc(client_id);
         hydrate_doc(&doc, update)?;
+        let lost = broken_shapes::lacking(None, &doc);
+        if !lost.is_empty() {
+            let incoming = decode_update_v1(update).map_err(EditError::InvalidUpdate)?;
+            let empty = Update::new().encode_v1();
+            if let Some(rest) = broken_shapes::without(&empty, &incoming, lost) {
+                doc = session_doc(client_id);
+                hydrate_decoded(&doc, rest)?;
+            }
+        }
         let first_id = written_items(&doc, client_id);
         deck::migrate_doc(&doc)?;
         collect_garbage(&doc, None);
@@ -252,6 +275,9 @@ impl DeckSession {
             table_edits: Default::default(),
             discarded_tables: Default::default(),
             collaborative: Default::default(),
+            regrouped: Default::default(),
+            newer: Default::default(),
+            staged: false,
             proposals: Default::default(),
             epoch,
             version_nonce: AtomicU64::new(version_nonce),
@@ -262,6 +288,8 @@ impl DeckSession {
             remote_deletions: Default::default(),
             metafile_svgs: Default::default(),
             added_parts: Default::default(),
+            #[cfg(any(feature = "engine", test))]
+            kept_slides: Default::default(),
             story_owners: Default::default(),
             broken_shapes: Default::default(),
         })
@@ -340,6 +368,8 @@ impl DeckSession {
         Ok(Self {
             package: Arc::new(package),
             baseline_epoch: self.epoch(),
+            #[cfg(any(feature = "engine", test))]
+            kept_slides: Default::default(),
             ..self
         })
     }
@@ -415,13 +445,19 @@ impl DeckSession {
             )));
         }
         let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
-        let staged = doc_with_client_id(self.client_id);
-        hydrate_doc(&staged, &self.encode_state_as_update_v1())?;
-        let carried = remote_cleanup::apply_staged_update(
-            &mut staged.transact_mut_with(REMOTE_ORIGIN),
-            incoming,
-        )
-        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        let deletes = !incoming.delete_set().is_empty();
+        let (mut staged, mut carried) = self.stage_update(incoming)?;
+        let lost = if deletes {
+            broken_shapes::lacking(Some(&self.doc), &staged)
+        } else {
+            Vec::new()
+        };
+        if !lost.is_empty() {
+            let incoming = decode_update_v1(bytes).map_err(EditError::InvalidUpdate)?;
+            if let Some(rest) = broken_shapes::without(&self.state_update_v1(), &incoming, lost) {
+                (staged, carried) = self.stage_update(rest)?;
+            }
+        }
         let (_, snapshot) = deck::validate_doc(&staged)?;
         let watched: std::collections::BTreeSet<String> = self
             .undo
@@ -463,6 +499,18 @@ impl DeckSession {
             collect_garbage(&self.doc, Some(&carried));
         }
         Ok(snapshot)
+    }
+
+    /// A copy of the deck that has taken `incoming` in, and the deletions that brought.
+    fn stage_update(&self, incoming: Update) -> EditResult<(Doc, IdSet)> {
+        let staged = doc_with_client_id(self.client_id);
+        hydrate_doc(&staged, &self.state_update_v1())?;
+        let carried = remote_cleanup::apply_staged_update(
+            &mut staged.transact_mut_with(REMOTE_ORIGIN),
+            incoming,
+        )
+        .map_err(|error| EditError::InvalidUpdate(error.to_string()))?;
+        Ok((staged, carried))
     }
 
     /// A remote update whose integration also deleted formatting it did not carry is followed by
@@ -529,8 +577,12 @@ impl DeckSession {
         self.undo.borrow_mut().clear();
     }
 
-    /// Marks this session as part of a shared session: structural table operations are refused
-    /// from now on, and local structural table undo and redo items are dropped.
+    /// Marks this session as part of a shared session: adding tables, hiding slides, grouping,
+    /// ungrouping, changing the slide size or a transition, numbering or bulleting paragraphs and
+    /// structural table operations are refused from now on. The local undo and redo items of hiding
+    /// and of tables are dropped, or the whole local history where shapes were grouped or
+    /// ungrouped, a table was added, a paragraph was numbered or bulleted or the slide size or a
+    /// transition was changed.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();
@@ -539,7 +591,15 @@ impl DeckSession {
         for id in &tables {
             undo.drop_table(&self.doc, id)?;
         }
+        if self.regrouped.take().is_some() {
+            undo.clear();
+        }
         Ok(())
+    }
+
+    /// The local history holds what a shared deck refuses, so sharing the deck drops it whole.
+    pub(crate) fn drop_history_when_shared(&self) {
+        self.regrouped.borrow_mut().get_or_insert_default();
     }
 
     pub fn is_collaborative(&self) -> bool {

@@ -31,10 +31,14 @@ from ._betteroffice_xlsx import (
     ProposedEdit,
     PreviewedCell,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RangeError,
     RenderError,
     StaleProposalError,
+    delocalize_formula,
+    localize_formula,
 )
 from ._betteroffice_xlsx import Workbook as _Workbook
 from ._betteroffice_xlsx import XlsxError, __version__
@@ -149,6 +153,8 @@ __all__ = [
     "ProposedEdit",
     "PreviewedCell",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "RangeError",
     "RangeTarget",
@@ -168,6 +174,8 @@ __all__ = [
     "__version__",
     "export_xlsx_markdown",
     "export_xlsx_structured",
+    "localize_formula",
+    "delocalize_formula",
     "render_xlsx_markdown",
 ]
 
@@ -411,6 +419,32 @@ class Workbook:
             lambda: self._inner.set(
                 sheet, address, text, now_serial=now_serial, protected_sheets=protected_sheets
             )
+        )
+
+    def export_pdf(
+        self,
+        *,
+        sheets: Sequence[SheetKey] | None = None,
+        include_hidden: bool = False,
+        title: str | None = None,
+        author: str | None = None,
+        file_name: str | None = None,
+        date: str | None = None,
+        time: str | None = None,
+        max_bytes: int | None = None,
+        max_pages: int | None = None,
+    ) -> PdfExport:
+        """Print worksheets in workbook order. Select by name or zero-based index."""
+        return self._inner.export_pdf(
+            sheets=sheets,
+            include_hidden=include_hidden,
+            title=title,
+            author=author,
+            file_name=file_name,
+            date=date,
+            time=time,
+            max_bytes=max_bytes,
+            max_pages=max_pages,
         )
 
     def render_png(
@@ -758,6 +792,12 @@ class Workbook:
 
     def conditional_formats(self, sheet: SheetKey) -> "list[dict[str, Any]]":
         return json.loads(self._inner.conditional_formats_json(sheet))
+
+    def data_validations(
+        self, sheet: SheetKey, range: Optional[str] = None
+    ) -> "list[dict[str, Any]]":
+        """The sheet's data validation rules, or only those on an A1 ``range``."""
+        return json.loads(self._inner.data_validations_json(sheet, range))
 
     def search_text(
         self,

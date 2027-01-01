@@ -832,10 +832,17 @@ fn lift(f: Func, args: &[Expr], ctx: &EvalContext<'_>, positions: Option<&[usize
         let mut cells = Cells::reserve(ctx, rows, cols)?;
         for row in 0..rows {
             for col in 0..cols {
-                for (slot, value) in spliced.iter_mut().zip(&values) {
-                    if let Some(value) = value {
-                        *slot = Expr::Literal(value.broadcast(row, col));
-                    }
+                for ((slot, value), arg) in spliced.iter_mut().zip(&values).zip(args) {
+                    let Some(value) = value else { continue };
+                    *slot = match value.broadcast(row, col) {
+                        // a text the formula holds is not one it calculates
+                        CellValue::Text { value }
+                            if matches!(arg, Expr::Text(_) | Expr::ArrayLiteral { .. }) =>
+                        {
+                            Expr::Text(value)
+                        }
+                        value => Expr::Literal(value),
+                    };
                 }
                 step();
                 cells.push(f.call(&spliced, ctx))?;
@@ -875,7 +882,7 @@ fn lifted_positions(name: &str) -> Option<&'static [usize]> {
 
 /// scalar builtins whose every argument is a single value, so an array
 /// argument means "do this once per element".
-fn lifts(name: &str) -> bool {
+pub(crate) fn lifts(name: &str) -> bool {
     matches!(
         name,
         "ABS"
@@ -3740,7 +3747,7 @@ fn next_char_width(source: &str, at: usize) -> usize {
 
 /// a function name without the `_xleta.`, `_xlfn.` and `_xlws.` prefixes a
 /// file writes before it.
-fn strip_eta_prefixes(mut name: &str) -> &str {
+pub(crate) fn strip_eta_prefixes(mut name: &str) -> &str {
     loop {
         if let Some(rest) = crate::functions::strip_ascii_prefix(name, "_xleta.")
             .or_else(|| crate::functions::strip_ascii_prefix(name, "_xlfn."))

@@ -643,6 +643,7 @@ test('d1a_command_host_uses_target_reads_and_one_state_projection', async () => 
   const paragraphs = spyOn(arm.engine, 'paragraphs');
   const story = spyOn(arm.engine, 'storySegments');
   const targets = spyOn(arm.engine, 'paragraphSegments');
+  const positions = spyOn(arm.engine as typeof arm.engine & { positionSegments: typeof arm.engine.paragraphSegments }, 'positionSegments');
   const toolbar = spyOn(arm.engine, 'selectionContext');
   const locations = spyOn(arm.engine.geometryReader, 'locateParagraph');
   try {
@@ -656,20 +657,21 @@ test('d1a_command_host_uses_target_reads_and_one_state_projection', async () => 
     ];
     for (const intent of intents) {
       const { seq } = intent;
-      targets.mockClear(); toolbar.mockClear(); locations.mockClear();
+      targets.mockClear(); positions.mockClear(); toolbar.mockClear(); locations.mockClear();
       host.policy(intent);
       const reply = await host.handler(undefined, intent);
       const ack = isTransferResult(reply) ? reply.value : reply;
       expect(ack.outcomes[0]?.status).toBe(seq === 4 ? 'refused' : seq >= 3 ? 'noop' : 'applied');
       expect(toolbar).toHaveBeenCalledTimes(1);
-      expect(targets.mock.calls.every(([story, indices]) => story === 'body' && indices.length === 1 && indices[0] === 0)).toBe(true);
-      expect(targets.mock.calls.length).toBeLessThanOrEqual(2);
+      const reads = [...targets.mock.calls, ...positions.mock.calls];
+      expect(reads.every(([story, indices]) => story === 'body' && indices.length === 1 && indices[0] === 0)).toBe(true);
+      expect(reads.length).toBeLessThanOrEqual(2);
       expect(locations.mock.calls.length).toBeLessThan(20);
       expect(paragraphs).not.toHaveBeenCalled();
       expect(story).not.toHaveBeenCalled();
     }
   } finally {
-    locations.mockRestore(); toolbar.mockRestore(); targets.mockRestore(); story.mockRestore(); paragraphs.mockRestore();
+    locations.mockRestore(); toolbar.mockRestore(); positions.mockRestore(); targets.mockRestore(); story.mockRestore(); paragraphs.mockRestore();
   }
 }, TIMEOUT);
 
@@ -1673,4 +1675,30 @@ test('suggested hyperlink replacement saves both targets and rejection restores 
   const rejectedXml = new TextDecoder().decode(unzipContainer(new Uint8Array(rejected))['word/document.xml']);
   expect(rejectedXml).toContain('w:anchor="old"');
   expect(rejectedXml).not.toContain('w:anchor="new"');
+}, TIMEOUT);
+
+test('enter_suggested_at_a_line_end_leaves_what_somebody_else_suggested_there', async () => {
+  const suggesting = { name: 'Ada', date: '2026-01-01T00:00:00Z' };
+  const marks = (xml: string) => [...xml.matchAll(/<w:p [\s\S]*?<\/w:p>|<w:p [^>]*\/>/g)].map(([line]) =>
+    [...(/<w:pPr>[\s\S]*?<\/w:pPr>/.exec(line)?.[0] ?? '').matchAll(/<w:(ins|del) [^>]*w:author="(\w+)"/g)].map(([, kind, author]) => `${kind} ${author}`));
+  for (const kind of ['ins', 'del']) {
+    const grace = `${kind} Grace`;
+    const bodyXml = `<w:p w14:paraId="00000001"><w:pPr><w:rPr><w:${kind} w:id="41" w:author="Grace" w:date="2025-03-04T05:06:07Z"/></w:rPr></w:pPr><w:r><w:t>Four</w:t></w:r></w:p><w:p w14:paraId="00000002"><w:r><w:t>End</w:t></w:r></w:p>`;
+    const cases = [['left open', ['ins Ada'], [grace], []], ['Backspace', ['ins Ada', 'del Ada'], [grace], []], ['accepted', [], [grace], []], ['rejected', [grace], []]] as const;
+    for (const [then, ...expected] of cases) {
+      const arm = await openCommandEngine([], { bodyXml });
+      const id = arm.engine.paragraphs('body')[0]!.paraId;
+      expect(execute(arm, command(arm, 'paragraphBreak', { selection: selection(id, 4), suggesting })).status).toBe('applied');
+      if (then === 'Backspace') expect(execute(arm, command(arm, 'deleteBackward', { suggesting })).status).toBe('applied');
+      if (then === 'accepted' || then === 'rejected') {
+        const revisions = JSON.parse(arm.native.list_revisions()) as Array<{ revisionId: string; author: string }>;
+        const { revisionId } = revisions.find(({ author }) => author === 'Ada')!;
+        const target = JSON.stringify({ revisionId });
+        if (then === 'accepted') arm.native.accept_change(target); else arm.native.reject_change(target);
+      }
+      const saved = await arm.engine.save(arm.bytes.slice(), arm.hostJson ?? '', undefined, [], { full: false });
+      const xml = new TextDecoder().decode(unzipContainer(new Uint8Array(saved))['word/document.xml']);
+      expect(marks(xml), `${kind}, ${then}`).toEqual(expected.map((line) => [...line]));
+    }
+  }
 }, TIMEOUT);

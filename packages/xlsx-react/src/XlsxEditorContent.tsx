@@ -1,5 +1,6 @@
-import { formatConventions, type FormatConventions } from './formatLocale';
+import { useInputConventions, writtenConventions, type FormatConventions } from './formatLocale';
 import { columnLetter } from './columnLetter';
+import { ConnectionEnded } from '../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
 import { commandReason } from './commands/evaluate';
 import { isEngineTrap } from '../../../shared/office-session/trap';
@@ -68,13 +69,14 @@ import type {
 } from '@betteroffice/xlsx';
 import type { AwarenessPeer, CollaborationReplica } from '@betteroffice/xlsx/collaboration';
 import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from './sheetLimits';
-import { CellClipboard, clipboardMarker, parseCellClipboardText, readCellClipboard } from './clipboard';
+import { CellClipboard, clipboardMarker, holdsPicture, parseCellClipboardText, readCellClipboard } from './clipboard';
 import { chartResizeRect, chartResizeSpace, type ChartDragPreview, type SelectedChart } from './worker/chartResize';
 import { ChartResizeHandles } from './worker/ChartResizeHandles';
 import { useChartResizeGesture } from './worker/useChartResizeGesture';
 import type { TranslationKey } from '@betteroffice/xlsx-i18n';
 import { useTranslation } from './i18n';
-import { editorExportFaces, useDefaultFonts } from './useDefaultFonts';
+import { useDefaultFonts } from './useDefaultFonts';
+import { inThreadExportFaces, type InThreadFonts } from './useInThreadFonts';
 import {
   createXlsxCommandController,
   XlsxCommandAdmissionError,
@@ -87,6 +89,7 @@ import {
   type InputDraft,
 } from './commands/inputCoordinator';
 import { inPluginChrome, pluginEventStore } from './commands/pluginEvents';
+import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './commands/refusalCause';
 import type { XlsxCommandFailureCode } from './commands/types';
 import { xlsxContextMenuSections, type XlsxContextFreezeTarget } from './contextMenu/menus';
 import { useContextMenu } from '../../../shared/react-toolbar/ContextMenu';
@@ -445,6 +448,7 @@ function useSyncedState<T>(initial: T) {
 }
 
 export interface XlsxInThreadHostFunctions {
+  isOpen(): boolean;
   afterInput<T>(operation: () => T): Promise<T>;
   saveWithWarnings(): SaveResult;
   recalculate(): Promise<CalculationStatus>;
@@ -456,6 +460,7 @@ function editableCell(handle: WorkbookHandle, sheet: number, row: number, col: n
 
 export function XlsxEditorContent({
   formatLocale,
+  formulaLocale,
   file,
   fileName,
   onSave,
@@ -470,6 +475,7 @@ export function XlsxEditorContent({
   collaboration,
   onReady,
   asyncHostRef,
+  openedFonts,
   className,
   readOnly = false,
   showSheetHeaders = false,
@@ -490,14 +496,18 @@ export function XlsxEditorContent({
 }: Omit<XlsxInThreadEditorProps, 'file'> & {
   file?: Uint8Array;
   asyncHostRef?: RefObject<XlsxInThreadHostFunctions | undefined>;
+  /** The fonts read from `fontSource`, `fontLoading` and `fonts`; they replace the deprecated font props. */
+  openedFonts?: InThreadFonts;
 }) {
   const { t, lang } = useTranslation();
-  const conventions = useMemo(() => formatConventions(formatLocale), [formatLocale]);
+  const conventions = useInputConventions(formatLocale, formulaLocale, file);
+  const conventionsRef = useRef(conventions);
+  conventionsRef.current = conventions;
   const collaborationEnabled = collaboration !== undefined;
   const collaborationClientId = collaboration?.clientId;
   const collaborationInitialUpdate = collaboration?.initialUpdate;
   const collaborationOnReplica = collaboration?.onReplica;
-  const collaborationProvider = collaboration?.provider;
+  const collaborationProvider = collaboration?.presence ?? collaboration?.provider;
   const [commandController] = useState(createXlsxCommandController);
   const scrollRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -927,9 +937,12 @@ export function XlsxEditorContent({
     };
   });
   const [openedHandle, setOpenedHandle] = useState<WorkbookHandle | null>(null);
-  const paintWithDefaultFonts = useDefaultFonts(openedHandle, null, defaultFonts,
+  const workbookFonts = openedFonts?.current;
+  const fontsPending = openedFonts?.pending === true;
+  const paintWithDefaultFonts = useDefaultFonts(openedHandle, null, openedFonts ? false : defaultFonts,
     () => setRevision((revision) => revision + 1),
-    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, remoteFonts, loadFontFace);
+    () => { if (canvasRef.current) canvasRef.current.dataset.defaultFonts = 'settled'; }, remoteFonts, loadFontFace, workbookFonts);
+  useEffect(() => { if (workbookFonts) setRevision((revision) => revision + 1); }, [workbookFonts]);
   const pluginSelection = useMemo<XlsxPluginSelection>(() => {
     const sheetId = sheetInfo?.sheetIds[activeSheet];
     if (sheetId === undefined) return null;
@@ -1059,6 +1072,7 @@ export function XlsxEditorContent({
           handle = openWorkbook(file, {
             collaborative: collaborationEnabled,
             clientId: collaborationClientId,
+            ...conventionsRef.current?.formulaLocale && { formulaLocale: conventionsRef.current.formulaLocale },
           });
           if (collaborationInitialUpdate) {
             handle.applyUpdate(collaborationInitialUpdate.slice());
@@ -1170,6 +1184,7 @@ export function XlsxEditorContent({
               if (disposed || handleRef.current !== opened) return;
               try {
                 if (asyncHostRef) asyncHostRef.current = {
+                  isOpen: () => !disposed,
                   afterInput: (operation) => afterInput(opened, operation),
                   saveWithWarnings: () => save(() => opened.saveWithWarnings()),
                   recalculate: async () => {
@@ -1195,12 +1210,15 @@ export function XlsxEditorContent({
                   },
                 };
                 const cleanup = onReadyRef.current?.(api);
-                if (typeof cleanup === 'function') cleanupReady = cleanup;
+                if (typeof cleanup === 'function') {
+                  if (disposed) cleanup();
+                  else cleanupReady = cleanup;
+                }
               } catch (e) {
                 failOpen(e);
                 return;
               }
-              setOpenedHandle(opened);
+              if (!disposed) setOpenedHandle(opened);
             },
           };
         } catch (e) {
@@ -1344,7 +1362,7 @@ export function XlsxEditorContent({
       } catch {}
     }
     try {
-      canvas.dataset.defaultFonts = paintWithDefaultFonts(dl, (list) => paintDisplayList(ctx, list, dpr * zoom))
+      canvas.dataset.defaultFonts = paintWithDefaultFonts(dl, (list) => paintDisplayList(ctx, list, dpr * zoom)) && !fontsPending
         ? 'settled' : 'pending';
     } catch (paintError) {
       failPaint(paintError);
@@ -1378,7 +1396,7 @@ export function XlsxEditorContent({
     for (const waiter of waiters) if (covers(painted, waiter.mark)) waiter.resolve(true);
     releaseReady(pendingReadyRef, handle);
     return dl;
-  }, [activeSheet, paintWithDefaultFonts, presentGrid, t, zoom, conventions]);
+  }, [activeSheet, paintWithDefaultFonts, fontsPending, presentGrid, t, zoom, conventions]);
 
   // paint loop: repaint on scroll/resize (rAF-coalesced) and whenever the open
   // workbook, active sheet, or a mutation (revision) changes the pixels.
@@ -1629,7 +1647,8 @@ export function XlsxEditorContent({
       if (!handle) return false;
       if (readOnlyRef.current) return true;
       try {
-        const current = () => editableCell(handle, draft.sheet, draft.row, draft.col, draft.formatConventions).input;
+        const current = (conventions = draft.formatConventions) =>
+          editableCell(handle, draft.sheet, draft.row, draft.col, conventions).input;
         if (current() === draft.value) return true;
         const source = draft.source === 'cell' ? 'cell-editor' : 'formula-bar';
         const gated = gateOutcome(gateWrites(editGate, handle, draft.sheet,
@@ -1637,9 +1656,10 @@ export function XlsxEditorContent({
           t('commands.reasons.hostStarting')));
         if (!Array.isArray(gated)) return gated;
         const [{ input }] = gated;
-        if (current() !== input) {
-          const options = draft.formatConventions && { formatConventions: draft.formatConventions };
-          applyResult(handle.editCell(draft.sheet, draft.row, draft.col, input, options));
+        const conventions = draft.formatConventions && writtenConventions(draft.formatConventions, input === draft.value);
+        if (current(conventions) !== input) {
+          applyResult(handle.editCell(draft.sheet, draft.row, draft.col, input,
+            conventions && { formatConventions: conventions }));
         }
         return true;
       } catch (e) {
@@ -2062,7 +2082,13 @@ export function XlsxEditorContent({
     const decide = (): { cleared: CellInputEdit[]; text: string } | null => {
       try {
         const cleared = current() ? gatedClear(target, 'cut') : null;
-        return cleared && { cleared, text: toTsv(copiedCells(target).cells) };
+        if (!cleared) return null;
+        const { cells } = copiedCells(target);
+        if (holdsPicture(cells)) {
+          setRefusal({ message: t('commands.reasons.editUnsupportedCellPicture') });
+          return null;
+        }
+        return { cleared, text: toTsv(cells) };
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
         return null;
@@ -2123,7 +2149,7 @@ export function XlsxEditorContent({
       if (write) resolve(new Blob([decided.text], { type: 'text/plain' }));
       return clear(write ?? writeText(decided.text), decided.cleared);
     });
-  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure]);
+  }, [captureTarget, cellClipboard, copyTarget, gatedClear, applyResult, readOnly, coordinator, reportEditFailure, t]);
 
   const pasteSelection = useCallback((plain = false) => {
     const handle = handleRef.current;
@@ -2239,10 +2265,10 @@ export function XlsxEditorContent({
         height: scroll.clientHeight / zoom,
       },
     };
-    const fonts = await editorExportFaces(handle.renderPngFonts(target), null, defaultFonts, target);
+    const fonts = await inThreadExportFaces(openedFonts, handle.renderPngFonts(target), defaultFonts, target);
     const png = await handle.renderPng(target, { fonts });
     downloadBytes(png, pngName(fileName), 'image/png');
-  }, [activeSheetRef, defaultFonts, fileName, zoom]);
+  }, [activeSheetRef, defaultFonts, fileName, openedFonts, zoom]);
 
   // commit the formula bar draft to the focused cell.
   /** False when the write was refused and the formula bar keeps the draft. */
@@ -2441,15 +2467,20 @@ export function XlsxEditorContent({
       if (!handle || readOnlyRef.current || editing) return;
       void coordinator.input(() => {
         if (handleRef.current !== handle || readOnlyRef.current) return;
+        let version: string | null = null;
         try {
+          version = handle.version();
           const result = handle.applyOps(ops);
           if (result.applied) applyResult(result);
         } catch (error) {
-          setError(error instanceof Error ? error.message : String(error));
+          const declined = isEngineTrap(error) ? null : engineStructuralRefusal(error, 'applyOps');
+          if (declined && handle.version() === version) {
+            setRefusal({ message: t(REFUSAL_CAUSE_KEYS[declined.cause]) });
+          } else setError(error instanceof Error ? error.message : String(error));
         }
       });
     },
-    [applyResult, editing, coordinator]
+    [applyResult, editing, coordinator, t]
   );
 
   /** A committed boundary drag: resize the whole selected run, or one track. */
@@ -2919,13 +2950,16 @@ export function XlsxEditorContent({
   const requestSave = useSaveRequest({
     document: () => handleRef.current,
     onSaveRequest,
-    fail(error) {
-      const cause = error instanceof Error ? error : new Error(String(error));
-      if (isEngineTrap(error)) {
+    fail(value) {
+      const cause = value instanceof Error ? value : new Error(String(value));
+      if (isEngineTrap(value)) {
         setError(cause.message);
         return commandReason('command-failed', { translate: t }).message;
       }
-      try { onErrorRef.current?.(cause); } catch {}
+      try {
+        if (asyncHostRef && !error && !renderError) onErrorRef.current?.(cause, { recoverable: true });
+        else onErrorRef.current?.(cause);
+      } catch {}
       const message = t('editor.failedToSave' as string as TranslationKey);
       setRefusal({ code: 'command-failed', message });
       return message;
@@ -3129,6 +3163,8 @@ export function XlsxEditorContent({
           {toolbarContent}
         </div>
       )}
+      {asyncHostRef && collaborationProvider && <ConnectionEnded provider={collaborationProvider}
+        readOnly={readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
       <div ref={dockAreaRef} data-testid="xlsx-workspace" style={workspaceStyles.workspace}>
         {renderDock('left')}
         <div style={workspaceStyles.center}>
@@ -3521,6 +3557,7 @@ function ProposalsButton() {
       toggle
       ariaExpanded={command.state.active === true}
       title={command.label}
+      value={count}
       style={{ width: count > 0 ? 42 : 28 }}
     >
       <ToolbarIcon name="proposals" size={18} />

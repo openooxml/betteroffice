@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use docx_parse::namespaces::{W, W14, W15};
 use docx_parse::{XmlElement, XmlNode};
 
-use super::xml::{Namespaces, canonical, canonical_string, is_revision, w_text_units};
-use super::{CompareDiagnosticCode, CompareInput, Diagnostics, Package, Stop, location};
+use super::xml::{Namespaces, W_STRICT, canonical, canonical_string, is_revision, w_text_units};
+use super::{CompareDiagnosticCode, CompareInput, Diagnostics, Package, Stop, fonts, location};
 use crate::structured::Severity;
 use crate::structured::source::relationship_part;
 
@@ -18,7 +18,7 @@ const SETTINGS: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
 const WEB_SETTINGS: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.webSettings+xml";
-const W_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+pub(super) const FORMATTING_DIFFERENCE: &str = "shared formatting definitions differ";
 
 pub(crate) fn parse(bytes: &[u8], part: &str) -> Option<docx_parse::XmlDocument> {
     let limits = docx_parse::ParseLimits::default();
@@ -402,7 +402,7 @@ fn classify(
     {
         (
             CompareDiagnosticCode::FormattingChange,
-            "shared formatting definitions differ",
+            FORMATTING_DIFFERENCE,
         )
     } else if path == relationship_part(document_part) {
         (
@@ -418,12 +418,12 @@ fn classify(
 }
 
 /// Diagnoses every difference between the packages outside the main document part.
-pub(crate) fn compare_parts(
+pub(super) fn compare_parts(
     original: &Package,
     revised: &Package,
     shows_properties: bool,
     diagnostics: &mut Diagnostics,
-) -> Result<(), Stop> {
+) -> Result<Option<fonts::Plan>, Stop> {
     fn index(package: &Package) -> HashMap<&str, &[u8]> {
         package
             .parts
@@ -434,6 +434,7 @@ pub(crate) fn compare_parts(
     let (before, after) = (index(original), index(revised));
     let paths: BTreeSet<&str> = before.keys().chain(after.keys()).copied().collect();
     let mut metadata = Vec::new();
+    let mut fonts = None;
     for path in paths {
         let (left, right) = (before.get(path).copied(), after.get(path).copied());
         if path == original.document_part && path == revised.document_part {
@@ -450,13 +451,21 @@ pub(crate) fn compare_parts(
         let (code, mut reason) = classify(path, content_type, &original.document_part);
         if let (Some(left), Some(right), Some(kind)) = (left, right, content_type)
             && original.content_types.get(path) == revised.content_types.get(path)
-            && let Some((names, guarded)) = metadata_difference(path, kind, left, right)
         {
-            if shows_properties && guarded {
-                reason = "the document may show its properties in a field, a bound content control or imported content";
-            } else {
-                metadata.push((path, names));
+            if kind.strip_prefix(WORD) == Some("fontTable+xml")
+                && fonts.is_none()
+                && let Some(plan) = fonts::Plan::inspect(path, left, right)
+            {
+                fonts = Some(plan);
                 continue;
+            }
+            if let Some((names, guarded)) = metadata_difference(path, kind, left, right) {
+                if shows_properties && guarded {
+                    reason = "the document may show its properties in a field, a bound content control or imported content";
+                } else {
+                    metadata.push((path, names));
+                    continue;
+                }
             }
         }
         let message = match (left, right) {
@@ -496,5 +505,5 @@ pub(crate) fn compare_parts(
             vec![location(CompareInput::Revised, Some(path), None)],
         )?;
     }
-    Ok(())
+    Ok(fonts)
 }

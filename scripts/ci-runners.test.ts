@@ -9,6 +9,7 @@ const REPOSITORY = 'openooxml/betteroffice';
 const KYORA_CLASSES = ['kyora-4x8', 'kyora-8x8', 'kyora-8x16', 'kyora-16x32'];
 const GITHUB_HOSTED = /^(ubuntu|macos|windows)-[\w.-]+$/;
 const REUSABLE = '(reusable workflow)';
+const NOT_SUPERSEDED = "needs.route.outputs.superseded != 'true'";
 const FORK_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository";
 
 const pullRequest = (headRepository: string | null) => ({
@@ -36,8 +37,14 @@ const VARIABLES: Record<string, Record<string, string>> = {
   'BO_CI_SPILL=off': { BO_CI_SPILL: 'off' },
 };
 
-// GitHub's expression language as far as runs-on uses it: context paths, string and keyword
-// literals, !, ==, !=, && and ||, and parentheses. Anything else throws.
+const FUNCTIONS: Record<string, (...values: any[]) => unknown> = {
+  always: () => true,
+  cancelled: () => false,
+  startsWith: (text, start) => String(text ?? '').toLowerCase().startsWith(String(start).toLowerCase()),
+};
+
+// GitHub's expression language as far as these workflows use it: context paths, string, digit and keyword
+// literals, the functions above, !, ==, !=, && and ||, and parentheses. Anything else throws.
 function evaluate(source: string, context: Record<string, unknown>): unknown {
   const tokens = source.match(/'(?:[^']|'')*'|[A-Za-z_][\w.-]*|==|!=|&&|\|\||[!()]|\S/g) ?? [];
   let at = 0;
@@ -56,7 +63,19 @@ function evaluate(source: string, context: Record<string, unknown>): unknown {
     if (token.startsWith("'")) return token.slice(1, -1).replaceAll("''", "'");
     if (token === 'true' || token === 'false') return token === 'true';
     if (token === 'null') return null;
-    if (!/^[A-Za-z_]/.test(token) || tokens[at] === '(') throw unsupported();
+    if (/^\d$/.test(token)) return Number(token);
+    if (!/^[A-Za-z_]/.test(token)) throw unsupported();
+    if (tokens[at] === '(') {
+      if (!Object.hasOwn(FUNCTIONS, token)) throw unsupported();
+      const values: unknown[] = [];
+      for (take(); tokens[at] !== ')'; ) {
+        values.push(or());
+        if (tokens[at] === ',') take();
+        else if (tokens[at] !== ')') throw unsupported();
+      }
+      take();
+      return FUNCTIONS[token](...values);
+    }
     return token
       .split('.')
       .reduce<unknown>((value, key) => (value == null ? null : ((value as any)[key] ?? null)), context);
@@ -314,9 +333,10 @@ describe('CI runner routing', () => {
       expect(env.BO_CI_SH_LIMIT, name).toBe('${{ vars.BO_CI_SH_LIMIT }}');
       expect(env.BO_CI_SH_STALL_S, name).toBe('${{ vars.BO_CI_SH_STALL_S }}');
       const groups = groupsOf(router);
-      expect(job.outputs, name).toEqual(
-        Object.fromEntries(groups.map((group) => [group.name, `\${{ steps.route.outputs.${group.name} }}`]))
-      );
+      expect(job.outputs, name).toEqual({
+        superseded: '${{ steps.newest.outputs.superseded }}',
+        ...Object.fromEntries(groups.map((group) => [group.name, `\${{ steps.route.outputs.${group.name} }}`])),
+      });
       const routed = routedJobs.filter((entry) => entry.file === file);
       const readers = new Map<string, string[]>();
       for (const group of groups) {
@@ -334,17 +354,17 @@ describe('CI runner routing', () => {
   test('jobs that wait for the router use their fallback runners when outputs are missing or empty', () => {
     const consumers = jobs.filter(({ job }) => [job.needs].flat().includes('route'));
     expect(consumers.map(({ name }) => name).sort()).toEqual([
-      'ci.yml audit', 'ci.yml native-build', 'ci.yml native-hooks', 'ci.yml native-parity',
+      'ci.yml audit', 'ci.yml native', 'ci.yml native-build', 'ci.yml native-hooks', 'ci.yml native-parity',
       'ci.yml native-viewer', 'ci.yml package-tests', 'ci.yml packages', 'ci.yml python',
       'ci.yml render-parity', 'ci.yml rust', 'ci.yml rust-features', 'ci.yml rust-features-xlsx-wasm',
-      'ci.yml rust-integration',
+      'ci.yml rust-gate', 'ci.yml rust-integration',
       'e2e.yml browser', 'e2e.yml browser-build', 'e2e.yml corpus',
     ]);
     const emptyOutputs = Object.fromEntries(Object.keys(everyGroup).map((group) => [group, '']));
     for (const entry of consumers) {
       const condition = entry.name === 'ci.yml render-parity'
         ? "${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}"
-        : '${{ !cancelled() }}';
+        : `\${{ ${/^ci\.yml (native|rust-gate)$/.test(entry.name) ? 'always()' : '!cancelled()'} && ${NOT_SUPERSEDED} }}`;
       expect(entry.job.if, entry.name).toBe(condition);
       const fallback = entry.runners['push to main'].unset;
       for (const [event, github] of Object.entries(EVENTS)) {
@@ -477,7 +497,7 @@ exit 2`,
     const { job: xlsxWasm } = jobs.find(({ name }) => name === 'ci.yml rust-features-xlsx-wasm')!;
     const { job: gate } = jobs.find(({ name }) => name === 'ci.yml rust-gate')!;
     expect(rust.name).toBe('Rust tests');
-    expect(rust['timeout-minutes']).toBe(60);
+    expect(rust['timeout-minutes']).toBe(75);
     expect(integration.name).toBe('Rust integration tests');
     expect(integration['timeout-minutes']).toBe(75);
     expect(features.name).toBe('Rust optional features');
@@ -486,8 +506,8 @@ exit 2`,
     expect(xlsxWasm['timeout-minutes']).toBe(75);
     expect(gate.name).toBe('Rust gate');
     expect(gate['timeout-minutes']).toBe(5);
-    expect(gate.needs).toEqual(['rust', 'rust-integration', 'rust-features', 'rust-features-xlsx-wasm']);
-    expect(gate.if).toBe('${{ always() }}');
+    expect(gate.needs).toEqual(['route', 'rust', 'rust-integration', 'rust-features', 'rust-features-xlsx-wasm']);
+    expect(gate.if).toBe(`\${{ always() && ${NOT_SUPERSEDED} }}`);
     expect(gate['runs-on']).toBe("${{ vars.BO_CI_RUNNER || 'kyora-4x8' }}");
   });
 
@@ -570,6 +590,7 @@ exit 2`,
       'Clippy optional features',
       'Test optional features',
       'Test the DOCX PDF adapter',
+      'Test the XLSX PDF adapter',
     ]);
     expect(xlsxWasm.steps.map(stepLabel)).toEqual([
       ...setup,
@@ -586,7 +607,7 @@ exit 2`,
     expect(nodeSetup(integration)).toEqual(nodeSetup(xlsxWasm));
     for (const [id, job, toolchain] of [
       ['rust-integration', integration, undefined],
-      ['rust-features', features, { components: 'clippy' }],
+      ['rust-features', features, { components: 'clippy, rustfmt' }],
       ['rust-features-xlsx-wasm', xlsxWasm, { targets: 'wasm32-unknown-unknown' }],
     ]) {
       expect(job.steps.find((step: any) => step.uses === './.github/actions/rust-toolchain').with).toEqual(toolchain);
@@ -604,6 +625,13 @@ exit 2`,
     }
   });
 
+  test('XLSX PDF compiles for Wasm without the default features', () => {
+    const { job } = jobs.find(({ name }) => name === 'ci.yml packages')!;
+    expect(runSteps(job).join('\n')).toContain(
+      'cargo check -p betteroffice-xlsx --target wasm32-unknown-unknown --no-default-features --features pdf',
+    );
+  });
+
   test('the Rust optional features jobs run each Cargo command exactly once', () => {
     const { job: features } = jobs.find(({ name }) => name === 'ci.yml rust-features')!;
     const { job: xlsxWasm } = jobs.find(({ name }) => name === 'ci.yml rust-features-xlsx-wasm')!;
@@ -617,7 +645,9 @@ exit 2`,
       'cargo clippy -p betteroffice-docx-edit --all-targets --features wasm -- -D warnings',
       'cargo clippy -p betteroffice-docx --all-targets --all-features -- -D warnings',
       'cargo clippy -p betteroffice-docx-layout --all-targets --features pdf,base-latin,test-support -- -D warnings',
+      'cargo clippy -p betteroffice-xlsx-raster -p betteroffice-xlsx --all-targets --features pdf -- -D warnings',
       'cargo clippy -p betteroffice-pptx --all-targets --all-features -- -D warnings',
+      'cargo clippy -p betteroffice-pptx-render --all-targets --features pdf -- -D warnings',
       'cargo clippy -p betteroffice-agents --all-targets --no-default-features -- -D warnings',
       'cargo clippy -p betteroffice-xlsx-ops -p betteroffice-xlsx --all-targets --features unstable-track-moves,unstable-track-visibility -- -D warnings',
       'cargo clippy -p betteroffice-vsdx-edit --all-targets --all-features -- -D warnings',
@@ -630,6 +660,8 @@ exit 2`,
       'cargo test -p betteroffice-docx-parse --features tiff,metafile',
       'cargo test -p betteroffice-docx --all-features',
       'cargo test -p betteroffice-pptx --all-features',
+      'cargo test --locked -p betteroffice-pptx-render --features pdf --lib pdf::',
+      'cargo test --locked -p betteroffice-pptx --no-default-features --features pdf --test pdf',
       'cargo test -p betteroffice-pptx-edit --features test-counters --test attach_scaling',
       'cargo test -p betteroffice-pptx-parse --features test-counters --test splice_scaling',
       'cargo test -p betteroffice-vsdx-edit --features wasm',
@@ -642,6 +674,8 @@ exit 2`,
       'cargo test -p betteroffice-fonts --features manager',
       'cargo test -p betteroffice-fonts --features manager,fonts-latin,fonts-intl,fonts-cjk',
       'cargo test --locked -p betteroffice-docx-layout --features pdf,base-latin,test-support --lib pdf::',
+      'cargo test --locked -p betteroffice-xlsx-raster --features pdf --lib pdf::',
+      'cargo test --locked -p betteroffice-xlsx --features pdf --lib --test pdf --test read_header_footer',
       'cargo test -p betteroffice-xlsx-ops -p betteroffice-xlsx --features unstable-track-moves,unstable-track-visibility',
       'cargo test --locked -p betteroffice-xlsx-ops --features serde_json/arbitrary_precision --lib preserved_format',
       'package_id=$(cargo pkgid --locked wasm-bindgen)',
@@ -673,13 +707,13 @@ exit 2`,
     expect(build.needs).toBe('route');
     expect(parity.needs).toBe('route');
     expect(packages.needs).toEqual(['native-build', 'native-parity']);
-    expect(build.if).toBe('${{ !cancelled() }}');
-    expect(parity.if).toBe('${{ !cancelled() }}');
+    expect(build.if).toBe(`\${{ !cancelled() && ${NOT_SUPERSEDED} }}`);
+    expect(parity.if).toBe(`\${{ !cancelled() && ${NOT_SUPERSEDED} }}`);
     expect(packages.if).toBe("${{ !cancelled() && needs.native-build.result == 'success' && needs.native-parity.result == 'success' }}");
     expect(gate.name).toBe('Native gate');
     expect(gate['timeout-minutes']).toBe(5);
-    expect(gate.needs).toEqual(['native-build', 'native-packages', 'native-parity']);
-    expect(gate.if).toBe('${{ always() }}');
+    expect(gate.needs).toEqual(['route', 'native-build', 'native-packages', 'native-parity']);
+    expect(gate.if).toBe(`\${{ always() && ${NOT_SUPERSEDED} }}`);
   });
 
   test('the Native gate checks all three job results', () => {
@@ -700,14 +734,14 @@ exit 2`,
     const family = Object.keys(workflow.jobs).filter((id) =>
       id.startsWith(prefix) && id !== gate && id !== 'native-viewer' && id !== 'native-hooks'
     );
-    expect([...job.needs].sort()).toEqual(family.sort());
+    expect([...job.needs].sort()).toEqual(['route', ...family].sort());
   });
 
   test.each(['rust-gate', 'native'])('%s succeeds only when every result is success', (gate) => {
     const { job } = jobs.find(({ name }) => name === `ci.yml ${gate}`)!;
     const [step] = job.steps;
     const results = ['success', 'failure', 'cancelled', 'skipped', ''];
-    const axes = Object.fromEntries(job.needs.map((id: string) => [id, results]));
+    const axes = Object.fromEntries(job.needs.filter((id: string) => id !== 'route').map((id: string) => [id, results]));
     for (const row of combinations(axes)) {
       const needs = Object.fromEntries(Object.entries(row).map(([id, result]) => [id, { result }]));
       let condition = step.run.slice(3, -3).replaceAll('"success"', "'success'");
@@ -732,5 +766,128 @@ exit 2`,
       { os: 'b', y: 2 },
       { os: 'c' },
     ]);
+  });
+});
+
+const TESTED_ON_MAIN: Record<string, string> = { 'ci.yml': 'route', 'e2e.yml': 'route', 'native-packages.yml': 'newest' };
+const workflowOf = (file: string) => Bun.YAML.parse(readFileSync(new URL(file, directory), 'utf8')) as any;
+const fill = (text: string, context: Record<string, unknown>) =>
+  text.replace(/\$\{\{(.*?)\}\}/gs, (_, expression) => String(evaluate(expression, context)));
+const bare = (condition: string) => condition.trim().replace(/^\$\{\{(.*)\}\}$/s, '$1');
+
+// Which jobs run and which are skipped when every job that runs succeeds.
+function outcome(file: string, github: object, superseded: boolean) {
+  const { jobs: all } = workflowOf(file);
+  const results: Record<string, string> = {};
+  const settle = (id: string): string => {
+    if (results[id]) return results[id];
+    const { needs = [], if: condition } = all[id];
+    const upstream = Object.fromEntries([needs].flat().map((need: string) =>
+      [need, { result: settle(need), outputs: need === TESTED_ON_MAIN[file] && superseded ? { superseded: 'true' } : {} }]));
+    const wanted = condition === undefined || Boolean(evaluate(bare(condition), { github, needs: upstream }));
+    const waits = !/\b(always|cancelled)\(/.test(condition ?? '');
+    return (results[id] = wanted && (!waits || Object.values(upstream).every(({ result }) => result === 'success')) ? 'success' : 'skipped');
+  };
+  for (const id of Object.keys(all)) settle(id);
+  return results;
+}
+
+// A day on main: GitHub starts the waiting runs of a group one at a time, in the order in which they joined it.
+function merges(file: string, commits: { at: number; message: string; joined?: number }[], minutes = 60) {
+  const { concurrency, jobs: all } = workflowOf(file);
+  const looks = all[TESTED_ON_MAIN[file]].steps.find((step: any) => step.id === 'newest');
+  const free = new Map<string, number>();
+  const shown: { at: number; start: number; shown: string }[] = [];
+  const joined = (index: number) => commits[index].joined ?? commits[index].at;
+  for (const index of [...commits.keys()].sort((a, b) => joined(a) - joined(b))) {
+    const { at, message } = commits[index];
+    const github = {
+      event_name: 'push', ref: 'refs/heads/main', repository: REPOSITORY, run_id: 100 + index, run_attempt: '1',
+      event: { head_commit: { message } },
+    };
+    const group = fill(concurrency.group, { github });
+    const start = Math.max(joined(index), free.get(group) ?? 0);
+    const newer = commits.some((other, later) => later > index && other.at <= start);
+    const results = outcome(file, github, newer && Boolean(evaluate(looks.if, { github })));
+    delete results[TESTED_ON_MAIN[file]];
+    const kinds = [...new Set(Object.values(results))];
+    free.set(group, start + (kinds.includes('success') ? minutes : 1));
+    shown[index] = { at, start, shown: kinds.length === 1 ? (kinds[0] === 'success' ? 'tested' : 'skipped') : 'mixed' };
+  }
+  return shown;
+}
+
+describe('main tests only its newest commit', () => {
+  const files = Object.keys(TESTED_ON_MAIN);
+
+  test('three quick merges: the first is tested, the second is skipped, the newest is tested', () => {
+    for (const file of files) {
+      expect(merges(file, [{ at: 0, message: 'a' }, { at: 2, message: 'b' }, { at: 4, message: 'c' }]), file).toEqual([
+        { at: 0, start: 0, shown: 'tested' },
+        { at: 2, start: 60, shown: 'skipped' },
+        { at: 4, start: 61, shown: 'tested' },
+      ]);
+    }
+  });
+
+  test('the newest commit is tested when its run joins the line before an older one', () => {
+    for (const file of files) {
+      expect(merges(file, [{ at: 0, message: 'a' }, { at: 2, message: 'b', joined: 5 }, { at: 4, message: 'c' }]), file).toEqual([
+        { at: 0, start: 0, shown: 'tested' },
+        { at: 2, start: 120, shown: 'skipped' },
+        { at: 4, start: 60, shown: 'tested' },
+      ]);
+    }
+  });
+
+  test('a release commit starts at once and is tested whole, also when a later merge follows', () => {
+    for (const file of files) {
+      expect(merges(file, [{ at: 0, message: 'a' }, { at: 2, message: 'chore: release (#1)\n\nbody' }, { at: 4, message: 'c' }]), file).toEqual([
+        { at: 0, start: 0, shown: 'tested' },
+        { at: 2, start: 2, shown: 'tested' },
+        { at: 4, start: 60, shown: 'tested' },
+      ]);
+    }
+  });
+
+  test('a commit is skipped as a whole or tested as a whole', () => {
+    for (const file of files) {
+      const github = { ...EVENTS['push to main'], ref: 'refs/heads/main' };
+      const { [TESTED_ON_MAIN[file]]: look, ...tests } = outcome(file, github, true);
+      expect(look, file).toBe('success');
+      expect(new Set(Object.values(tests)), file).toEqual(new Set(['skipped']));
+      expect(new Set(Object.values(outcome(file, github, false))), file).toEqual(new Set(['success']));
+    }
+  });
+
+  test('waiting runs are never cancelled, and a person who runs a commit again gets it tested', () => {
+    for (const file of files) {
+      const { concurrency, jobs: all } = workflowOf(file);
+      const looks = all[TESTED_ON_MAIN[file]].steps.find((step: any) => step.id === 'newest');
+      const push = { ...EVENTS['push to main'], run_id: 7, run_attempt: '2' };
+      expect([fill(concurrency['cancel-in-progress'], { github: push }), fill(concurrency.queue, { github: push })], file).toEqual(['false', 'max']);
+      expect(evaluate(looks.if, { github: push }), file).toBe(false);
+      expect(looks['continue-on-error'], file).toBe(true);
+    }
+  });
+
+  test('a dispatched run never shares the group of the pushes to main', () => {
+    const dispatched = (file: string, ref: string) =>
+      fill(workflowOf(file).concurrency.group, { github: { ...EVENTS.dispatch, ref, run_id: 7 } });
+    expect(dispatched('e2e.yml', 'refs/heads/main')).toBe('e2e-7');
+    expect(dispatched('native-packages.yml', 'refs/heads/main')).toBe('native-packages-refs/heads/main');
+    expect(dispatched('native-packages.yml', 'refs/heads/feature')).toBe('native-packages-refs/heads/feature');
+    for (const file of files) expect(fill(workflowOf(file).concurrency.queue, { github: EVENTS.dispatch }), file).toBe('single');
+  });
+
+  test('pull requests keep one group each and cancel their own older run', () => {
+    for (const file of files) {
+      const { concurrency, jobs: all } = workflowOf(file);
+      const looks = all[TESTED_ON_MAIN[file]].steps.find((step: any) => step.id === 'newest');
+      const github = { event_name: 'pull_request', repository: REPOSITORY, run_id: 7, run_attempt: '1', event: { pull_request: { number: 12 } } };
+      expect(fill(concurrency.group, { github }), file).toEndWith('-12');
+      expect([fill(concurrency['cancel-in-progress'], { github }), fill(concurrency.queue, { github })], file).toEqual(['true', 'single']);
+      expect(evaluate(looks.if, { github }), file).toBe(false);
+    }
   });
 });

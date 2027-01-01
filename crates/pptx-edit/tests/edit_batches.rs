@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pptx_edit::{
-    DeckSession, DocumentVersion, EditCtx, EditFailure, EditFailureCode, EditHistory, EditOutcome,
-    EditRequest, EditSource, EditTarget, FindRequest, FindScope, ProposalEdit, ProposalError,
-    ProposalRequest, ReadRequest, ReadResponse, ShapeDraft, ShapeRect, ShapeSnapshot, StoryText,
-    TextField, TextRange, TextStyle, UndoCaptureMode,
+    DeckSession, DocumentVersion, EditCtx, EditError, EditFailure, EditFailureCode, EditHistory,
+    EditOutcome, EditRequest, EditSource, EditTarget, FindRequest, FindScope, ProposalEdit,
+    ProposalError, ProposalRequest, ReadRequest, ReadResponse, ShapeDraft, ShapeRect,
+    ShapeSnapshot, StoryText, TextField, TextRange, TextStyle, UndoCaptureMode,
 };
 use serde_json::{Value, json};
 
@@ -724,6 +724,7 @@ fn paragraphs_with_empty_field_results_refuse_changes_and_keep_the_field() {
     let before = session.encode_state_as_update_v1();
     for step in [
         json!({"op": "setParagraphAlignment", "target": range(&stamp, 0, 0), "alignment": "ctr"}),
+        json!({"op": "setParagraphBullet", "target": range(&stamp, 0, 1), "bullet": {"type": "none"}}),
         json!({"op": "insertText", "target": range(&stamp, 2, 2), "at": "end", "text": "C"}),
         json!({"op": "formatText", "target": range(&stamp, 0, 1), "patch": {"bold": true}}),
     ] {
@@ -891,6 +892,125 @@ fn shape_steps_follow_the_existing_shape_policy() {
 }
 
 #[test]
+fn slide_size_batches_reach_every_slide_once_and_undo() {
+    let session = open();
+    let before = session.snapshot().unwrap();
+    let step =
+        |width: i64| json!({"op": "setSlideSize", "size": {"width": width, "height": 6_858_000}});
+    let current = json!([{"op": "setSlideSize", "size": {"width": before.width_emu, "height": before.height_emu}}]);
+    assert!(!edit(&session, current).unwrap().applied);
+    let applied = edit(&session, json!([step(9_906_000)])).unwrap();
+    assert_eq!(applied.receipts[0].target, EditTarget::Deck);
+    let mut slides: Vec<_> = before.slides.iter().map(|slide| slide.id.clone()).collect();
+    slides.sort();
+    assert_eq!(applied.changed_slides, slides);
+    assert_eq!(session.snapshot().unwrap().width_emu, 9_906_000);
+    assert!(session.undo());
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(
+        refused(edit(&session, json!([step(9_906_000), step(9_144_000)]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+    let failure = refused(edit(&session, json!([step(1)])));
+    assert_eq!(failure.code, EditFailureCode::InvalidStep);
+    assert_eq!(failure.target.as_deref(), Some(&EditTarget::Deck));
+}
+
+#[test]
+fn hidden_batches_apply_once_and_undo() {
+    let session = open();
+    let before = read(&session);
+    let slide = before.slides[0].id.clone();
+    let step = |hidden: bool| json!({"op": "setSlideHidden", "target": {"slideId": slide}, "hidden": hidden});
+    assert_eq!(before.slides[0].hidden, Some(false));
+    assert!(!edit(&session, json!([step(false)])).unwrap().applied);
+    assert!(edit(&session, json!([step(true)])).unwrap().applied);
+    assert_eq!(read(&session).slides[0].hidden, Some(true));
+    assert!(!edit(&session, json!([step(true)])).unwrap().applied);
+    let notes = json!({"op": "setSlideNotes", "target": {"slideId": slide}, "text": "New notes"});
+    let outcome = edit(&session, json!([step(true), notes])).unwrap();
+    assert_eq!(
+        outcome
+            .receipts
+            .iter()
+            .map(|receipt| receipt.changed)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(session.undo());
+    assert!(session.undo());
+    assert_eq!(read(&session).slides[0].hidden, Some(false));
+    assert_eq!(
+        refused(edit(&session, json!([step(true), step(false)]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+}
+
+#[test]
+fn a_shared_session_refuses_to_hide_a_slide() {
+    let session = open();
+    session.set_collaborative().unwrap();
+    let before = session.snapshot().unwrap();
+    let slide = before.slides[0].id.clone();
+    let shared = EditError::CollaborativeStructureOperation.to_string();
+    let hidden = session.set_slide_hidden(&EditCtx::local("test"), &slide, true);
+    assert_eq!(hidden.unwrap_err().to_string(), shared);
+    let step = json!({"op": "setSlideHidden", "target": {"slideId": slide}, "hidden": true});
+    let failure = refused(edit(&session, json!([step])));
+    assert_eq!(failure.code, EditFailureCode::Unsupported);
+    assert_eq!(failure.message, shared);
+    assert_eq!(session.snapshot().unwrap(), before);
+}
+
+#[test]
+fn sharing_drops_the_steps_that_hid_a_slide() {
+    let context = EditCtx::local("test");
+    for undone in [false, true] {
+        let session = open();
+        let slide = session.snapshot().unwrap().slides[0].id.clone();
+        let hidden = || session.snapshot().unwrap().slides[0].hidden == Some(true);
+        session.set_slide_notes(&context, &slide, "kept").unwrap();
+        session.set_slide_hidden(&context, &slide, true).unwrap();
+        if undone {
+            assert!(session.undo() && session.redo() && session.undo());
+        }
+        session.set_collaborative().unwrap();
+        assert!(!session.redo());
+        assert_eq!(hidden(), !undone);
+        assert!(session.undo());
+        assert_eq!(hidden(), !undone);
+        assert_ne!(session.snapshot().unwrap().slides[0].notes, "kept");
+        assert!(!session.undo());
+    }
+}
+
+#[test]
+fn transition_batches_apply_once_and_undo() {
+    let session = open();
+    let slide = read(&session).slides[0].id.clone();
+    let step = |transition: Value| json!({"op": "setSlideTransition", "target": {"slideId": slide}, "transition": transition});
+    let wipe = json!({"effect": {"type": "wipe", "direction": "up"}, "speed": "slow", "advanceAfterMs": 2000});
+    assert!(!edit(&session, json!([step(Value::Null)])).unwrap().applied);
+    let applied = edit(&session, json!([step(wipe.clone())])).unwrap();
+    assert_eq!(applied.changed_slides, [slide.as_str()]);
+    let stored = serde_json::to_value(&read(&session).slides[0].transition).unwrap();
+    assert_eq!(stored["effect"], wipe["effect"]);
+    assert_eq!(stored["advanceOnClick"], json!(true));
+    assert!(!edit(&session, json!([step(wipe.clone())])).unwrap().applied);
+    assert!(session.undo());
+    assert_eq!(read(&session).slides[0].transition, None);
+    assert_eq!(
+        refused(edit(&session, json!([step(wipe), step(Value::Null)]))).code,
+        EditFailureCode::OverlappingSteps
+    );
+    let other = json!({"effect": {"type": "other", "name": "vortex"}});
+    assert_eq!(
+        refused(edit(&session, json!([step(other)]))).code,
+        EditFailureCode::InvalidStep
+    );
+}
+
+#[test]
 fn adjustment_batches_validate_apply_clamp_and_undo() {
     let session = open();
     let before = read(&session);
@@ -1032,6 +1152,30 @@ fn overlapping_text_writes_refuse_with_both_step_indices() {
     assert_eq!(story_now.plain_text(), "Q recap\nRevenue\ngrew 😀 fast");
     assert_eq!(story_now.paragraphs[1].alignment.as_deref(), Some("r"));
     assert_eq!(story_now.paragraphs[0].alignment, None);
+}
+
+#[test]
+fn a_batch_numbers_paragraphs_once() {
+    let session = open();
+    let title = story(&read(&session), "Title");
+    let steps = json!([
+        {"op": "setParagraphBullet", "target": range(&title, 0, 20),
+         "bullet": {"type": "autoNumber", "scheme": "arabicPeriod"}},
+    ]);
+    assert!(edit(&session, steps.clone()).unwrap().applied);
+    let numbered = session.story(&title.story_id).unwrap();
+    assert!(
+        numbered.paragraphs[..2]
+            .iter()
+            .all(|paragraph| paragraph.bullet_json.is_some())
+    );
+    assert!(!edit(&session, steps).unwrap().applied);
+    let failure = refused(edit(
+        &session,
+        json!([{"op": "setParagraphBullet", "target": range(&title, 0, 0),
+                "bullet": {"type": "autoNumber", "scheme": "stars"}}]),
+    ));
+    assert_eq!(failure.step_index, Some(0));
 }
 
 #[test]

@@ -175,6 +175,63 @@ fn a_negative_power_that_is_too_large_is_a_division_by_zero() {
     ]);
 }
 
+/// values as Excel stores them; the last digit of a root may differ.
+#[test]
+fn an_odd_root_of_a_negative_number_is_negative() {
+    let cases = [
+        ("POWER(-8,1/3)", -1.9999999999999998),
+        ("(-8)^(1/3)", -1.9999999999999998),
+        ("POWER(-27,1/3)", -2.9999999999999996),
+        ("POWER(-32,1/5)", -2.0),
+        ("POWER(-32,0.2)", -2.0),
+        ("(-32)^0.2", -2.0),
+        ("POWER(-1,1/7)", -1.0),
+        ("POWER(-8,-1/3)", -0.5),
+        ("POWER(-2,1/49)^49", -2.0000000000000027),
+        ("SUM({-8,-27,8}^(1/3))", -3.0),
+    ];
+    let results = recalculated(&cases.map(|(formula, _)| formula));
+    for ((formula, want), result) in cases.iter().zip(results) {
+        let CellValue::Number { value } = result else {
+            panic!("{formula}: {result:?}");
+        };
+        assert!((value - want).abs() < 1e-14, "{formula}: {value}");
+    }
+    // by the same rule
+    check(&[
+        ("IF((-8)^(1/3)=-2,1,0)", n(1.0)),
+        ("INT(POWER(-8,1/3))", n(-2.0)),
+        ("POWER(-8,2/3)", e(ErrorValue::Num)),
+        ("POWER(-8,0.333)", e(ErrorValue::Num)),
+        ("POWER(-16,1/4)", e(ErrorValue::Num)),
+        ("POWER(-8,1)", n(-8.0)),
+        ("POWER(-8,-1)", n(-0.125)),
+    ]);
+}
+
+/// values as Excel stores them, the last three by the same rule.
+#[test]
+fn a_number_that_rounds_to_nothing_has_no_sign() {
+    check(&[
+        ("TEXT(-0.001,\"0.00\")", t("0.00")),
+        ("TEXT(-1/3,\"0\")", t("0")),
+        ("TEXT(-1/3,\"0.00\")", t("-0.33")),
+        ("TEXT(-1/3,\"#,##0\")", t("0")),
+        ("TEXT(-1/3,\"00-00-00-00\")", t("00-00-00-00")),
+        ("TEXT(-12,\"00-00-00-00\")", t("-00-00-00-12")),
+        ("TEXT(-0.00000001,\"0.00%\")", t("0.00%")),
+        (
+            "TEXT(-0.00000001,\"#,#.00 \"\"Millions!\"\"\")",
+            t(".00 Millions!"),
+        ),
+        ("TEXT(-0.00000001,\"0.00E+0\")", t("-1.00E-8")),
+        ("TEXT(-1/3,\"#,##0_);(#,##0)\")", t("(0)")),
+        ("TEXT(-0.4,\"$0\")", t("$0")),
+        ("TEXT(-0.5,\"0\")", t("-1")),
+        ("TEXT(-0.001,\"0.00;-0.00\")", t("-0.00")),
+    ]);
+}
+
 /// Excel 365 for Mac result: numbers become text with 15 significant
 /// digits, plain unless the plain form (sign excluded) is longer than 20
 /// characters, then scientific with a signed two-digit-or-more exponent.

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import type {} from './xlsx-worker-editor-probe';
+import { sheetKeyboard } from '../xlsx-keyboard';
 
 async function open(page: Page, shadow: boolean) {
   await page.goto(`/xlsx-worker-editor.html?asyncApi=1${shadow ? '&shadow=1' : ''}`);
@@ -29,7 +30,7 @@ test('typing, formulas and shortcuts work inside a shadow root', async ({ page }
   await expect(page.getByTestId('xlsx-cell-editor')).toBeFocused();
   await page.keyboard.press('ControlOrMeta+s');
   await expect.poll(() => page.evaluate(() => window.__xlsxWorkerEditor.saves.length)).toBe(1);
-  await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
   await page.keyboard.press('ArrowDown');
   await page.keyboard.type('after');
   await page.keyboard.press('Enter');
@@ -82,7 +83,7 @@ test('menus take the mouse inside a shadow root', async ({ page }) => {
   await page.getByTestId('xlsx-scroll').focus();
   await page.locator('[aria-haspopup][aria-label="Horizontal alignment"]').click();
   await entry('Right').click();
-  await page.locator('[aria-haspopup][aria-label="Font family"]').click();
+  await page.locator('[aria-haspopup][aria-label^="Font family: "]').click();
   await entry('Cambria').click();
   const { default: JSZip } = await import('jszip');
   const styles = async () => {
@@ -101,5 +102,5 @@ test('menus take the mouse inside a shadow root', async ({ page }) => {
   await page.mouse.click(sheet.x + 300, sheet.y + 200, { button: 'right' });
   await expect(page.getByRole('menu').first()).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.getByTestId('xlsx-scroll')).toBeFocused();
+  await expect(sheetKeyboard(page)).toHaveCount(1);
 });

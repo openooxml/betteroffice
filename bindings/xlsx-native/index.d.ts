@@ -35,8 +35,14 @@ export declare class XlsxDocument {
   displayListProfiledJson(viewportJson: string): string
   chartAtPointJson(args: string): string
   mediaBytes(assetId: string): Uint8Array
+  picturesJson(sheet: number): string
+  addPictureJson(args: string, bytes: Uint8Array): string
+  movePictureJson(args: string): string
+  resizePictureJson(args: string): string
+  removePictureJson(args: string): string
   moveChartJson(args: string): string
   resizeChartJson(args: string): string
+  exportPdf(optionsJson: string): PdfExportReport
   renderPngTarget(targetJson: string, optionsJson: string, fonts?: Array<PngFontFace> | undefined | null): Uint8Array
   sheetInfoJson(): string
   sheetCount(): number
@@ -58,6 +64,7 @@ export declare class XlsxDocument {
   chartsJson(sheet: number): string
   editChartsJson(edits: string): string
   conditionalFormatsJson(sheet: number): string
+  dataValidationsJson(sheet: number, range?: string | undefined | null): string
   applyOpsProfiledJson(transactionJson: string): string
   undoJson(): string
   redoJson(): string
@@ -127,6 +134,8 @@ export interface DecodedFontFace {
 /** Decodes one font pack face using this engine's linked decoder. */
 export declare function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Array | null, maxOutput?: number | null): DecodedFontFace
 
+export declare function delocalizeFormula(formula: string, locale: string): string
+
 export declare function displayListCellLimit(): number
 
 /** @internal Test hook: the calling thread's live engine bytes. */
@@ -144,6 +153,25 @@ export declare function font_preflight(bytes: Uint8Array): string
 export declare function fontPackDiagnosticsJson(): string
 
 export declare function install_panic_hook(): void
+
+export declare function localizeFormula(formula: string, locale: string): string
+
+export interface PdfExportReport {
+  bytes: Buffer
+  warnings: Array<PdfWarningReport>
+  pageSources: Array<PdfPageReport>
+}
+
+export interface PdfPageReport {
+  sheet: number
+  page: number
+}
+
+export interface PdfWarningReport {
+  page: number | null
+  kind: string
+  name: string | null
+}
 
 /** A face one PNG export paints with. */
 export interface PngFontFace {

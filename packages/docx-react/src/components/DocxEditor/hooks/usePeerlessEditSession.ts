@@ -9,6 +9,7 @@ import type {
   DocxCommandConnection,
   DocxCommandViewportRequest,
 } from '@betteroffice/docx/worker';
+import { createCommandReplay } from '../peerless/commandReplay';
 import { createPeerlessCommandBinding, type PeerlessCommandBinding } from '../peerless/commandBinding';
 import { createEchoPainter } from '../peerless/echoPainter';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from '../peerless/echoPainter';
@@ -18,38 +19,37 @@ import type { Document } from '@betteroffice/docx/types/document';
 import { createInputAdmission, type PeerlessInputAdmission } from '../peerless/inputAdmission';
 import { createPeerlessViewStore, type PeerlessFrameGeometry, type PeerlessProvisionalCaret, type PeerlessViewStore } from '../peerless/viewStore';
 import type { CommandTicket } from '../../../../../../shared/office-session/commands/types';
-
-type ResidentEdit = DocxCommandConnection['client']['call']['edit'];
+import { useDocumentEffect } from '../../../../../../shared/documentEffect';
 
 const MAX_DEFERRED_COMMANDS = 32;
 
-function replayEdits(resident: DocxCommandConnection, appliedSeqs: readonly number[]): ResidentEdit {
-  return async command => {
-    const ack = await resident.client.call.edit(command);
-    if (!command.replay) return ack;
-    const failed = ack.outcomes.find(outcome => outcome.status === 'refused' || outcome.status === 'cancelled' ||
-      (outcome.status === 'noop' && appliedSeqs.includes(outcome.seq)));
-    if (failed) {
-      discardCommandPresentation(ack.frame);
-      throw new SessionFailure('message', `DOCX recovery failed at command ${failed.seq} (${command.kind}): ${failed.reason ?? failed.status}`);
-    }
-    return ack;
-  };
-}
+/** How many lost workers are replaced, and within which time. */
+const RECOVERIES = { most: 3, within: 10 * 60_000 };
+/** How long, in milliseconds, what was left out waits for the new page before it is told. */
+const PAGE_WAIT = 1_000;
+/** Commands that say how the document is shown, not what is in it. */
+const ENVIRONMENT: ReadonlySet<string> = new Set(['setReadOnly', 'setRenderEnvironment', 'setFontEnvironment']);
 
 /** @internal Opens worker authority without creating a main-thread document. */
 export type PeerlessDocumentSource = Uint8Array | Document;
+
+type SessionRecovery = NonNullable<DocxWorkerEditSessionOptions<PeerlessDocumentSource, PeerlessEchoIntent>['recovery']>;
 
 export interface UsePeerlessEditSessionOptions {
   source: PeerlessDocumentSource;
   rasterScale?: number;
   openConnection(source: PeerlessDocumentSource, signal: AbortSignal, getRasterScale?: () => number): Promise<DocxCommandConnection>;
-  recovery?: DocxWorkerEditSessionOptions<PeerlessDocumentSource, PeerlessEchoIntent>['recovery'];
+  recovery?: Omit<SessionRecovery, 'reopen'> & {
+    /** `lostVersion` is the document version the lost worker gave out last. */
+    reopen(input: Parameters<SessionRecovery['reopen']>[0] & { lostVersion?: string }): ReturnType<SessionRecovery['reopen']>;
+  };
   canvasForPage(page: DocxCommandPageIdentity): HTMLCanvasElement | null;
   prepareGeometry(frame: DocxCommandFrame, rasterScale?: number): PeerlessFrameGeometry | undefined;
   /** The same frame geometry with page boxes snapped to another raster scale. */
   rescaleGeometry?(geometry: PeerlessFrameGeometry, rasterScale: number): PeerlessFrameGeometry | undefined;
   onError?(error: Error, recoveryFailed?: boolean): void;
+  /** What could not be played again after a worker was lost: the text it typed, and whether more than text was among it. */
+  onLeftOut?(typed: string, more: boolean): void;
   /** Failures the editor survives, such as pages that cannot be painted until the viewport or zoom changes. */
   onRecoverableError?(error: Error): void;
 }
@@ -82,25 +82,54 @@ export function usePeerlessEditSession(
   callbacks.current = options;
   const { source, rasterScale = 1 } = options;
   const appliedRasterScale = useRef(rasterScale);
-  useEffect(() => {
+  useDocumentEffect(() => {
     const controller = new AbortController();
     let binding: PeerlessEditSessionBinding | undefined;
     let connection: DocxCommandConnection | undefined;
     let unsubscribe: (() => void) | undefined;
     let incarnation = 0;
     let sessionCreated = false;
-    let respawned = false;
+    let recoveries: number[] = [];
+    let checkpointed = true;
+    let reopens = true;
+    let heldThrough = 0;
+    const replay = createCommandReplay();
+    let lostVersion: string | undefined;
     let recovering = false;
+    /** A worker was lost, and what came of it is not told yet. */
+    let restarting = false;
+    /** The page input is meant for, see `PeerlessInputAdmissionOptions.page`, and how many a restart took away. */
+    let page = 0;
+    let pagesGone = 0;
+    /** The command the new page has to show. */
+    let shownFrom: number | undefined;
+    let telling: ReturnType<typeof setTimeout> | undefined;
+    const tell = () => {
+      telling = undefined;
+      restarting = false;
+      const left = replay.told();
+      if (left && !controller.signal.aborted) callbacks.current.onLeftOut?.(left.typed, left.more);
+    };
+    const tellWithin = (time: number) => {
+      if (telling !== undefined && time > 0) return;
+      clearTimeout(telling);
+      telling = setTimeout(tell, time);
+    };
+    const onShown = (presentedThroughSeq: number) => {
+      if (shownFrom === undefined || presentedThroughSeq < shownFrom) return;
+      shownFrom = undefined;
+      if (page < 0) page = ++pagesGone;
+      tellWithin(0);
+    };
     let crash: Error | undefined;
+    const exhausted = new SessionFailure('message', 'The worker editor session failed');
     let receiveRequestedFrame: ((frame: DocxCommandFrame) => void) | undefined;
-    const connect = (resident: DocxCommandConnection, replayAppliedSeqs?: readonly number[]): DocxCommandConnection => ({
+    const connect = (resident: DocxCommandConnection, refusedSeqs?: readonly number[], edit = replay.edits(resident, refusedSeqs)): DocxCommandConnection => ({
       ...resident,
       client: {
         ...resident.client,
         get failure() { return resident.client.failure; },
-        call: replayAppliedSeqs ? { ...resident.client.call,
-          edit: replayEdits(resident, replayAppliedSeqs),
-        } : resident.client.call,
+        call: callbacks.current.recovery ? { ...resident.client.call, edit } : resident.client.call,
         onFrame(listener) {
           receiveRequestedFrame = listener;
           const stop = resident.client.onFrame?.(listener);
@@ -111,7 +140,7 @@ export function usePeerlessEditSession(
         },
       },
     });
-    const cleanups: (() => void)[] = [];
+    const cleanups: (() => void)[] = [() => { clearTimeout(telling); }];
     const close = () => {
       unsubscribe?.();
       for (const cleanup of cleanups.splice(0).reverse()) cleanup();
@@ -213,11 +242,11 @@ export function usePeerlessEditSession(
         let submitted = 0;
         let firstDue: number | undefined;
         const closingCompositions = new Set<CommandTicket>();
-        const session = createDocxWorkerEditSession<PeerlessDocumentSource, PeerlessEchoIntent>({
+        const session: DocxWorkerEditSession<PeerlessEchoIntent> = createDocxWorkerEditSession<PeerlessDocumentSource, PeerlessEchoIntent>({
           source, connection: connect(connection), echo: presentation.hooks, coalesce: coalesceInputDrafts,
           holdForCoalescing: holdInputForCoalescing,
           transactionalPresentation: true, echoOverflow: 'decline', maxEchoEntries: 256,
-          maxRecoveryAttempts: callbacks.current.recovery ? 1 : 0,
+          maxRecoveryAttempts: callbacks.current.recovery ? 4 : 0,
           /** A Paste Options choice never lands after a checkpoint that follows its paste, so its replay can never be refused. */
           checkpointPolicy: (stats) => {
             if (stats.applied < 128 && stats.bytes < 1024 * 1024) return false;
@@ -233,18 +262,37 @@ export function usePeerlessEditSession(
               ? async (resident) => {
                 const checkpoint = await (callbacks.current.recovery?.checkpoint?.(resident) ?? resident.client.call.checkpoint());
                 firstDue = undefined;
+                checkpointed = true;
+                // The session may still turn this one down, so what the one before it holds goes only now.
+                replay.forget(heldThrough);
+                heldThrough = checkpoint.throughSeq;
                 return checkpoint;
               } : undefined,
-            onRecovery(event) {
+            onRecovery(event, cancelUnsent) {
               if (controller.signal.aborted) return;
-              if (event.phase === 'failed') fail(event.failure ?? new Error('The worker editor session failed'));
+              if (event.phase === 'failed') fail((event.failure === exhausted ? crash : event.failure) ?? exhausted);
               if (event.phase !== 'diverged') recovering = event.phase === 'recovering';
               if (event.phase === 'recovering') {
                 crash = event.failure;
                 dismissPasteOptions?.();
                 viewStore.setRecovering?.(true);
+                // What an earlier restart left out is told now: this one may fail.
+                if (telling !== undefined) { clearTimeout(telling); tell(); }
+                shownFrom = undefined;
+                restarting = true;
               }
               if (event.phase === 'recovered') {
+                crash = undefined;
+                lostVersion = undefined;
+                checkpointed = false;
+                recoveries.push(Date.now());
+                shownFrom = session.state.throughSeq;
+                if (replay.leftOut(event.diverged)) {
+                  page = -1;
+                  cancelUnsent?.(kind => !ENVIRONMENT.has(kind));
+                }
+                tellWithin(PAGE_WAIT);
+                onShown(session.state.presentedThroughSeq);
                 viewport = { ...displayWindow, ...viewport };
                 void requestViewport();
               }
@@ -253,9 +301,12 @@ export function usePeerlessEditSession(
             async reopen(input) {
               const recovery = callbacks.current.recovery;
               if (!recovery) throw new Error('Worker editor recovery is unavailable');
-              if (respawned) throw crash ?? new Error('The worker editor session failed');
-              respawned = true;
-              const reopened = await recovery.reopen(input).catch((error: unknown) => {
+              recoveries = recoveries.filter(at => Date.now() - at < RECOVERIES.within);
+              if (!reopens || !checkpointed || recoveries.length >= RECOVERIES.most) throw exhausted;
+              replay.forget(input.checkpoint?.throughSeq ?? 0);
+              lostVersion ??= viewStore.getSnapshot().editState?.documentVersion;
+              const reopened = await recovery.reopen({ ...input, lostVersion }).catch((error: unknown) => {
+                reopens = false;
                 if (error instanceof ResidentWorkerOutOfMemoryError) {
                   throw new SessionFailure('out-of-memory', error.message, JSON.stringify(error.memory));
                 }
@@ -272,7 +323,7 @@ export function usePeerlessEditSession(
                 epoch: reopened.initial.epoch, version: reopened.initial.version, throughSeq: reopened.initial.throughSeq,
                 presentedThroughSeq: -1, selection: reopened.initial.selection, editState: reopened.initial.editState,
               });
-              return connect(reopened, input.replayAppliedSeqs);
+              return connect(reopened, input.refusedSeqs);
             },
           },
         });
@@ -297,7 +348,12 @@ export function usePeerlessEditSession(
           if (kind === 'replacePasteFragment') trackPasteChoice(ticket.ack);
           return ticket;
         };
-        const admission = createInputAdmission({ session, viewStore, echoPainter, onDeferredPasteChoice: trackPasteChoice });
+        const admission = createInputAdmission({ session, viewStore, echoPainter, onDeferredPasteChoice: trackPasteChoice, page: () => page,
+          onUnsent(command, gone) {
+            if (controller.signal.aborted || !(gone || restarting)) return;
+            replay.dropped(command as Parameters<typeof replay.dropped>[0]);
+            if (!restarting) tellWithin(page < 0 ? PAGE_WAIT : 0);
+          } });
         const settleComposition = admission.settleComposition;
         admission.settleComposition = (...args) => {
           const pending = admission.getSnapshot().tail;
@@ -332,7 +388,10 @@ export function usePeerlessEditSession(
             presentation.invalidate();
           },
         };
-        unsubscribe = session.subscribe((state) => viewStore.acceptWorkerState({ session: initial.session, incarnation, epoch: state.epoch }, state));
+        unsubscribe = session.subscribe((state) => {
+          viewStore.acceptWorkerState({ session: initial.session, incarnation, epoch: state.epoch }, state);
+          onShown(state.presentedThroughSeq);
+        });
         viewStore.acceptWorkerState({ session: initial.session, incarnation, epoch: session.state.epoch }, session.state);
         setResult({ status: 'ready', binding, error: null });
       } catch (cause) {

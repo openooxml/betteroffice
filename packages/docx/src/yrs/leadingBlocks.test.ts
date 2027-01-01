@@ -41,6 +41,49 @@ const plain = ({ story, paraId, offset }: DocxCommandSelection['anchor']) => ({ 
 const keyOf = ({ selection, cells }: State) => JSON.stringify([plain(selection.anchor), plain(selection.focus), cells]);
 
 for (const [name, bodyXml] of Object.entries(documents)) {
+  test(`no two keys but the one to the start of the document put the caret in front of ${name}, and Enter at the start of the line leaves a line behind it`, async () => {
+    await loadRustDisplayListQueryEngine();
+    const open = async () => { const arm = await openCommandEngine([], { bodyXml }); arms.push(arm); return arm; };
+    const linesOf = ({ engine }: CommandArm) => engine.geometryReader.storyIds().flatMap((story) => engine.paragraphs(story).map(({ paraId, text }, index) =>
+      ({ story, paraId, text, index, lead: engine.paragraphSegments(story, [index])[0]!.findIndex(({ kind }) => kind !== 'embed') })));
+    const arm = await open(), { engine } = arm;
+    engine.layoutDocumentWithRegionsRetained(JSON.stringify({
+      bodyStory: 'body', regions: { sections: [{ sectionId: 'main', properties: {} }] },
+      measurement: { defaults: { fontSize: 11, fontFamily: 'Liberation Sans' } }, renderEnv: {},
+    }));
+    const frame = applyFrameDelta(null, decodeFrameDelta(engine.buildDisplayListFrame('{}', 0)));
+    const lines = linesOf(arm);
+    expect(Math.max(...lines.map(({ lead }) => lead))).toBeGreaterThan(0);
+    const seen = new Map<string, { at: DocxCommandSelection['anchor']; keys: string }>();
+    let edge = lines.flatMap(({ story, paraId, text, lead }) => [lead, lead + text.length].map((offset) => ({ at: { story, paraId, offset }, keys: `${story} ${text} ${offset}` })));
+    for (let step = 0; step < 2; step++) edge = edge.flatMap(({ at, keys }) => moves.filter(({ unit, direction, extend }) =>
+      !extend && !(unit === 'document-boundary' && direction === 'backward')).flatMap((move) => {
+      arm.state.selection = { anchor: at, focus: at };
+      engine.clearCellSelection();
+      const intent = command(arm, 'navigate', move) as DocxSelectionCommandIntent;
+      const next = plain(resolveDocxSelectionIntent({ engine, state: arm.state, command: intent, context: context(arm, intent), readLayout: () => ({ frame, layoutRevision: 0 }) }).selection.focus);
+      const key = JSON.stringify(next);
+      if (seen.has(key)) return [];
+      const reached = { at: next, keys: `${keys}, ${move.unit} ${move.direction}` };
+      seen.set(key, reached);
+      return [reached];
+    }));
+    const inFront = [...seen.values()].filter(({ at }) => at.offset < lines.find(({ story, paraId }) => story === at.story && paraId === at.paraId)!.lead);
+    expect(inFront.map(({ keys }) => keys)).toEqual([]);
+
+    for (const line of lines.filter(({ lead }) => lead > 0)) {
+      const fresh = await open();
+      const same = linesOf(fresh).find(({ story, index }) => story === line.story && index === line.index)!;
+      const at = { story: same.story, paraId: same.paraId, offset: same.lead };
+      fresh.state.selection = { anchor: at, focus: at };
+      expect(execute(fresh, command(fresh, 'paragraphBreak', {})).status).toBe('applied');
+      const [first, second] = linesOf(fresh).filter(({ story }) => story === line.story).slice(line.index);
+      expect([first!.text, first!.lead, second!.text, second!.lead]).toEqual(['', line.lead, line.text, 0]);
+    }
+  }, TIMEOUT);
+}
+
+for (const [name, bodyXml] of Object.entries(documents)) {
   test(`no three keys behind ${name} delete what the page does not show as selected`, async () => {
     await loadRustDisplayListQueryEngine();
     const arm = await openCommandEngine([], { bodyXml });

@@ -133,6 +133,7 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
+export { isLockedContentRefusal } from './lockedControls';
 export * from './clipboardFragment';
 export * from './stories';
 export type { DocxResolvedPointPosition } from './pointPosition';
@@ -1035,12 +1036,17 @@ export interface YrsCellBorder {
 /**
  * Per-side border patch for {@link YrsSession.setCellBorders}. An omitted side
  * is left alone, `style: 'none'` authors an explicit no-border, and `null`
- * drops the authored side.
+ * drops the authored side. `tl2br` and `tr2bl` are the diagonals of each cell.
+ * Taking every other side away leaves a diagonal where it is, so name both to
+ * clear a cell.
  *
  * @public
  */
 export type YrsCellBorders = Partial<
-  Record<'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV', YrsCellBorder | null>
+  Record<
+    'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV' | 'tl2br' | 'tr2bl',
+    YrsCellBorder | null
+  >
 >;
 
 export interface YrsTablePropertiesPatch {
@@ -1378,6 +1384,8 @@ export interface YrsSession extends CollaborationReplica {
   setCellSelection(range: YrsTableRange): void;
   /** Resolve the current sticky cell selection, or null before initialization. */
   cellSelection(): YrsTableRange | null;
+  /** Drops this peer's table selection and returns where its table stands, or null without one. The text selection stays. */
+  clearCellSelection(): YrsLoc | null;
   /** Begin local-origin undo capture once import/seeding has completed. */
   beginUndoCapture(): void;
   /** Separates subsequent local edits from the current undo step; safe before capture starts. */
@@ -1421,8 +1429,8 @@ export interface YrsSession extends CollaborationReplica {
   deleteRow(range: YrsTableRange, suggesting?: YrsAuthor): YrsTableReceipt;
   /** Deletes every column covered by an explicit rectangular cell range. */
   deleteColumn(range: YrsTableRange): YrsTableReceipt;
-  /** Removes a complete table plus its reachable cell stories. */
-  deleteTable(table: YrsTableLoc): YrsTableReceipt;
+  /** Removes a complete table plus its reachable cell stories; while suggesting, marks every row deleted instead. */
+  deleteTable(table: YrsTableLoc, suggesting?: YrsAuthor): YrsTableReceipt;
   /** Merges a rectangular range into its top-left cell. */
   mergeCells(range: YrsTableRange): YrsTableReceipt;
   /** Splits the merged cell covering `at` into one cell per grid slot. */
@@ -1444,9 +1452,11 @@ export interface YrsSession extends CollaborationReplica {
   setCellBorders(range: YrsTableRange, borders: YrsCellBorders): YrsTableReceipt;
   /** Sets one authored grid-column width in twips. */
   setColumnWidth(at: YrsCellLoc, widthTwips: number): YrsTableReceipt;
-  /** Sets the table-wide preferred width in twips. */
   /** Sets the height and `w:hRule` of the row holding `at`. */
   setRowHeight(at: YrsCellLoc, heightTwips: number, rule: 'atLeast' | 'exact'): YrsTableReceipt;
+  /** Repeats the first `count` rows on every page and stops every other row repeating. */
+  setTableHeaderRows(table: YrsTableLoc, count: number): YrsTableReceipt;
+  /** Sets the table-wide preferred width in twips. */
   setTableWidth(table: YrsTableLoc, widthTwips: number): YrsTableReceipt;
   setTableProperties(table: YrsTableLoc, patch: YrsTablePropertiesPatch): YrsTableReceipt;
   /** Inserts paragraph-break-free text. Suggesting mode mints a revision. */
@@ -1572,6 +1582,8 @@ export interface YrsSession extends CollaborationReplica {
   storyIds(): string[];
   /** Whether the document has a story with this id, without listing them all. */
   hasStory(story: string): boolean;
+  /** Whether the nearest content control around the contents of `story` locks them. @internal */
+  contentLocked(story: string): boolean;
   /** Story length in UTF-16 units (every embed, pilcrows included, counts 1). */
   storyLength(story: string): number;
   /** Returns the story's canonical-stream checksum. */

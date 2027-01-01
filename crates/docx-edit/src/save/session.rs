@@ -2,15 +2,19 @@ use std::borrow::Cow;
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
+use docx_parse::content_control::{checkbox_glyph, checkbox_showing, is_checkbox};
 use docx_parse::document::{DocumentBody, Section, get_paragraph_text};
-use docx_parse::inline::{InlineNode, Run, RunContent, RunType};
+use docx_parse::inline::{InlineNode, InlineSdt, Run, RunContent, RunType};
 use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
-use docx_parse::paragraph_patch::{InsertedTextV1, PatchErrorCode, UnitV1};
+use docx_parse::paragraph_patch::{
+    Attrs, InsertedTextV1, ParagraphPatchV1, PatchErrorCode, UnitV1,
+};
 use docx_parse::s9::{S9DocumentBodyWire, S9PackageWire, S9SectionWire};
 use docx_parse::serializer::paragraph_ids::{S13TouchedPart, S13WholePart};
 use docx_parse::serializer::s13::{self, update_core_properties};
@@ -33,12 +37,12 @@ use super::sections::json_equal;
 use crate::compare::{Namespaces, is_revision, word_ids};
 use crate::identity::{
     ParagraphIdOrigin, ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan,
-    SourceIndex, SpliceAnchor, SplicedPart,
+    SourceIndex, SpliceAnchor, SplicedPart, TAKEN_OVER,
 };
 use crate::ops::utf16_len;
 use crate::projection::{
-    ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput, ProjectionRevisionIds,
-    runs,
+    MOVED, ProjectionError, ProjectionFamily, ProjectionInput, ProjectionOutput,
+    ProjectionRevisionIds, runs, unsourced,
 };
 use crate::{EditingDoc, SegmentContent, StorySegment};
 
@@ -233,6 +237,7 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
             legacy_paragraphs: part.legacy_paragraphs,
             table_patches: part.table_patches,
             format_only: part.format_only,
+            stayed: part.stayed,
         };
         Self {
             removed_comment_ids: Vec::new(),
@@ -264,9 +269,20 @@ impl From<ParagraphSavePlan> for S13ParagraphIds {
             touched_parts: plan
                 .touched_parts
                 .into_iter()
-                .map(|(part, touched)| S13TouchedPart { part, touched })
+                .map(|(part, touched)| {
+                    let unedited = plan.unedited_parts.iter().find(|(path, _)| *path == part);
+                    let lines = plan.edited_parts.iter().find(|(path, _)| *path == part);
+                    S13TouchedPart {
+                        unedited: unedited.map_or_else(Vec::new, |(_, lines)| lines.clone()),
+                        lines: lines.map(|(_, lines)| lines.clone()),
+                        part,
+                        touched,
+                    }
+                })
                 .collect(),
             page_numbers: None,
+            opened_watermarks: Vec::new(),
+            opened_fields: Vec::new(),
         }
     }
 }
@@ -345,6 +361,7 @@ impl BodySourceCheck {
         parts: Option<(&[u8], &[u8])>,
         report: &S13SaveReport,
     ) -> Result<(), SessionSaveError> {
+        let refusal = (self.written.keeps.values().next()).map(|(_, refusal)| refusal.clone());
         if report.kept_unchanged.contains_key(&self.part)
             || parts.and_then(|(before, saved)| {
                 keeps_body_source(
@@ -356,14 +373,18 @@ impl BodySourceCheck {
                 )
             }) != Some(true)
         {
-            return Err(Unsupported::WholePart { part: self.part }.into());
+            return Err(refusal
+                .unwrap_or(Unsupported::WholePart { part: self.part })
+                .into());
         }
         Ok(())
     }
 }
 
+type KeptMarkup = Vec<(u32, Unsupported)>;
+
 enum SaveTarget<'a> {
-    Request(bool),
+    Request(bool, Option<&'a mut KeptMarkup>),
     Native(&'a mut Option<SessionSave>),
 }
 
@@ -379,7 +400,10 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<SessionSave, SessionSaveError> {
-        let result = self.save_native(options);
+        let mut result = self.as_opened(|| self.save_native(options, true));
+        if matches!(&result, Err(SessionSaveError::Unsupported(_))) && self.tells_like_fields() {
+            result = self.as_opened(|| self.save_native(options, false));
+        }
         if !cfg!(target_family = "wasm")
             && let Err(SessionSaveError::Unsupported(Unsupported::Paragraph {
                 family: ProjectionFamily::Fields,
@@ -399,7 +423,21 @@ impl EditingDoc {
         result
     }
 
-    fn save_native(&self, options: &SessionSaveOptions) -> Result<SessionSave, SessionSaveError> {
+    /// Whether the plan writes a line from the model for a like field it took over. A save that
+    /// cannot write such a line copies it.
+    #[doc(hidden)]
+    pub fn tells_like_fields(&self) -> bool {
+        let plan = |like_fields| {
+            self.paragraph_save_plan_with_local_provenance(false, &mut 0, None, false, like_fields)
+        };
+        plan(true) != plan(false)
+    }
+
+    fn save_native(
+        &self,
+        options: &SessionSaveOptions,
+        like_fields: bool,
+    ) -> Result<SessionSave, SessionSaveError> {
         self.refuse_explicit_ids_beside_saved_ids(options)?;
         let index = self.source_index().ok_or(SessionSaveError::NoSource)?;
         let source = index.bytes();
@@ -416,6 +454,7 @@ impl EditingDoc {
             unchanged,
             determinism,
             SaveTarget::Native(&mut bookmark),
+            like_fields,
         )?
         else {
             if let Some(saved) = bookmark {
@@ -594,6 +633,24 @@ impl EditingDoc {
             .map(|prepared| prepared.map(|prepared| prepared.request))
     }
 
+    /// For betteroffice-agents, no promise. Without `like_fields` a line that took over a like
+    /// field of a deleted one is copied, see [`Self::tells_like_fields`].
+    #[doc(hidden)]
+    pub fn save_docx_request_with_kept_markup(
+        &self,
+        options: &SessionSaveOptions,
+        like_fields: bool,
+    ) -> Result<Option<(S13SaveRequest, KeptMarkup)>, SessionSaveError> {
+        let mut kept = Vec::new();
+        let prepared = self
+            .prepare_request(options, Some(&mut kept), like_fields)
+            .map_err(|error| match kept.first() {
+                Some((_, refusal)) => refusal.clone().into(),
+                None => error,
+            })?;
+        Ok(prepared.map(|prepared| (prepared.request, kept)))
+    }
+
     fn refuse_explicit_ids_beside_saved_ids(
         &self,
         options: &SessionSaveOptions,
@@ -619,6 +676,15 @@ impl EditingDoc {
         &self,
         options: &SessionSaveOptions,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
+        self.prepare_request(options, None, true)
+    }
+
+    fn prepare_request(
+        &self,
+        options: &SessionSaveOptions,
+        kept: Option<&mut KeptMarkup>,
+        like_fields: bool,
+    ) -> Result<Option<PreparedSave>, SessionSaveError> {
         self.refuse_explicit_ids_beside_saved_ids(options)?;
         let retain_plain_text_edits = options.seed.is_none()
             && options.source_paragraphs.is_none()
@@ -636,13 +702,28 @@ impl EditingDoc {
             return Ok(None);
         }
         let version = self.version();
-        let mut prepared = self.prepare_save(
-            options,
-            &source,
-            unchanged,
-            determinism,
-            SaveTarget::Request(retain_plain_text_edits),
-        )?;
+        let mut kept = kept;
+        let mut prepare = |like_fields| {
+            let determinism = determinism.clone();
+            if let Some(kept) = kept.as_deref_mut() {
+                kept.clear();
+            }
+            let target = SaveTarget::Request(retain_plain_text_edits, kept.as_deref_mut());
+            self.prepare_save(
+                options,
+                &source,
+                unchanged,
+                determinism,
+                target,
+                like_fields,
+            )
+        };
+        let mut prepared = match prepare(like_fields) {
+            Err(SessionSaveError::Unsupported(_)) if like_fields && self.tells_like_fields() => {
+                prepare(false)
+            }
+            prepared => prepared,
+        }?;
         if let Some(prepared) = &mut prepared {
             let parts = if prepared.session_revision_placeholders.is_empty() {
                 Vec::new()
@@ -667,7 +748,9 @@ impl EditingDoc {
         unchanged: bool,
         determinism: SerializerDeterminism,
         target: SaveTarget<'_>,
+        like_fields: bool,
     ) -> Result<Option<PreparedSave>, SessionSaveError> {
+        let native = matches!(target, SaveTarget::Native(_));
         if options.source_paragraphs.is_some() || !options.revision_ids.is_empty() {
             let part = source.body_part_path().ok_or_else(|| {
                 SessionSaveError::Write("the source package has no main document part".to_owned())
@@ -688,15 +771,39 @@ impl EditingDoc {
         if unchanged {
             return Ok(None);
         }
-        self.refuse_comment_edits(false)?;
+        let prefix = if native && self.refuse_comment_edits(false).is_err() {
+            self.refuse_comment_edits(true)?;
+            self.refuse_unseen_comment_edits()?;
+            Some(source.before_first_comment().ok_or(Unsupported::Comments)?)
+        } else {
+            self.refuse_comment_edits(false)?;
+            None
+        };
         self.refuse_session_state(false)?;
         let identities = self.paragraph_identities();
         let mut page_numbers = None;
-        let plan =
-            self.paragraph_save_plan_with_local_provenance(false, &mut 0, Some(&mut page_numbers));
+        let mut plan = self.paragraph_save_plan_with_local_provenance(
+            prefix.is_some(),
+            &mut 0,
+            Some(&mut page_numbers),
+            !cfg!(target_family = "wasm"),
+            like_fields,
+        );
         let body_part = body_part(&identities);
-        let retain_plain_text_edits = matches!(target, SaveTarget::Request(true));
-        let written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        let retain_plain_text_edits = matches!(target, SaveTarget::Request(true, _));
+        let mut written = written_body_paragraphs(&plan, &body_part, retain_plain_text_edits)?;
+        if let Some(keys) = prefix {
+            if !text_before_comments(&plan, &body_part, &keys)
+                || !self.matches_selective_save_seed(source, &written.changed, true)
+            {
+                return Err(Unsupported::Comments.into());
+            }
+            written.later_comments = true;
+            for key in &written.changed {
+                let keeps = (Keeps::AllButText, Unsupported::Comments);
+                written.keeps.insert(written.seeded[key], keeps);
+            }
+        }
         if let Some(kind) = self.first_unseeded_story() {
             return Err(Unsupported::Story {
                 family: ProjectionFamily::StoriesAux,
@@ -721,7 +828,98 @@ impl EditingDoc {
             return Err(Unsupported::Sections.into());
         }
         let keys = self.body_keys()?;
-        let bookmark = if let Err(refusal) = refuse_deferrals(&output, &keys, &written, false) {
+        if !cfg!(target_family = "wasm") {
+            let content = &mut output.document.package.document.content;
+            let set = set_model_boxes(content, &source_body.content, &written.boxes);
+            let mut boxes = written.boxes.iter();
+            if let Some((key, _)) = boxes.find(|(_, (ordinal, _))| !set.contains(ordinal)) {
+                return Err(match keys.iter().position(|live| live == key) {
+                    Some(paragraph) => Unsupported::Paragraph {
+                        family: ProjectionFamily::Fields,
+                        kind: "sdt".to_owned(),
+                        paragraph,
+                    },
+                    None => Unsupported::NestedParagraph,
+                }
+                .into());
+            }
+        }
+        let closers: Vec<_> = output
+            .deferred
+            .iter()
+            .filter(|deferred| {
+                native && deferred.story_id == BODY_STORY && deferred.kind == "sectionRanges"
+            })
+            .filter_map(|deferred| keys.get(deferred.paragraph?))
+            .filter(|key| written.writes(key))
+            .collect();
+        let section_edit = !closers.is_empty();
+        if section_edit {
+            // A paragraph joined with or split from the one that ends a section moves its end.
+            if !written.inserted.is_empty() || !written.removed.is_empty() {
+                return Err(Unsupported::Sections.into());
+            }
+            let patches = plan
+                .spliced_parts
+                .iter()
+                .filter(|part| part.part == body_part);
+            let plain: BTreeSet<u32> = patches
+                .flat_map(|part| &part.paragraph_patches)
+                .filter(|patch| types_plain_text(patch))
+                .map(|patch| patch.ordinal)
+                .collect();
+            for key in closers {
+                (written.seeded.get(key))
+                    .filter(|ordinal| plain.contains(ordinal))
+                    .ok_or(Unsupported::Sections)?;
+            }
+            // Beside such a paragraph every other changed one keeps its bytes as well.
+            for key in &written.changed {
+                let keeps = (Keeps::AllButText, Unsupported::Sections);
+                written.keeps.insert(written.seeded[key], keeps);
+            }
+            self.refuse_paragraph_section_edits(&source_body.content, &keys)?;
+            let plain = written_body_paragraphs(&plan, &body_part, true)?.plain_text;
+            written.plain_text = plain
+                .into_iter()
+                .filter(|(key, _)| keys.contains(key))
+                .collect();
+        }
+        let deferrals = refuse_deferrals(&output, &keys, &written, false);
+        let bookmark = if !cfg!(target_family = "wasm")
+            && let Err(refusal) = &deferrals
+            && let SaveTarget::Request(_, Some(kept)) = target
+        {
+            let Some(part) = plan
+                .spliced_parts
+                .iter()
+                .find(|part| part.part == body_part)
+            else {
+                return Err(refusal.clone().into());
+            };
+            // Once a paragraph is written, the one that holds the other end of a permission range
+            // beside it can be deleted.
+            let body = read_source_part(&source.bytes(), &body_part).ok();
+            let body = (body.as_deref()).and_then(|body| std::str::from_utf8(body).ok());
+            let Some(body) =
+                body.filter(|xml| !xml.contains("permStart") && !xml.contains("permEnd"))
+            else {
+                return Err(refusal.clone().into());
+            };
+            let candidates = text_patch_markup(
+                &mut output,
+                &keys,
+                &written,
+                part,
+                &self.seeded_ordinals(BODY_STORY),
+                (&source_body.content, body),
+            );
+            if refuse_deferrals(&output, &keys, &written, false).is_err() {
+                return Err(refusal.clone().into());
+            }
+            *kept = candidates;
+            None
+        } else if let Err(refusal) = deferrals {
             let (slot, paragraph) = match (target, &refusal) {
                 (
                     SaveTarget::Native(slot),
@@ -735,7 +933,8 @@ impl EditingDoc {
                     && options.modified_by.is_none()
                     && options.revision_ids.is_empty()
                     && options.source_paragraphs.is_none()
-                    && !self.holds_pending_update() =>
+                    && !self.holds_pending_update()
+                    && !section_edit =>
                 {
                     (slot, *paragraph)
                 }
@@ -815,6 +1014,9 @@ impl EditingDoc {
                 )?;
             }
             validate_core_stamp(source, options)?;
+            let origins = std::mem::take(&mut plan.field_origins)
+                .into_iter()
+                .collect();
             let request = save_request(
                 output.document,
                 &keys,
@@ -826,6 +1028,7 @@ impl EditingDoc {
                     page_numbers: page_numbers.clone(),
                     ..plan.into()
                 },
+                origins,
             )?;
             Ok((request, output.session_revision_placeholders))
         };
@@ -866,7 +1069,7 @@ impl EditingDoc {
         for key in written
             .changed
             .iter()
-            .filter(|key| !top_level.contains(key.as_str()))
+            .filter(|key| !top_level.contains(key.as_str()) && !written.boxes.contains_key(*key))
         {
             let (ordinal, inherited) = *written
                 .plain_text
@@ -915,8 +1118,12 @@ impl EditingDoc {
         let SelectiveBody {
             ordinals: source_ordinals,
             property_children,
+            comment_touches_selection,
         } = body;
         self.refuse_session_state(true)?;
+        if comment_touches_selection && self.refuse_comment_edits(false).is_err() {
+            return Err(Unsupported::Comments.into());
+        }
         let keys = self.body_keys()?;
         let identities = self.paragraph_identities();
         let synthetic = synthetic_keys(&identities);
@@ -954,7 +1161,7 @@ impl EditingDoc {
             .iter()
             .map(|source| source_ordinals[source.block])
             .collect();
-        let written = WrittenParagraphs {
+        let mut written = WrittenParagraphs {
             seeded: ordinals
                 .iter()
                 .map(|(&key, &ordinal)| (key.to_owned(), ordinal))
@@ -967,7 +1174,7 @@ impl EditingDoc {
             property_children,
             ..WrittenParagraphs::default()
         };
-        if !self.matches_selective_save_seed(source_index, &written.changed) {
+        if !self.matches_selective_save_seed(source_index, &written.changed, false) {
             return Err(SessionSaveError::Write(
                 "the live document has changes outside the selected paragraph runs".to_owned(),
             ));
@@ -975,6 +1182,28 @@ impl EditingDoc {
         let (output, _, save_revision_ids) = self.project_document_for_native_save(
             &projection_input(options, Some(BTreeSet::from([BODY_STORY.to_owned()]))),
         )?;
+        if output.deferred.iter().any(|deferral| {
+            deferral.story_id == BODY_STORY
+                && deferral.paragraph.is_none()
+                && deferral.kind == "commentRanges"
+        }) {
+            self.refuse_unseen_comment_edits()?;
+            let paragraphs =
+                self.paragraphs(BODY_STORY)
+                    .map_err(|error| ProjectionError::StoryRead {
+                        story_id: BODY_STORY.to_owned(),
+                        error,
+                    })?;
+            for paragraph in paragraphs {
+                if written.changed.contains(&paragraph.para_id) {
+                    let keeps = Keeps::AllButSuggestions(paragraph.text);
+                    let ordinal = written.seeded[&paragraph.para_id];
+                    written
+                        .keeps
+                        .insert(ordinal, (keeps, Unsupported::Comments));
+                }
+            }
+        }
         let content = &output.document.package.document.content;
         self.refuse_paragraph_section_edits(content, &keys)?;
         if content
@@ -1075,6 +1304,15 @@ impl EditingDoc {
         Err(Unsupported::Comments)
     }
 
+    /// Refuses a session that loaded its comments from another one: a value written back to what an
+    /// unwritten comment holds does not show there.
+    fn refuse_unseen_comment_edits(&self) -> Result<(), Unsupported> {
+        let source = self.source_metadata().ok_or(Unsupported::Comments)?;
+        (source.read().comment_writes.complete())
+            .then_some(())
+            .ok_or(Unsupported::Comments)
+    }
+
     fn refuse_session_state(&self, selective: bool) -> Result<(), Unsupported> {
         if !selective {
             let source = self.source_metadata();
@@ -1155,6 +1393,7 @@ impl EditingDoc {
 
 #[derive(Default)]
 struct SelectiveBody {
+    comment_touches_selection: bool,
     ordinals: Vec<Option<u32>>,
     property_children: BTreeMap<u32, u32>,
 }
@@ -1231,7 +1470,43 @@ fn validate_source_options(
             property_children.insert(ordinal, child as u32);
         }
     }
+    let mut selected_ordinals = BTreeSet::new();
+    for &index in &selected {
+        if let Some(ordinal) = blocks[index].1.paragraph_ordinal {
+            selected_ordinals.insert(ordinal);
+        }
+    }
+    let mut open_ranges = BTreeSet::new();
+    let mut pending = vec![(body, false)];
+    let mut comment_touches_selection = false;
+    while let Some((node, inside)) = pending.pop() {
+        let selected_node = inside
+            || node
+                .paragraph_ordinal
+                .is_some_and(|ordinal| selected_ordinals.contains(&ordinal));
+        if selected_node
+            && (!open_ranges.is_empty()
+                || matches!(
+                    node.local_name(),
+                    "commentRangeStart" | "commentRangeEnd" | "commentReference"
+                ))
+        {
+            comment_touches_selection = true;
+            break;
+        }
+        if let Some(id) = node.parse_numeric_attribute(Some("w"), "id", 1.0) {
+            if node.matches_name("w", "commentRangeStart") {
+                open_ranges.insert(id.to_bits());
+            } else if node.matches_name("w", "commentRangeEnd") {
+                open_ranges.remove(&id.to_bits());
+            }
+        }
+        let offset = pending.len();
+        pending.extend(node.child_elements().map(|child| (child, selected_node)));
+        pending[offset..].reverse();
+    }
     Ok(SelectiveBody {
+        comment_touches_selection,
         ordinals: blocks
             .iter()
             .map(|(_, element)| element.paragraph_ordinal)
@@ -1527,7 +1802,9 @@ impl InlineInsertion {
         INLINE_RESEEDS.set(INLINE_RESEEDS.get() + 1);
         let seed = EditingDoc::new(0);
         let bytes = index.bytes();
-        crate::seed::seed_stories_with_limits(&seed, &bytes, &index.parse_limits).ok()?;
+        index
+            .as_opened(|| crate::seed::seed_stories_with_limits(&seed, &bytes, &index.parse_limits))
+            .ok()?;
         let baseline = seed.yrs_doc().transact();
         let story = crate::story_text(&baseline, BODY_STORY)?;
         let mut expected = story.diff(&baseline, YChange::identity).into_iter();
@@ -1570,12 +1847,14 @@ impl InlineInsertion {
             let bytes = ooxml_opc::rezip_parts_preserving(&parts, &source).ok()?;
             #[cfg(test)]
             INLINE_REOPENS.set(INLINE_REOPENS.get() + 1);
-            let (mut reopened, saved_parts) =
-                crate::seed::parse_docx_package_with_digest_and_limits(
-                    &bytes,
-                    index.package_digest().to_owned(),
-                    &index.parse_limits,
-                )
+            let (mut reopened, saved_parts) = index
+                .as_opened(|| {
+                    crate::seed::parse_docx_package_with_digest_and_limits(
+                        &bytes,
+                        index.package_digest().to_owned(),
+                        &index.parse_limits,
+                    )
+                })
                 .ok()?;
             normalize_inline_runs(&mut reopened.document.package, ordinal, kind)?;
             if reopened.document.package == projected && saved_parts == parts {
@@ -1895,16 +2174,366 @@ struct WrittenParagraphs {
     spliced: bool,
     seeded: BTreeMap<String, u32>,
     changed: BTreeSet<String>,
+    /// Those that took over a field of a removed one, see [`TAKEN_OVER`].
+    taken_over: BTreeSet<String>,
     property_children: BTreeMap<u32, u32>,
     plain_text: BTreeMap<String, (u32, bool)>,
+    /// The paragraphs whose checkboxes are set in place, each with its ordinal and the new
+    /// payloads of its controls, `None` for one that stays as it is.
+    boxes: BTreeMap<String, (u32, Vec<Option<Attrs>>)>,
+    later_comments: bool,
+    /// What the write of a paragraph has to keep of its source, and the refusal where it does not.
+    keeps: BTreeMap<u32, (Keeps, Unsupported)>,
     inserted: Vec<SpliceAnchor>,
     removed: BTreeSet<u32>,
+}
+
+#[derive(Clone)]
+enum Keeps {
+    /// Every byte but one stretch of text.
+    AllButText,
+    /// Everything, once its suggestions are rejected or as [`Self::AllButText`], beside the letters
+    /// the session has.
+    AllButSuggestions(String),
 }
 
 impl WrittenParagraphs {
     fn writes(&self, key: &str) -> bool {
         self.changed.contains(key) || (self.spliced && !self.seeded.contains_key(key))
     }
+}
+
+fn text_before_comments(
+    plan: &ParagraphSavePlan,
+    body_part: &str,
+    keys: &BTreeSet<String>,
+) -> bool {
+    let Some(part) = plan.spliced_parts.iter().find(|p| p.part == body_part) else {
+        return false;
+    };
+    let [patch] = part.paragraph_patches.as_slice() else {
+        return false;
+    };
+    let supported = match patch.seed.units.as_slice() {
+        [
+            UnitV1::Atom { atom_kind: a, .. },
+            UnitV1::Text { text, .. },
+            UnitV1::Atom { atom_kind: b, .. },
+        ] if a == "field" && b == "field" => {
+            let end = text.encode_utf16().count();
+            patch
+                .text_edits
+                .iter()
+                .all(|edit| edit.from > 1 && edit.to as usize <= end)
+        }
+        units => !units.is_empty() && units.iter().all(|u| matches!(u, UnitV1::Text { .. })),
+    };
+    supported
+        && keys.contains(&patch.session_key)
+        && part.changed.as_slice() == [patch.ordinal]
+        && part.inserted.is_empty()
+        && part.removed.is_empty()
+        && part.legacy_paragraphs.is_empty()
+        && part.table_patches.is_empty()
+        && types_plain_text(patch)
+}
+
+/// Whether the patch changes nothing but the text at one place, typed like the text beside it.
+fn types_plain_text(patch: &ParagraphPatchV1) -> bool {
+    let units = &patch.seed.units;
+    let [edit] = patch.text_edits.as_slice() else {
+        return false;
+    };
+    let attrs_at = |at: u32| {
+        let mut end = 0;
+        for unit in units {
+            let (attrs, length) = match unit {
+                UnitV1::Text { text, attrs } => (Some(attrs), utf16_len(text)),
+                UnitV1::Atom { .. } => (None, 1),
+            };
+            end += length;
+            if at < end {
+                return attrs;
+            }
+        }
+        None
+    };
+    let beside = [edit.from.checked_sub(1), Some(edit.from), Some(edit.to)];
+    let mark = patch.seed.properties.get("defaultTextFormatting");
+    let plain = |text: &InsertedTextV1| {
+        if units.is_empty() {
+            typed_as_inherited(text, mark)
+        } else {
+            (beside.iter().flatten()).any(|at| attrs_at(*at) == Some(&text.attrs))
+        }
+    };
+    patch.para_deltas.is_empty() && patch.run_edits.is_empty() && edit.insert.iter().all(plain)
+}
+
+/// Whether `written` is the paragraph `source` with one stretch of text put in, taken out or
+/// replaced. New text may stand in runs of its own, also between the halves of a run.
+fn changes_one_text(source: &str, written: &str) -> bool {
+    if !keeps_spaces(source, written) {
+        return false;
+    }
+    let [source, written] =
+        [source, written].map(|xml| xml.replace(r#"<w:t xml:space="preserve">"#, "<w:t>"));
+    let mut start = (source.char_indices().zip(written.chars()))
+        .find(|((_, old), new)| old != new)
+        .map_or(source.len().min(written.len()), |((at, _), _)| at);
+    if let Some(tag) = source[..start].rfind('<')
+        && !source[tag..start].contains('>')
+    {
+        start = tag;
+    }
+    let (before, old) = source.split_at(start);
+    let new = &written[start..];
+    let end: usize = (old.chars().rev().zip(new.chars().rev()))
+        .take_while(|(old, new)| old == new)
+        .map(|(old, _)| old.len_utf8())
+        .sum();
+    let (gone, put) = (&old[..old.len() - end], &new[..new.len() - end]);
+    let in_text = (before.rsplit_once('<')).is_some_and(|(_, tag)| tag.starts_with("w:t>"));
+    if gone.contains('<') || !in_text && !(gone.is_empty() && put.contains('<')) {
+        return false;
+    }
+    let (run, beside) = around(&source, start);
+    // The session does not see how a run without text is formatted.
+    let empty = before.ends_with("<w:t>") && old.starts_with("</w:t>");
+    if !put.contains('<') {
+        return run.is_some_and(|run| !empty || look(&source, run).is_empty());
+    }
+    let Some(run) = run else {
+        // Text in a paragraph without runs looks like its mark.
+        let mark = || child(&source, child(&source, 0..source.len(), "w:pPr")?, "w:rPr");
+        let runs = ["<w:r>", "<w:r "].iter().any(|run| source.contains(run));
+        let beside = if runs {
+            beside
+        } else {
+            [mark().map(|mark| &source[mark]), None]
+        };
+        return plain_runs(put, &beside);
+    };
+    let (opened, own) = (&source[run.start..start], look(&source, run.clone()));
+    // The run after the new ones starts with the same bytes as the first of them.
+    if let Some(runs) = put.strip_suffix(opened) {
+        return plain_runs(&format!("{opened}{runs}"), &around(&source, run.start).1);
+    }
+    (put.strip_prefix("</w:t></w:r>"))
+        .and_then(|put| put.strip_suffix("<w:t>")?.strip_suffix(own))
+        .and_then(|put| Some(&put[..put.rfind("<w:r").filter(|at| put[*at..].ends_with('>'))?]))
+        .is_some_and(|runs| plain_runs(runs, &[(!empty).then_some(own)]))
+}
+
+/// The innermost run of the paragraph `xml` around `at`, and what the runs look like whose text
+/// ends and begins there.
+fn around(xml: &str, at: usize) -> (Option<Range<usize>>, [Option<&str>; 2]) {
+    let (mut run, mut holder) = (None, 0..xml.len());
+    loop {
+        let (mut beside, mut inner) = ([None, None], None);
+        for span in children(xml, holder) {
+            if span.start < at && at < span.end {
+                inner = Some(span);
+            } else if (span.end == at || span.start == at) && named(xml, &span, "w:r") {
+                let mut held = children(xml, span.clone());
+                let first = held.find(|held| !named(xml, held, "w:rPr"));
+                let behind = span.start == at;
+                let text = if behind { first } else { held.last().or(first) };
+                beside[usize::from(behind)] = text
+                    .filter(|text| has_text(xml, text))
+                    .map(|_| look(xml, span));
+            }
+        }
+        let Some(span) = inner else {
+            return (run, beside);
+        };
+        if named(xml, &span, "w:r") {
+            run = Some(span.clone());
+        }
+        holder = span;
+    }
+}
+
+/// The `w:rPr` of the run `run` in `xml`, empty where that says nothing.
+fn look(xml: &str, run: Range<usize>) -> &str {
+    let look = child(xml, run, "w:rPr");
+    let look = look.filter(|look| children(xml, look.clone()).next().is_some());
+    look.map_or("", |look| &xml[look])
+}
+
+fn has_text(xml: &str, element: &Range<usize>) -> bool {
+    named(xml, element, "w:t") && content(xml, element).is_some_and(|text| !text.is_empty())
+}
+
+fn named(xml: &str, element: &Range<usize>, name: &str) -> bool {
+    let tag = xml[element.clone()].strip_prefix('<');
+    let rest = tag.and_then(|tag| tag.strip_prefix(name));
+    rest.is_some_and(|rest| rest.starts_with(['>', '/', ' ', '\t', '\r', '\n']))
+}
+
+fn child(xml: &str, element: Range<usize>, name: &str) -> Option<Range<usize>> {
+    children(xml, element).find(|child| named(xml, child, name))
+}
+
+/// The elements directly in `element` of `xml`, in order.
+fn children(xml: &str, element: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let content = content(xml, &element).unwrap_or(0..0);
+    let mut cursor = content.start;
+    std::iter::from_fn(move || next_child_span(&xml[..content.end], &mut cursor))
+}
+
+/// What stands between the tags of `element` in `xml`, `None` where that is a single tag.
+fn content(xml: &str, element: &Range<usize>) -> Option<Range<usize>> {
+    let mut quote = None;
+    let tag = xml[element.clone()].find(|char| match quote {
+        Some(open) => {
+            quote = quote.filter(|_| char != open);
+            false
+        }
+        None if matches!(char, '"' | '\'') => {
+            quote = Some(char);
+            false
+        }
+        None => char == '>',
+    })?;
+    let start = element.start + tag + 1;
+    let end = start + xml[start..element.end].rfind("</")?;
+    (!xml[..start].ends_with("/>")).then_some(start..end)
+}
+
+/// Whether the texts of the paragraph `written` that begin or end with a space and do not say so are
+/// those of `source`. Word drops such a space, and shows it once the text says so.
+fn keeps_spaces(source: &str, written: &str) -> bool {
+    let space = |reference: &str| {
+        let code = reference.strip_prefix('#').and_then(|code| {
+            let hex = code
+                .strip_prefix('x')
+                .map(|hex| u32::from_str_radix(hex, 16));
+            hex.unwrap_or_else(|| code.parse()).ok()
+        });
+        matches!(code, Some(9 | 10 | 13 | 32))
+    };
+    let hides = |text: &str| {
+        let first = (text.strip_prefix('&')).and_then(|text| text.split_once(';'));
+        let last = (text.strip_suffix(';')).and_then(|text| text.rsplit_once('&'));
+        text.trim_matches([' ', '\t', '\r', '\n']) != text
+            || first.is_some_and(|(first, _)| space(first))
+            || last.is_some_and(|(_, last)| space(last))
+    };
+    let unmarked = |xml| {
+        let texts = str::split(xml, '<').filter_map(|part| {
+            let rest = (part.strip_prefix("w:t")).or_else(|| part.strip_prefix("w:delText"))?;
+            let (attributes, text) = rest.split_once('>')?;
+            let named = attributes.is_empty() || attributes.starts_with(' ');
+            (named && attributes != r#" xml:space="preserve""#).then_some(text)
+        });
+        texts.filter(move |text| hides(text))
+    };
+    unmarked(source).eq(unmarked(written))
+}
+
+/// Whether `xml` is runs that hold nothing but text and properties, which are none or those in
+/// `beside`: others are what a writer left of them that the session does not know.
+fn plain_runs(xml: &str, beside: &[Option<&str>]) -> bool {
+    let known = |held: &str| {
+        let written = |xml: &str| xml.replace(" />", "/>");
+        (beside.iter().flatten()).any(|look| written(look) == written(held))
+    };
+    let plain = |run: Range<usize>| {
+        let mut cursor = content(xml, &run).map(|content| content.start);
+        let held = children(xml, run.clone()).enumerate().all(|(at, held)| {
+            let whole = cursor.replace(held.end) == Some(held.start);
+            let look = at == 0 && named(xml, &held, "w:rPr") && known(&xml[held.clone()]);
+            whole && (look || xml[held].starts_with("<w:t>"))
+        });
+        held && named(xml, &run, "w:r") && cursor == content(xml, &run).map(|content| content.end)
+    };
+    let mut cursor = 0;
+    while cursor < xml.len() {
+        let start = cursor;
+        let run = next_child_span(xml, &mut cursor).filter(|run| run.start == start);
+        if !run.is_some_and(plain) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `written` is the paragraph `source` with suggestions, so that rejecting them gives back
+/// every letter with its formatting and every other tag, in order. Not for a source with
+/// suggestions of its own.
+fn rejects_to_source(source: &str, written: &str) -> bool {
+    let suggests = |xml: &str| {
+        ["<w:ins ", "<w:del ", "<w:move"]
+            .iter()
+            .any(|tag| xml.contains(tag))
+    };
+    let held = without_insertions(source);
+    !suggests(source)
+        && keeps_spaces(source, written)
+        && held.is_some()
+        && held == without_insertions(written)
+}
+
+/// The letters of a paragraph and its tags, each with the properties of the run it stands in, but
+/// for runs, their text and suggested deletions as such. Suggested insertions are left out.
+fn without_insertions(xml: &str) -> Option<Vec<(&str, &str)>> {
+    let mut held = Vec::new();
+    let (mut in_run, mut inserted, mut properties) = (false, false, "");
+    let mut rest = xml;
+    while let Some(at) = rest.find('<') {
+        let (text, tagged) = rest.split_at(at);
+        let mut end = tagged.find('>')? + 1;
+        let tag = &tagged[..end];
+        if !inserted {
+            let letters = text
+                .char_indices()
+                .map(|(at, c)| &text[at..at + c.len_utf8()]);
+            held.extend(letters.map(|letter| (letter, properties)));
+        }
+        match tag[1..tag.len() - 1].split([' ', '/']).next()? {
+            "w:ins" if !tag.ends_with("/>") => inserted = true,
+            "w:r" => (in_run, properties) = (!tag.ends_with("/>"), ""),
+            "w:rPr" if in_run && !tag.ends_with("/>") => {
+                end = tagged.find("</w:rPr>")? + "</w:rPr>".len();
+                properties = &tagged[..end];
+            }
+            "w:del" | "w:t" | "w:delText" => {}
+            "" if tag == "</w:ins>" => inserted = false,
+            "" if tag == "</w:r>" => (in_run, properties) = (false, ""),
+            "" if matches!(tag, "</w:del>" | "</w:t>" | "</w:delText>") => {}
+            _ if !inserted => held.push((tag, properties)),
+            _ if in_run => {}
+            _ => return None,
+        }
+        rest = &tagged[end..];
+    }
+    Some(held)
+}
+
+/// Whether the text of the paragraph `xml`, suggested deletions included, has the letters of `text`
+/// in order. Tabs, breaks and special hyphens may be tags in one and characters in the other.
+fn holds_letters(xml: &str, text: &str) -> bool {
+    let letter = |c: &char| !c.is_control() && !matches!(c, '\u{ad}' | '\u{2011}');
+    let mut held = String::new();
+    for part in xml.split('<').skip(1) {
+        if let Some((tag, content)) = part.split_once('>')
+            && matches!(tag.split(' ').next(), Some("w:t" | "w:delText"))
+        {
+            held.push_str(content);
+        }
+    }
+    // Any other reference stays as it is, and the paragraph is refused.
+    for (reference, character) in [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&amp;", "&"),
+    ] {
+        held = held.replace(reference, character);
+    }
+    held.chars().filter(letter).eq(text.chars().filter(letter))
 }
 
 fn written_body_paragraphs(
@@ -1965,6 +2594,14 @@ fn written_body_paragraphs(
             return Err(Unsupported::NestedParagraph);
         }
         let changed: BTreeSet<u32> = part.changed.iter().copied().collect();
+        for patch in &part.paragraph_patches {
+            if !cfg!(target_family = "wasm")
+                && let Some(boxes) = set_boxes(patch)
+            {
+                let boxes = (patch.ordinal, boxes);
+                written.boxes.insert(patch.session_key.clone(), boxes);
+            }
+        }
         if retain_plain_text_edits {
             for patch in &part.paragraph_patches {
                 let attrs = patch.seed.units.first().and_then(|unit| match unit {
@@ -2001,10 +2638,16 @@ fn written_body_paragraphs(
                 }
             }
         }
+        let taken_over = part.legacy_paragraphs.iter();
+        let taken_over = taken_over.filter(|legacy| legacy.detail.contains(TAKEN_OVER));
+        let taken_over: BTreeSet<u32> = taken_over.map(|legacy| legacy.ordinal).collect();
         for (ordinal, key) in &part.paragraphs {
             written.seeded.insert(key.clone(), *ordinal);
             if changed.contains(ordinal) {
                 written.changed.insert(key.clone());
+            }
+            if taken_over.contains(ordinal) {
+                written.taken_over.insert(key.clone());
             }
         }
         written.inserted.extend(&part.inserted);
@@ -2034,6 +2677,279 @@ fn typed_as_inherited(text: &InsertedTextV1, mark: Option<&serde_json::Value>) -
             .attrs
             .iter()
             .all(|(key, value)| text.inherit.get(key) == Some(value))
+}
+
+/// The new payloads of the controls in a paragraph whose checkboxes `patch` sets, `None` for a
+/// control that stays as it is.
+fn set_boxes(patch: &ParagraphPatchV1) -> Option<Vec<Option<Attrs>>> {
+    let mut shown = patch.control_text.as_ref()?.chars();
+    let (mut boxes, mut checkbox) = (Vec::new(), false);
+    for unit in &patch.seed.units {
+        let UnitV1::Atom {
+            atom_kind, payload, ..
+        } = unit
+        else {
+            continue;
+        };
+        if atom_kind != "sdt" {
+            continue;
+        }
+        let mut set = None;
+        if is_checkbox(payload) {
+            checkbox = true;
+            set = Some(checkbox_showing(payload, shown.next()?)?).filter(|next| next != payload);
+        }
+        boxes.push(set);
+    }
+    checkbox.then_some(boxes)
+}
+
+/// Gives the paragraphs with `boxes` the content of their source with those boxes set, but for
+/// those in a control that locks its content or takes it from data. The ordinals of the set ones.
+fn set_model_boxes(
+    blocks: &mut [BlockContent],
+    source: &[BlockContent],
+    boxes: &BTreeMap<String, (u32, Vec<Option<Attrs>>)>,
+) -> BTreeSet<u32> {
+    let mut set = BTreeSet::new();
+    let of =
+        |ordinal| (boxes.values()).find_map(|(at, boxes)| (Some(*at) == ordinal).then_some(boxes));
+    for block in blocks {
+        match block {
+            _ if boxes.is_empty() => break,
+            BlockContent::Paragraph(paragraph) => {
+                let Some(boxes) = of(paragraph.source_ordinal) else {
+                    continue;
+                };
+                set.extend(paragraph.source_ordinal);
+                let paragraph = Arc::make_mut(paragraph);
+                let source = (paragraph.source_ordinal).and_then(|at| source_paragraph(source, at));
+                if let Some(source) = source {
+                    let para_id = paragraph.para_id.take();
+                    *paragraph = (**source).clone();
+                    paragraph.para_id = para_id;
+                }
+                let controls = paragraph.content.iter_mut().filter_map(|item| match item {
+                    ParagraphContent::Inline(InlineNode::InlineSdt(control)) => Some(control),
+                    _ => None,
+                });
+                for (control, payload) in controls.zip(boxes) {
+                    if let Some(payload) = payload {
+                        set_model_box(control, payload);
+                    }
+                }
+            }
+            BlockContent::Table(table) => {
+                for row in &mut Arc::make_mut(table).rows {
+                    for cell in &mut row.cells {
+                        set.extend(set_model_boxes(&mut cell.content, source, boxes));
+                    }
+                }
+            }
+            // The lock of a group is for what stands around its controls.
+            BlockContent::BlockSdt(control)
+                if control.properties.data_binding.is_none()
+                    && (control.properties.sdt_type == "group"
+                        || !matches!(
+                            control.properties.lock.as_deref(),
+                            Some("contentLocked" | "sdtContentLocked")
+                        )) =>
+            {
+                let content = &mut Arc::make_mut(control).content;
+                set.extend(set_model_boxes(content, source, boxes));
+            }
+            BlockContent::BlockSdt(_) | BlockContent::RawXml(_) => {}
+        }
+    }
+    set
+}
+
+fn set_model_box(control: &mut InlineSdt, payload: &Attrs) {
+    let checked = payload["checked"].as_bool();
+    control.properties.checked = checked;
+    control.properties.raw_properties_xml = payload["rawPropertiesXml"].as_str().map(str::to_owned);
+    if let Some(state) = &mut control.properties.control_state {
+        state.checked = checked;
+    }
+    let state = if checked == Some(true) {
+        &control.properties.checked_state
+    } else {
+        &control.properties.unchecked_state
+    };
+    let font = state.as_ref().and_then(|state| state.font.clone());
+    let font = font.filter(|font| !font.is_empty());
+    for item in &mut control.content {
+        let InlineNode::Run(run) = item else {
+            continue;
+        };
+        let [RunContent::Text { text, .. }] = run.content.as_mut_slice() else {
+            continue;
+        };
+        *text = checkbox_glyph(payload).into_iter().collect();
+        if font.is_some() {
+            let formatting = run.formatting.get_or_insert_with(Default::default);
+            let family = formatting.font_family.get_or_insert_with(Default::default);
+            (family.ascii, family.ascii_theme) = (font.clone(), None);
+            (family.h_ansi, family.h_ansi_theme) = (font.clone(), None);
+            (family.east_asia, family.east_asia_theme) = (font.clone(), None);
+        }
+    }
+}
+
+/// `None` for a `paragraph` with two places a reader can tell apart and `seed`, what the session
+/// holds of it, cannot: text typed at one could be saved at the other.
+fn tells_places_apart(paragraph: &str, seed: &[UnitV1]) -> Option<()> {
+    let mut length = 0;
+    let ends = seed.iter().map(|unit| {
+        length += match unit {
+            UnitV1::Text { text, .. } => utf16_len(text),
+            UnitV1::Atom { .. } => 1,
+        };
+        length
+    });
+    let mut places = Places {
+        ends: ends.collect(),
+        at: 0,
+        last: None,
+    };
+    places.read(paragraph, 0..paragraph.len(), None)?;
+    (places.at == length).then_some(())
+}
+
+struct Places<'x> {
+    ends: BTreeSet<u32>,
+    at: u32,
+    /// What the text before `at` looks like, and the tag of the link it stands in.
+    last: Option<(String, Option<&'x str>)>,
+}
+
+impl<'x> Places<'x> {
+    fn read(&mut self, xml: &'x str, holder: Range<usize>, link: Option<&'x str>) -> Option<()> {
+        for span in children(xml, holder) {
+            let is = |names: &[&str]| names.iter().any(|name| named(xml, &span, name));
+            if is(&["w:r"]) {
+                let width = text_width(xml, &span)?;
+                if width == 0 {
+                    continue;
+                }
+                let place = (shown_look(xml, &span), link);
+                let differs = self.last.as_ref().is_some_and(|last| *last != place);
+                if differs && !self.ends.contains(&self.at) {
+                    return None;
+                }
+                self.at += width;
+                self.last = Some(place);
+            } else if is(&["w:hyperlink"]) && link.is_none() {
+                let tag = content(xml, &span).map_or(span.end, |held| held.start);
+                let tag = &xml[span.start..tag];
+                self.read(xml, span, Some(tag))?;
+            } else if !is(&["w:pPr", "w:proofErr"])
+                && (link.is_some() || !is(&["w:bookmarkStart", "w:bookmarkEnd"]))
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
+fn text_width(xml: &str, run: &Range<usize>) -> Option<u32> {
+    children(xml, run.clone()).try_fold(0, |width, held| {
+        let is = |name| named(xml, &held, name);
+        if is("w:t") {
+            let text = content(xml, &held).map_or("", |text| &xml[text]);
+            let known = ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;"];
+            let text = (known.iter()).fold(text.to_owned(), |text, name| text.replace(name, "_"));
+            return (!text.contains('&')).then(|| width + utf16_len(&text));
+        }
+        let one = ["w:tab", "w:br", "w:cr", "w:noBreakHyphen", "w:softHyphen"];
+        let none = ["w:rPr", "w:lastRenderedPageBreak"];
+        let wide = u32::from(one.into_iter().any(is));
+        (wide == 1 || none.into_iter().any(is)).then_some(width + wide)
+    })
+}
+
+/// The properties of a run that show, as its source has them.
+fn shown_look(xml: &str, run: &Range<usize>) -> String {
+    let look = child(xml, run.clone(), "w:rPr").into_iter();
+    let quiet = ["w:noProof", "w:webHidden", "w:lang"];
+    look.flat_map(|look| children(xml, look))
+        .filter(|held| !quiet.iter().any(|name| named(xml, held, name)))
+        .map(|held| &xml[held])
+        .collect()
+}
+
+fn text_patch_markup(
+    output: &mut ProjectionOutput,
+    keys: &[String],
+    written: &WrittenParagraphs,
+    part: &SplicedPart,
+    seeded: &BTreeSet<u32>,
+    (source, xml): (&[BlockContent], &str),
+) -> KeptMarkup {
+    let occurrences = paragraph_occurrences(xml).unwrap_or_default();
+    let apart = |patch: &ParagraphPatchV1| {
+        let occurrence = occurrences.get(patch.ordinal as usize)?;
+        let paragraph = &xml[occurrence.tag.start..];
+        let paragraph = &paragraph[element_span(paragraph, &[])?];
+        tells_places_apart(paragraph, &patch.seed.units)
+    };
+    let originals: BTreeSet<_> = source
+        .iter()
+        .filter_map(|block| match block {
+            BlockContent::Paragraph(p) => p.source_ordinal,
+            _ => None,
+        })
+        .collect();
+    let mut patches: BTreeMap<_, _> = part
+        .paragraph_patches
+        .iter()
+        .filter(|patch| {
+            patch.control_text.is_none()
+                && patch.run_edits.is_empty()
+                && patch.para_deltas.is_empty()
+                && !patch.text_edits.is_empty()
+                && patch
+                    .text_edits
+                    .iter()
+                    .flat_map(|edit| &edit.insert)
+                    .all(|run| !run.attrs.contains_key("ins") && !run.attrs.contains_key("del"))
+                && written.changed.contains(&patch.session_key)
+                && written.seeded.get(&patch.session_key) == Some(&patch.ordinal)
+                && seeded.contains(&patch.ordinal)
+                && originals.contains(&patch.ordinal)
+                && apart(patch).is_some()
+        })
+        .map(|patch| (patch.session_key.as_str(), (patch.ordinal, false)))
+        .collect();
+    let mut kept = Vec::new();
+    output.deferred.retain(|entry| {
+        if entry.story_id == BODY_STORY
+            && !entry.block
+            && matches!(
+                (entry.family, entry.kind.as_str()),
+                (ProjectionFamily::Fields, "hyperlink") | (ProjectionFamily::Markers, "bookmarks")
+            )
+            && let Some(paragraph) = entry.paragraph
+            && let Some(key) = keys.get(paragraph)
+            && let Some((ordinal, seen)) = patches.get_mut(key.as_str())
+        {
+            if !*seen {
+                kept.push((
+                    *ordinal,
+                    Unsupported::Paragraph {
+                        family: entry.family,
+                        kind: entry.kind.clone(),
+                        paragraph,
+                    },
+                ));
+                *seen = true;
+            }
+            return false;
+        }
+        true
+    });
+    kept
 }
 
 fn bookmark_plan(plan: &ParagraphSavePlan, body: &str, ordinal: u32, key: &str) -> bool {
@@ -2255,9 +3171,15 @@ impl EditingDoc {
             source_ordinals: true,
             ..Default::default()
         };
-        let (parsed, reopened) =
-            docx_parse::parse_docx_s9_wire_parts_with_limits(&saved, options, &source.parse_limits)
-                .ok()?;
+        let (parsed, reopened) = source
+            .as_opened(|| {
+                docx_parse::parse_docx_s9_wire_parts_with_limits(
+                    &saved,
+                    options,
+                    &source.parse_limits,
+                )
+            })
+            .ok()?;
         let paragraph = source_paragraph(&parsed.document.package.document.content, ordinal)?;
         let offsets = paragraph.content.iter().filter_map(|item| match item {
             ParagraphContent::Inline(InlineNode::BookmarkStart(mark)) => {
@@ -2277,7 +3199,11 @@ impl EditingDoc {
             return None;
         }
         let fresh = EditingDoc::new(1);
-        crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits).ok()?;
+        source
+            .as_opened(|| {
+                crate::seed::seed_stories_with_limits(&fresh, &saved, &source.parse_limits)
+            })
+            .ok()?;
         self.verify_bookmark_segments(&fresh, key, allocated, new, &renumbered)?;
         Some(SessionSave {
             bytes: saved,
@@ -2366,7 +3292,14 @@ impl EditingDoc {
         let length = utf16_len(&text);
         let at = self.bookmark_insert_offset(key, width, length)?;
         let seeded = EditingDoc::new(1);
-        crate::seed::seed_stories_with_limits(&seeded, &source.bytes(), &source.parse_limits)
+        source
+            .as_opened(|| {
+                crate::seed::seed_stories_with_limits(
+                    &seeded,
+                    &source.bytes(),
+                    &source.parse_limits,
+                )
+            })
             .ok()?;
         let mut expected = seeded.paragraph_segments(BODY_STORY, key).ok()??;
         if text.is_empty() {
@@ -2535,6 +3468,7 @@ fn refuse_deferrals(
             });
         }
         match deferral.paragraph {
+            None if (selective || written.later_comments) && deferral.kind == "commentRanges" => {}
             None if STORY_DEFERRALS_KEPT.contains(&deferral.kind.as_str()) => {}
             None => {
                 return Err(Unsupported::Story {
@@ -2551,8 +3485,14 @@ fn refuse_deferrals(
                 let Some(key) = keys.get(paragraph) else {
                     continue;
                 };
+                let moved = deferral.kind.strip_prefix(MOVED);
+                if moved.is_some() && written.taken_over.contains(key) {
+                    continue;
+                }
                 if written.writes(key) {
-                    if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key) {
+                    if deferral.kind == "sectionRanges" && written.plain_text.contains_key(key)
+                        || deferral.kind != "sectionRanges" && written.boxes.contains_key(key)
+                    {
                         continue;
                     }
                     return Err(if deferral.kind == "sectionRanges" {
@@ -2560,7 +3500,7 @@ fn refuse_deferrals(
                     } else {
                         Unsupported::Paragraph {
                             family: deferral.family,
-                            kind: deferral.kind.clone(),
+                            kind: moved.map_or_else(|| deferral.kind.clone(), unsourced),
                             paragraph,
                         }
                     });
@@ -3014,7 +3954,8 @@ fn save_request(
     written: &WrittenParagraphs,
     determinism: SerializerDeterminism,
     options: S13SaveOptions,
-    paragraph_ids: S13ParagraphIds,
+    mut paragraph_ids: S13ParagraphIds,
+    mut origins: BTreeMap<String, docx_parse::serializer::FieldOrigins>,
 ) -> Result<S13SaveRequest, SessionSaveError> {
     let mut package = document.package;
     let wire = &mut package.document;
@@ -3043,6 +3984,14 @@ fn save_request(
         if synthetic.contains(key) && only_breaks(paragraph) {
             removed.push(index);
             return false;
+        }
+        if let Some(origins) = origins.remove(key) {
+            if paragraph_ids.opened_fields.is_empty() {
+                paragraph_ids
+                    .opened_fields
+                    .push((origins.part.clone(), None));
+            }
+            Arc::make_mut(paragraph).field_origins = Some(origins);
         }
         if let Some(&ordinal) = written.seeded.get(key) {
             if paragraph.source_ordinal != Some(ordinal) {
@@ -3125,6 +4074,27 @@ fn keeps_body_source(
             let saved_paragraph = saved_order.next()?;
             if edited_original.contains(&ordinal) {
                 edited_saved.insert(saved_paragraph.ordinal);
+                if let Some((keeps, _)) = written.keeps.get(&ordinal) {
+                    let before = &original[paragraph.tag.start..];
+                    let before = &before[element_span(before, &[])?];
+                    let after = &saved[saved_paragraph.tag.start..];
+                    let mut after = after[element_span(after, &[])?].to_owned();
+                    if let (None, Some(id)) = (&paragraph.para_id, &saved_paragraph.para_id) {
+                        after = after.replacen(&format!(r#" w14:paraId="{id}""#), "", 1);
+                    }
+                    let ahead = &original[..paragraph.tag.start + before.len()];
+                    let kept = match keeps {
+                        Keeps::AllButText => changes_one_text(before, &after),
+                        Keeps::AllButSuggestions(text) => {
+                            holds_letters(&after, text)
+                                && (changes_one_text(before, &after)
+                                    || rejects_to_source(before, &after))
+                        }
+                    };
+                    if !kept || written.later_comments && holds_comment_marks(ahead) {
+                        return Some(false);
+                    }
+                }
                 if let Some(&child) = written.property_children.get(&ordinal) {
                     let before = &original[paragraph.tag.start..];
                     let after = &saved[saved_paragraph.tag.start..];
@@ -3210,6 +4180,12 @@ fn keeps_body_source(
     )
 }
 
+fn holds_comment_marks(xml: &str) -> bool {
+    ["commentRangeStart", "commentRangeEnd", "commentReference"]
+        .iter()
+        .any(|name| xml.contains(name))
+}
+
 fn unedited_body_slices<'a>(
     xml: &'a str,
     paragraphs: &[ParagraphOccurrence],
@@ -3237,6 +4213,234 @@ fn read_source_part(source: &[u8], part: &str) -> Result<Vec<u8>, String> {
     .pop()
     .map(|(_, bytes)| bytes)
     .ok_or_else(|| format!("source part {part} is missing"))
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use super::{changes_one_text, holds_letters, rejects_to_source};
+
+    const BOLD: &str = "<w:rPr><w:b/></w:rPr>";
+
+    fn paragraph(runs: &str) -> String {
+        format!(
+            r#"<w:p><w:pPr><w:shd w:val="solid" w:themeColor="accent1"/></w:pPr>{runs}<w:permStart w:id="7"/><w:r><w:t>End</w:t></w:r></w:p>"#
+        )
+    }
+
+    fn run(text: &str) -> String {
+        format!(r#"<w:r w:rsidR="00000001">{BOLD}<w:t>{text}</w:t></w:r>"#)
+    }
+
+    #[test]
+    fn one_changed_text_keeps_every_other_byte() {
+        let source = paragraph(&run("Łódź"));
+        for runs in [
+            run("Łód"),
+            run("Łodź"),
+            run("ŁóXdź"),
+            run("Łódź ").replace("<w:t>", r#"<w:t xml:space="preserve">"#),
+            run("Łó") + &run("X") + &run("dź"),
+            run("X") + &run("Łódź"),
+            run("Łódź") + &run("X"),
+            run("Łódź") + "<w:r><w:t>X</w:t></w:r>",
+        ] {
+            assert!(changes_one_text(&source, &paragraph(&runs)), "{runs}");
+        }
+    }
+
+    #[test]
+    fn a_new_run_looks_like_one_beside_it() {
+        let typed = |look: &str| format!("<w:r>{look}<w:t>X</w:t></w:r>");
+        let plain = "<w:r><w:t>lantern</w:t></w:r>";
+        let left = ["<w:bCs/>", r#"<w:bdr w:val="single" w:sz="4"/>"#, "<w:i/>"];
+        let left = left.map(|look| format!("<w:rPr>{look}</w:rPr>"));
+        // Between a bold run and a plain one, between their halves, and in front of both.
+        for (before, after) in [
+            (run("Copper"), plain.to_owned()),
+            (run("Cop"), run("per") + plain),
+            (String::new(), run("Copper") + plain),
+        ] {
+            let source = paragraph(&(run("Copper") + plain));
+            let written = |look: &str| paragraph(&(before.clone() + &typed(look) + &after));
+            for look in ["", BOLD] {
+                assert!(changes_one_text(&source, &written(look)), "{before} {look}");
+            }
+            for look in &left {
+                assert!(
+                    !changes_one_text(&source, &written(look)),
+                    "{before} {look}"
+                );
+            }
+        }
+        // A run without text, or one in a link, is not beside it.
+        for other in [
+            "<w:r>{}<w:lastRenderedPageBreak/></w:r>",
+            "<w:r>{}<w:t></w:t></w:r>",
+            r#"<w:r>{}<w:t xml:space="default"></w:t></w:r>"#,
+            "<w:r>{}<w:t xml:space=\"default\"/>\n  </w:r>",
+            "<w:r><w:ruby><w:rubyBase><w:r>{}<w:t>a</w:t></w:r></w:rubyBase></w:ruby><w:t>z</w:t></w:r>",
+            r#"<w:r>{}<w:footnoteReference w:id="1"/></w:r>"#,
+            r#"<w:hyperlink w:anchor="a"><w:r>{}<w:t>link</w:t></w:r></w:hyperlink>"#,
+        ] {
+            let other = other.replace("{}", &left[1]);
+            for (before, after) in [
+                (run("Copper"), other.clone() + plain),
+                (run("Copper") + &other, plain.to_owned()),
+            ] {
+                let source = paragraph(&(before.clone() + &after));
+                let written = |look: &str| paragraph(&(before.clone() + &typed(look) + &after));
+                assert!(changes_one_text(&source, &written("")), "{source}");
+                assert!(!changes_one_text(&source, &written(&left[1])), "{source}");
+            }
+        }
+        // One whose text says something about its spaces is.
+        let bold = format!(r#"<w:r>{BOLD}<w:t xml:space="default">lantern</w:t></w:r>"#);
+        for (before, after) in [
+            (bold.clone(), plain.to_owned()),
+            (plain.to_owned(), bold.clone()),
+            (run("A>"), plain.to_owned()),
+            (plain.to_owned(), run(">")),
+        ] {
+            let source = paragraph(&(before.clone() + &after));
+            let written = paragraph(&(before + &typed(BOLD) + &after));
+            assert!(changes_one_text(&source, &written), "{source}");
+        }
+        let empty = |runs: &str| format!("<w:p><w:pPr>{BOLD}<w:sectPr/></w:pPr>{runs}</w:p>");
+        for (look, kept) in [("", true), (BOLD, true), (left[0].as_str(), false)] {
+            let written =
+                empty(&typed(look)).replace("<w:b/></w:rPr><w:t>", "<w:b /></w:rPr><w:t>");
+            assert_eq!(changes_one_text(&empty(""), &written), kept, "{look}");
+        }
+    }
+
+    #[test]
+    fn a_paragraph_written_from_the_model_is_not_one_changed_text() {
+        let source = paragraph(&(run("Copper") + &run("lantern")));
+        let typed = paragraph(&(run("CoXpper") + &run("lantern")));
+        assert!(changes_one_text(&source, &typed));
+        // Word drops the space of the second one.
+        let spaced = run(" Cop").replace("<w:t>", r#"<w:t xml:space="preserve">"#);
+        let grown = paragraph(&spaced.replace("Cop", "CoXp"));
+        let spaced = paragraph(&spaced);
+        assert!(changes_one_text(&spaced, &grown));
+        assert!(!changes_one_text(
+            &spaced,
+            &grown.replace(r#" xml:space="preserve""#, "")
+        ));
+        // Word does not show the space of the first one, or how the run of the empty one looks.
+        for (from, to) in [("Copper ", "CoXpper "), ("", "Amber")] {
+            let source = paragraph(&(run(from) + &run("lantern")));
+            let written = source.replacen(&format!("<w:t>{from}<"), &format!("<w:t>{to}<"), 1);
+            let marked = written.replacen(
+                &format!("<w:t>{to}<"),
+                &format!(r#"<w:t xml:space="preserve">{to}<"#),
+                1,
+            );
+            for written in [written, marked] {
+                assert!(!changes_one_text(&source, &written), "{written}");
+            }
+        }
+        for hidden in [
+            "<w:t>&#32;lantern<",
+            "<w:t>lantern&#x20;<",
+            "<w:t>&#10;lantern<",
+            "<w:t>&#x0A;lantern<",
+            r#"<w:t xml:space="default">lantern <"#,
+        ] {
+            let shown = hidden.replace(r#" xml:space="default""#, "");
+            let shown = shown.replace("&#32;", " ").replace("&#x20;", " ");
+            let shown = shown.replace("&#10;", "\n").replace("&#x0A;", "\n");
+            let shown = shown.replace("lantern", "lanXtern");
+            let shown = shown.replace("<w:t>", r#"<w:t xml:space="preserve">"#);
+            let source = source.replace("<w:t>lantern<", hidden);
+            let written = source.replace(hidden, &shown);
+            assert_ne!(source, written);
+            assert!(!changes_one_text(&source, &written), "{written}");
+        }
+        for quoted in ["&#8220;lantern&#x201D;", "&#160;lantern", "a&#32;b;"] {
+            let source = source.replace("lantern", quoted);
+            let written = source.replace("Copper", "CoXpper");
+            let typed = source.replace(quoted, &quoted.replacen(';', ";X", 1));
+            assert!(changes_one_text(&source, &written), "{written}");
+            assert!(changes_one_text(&source, &typed), "{typed}");
+        }
+        // The edit is not in the file.
+        assert!(!changes_one_text(&source, &source));
+        for (from, to) in [
+            (r#" w:themeColor="accent1""#, ""),
+            (r#"<w:permStart w:id="7"/>"#, ""),
+            (
+                r#"</w:t></w:r><w:r w:rsidR="00000001"><w:rPr><w:b/></w:rPr><w:t>"#,
+                "",
+            ),
+            (
+                "Xpper</w:t>",
+                "</w:t></w:r><w:r><w:t>X</w:t></w:r><w:r><w:t>pper</w:t>",
+            ),
+            ("Xpper</w:t>", "X</w:t><w:tab/><w:t>pper</w:t>"),
+            ("lantern", "lanterns"),
+            ("<w:b/></w:rPr><w:t>CoX", "<w:i/></w:rPr><w:t>CoX"),
+        ] {
+            let written = typed.replacen(from, to, 1);
+            assert_ne!(written, typed);
+            assert!(!changes_one_text(&source, &written), "{written}");
+        }
+    }
+
+    #[test]
+    fn rejected_suggestions_give_the_source_back() {
+        let spaced = |text: &str| run(text).replace("<w:t>", r#"<w:t xml:space="preserve">"#);
+        let source = paragraph(&(spaced("Beta &amp; ") + "<w:r><w:pgNum/><w:t>moon</w:t></w:r>"));
+        let gone = |text: &str| {
+            let run = run(text).replace("w:t>", "w:delText>");
+            format!(r#"<w:del w:id="1" w:author="Ann">{run}</w:del>"#)
+        };
+        let put = |text: &str| format!(r#"<w:ins w:id="2" w:author="Ann">{}</w:ins>"#, run(text));
+        let kept = paragraph(
+            &(run("Be")
+                + &gone("t")
+                + &put("X")
+                + &spaced("a &amp; ")
+                + "<w:r><w:pgNum/><w:t>moon</w:t></w:r>"),
+        );
+        let text = "BetXa & moonEnd";
+        assert!(rejects_to_source(&source, &kept) && holds_letters(&kept, text));
+        for (from, to) in [
+            // Text the model lost, wrote twice, in another order, or outside a suggestion.
+            ("<w:t>Be</w:t>", "<w:t>B</w:t>"),
+            ("moon", "moonmoon"),
+            ("moon", "omon"),
+            ("<w:t>End</w:t>", "<w:t>Edn</w:t>"),
+            (
+                r#"<w:ins w:id="2" w:author="Ann">"#,
+                r#"<w:ins w:id="2" w:author="Ann"/>"#,
+            ),
+            // Text on the other side of a mark or of a page number.
+            (
+                r#"<w:permStart w:id="7"/><w:r><w:t>End</w:t></w:r>"#,
+                r#"<w:r><w:t>End</w:t></w:r><w:permStart w:id="7"/>"#,
+            ),
+            ("<w:pgNum/><w:t>moon</w:t>", "<w:t>moon</w:t><w:pgNum/>"),
+            (r#"<w:t xml:space="preserve">a"#, "<w:t>a"),
+            // What the model does not know.
+            ("<w:pgNum/>", ""),
+            (r#" w:themeColor="accent1""#, ""),
+            (
+                r#"<w:r w:rsidR="00000001"><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">a "#,
+                r#"<w:r><w:t xml:space="preserve">a "#,
+            ),
+        ] {
+            let written = kept.replacen(from, to, 1);
+            assert_ne!(written, kept, "{from}");
+            assert!(!rejects_to_source(&source, &written), "{written}");
+        }
+        // A suggestion with other letters than the session has, and one in another place.
+        assert!(rejects_to_source(&source, &kept.replacen(">X<", ">Y<", 1)));
+        for text in ["BetYa & moonEnd", "BeXta & moonEnd", "Beta & moonEnd"] {
+            assert!(!holds_letters(&kept, text), "{text}");
+        }
+        assert!(!rejects_to_source(&kept, &kept));
+    }
 }
 
 #[cfg(test)]
@@ -3306,7 +4510,7 @@ mod inline_tests {
             kind: kind.to_owned(),
             paragraph: 0,
         };
-        for result in [doc.save_native(&Default::default()), doc.save_docx()] {
+        for result in [doc.save_native(&Default::default(), true), doc.save_docx()] {
             let Err(SessionSaveError::Unsupported(reason)) = result else {
                 panic!("{kind} {case}: expected a paragraph refusal");
             };
@@ -3645,7 +4849,7 @@ mod inline_tests {
             let doc = seeded(&source);
             insert(&doc, 1);
             assert!(matches!(
-                doc.save_native(&Default::default()),
+                doc.save_native(&Default::default(), true),
                 Err(SessionSaveError::Unsupported(Unsupported::Paragraph { kind: got, .. }))
                     if got == kind
             ));
@@ -3729,7 +4933,7 @@ mod inline_tests {
     }
 
     fn check_native(doc: &EditingDoc, source: &[u8], atom: &str, single: bool, case: &str) {
-        let expected = doc.save_native(&Default::default());
+        let expected = doc.save_native(&Default::default(), true);
         match (expected, doc.save_docx()) {
             (Ok(expected), Ok(saved)) => assert_eq!(saved.bytes, expected.bytes, "{case}"),
             (Err(SessionSaveError::Unsupported(a)), Err(SessionSaveError::Unsupported(b))) => {

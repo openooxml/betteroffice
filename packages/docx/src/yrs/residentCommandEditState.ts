@@ -1,10 +1,14 @@
-import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext } from './index';
+import type { YrsHyperlinkAttrs, YrsLoc, YrsSelectionContext, YrsTableLoc } from './index';
 import { readCommandSelection } from './residentCommandAnchors';
+import { wholeCellRange } from './residentCommandTables';
+import { positionSegments } from './residentPositionSegments';
 import { readCellSelection, resolveLiveCell } from './residentCommandTableSelection';
-import { tableAnchors, type TablePayload } from './storyPlainText';
+import { leadingHeaderRows, selectedTableRows, tableAnchors, type TablePayload } from './storyPlainText';
 import type {
+  DocxCommandSelection,
   DocxCommandTableContext,
   DocxEditState,
+  DocxRowHeight,
   DocxStoredMarks,
   DocxWorkerCommandEngine,
   DocxWorkerCommandState,
@@ -42,7 +46,7 @@ export function hyperlinkAt(
   if (index < 0) return null;
   let start = 0;
   let boundary: YrsHyperlinkAttrs | null = null;
-  for (const segment of engine.paragraphSegments(story, [index])[0] ?? []) {
+  for (const segment of positionSegments(engine, story, [index])[0] ?? []) {
     const end = start + (segment.kind === 'text' ? segment.text.length : 1);
     const link = segment.attributes.hyperlink as YrsHyperlinkAttrs | undefined;
     if (link && typeof link.href === 'string' && link.href) {
@@ -59,12 +63,25 @@ export function hyperlinkAt(
   return boundary;
 }
 
-function revisionAt(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, head: YrsLoc): string | undefined {
-  const holding = engine.revisionIdsAt(head);
-  if (!holding.length) return undefined;
+/** The tracked change a decision on the selection means: one that holds all of it, before one that only touches its focus. */
+function revisionAt(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, { anchor, focus }: DocxCommandSelection): string | undefined {
+  let touched = engine.revisionIdsAt(focus);
+  if (!touched.length) return undefined;
   const proposed = new Set(state.proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds));
-  return holding.find((revisionId) => !proposed.has(revisionId));
+  touched = touched.filter((revisionId) => !proposed.has(revisionId));
+  if (touched.length < 2 || samePlace(anchor, focus)) return touched[0];
+  // The ends alone do not say it: one change can stand in several ranges with other text between them.
+  const { geometryReader } = engine;
+  const place = ({ paraId, offset }: Pick<YrsLoc, 'paraId' | 'offset'>) => geometryReader.locateParagraph(focus.story, paraId).start + offset;
+  if (anchor.story !== focus.story) return touched[0];
+  const [from, to] = [place(anchor), place(focus)].sort((first, second) => first - second) as [number, number];
+  const whole = geometryReader.listRevisions().filter(({ revisionId, story }) => story === focus.story && touched.includes(revisionId))
+    .map(({ revisionId, range }) => ({ revisionId, start: place(range.start), end: place(range.end) })).filter(({ start, end }) => start <= from && to <= end);
+  return (whole.find(({ start, end }) => start === from && end === to) ?? whole[0])?.revisionId ?? touched[0];
 }
+
+const samePlace = (first: YrsLoc, second: YrsLoc) =>
+  first.story === second.story && first.paraId === second.paraId && first.offset === second.offset;
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -78,6 +95,24 @@ function validTablePayload(value: unknown): value is TablePayload {
     Array.isArray(value.rows) && value.rows.every((row: unknown) => object(row) &&
       Array.isArray(row.cells) && row.cells.every((cell: unknown) => object(cell) &&
         typeof cell.story === 'string' && (cell.tcPr === undefined || object(cell.tcPr))));
+}
+
+/** What all `values` are, or nothing when they differ. */
+function common<T>(values: readonly T[]): T | undefined {
+  const first = JSON.stringify(values[0]);
+  return values.every((value) => JSON.stringify(value) === first) ? values[0] : undefined;
+}
+
+function rowHeight(row: TablePayload['rows'][number]): DocxRowHeight {
+  const { height, heightRule } = row.trPr ?? {};
+  return typeof height !== 'number' || !(height > 0) ? 'auto' : heightRule === 'exact' ? { exact: height } : { atLeast: height };
+}
+
+/** Whether all of `rows`, the first being row `top` of the table, stay on one page. */
+function rowsCantSplit(engine: DocxWorkerCommandEngine, table: YrsTableLoc, rows: TablePayload['rows'], top: number): boolean | undefined {
+  const own = rows.map((row) => (row.trPr?._originalFormatting as { cantSplit?: unknown } | null | undefined)?.cantSplit);
+  const styled = own.every((value) => typeof value === 'boolean') ? [] : engine.styleCantSplit(table, top, top + rows.length - 1);
+  return common(own.map((value, row) => typeof value === 'boolean' ? value : styled[row]));
 }
 
 function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxCommandTableContext | null {
@@ -110,6 +145,16 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
       }
     }
   }
+  const { anchor: first, head: last } = wholeCellRange(anchors, sameTable && selected ? selected : { anchor: head, head });
+  const rows = payload.rows.slice(first.row, last.row + 1);
+  const height = common(rows.map(rowHeight));
+  const cantSplit = rowsCantSplit(engine, focused, rows, first.row);
+  const columnWidth = common(payload.grid?.slice(first.column, last.column + 1) ?? []);
+  const headerRows = leadingHeaderRows(payload);
+  const draws = (side: 'tl2br' | 'tr2bl') => {
+    const style = (borders as Record<string, { style?: unknown } | null | undefined> | null | undefined)?.[side]?.style;
+    return typeof style === 'string' && style !== 'none' && style !== 'nil';
+  };
   const multiCell = !!(sameTable && selected && (selected.anchor.row !== selected.head.row ||
     selected.anchor.column !== selected.head.column));
   return {
@@ -118,11 +163,18 @@ function tableContext(engine: DocxWorkerCommandEngine, story: string): DocxComma
     hasMultiCellSelection: multiCell,
     ...(multiCell && selected ? { cells: { anchor: { ...selected.anchor }, head: { ...selected.head } } } : {}),
     canSplitCell: true,
+    ...(headerRows ? { headerRows } : {}),
+    selectedRows: selectedTableRows(anchors, sameTable && selected ? selected : { anchor: focused, head: focused }),
     rowSpan: focusedCell.rowspan, columnSpan: focusedCell.colspan,
     ...(typeof payload.tblPr?.justification === 'string' ? { justification: payload.tblPr.justification } : {}),
+    ...(height === undefined ? {} : { rowHeight: height }),
+    ...(cantSplit === undefined ? {} : { rowCantSplit: cantSplit }),
+    ...(typeof columnWidth === 'number' && columnWidth > 0 ? { columnWidth } : {}),
     ...(cellBorderColor ? { cellBorderColor } : {}),
     ...(typeof properties?.backgroundColor === 'string'
       ? { cellBackgroundColor: properties.backgroundColor.replace(/^#/, '') } : {}),
+    ...(typeof properties?.textDirection === 'string' ? { cellTextDirection: properties.textDirection } : {}),
+    cellDiagonals: { down: draws('tl2br'), up: draws('tr2bl') },
   };
 }
 
@@ -145,20 +197,25 @@ export function projectDocxEditState(
   const stored = collapsed && state.storedMarks?.story === range.story && state.storedMarks.paraId === range.start.paraId
     ? state.storedMarks : null;
   const toolbar = withStoredMarks(context ?? engine.selectionContext(range), stored);
-  const defaults = toolbar.paragraphProperties.defaultTextFormatting as { fontSize?: number | { size?: number } } | undefined;
+  const defaults = toolbar.paragraphProperties.defaultTextFormatting as
+    { fontSize?: number | { size?: number }; fontFamily?: Partial<Record<'ascii' | 'hAnsi' | 'asciiTheme' | 'hAnsiTheme', string | null>> | null } | undefined;
   const defaultSize = typeof defaults?.fontSize === 'number' ? defaults.fontSize : defaults?.fontSize?.size;
   const fontSize = toolbar.fontSize ?? (typeof defaultSize === 'number' && Number.isFinite(defaultSize) ? defaultSize : null);
+  // Text of several fonts reads as null too, so only a caret takes the font of its paragraph. A
+  // theme font goes before the one named beside it, and its name is not known here.
+  const own = defaults?.fontFamily;
+  const fontFamily = toolbar.fontFamily ?? (collapsed && !own?.asciiTheme && !own?.hAnsiTheme ? own?.ascii ?? own?.hAnsi ?? null : null);
   result.toolbar = toolbar;
   result.storedMarks = stored ? structuredClone(stored) : null;
   result.effectiveFormatting = {
     bold: toolbar.bold, italic: toolbar.italic, underline: toolbar.underline, strike: toolbar.strike,
-    superscript: toolbar.superscript, subscript: toolbar.subscript, fontFamily: toolbar.fontFamily,
+    superscript: toolbar.superscript, subscript: toolbar.subscript, fontFamily,
     fontSizePt: fontSize == null ? null : fontSize / 2, color: toolbar.color, highlight: toolbar.highlight,
     styleId: toolbar.styleId, alignment: toolbar.alignment,
   };
   result.hyperlink = hyperlinkAt(engine, selection.focus.story, selection.focus.paraId, selection.focus.offset);
   result.tableContext = tableContext(engine, selection.focus.story);
-  const revision = revisionAt(engine, state, selection.focus);
+  const revision = revisionAt(engine, state, selection);
   if (revision !== undefined) result.currentRevisionId = revision;
   return result;
 }

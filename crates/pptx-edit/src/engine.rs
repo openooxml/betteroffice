@@ -13,8 +13,8 @@ use crate::structured::{PptxExportOptions, export_outcome_json};
 use crate::{
     CaretAnchor, CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditRequest, FindRequest,
     LineDraft, MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft,
-    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TextReceipt, TextStyle, TextStylePatch,
-    TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
+    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TableDraft, TextReceipt, TextStyle,
+    TextStylePatch, TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
 };
 
 pub fn parse_pptx_json(data: &[u8]) -> Result<String, EngineError> {
@@ -154,7 +154,7 @@ pub struct Host {
 
 pub struct Document {
     session: DeckSession,
-    change_media: RefCell<crate::deck::ChangeMedia>,
+    published: RefCell<crate::deck::PublishedDeck>,
     update_observer: Option<UpdateObserver>,
     host: Host,
 }
@@ -233,6 +233,16 @@ struct FormatTextArgs {
     end: u32,
     #[serde(default)]
     patch: TextStylePatch,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetParagraphBulletArgs {
+    story_id: String,
+    start: u32,
+    end: u32,
+    #[serde(default)]
+    bullet: Option<pptx_parse::Bullet>,
 }
 
 #[derive(Deserialize)]
@@ -329,6 +339,21 @@ struct SetSlideNotesArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetSlideHiddenArgs {
+    slide_id: String,
+    hidden: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetSlideTransitionArgs {
+    slide_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::batch::nullable")]
+    transition: Option<crate::SlideTransition>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetSlideLayoutArgs {
     slide_id: String,
     layout_part_path: String,
@@ -369,6 +394,20 @@ struct AddShapeArgs {
 struct AddLineArgs {
     slide_id: String,
     draft: LineDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddTableArgs {
+    slide_id: String,
+    draft: TableDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupShapesArgs {
+    slide_id: String,
+    shape_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -549,7 +588,7 @@ impl Document {
         DeckSession::open_peer_deck(source, identity_json, initial_update.as_deref())
             .map(|session| Self {
                 session,
-                change_media: RefCell::default(),
+                published: RefCell::default(),
                 update_observer: None,
                 host,
             })
@@ -661,10 +700,14 @@ impl Document {
     }
 
     #[doc(hidden)]
-    pub fn change_snapshot_json(&self, publish: bool) -> Result<String, EngineError> {
-        self.session
-            .change_snapshot_json(&mut self.change_media.borrow_mut(), publish)
-            .map_err(message_error)
+    pub fn change_snapshot_json(&self, slide_id: Option<&str>) -> Result<String, EngineError> {
+        match slide_id {
+            Some(slide_id) => self.session.slide_snapshot_json(slide_id),
+            None => self
+                .session
+                .publish_change(&mut self.published.borrow_mut()),
+        }
+        .map_err(message_error)
     }
 
     pub fn session_metadata_json(&self) -> Result<String, EngineError> {
@@ -864,6 +907,29 @@ impl Document {
         )
     }
 
+    /// Applies updates that follow each other in one step, `lengths` naming where each ends. When
+    /// they are refused, nothing of them is applied.
+    #[doc(hidden)]
+    pub fn apply_updates(&self, updates: &[u8], lengths: &[u32]) -> Result<(), EngineError> {
+        let mut rest = updates;
+        let mut parts = Vec::with_capacity(lengths.len());
+        for length in lengths {
+            let (part, after) = rest
+                .split_at_checked(*length as usize)
+                .ok_or_else(|| message_error("the updates end before their last one does"))?;
+            parts.push(part);
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err(message_error("the updates go on after their last one"));
+        }
+        let joined = yrs::merge_updates_v1(parts).map_err(message_error)?;
+        self.session
+            .apply_update_v1(&joined)
+            .map(drop)
+            .map_err(message_error)
+    }
+
     pub fn start_update_observation(&mut self) -> Result<(), EngineError> {
         if self.update_observer.is_some() {
             return Ok(());
@@ -939,6 +1005,21 @@ impl Document {
                     args.start,
                     args.end,
                     &args.patch,
+                )
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetParagraphBulletArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_paragraph_bullet(
+                    &local_context(),
+                    &args.story_id,
+                    args.start,
+                    args.end,
+                    args.bullet.as_ref(),
                 )
                 .map_err(message_error)?,
         )
@@ -1025,6 +1106,15 @@ impl Document {
         json(
             self.session
                 .set_comment_flavor(&local_context(), args.flavor)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_slide_size_json(&self, args: &str) -> Result<String, EngineError> {
+        let size: crate::SlideSize = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_size(&local_context(), size)
                 .map_err(message_error)?,
         )
     }
@@ -1176,6 +1266,24 @@ impl Document {
         json(())
     }
 
+    pub fn set_slide_hidden_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideHiddenArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_hidden(&local_context(), &args.slide_id, args.hidden)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_slide_transition_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideTransitionArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_transition(&local_context(), &args.slide_ids, args.transition.as_ref())
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {
         let args: MoveSlideArgs = parse_args(args)?;
         json(
@@ -1226,6 +1334,33 @@ impl Document {
         json(
             self.session
                 .add_picture(&local_context(), &args.slide_id, &draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn add_table_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: AddTableArgs = parse_args(args)?;
+        json(
+            self.session
+                .add_table(&local_context(), &args.slide_id, &args.draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: GroupShapesArgs = parse_args(args)?;
+        json(
+            self.session
+                .group_shapes(&local_context(), &args.slide_id, &args.shape_ids)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: ShapeArgs = parse_args(args)?;
+        json(
+            self.session
+                .ungroup_shapes(&local_context(), &args.slide_id, &args.shape_id)
                 .map_err(message_error)?,
         )
     }
@@ -1444,7 +1579,7 @@ impl Document {
         session.rotate_version((host.entropy)());
         Self {
             session,
-            change_media: RefCell::default(),
+            published: RefCell::default(),
             update_observer: None,
             host,
         }

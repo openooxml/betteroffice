@@ -6,7 +6,7 @@ import type { SessionFailure } from '../../../../shared/office-session/types';
 import type { PresentationHandle, SavePresentationOptions } from '../wasm/loader';
 import type { PptxPngOptions, PptxPngTarget } from '../wasm/pngOptions';
 import type { PptxEditRequest, PptxEditResult, PptxReadRequest, PptxReadResult, PptxStoryTarget } from '../edits';
-import type { DeckSnapshot, ParagraphAlignment, ShapeRect, ShapeDraft, PresetShapeDraft, ShapeReceipt, SlideDisplayList, TextStyle, TextStyleSnapshot } from '../types';
+import type { DeckSnapshot, ParagraphAlignment, ParagraphBullet, ShapeRect, ShapeDraft, PresetShapeDraft, ShapeReceipt, SlideDisplayList, TextStyle, TextStyleSnapshot } from '../types';
 import type {
   PresentationSessionOpenOptions, PresentationSlideLayoutSummary, PresentationSlideSummary, PresentationWireFrame,
 } from './methods';
@@ -29,8 +29,8 @@ export type PresentationCommandAccessMethod = keyof PresentationCommandAccessMet
 export type PresentationCommandAccessResult = ReturnType<PresentationCommandAccessMethods[PresentationCommandAccessMethod]>;
 
 export const PRESENTATION_COMMAND_MUTATIONS = ['insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn', 'setShapeFill', 'setShapeStroke', 'setShapeAdjust', 'setShapeRotation', 'removeShape',
-  'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward', 'insertSlide', 'deleteSlide', 'moveSlide', 'duplicateSlide', 'setSlideNotes', 'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment', 'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal',
-  'setStoryParagraphs', 'insertParagraphBreak', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'insertText', 'setSlideLayout'] as const satisfies readonly (keyof PresentationHandle)[];
+  'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward', 'insertSlide', 'deleteSlide', 'moveSlide', 'duplicateSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideTransition', 'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment', 'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal',
+  'setStoryParagraphs', 'insertParagraphBreak', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'groupShapes', 'ungroupShapes', 'insertText', 'setSlideLayout'] as const satisfies readonly (keyof PresentationHandle)[];
 export type PresentationCommandMutationMethods = Pick<PresentationHandle, (typeof PRESENTATION_COMMAND_MUTATIONS)[number]>;
 
 export type PresentationCommandMutation = { [K in keyof PresentationCommandMutationMethods]: {
@@ -134,6 +134,7 @@ export type PresentationCommandPayloads = {
   formatText: PresentationCommandTextInput & { patch: TextStyle; toggle?: 'bold' | 'italic' | 'underline' | 'strikethrough';
     fontSizeStep?: { direction: 'increase' | 'decrease'; sizes: readonly number[] } };
   setParagraphAlignment: PresentationCommandTextInput & { alignment: ParagraphAlignment | null };
+  setParagraphBullet: PresentationCommandTextInput & { bullet: ParagraphBullet | null };
   deleteBackward: PresentationCommandTextInput & { unit: 'codePoint'; count?: number };
   deleteForward: PresentationCommandTextInput & { unit: 'codePoint'; count?: number };
   paragraphBreak: PresentationCommandTextInput;
@@ -165,7 +166,7 @@ export const PRESENTATION_COMMAND_ADMISSION = Object.freeze({
   insertSlide: 'local-write', insertTextBox: 'local-write', insertShape: 'local-write', insertPicture: 'local-write',
   moveShape: 'local-write', setShapeRect: 'local-write', undo: 'local-write', redo: 'local-write',
   insertText: 'local-write', replaceText: 'local-write', formatText: 'local-write',
-  setParagraphAlignment: 'local-write', deleteBackward: 'local-write', deleteForward: 'local-write',
+  setParagraphAlignment: 'local-write', setParagraphBullet: 'local-write', deleteBackward: 'local-write', deleteForward: 'local-write',
   paragraphBreak: 'local-write', compositionStart: 'local-write', compositionCommit: 'local-write',
   activateSlide: 'view', selectObject: 'view', moveSelection: 'view', selectAtPoint: 'view',
   setSelection: 'view', compositionEnd: 'view', setReadOnly: 'mode',

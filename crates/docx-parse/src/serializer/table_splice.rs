@@ -243,18 +243,24 @@ fn metadata_edits(
     if patch.before["grid"] != patch.after["grid"] {
         let old = named(source, "w:tblGrid")?;
         let new = named(target, "w:tblGrid")?;
-        let replacement = new.first().map_or("", |span| &target[span.clone()]);
+        let mut replacement = new
+            .first()
+            .map_or(String::new(), |span| target[span.clone()].to_owned());
+        // A tracked change of the grid holds the older grid, which stays the same.
+        if !replacement.is_empty()
+            && let Some(grid) = old.first().map(|span| &source[span.clone()])
+            && let Some(change) = named(grid, "w:tblGridChange")?.first()
+        {
+            let change = Some(&grid[change.clone()]);
+            replacement = patch_child(&replacement, "w:tblGridChange", change, |_| 0)?;
+        }
         let span = old.first().cloned().unwrap_or_else(|| {
             let at = named(source, "w:tr")
                 .and_then(|rows| rows.first().cloned())
                 .map_or(source.len(), |row| row.start);
             at..at
         });
-        edits.push((
-            offset + span.start..offset + span.end,
-            0,
-            replacement.to_owned(),
-        ));
+        edits.push((offset + span.start..offset + span.end, 0, replacement));
     }
     let before = patch.before["tblPr"].as_object()?;
     let after = patch.after["tblPr"].as_object()?;
@@ -287,7 +293,7 @@ fn metadata_edits(
             .map_or("<w:tblPr/>", |span| &target[span.clone()]);
         let mut patched = original.to_owned();
         let mut properties: Vec<_> = properties.into_iter().collect();
-        properties.sort_by_key(|name| table_rank(name));
+        crate::sort::sort_by_key(&mut properties, &|name| table_rank(name));
         for name in properties {
             let child = named(written, name)?;
             let replacement = child.first().map(|span| &written[span.clone()]);

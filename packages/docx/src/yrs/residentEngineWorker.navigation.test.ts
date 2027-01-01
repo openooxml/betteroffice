@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolveReservations, validReservationsPayload } from './reservations';
 import * as queryModule from '../layout/render/displayListQueries';
+import { caretAtEdge } from '../layout/render/caretEdge';
 import type { DisplayPage } from '../layout/render/displayList';
 import { createDisplayListQueries, type DisplayListRect } from '../layout/render/displayListQueries';
 import { CANVAS_PAGE_GAP_PX, canvasPageStack } from '../layout/render/canvasPageMetrics';
@@ -12,7 +13,9 @@ import { createResidentDocxCommandHooks } from './residentCommandActions';
 import { releaseResidentSelectionReads } from './residentCommandSelection';
 import { cellSelectionHeadPosition } from './residentCommandTableSelection';
 import { ResidentSessionFonts } from './residentFontEnvironment';
-import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import {
+  releaseResidentCaretQueries, releaseResidentDisplayListQueries, residentCaretQueries, residentDisplayListQueries,
+} from './residentDisplayListQueries';
 import { StagedEchoPages } from './residentStagedEcho';
 import type { DocxCommandApplyContext, DocxCommandEnvelope, DocxCommandIntent, DocxCommandHooks, DocxCommandHooksFactory, DocxCommandHostOptions, DocxCommandInitRequest } from './residentCommandProtocol';
 
@@ -97,8 +100,8 @@ function splitRowWorker(direction: 'up' | 'down', queryEngine?: RustDisplayListQ
   let harnessQueries: typeof createDisplayListQueries | undefined;
   const dependencies = {
     resolveReservations, validReservationsPayload, CANVAS_PAGE_GAP_PX, canvasPageStack, offscreenDpr: 1, offscreenZoom: 1,
-    cellSelectionHeadPosition,
-    sessionFonts: null, ResidentSessionFonts, scope: {}, proposals: null, resetResidentObjectHandles() {},
+    caretAtEdge, cellSelectionHeadPosition,
+    sessionFonts: null, ResidentSessionFonts, scope: {}, proposals: null,
     createProposalRegistry: () => ({ snapshot: () => ({ previewVersion: 0, proposals: [] }) }),
     session: {
       proposalEngine: { version: () => '0' }, selection: () => ({ anchor: focus, head: focus }),
@@ -194,9 +197,11 @@ function splitRowWorker(direction: 'up' | 'down', queryEngine?: RustDisplayListQ
       };
     },
     loadRustDisplayListQueryEngine: async () => {}, loadedRustDisplayListQueryEngine: () => queryEngine,
-    residentDisplayListQueries: (owner: object, list: RetainedFrame['displayList']): queryModule.DisplayListQueries =>
-      residentDisplayListQueries(owner, list, options.productionHooks ? undefined : harnessQueries),
-    releaseResidentDisplayListQueries, StagedEchoPages,
+    residentDisplayListQueries: (owner: object, shown: RetainedFrame): queryModule.DisplayListQueries =>
+      residentDisplayListQueries(owner, shown, options.productionHooks ? undefined : harnessQueries),
+    residentCaretQueries: (owner: object, shown: RetainedFrame): queryModule.DisplayListQueries =>
+      residentCaretQueries(owner, shown, options.productionHooks ? undefined : harnessQueries),
+    releaseResidentDisplayListQueries, releaseResidentCaretQueries, StagedEchoPages,
     applyFrameDelta: (_frame: RetainedFrame, next: RetainedFrame) => next,
     decodeFrameDelta: (next: RetainedFrame) => next,
     retainedPageByKey: (current: RetainedFrame, pageId: string) => retainedFramePageById(current, BigInt(pageId)),

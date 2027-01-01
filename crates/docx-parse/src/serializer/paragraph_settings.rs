@@ -52,24 +52,34 @@ pub(super) fn keep(source: &str, recorded: &mut RecordedParagraphs, serialized: 
     if kept.is_empty() {
         return;
     }
-    if let Some(whole) = replaced(serialized, recorded, &kept) {
+    if let Some(whole) = replaced(serialized, recorded, &kept, &HashMap::new()) {
         *serialized = whole;
     }
     recorded.written.extend(kept);
 }
 
-/// `serialized` with the paragraphs in `kept`, by `sourceOrdinal`, in place of those written.
-fn replaced(
+/// `serialized` with the paragraphs in `kept`, by `sourceOrdinal`, and those in `inserted`, by their
+/// place among the ones without, in place of those written.
+pub(super) fn replaced(
     serialized: &str,
     recorded: &RecordedParagraphs,
     kept: &HashMap<u32, String>,
+    inserted: &HashMap<usize, String>,
 ) -> Option<String> {
     let entries = recorded_entries(serialized, recorded)?;
     let mut output = String::with_capacity(serialized.len() + 256);
     let mut cursor = 0;
+    let mut next = 0;
     for (occurrence, entry) in paragraph_occurrences(serialized)?.iter().zip(entries) {
-        let ordinal = entry.and_then(|at| recorded.order[at]);
-        let Some(new) = ordinal.and_then(|ordinal| kept.get(&ordinal)) else {
+        let new = match entry.map(|at| recorded.order[at]) {
+            Some(Some(ordinal)) => kept.get(&ordinal),
+            Some(None) => {
+                next += 1;
+                inserted.get(&(next - 1))
+            }
+            None => None,
+        };
+        let Some(new) = new else {
             continue;
         };
         let span = paragraph_span(serialized, occurrence)?;
@@ -136,7 +146,7 @@ fn with_settings(source: &str, written: &str) -> Option<String> {
     if edits.is_empty() {
         return None;
     }
-    edits.sort_by_key(|(range, _)| range.start);
+    crate::sort::sort_by_key(&mut edits, &|(range, _)| range.start);
     let mut result = written.clone().into_owned();
     for (range, xml) in edits.iter().rev() {
         result.replace_range(range.clone(), xml);
@@ -145,7 +155,7 @@ fn with_settings(source: &str, written: &str) -> Option<String> {
 }
 
 /// `paragraph`, one written as an empty tag with an end tag of its own.
-fn opened(paragraph: &str) -> Option<Cow<'_, str>> {
+pub(super) fn opened(paragraph: &str) -> Option<Cow<'_, str>> {
     Some(match tags(paragraph)?.as_slice() {
         [tag] if tag.empty => {
             let start = paragraph.strip_suffix("/>")?;

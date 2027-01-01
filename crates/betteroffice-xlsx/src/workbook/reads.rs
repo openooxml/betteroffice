@@ -8,8 +8,8 @@ use xlsx_parse::{DefinedFunctionNames, display_formula};
 use super::batch::MAX_REQUEST_BYTES;
 use super::target::MAX_READ_CELLS;
 use crate::{
-    CellEdit, CellRange, CellRef, DifferentialFormat, Error, Result, Sheet, SheetId, SheetInfo,
-    Viewport, Workbook,
+    CellEdit, CellRange, CellRef, DataValidationRule, DifferentialFormat, Error, Result, Sheet,
+    SheetId, SheetInfo, Viewport, Workbook,
 };
 
 /// Sheet metadata shared by binding payloads.
@@ -54,6 +54,8 @@ struct CellEditWire {
     is_formula: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     is_array_formula: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_picture: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -246,6 +248,20 @@ pub struct DefinedNamesResult {
     pub over_limit: bool,
 }
 
+/// A data validation rule and the cells it covers. Relative references in its
+/// formulas are read from the top left corner of the rectangle around `ranges`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataValidationInfo {
+    /// The covered ranges in A1 notation.
+    pub ranges: Vec<String>,
+    /// The rule, as `addDataValidation` takes it.
+    pub rule: DataValidationRule,
+    /// Whether the file keeps the rule in its extension list, as Excel does
+    /// for a rule that refers to another sheet.
+    pub extension: bool,
+}
+
 /// One conditional-format rule and its sheet range.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -324,13 +340,34 @@ impl Workbook {
 
     /// Serializes editable cell input with array-formula membership.
     pub fn cell_json(&self, sheet: SheetId, cell: CellRef) -> Result<String> {
-        read_json(&self.cell_edit_wire(sheet, self.cell(sheet, cell)?)?)
+        let cell = self.cell(sheet, cell)?;
+        let pictures = self.pictures_among(sheet, std::iter::once(&cell));
+        read_json(&self.cell_edit_wire(sheet, cell, &pictures)?)
     }
 
-    fn cell_edit_wire(&self, sheet: SheetId, cell: CellEdit) -> Result<CellEditWire> {
+    /// The cells of `sheet` that hold a picture, none unless one of `cells` shows an error: no other
+    /// cell can hold one, and to look for them reads the drawings of the sheet.
+    fn pictures_among<'a>(
+        &self,
+        sheet: SheetId,
+        mut cells: impl Iterator<Item = &'a CellEdit>,
+    ) -> Vec<CellRef> {
+        match cells.any(|cell| !cell.is_formula && cell.input.starts_with('#')) {
+            true => self.picture_cells(sheet),
+            false => Vec::new(),
+        }
+    }
+
+    fn cell_edit_wire(
+        &self,
+        sheet: SheetId,
+        cell: CellEdit,
+        pictures: &[CellRef],
+    ) -> Result<CellEditWire> {
         Ok(CellEditWire {
             a1: cell.cell.to_a1(),
             is_array_formula: self.is_array_formula(sheet, cell.cell)?.then_some(true),
+            is_picture: pictures.contains(&cell.cell).then_some(true),
             input: cell.input,
             is_formula: cell.is_formula,
         })
@@ -348,12 +385,14 @@ impl Workbook {
         range: CellRange,
         conventions: Option<&crate::FormatConventions>,
     ) -> Result<String> {
-        let cells = self
-            .range_cells_with_separators(sheet, range, conventions)?
+        let cells = self.range_cells_with_separators(sheet, range, conventions)?;
+        let mut pictures = self.pictures_among(sheet, cells.iter().flatten());
+        pictures.retain(|at| range.contains(*at));
+        let cells = cells
             .into_iter()
             .map(|row| {
                 row.into_iter()
-                    .map(|cell| self.cell_edit_wire(sheet, cell))
+                    .map(|cell| self.cell_edit_wire(sheet, cell, &pictures))
                     .collect::<Result<Vec<_>>>()
             })
             .collect::<Result<Vec<_>>>()?;
@@ -450,7 +489,7 @@ impl Workbook {
                 .is_none_or(|scope| scope == name.local_sheet.map(|sheet| sheet.0))
         });
         let total = names.clone().count();
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let items = names
             .skip(offset)
             .take(limit)
@@ -478,9 +517,8 @@ impl Workbook {
         let request = serde_json::from_str(request)
             .map_err(|error| Error::InvalidOperation(error.to_string()))?;
         let result = self.list_defined_names(&request)?;
-        let value = serde_json::to_value(result)
-            .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-        serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+        crate::sorted_json::sorted_json(&result)
+            .map_err(|error| Error::InvalidOperation(error.to_string()))
     }
 
     /// Lists conditional-format rules in group and rule order.
@@ -489,7 +527,7 @@ impl Workbook {
             .model()
             .sheet(sheet)
             .ok_or_else(|| Error::InvalidOperation(format!("sheet {} not found", sheet.0)))?;
-        let defined = DefinedFunctionNames::new(&self.model().defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
         let names = defined.visible_from(Some(sheet));
         Ok(sheet_ref
             .conditional_formats
@@ -517,9 +555,59 @@ impl Workbook {
     /// Lists conditional-format rules using the engine's JSON response shape.
     pub fn conditional_formats_json(&self, sheet: SheetId) -> Result<String> {
         let items = self.conditional_formats(sheet)?;
-        let value = serde_json::to_value(items)
-            .map_err(|error| Error::InvalidOperation(error.to_string()))?;
-        serde_json::to_string(&value).map_err(|error| Error::InvalidOperation(error.to_string()))
+        crate::sorted_json::sorted_json(&items)
+            .map_err(|error| Error::InvalidOperation(error.to_string()))
+    }
+
+    /// Lists the data validations of a sheet, or those on `range`, as a save
+    /// would write them.
+    pub fn data_validations(
+        &self,
+        sheet: SheetId,
+        range: Option<CellRange>,
+    ) -> Result<Vec<DataValidationInfo>> {
+        self.sheet(sheet)?;
+        let index = sheet.0 as usize;
+        let found = match &self.source_package {
+            Some(package) => package.materialize()?.data_validations(
+                self.model(),
+                index,
+                &self.preserved.origins,
+                &self.preserved.axes,
+            )?,
+            None => xlsx_parse::new_workbook_data_validations(self.model(), index)?,
+        };
+        let defined = DefinedFunctionNames::for_locale(&self.model().defined_names, None);
+        let names = defined.visible_from(Some(sheet));
+        Ok(found
+            .into_iter()
+            .filter(|found| {
+                range.is_none_or(|range| found.ranges.iter().any(|held| held.overlaps(&range)))
+            })
+            .map(|mut found| {
+                for formula in found.rule.formulas_mut() {
+                    *formula = display_formula(formula, names).into_owned();
+                }
+                DataValidationInfo {
+                    ranges: found.ranges.iter().map(CellRange::to_a1).collect(),
+                    rule: found.rule,
+                    extension: found.extension,
+                }
+            })
+            .collect())
+    }
+
+    /// Lists data validations, on an A1 `range` when one is given, using the
+    /// engine's JSON response shape.
+    pub fn data_validations_json(&self, sheet: SheetId, range: Option<&str>) -> Result<String> {
+        let range = range
+            .map(|range| {
+                CellRange::parse_a1(range).map_err(|error| {
+                    Error::InvalidRequest(format!("invalid range {range}: {error}"))
+                })
+            })
+            .transpose()?;
+        read_json(&self.data_validations(sheet, range)?)
     }
 
     /// Reads every column and row of the JSON request's `columns` and `rows` A1 spans, in the

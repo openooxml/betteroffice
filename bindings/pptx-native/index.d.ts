@@ -28,7 +28,7 @@ export declare class PptxDocument {
   rejectProposalJson(args: string): string
   get clientId(): number
   snapshotJson(): string
-  changeSnapshotJson(publish: boolean): string
+  changeSnapshotJson(slideId?: string | undefined | null): string
   sessionMetadataJson(): string
   documentVersion(): string
   readContentJson(request: string): string
@@ -51,6 +51,7 @@ export declare class PptxDocument {
   encodeDiff(remoteStateVector: Uint8Array): Uint8Array
   setCollaborative(): void
   applyUpdateJson(update: Uint8Array): string
+  applyUpdates(updates: Uint8Array, lengths: Uint32Array): void
   startUpdateObservation(): void
   clearUpdateObservation(): void
   drainUpdateEvent(): Uint8Array
@@ -59,6 +60,7 @@ export declare class PptxDocument {
   deleteTextJson(args: string): string
   deleteTextProfiledJson(args: string): string
   formatTextJson(args: string): string
+  setParagraphBulletJson(args: string): string
   setParagraphAlignmentJson(args: string): string
   addCommentJson(args: string): string
   replyToCommentJson(args: string): string
@@ -80,12 +82,18 @@ export declare class PptxDocument {
   deleteSlideJson(args: string): string
   setSlideLayoutJson(args: string): string
   setSlideNotesJson(args: string): string
+  setSlideSizeJson(args: string): string
+  setSlideHiddenJson(args: string): string
+  setSlideTransitionJson(args: string): string
   moveSlideJson(args: string): string
   addTextBoxJson(args: string): string
   addTextBoxProfiledJson(args: string): string
   addShapeJson(args: string): string
   addLineJson(args: string): string
   addPictureJson(args: string): string
+  addTableJson(args: string): string
+  groupShapesJson(args: string): string
+  ungroupShapesJson(args: string): string
   removeShapeJson(args: string): string
   bringShapeToFrontJson(args: string): string
   sendShapeToBackJson(args: string): string
@@ -122,6 +130,7 @@ export declare class PptxRenderer {
   exportSlideJson(document: PptxDocument, slideIndex: number): string
   /** Internal: registers the faces one slide needs from the installed font packs. */
   registerDefaultFonts(document: PptxDocument, slideIndex: number): void
+  exportPdf(document: PptxDocument, optionsJson: string): PdfExportReport
   renderPngTarget(document: PptxDocument, targetJson: string, optionsJson: string): Uint8Array
   layoutSlideProfiledJson(document: PptxDocument, slideIndex: number): string
   hitTestJson(x: number, y: number): string
@@ -168,6 +177,17 @@ export declare function fontPackDiagnosticsJson(): string
 export declare function parsePptxJson(data: Uint8Array): string
 
 export declare function parsePptxJsonWithoutMedia(data: Uint8Array): string
+
+export interface PdfExportReport {
+  bytes: Buffer
+  warnings: Array<PdfWarningReport>
+}
+
+export interface PdfWarningReport {
+  page: number | null
+  kind: string
+  name: string | null
+}
 
 export declare function rendererVersion(): string
 

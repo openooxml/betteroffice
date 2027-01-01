@@ -1,8 +1,13 @@
-use pptx_edit::{DeckSession, EditCtx, ProposalEdit, ProposalError, ProposalRequest, ShapeRect};
+use pptx_edit::{
+    DeckSession, EditCtx, ProposalChangeKind, ProposalEdit, ProposalError, ProposalRequest,
+    ShapeRect,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+use yrs::updates::decoder::Decode;
+use yrs::{Map, Transact};
 
 const FILE: &[u8] = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
 
@@ -94,6 +99,16 @@ fn formatting_geometry_and_notes_preview_and_survive_save() {
                 color: Some("#2255AA".into()),
                 ..Default::default()
             },
+        },
+        ProposalEdit::SetParagraphBullet {
+            story_id: story_id.clone(),
+            start: 0,
+            end: 5,
+            bullet: Some(pptx_parse::Bullet::AutoNumber {
+                scheme: "arabicPeriod".into(),
+                start_at: 1,
+                restart: false,
+            }),
         },
         ProposalEdit::SetParagraphAlignment {
             story_id,
@@ -1967,6 +1982,7 @@ fn slide_property_edit(kind: &str, slide: &str, shape: &str) -> ProposalEdit {
             "type": kind, "slideId": slide, "layoutPartPath": PROPOSED_LAYOUT,
             "mapping": [[shape, 8]],
         }),
+        "setSlideHidden" => serde_json::json!({"type": kind, "slideId": slide, "hidden": true}),
         _ => serde_json::json!({
             "type": kind, "slideId": slide,
             "background": {"type": "gradient", "gradient": {"type": "linear", "angle": 90,
@@ -1978,7 +1994,7 @@ fn slide_property_edit(kind: &str, slide: &str, shape: &str) -> ProposalEdit {
 
 #[test]
 fn slide_property_variants_preview_accept_reject_and_undo() {
-    for kind in ["setSlideLayout", "setSlideBackground"] {
+    for kind in ["setSlideLayout", "setSlideBackground", "setSlideHidden"] {
         let session = DeckSession::open(SLIDE_PROPS_DECK, 550).unwrap();
         session.set_undo_capture_mode(pptx_edit::UndoCaptureMode::Manual);
         let before = session.snapshot().unwrap();
@@ -2018,6 +2034,8 @@ fn slide_property_variants_preview_accept_reject_and_undo() {
                     .index,
                 Some(4)
             );
+        } else if kind == "setSlideHidden" {
+            assert_eq!(by_id.scope.slide.hidden_edit, Some(true));
         } else {
             assert_eq!(
                 by_id.scope.slide.background.as_ref().unwrap().fill_type,
@@ -2034,6 +2052,196 @@ fn slide_property_variants_preview_accept_reject_and_undo() {
         assert!(session.undo());
         assert_eq!(session.snapshot().unwrap(), before);
         assert!(!session.can_undo());
+    }
+}
+
+#[test]
+fn a_visibility_proposal_goes_stale_on_visibility_alone() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 553).unwrap();
+    let human = EditCtx::local("human");
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    let edit = slide_property_edit("setSlideHidden", &slide, "");
+    let proposal = session.propose(request(vec![edit.clone()])).unwrap();
+    session
+        .set_slide_notes(&human, &slide, "New notes")
+        .unwrap();
+    session.accept_proposal(&proposal.id, false).unwrap();
+    assert_eq!(
+        session.snapshot().unwrap().slides[0].hidden_edit,
+        Some(true)
+    );
+
+    let proposal = session.propose(request(vec![edit])).unwrap();
+    session.set_slide_hidden(&human, &slide, false).unwrap();
+    assert!(matches!(
+        session.accept_proposal(&proposal.id, false),
+        Err(ProposalError::Stale(targets)) if targets == [slide]
+    ));
+}
+
+#[test]
+fn a_hidden_slide_shows_its_notes_only_where_it_comes_or_goes() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 554).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    session
+        .set_slide_notes(&EditCtx::local("human"), &slide, "Spoken")
+        .unwrap();
+    let hide = |slide: &str| slide_property_edit("setSlideHidden", slide, "");
+    let copy = ProposalEdit::DuplicateSlide {
+        reference: Some("copy".into()),
+        slide_id: slide.clone(),
+        after_slide_id: None,
+    };
+    let delete = ProposalEdit::DeleteSlide {
+        slide_id: slide.clone(),
+    };
+    for (edits, kind, texts) in [
+        (vec![hide(&slide)], ProposalChangeKind::Content, ["", ""]),
+        (
+            vec![copy, hide("@copy")],
+            ProposalChangeKind::Inserted,
+            ["", "Spoken"],
+        ),
+        (
+            vec![hide(&slide), delete],
+            ProposalChangeKind::Deleted,
+            ["Spoken", ""],
+        ),
+    ] {
+        let changes = session.propose(request(edits)).unwrap().changes;
+        let change = changes.iter().find(|change| change.shape_id.is_none());
+        let change = change.unwrap();
+        assert_eq!(change.kind, Some(kind));
+        assert_eq!([&change.old_text, &change.new_text], texts);
+    }
+}
+
+#[test]
+fn a_transition_proposal_changes_one_slide_and_goes_stale_with_it() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 552).unwrap();
+    let before = session.snapshot().unwrap();
+    let slide = before.slides[0].id.as_str();
+    let edit = |transition: serde_json::Value| -> ProposalEdit {
+        serde_json::from_value(serde_json::json!({
+            "type": "setSlideTransition", "slideId": slide, "transition": transition,
+        }))
+        .unwrap()
+    };
+    let push = edit(serde_json::json!({"effect": {"type": "push"}, "durationMs": 800}));
+    let proposal = session.propose(request(vec![push.clone()])).unwrap();
+    assert_eq!(proposal.changes.len(), 1);
+    assert_eq!(proposal.changes[0].slide_id, slide);
+    assert_eq!(
+        session.proposal_slide_strip(&proposal.id).unwrap()[0].status,
+        pptx_edit::ProposalStripStatus::Changed
+    );
+    assert_eq!(session.snapshot().unwrap(), before);
+    let preview = session.preview_proposal(&proposal.id).unwrap();
+    session.accept_proposal(&proposal.id, false).unwrap();
+    let accepted = session.snapshot().unwrap();
+    assert_eq!(accepted, preview.snapshot);
+    assert_eq!(
+        accepted.slides[0].transition.as_ref().unwrap().duration_ms,
+        Some(800)
+    );
+
+    let removal = session
+        .propose(request(vec![edit(serde_json::Value::Null)]))
+        .unwrap();
+    session
+        .set_slide_transition(&EditCtx::local("person"), &[slide], None)
+        .unwrap();
+    assert_eq!(session.proposals().unwrap()[0].stale_targets, [slide]);
+    assert!(session.reject_proposal(&removal.id));
+    assert!(
+        serde_json::from_value::<ProposalEdit>(serde_json::json!({
+            "type": "setSlideTransition", "slideId": slide,
+        }))
+        .is_err()
+    );
+}
+
+#[test]
+fn a_transition_proposal_that_changes_nothing_leaves_the_slide_unchanged_in_the_review() {
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 553).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    let edit = |transition: serde_json::Value| -> ProposalEdit {
+        serde_json::from_value(serde_json::json!({
+            "type": "setSlideTransition", "slideId": slide, "transition": transition,
+        }))
+        .unwrap()
+    };
+    let fade = || edit(serde_json::json!({"effect": {"type": "fade"}}));
+    let none = || edit(serde_json::Value::Null);
+    for (edits, status) in [
+        (vec![none()], pptx_edit::ProposalStripStatus::Unchanged),
+        (
+            vec![fade(), none()],
+            pptx_edit::ProposalStripStatus::Unchanged,
+        ),
+        (vec![fade()], pptx_edit::ProposalStripStatus::Changed),
+    ] {
+        let proposal = session.propose(request(edits)).unwrap();
+        let strip = session.proposal_slide_strip(&proposal.id).unwrap();
+        assert_eq!(strip[0].status, status);
+        let accepted = session.accept_proposal(&proposal.id, false).unwrap();
+        let changes = status == pptx_edit::ProposalStripStatus::Changed;
+        assert_eq!(accepted.applied, changes);
+    }
+}
+
+#[test]
+fn a_preview_session_asks_for_this_release_where_its_edits_do() {
+    let version = |session: &DeckSession| {
+        let doc = yrs::Doc::new();
+        let update = yrs::Update::decode_v1(&session.encode_state_as_update_v1()).unwrap();
+        doc.transact_mut().apply_update(update).unwrap();
+        let meta = doc.get_or_insert_map("pptx:meta");
+        match meta.get(&doc.transact(), "schemaVersion") {
+            Some(yrs::Out::Any(yrs::Any::Number(version))) => version,
+            other => panic!("{other:?}"),
+        }
+    };
+    let session = DeckSession::open(SLIDE_PROPS_DECK, 554).unwrap();
+    let slide = session.snapshot().unwrap().slides[0].id.clone();
+    let rect = serde_json::json!({"x": 100_000, "y": 100_000, "width": 900_000, "height": 900_000});
+    let shape = |name: &str| {
+        serde_json::json!({"type": "addShape", "ref": name, "slideId": slide,
+            "draft": {"name": name, "geometry": "rect", "rect": rect, "fill": null}})
+    };
+    for (edits, asked) in [
+        (
+            serde_json::json!([{"type": "setSlideNotes", "slideId": slide, "text": "Notes"}]),
+            2.5,
+        ),
+        (
+            serde_json::json!([{"type": "setSlideTransition", "slideId": slide,
+                "transition": {"effect": {"type": "fade"}}}]),
+            2.6,
+        ),
+        (
+            serde_json::json!([{"type": "setSlideHidden", "slideId": slide, "hidden": true}]),
+            2.6,
+        ),
+        (
+            serde_json::json!([{"type": "addTable", "slideId": slide,
+                "draft": {"rect": rect, "rows": 1, "columns": 1}}]),
+            2.6,
+        ),
+        (
+            serde_json::json!([shape("one"), shape("two"),
+                {"type": "groupShapes", "slideId": slide, "shapeIds": ["@one", "@two"]}]),
+            2.6,
+        ),
+    ] {
+        let edits: Vec<ProposalEdit> = serde_json::from_value(edits).unwrap();
+        let proposal = session.propose(request(edits)).unwrap();
+        let preview = session.proposal_preview_session(&proposal.id).unwrap();
+        assert_eq!(version(&preview), asked, "{:?}", proposal.edits);
+        assert_eq!(version(&session), 2.5);
+        let shown = session.preview_proposal(&proposal.id).unwrap().snapshot;
+        assert_eq!(preview.snapshot().unwrap(), shown);
+        assert!(session.reject_proposal(&proposal.id));
     }
 }
 

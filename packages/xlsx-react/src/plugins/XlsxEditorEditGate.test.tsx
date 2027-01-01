@@ -107,14 +107,28 @@ afterAll(async () => {
   if (ownsDom && GlobalRegistrator.isRegistered) await GlobalRegistrator.unregister();
 });
 
-async function book({ protectedSheet = false, sparse = false } = {}): Promise<Uint8Array> {
+const RELATIONS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+/** What leads from the `vm` of a cell to the picture placed in it. */
+function pictureParts(zip: JSZip): void {
+  zip.file('xl/metadata.xml', '<metadata><metadataTypes><metadataType name="XLRICHVALUE"/></metadataTypes><futureMetadata name="XLRICHVALUE"><bk><extLst><ext><rvb i="0"/></ext></extLst></bk></futureMetadata><valueMetadata><bk><rc t="1" v="0"/></bk></valueMetadata></metadata>');
+  zip.file('xl/richData/rdrichvalue.xml', '<rvData><rv s="0"><v>0</v><v>5</v></rv></rvData>');
+  zip.file('xl/richData/rdrichvaluestructure.xml', '<rvStructures><s t="_localImage"><k n="_rvRel:LocalImageIdentifier" t="i"/><k n="CalcOrigin" t="i"/></s></rvStructures>');
+  zip.file('xl/richData/richValueRel.xml', `<richValueRels xmlns:r="${RELATIONS}"><rel r:id="rId1"/></richValueRels>`);
+  zip.file('xl/richData/_rels/richValueRel.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${RELATIONS}/image" Target="../media/image1.png"/></Relationships>`);
+  zip.file('xl/media/image1.png', PIXEL, { base64: true });
+}
+
+async function book({ protectedSheet = false, sparse = false, picture = false } = {}): Promise<Uint8Array> {
   const zip = new JSZip();
+  if (picture) pictureParts(zip);
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>');
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
   zip.file('xl/workbook.xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>');
   zip.file('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
   zip.file('xl/styles.xml', '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf applyProtection="1"><protection locked="0"/></xf></cellXfs></styleSheet>');
-  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sparse ? '<row r="1000000"><c r="A1000000"><v>9</v></c></row>' : '<row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c></row>'}</sheetData>${protectedSheet ? '<sheetProtection sheet="1"/>' : ''}</worksheet>`);
+  zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${sparse ? '<row r="1000000"><c r="A1000000"><v>9</v></c></row>' : '<row r="1"><c r="A1"><v>1</v></c><c r="B1" s="1"><v>2</v></c>' + (picture ? '<c r="D1" t="e" vm="1"><v>#VALUE!</v></c>' : '') + '</row>'}</sheetData>${protectedSheet ? '<sheetProtection sheet="1"/>' : ''}</worksheet>`);
   return zip.generateAsync({ type: 'uint8array' });
 }
 
@@ -174,6 +188,7 @@ interface Book {
   type(value: string): Promise<void>;
   settle(): Promise<void>;
   input(col: number): Promise<string>;
+  hasPicture(col: number): Promise<boolean>;
   saved(): Promise<unknown>;
   /** Re-renders with new definitions for the same plugin ids, keeping the open workbook. */
   replace(gates: Record<string, Gate>): Promise<void>;
@@ -183,6 +198,8 @@ interface Book {
   click?(col: number): Promise<void>;
   /** The worker session behind the peerless editor. */
   session?: WorkbookSession;
+  /** Cuts as the menu and a button of the host do; peerless editor only. */
+  cut?(): Promise<void>;
 }
 
 const A1 = ['A1', 'B1', 'C1', 'D1', 'E1'];
@@ -294,15 +311,17 @@ function mountClock() {
   };
 }
 
+const SHARED = { clientId: 7 };
+
 async function mountGated(
   editor: Editor, gates: Record<string, Gate>,
-  { protectedSheet = false, sparse = false, starting = 0, nameStall = false } = {}
+  { protectedSheet = false, sparse = false, picture = false, shared = false, starting = 0, nameStall = false, formulaLocale = undefined as string | undefined } = {}
 ): Promise<Book> {
   const clock = nameStall ? mountClock() : null;
   const errors: XlsxPluginError[] = [];
   const log: GateLog = { loaded: new Set<string>(), cleanups: [], contexts: {} };
   const plugins = Object.entries(gates).map(([key, gate]) => gatePlugin(gate.id ?? key, gate, log));
-  const file = await book({ protectedSheet, sparse });
+  const file = await book({ protectedSheet, sparse, picture });
   const onPluginError = (error: XlsxPluginError) => { errors.push(error); };
   const common = (view: ReturnType<typeof render>) => ({
     view, errors, log,
@@ -315,7 +334,7 @@ async function mountGated(
     let api: XlsxEditorApi | undefined;
     const onReady = (ready: XlsxEditorApi) => { api = ready; };
     const element = (next: XlsxPlugin[]) => <XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={file}
-      plugins={next} onPluginError={onPluginError} onReady={onReady} />;
+      {...{ formulaLocale }} collaboration={shared ? SHARED : undefined} plugins={next} onPluginError={onPluginError} onReady={onReady} />;
     const view = render(element(plugins));
     if (clock) {
       clock.lap('setup');
@@ -353,6 +372,7 @@ async function mountGated(
         });
       },
       input: async (col) => api!.handle.cell(0, 0, col).input,
+      hasPicture: async (col) => api!.handle.cell(0, 0, col).isPicture === true,
       saved: async () => {
         let result: unknown;
         await act(async () => { result = await api!.commands.execute('save', null); });
@@ -373,7 +393,7 @@ async function mountGated(
     (await session.call.cellInputs(0, `${String.fromCharCode(65 + col)}${row + 1}`)).cells[0][0].input;
   const ready = mock((_api: XlsxAsyncEditorApi) => {});
   const element = (next: XlsxPlugin[]) => <XlsxWorkerEditor backend="peerless" file={file} plugins={next}
-    onPluginError={onPluginError} onReady={ready} />;
+    formulaLocale={formulaLocale} onPluginError={onPluginError} onReady={ready} />;
   const view = render(element(plugins));
   if (clock) {
     clock.lap('setup');
@@ -429,7 +449,9 @@ async function mountGated(
       await pump();
     },
     input: workerInput,
+    hasPicture: async (col) => (await session.call.cellInputs(0, A1[col])).cells[0][0].isPicture === true,
     session,
+    cut: () => act(async () => { await api.commands.execute('cut', null); }),
     saved: async () => {
       let result: unknown;
       await act(async () => { result = await api.commands.execute('save', null); });
@@ -492,6 +514,34 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       await book.type('42');
       await waitFor(async () => expect(await book.input(0)).toBe('42'));
       if (editor === 'in-thread') await waitFor(() => expect(book.refusal()).toBeNull());
+    });
+
+    it('a plugin sees a formula as typed and writes its own in English', async () => {
+      const seen: string[] = [];
+      const book = await mountGated(editor, { rule: { beforeCellCommit: (commit) => {
+        seen.push(commit.input);
+        return commit.input === '=1,5' ? { action: 'replace', input: '=SUM(1,5)' } : { action: 'accept' };
+      } } }, { formulaLocale: 'nl' });
+      await book.select(0);
+      await book.type('=1,5');
+      await waitFor(async () => expect(await book.input(0)).toBe('=SUM(1,5)'));
+      await book.select(0);
+      await book.type('=SOM(1,5;2)');
+      await waitFor(async () => expect(await book.input(0)).toBe('=SUM(1.5,2)'));
+      expect(seen).toEqual(['=1,5', '=SOM(1,5;2)']);
+      expect(book.errors).toEqual([]);
+    });
+
+    it('writes a plugin formula that reads like the one shown in another language', async () => {
+      const book = await mountGated(editor, { rule: { beforeCellCommit: (commit) =>
+        commit.input === '=2' ? { action: 'replace', input: '=MAX(1,5)' } : { action: 'accept' } } }, { formulaLocale: 'nl' });
+      await book.select(0);
+      await book.type('=MAX(1,5)');
+      await waitFor(async () => expect(await book.input(0)).toBe('=MAX(1.5)'));
+      await book.select(0);
+      await book.type('=2');
+      await waitFor(async () => expect(await book.input(0)).toBe('=MAX(1,5)'));
+      expect(book.errors).toEqual([]);
     });
 
     it('a definition replaced with the same id and revision gates with its own hooks', async () => {
@@ -895,6 +945,47 @@ for (const editor of ['in-thread', 'peerless'] as const) {
       await waitFor(async () => expect(await book.input(1)).toBe(''));
       expect(await clipboard.text()).toBe('2');
       expect(commits).toEqual([{ ...cell(1), input: '', kind: 'clear', source: 'cut' }]);
+    });
+
+    // only the in-thread editor opens a shared workbook
+    for (const shared of editor === 'in-thread' ? [false, true] : [false]) it(`a cut of cells with a picture ${shared ? 'in a shared workbook ' : ''}leaves them, the clipboard and the selection, and one beside it clears`, async () => {
+      const clipboard = fakeClipboard('before');
+      const book = await mountGated(editor, {}, { picture: true, shared });
+      const keys = async () => { fireEvent.keyDown(book.surface, { key: 'x', ctrlKey: true }); };
+      const inputs = () => Promise.all([1, 3].map((col) => book.input(col)));
+      for (const cut of [keys, ...(book.cut ? [book.cut] : [])]) {
+        await book.select(1, 3);
+        await cut();
+        await book.settle();
+        await waitFor(() => expect(book.refusal()).toBe('Cells with pictures stay where they are.'));
+        expect(await inputs()).toEqual(['2', '#VALUE!']);
+        expect(await clipboard.text()).toBe('before');
+        if (book.session) {
+          expect(book.session.selection?.range).toMatchObject({ start: { row: 0, col: 1 }, end: { row: 0, col: 3 } });
+        }
+      }
+      await book.select(0, 1);
+      await keys();
+      await book.settle();
+      await waitFor(async () => expect(await book.input(1)).toBe(''));
+      expect(await clipboard.text()).toBe('1\t2');
+      expect(await book.input(3)).toBe('#VALUE!');
+    });
+
+    it('a picture copied over a range that begins with it stays, also where it is pasted over itself', async () => {
+      fakeClipboard();
+      const book = await mountGated(editor, {}, { picture: true });
+      await book.select(3);
+      fireEvent.keyDown(book.surface, { key: 'c', ctrlKey: true });
+      await book.settle();
+      await paste(book);
+      expect(await book.hasPicture(3)).toBe(true);
+      await book.select(3, 4);
+      await paste(book);
+      await waitFor(async () => expect(await book.input(4)).toBe('#VALUE!'));
+      expect(await book.hasPicture(3)).toBe(true);
+      expect(await book.hasPicture(4)).toBe(false);
+      expect(book.refusal()).toBeNull();
     });
 
     it('a paste while a gating plugin starts is refused, and pastes once it is ready', async () => {

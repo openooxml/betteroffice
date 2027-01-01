@@ -353,7 +353,14 @@
         "left": "Sol",
         "center": "Orta",
         "right": "Sağ"
-      }
+      },
+      "rowHeight": "Satır yüksekliği",
+      "heightRules": {
+        "atLeast": "En az",
+        "exact": "Tam"
+      },
+      "allowRowBreak": "Satırın sayfalar arasında bölünmesine izin ver",
+      "columnWidth": "Sütun genişliği"
     },
     "footnoteProperties": {
       "title": "Dipnot ve son not özellikleri",
@@ -599,10 +606,12 @@
     "failedToLoad": "Belge yüklenemedi",
     "failedToLoadDescription": "Dosya hasarlı olabilir veya bu düzenleyicinin henüz okuyamadığı bir şey kullanıyor olabilir.",
     "recoveryFailedDescription": "Düzenleyici durdu ve son değişikliklerinizi geri yükleyemedi. Dosyanın kendisi zarar görmedi.",
+    "changesNotRestored": "Düzenleyici yeniden başlatıldı. Son değişikliklerinizden bazıları geri yüklenemedi.",
     "failedToLoadDamaged": "Dosya hasarlı veya eksiksiz bir Word belgesi değil.",
     "failedToLoadUnsupported": "Bu belge, bu düzenleyicinin henüz okuyamadığı bir şey kullanıyor.",
     "editorUnavailable": "Düzenleyici yüklenemedi",
     "editorUnavailableDescription": "Bağlantınızı denetleyip sayfayı yeniden yükleyin.",
+    "browserTooOld": "Bu tarayıcı düzenleyici için çok eski.",
     "reloadPage": "Sayfayı yeniden yükle",
     "unableToParse": "Belge ayrıştırılamadı",
     "somethingWentWrong": "Bir şeyler ters gitti",
@@ -634,6 +643,8 @@
     "deleteRow": "Satırı sil",
     "deleteColumn": "Sütunu sil",
     "deleteTable": "Tabloyu sil",
+    "selectRow": "Satırı seç",
+    "selectColumn": "Sütunu seç",
     "selectTable": "Tablonun tamamını seç",
     "mergeCells": "Hücreleri birleştir",
     "splitCell": "Hücreleri Böl",
@@ -654,6 +665,8 @@
       "bottom": "Alt kenarlık",
       "left": "Sol kenarlık",
       "right": "Sağ kenarlık",
+      "diagonalDown": "Aşağı çapraz kenarlık",
+      "diagonalUp": "Yukarı çapraz kenarlık",
       "styleAriaLabel": "Kenarlık stili",
       "tooltip": "Kenarlıklar"
     },
@@ -685,6 +698,7 @@
     "toggleNoWrap": "Sarmamayı aç/kapa",
     "height": "Yükseklik",
     "toggleHeaderRow": "Başlık satırını aç/kapa",
+    "distributeRows": "Satırları eşit dağıt",
     "distributeColumns": "Sütunları eşit dağıt",
     "autoFit": "İçeriğe otomatik sığdır",
     "tableProperties": "Tablo özellikleri...",
@@ -729,6 +743,12 @@
     "resolvedComment": "Çözülen yorum",
     "comment": "Yorum"
   },
+  "connection": {
+    "ended": "Bağlantınız kesildi.",
+    "notShared": "Bundan sonra yazdıklarınızı diğer kullanıcılar göremez.",
+    "saveCopy": "Önce bir kopyasını kaydedin.",
+    "connectAgain": "Yeniden bağlan"
+  },
   "editor": {
     "toggleCommentsSidebar": "Yorum kenar çubuğunu aç/kapa",
     "showDocumentOutline": "Belge ana hattını göster",
@@ -742,9 +762,11 @@
     "linkRemoved": "Bağlantı kaldırıldı",
     "linkCopied": "Bağlantı panoya kopyalandı",
     "pasteFailed": "Yapıştırma tamamlanamadı. Hiçbir şey değiştirilmedi.",
+    "tableChangeFailed": "Tablo değişikliği tamamlanamadı. Hiçbir şey değiştirilmedi.",
     "cutRefused": "Seçim, kesilemeyen nesneler içeriyor. Hiçbir şey değiştirilmedi.",
     "failedToSave": "Belge kaydedilemedi. Değişiklikleriniz hâlâ burada.",
     "documentInput": "Belge girişi",
+    "leaveDocument": "Odağı belgenin dışına taşımak için Esc tuşuna basıp bırak, ardından Tab tuşuna, geri gitmek için Shift ve Tab tuşlarına aynı anda bas.",
     "documentPreview": "Belge önizlemesi",
     "closeNote": "Notu kapat",
     "recoverableText": "Kurtarılabilir belge metni",
@@ -830,6 +852,8 @@
     "removeRepeatingItem": "Öğeyi kaldır"
   },
   "commands": {
+    "insertFootnote": "Dipnot ekle",
+    "deleteFootnote": "Dipnotu kaldır",
     "paragraphStyle": "Paragraf stili",
     "fontFamily": "Yazı Tipi",
     "imageWrap": "Metin Kaydırma",

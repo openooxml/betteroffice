@@ -196,6 +196,8 @@ export function TableMoreDropdown({
           <div style={separatorStyles} role="separator" />
 
           {/* Select */}
+          {menuItem('selectRow', 'table_rows', t('table.selectRow'), 'selectRow')}
+          {menuItem('selectColumn', 'view_column', t('table.selectColumn'), 'selectColumn')}
           {menuItem('selectTable', 'select_all', t('table.selectTable'), 'selectTable')}
 
           <div style={separatorStyles} role="separator" />
@@ -317,6 +319,9 @@ export function TableMoreDropdown({
           {/* Other options */}
           {menuItem('headerRow', 'table_rows', t('tableAdvanced.toggleHeaderRow'), {
             type: 'toggleHeaderRow',
+          })}
+          {menuItem('distributeRows', 'table_rows', t('tableAdvanced.distributeRows'), {
+            type: 'distributeRows',
           })}
           {menuItem('distribute', 'view_column', t('tableAdvanced.distributeColumns'), {
             type: 'distributeColumns',

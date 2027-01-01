@@ -15,12 +15,15 @@ import type {
   ValidationSuccess,
 } from '../../../shared/host-contracts/edits';
 import type {
-  ParagraphAlignment,
+  ParagraphAlignment, ParagraphBullet,
   ShapeFill,
   ShapeOutline,
   ShapeRect,
   ShapeStroke,
+  SlideSize,
   SlideSnapshot,
+  TableDraft,
+  SlideTransition,
   TextStylePatch,
 } from './types';
 
@@ -92,6 +95,13 @@ export type PptxEditStep =
       alignment: ParagraphAlignment | null;
       expect?: PptxTextGuard;
     }
+  | {
+      op: 'setParagraphBullet';
+      target: PptxTextTarget;
+      /** `null` restores the inherited bullet. */
+      bullet: ParagraphBullet | null;
+      expect?: PptxTextGuard;
+    }
   | { op: 'setSlideNotes'; target: PptxSlideTarget; text: string; expect?: PptxTextGuard }
   | {
       op: 'setSlideBackground';
@@ -101,8 +111,16 @@ export type PptxEditStep =
       /** The effective background, as `snapshot()` reports it. */
       expect?: { background: ShapeFill | null };
     }
+  /** Changes the size of every slide, in EMU; shapes keep their position and size. */
+  | { op: 'setSlideSize'; size: SlideSize }
+  /** Leaves the slide out of the slide show, or puts it back in. */
+  | { op: 'setSlideHidden'; target: PptxSlideTarget; hidden: boolean }
+  /** `null` removes the slide's transition. */
+  | { op: 'setSlideTransition'; target: PptxSlideTarget; transition: SlideTransition | null }
   | { op: 'setShapeRect'; target: PptxShapeTarget; rect: ShapeRect; expect?: { rect: ShapeRect } }
   | { op: 'setShapeAdjust'; target: PptxShapeTarget; adjustments: Record<string, number> }
+  /** Adds a table on top of the slide's shapes; its receipt targets the new shape. */
+  | { op: 'addTable'; target: PptxSlideTarget; draft: TableDraft }
   /** Clockwise degrees around the shape's center. */
   | { op: 'setShapeRotation'; target: PptxShapeTarget; degrees: number }
   | {
@@ -119,7 +137,11 @@ export type PptxEditStep =
       stroke: ShapeStroke;
       /** The authored outline, as `snapshot()` reports it. */
       expect?: { outline: ShapeOutline | null };
-    };
+    }
+  /** Groups two or more of the slide's shapes; its receipt targets the new group. */
+  | { op: 'groupShapes'; target: PptxSlideTarget; shapeIds: string[] }
+  /** Puts a group's shapes back on the slide, where the group drew them. */
+  | { op: 'ungroupShapes'; target: PptxShapeTarget };
 
 export interface PptxEditRequest {
   /** The version the targets were read at; a changed deck refuses with `stale-version`. */
@@ -147,7 +169,8 @@ export type PptxEditTarget =
   | PptxTextTarget
   | ({ kind: 'story' } & PptxStoryTarget)
   | ({ kind: 'shape' } & PptxShapeTarget)
-  | ({ kind: 'slide' } & PptxSlideTarget);
+  | ({ kind: 'slide' } & PptxSlideTarget)
+  | { kind: 'deck' };
 
 export type PptxEditFailure = OperationFailure<PptxEditFailureCode, PptxEditTarget>;
 

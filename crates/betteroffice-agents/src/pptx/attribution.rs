@@ -1,10 +1,15 @@
+use std::collections::HashSet;
+
 use betteroffice_pptx::{
-    CommentSnapshot, DeckSnapshot, ProposalChange as Change, ProposalChangeKind as Kind,
-    ShapeSnapshot,
+    CommentFlavor, CommentSnapshot, DeckSnapshot, ProposalChange as Change,
+    ProposalChangeKind as Kind, ShapeSnapshot,
 };
+use docx_parse::xml::{ParseBudget, ParseLimits, XmlElement, parse_xml};
+use pptx_parse::{PptxPackage, relationship_types};
 
 use super::PptxAgentPresentation;
 use super::compare::rect;
+use crate::attribution::{changed, cut};
 use crate::proposals::AcceptResult;
 use crate::{DocumentToolError, Result};
 
@@ -17,20 +22,57 @@ impl PptxAgentPresentation {
         let date = docx_edit::compare::normalize_date(date)
             .map_err(|message| DocumentToolError::new("INVALID_ARGUMENT", message))?;
         let author = self.proposals.get(id)?.value.author.clone();
+        let initials = self.initials(&author, "")?;
         self.accept_by(id, |deck, engine| {
             let before = deck.snapshot()?;
             deck.accept_proposal_commented(engine, |changes, after| {
-                comments(changes, (&before, after), &author, &date)
+                comments(changes, (&before, after), (&author, &initials), &date)
             })?;
             Ok(())
         })
+    }
+
+    /// The initials for a comment of `author` in the thread that `first` starts, or in a new one.
+    /// A deck knows its authors by name and initials: they are those the author has in the thread,
+    /// else in the deck, else made from the name, but never those of an account with that name.
+    pub(super) fn initials(&self, author: &str, first: &str) -> Result<String> {
+        let comments = self.presentation.comments()?;
+        let package = self.presentation.package();
+        let (listed, older) = (&package.comment_authors, older_accounts(package));
+        let account = |initials: &str| {
+            listed.iter().any(|one| {
+                (&*one.name, &*one.initials) == (author, initials)
+                    && (is_account(one.provider_id.as_deref())
+                        || older.as_ref().is_none_or(|ids| ids.contains(&one.id)))
+            })
+        };
+        let own = comments.iter().filter(|one| one.author == author);
+        let in_thread = own
+            .clone()
+            .filter(|one| one.id == first || one.parent_id.as_deref() == Some(first));
+        let found = (in_thread.map(|one| &one.initials))
+            .chain(
+                listed
+                    .iter()
+                    .filter(|one| one.name == author)
+                    .map(|one| &one.initials),
+            )
+            .chain(own.map(|one| &one.initials))
+            .find(|initials| !account(initials));
+        if let Some(found) = found {
+            return Ok(found.clone());
+        }
+        let name = made(author);
+        let numbered = (2..).map(|number| format!("{name}{number}"));
+        let mut free = std::iter::once(name.clone()).chain(numbered);
+        Ok(free.find(|initials| !account(initials)).unwrap_or_default())
     }
 }
 
 fn comments(
     changes: &[Change],
     (before, after): (&DeckSnapshot, &DeckSnapshot),
-    author: &str,
+    (author, initials): (&str, &str),
     date: &str,
 ) -> Vec<CommentSnapshot> {
     let comments = changes.iter().filter_map(|change| {
@@ -49,7 +91,7 @@ fn comments(
             id: String::new(),
             slide_id: change.slide_id.clone(),
             author: author.to_owned(),
-            initials: initials(author),
+            initials: initials.to_owned(),
             text: text(change)?,
             created: Some(date.to_owned()),
             x_emu: place.map_or(0, |place| place.x),
@@ -65,7 +107,44 @@ fn holds(shape: &ShapeSnapshot, id: &str) -> bool {
     shape.id == id || shape.children.iter().any(|child| holds(child, id))
 }
 
-fn initials(author: &str) -> String {
+fn is_account(provider: Option<&str>) -> bool {
+    !matches!(provider.unwrap_or_default(), "" | "None")
+}
+
+/// The IDs of the authors with an account in the list of an older deck, which has it in an
+/// extension. `None` if the list cannot be read, and any of them may have one.
+fn older_accounts(package: &PptxPackage) -> Option<HashSet<String>> {
+    if package.comment_flavor != Some(CommentFlavor::Legacy) {
+        return Some(HashSet::new());
+    }
+    let relationships = package.relationships.get(&package.presentation.part_path)?;
+    let list = relationships
+        .iter()
+        .find(|one| one.is_type(relationship_types::COMMENT_AUTHORS))?;
+    let path = list.resolved_target.as_deref()?;
+    let limits = ParseLimits::default();
+    let parsed = parse_xml(
+        package.part_bytes(path)?,
+        path,
+        &mut ParseBudget::new(&limits),
+    );
+    let parsed = parsed.ok()?;
+    let authors = parsed.root()?.children_by_local_name("cmAuthor");
+    let accounts = authors.filter(|author| has_account(author));
+    Some(
+        accounts
+            .filter_map(|author| author.attribute(None, "id").map(str::to_owned))
+            .collect(),
+    )
+}
+
+fn has_account(element: &XmlElement) -> bool {
+    let own = element.local_name() == "presenceInfo";
+    own && is_account(element.attribute(None, "providerId"))
+        || element.child_elements().any(has_account)
+}
+
+fn made(author: &str) -> String {
     let words = author.split(|c: char| !c.is_alphanumeric());
     let first = words.filter_map(|word| word.chars().next()).take(3);
     first.flat_map(char::to_uppercase).collect()
@@ -87,18 +166,7 @@ fn text(change: &Change) -> Option<String> {
         parts.push(format!("Moved {name}"));
     }
     if change.old_text != change.new_text {
-        let (old, new) = (&change.old_text, &change.new_text);
-        let prefix = old
-            .chars()
-            .zip(new.chars())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let length = old.chars().count().max(new.chars().count());
-        let start = prefix
-            .saturating_sub(QUOTE / 2)
-            .min(length.saturating_sub(QUOTE));
-        let (old, new) = (cut(old, start), cut(new, start));
-        parts.push(format!("Changed \"{old}\" to \"{new}\""));
+        parts.push(changed(&change.old_text, &change.new_text));
     }
     if let (Some(old), Some(new)) = (&change.before, &change.after) {
         let (from, to) = (rect(old), rect(new));
@@ -113,19 +181,4 @@ fn text(change: &Change) -> Option<String> {
         parts.push(format!("Changed {name}"));
     }
     (!parts.is_empty()).then(|| parts.join("; "))
-}
-
-const QUOTE: usize = 120;
-
-fn cut(text: &str, start: usize) -> String {
-    let mut chars = text.chars().skip(start);
-    let mut short = String::new();
-    if start > 0 {
-        short.push('…');
-    }
-    short.extend(chars.by_ref().take(QUOTE));
-    if chars.next().is_some() {
-        short.push('…');
-    }
-    short
 }

@@ -353,7 +353,14 @@
         "left": "Sinistra",
         "center": "Al centro",
         "right": "Destra"
-      }
+      },
+      "rowHeight": "Altezza riga",
+      "heightRules": {
+        "atLeast": "Almeno",
+        "exact": "Esatta"
+      },
+      "allowRowBreak": "Consenti la divisione della riga tra le pagine",
+      "columnWidth": "Larghezza colonna"
     },
     "footnoteProperties": {
       "title": "Proprietà note a piè di pagina e di chiusura",
@@ -599,10 +606,12 @@
     "failedToLoad": "Impossibile aprire questo documento",
     "failedToLoadDescription": "Il file potrebbe essere danneggiato o usa qualcosa che questo editor non è ancora in grado di leggere.",
     "recoveryFailedDescription": "L’editor si è arrestato e non è riuscito a recuperare le ultime modifiche. Il file è integro.",
+    "changesNotRestored": "L’editor si è riavviato. Non è stato possibile recuperare alcune delle ultime modifiche.",
     "failedToLoadDamaged": "Il file è danneggiato o non è un documento Word completo.",
     "failedToLoadUnsupported": "Questo documento usa qualcosa che questo editor non sa ancora leggere.",
     "editorUnavailable": "Impossibile caricare l'editor",
     "editorUnavailableDescription": "Controlla la connessione, quindi ricarica la pagina.",
+    "browserTooOld": "Questo browser è troppo vecchio per l'editor.",
     "reloadPage": "Ricarica pagina",
     "unableToParse": "Impossibile analizzare il documento",
     "somethingWentWrong": "Si è verificato un errore",
@@ -634,6 +643,8 @@
     "deleteRow": "Elimina riga",
     "deleteColumn": "Elimina colonna",
     "deleteTable": "Elimina tabella",
+    "selectRow": "Seleziona riga",
+    "selectColumn": "Seleziona colonna",
     "selectTable": "Seleziona l'intera tabella",
     "mergeCells": "Unisci celle",
     "splitCell": "Dividi celle",
@@ -654,6 +665,8 @@
       "bottom": "Bordo inferiore",
       "left": "Bordo sinistro",
       "right": "Bordo destro",
+      "diagonalDown": "Bordo diagonale discendente",
+      "diagonalUp": "Bordo diagonale ascendente",
       "styleAriaLabel": "Stile bordo",
       "tooltip": "Bordi"
     },
@@ -685,6 +698,7 @@
     "toggleNoWrap": "Attiva/disattiva testo non a capo",
     "height": "Altezza",
     "toggleHeaderRow": "Attiva/disattiva riga di intestazione",
+    "distributeRows": "Distribuisci righe uniformemente",
     "distributeColumns": "Distribuisci colonne uniformemente",
     "autoFit": "Adatta al contenuto",
     "tableProperties": "Proprietà tabella...",
@@ -729,6 +743,12 @@
     "resolvedComment": "Commento risolto",
     "comment": "Commento"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "toggleCommentsSidebar": "Attiva/disattiva barra laterale dei commenti",
     "showDocumentOutline": "Mostra struttura del documento",
@@ -742,9 +762,11 @@
     "linkRemoved": "Collegamento rimosso",
     "linkCopied": "Collegamento copiato negli Appunti",
     "pasteFailed": "Impossibile completare l’operazione Incolla. Non è stato modificato nulla.",
+    "tableChangeFailed": "Impossibile completare la modifica della tabella. Non è stato modificato nulla.",
     "cutRefused": "La selezione contiene oggetti che non possono essere tagliati. Non è stato modificato nulla.",
     "failedToSave": "Impossibile salvare il documento. Le modifiche sono ancora qui.",
     "documentInput": "Immissione documento",
+    "leaveDocument": "Per spostare lo stato attivo fuori dal documento, premi e rilascia Esc, poi premi Tab, o Maiuscole e Tab insieme per tornare indietro.",
     "documentPreview": "Anteprima documento",
     "closeNote": "Chiudi nota",
     "recoverableText": "Testo del documento recuperabile",
@@ -830,6 +852,8 @@
     "removeRepeatingItem": "Rimuovi elemento"
   },
   "commands": {
+    "insertFootnote": "Inserisci nota a piè di pagina",
+    "deleteFootnote": "Rimuovi nota a piè di pagina",
     "paragraphStyle": "Stile paragrafo",
     "fontFamily": "Carattere",
     "imageWrap": "Testo a capo",

@@ -10,7 +10,6 @@ use crate::{CellAddress, ProposedCellChange, RecalculatedCell};
 #[derive(Clone)]
 pub struct WorkbookState {
     recovery: Arc<Vec<u8>>,
-    invalidated_text_sources: Option<BTreeSet<(usize, u32, u32)>>,
     last_calculation: CalculationResult,
     calculated_now: Option<f64>,
 }
@@ -29,7 +28,6 @@ impl Workbook {
     pub fn state(&self) -> Result<WorkbookState> {
         Ok(WorkbookState {
             recovery: Arc::new(self.recovery_checkpoint_with_history(0, None, true)?),
-            invalidated_text_sources: self.invalidated_text_sources.clone(),
             last_calculation: self.last_calculation.clone(),
             calculated_now: self.calculated_now,
         })
@@ -43,7 +41,6 @@ impl Workbook {
     pub fn replace_state(&mut self, state: &WorkbookState) -> Result<()> {
         let (mut next, ..) =
             Self::restore_recovery(&state.recovery, Some(&state.last_calculation))?;
-        next.invalidated_text_sources = state.invalidated_text_sources.clone();
         next.calculated_now = state.calculated_now;
         next.version_nonce = batch::mint_nonce();
         let used = self.proposals.id_counter();
@@ -73,8 +70,8 @@ impl Workbook {
     pub fn cells_changed_since(&self, state: &WorkbookState) -> Result<SheetsSince> {
         let (earlier, ..) = Self::restore_recovery(&state.recovery, Some(&state.last_calculation))?;
         let places = self.places_in(&earlier);
-        let old_names = DefinedFunctionNames::new(&earlier.model.defined_names);
-        let new_names = DefinedFunctionNames::new(&self.model.defined_names);
+        let old_names = DefinedFunctionNames::for_locale(&earlier.model.defined_names, None);
+        let new_names = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         let blank = Sheet::default();
         let (mut written, mut recalculated) = (Vec::new(), Vec::new());
         for (index, (&place, new)) in places.iter().zip(&self.model.sheets).enumerate() {

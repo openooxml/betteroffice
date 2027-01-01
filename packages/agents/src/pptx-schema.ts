@@ -85,6 +85,19 @@ const proposalBackground = z.object({
   }).strict().optional(),
 }).strict();
 
+const milliseconds = z.number().int().nonnegative().max(4294967295);
+const proposalTransition = z.object({
+  effect: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('none') }).strict(),
+    z.object({ type: z.enum(['cut', 'fade']), throughBlack: z.boolean().optional() }).strict(),
+    z.object({ type: z.enum(['push', 'wipe']), direction: z.enum(['left', 'up', 'right', 'down']).optional() }).strict(),
+    z.object({ type: z.literal('split'), orientation: z.enum(['horizontal', 'vertical']).optional(), motion: z.enum(['in', 'out']).optional() }).strict(),
+  ]),
+  speed: z.enum(['slow', 'medium', 'fast']).optional(), durationMs: milliseconds.optional(),
+  advanceOnClick: z.boolean().optional().describe('Defaults to true.'),
+  advanceAfterMs: milliseconds.optional().describe('Moves on by itself after this time on the slide.'),
+}).strict();
+
 export const pptxProposalSlideEditSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('insertSlide'), ref: id.optional(), afterSlideId: id.nullable(), layoutPartPath: id.optional() }).strict(),
   z.object({ type: z.literal('duplicateSlide'), ref: id.optional(), slideId: id, afterSlideId: id.nullable().optional() }).strict(),
@@ -95,6 +108,12 @@ export const pptxProposalSlideEditSchema = z.discriminatedUnion('type', [
   }).strict(),
   z.object({ type: z.literal('setSlideBackground'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
     background: proposalBackground.nullable().describe('Solid or gradient fill with RGB hex without # or theme colors. Null removes the slide background and inherits from the layout or master.'),
+  }).strict(),
+  z.object({ type: z.literal('setSlideHidden'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
+    hidden: z.boolean().describe('True leaves the slide out of the slide show; false shows it again.'),
+  }).strict(),
+  z.object({ type: z.literal('setSlideTransition'), slideId: id.describe('Slide ID or @ref of a slide created earlier in this proposal.'),
+    transition: proposalTransition.nullable().describe('How the slide appears in a slide show. Null removes the transition.'),
   }).strict(),
 ]);
 export type PptxProposalSlideEdit = z.infer<typeof pptxProposalSlideEditSchema>;
@@ -108,7 +127,13 @@ export const pptxProposalShapeEditSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('addTextBox'), ref: proposalRef, slideId: id, draft: z.object({ name: id, rect: proposalRect, text, style: pptxRunStyleSchema }).strict() }).strict(),
   z.object({ type: z.literal('addShape'), ref: proposalRef, slideId: id, draft: z.object({ name: id, rect: proposalRect, geometry: id, fill: color.nullable().optional() }).strict() }).strict(),
   z.object({ type: z.literal('addPicture'), ref: proposalRef, slideId: id, draft: z.object({ name: id, rect: proposalRect, contentType: z.enum(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/bmp', 'image/tiff', 'image/webp', 'image/svg+xml']), mediaBase64: z.string().min(4).max(4 * Math.ceil(8 * 1024 * 1024 / 3)) }).strict() }).strict(),
+  z.object({ type: z.literal('addTable'), ref: proposalRef, slideId: id, draft: z.object({
+    name: id.optional(), rect: proposalRect, rows: z.number().int().min(1).max(75), columns: z.number().int().min(1).max(75),
+    cells: z.array(z.array(text)).optional().describe('Cell texts row by row, one line each; missing cells stay empty.'),
+  }).strict() }).strict(),
   z.object({ type: z.literal('removeShape'), slideId: id, shapeId: id }).strict(),
+  z.object({ type: z.literal('groupShapes'), ref: proposalRef, slideId: id, shapeIds: z.array(id).min(2) }).strict(),
+  z.object({ type: z.literal('ungroupShapes'), slideId: id, shapeId: id }).strict(),
   z.object({ type: z.literal('reorderShape'), slideId: id, shapeId: id, to: z.enum(['front', 'back', 'forward', 'backward']) }).strict(),
   z.object({ type: z.literal('insertTableRow'), slideId: id, shapeId: id,
     index: z.number().int().nonnegative().max(4294967295), position: z.enum(['before', 'after']), cells: z.array(text).optional(),
@@ -119,12 +144,26 @@ export const pptxProposalShapeEditSchema = z.discriminatedUnion('type', [
   }).strict(),
   z.object({ type: z.literal('deleteTableColumn'), slideId: id, shapeId: id, index: z.number().int().nonnegative().max(4294967295) }).strict(),
 ]);
+const pptxParagraphBulletSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('none') }).strict(),
+  z.object({ type: z.literal('character'), value: z.string().min(1).max(8) }).strict(),
+  z.object({
+    type: z.literal('autoNumber'),
+    scheme: z.enum([
+      'alphaLcParenBoth', 'alphaUcParenBoth', 'alphaLcParenR', 'alphaUcParenR', 'alphaLcPeriod', 'alphaUcPeriod',
+      'arabicParenBoth', 'arabicParenR', 'arabicPeriod', 'arabicPlain',
+      'romanLcParenBoth', 'romanUcParenBoth', 'romanLcParenR', 'romanUcParenR', 'romanLcPeriod', 'romanUcPeriod',
+    ]),
+    startAt: z.number().int().min(1).max(32767).optional(),
+  }).strict(),
+]);
 export const pptxProposalEditSchema = z.discriminatedUnion('type', [
   ...pptxProposalSlideEditSchema.options,
   ...pptxProposalShapeEditSchema.options,
   z.object({ type: z.literal('replaceText'), storyId: proposalStory, start: z.number().int().nonnegative(), end: z.number().int().nonnegative(), text, style: pptxRunStyleSchema.nullable().optional() }).strict(),
   z.object({ type: z.literal('formatText'), storyId: proposalStory, start: z.number().int().nonnegative(), end: z.number().int().nonnegative(), patch: pptxRunStyleSchema }).strict(),
   z.object({ type: z.literal('setParagraphAlignment'), storyId: proposalStory, start: z.number().int().nonnegative(), end: z.number().int().nonnegative(), alignment: z.enum(['l', 'ctr', 'r', 'just', 'justLow', 'dist', 'thaiDist']).nullable() }).strict(),
+  z.object({ type: z.literal('setParagraphBullet'), storyId: proposalStory, start: z.number().int().nonnegative(), end: z.number().int().nonnegative(), bullet: pptxParagraphBulletSchema.nullable() }).strict(),
   z.object({ type: z.literal('setStoryParagraphs'), storyId: proposalStory, paragraphs: z.array(z.object({
     alignment: z.enum(['l', 'ctr', 'r', 'just', 'justLow', 'dist', 'thaiDist']).nullable().optional(),
     bullet: z.boolean().optional().describe('true adds a bullet, false removes it; omitted preserves the existing bullet.'),

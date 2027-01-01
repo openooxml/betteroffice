@@ -775,4 +775,62 @@ describe('saving table row header and cant-split flags', () => {
       session.destroy();
     }
   });
+
+  it('saves and reopens turned cell text', async () => {
+    const rows = [row('', 'Turned'), row('', 'Untouched')];
+    const at = { story: 'body', tableIndex: 0, row: 0, column: 0 };
+    const session = await opened(docx(flagTable(rows) + paragraph('Tail')));
+    let bytes: Uint8Array;
+    try {
+      session.setCellTextFormat({ anchor: at, head: at }, { textDirection: 'btLr' });
+      bytes = (await saveYrsDocx(session, { updateModifiedDate: false })).bytes;
+      const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+      const savedRows = xml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g)!;
+      expect(savedRows[0]).toContain('<w:textDirection w:val="btLr"/>');
+      expect(savedRows[1]).toBe(rows[1]);
+    } finally {
+      session.destroy();
+    }
+    const reopened = await opened(bytes);
+    try {
+      reopened.setCellTextFormat({ anchor: at, head: at }, { textDirection: null });
+      const cleared = await saveYrsDocx(reopened, { updateModifiedDate: false });
+      expect(new TextDecoder().decode(unzipContainer(cleared.bytes)['word/document.xml'])).not.toContain('w:textDirection');
+    } finally {
+      reopened.destroy();
+    }
+  });
+
+  it('saves and reopens the rows set to repeat', async () => {
+    const rows = [
+      row('', 'First'),
+      row('<w:trPr><w:cantSplit/></w:trPr>', 'Second'),
+      row('<w:trPr><w:tblHeader/></w:trPr>', 'Third'),
+      row('', 'Untouched'),
+    ];
+    const session = await opened(docx(flagTable(rows) + paragraph('Tail')));
+    const table = { story: 'body', tableIndex: 0 };
+    let bytes: Uint8Array;
+    try {
+      session.setTableHeaderRows(table, 2);
+      bytes = (await saveYrsDocx(session, { updateModifiedDate: false })).bytes;
+      const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+      const savedRows = xml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g)!;
+      expect(savedRows[0]).toContain('<w:trPr><w:tblHeader/></w:trPr>');
+      expect(savedRows[1]).toContain('<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>');
+      expect(savedRows[2]).not.toContain('w:tblHeader');
+      expect(savedRows[3]).toBe(rows[3]);
+    } finally {
+      session.destroy();
+    }
+    const reopened = await opened(bytes);
+    try {
+      expect((await savedFlags(bytes)).map(([header]) => header)).toEqual([true, true, undefined, undefined]);
+      reopened.setTableHeaderRows(table, 0);
+      const cleared = await saveYrsDocx(reopened, { updateModifiedDate: false });
+      expect((await savedFlags(cleared.bytes)).some(([header]) => header)).toBe(false);
+    } finally {
+      reopened.destroy();
+    }
+  });
 });

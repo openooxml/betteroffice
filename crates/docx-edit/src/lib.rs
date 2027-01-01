@@ -72,6 +72,16 @@ use yrs::{
 
 use crate::sticky_positions::{sticky_index, sticky_offset};
 
+/// Stands in for the method of [`Doc`] with this name, which only this workspace's version of yrs
+/// has: the type's own method is taken where there is one. With the registry's version the
+/// formatting behind removed text is cleaned up and written back, as [`ops::remove_units`] does.
+#[allow(dead_code)]
+trait KeepFormattingBeforeTypes {
+    fn keep_formatting_before_types(&self, _keep: bool) {}
+}
+
+impl KeepFormattingBeforeTypes for Doc {}
+
 mod batch;
 mod checkpoint;
 mod comment_references;
@@ -102,7 +112,6 @@ mod paragraph_facts;
 mod resident_font;
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
 mod resident_geometry;
-mod sort;
 mod style_languages;
 pub use resident_font::{ResidentFontError, decode_resident_font};
 mod op;
@@ -158,7 +167,7 @@ pub use batch::{
 };
 pub use canonical::{CanonicalItem, checksum, project_story, story_checksum, to_canonical_bytes};
 pub use ctx::{EditCtx, EditOrigin, SuggestCtx};
-pub use engine::{EngineSession, EngineStats, RegionLayoutProgress};
+pub use engine::{EngineSession, EngineStats, LaidOutTable, RegionLayoutProgress};
 pub use format::{
     ColorPatch, FontFamilyPatch, FormatPolicy, HYPERLINK, InlineFormatDelta, KeptReason,
     KeptUnchanged, LanguagePatch, Patch, SimpleFormat, StrikePatch, UnderlinePatch,
@@ -185,7 +194,8 @@ pub use ops::paragraph::{
 };
 pub use ops::resolve::ChangeTarget;
 pub use ops::table::{
-    CellLoc, FragmentCaret, TableFragmentReceipt, TableLocator, TableRange, TableReceipt,
+    CellLoc, FragmentCaret, RowFormat, RowHeight, TableFragmentReceipt, TableLocator, TableRange,
+    TableReceipt,
 };
 pub use ops::text::RichRun;
 pub use peer_bootstrap::{PeerBootstrap, PeerBootstrapSource, PeerMetadataError};
@@ -203,6 +213,7 @@ pub use seed::{
 // Used by betteroffice-docx; not part of the stable API.
 #[doc(hidden)]
 pub use checkpoint::SessionCheckpoint;
+use docx_parse::sort;
 #[doc(hidden)]
 pub use seed::{seed_from_docx_with_generation_and_limits, seed_from_parsed_docx};
 use segments::{ParagraphIndex, SegmentIndex, build_indexes};
@@ -1055,10 +1066,15 @@ pub struct EditingDoc {
     seeded_epoch: AtomicU64,
     shape_styles: Mutex<shape_styles::ResolverCache>,
     metadata: Mutex<Option<Arc<seed::SourceMetadata>>>,
+    /// The retained source while what it noted at opening holds here: one person has the document
+    /// open, and nothing was merged into it since.
+    own_layout: RefCell<Option<Arc<seed::SourceMetadata>>>,
     segment_indexes: Mutex<EpochCache<SegmentIndex>>,
     paragraph_indexes: Mutex<EpochCache<ParagraphIndex>>,
     work_counts: WorkCounts,
     save_story_states: Arc<Mutex<identity::StoryStateCache>>,
+    /// The `hf:` stories the document held when a peer filled it; unset for its opener.
+    headers_when_filled: Mutex<Option<BTreeSet<String>>>,
     provenance: Arc<Mutex<provenance::Provenance>>,
     /// A save seed state prime in progress; see [`EditingDoc::prime_save_seed_states_slice`].
     prime_progress: Mutex<Option<identity::PrimeProgress>>,
@@ -1198,11 +1214,13 @@ impl EditingDoc {
             version_nonce: AtomicU64::new(batch::mint_nonce(client_id, 0)),
             seeded_epoch: AtomicU64::new(u64::MAX),
             metadata: Mutex::new(None),
+            own_layout: RefCell::default(),
             shape_styles: Mutex::default(),
             segment_indexes: Mutex::default(),
             paragraph_indexes: Mutex::default(),
             work_counts: WorkCounts::default(),
             save_story_states,
+            headers_when_filled: Mutex::new(None),
             provenance: Arc::default(),
             prime_progress: Mutex::new(None),
             prime_last_slice_cost: AtomicU64::new(0),
@@ -1335,15 +1353,45 @@ impl EditingDoc {
     /// Retains the opened package's style and structure context and rotates the version.
     pub(crate) fn install_source(&self, source: seed::SourceMetadata, entropy: u64) {
         let mut projection = self.projection.lock().unwrap();
-        *self.metadata.lock().unwrap() = Some(Arc::new(source));
+        let source = Arc::new(source);
+        let read = source.read();
+        let own = read.pinned && read.provenance.breaks_follow_changes;
+        self.set_own_layout(own.then(|| Arc::clone(&source)));
+        *self.metadata.lock().unwrap() = Some(source);
         projection.invalidate_stories();
         // Story projections read the source, so none built before it is served again.
         self.epoch.fetch_add(1, Ordering::Relaxed);
         self.rotate_version(entropy);
     }
 
+    pub(crate) fn own_layout(&self) -> Option<Arc<seed::SourceMetadata>> {
+        self.own_layout.borrow().clone()
+    }
+
+    fn set_own_layout(&self, source: Option<Arc<seed::SourceMetadata>>) {
+        // Removed text then leaves the formatting of the embeds behind it alone, which
+        // `remove_units` would otherwise write anew each time, and a source break goes only with
+        // its own change.
+        self.doc.keep_formatting_before_types(source.is_some());
+        *self.own_layout.borrow_mut() = source;
+    }
+
+    /// Hands the retained source over to another replica.
+    pub(crate) fn take_source_metadata(&self) -> Option<Arc<seed::SourceMetadata>> {
+        self.set_own_layout(None);
+        self.metadata.lock().unwrap().take()
+    }
+
     pub(crate) fn source_metadata(&self) -> Option<Arc<seed::SourceMetadata>> {
         self.metadata.lock().unwrap().clone()
+    }
+
+    /// [`Self::rebase_comment_writes`] after loading the state of another session.
+    pub(crate) fn rebase_loaded_comment_writes(&self, written: HashSet<(String, Option<String>)>) {
+        self.rebase_comment_writes(written);
+        if let Some(source) = self.source_metadata() {
+            source.read().comment_writes.mark_loaded();
+        }
     }
 
     pub(crate) fn rebase_comment_writes(&self, mut written: HashSet<(String, Option<String>)>) {
@@ -1791,6 +1839,7 @@ impl EditingDoc {
         let mut projection = self.projection.lock().unwrap();
         projection.reset_opening();
         self.save_story_states.lock().unwrap().clear();
+        *self.headers_when_filled.lock().unwrap() = None;
         *self.prime_progress.lock().unwrap() = None;
         self.seeded_epoch.store(u64::MAX, Ordering::Relaxed);
         *self.media.lock().unwrap() = None;
@@ -1970,6 +2019,19 @@ impl EditingDoc {
     /// the next use rebuilds them from the seeded state.
     pub(crate) fn forget_seen(&self) {
         *self.seen.lock().unwrap() = None;
+    }
+
+    /// Runs `run` so that packages are read and written as this document's was read when it was
+    /// opened.
+    pub(crate) fn as_opened<R>(&self, run: impl FnOnce() -> R) -> R {
+        let opened = match self.source.lock().unwrap().as_ref() {
+            Some(identity::SourcePackage::Ready(index)) => Some(Arc::clone(index)),
+            _ => None,
+        };
+        match opened {
+            Some(index) => index.as_opened(run),
+            None => run(),
+        }
     }
 
     /// The retained package's identity index, built on first use.
@@ -2312,9 +2374,16 @@ impl EditingDoc {
     }
 
     pub fn comment_anchors(&self, comment_id: &str) -> EditResult<Vec<CommentAnchor>> {
-        let txn = self.doc.transact();
+        self.comment_anchors_in(&self.doc.transact(), comment_id)
+    }
+
+    fn comment_anchors_in<T: ReadTxn>(
+        &self,
+        txn: &T,
+        comment_id: &str,
+    ) -> EditResult<Vec<CommentAnchor>> {
         let anchors = self
-            .comment_anchor_values(&txn, comment_id)?
+            .comment_anchor_values(txn, comment_id)?
             .ok_or_else(|| EditError::InvalidComment("anchors must be an array".into()))?;
         anchors.iter().map(decode_anchor).collect()
     }
@@ -2345,11 +2414,18 @@ impl EditingDoc {
     /// importer rebuilds content with unrelated CRDT identities. UndoManager keeps its scoped
     /// deleted items from GC while they remain on an undo/redo stack.
     pub fn resolve_comment(&self, comment_id: &str) -> EditResult<Vec<ResolvedCommentAnchor>> {
-        let anchors = self.comment_anchors(comment_id)?;
-        let txn = self.doc.transact();
-        anchors
+        self.resolve_comment_in(&self.doc.transact(), comment_id)
+    }
+
+    /// [`Self::resolve_comment`] inside an open transaction, for many comments at one moment.
+    pub(crate) fn resolve_comment_in<T: ReadTxn>(
+        &self,
+        txn: &T,
+        comment_id: &str,
+    ) -> EditResult<Vec<ResolvedCommentAnchor>> {
+        self.comment_anchors_in(txn, comment_id)?
             .into_iter()
-            .map(|anchor| resolve_comment_anchor(&txn, anchor))
+            .map(|anchor| resolve_comment_anchor(txn, anchor))
             .collect()
     }
 
@@ -2760,6 +2836,8 @@ impl EditingDoc {
     ) -> EditResult<()> {
         let _host_edit = matches!(origin, UpdateOrigin::Host)
             .then(|| batch::HostEditGuard::new(&self.host_edit_depth));
+        // Nobody can tell from an update whose edits it holds.
+        self.set_own_layout(None);
         let watch = identity::IdentityWatch::new(self.yrs_doc());
         let reanchored = comment_references::CommentWatch::new(self);
         let own_clock = self.own_clock();
@@ -2847,6 +2925,7 @@ impl EditingDoc {
         if let Some(index) = self.source_index() {
             fork.retain_source(identity::SourcePackage::Ready(index));
         }
+        fork.set_own_layout(self.own_layout());
         {
             let (txn, forked) = (self.doc.transact(), fork.doc.transact());
             self.with_seen(&txn, |seen| {
@@ -2876,6 +2955,11 @@ impl EditingDoc {
 
     fn next_id<T: ReadTxn>(&self, txn: &T) -> String {
         self.ids.draw(txn)
+    }
+
+    /// Draws the next ids as another session of this client does that holds this very state.
+    pub(crate) fn continue_ids_from_state(&self) {
+        self.ids.raise(u64::from(self.own_clock()));
     }
 
     fn own_clock(&self) -> u32 {
@@ -3213,6 +3297,24 @@ mod tests {
     use yrs::types::ToJson;
 
     const DATE: &str = "2026-07-13T12:00:00Z";
+
+    #[test]
+    fn this_workspace_builds_with_the_yrs_that_keeps_formatting_before_types() {
+        let doc = Doc::with_client_id(1);
+        doc.keep_formatting_before_types(true);
+        let text = doc.get_or_insert_text("text");
+        let mut txn = doc.transact_mut();
+        text.insert(&mut txn, 0, "abc");
+        text.insert_embed(&mut txn, 2, MapPrelim::default());
+        let [italic, bold] =
+            ["italic", "bold"].map(|key| Attrs::from([(Arc::from(key), Any::from(true))]));
+        text.format(&mut txn, 0, 1, italic);
+        text.format(&mut txn, 1, 2, bold.clone());
+        text.remove_range(&mut txn, 1, 1);
+        let diff = text.diff(&txn, YChange::identity);
+        let map = diff.iter().find(|part| matches!(part.insert, Out::YMap(_)));
+        assert_eq!(map.unwrap().attributes.as_deref(), Some(&bold));
+    }
 
     #[test]
     fn replicas_without_undo_collect_what_yrs_gc_collects() {
@@ -3669,6 +3771,46 @@ mod tests {
             doc.has_live_comment_anchor("missing"),
             Err(EditError::CommentNotFound("missing".into()))
         );
+    }
+
+    #[test]
+    fn listed_comments_stand_where_each_one_is_found_alone() {
+        let doc = seed("One two three");
+        let ctx = EditCtx::local("Ada", DATE);
+        for index in [3, 3, 8] {
+            doc.split_paragraph(&ctx, Position::new("body", index), None)
+                .unwrap();
+        }
+        for (story, len) in [("body", 16), (HEADER, 6)] {
+            for start in 0..len {
+                for end in start + 1..=len {
+                    let range = StoryRange::new(story, start, end);
+                    doc.add_comment(&[range], "Ada", DATE, Any::Null).unwrap();
+                }
+            }
+        }
+        comment_across_stories(&doc);
+        let agree = |count: usize| {
+            PILCROW_DIFFS_BUILT.set(0);
+            let listed = doc.list_comments().unwrap();
+            assert_eq!(PILCROW_DIFFS_BUILT.get(), 2, "one walk for each story");
+            assert_eq!(listed.len(), count);
+            for comment in listed {
+                let alone: Vec<_> = doc
+                    .resolve_comment(&comment.id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|anchor| StoryRange::new(anchor.story, anchor.start, anchor.end))
+                    .map(|range| doc.loc_range_of(&range).unwrap())
+                    .collect();
+                assert_eq!(comment.ranges, alone, "comment {}", comment.id);
+            }
+        };
+        let count = 16 * 17 / 2 + 6 * 7 / 2 + 1;
+        agree(count);
+        doc.delete_range(&ctx, StoryRange::new("body", 2, 9))
+            .unwrap();
+        agree(count);
     }
 
     #[test]

@@ -61,6 +61,7 @@ pub(super) fn new(
         repeated_para_id,
         para_id_attribute: source.and_then(|source| source.para_id_attribute.clone()),
         source_ordinal: source.and_then(|source| source.source_ordinal),
+        field_origins: None,
         text_id: source.and_then(|source| source.text_id.clone()),
         extra_attributes: source.map_or_else(Vec::new, |source| source.extra_attributes.clone()),
         formatting,

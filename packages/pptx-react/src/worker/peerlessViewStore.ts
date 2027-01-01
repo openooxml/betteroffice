@@ -13,9 +13,12 @@ import { measureEchoPosition } from './localEchoPainter';
 import type { DefaultFontPayload } from '../../../../shared/pptxDefaultFonts';
 import { hitEditable } from '../../../../shared/pptxEditableHit';
 import type { CommandTicket } from '../../../../shared/office-session/commands/types';
-import { PptxCommandRefusedError, takenBack } from '../commands/PptxCommandRefusedError';
+import { PptxCommandRefusedError } from '../commands/createPptxCommandStore';
 
 export { PptxCommandRefusedError };
+
+/** An undo or redo that would have broken a shape, so that nothing of it is left. The version has moved. */
+export const takenBack = ({ status, reason }: PresentationCommandOutcome): boolean => status === 'noop' && reason !== undefined;
 
 export const PEERLESS_ACTIVE_CONTEXT_BYTES = 16 * 1024;
 export const PEERLESS_PENDING_INTENTS = 256;
@@ -434,7 +437,7 @@ export function createPeerlessViewStore(
         const seq = dependencySeq(input);
         return seq === undefined || !rejected.has(seq) || seq === unchanged.seq &&
           ['insertText', 'replaceText', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'compositionStart',
-            'compositionCommit', 'compositionEnd', 'moveSelection', 'formatText', 'setParagraphAlignment'].includes(input.intent.kind);
+            'compositionCommit', 'compositionEnd', 'moveSelection', 'formatText', 'setParagraphAlignment', 'setParagraphBullet'].includes(input.intent.kind);
       });
     const rejectedInputs = new Set<WaitingInput>();
     for (const input of waiting) {
@@ -974,6 +977,7 @@ function chainedIntent(intent: PresentationCommandIntent, seq: number): Presenta
     case 'replaceText': return { ...intent, payload: { ...intent.payload, at } };
     case 'formatText': return { ...intent, payload: { ...intent.payload, at } };
     case 'setParagraphAlignment': return { ...intent, payload: { ...intent.payload, at } };
+    case 'setParagraphBullet': return { ...intent, payload: { ...intent.payload, at } };
     case 'deleteBackward': return { ...intent, payload: { ...intent.payload, at } };
     case 'deleteForward': return { ...intent, payload: { ...intent.payload, at } };
     case 'paragraphBreak': return { ...intent, payload: { ...intent.payload, at } };
@@ -990,7 +994,7 @@ function chainedIntent(intent: PresentationCommandIntent, seq: number): Presenta
 function isTextMutation(intent: PresentationCommandIntent): boolean {
   if (intent.kind === 'collabPipe') return intent.payload.ops.some((op) => op.op === 'event' && op.event.type === 'message');
   return ['insertText', 'replaceText', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'compositionCommit',
-    'formatText', 'setParagraphAlignment', 'undo', 'redo', 'moveShape', 'setShapeRect', 'insertSlide', 'insertTextBox', 'insertShape', 'insertPicture', 'applyEdits', 'registerFont', 'applyRemoteUpdate', 'invoke'].includes(intent.kind);
+    'formatText', 'setParagraphAlignment', 'setParagraphBullet', 'undo', 'redo', 'moveShape', 'setShapeRect', 'insertSlide', 'insertTextBox', 'insertShape', 'insertPicture', 'applyEdits', 'registerFont', 'applyRemoteUpdate', 'invoke'].includes(intent.kind);
 }
 
 function isLocalSelection(intent: PresentationCommandIntent): boolean {
@@ -999,7 +1003,7 @@ function isLocalSelection(intent: PresentationCommandIntent): boolean {
 
 function preservesSelection(intent: PresentationCommandIntent): boolean {
   if (intent.kind === 'collabPipe') return !isTextMutation(intent);
-  return intent.kind === 'invoke' && ['setSlideNotes', 'addComment', 'replyToComment', 'setCommentStatus',
+  return intent.kind === 'invoke' && ['setSlideNotes', 'setSlideHidden', 'setSlideTransition', 'addComment', 'replyToComment', 'setCommentStatus',
     'setCommentPosition', 'removeComment', 'setCommentFlavor'].includes(intent.payload.method);
 }
 

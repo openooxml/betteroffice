@@ -1,6 +1,8 @@
+import { ConnectionEnded } from '../../../shared/ConnectionEnded';
 import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
 import { isEngineTrap } from '../../../shared/office-session/trap';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
+import { lineBreakOffsets, offsetPastLine } from '../../../shared/pptxLineBreaks';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
 import { installBrowserFonts, useFontWarning, useStableFonts as useStableFontFaces } from './fontFaces';
@@ -386,11 +388,13 @@ export function PptxEditorContent({
   plugins,
   pluginGrants,
   onPluginError,
+  asyncHost,
   backend,
   onWorkerReady,
 }: ResolvedFontProps<Omit<PptxInThreadEditorProps, 'experimentalWorkerOpen' | 'collaboration'>> & PptxAsyncPresentationProps & {
   collaboration?: PptxContentCollaborationOptions;
   collaborationIdentity?: object;
+  asyncHost?: { close(): void };
   backend?: (changed: () => void) => EditablePresentation;
   onWorkerReady?: (api: PptxWorkerEditorApi) => void;
 }) {
@@ -648,8 +652,11 @@ export function PptxEditorContent({
   const reportError = useCallback((value: unknown, shown?: string | null) => {
     const next = value instanceof Error ? value : new Error(String(value));
     if (shown !== null) setError(shown ?? next.message);
-    if (next !== workerRef.current?.owner.failure) onErrorRef.current?.(next);
-  }, []);
+    if (next === workerRef.current?.owner.failure) return;
+    if (asyncHost && modelRef.current && handleRef.current && !isEngineTrap(value)) {
+      onErrorRef.current?.(next, { recoverable: true });
+    } else onErrorRef.current?.(next);
+  }, [asyncHost]);
 
   useEffect(() => {
     if (!proposalsOpen || ProposalsPanel) return;
@@ -1183,24 +1190,27 @@ export function PptxEditorContent({
     return () => {
       disposed = true;
       if (pendingReadyRef.current?.handle === handle) pendingReadyRef.current = null;
-      unsubscribeUpdates();
-      if (worker) {
-        const retired = worker;
-        if (retired.owner.state.sequence > 0) setPreviousPresentation({
-          save: () => retired.owner.recoverySave(), name: `previous-${fileName ?? 'presentation.pptx'}`,
-        });
-        worker.dispose();
+      try { asyncHost?.close(); } finally {
+        unsubscribeUpdates();
+        if (worker) {
+          const retired = worker;
+          if (retired.owner.state.sequence > 0) setPreviousPresentation({
+            save: () => retired.owner.recoverySave(), name: `previous-${fileName ?? 'presentation.pptx'}`,
+          });
+          worker.dispose();
+        }
+        else if (publishedReplicaRef.current?.handle !== handle) handle?.dispose();
+        if (workerRef.current === worker) workerRef.current = null;
+        if (handleRef.current === handle) handleRef.current = null;
+        imageCacheRef.current.clear();
+        removeBrowserFonts(browserFaces);
       }
-      else if (publishedReplicaRef.current?.handle !== handle) handle?.dispose();
-      if (workerRef.current === worker) workerRef.current = null;
-      if (handleRef.current === handle) handleRef.current = null;
-      imageCacheRef.current.clear();
-      removeBrowserFonts(browserFaces);
     };
   }, [
     backend,
     afterInput,
     applyBatch,
+    asyncHost,
     beginPluginLoad,
     collaborationClientId,
     collaborationIdentity,
@@ -2960,6 +2970,8 @@ export function PptxEditorContent({
   const editor = (
     <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
       {toolbarRegion}
+      {collaborationIdentity && collaborationPresence && <ConnectionEnded provider={collaborationPresence}
+        readOnly={readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
       <input
         ref={pictureInputRef}
         type="file"
@@ -3272,6 +3284,7 @@ export function PptxEditorContent({
         <PresentationOverlay
           handle={handleRef.current}
           slideCount={slideCount}
+          hidden={model?.snapshot.slides.map((slide) => slide.hidden === true)}
           startIndex={currentSlide}
           resolveImage={resolveSlideImage}
           counterLabel={(current, total) => t('presentation.slideCounter', { current, total })}
@@ -3625,9 +3638,10 @@ export function paintSelection(
   ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
   if (start !== end) {
     ctx.fillStyle = 'rgba(59, 130, 246, 0.26)';
-    for (const line of textBox.lines) {
+    const breaks = lineBreakOffsets(textBox.paragraphs);
+    for (const [index, line] of textBox.lines.entries()) {
       const lineStart = Math.max(start, line.start);
-      const lineEnd = Math.min(end, line.end);
+      const lineEnd = Math.min(end, offsetPastLine(line, textBox.lines[index + 1], breaks));
       if (lineStart >= lineEnd) continue;
       const x1 = caretX(line, lineStart);
       const x2 = caretX(line, lineEnd);

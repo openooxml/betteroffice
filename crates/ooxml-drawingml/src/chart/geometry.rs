@@ -6,9 +6,11 @@ use std::collections::{HashMap, HashSet};
 use crate::GeometryPathCommand;
 use crate::fmath;
 
-use super::model::{ChartSpace, ChartUserShape};
+use super::model::{ChartDisplayBlanksAs, ChartSpace, ChartUserShape};
 
 mod user_shapes;
+
+pub use user_shapes::plot_shapes_into;
 
 pub const CHART_AXIS_COLOR: &str = "#666666";
 pub const CHART_GRID_COLOR: &str = "#D9D9D9";
@@ -28,6 +30,8 @@ pub const CHART_SERIES_COLORS: [&str; 8] = [
 pub const CHART_FONT_FAMILY: &str = "Calibri, sans-serif";
 pub const CHART_LABEL_SIZE_PX: f64 = 10.0;
 pub const CHART_TITLE_SIZE_PX: f64 = 13.0;
+/// How much larger than the chart's text Office sets a title without a size.
+const TITLE_SIZE_RATIO: f64 = 1.2;
 
 /// The label font of a chart whose `c:txPr` says nothing.
 pub fn chart_label_font() -> PlotFont {
@@ -234,7 +238,8 @@ pub enum PlotOp {
         color: String,
         align: PlotTextAlign,
         /// Clockwise turn about the text box's own centre. `0.0` for all but a
-        /// value-axis title, which PowerPoint stands on its side.
+        /// value-axis title, which PowerPoint stands on its side, and the text
+        /// of a turned shape.
         rotation_deg: f64,
     },
     Line {
@@ -319,6 +324,9 @@ pub struct PlotChart<'a> {
     pub plot_layout: Option<PlotRect>,
     /// The `c:userShapes` part, drawn over everything else.
     pub user_shapes: &'a [ChartUserShape],
+    /// `c:dispBlanksAs`; absent draws a blank of a line, area or radar chart
+    /// at zero.
+    pub display_blanks_as: Option<ChartDisplayBlanksAs>,
 }
 
 /// The paint of a `c:spPr`.
@@ -454,6 +462,11 @@ pub struct PlotSeries<'a> {
     pub x_values: &'a [f64],
     /// `c:bubbleSize` of a bubble series.
     pub bubble_sizes: &'a [f64],
+    /// Positions of the `#N/A` points, ascending, which a line passes over.
+    pub not_available_indices: &'a [usize],
+    /// Positions of other errors, ascending, which a line draws at zero.
+    #[doc(hidden)]
+    pub error_indices: &'a [usize],
     pub smooth: bool,
     /// This series' `c:dLbls`, already merged over its plot group's.
     pub labels: Option<PlotDataLabels<'a>>,
@@ -577,6 +590,7 @@ impl<'a> From<&'a ChartSpace> for PlotChart<'a> {
         Self {
             chart_type: &space.chart_type,
             title: space.title.as_deref(),
+            display_blanks_as: space.display_blanks_as,
             // A chart draws a legend only where it carries a `c:legend`;
             // without one PowerPoint gives the plot the whole frame.
             legend: Some(space.legend.as_ref().map_or(
@@ -782,6 +796,8 @@ fn plot_series_from_model<'a>(
         marker: series.marker.as_ref().map(plot_marker_from_model),
         x_values: series.x_values.as_deref().unwrap_or_default(),
         bubble_sizes: series.bubble_sizes.as_deref().unwrap_or_default(),
+        not_available_indices: &series.not_available_indices,
+        error_indices: &series.error_indices,
         smooth: series.smooth.unwrap_or(false),
         labels,
         line: series.line.as_ref().map(|line| PlotLine {
@@ -1042,11 +1058,15 @@ pub fn plot_chart_into<S: PlotSink + ?Sized>(chart: &PlotChart<'_>, rect: PlotRe
     }
 
     let title_h = if let Some(title) = chart.title.filter(|s| !s.is_empty()) {
-        let mut style = chart
-            .text
-            .title
-            .over(chart_text)
-            .resolve(CHART_TITLE_SIZE_PX, 600);
+        let mut style = PlotTextStyle {
+            size_pt: chart
+                .text
+                .title
+                .size_pt
+                .or(chart_text.size_pt.map(|size| size * TITLE_SIZE_RATIO)),
+            ..chart.text.title.over(chart_text)
+        }
+        .resolve(CHART_TITLE_SIZE_PX, 600);
         // A title never takes more than half the chart: past that its type
         // shrinks to the band.
         let fits = (height / 2.0 - CHART_PAD - BAND_GAP) / TITLE_LINE_EM;
@@ -1259,6 +1279,7 @@ fn plot_families<'a>(
         return views
             .first()
             .map(|series| PlotFamily {
+                blanks: chart.display_blanks_as,
                 chart_type: chart.chart_type,
                 series,
                 value_axis: chart.value_axis,
@@ -1288,6 +1309,7 @@ fn plot_families<'a>(
             let category_axis = group_category_axis(chart, group);
             let legacy_axes = chart.axes.is_empty() && group.axis_ids.is_empty();
             PlotFamily {
+                blanks: chart.display_blanks_as,
                 chart_type: group.chart_type.unwrap_or(chart.chart_type),
                 series,
                 value_axis: legacy_axes.then_some(chart.value_axis).flatten(),
@@ -1722,6 +1744,7 @@ impl<S: PlotSink + ?Sized> Emitter<'_, S> {
 /// plot group, each against whichever value axis its `c:axId` list names.
 #[derive(Clone, Copy)]
 struct PlotFamily<'a> {
+    blanks: Option<ChartDisplayBlanksAs>,
     chart_type: &'a str,
     series: &'a [SeriesView<'a>],
     value_axis: Option<PlotAxisRange>,
@@ -1976,6 +1999,25 @@ impl<'a> SeriesView<'a> {
             .and_then(|point| point.value)
             .or_else(|| self.series.values.get(index).copied())
             .filter(|value| value.is_finite())
+    }
+
+    /// How a line goes through `index`, drawing a blank as `blanks` says.
+    fn step(&self, index: usize, blanks: ChartDisplayBlanksAs) -> Step {
+        if let Some(value) = self.data_value(index) {
+            return Step::To(value);
+        }
+        let holds = |positions: &[usize]| positions.binary_search(&index).is_ok();
+        if holds(self.series.not_available_indices) {
+            return Step::Over;
+        }
+        if holds(self.series.error_indices) {
+            return Step::To(0.0);
+        }
+        match blanks {
+            ChartDisplayBlanksAs::Gap => Step::Break,
+            ChartDisplayBlanksAs::Span => Step::Over,
+            ChartDisplayBlanksAs::Zero => Step::To(0.0),
+        }
     }
 
     fn point_color(&self, point_index: usize, series_index: usize) -> String {
@@ -3525,7 +3567,7 @@ fn point_label(
         parts.push(label_part(name));
     }
     if spec.show_category_name {
-        parts.push(label_category(family.series, index));
+        parts.push(label_category(family, series, index));
     }
     let value = series.value(index);
     if spec.show_value {
@@ -3560,11 +3602,22 @@ fn label_part(text: &str) -> String {
     text.chars().take(MAX_LABEL_CHARS).collect()
 }
 
-fn label_category(series: &[SeriesView<'_>], index: usize) -> String {
-    series
+/// Series share their categories, except in an x-y chart, where each has its own x values.
+fn label_category(family: PlotFamily<'_>, series: &SeriesView<'_>, index: usize) -> String {
+    let own_x = matches!(family.chart_type, "scatter" | "bubble");
+    let sources = if own_x {
+        std::slice::from_ref(series)
+    } else {
+        family.series
+    };
+    sources
         .iter()
         .find_map(|series| series.series.categories.get(index))
         .map(|text| label_part(text))
+        .or_else(|| {
+            let x = series.x_value(index).filter(|_| own_x)?;
+            Some(label_part(&x.to_string()))
+        })
         .unwrap_or_else(|| (index + 1).to_string())
 }
 
@@ -3579,7 +3632,7 @@ fn label_field(
 ) -> String {
     match field {
         "SERIESNAME" => label_part(series.series.name.unwrap_or_default()),
-        "CATEGORYNAME" => label_category(family.series, index),
+        "CATEGORYNAME" => label_category(family, series, index),
         "VALUE" => format_value(
             series.value(index),
             number_format.or(series.series.value_format),
@@ -4258,6 +4311,16 @@ fn emit_category_labels<S: PlotSink + ?Sized>(
     }
 }
 
+/// What a line does at one position of its series.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    To(f64),
+    /// Passes over it: the points on either side are joined.
+    Over,
+    /// Ends before it and starts anew after it.
+    Break,
+}
+
 fn emit_line<S: PlotSink + ?Sized>(
     ops: &mut Emitter<'_, S>,
     family: PlotFamily<'_>,
@@ -4271,6 +4334,7 @@ fn emit_line<S: PlotSink + ?Sized>(
     let scale = value_scale(family);
     let stacking = family.stacking();
     emit_category_labels(ops, family, plot, cat_count);
+    let blanks = family.blanks.unwrap_or(ChartDisplayBlanksAs::Zero);
     let spans = &mut Vec::with_capacity(family.series.len());
     for (ser_idx, series) in family.series.iter().enumerate() {
         let color = series_color(Some(series.series), ser_idx);
@@ -4282,7 +4346,14 @@ fn emit_line<S: PlotSink + ?Sized>(
                 return;
             }
             let value = if stacking == Stacking::None {
-                series.value(i)
+                match series.step(i, blanks) {
+                    Step::To(value) => value,
+                    Step::Over => continue,
+                    Step::Break => {
+                        prev = None;
+                        continue;
+                    }
+                }
             } else {
                 stacked_spans(family, i, spans);
                 spans.get(ser_idx).map_or(0.0, |(_, end)| *end)
@@ -4332,6 +4403,11 @@ fn emit_area<S: PlotSink + ?Sized>(
     let stacking = family.stacking();
     emit_category_labels(ops, family, plot, cat_count);
     let vertices = cat_count.min(MAX_PLOT_POLYGON_POINTS);
+    let blanks = match family.blanks {
+        // An area does not join over a blank; Office falls back to the gap.
+        Some(ChartDisplayBlanksAs::Span) => ChartDisplayBlanksAs::Gap,
+        blanks => blanks.unwrap_or(ChartDisplayBlanksAs::Zero),
+    };
     let spans = &mut Vec::with_capacity(family.series.len());
     for (ser_idx, series) in family.series.iter().enumerate() {
         if ops.exhausted() {
@@ -4339,46 +4415,66 @@ fn emit_area<S: PlotSink + ?Sized>(
         }
         let mut upper = Vec::with_capacity(vertices);
         let mut lower = Vec::with_capacity(vertices);
+        let mut positions = Vec::with_capacity(vertices);
+        let mut starts = Vec::new();
         for i in 0..vertices {
             let x = line_x(family, plot, i, cat_count);
             let (base, top) = if stacking == Stacking::None {
-                (scale.baseline(), series.value(i))
+                match series.step(i, blanks) {
+                    Step::To(value) => (scale.baseline(), value),
+                    Step::Over => continue,
+                    Step::Break => {
+                        starts.push(upper.len());
+                        continue;
+                    }
+                }
             } else {
                 stacked_spans(family, i, spans);
                 spans.get(ser_idx).copied().unwrap_or((0.0, 0.0))
             };
             upper.push((x, scale.y(plot, top)));
             lower.push((x, scale.y(plot, base)));
+            positions.push(i);
         }
-        let mut commands = Vec::with_capacity(vertices * 2 + 2);
-        for (index, (x, y)) in upper.iter().enumerate() {
-            commands.push(if index == 0 {
-                GeometryPathCommand::Move { x: *x, y: *y }
-            } else {
-                GeometryPathCommand::Line { x: *x, y: *y }
-            });
-        }
-        for (x, y) in lower.iter().rev() {
-            commands.push(GeometryPathCommand::Line { x: *x, y: *y });
-        }
-        commands.push(GeometryPathCommand::Close);
         let color = series_color(Some(series.series), ser_idx);
-        push_path(ops, plot, commands, &color, None);
-        for window in upper.windows(2) {
-            if ops.exhausted() {
-                return;
+        starts.push(upper.len());
+        let mut start = 0;
+        for end in starts {
+            let piece = start..end;
+            start = end;
+            if piece.is_empty() {
+                continue;
             }
-            push_line(
-                ops,
-                window[0].0,
-                window[0].1,
-                window[1].0,
-                window[1].1,
-                &color,
-                1.5,
-            );
+            let (upper, lower) = (&upper[piece.clone()], &lower[piece]);
+            let mut commands = Vec::with_capacity(upper.len() * 2 + 2);
+            for (index, (x, y)) in upper.iter().enumerate() {
+                commands.push(if index == 0 {
+                    GeometryPathCommand::Move { x: *x, y: *y }
+                } else {
+                    GeometryPathCommand::Line { x: *x, y: *y }
+                });
+            }
+            for (x, y) in lower.iter().rev() {
+                commands.push(GeometryPathCommand::Line { x: *x, y: *y });
+            }
+            commands.push(GeometryPathCommand::Close);
+            push_path(ops, plot, commands, &color, None);
+            for window in upper.windows(2) {
+                if ops.exhausted() {
+                    return;
+                }
+                push_line(
+                    ops,
+                    window[0].0,
+                    window[0].1,
+                    window[1].0,
+                    window[1].1,
+                    &color,
+                    1.5,
+                );
+            }
         }
-        for (i, (x, y)) in upper.iter().enumerate() {
+        for (i, (x, y)) in positions.into_iter().zip(&upper) {
             push_point_label(
                 ops,
                 family,
@@ -4393,6 +4489,33 @@ fn emit_area<S: PlotSink + ?Sized>(
             );
         }
     }
+}
+
+/// Whether an x axis can hold its ticks, and no two neighbouring labels touch or read the same.
+fn x_labels_stand_apart(family: PlotFamily<'_>, plot: PlotArea, scale: ValueScale) -> bool {
+    // Arial's digits, wider than the ones the estimate knows.
+    const DIGIT_EM: f64 = 0.56;
+    if (scale.max - scale.min) / scale.unit >= MAX_PLOT_AXIS_TICKS as f64 {
+        return false;
+    }
+    if axis_labels_hidden(family.x_axis) {
+        return true;
+    }
+    let format = family.x_axis.and_then(|axis| axis.number_format);
+    let labels: Vec<(f64, f64, String)> = axis_ticks(scale, None)
+        .into_iter()
+        .map(|value| {
+            let text = scale.format(value, format);
+            let width = estimated_width(&text, &family.label().font, |character| {
+                fallback_advance(character).max(DIGIT_EM)
+            });
+            (scale.x(plot, value), width, text)
+        })
+        .collect();
+    labels.windows(2).all(|pair| {
+        let ((x, width, text), (next_x, next_width, next_text)) = (&pair[0], &pair[1]);
+        text != next_text && (next_x - x).abs() > (width + next_width) / 2.0
+    })
 }
 
 /// The x scale of a scatter or bubble family.
@@ -4446,26 +4569,60 @@ fn scatter_x_scale(family: PlotFamily<'_>, plot: PlotArea) -> ValueScale {
     {
         max = value;
     }
-    if !(max - min).is_finite()
-        || constant && axis.is_none_or(|axis| axis.range.min.is_none() && axis.range.max.is_none())
-    {
+    let normalized = |data, rule| {
         let (min, max, unit, log_base) = normalize_value_range(
-            Some((min, max)),
+            Some(data),
             axis.map(|axis| axis.range).unwrap_or_default(),
-            ValueRangeRule::Scatter {
-                intervals: target_intervals(plot.w),
-            },
+            rule,
             axis.and_then(|axis| axis.log_base),
             axis.and_then(|axis| axis.major_unit),
         );
-        return ValueScale {
+        ValueScale {
             min,
             max,
             unit,
             log_base,
             reversed: axis.is_some_and(|axis| axis.reversed),
             percent: false,
+        }
+    };
+    let unpinned = axis.is_none_or(|axis| axis.range.min.is_none() && axis.range.max.is_none());
+    if !(max - min).is_finite() || constant && unpinned {
+        return normalized(
+            (min, max),
+            ValueRangeRule::Scatter {
+                intervals: target_intervals(plot.w),
+            },
+        );
+    }
+    // Office starts an automatic axis at zero unless the values lie within a
+    // sixth of their maximum, then scales it like any other value axis. Where that
+    // leaves the labels no room, the axis stays with the values.
+    if seen
+        && unpinned
+        && axis.is_none_or(|axis| axis.log_base.is_none())
+        && max > 0.0
+        && max - min > max / 6.0
+    {
+        let scale = normalized((min.min(0.0), max), ValueRangeRule::Value);
+        let span = scale.max - scale.min;
+        let roomy = nice_unit(span / target_intervals(plot.w));
+        let scale = if axis.is_some_and(|axis| axis.major_unit.is_some())
+            || scale.unit >= roomy
+            || roomy >= span
+        {
+            scale
+        } else {
+            ValueScale {
+                min: round_to_unit(scale.min, roomy, false),
+                max: round_to_unit(scale.max, roomy, true),
+                unit: roomy,
+                ..scale
+            }
         };
+        if x_labels_stand_apart(family, plot, scale) {
+            return scale;
+        }
     }
     if !(max - min).is_finite() || max <= min {
         (min, max) = (min.min(0.0), min.min(0.0) + 1.0);
@@ -4558,6 +4715,10 @@ fn emit_scatter<S: PlotSink + ?Sized>(
     let x_scale = scatter_x_scale(family, plot);
     emit_scatter_x_labels(ops, family, plot, x_scale);
     let (lines, markers) = scatter_parts(family.group.and_then(|group| group.scatter_style));
+    let blanks = match family.blanks {
+        Some(ChartDisplayBlanksAs::Span) => ChartDisplayBlanksAs::Span,
+        _ => ChartDisplayBlanksAs::Gap,
+    };
     for (ser_idx, series) in family.series.iter().enumerate() {
         let color = series_color(Some(series.series), ser_idx);
         let width = series_line_width(series.series);
@@ -4567,7 +4728,9 @@ fn emit_scatter<S: PlotSink + ?Sized>(
                 return;
             }
             let Some((x_value, y_value)) = series.xy_value(i) else {
-                prev = None;
+                if series.x_value(i).is_none() || series.step(i, blanks) != Step::Over {
+                    prev = None;
+                }
                 continue;
             };
             let x = x_scale.x(plot, x_value);
@@ -4736,44 +4899,69 @@ fn emit_radar<S: PlotSink + ?Sized>(
 
     let style = family.group.and_then(|group| group.radar_style);
     let filled = style == Some("filled");
+    let blanks = family.blanks.unwrap_or(ChartDisplayBlanksAs::Zero);
     for (ser_idx, series) in family.series.iter().enumerate() {
         if ops.exhausted() {
             return;
         }
         let color = series_color(Some(series.series), ser_idx);
-        let ring: Vec<(f64, f64)> = (0..spokes)
-            .map(|index| at(index, series.value(index)))
-            .collect();
+        let mut ring = Vec::with_capacity(spokes);
+        let mut joined = true;
+        for index in 0..spokes {
+            let step = if filled {
+                Step::To(series.value(index))
+            } else {
+                series.step(index, blanks)
+            };
+            match step {
+                Step::To(value) => {
+                    ring.push(RadarPoint {
+                        index,
+                        at: at(index, value),
+                        joined,
+                    });
+                    joined = true;
+                }
+                Step::Over => {}
+                Step::Break => joined = false,
+            }
+        }
+        if let Some(first) = ring.first_mut() {
+            first.joined &= joined;
+        }
         if filled {
             let mut commands = Vec::with_capacity(spokes + 1);
-            for (index, (x, y)) in ring.iter().enumerate() {
+            for (index, point) in ring.iter().enumerate() {
+                let (x, y) = point.at;
                 commands.push(if index == 0 {
-                    GeometryPathCommand::Move { x: *x, y: *y }
+                    GeometryPathCommand::Move { x, y }
                 } else {
-                    GeometryPathCommand::Line { x: *x, y: *y }
+                    GeometryPathCommand::Line { x, y }
                 });
             }
             commands.push(GeometryPathCommand::Close);
             push_path(ops, plot, commands, &color, None);
         }
         if !filled && let Some(width) = series_line_width(series.series) {
-            for (from, to) in ring_edges(&ring) {
+            for (from, to) in radar_edges(&ring) {
                 if ops.exhausted() {
                     return;
                 }
                 push_line(ops, from.0, from.1, to.0, to.1, &color, width);
             }
         }
-        for (index, (x, y)) in ring.iter().enumerate() {
+        for point in &ring {
             if ops.exhausted() {
                 return;
             }
+            let index = point.index;
+            let (x, y) = point.at;
             if style != Some("standard") && !filled {
                 push_marker(
                     ops,
                     series.marker_symbol(index, ser_idx),
-                    *x,
-                    *y,
+                    x,
+                    y,
                     series.marker_size(index),
                     &series.point_color(index, ser_idx),
                 );
@@ -4784,14 +4972,35 @@ fn emit_radar<S: PlotSink + ?Sized>(
                 series,
                 ser_idx,
                 index,
-                *x,
-                *y - 4.0,
+                x,
+                y - 4.0,
                 48.0,
                 category_total(family, index),
                 TextAnchor::Start,
             );
         }
     }
+}
+
+/// A point of a radar series, and whether the line reaches it from the one
+/// before.
+struct RadarPoint {
+    index: usize,
+    at: (f64, f64),
+    joined: bool,
+}
+
+/// The edges a radar series draws round its spokes, without the doubled edge
+/// two points would otherwise produce.
+fn radar_edges(ring: &[RadarPoint]) -> impl Iterator<Item = ((f64, f64), (f64, f64))> + '_ {
+    let doubled = ring.len() == 2 && ring[1].joined;
+    (1..ring.len())
+        .chain((ring.len() > 1 && !doubled).then_some(0))
+        .filter(move |&to| ring[to].joined)
+        .map(move |to| {
+            let from = to.checked_sub(1).unwrap_or(ring.len() - 1);
+            (ring[from].at, ring[to].at)
+        })
 }
 
 /// The edges of a closed radar ring, without the doubled edge two spokes
@@ -6405,6 +6614,7 @@ mod tests {
         label: &'a ResolvedText,
     ) -> PlotFamily<'a> {
         PlotFamily {
+            blanks: chart.display_blanks_as,
             chart_type: chart.chart_type,
             series,
             value_axis: chart.value_axis,
@@ -7186,6 +7396,155 @@ mod tests {
         }
     }
 
+    /// The lines and the shapes one series draws: markers, or the pieces of an area.
+    fn drawn(space: &ChartSpace) -> (usize, usize) {
+        let (mut lines, mut shapes) = (0, 0);
+        for op in plot_chart(&PlotChart::from(space), rect()) {
+            match op {
+                PlotOp::Line { color, .. } if color == "#4472C4" => lines += 1,
+                PlotOp::Rect { fill, .. } | PlotOp::Path { fill, .. } if fill == "#4472C4" => {
+                    shapes += 1;
+                }
+                _ => {}
+            }
+        }
+        (lines, shapes)
+    }
+
+    fn blank_space(
+        chart_type: &str,
+        values: &[f64],
+        blanks: Option<ChartDisplayBlanksAs>,
+    ) -> ChartSpace {
+        let mut series = model_series("Sales", values);
+        if chart_type == "scatter" {
+            series.x_values = Some((1..=values.len()).map(|index| index as f64).collect());
+        }
+        ChartSpace {
+            display_blanks_as: blanks,
+            ..model_space(chart_type, None, vec![series])
+        }
+    }
+
+    #[test]
+    fn a_line_breaks_at_joins_over_or_drops_to_zero_at_a_blank_as_the_chart_says() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let values = [2.0, f64::NAN, 3.0, 4.0];
+        for (chart_type, blanks, lines) in [
+            ("line", None, 3),
+            ("line", Some(Zero), 3),
+            ("line", Some(Span), 2),
+            ("line", Some(Gap), 1),
+            ("radar", None, 4),
+            ("radar", Some(Zero), 4),
+            ("radar", Some(Span), 3),
+            ("radar", Some(Gap), 2),
+            ("scatter", None, 1),
+            ("scatter", Some(Zero), 1),
+            ("scatter", Some(Span), 2),
+            ("scatter", Some(Gap), 1),
+        ] {
+            let drawn = drawn(&blank_space(chart_type, &values, blanks));
+            assert_eq!(drawn.0, lines, "{chart_type} {blanks:?}");
+        }
+    }
+
+    #[test]
+    fn a_blank_without_a_value_draws_no_marker() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let full = drawn(&blank_space("line", &[2.0, 1.0, 3.0, 4.0], None)).1;
+        for (blanks, missing) in [(Zero, 0), (Gap, 1), (Span, 1)] {
+            let space = blank_space("line", &[2.0, f64::NAN, 3.0, 4.0], Some(blanks));
+            assert_eq!(drawn(&space).1, full - missing, "{blanks:?}");
+        }
+    }
+
+    #[test]
+    fn an_area_stops_at_a_blank_and_never_joins_over_it() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        for (blanks, pieces) in [(None, 1), (Some(Zero), 1), (Some(Gap), 2), (Some(Span), 2)] {
+            let space = blank_space("area", &[2.0, 5.0, f64::NAN, 3.0, 4.0], blanks);
+            let ops = plot_chart(&PlotChart::from(&space), rect());
+            assert_eq!(paths(&ops), pieces, "{blanks:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_passes_over_a_point_that_is_not_available() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        for blanks in [None, Some(Zero), Some(Gap), Some(Span)] {
+            for (chart_type, lines) in [("line", 2), ("radar", 3), ("scatter", 2)] {
+                let mut space = blank_space(chart_type, &[2.0, f64::NAN, 3.0, 4.0], blanks);
+                space.plot_groups[0].series[0].not_available_indices = vec![1];
+                assert_eq!(drawn(&space).0, lines, "{chart_type} {blanks:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn blanks_at_the_ends_and_alone_between_values_leave_only_points() {
+        let gap = Some(ChartDisplayBlanksAs::Gap);
+        let nan = f64::NAN;
+        let ends = [nan, 1.0, nan, 2.0, nan, nan];
+        assert_eq!(drawn(&blank_space("line", &ends, gap)).0, 0);
+        for chart_type in ["line", "radar", "scatter", "area"] {
+            assert_eq!(drawn(&blank_space(chart_type, &[nan; 3], gap)), (0, 0));
+        }
+        // The line closes a ring between its last spoke and its first.
+        assert_eq!(drawn(&blank_space("radar", &[1.0, nan, 2.0], gap)).0, 1);
+        assert_eq!(drawn(&blank_space("radar", &[1.0, 2.0, nan], gap)).0, 1);
+        assert_eq!(
+            drawn(&blank_space("radar", &[nan, 1.0, nan, 2.0], gap)).0,
+            0
+        );
+    }
+
+    #[test]
+    fn only_a_blank_a_chart_can_show_another_way_changes_the_plot() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let plot = |mut space: ChartSpace, grouping: Option<&str>| {
+            space.plot_groups[0].grouping = grouping.map(str::to_owned);
+            plot_chart(&PlotChart::from(&space), rect())
+        };
+        for blanks in [Zero, Gap, Span] {
+            for chart_type in ["line", "area", "radar", "scatter", "column", "pie"] {
+                let space = |blanks| blank_space(chart_type, &[2.0, 1.0, 3.0], blanks);
+                assert_eq!(plot(space(Some(blanks)), None), plot(space(None), None));
+            }
+            for chart_type in ["line", "area"] {
+                for grouping in ["stacked", "percentStacked"] {
+                    let space = |blanks| blank_space(chart_type, &[2.0, f64::NAN, 3.0], blanks);
+                    assert_eq!(
+                        plot(space(Some(blanks)), Some(grouping)),
+                        plot(space(None), Some(grouping)),
+                        "{chart_type} {grouping} {blanks:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A filled radar stands at zero at a blank and at `#N/A`, whatever the chart says.
+    #[test]
+    fn a_filled_radar_draws_every_point() {
+        use ChartDisplayBlanksAs::{Gap, Span, Zero};
+        let plot = |values: &[f64], blanks, not_available: &[usize]| {
+            let mut space = blank_space("radar", values, blanks);
+            let group = &mut space.plot_groups[0];
+            group.radar_style = Some("filled".to_owned());
+            group.series[0].not_available_indices = not_available.to_vec();
+            plot_chart(&PlotChart::from(&space), rect())
+        };
+        for values in [[2.0, f64::NAN, f64::NAN], [f64::NAN; 3]] {
+            let not_available: Vec<usize> = (0..3).filter(|&at| values[at].is_nan()).collect();
+            let zero = plot(&values, None, &[]);
+            assert!(paths(&zero) > 0);
+            for blanks in [None, Some(Gap), Some(Span), Some(Zero)] {
+                assert_eq!(plot(&values, blanks, &not_available), zero, "{blanks:?}");
+            }
+        }
+    }
+
     fn paths(ops: &[PlotOp]) -> usize {
         ops.iter()
             .filter(|op| matches!(op, PlotOp::Path { .. }))
@@ -7349,6 +7708,211 @@ mod tests {
             texts(&ops).contains(&"30".to_owned()),
             "the x axis labels its own values"
         );
+    }
+
+    #[test]
+    fn an_automatic_scatter_x_axis_starts_at_zero_and_leaves_headroom() {
+        for (x, bounds, unit) in [
+            (vec![1.0, 2.0, 3.0, 4.0], (0.0, 5.0), 1.0),
+            (vec![1.0, 10.0], (0.0, 12.0), 2.0),
+            (vec![2010.0, 2020.0], (2010.0, 2020.0), 1.0),
+        ] {
+            let data = source(&vec![1.0; x.len()]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let (scale, _) = xy_scales(&grouped("scatter", group("scatter", vec![xy])));
+            assert_eq!((scale.min, scale.max), bounds, "{x:?}");
+            assert_eq!(scale.unit, unit, "{x:?}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_scatter_chart_labels_fewer_x_ticks() {
+        let x = [1.0, 9.0];
+        let data = source(&[1.0, 2.0]);
+        let ticks = |width: f64, unit: Option<f64>| {
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![PlotAxis {
+                id: Some("x"),
+                kind: PlotAxisKind::Value,
+                major_unit: unit,
+                ..PlotAxis::default()
+            }];
+            let label = PlotTextStyle::default().resolve(CHART_LABEL_SIZE_PX, 400);
+            let views = vec![series_views(
+                &chart.plot_groups[0].series,
+                &mut ScanBudget::new(),
+            )];
+            let plot = PlotArea {
+                w: width,
+                ..xy_plot()
+            };
+            axis_ticks(
+                scatter_x_scale(plot_families(&chart, &views, &label)[0], plot),
+                None,
+            )
+        };
+        assert_eq!(ticks(240.0, None).len(), 11);
+        assert_eq!(ticks(80.0, None), [0.0, 5.0, 10.0]);
+        assert_eq!(ticks(80.0, Some(0.0)), [0.0, 2.0, 4.0, 6.0, 8.0, 10.0]);
+    }
+
+    #[test]
+    fn an_x_axis_from_zero_gives_way_where_its_labels_touch_or_repeat() {
+        let drawn = |x: [f64; 2], (width, px): (f64, f64), axis: PlotAxis<'_>| {
+            let data = source(&[1.0, 2.0]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![PlotAxis {
+                id: Some("x"),
+                kind: PlotAxisKind::Value,
+                ..axis
+            }];
+            let label = PlotTextStyle::default().resolve(px, 400);
+            let views = vec![series_views(
+                &chart.plot_groups[0].series,
+                &mut ScanBudget::new(),
+            )];
+            let plot = PlotArea {
+                w: width,
+                ..xy_plot()
+            };
+            let scale = scatter_x_scale(plot_families(&chart, &views, &label)[0], plot);
+            (scale.min, scale.max, scale.unit)
+        };
+        let plain = PlotAxis::default();
+        let hidden = PlotAxis {
+            tick_label_position: Some("none"),
+            ..plain
+        };
+        let ones = PlotAxis {
+            major_unit: Some(1.0),
+            ..plain
+        };
+        let tenths = PlotAxis {
+            number_format: Some("0.0"),
+            ..plain
+        };
+        let money = PlotAxis {
+            number_format: Some("$#,##0"),
+            ..plain
+        };
+        let wide = PlotAxis {
+            number_format: Some("0\"万元\""),
+            ..plain
+        };
+        for (x, size, axis, expected) in [
+            ([6e4, 9e4], (480.0, 12.0), plain, (0.0, 1e5, 1e4)),
+            ([6e4, 9e4], (240.0, 12.0), plain, (6e4, 9e4, 5e3)),
+            ([6e4, 9e4], (240.0, 12.0), hidden, (0.0, 1e5, 1e4)),
+            ([4e4, 5e4], (160.0, 10.0), money, (4e4, 5e4, 2e3)),
+            ([2.0, 9.0], (210.0, 10.0), wide, (2.0, 9.0, 1.0)),
+            ([60.0, 80.0], (600.0, 10.0), ones, (60.0, 80.0, 1.0)),
+            ([0.0, 0.045], (44.0, 10.0), tenths, (0.0, 0.05, 0.05)),
+            ([0.0, 0.04], (240.0, 10.0), tenths, (0.0, 0.04, 0.005)),
+        ] {
+            assert_eq!(drawn(x, size, axis), expected, "{x:?} {size:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_without_a_size_is_a_fifth_larger_than_the_charts_text() {
+        let data = source(&[1.0, 2.0]);
+        let title_size = |own: Option<f64>| {
+            let mut chart = grouped("line", group("line", vec![series("Sales", &data)]));
+            chart.title = Some("Revenue");
+            chart.text.chart.size_pt = Some(15.0);
+            chart.text.title.size_pt = own;
+            plot_chart(&chart, rect())
+                .iter()
+                .find_map(|op| match op {
+                    PlotOp::Text { text, font, .. } if text == "Revenue" => Some(font.size_px),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(title_size(None), 24.0);
+        assert_eq!(title_size(Some(12.0)), 16.0);
+    }
+
+    #[test]
+    fn a_category_label_of_a_scatter_point_reads_its_own_series() {
+        let named = |first: &str, second: &str| Source {
+            categories: vec![first.to_owned(), second.to_owned()],
+            values: vec![1.0, 2.0],
+        };
+        let (texts_x, numbers_x) = (named("North", "South"), named("3.25", "4.75"));
+        let mut first = series("A", &texts_x);
+        first.x_values = &[1.0, 2.0];
+        let mut second = series("B", &numbers_x);
+        second.x_values = &[3.25, 4.75];
+        second.labels = Some(PlotDataLabels {
+            show_category_name: true,
+            ..PlotDataLabels::default()
+        });
+        let drawn = texts(&plot_chart(
+            &grouped("scatter", group("scatter", vec![first, second])),
+            rect(),
+        ));
+        for (text, shown) in [("3.25", true), ("4.75", true), ("North", false)] {
+            assert_eq!(drawn.iter().any(|drawn| drawn == text), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_scatter_point_without_a_text_is_labelled_by_its_x_value() {
+        let shared = Source {
+            categories: vec!["10".to_owned(), "20".to_owned()],
+            values: vec![1.0, 2.0],
+        };
+        let own = Source {
+            categories: Vec::new(),
+            values: vec![1.5, 2.5],
+        };
+        let mut first = series("A", &shared);
+        first.x_values = &[10.0, 20.0];
+        let mut second = series("B", &own);
+        second.x_values = &[12.25, 17.75];
+        second.labels = Some(PlotDataLabels {
+            show_category_name: true,
+            ..PlotDataLabels::default()
+        });
+        let drawn = texts(&plot_chart(
+            &grouped("scatter", group("scatter", vec![first, second])),
+            rect(),
+        ));
+        for text in ["12.25", "17.75"] {
+            assert!(drawn.iter().any(|drawn| drawn == text), "{text}: {drawn:?}");
+        }
+    }
+
+    #[test]
+    fn headroom_never_takes_a_fixed_x_unit_past_the_tick_limit() {
+        for (last, count) in [(20.0, 22), (61.0, 62)] {
+            let x = [0.0, last];
+            let data = source(&[1.0, 2.0]);
+            let mut xy = series("XY", &data);
+            xy.x_values = &x;
+            let mut plot_group = group("scatter", vec![xy]);
+            plot_group.axis_ids = vec!["x", "y"];
+            let axis = |id| PlotAxis {
+                id: Some(id),
+                kind: PlotAxisKind::Value,
+                major_unit: Some(1.0),
+                ..PlotAxis::default()
+            };
+            let mut chart = grouped("scatter", plot_group);
+            chart.axes = vec![axis("x"), axis("y")];
+            let ticks = axis_ticks(xy_scales(&chart).0, Some(1.0));
+            assert_eq!((ticks[1], ticks.len()), (1.0, count), "0 to {last}");
+        }
     }
 
     #[test]
@@ -7777,6 +8341,25 @@ mod tests {
         }
     }
 
+    fn keeps_zero(family: PlotFamily<'_>, (low, high): (f64, f64), unit: Option<f64>) -> bool {
+        let (min, max, unit, log_base) = normalize_value_range(
+            Some((low.min(0.0), high)),
+            PlotAxisRange::default(),
+            ValueRangeRule::Value,
+            None,
+            unit,
+        );
+        let scale = ValueScale {
+            min,
+            max,
+            unit,
+            log_base,
+            reversed: false,
+            percent: false,
+        };
+        x_labels_stand_apart(family, xy_plot(), scale)
+    }
+
     #[test]
     fn value_axes_extreme_range_sweep() {
         let values = [
@@ -7875,6 +8458,17 @@ mod tests {
                                         && data_bounds.0 == data_bounds.1
                                         && min.is_none()
                                         && max.is_none();
+                                    let from_zero = is_x
+                                        && !sample.is_empty()
+                                        && min.is_none()
+                                        && max.is_none()
+                                        && data_bounds.1 > 0.0
+                                        && data_bounds.1 - data_bounds.0 > data_bounds.1 / 6.0
+                                        && keeps_zero(family, data_bounds, major_unit);
+                                    if from_zero {
+                                        expected_min = expected_min.min(0.0);
+                                    }
+                                    let value_rule = !is_x || from_zero;
                                     let inverted_pins =
                                         min.zip(max).is_some_and(|(min, max)| min > max);
                                     let mut normalized = !(expected_max - expected_min).is_finite()
@@ -7896,7 +8490,7 @@ mod tests {
                                         {
                                             (expected_min, expected_max) = (0.0, 1.0);
                                         }
-                                        if !is_x {
+                                        if value_rule {
                                             let padding = (expected_max - expected_min) * 0.05;
                                             if max.is_none() && expected_max > 0.0 {
                                                 expected_max += padding;
@@ -7907,15 +8501,16 @@ mod tests {
                                         }
                                         normalized = !(expected_max - expected_min).is_finite();
                                         let unit = major_unit.unwrap_or_else(|| {
-                                            if is_x {
+                                            if value_rule {
+                                                excel_unit(expected_max - expected_min)
+                                            } else {
                                                 nice_unit(
                                                     (expected_max - expected_min)
                                                         / target_intervals(xy_plot().w),
                                                 )
-                                            } else {
-                                                excel_unit(expected_max - expected_min)
                                             }
                                         });
+                                        let unrounded = (expected_min, expected_max);
                                         if min.is_none() {
                                             expected_min = round_to_unit(expected_min, unit, false);
                                         } else {
@@ -7933,6 +8528,9 @@ mod tests {
                                                 expected_max.to_bits(),
                                                 "{context:?}"
                                             );
+                                        }
+                                        if from_zero && expected_max <= expected_min {
+                                            (expected_min, expected_max) = unrounded;
                                         }
                                         if !normalized {
                                             assert_eq!(

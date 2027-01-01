@@ -4,6 +4,7 @@
 //! that reserialization carries just the subset `read` models.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io;
 use std::iter::Peekable;
@@ -16,8 +17,8 @@ use xlsx_model::addr::{ColId, MAX_COLS, RowId};
 use xlsx_model::sort::sort_by_shared;
 use xlsx_model::styles::{Alignment, Border, BorderEdge, Color, Fill, Font, Stylesheet, Xf};
 use xlsx_model::{
-    Cell, CellRange, CellRef, CellValue, ChartAnchor, ChartRef, DateSystem, DifferentialFormat,
-    RunUnderline, Sheet, SheetChart, SheetId, Workbook,
+    Cell, CellRange, CellRef, CellValue, ChartAnchor, ChartRef, DataValidationEdit, DateSystem,
+    DifferentialFormat, RunUnderline, Sheet, SheetChart, SheetId, Workbook,
 };
 
 use crate::ParseError;
@@ -31,8 +32,8 @@ use crate::package::{
     remove_attribute, set_attribute,
 };
 use crate::patch::{
-    SheetPatch, SourceStyles, StyleMatch, keeps_source_conditional_formats, keeps_source_xf,
-    retains_source_styles, sheet_data_regeneration_loss,
+    SheetPatch, SourceStyles, StyleMatch, WrittenCells, keeps_source_conditional_formats,
+    keeps_source_xf, retains_source_styles, sheet_data_regeneration_loss,
 };
 use crate::read::{SharedStringCells, SourceCellFacts};
 use crate::xml::{
@@ -40,13 +41,20 @@ use crate::xml::{
 };
 
 mod annotations;
-mod app_titles;
+pub(crate) mod app_titles;
+pub(crate) mod cell_links;
 mod created_tables;
+mod data_validations;
 mod fragment_rename;
+pub(crate) mod pictures;
 mod source_coordinates;
 mod style_derivation;
 mod tables;
 mod views;
+
+pub use data_validations::SheetDataValidation;
+#[doc(hidden)]
+pub use tables::table_names_cells;
 
 /// A saved workbook's parts: generated entries are owned, entries the source
 /// package already held are borrowed from it.
@@ -297,14 +305,17 @@ fn conditional_formatting_bytes(
     Ok((!out.is_empty()).then_some(out))
 }
 
-fn cf_only_delta(wb: &Workbook, original: &Workbook) -> bool {
+fn presentation_only_delta(wb: &Workbook, original: &Workbook) -> bool {
     if wb.sheets.len() != original.sheets.len() {
         return false;
     }
     let strip = |book: &Workbook| {
         let mut book = book.clone();
+        book.picture_media.clear();
         for sheet in &mut book.sheets {
+            sheet.pictures = Default::default();
             sheet.conditional_formats = Vec::new();
+            sheet.data_validation_edits = Vec::new();
         }
         book
     };
@@ -315,15 +326,24 @@ fn cf_only_delta(wb: &Workbook, original: &Workbook) -> bool {
 /// is refused: this writer emits no drawing, chart relationship or chart part,
 /// so it would drop one rather than write it.
 pub fn serialize_workbook(wb: &Workbook) -> Result<Vec<(String, Vec<u8>)>, ParseError> {
-    serialize_workbook_with_active_sheet(wb, SheetId(0))
+    serialize_workbook_with_active_sheet(wb, SheetId(0), &BTreeMap::new())
 }
 
 #[doc(hidden)]
 pub fn serialize_workbook_with_active_sheet(
     wb: &Workbook,
     active_sheet: SheetId,
+    placements: &pictures::Placements,
 ) -> Result<Vec<(String, Vec<u8>)>, ParseError> {
     validate_indexed_colors(&wb.styles)?;
+    if wb.sheets.iter().enumerate().any(|(index, sheet)| {
+        !sheet.pictures.changed.is_empty()
+            || (!sheet.pictures.added.is_empty() && !placements.contains_key(&index))
+    }) {
+        return Err(ParseError::UnsupportedEdit(
+            "The picture is missing or has changed.".into(),
+        ));
+    }
     if wb.sheets.iter().any(|sheet| !sheet.charts.is_empty()) {
         return Err(ParseError::UnsupportedEdit(
             "a chart can only be written back into the package it was read from".to_owned(),
@@ -389,7 +409,38 @@ pub fn serialize_workbook_with_active_sheet(
         }
     }
     parts.extend(tables.into_iter().map(|table| (table.path, table.bytes)));
-    Ok(parts)
+    if placements.is_empty() {
+        return Ok(parts);
+    }
+    let crate::ParsedWorkbook {
+        mut workbook,
+        package,
+        ..
+    } = crate::parse_workbook_with_owned_package(parts)?;
+    workbook.picture_media.clone_from(&wb.picture_media);
+    for (sheet, original) in workbook.sheets.iter_mut().zip(&wb.sheets) {
+        sheet.pictures.clone_from(&original.pictures);
+    }
+    let origins = (0..workbook.sheets.len()).map(Some).collect::<Vec<_>>();
+    let shared_strings = (0..workbook.sheets.len())
+        .map(|index| package.source_shared_string_cells(index))
+        .collect::<Vec<_>>();
+    let parts = serialize_workbook_with_package_and_axes(
+        &workbook,
+        &package,
+        &origins,
+        &shared_strings,
+        &vec![Some(SheetAxes::default()); origins.len()],
+        SaveEdits::default(),
+        None,
+        active_sheet,
+        false,
+        placements,
+    )?;
+    Ok(parts
+        .into_iter()
+        .map(|(path, bytes)| (path, bytes.into_owned()))
+        .collect())
 }
 
 /// Serializes owned parts over a preserved source package, guessing each
@@ -527,11 +578,15 @@ pub fn serialize_workbook_with_package_and_origins_after_edits_and_active_sheet_
         shared_string_cells,
         sheet_axes,
         edits,
+        None,
         active_sheet,
         false,
+        &BTreeMap::new(),
     )
 }
 
+/// `written` names the source cells, by sheet, row and column, whose content was written since
+/// the package was read; `None` where not every write is known.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn serialize_workbook_with_package_and_axes<'p>(
@@ -541,8 +596,10 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     shared_string_cells: &[SharedStringCells],
     sheet_axes: &[Option<SheetAxes>],
     edits: SaveEdits,
+    written: Option<&BTreeSet<(usize, u32, u32)>>,
     active_sheet: SheetId,
     _use_source_hidden_sizes: bool,
+    placements: &pictures::Placements,
 ) -> Result<SerializedParts<'p>, ParseError> {
     validate_indexed_colors(&wb.styles)?;
     if origins.len() != wb.sheets.len() || shared_string_cells.len() != wb.sheets.len() {
@@ -552,7 +609,17 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     }
     let claimed = claimed_origins(package, origins);
     let changed_tables = tables::changed_tables(wb, package, &claimed);
-    let edited = edits.changed || !changed_tables.is_empty();
+    if wb
+        .sheets
+        .iter()
+        .enumerate()
+        .any(|(i, sheet)| !sheet.pictures.is_empty() && !placements.contains_key(&i))
+    {
+        return Err(ParseError::UnsupportedEdit(
+            "The picture is missing or has changed.".into(),
+        ));
+    }
+    let edited = edits.changed || !changed_tables.is_empty() || !placements.is_empty();
     let view_plan = views::ViewPlan::new(package, &claimed, active_sheet)?;
     if !edited
         && origins.len() == package.sheets.len()
@@ -579,8 +646,21 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             *id = count + (*id - wb.styles.dxfs.len() as u32);
         }
     }
-    let cf_only = edited && cf_only_delta(wb, &package.original_workbook);
-    let edited = edited && !cf_only;
+    // All pictures in cells have the same value, so where one was written over another the cells
+    // alone do not tell of a change.
+    let writes_an_error = |origin: usize| {
+        let sheet = package.original_workbook.sheets.get(origin);
+        sheet.zip(written).is_some_and(|(sheet, written)| {
+            let mut written = written.range((origin, 0, 0)..(origin + 1, 0, 0));
+            written.any(|&(_, row, col)| {
+                let cell = sheet.cell(CellRef::new(row, col));
+                cell.is_some_and(|cell| {
+                    cell.formula.is_none() && matches!(cell.value, CellValue::Error { .. })
+                })
+            })
+        })
+    };
+    let edited = edited && !presentation_only_delta(wb, &package.original_workbook);
     let have_sst = !wb.shared_strings.is_empty();
     let have_styles =
         !wb.styles.is_empty() || package.styles.is_some() || !cf_plan.authored.is_empty();
@@ -685,8 +765,17 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             parts.remove(&relationship_part_path(&calc_chain.path));
         }
     }
-    let chart_refreshes = patch_chart_parts(wb, package, origins, sheet_axes, &mut parts)?;
-    tables::patch_table_parts(wb, package, &changed_tables, &mut parts)?;
+    let pictures = pictures::Plan::prepare(
+        wb,
+        package,
+        &sheets,
+        placements,
+        &mut used_paths,
+        &mut parts,
+    )?;
+    let chart_refreshes =
+        patch_chart_parts(wb, package, origins, sheet_axes, &pictures, &mut parts)?;
+    tables::patch_table_parts(wb, package, &changed_tables, sheet_axes, &mut parts)?;
 
     let shared_strings_stable = wb.shared_strings == package.original_workbook.shared_strings;
     let style_plan = style_derivation::StylePlan::new(wb, package, origins, sheet_axes)?;
@@ -737,11 +826,20 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
     }
     let edits = sheet_edits(wb, &package.original_workbook.sheets, &claimed);
     let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
+    let defined_functions =
+        LazyCell::new(|| DefinedFunctionNames::for_locale(&wb.defined_names, None));
     for (index, (sheet, plan)) in wb.sheets.iter().zip(&sheets).enumerate() {
         let source = plan.origin.and_then(|origin| package.sheets.get(origin));
         let axes = sheet_axes.get(index).and_then(|axes| axes.as_ref());
         let patched_template = match source.filter(|source| source.is_worksheet()) {
-            Some(source) => followed_template(source, &edits, axes, &axes_by_name)?,
+            Some(source) if sheet.data_validation_edits.is_empty() => {
+                followed_template(source, &edits, axes, &axes_by_name)?
+            }
+            Some(source) => {
+                let names = defined_functions.visible_from(Some(SheetId(index as u32)));
+                let own = &sheet.data_validation_edits;
+                followed_with_validations(source, own, names, &edits, axes, &axes_by_name)?
+            }
             None => None,
         };
         let original = plan
@@ -751,6 +849,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         let output = match source {
             Some(source) if source.is_worksheet() => {
                 if shared_strings_stable
+                    && !plan.origin.is_some_and(&writes_an_error)
                     && original.is_some_and(|original| {
                         package.part_bytes(&source.path).is_some_and(|bytes| {
                             sheet_body_matches(
@@ -786,6 +885,10 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
                     axes,
                     &style_match,
                     &dynamic_arrays,
+                    WrittenCells {
+                        cells: written,
+                        source_sheet: plan.origin.unwrap_or_default(),
+                    },
                     index,
                     &cf_plan,
                 )?
@@ -827,6 +930,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         }
     }
 
+    pictures.attach(&sheets, &mut parts)?;
     let created = created_tables::created_parts(
         wb,
         main_namespace,
@@ -864,6 +968,17 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
         .collect::<Result<Vec<_>, ParseError>>()?;
 
     for (path, bytes) in annotations::followed_comment_parts_of(package, &claimed, sheet_axes)? {
+        parts.set(path, bytes)?;
+    }
+    let links = cell_links::followed(
+        package,
+        &claimed,
+        sheet_axes,
+        &axes_by_name,
+        &edits,
+        |path| parts.get(path),
+    )?;
+    for (path, bytes) in links {
         parts.set(path, bytes)?;
     }
 
@@ -906,6 +1021,7 @@ pub fn serialize_workbook_with_package_and_axes<'p>(
             &created,
             edited,
             &pruned,
+            &pictures.types,
         )?,
     )?;
 
@@ -986,6 +1102,7 @@ fn patch_chart_parts(
     package: &PreservedPackage,
     origins: &[Option<usize>],
     sheet_axes: &[Option<SheetAxes>],
+    pictures: &pictures::Plan,
     parts: &mut PartStore<'_>,
 ) -> Result<Vec<(String, Vec<u8>)>, ParseError> {
     if let Some((drawing, _, first, second)) = crate::chart::conflicting_drawing_anchor(wb) {
@@ -1069,8 +1186,8 @@ fn patch_chart_parts(
         } else {
             source.to_vec()
         };
-        if let Some(bytes) =
-            refreshed_chart_bytes(&rewritten, &claims, wb, &package.original_workbook)
+        let file = (package, origins, sheet_axes);
+        if let Some(bytes) = refreshed_chart_bytes(&rewritten, source, &claims, wb, file)
             && bytes != rewritten
         {
             refreshes.push((path.to_owned(), bytes));
@@ -1090,13 +1207,17 @@ fn patch_chart_parts(
                 .map(|(index, claim)| (index, claim.anchor)),
         );
     }
+    for path in pictures.drawings.keys() {
+        drawings.entry(path.as_str()).or_default();
+    }
     for (path, moved) in drawings {
         let axes = followed.get(path).copied();
-        if moved.is_empty() && axes.is_none() {
+        let patch = pictures.drawings.get(path);
+        if moved.is_empty() && axes.is_none() && patch.is_none() {
             continue;
         }
-        let source = package.part_bytes(path).ok_or_else(|| missing_part(path))?;
-        let patched = crate::chart::patch_drawing_anchors(source, &moved, axes)?;
+        let source = parts.get(path).ok_or_else(|| missing_part(path))?;
+        let patched = crate::chart::patch_drawing_anchors(source, &moved, axes, patch)?;
         if patched != source {
             parts.set(path.to_owned(), patched)?;
         }
@@ -1146,14 +1267,18 @@ fn followed_drawings<'a>(
 
 fn refreshed_chart_bytes(
     source: &[u8],
+    opened: &[u8],
     claims: &[ChartClaim<'_>],
     wb: &Workbook,
-    original: &Workbook,
+    file: crate::chart::ChartFile<'_>,
 ) -> Option<Vec<u8>> {
     let plan = crate::chart::ChartRefreshPlan::new(source);
+    let opened = (source != opened).then(|| crate::chart::ChartRefreshPlan::new(opened));
+    let opened = opened.as_ref().unwrap_or(&plan);
+    let edited = claims.iter().any(|claim| claim.chart.raw_xml.is_some());
     let mut refresh = plan
-        .save_refresh(wb, original)
-        .edited(claims.iter().any(|claim| claim.chart.raw_xml.is_some()));
+        .save_refresh(wb, &file.0.original_workbook)
+        .edited(edited);
     let mut refreshed = None;
     let mut seen: BTreeMap<_, Vec<&[ChartRef]>> = BTreeMap::new();
     for claim in claims {
@@ -1176,12 +1301,16 @@ fn refreshed_chart_bytes(
             continue;
         }
         references.push(claim.original_refs.as_ref());
-        let bytes = refresh
-            .refresh_changed(
-                claim.sheet,
-                claim.original_sheet,
-                claim.original_refs.as_ref(),
-            )
+        let bytes = (!edited)
+            .then(|| plan.saved_with_gaps(opened, wb, claim.sheet, file))
+            .flatten()
+            .or_else(|| {
+                refresh.refresh_changed(
+                    claim.sheet,
+                    claim.original_sheet,
+                    claim.original_refs.as_ref(),
+                )
+            })
             .unwrap_or_else(|| source.to_vec());
         match &refreshed {
             Some(first) if *first != bytes => return None,
@@ -1579,13 +1708,23 @@ fn followed_template(
     axes: Option<&SheetAxes>,
     axes_by_name: &annotations::SheetAxesByName<'_>,
 ) -> Result<Option<XmlTemplate>, ParseError> {
-    let renamed = renamed_template_of(source, edits);
-    let template = renamed.as_ref().unwrap_or(&source.template);
-    Ok(annotations::followed_validations(template, &source.path, axes, axes_by_name)?.or(renamed))
+    followed(&source.template, &source.path, edits, axes, axes_by_name)
 }
 
-/// Whether the comments and data validations of `wb`'s source sheets move with the row and
-/// column edits `sheet_axes` records; an error names what a save could not place.
+fn followed(
+    template: &XmlTemplate,
+    path: &str,
+    edits: &fragment_rename::SheetEdits,
+    axes: Option<&SheetAxes>,
+    axes_by_name: &annotations::SheetAxesByName<'_>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let renamed = renamed_template(template, edits);
+    let template = renamed.as_ref().unwrap_or(template);
+    Ok(annotations::followed_validations(template, path, axes, axes_by_name)?.or(renamed))
+}
+
+/// Whether the comments, data validations and linked shapes of `wb`'s source sheets move with the
+/// row and column edits `sheet_axes` records; an error names what a save could not place.
 pub(crate) fn annotations_follow(
     wb: &Workbook,
     package: &PreservedPackage,
@@ -1600,6 +1739,9 @@ pub(crate) fn annotations_follow(
     let axes_by_name = annotations::sheet_axes_by_name(wb, sheet_axes);
     let mut moves =
         !annotations::followed_comment_parts_of(package, &claimed, sheet_axes)?.is_empty();
+    let read = |path: &str| package.part_bytes(path);
+    moves |= !cell_links::followed(package, &claimed, sheet_axes, &axes_by_name, &edits, read)?
+        .is_empty();
     for (index, origin) in claimed.iter().enumerate() {
         let Some(source) = origin
             .and_then(|origin| package.sheets.get(origin))
@@ -1608,23 +1750,123 @@ pub(crate) fn annotations_follow(
             continue;
         };
         let axes = sheet_axes.get(index).and_then(Option::as_ref);
-        let template = renamed_template_of(source, &edits);
-        moves |= annotations::followed_validations(
-            template.as_ref().unwrap_or(&source.template),
-            &source.path,
-            axes,
-            &axes_by_name,
-        )?
-        .is_some();
+        let own = &wb.sheets[index].data_validation_edits;
+        let numbered = match own.is_empty() {
+            true => None,
+            false => Some(data_validations::numbered(&source.template, own, false)?),
+        };
+        let follow = |template: &XmlTemplate| {
+            let renamed = renamed_template(template, &edits);
+            annotations::followed_validations(
+                renamed.as_ref().unwrap_or(template),
+                &source.path,
+                axes,
+                &axes_by_name,
+            )
+        };
+        moves |= follow(numbered.as_ref().unwrap_or(&source.template))?.is_some();
+        // undone, a rule the session holds is the file's again, so the edit has to be undone too
+        moves = moves || numbered.is_some() && !matches!(follow(&source.template), Ok(None));
     }
     Ok(moves)
 }
 
-fn renamed_template_of(
+/// The data validations a save of `wb` writes on the sheet at `index`.
+pub(crate) fn sheet_data_validations(
+    wb: &Workbook,
+    index: usize,
+    package: Option<&PreservedPackage>,
+    origins: &[Option<usize>],
+    sheet_axes: &[Option<SheetAxes>],
+) -> Result<Vec<SheetDataValidation>, ParseError> {
+    let Some(sheet) = wb.sheets.get(index) else {
+        return Ok(Vec::new());
+    };
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
+    let names = defined.visible_from(Some(SheetId(index as u32)));
+    let edits = &sheet.data_validation_edits;
+    let claimed = package
+        .map(|package| claimed_origins(package, origins))
+        .unwrap_or_default();
+    let source = package.zip(claimed.get(index).copied().flatten());
+    let Some((package, origin)) = source else {
+        return data_validations::new_sheet_validations(edits, names);
+    };
+    let source = &package.sheets[origin];
+    if !source.is_worksheet() {
+        return Ok(Vec::new());
+    }
+    let followed = followed_with_validations(
+        source,
+        edits,
+        names,
+        &sheet_edits(wb, &package.original_workbook.sheets, &claimed),
+        sheet_axes.get(index).and_then(Option::as_ref),
+        &annotations::sheet_axes_by_name(wb, sheet_axes),
+    )?;
+    data_validations::validations(followed.as_ref().unwrap_or(&source.template))
+}
+
+/// The data validations of a workbook no file holds yet.
+#[doc(hidden)]
+pub fn new_workbook_data_validations(
+    wb: &Workbook,
+    index: usize,
+) -> Result<Vec<SheetDataValidation>, ParseError> {
+    sheet_data_validations(wb, index, None, &[], &[])
+}
+
+/// [`followed_template`] with the data validation `edits` of the sheet in it.
+fn followed_with_validations(
     source: &PreservedSheet,
+    edits: &[DataValidationEdit],
+    names: FormulaNames<'_>,
+    renames: &fragment_rename::SheetEdits,
+    axes: Option<&SheetAxes>,
+    axes_by_name: &annotations::SheetAxesByName<'_>,
+) -> Result<Option<XmlTemplate>, ParseError> {
+    let opened = &source.template;
+    let numbered = data_validations::numbered(opened, edits, false)?;
+    let moved = followed(&numbered, &source.path, renames, axes, axes_by_name)?;
+    let template = moved.as_ref().unwrap_or(&numbered);
+    Ok(data_validations::edited_template(template, opened, edits, names)?.or(moved))
+}
+
+/// The data validations the file still holds on the sheet at `index`, each with its number there:
+/// those no edit of the session has touched, where its rows and columns are now.
+pub(crate) fn file_data_validations(
+    wb: &Workbook,
+    index: usize,
+    package: &PreservedPackage,
+    origins: &[Option<usize>],
+    sheet_axes: &[Option<SheetAxes>],
+) -> Result<Vec<(u32, SheetDataValidation)>, ParseError> {
+    let claimed = claimed_origins(package, origins);
+    let source = claimed.get(index).copied().flatten();
+    let source = source.map(|origin| &package.sheets[origin]);
+    let (Some(sheet), Some(source)) = (
+        wb.sheets.get(index),
+        source.filter(|source| source.is_worksheet()),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let edits = &sheet.data_validation_edits;
+    let numbered = data_validations::numbered(&source.template, edits, true)?;
+    let moved = followed(
+        &numbered,
+        &source.path,
+        &sheet_edits(wb, &package.original_workbook.sheets, &claimed),
+        sheet_axes.get(index).and_then(Option::as_ref),
+        &annotations::sheet_axes_by_name(wb, sheet_axes),
+    )?;
+    data_validations::untaken(moved.as_ref().unwrap_or(&numbered))
+}
+
+fn renamed_template(
+    template: &XmlTemplate,
     edits: &fragment_rename::SheetEdits,
 ) -> Option<XmlTemplate> {
-    fragment_rename::rename_preserved_fragments(&source.template, edits)
+    fragment_rename::rename_preserved_fragments(template, edits)
         .ok()
         .flatten()
 }
@@ -2271,6 +2513,7 @@ fn merged_content_types(
     created_tables: &[String],
     edited: bool,
     pruned: &HashSet<String>,
+    picture_types: &BTreeMap<String, &'static str>,
 ) -> Result<Vec<u8>, ParseError> {
     let mut desired = BTreeMap::new();
     let strict = package.workbook_template.root_namespace() == Some(NS_STRICT_MAIN);
@@ -2388,6 +2631,29 @@ fn merged_content_types(
         }
     }
 
+    for (path, &mime) in picture_types {
+        let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+        if matches!(extension, "png" | "jpeg") && !default_extensions.contains_key(extension) {
+            default_extensions.insert(extension.to_owned(), mime.to_owned());
+            entries.insert(
+                0,
+                ContentTypeEntry {
+                    element: "Default".into(),
+                    attributes: vec![
+                        XmlAttribute {
+                            name: "Extension".into(),
+                            value: extension.into(),
+                        },
+                        XmlAttribute {
+                            name: "ContentType".into(),
+                            value: mime.into(),
+                        },
+                    ],
+                },
+            );
+        }
+        desired.insert(normalized_part_name(path), mime);
+    }
     for (path, content_type) in desired {
         let covered_by_default = path
             .rsplit_once('.')
@@ -2637,7 +2903,7 @@ fn write_defined_names(w: &mut Writer<Vec<u8>>, wb: &Workbook) -> io::Result<()>
     if wb.defined_names.is_empty() {
         return Ok(());
     }
-    let names = DefinedFunctionNames::new(&wb.defined_names);
+    let names = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     w.create_element("definedNames").write_inner_content(|w| {
         for defined in &wb.defined_names {
             write_defined_name(w, defined, names.visible_from(defined.local_sheet))?;
@@ -2881,7 +3147,7 @@ fn edited_defined_names(
     let template = root.capture_child(container)?;
     template.require_unwrapped_child("definedName")?;
     let sources = template.children_named("definedName").collect::<Vec<_>>();
-    let names = DefinedFunctionNames::new(&wb.defined_names);
+    let names = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     if sources.len() != originals.len() {
         return Err(unsupported());
     }
@@ -3307,7 +3573,7 @@ fn worksheet_xml_with_namespace(
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<Vec<u8>, ParseError> {
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(sheet_index as u32)));
     doc(|writer| {
         let mut root = BytesStart::new("worksheet");
@@ -3334,6 +3600,11 @@ fn worksheet_xml_with_namespace(
         }
         write_merges(writer, sheet)?;
         if let Some(bytes) = conditional_formatting_bytes(sheet, sheet_index, cf_plan, None, names)
+            .map_err(|error| io::Error::other(error.to_string()))?
+        {
+            writer.get_mut().extend_from_slice(&bytes);
+        }
+        if let Some(bytes) = data_validations::new_validations(&sheet.data_validation_edits, names)
             .map_err(|error| io::Error::other(error.to_string()))?
         {
             writer.get_mut().extend_from_slice(&bytes);
@@ -3635,6 +3906,9 @@ fn filter_only_change(
     let mut retained = original.clone();
     retained.name.clone_from(&sheet.name);
     retained.auto_filter.clone_from(&sheet.auto_filter);
+    retained
+        .data_validation_edits
+        .clone_from(&sheet.data_validation_edits);
     retained == *sheet
 }
 
@@ -3651,6 +3925,7 @@ fn patched_grid(
     shared_string_plan: Option<&SharedStringPlan>,
     styles: &StyleMatch<'_>,
     dynamic_arrays: &DynamicArrayMarks<'_>,
+    written: WrittenCells<'_>,
     names: FormulaNames<'_>,
 ) -> Result<(Option<Vec<u8>>, Vec<u8>), ParseError> {
     let mut sst_index: HashMap<&str, usize> = HashMap::with_capacity(wb.shared_strings.len());
@@ -3670,6 +3945,7 @@ fn patched_grid(
         plan: shared_string_plan,
         styles,
         dynamic_arrays,
+        written,
         names,
     };
     let columns = patch
@@ -3743,10 +4019,11 @@ fn worksheet_xml_with_template(
     sheet_axes: Option<&SheetAxes>,
     styles: &StyleMatch<'_>,
     dynamic_arrays: &DynamicArrayMarks<'_>,
+    written: WrittenCells<'_>,
     sheet_index: usize,
     cf_plan: &CfPlan,
 ) -> Result<WorksheetOutput, ParseError> {
-    let defined = DefinedFunctionNames::new(&wb.defined_names);
+    let defined = DefinedFunctionNames::for_locale(&wb.defined_names, None);
     let names = defined.visible_from(Some(SheetId(sheet_index as u32)));
     let facts = &source.cell_facts.source;
     if original.is_some_and(|original| {
@@ -3774,6 +4051,7 @@ fn worksheet_xml_with_template(
             shared_string_plan,
             styles,
             dynamic_arrays,
+            written,
             names,
         )?),
         _ => None,
@@ -3983,8 +4261,8 @@ fn union_extent(a: Option<CellRange>, b: Option<CellRange>) -> Option<CellRange>
     }
 }
 
-/// Rewrites each `<sheetView>`'s pane while its zoom, selection and view flags
-/// stay on the element they were authored on.
+/// Rewrites each `<sheetView>`'s pane while its zoom, view flags and the selections of panes it
+/// still has stay on the element they were authored on.
 fn patched_sheet_views(
     template: &XmlTemplate,
     sheet: &Sheet,
@@ -4009,7 +4287,8 @@ fn patched_sheet_views(
         .transpose()?;
     let mut items = Vec::with_capacity(sources.len());
     for view in sources {
-        let view = XmlTemplate::capture(&view.bytes)?;
+        let mut view = XmlTemplate::capture(&view.bytes)?;
+        views::drop_lost_selections(&mut view, sheet.freeze_pane)?;
         items.push(view.render(vec![("pane", pane.clone())], sheet_view_child_rank)?);
     }
     views.render_repeated("sheetView", &items, &[]).map(Some)
@@ -4407,6 +4686,7 @@ where
             stored,
             sheet.array_formula(addr),
             None,
+            None,
             names,
         )?;
     }
@@ -4447,7 +4727,8 @@ pub(crate) enum StoredText {
 /// serialize a single cell with `style` as its `s`, choosing the `t` type and
 /// body from its value and whether it carries a formula, writing the formula
 /// as Excel stores it with the defined `names` in its scope. `mark` is the
-/// cell metadata entry of a formula that spills by itself.
+/// cell metadata entry of a formula that spills by itself, `value_mark` the
+/// value metadata entry of a value the file holds more of.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_cell(
     w: &mut Writer<Vec<u8>>,
@@ -4458,6 +4739,7 @@ pub(crate) fn write_cell(
     stored: Option<StoredText>,
     array_ref: Option<xlsx_model::CellRange>,
     mark: Option<&str>,
+    value_mark: Option<&str>,
     names: FormulaNames<'_>,
 ) -> io::Result<()> {
     let a1 = addr.to_a1();
@@ -4474,6 +4756,9 @@ pub(crate) fn write_cell(
     }
     if let Some(mark) = mark {
         start.push_attribute(("cm", mark));
+    }
+    if let Some(mark) = value_mark {
+        start.push_attribute(("vm", mark));
     }
     w.write_event(Event::Start(start))?;
     if let Some(f) = &cell.formula {

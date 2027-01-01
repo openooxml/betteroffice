@@ -203,13 +203,14 @@ function finite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-export function isConditionalFormatOrNameEdit(step: unknown): boolean {
+export function isRuleOrNameEdit(step: unknown): boolean {
   return record(step) && (step.op === 'addConditionalFormat' || step.op === 'removeConditionalFormat' ||
+    step.op === 'addDataValidation' || step.op === 'removeDataValidation' ||
     step.op === 'setDefinedName' || step.op === 'deleteDefinedName');
 }
 
-export function hasConditionalFormatOrNameEdit(steps: unknown): boolean {
-  return Array.isArray(steps) && Array.prototype.some.call(steps, isConditionalFormatOrNameEdit);
+export function hasRuleOrNameEdit(steps: unknown): boolean {
+  return Array.isArray(steps) && Array.prototype.some.call(steps, isRuleOrNameEdit);
 }
 
 function batchValue(value: unknown): boolean {
@@ -328,7 +329,7 @@ export function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFra
         if (command.kind === 'applyEdits' && !batchValue(payload.args)) throw new WorkbookCommandRefusal('invalid-command');
         validateWorkbookReplayEnvelope({ sequence: command.seq,
           calculation: payload.calculation ?? { nowSerial: 0, randSeed: 0 },
-          op: { method: command.kind, args: payload.args, formatConventions: payload.formatConventions } });
+          op: { method: command.kind, args: payload.args, formatConventions: payload.formatConventions, pictureId: payload.pictureId } });
       } catch (error) {
         if (command.kind !== 'applyEdits' && (!(error instanceof Error) || error.name !== 'WorkbookReplayValidationError')) throw error;
         valid = false;

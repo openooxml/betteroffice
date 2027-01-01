@@ -182,6 +182,10 @@ pub(crate) const XLSX: &[(&str, Answer, &[&str])] = &[
     ("pivotTable", NotPainted, &[]),
     ("pivotCacheRecords", NotPainted, &[]),
     ("xl/calcChain.xml", NotPainted, &[]),
+    ("xl/metadata.xml", NotPainted, &[]),
+    ("xl/richData/rdrichvalue.xml", NotPainted, &[]),
+    ("xl/richData/rdrichvaluestructure.xml", NotPainted, &[]),
+    ("xl/richData/richValueRel.xml", NotPainted, &[]),
 ];
 
 pub(crate) const DOCX: &[(&str, Answer, &[&str])] = &[
@@ -303,6 +307,11 @@ pub(crate) const DOCX: &[(&str, Answer, &[&str])] = &[
         "wordprocessingGroup",
         Incomplete,
         &["unsupported_drawing_namespaces_are_incomplete"],
+    ),
+    (
+        "wordprocessingShape",
+        Modelled,
+        &["text_box_style_cascade_matches_body_except_own_languages_including_headers"],
     ),
     ("image", NotPainted, &[]),
     ("hyperlink", NotPainted, &[]),

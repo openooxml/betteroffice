@@ -377,6 +377,28 @@ fn all_ops() -> Vec<Op> {
                 created: None,
             }],
         },
+        Op::AddPicture {
+            sheet,
+            picture: "logo".into(),
+            anchor,
+            content_type: "image/png".into(),
+            data: Arc::from([0, 1, 2]),
+            alt_text: Some("Logo".into()),
+            index: Some(0),
+        },
+        Op::SetPictureAnchor {
+            sheet,
+            picture: "logo".into(),
+            part: "logo.png".into(),
+            from: anchor,
+            to: anchor,
+        },
+        Op::RemovePicture {
+            sheet,
+            picture: "logo".into(),
+            part: "logo.png".into(),
+            from: anchor,
+        },
     ]
 }
 
@@ -397,14 +419,54 @@ fn recoverable_ops() -> Vec<Op> {
 #[test]
 fn every_op_has_a_fixed_tag_and_round_trips() {
     let ops = all_ops();
-    assert_eq!(ops.len(), 45);
-    for (tag, op) in ops.into_iter().enumerate() {
-        assert_eq!(encoded(&op)[0], tag as u8);
+    assert_eq!(ops.len(), 48);
+    for tag in 45..=47 {
+        assert!(Op::read(&mut Reader::new(&[tag])).is_err());
+    }
+    for (tag, op) in (0..=44).chain(51..=53).zip(ops) {
+        assert_eq!(encoded(&op)[0], tag);
         if refused_on_recovery(&op) {
             assert!(Op::read(&mut Reader::new(&encoded(&op))).is_err());
         } else {
             round_trip(op);
         }
+    }
+}
+
+#[test]
+fn data_validation_ops_have_fixed_tags_and_round_trip() {
+    let sheet = SheetId(1);
+    let range = CellRange::new(CellRef::new(0, 0), CellRef::new(4, 0));
+    let rule = xlsx_model::DataValidationRule {
+        values: vec!["Yes".into(), "No".into()],
+        ..xlsx_model::DataValidationRule::new(xlsx_model::DataValidationType::List)
+    };
+    let edits = vec![
+        xlsx_model::DataValidationEdit {
+            range,
+            rule: Some(rule.clone()),
+            source: None,
+        },
+        xlsx_model::DataValidationEdit {
+            range,
+            rule: None,
+            source: Some(2),
+        },
+    ];
+    for (tag, op) in [
+        (48, Op::AddDataValidation { sheet, range, rule }),
+        (49, Op::RemoveDataValidation { sheet, range }),
+        (
+            50,
+            Op::SetDataValidations {
+                sheet,
+                from: 3,
+                edits,
+            },
+        ),
+    ] {
+        assert_eq!(encoded(&op)[0], tag);
+        round_trip(op);
     }
 }
 

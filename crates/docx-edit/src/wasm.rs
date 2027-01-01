@@ -51,6 +51,9 @@ use wasm_bindgen::prelude::*;
 
 use crate::session::{EditSessionCore, EngineError, EngineErrorKind, Host, UpdateSubscription};
 
+#[cfg(feature = "parity")]
+mod parity;
+#[cfg(feature = "parity")]
 mod section_plan;
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -170,6 +173,16 @@ impl From<EngineError> for JsValue {
                     &value,
                     &JsValue::from_str("code"),
                     &JsValue::from_str("cell-has-no-story"),
+                );
+                value.into()
+            }
+            EngineErrorKind::LockedContent => {
+                let value = js_sys::Error::new(&error.message);
+                value.set_name("LockedContentError");
+                let _ = js_sys::Reflect::set(
+                    &value,
+                    &JsValue::from_str("code"),
+                    &JsValue::from_str("locked-target"),
                 );
                 value.into()
             }
@@ -1050,24 +1063,6 @@ impl EditSession {
             .map_err(js_err)
     }
 
-    /// @internal
-    pub fn project_document_json(&self, input_json: &str) -> Result<String, JsValue> {
-        self.core
-            .engine
-            .doc()
-            .project_document_json(input_json)
-            .map_err(js_err)
-    }
-
-    /// @internal
-    pub fn project_story_json(&self, story_id: &str, input_json: &str) -> Result<String, JsValue> {
-        self.core
-            .engine
-            .doc()
-            .project_story_json(story_id, input_json)
-            .map_err(js_err)
-    }
-
     /// The bytes a `media:{n}` image source displays, as the part's
     /// [`EditSession::media_type`]; `undefined` for any other source or a
     /// part that cannot be read.
@@ -1325,6 +1320,11 @@ impl EditSession {
         self.core.can_undo()
     }
 
+    /// How many steps [`EditSession::undo`] would revert, one after the other.
+    pub fn undo_steps(&self) -> u32 {
+        self.core.undo_steps()
+    }
+
     /// Whether [`EditSession::redo`] would reapply something.
     pub fn can_redo(&self) -> bool {
         self.core.can_redo()
@@ -1530,14 +1530,6 @@ impl EditSession {
         self.core.list_sections_json().map_err(JsValue::from)
     }
 
-    #[doc(hidden)]
-    #[wasm_bindgen(skip_typescript)]
-    pub fn section_save_plan_json(&self, input_json: &str) -> Result<String, JsValue> {
-        section_plan::plan_json(input_json)
-            .map_err(EngineError::message)
-            .map_err(JsValue::from)
-    }
-
     pub fn section_margins_json(&self) -> String {
         self.core.section_margins_json()
     }
@@ -1687,10 +1679,17 @@ impl EditSession {
     }
 
     /// Removes the table `table_json` ([`TableLocator`]) names plus every one
-    /// of its reachable cell stories. Always a plain local edit; the receipt
-    /// has `deletedTable: true`.
-    pub fn delete_table(&self, table_json: &str) -> Result<String, JsValue> {
-        self.core.delete_table(table_json).map_err(JsValue::from)
+    /// of its reachable cell stories; the receipt has `deletedTable: true`. In
+    /// suggesting mode every row is marked `trDel` instead.
+    pub fn delete_table(
+        &self,
+        table_json: &str,
+        author_name: Option<String>,
+        author_date: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.core
+            .delete_table(table_json, author_name, author_date)
+            .map_err(JsValue::from)
     }
 
     /// Merges the rectangle the [`TableRange`] `range_json` covers into its
@@ -1768,6 +1767,28 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Sets the widths, in twips, of the first grid columns of the table `table_json`
+    /// ([`TableLocator`]) names; `widths_json` is a JSON array of them.
+    /// Always a plain local edit.
+    pub fn set_column_widths(
+        &self,
+        table_json: &str,
+        widths_json: &str,
+    ) -> Result<String, JsValue> {
+        self.core
+            .set_column_widths(table_json, widths_json)
+            .map_err(JsValue::from)
+    }
+
+    /// The width in twips each column of the table `table_json` ([`TableLocator`]) names is
+    /// laid out at, as a JSON array. `undefined` while the layout is not of the current
+    /// document, `null` for a table it does not hold.
+    pub fn shown_column_widths(&self, table_json: &str) -> Result<Option<String>, JsValue> {
+        self.core
+            .shown_column_widths(table_json)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the height, in twips, and the `w:hRule` of the row holding the cell
     /// `at_json` ([`CellLoc`]) names. Always a plain local edit. Errors unless
     /// `height_twips` is finite and positive and `rule` is `atLeast` or `exact`.
@@ -1782,12 +1803,76 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// The heights that paint rows `first_row` to `last_row` of the table `table_json`
+    /// ([`TableLocator`]) names as high as the tallest of them: a JSON array of
+    /// `[row, height, exact]` with a [`RowHeight`](crate::RowHeight) and the exact height that
+    /// does the same, in twips. `undefined` while the layout is not of the current document,
+    /// `null` for a table it does not hold.
+    pub fn equal_row_heights(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<Option<String>, JsValue> {
+        self.core
+            .equal_row_heights(table_json, first_row, last_row)
+            .map_err(JsValue::from)
+    }
+
+    /// Whether the style of the table `table_json` ([`TableLocator`]) names keeps each of the
+    /// rows `first_row..=last_row` on one page, as a JSON array. A row's own setting comes first.
+    pub fn style_cant_split(
+        &self,
+        table_json: &str,
+        first_row: u32,
+        last_row: u32,
+    ) -> Result<String, JsValue> {
+        self.core
+            .style_cant_split(table_json, first_row, last_row)
+            .map_err(JsValue::from)
+    }
+
+    /// Formats rows of the table `table_json` ([`TableLocator`]) names. `formats_json` is a
+    /// JSON array of `[first, last, format]` with [`RowFormat`](crate::RowFormat) objects.
+    /// Always a plain local edit.
+    pub fn set_row_formats(&self, table_json: &str, formats_json: &str) -> Result<String, JsValue> {
+        self.core
+            .set_row_formats(table_json, formats_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Repeats the first `count` rows of the table `table_json` ([`TableLocator`])
+    /// names on every page and stops every other row repeating. Always a plain
+    /// local edit. Errors when the table has fewer rows.
+    pub fn set_table_header_rows(&self, table_json: &str, count: f64) -> Result<String, JsValue> {
+        self.core
+            .set_table_header_rows(table_json, count)
+            .map_err(JsValue::from)
+    }
+
     /// Sets the preferred width, in twips, of the table `table_json`
     /// ([`TableLocator`]) names. Always a plain local edit. Errors unless
     /// `width_twips` is finite and positive.
     pub fn set_table_width(&self, table_json: &str, width_twips: f64) -> Result<String, JsValue> {
         self.core
             .set_table_width(table_json, width_twips)
+            .map_err(JsValue::from)
+    }
+
+    /// The grid widths, in twips, that fit the columns of the body table `table_json`
+    /// ([`TableLocator`]) names to their content. Empty when the table already is that way,
+    /// `undefined` while the layout is not of the current document.
+    pub fn fitted_column_widths(&self, table_json: &str) -> Result<Option<Vec<f64>>, JsValue> {
+        self.core
+            .fitted_column_widths(table_json)
+            .map_err(JsValue::from)
+    }
+
+    /// Gives the table `table_json` ([`TableLocator`]) names the grid `widths`, in twips, and
+    /// automatic table and cell widths. Always a plain local edit.
+    pub fn fit_table_columns(&self, table_json: &str, widths: &[f64]) -> Result<String, JsValue> {
+        self.core
+            .fit_table_columns(table_json, widths)
             .map_err(JsValue::from)
     }
 
@@ -2868,6 +2953,11 @@ impl EditSession {
         self.core.has_story(story)
     }
 
+    /// Whether the nearest content control around the contents of `story` locks them. @internal
+    pub fn content_locked(&self, story: &str) -> bool {
+        self.core.content_locked(story)
+    }
+
     /// `{"revision","stories":[…]}`: the current story revision and the sorted
     /// ids of the stories created, edited, or deleted after revision `since`.
     pub fn stories_changed_since(&self, since: f64) -> String {
@@ -3186,6 +3276,14 @@ impl EditSession {
             inner: crate::seed::RunInheritance::new(Some(&styles)),
         })
     }
+}
+
+/// Sets whether sessions opened from now on keep the links and fields inside the tracked changes
+/// of their package; a session keeps what it was opened with.
+#[doc(hidden)]
+#[wasm_bindgen(skip_typescript)]
+pub fn read_fields_in_changes(enabled: bool) {
+    docx_parse::xml::read_fields_in_changes(enabled);
 }
 
 /// Structured export of DOCX bytes as a snapshot; `options` as for

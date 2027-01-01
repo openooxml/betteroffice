@@ -175,8 +175,19 @@ impl EditSessionCore {
             .map_err(EngineError::message)
     }
 
+    /// The rectangles of `request`'s ranges, or, for `positionUnits`, those paragraphs' segments
+    /// without the content of their embeds.
     pub fn resident_geometry_json(&self, root: &str, request: &str) -> EngineResult<String> {
-        let request = serde_json::from_str(request).map_err(EngineError::message)?;
+        let request: crate::resident_geometry::ResidentRequest =
+            serde_json::from_str(request).map_err(EngineError::message)?;
+        if let Some(indices) = &request.position_units {
+            let units = self
+                .engine
+                .doc()
+                .story_segment_units_at(root, indices)
+                .map_err(EngineError::message)?;
+            return crate::segment_json::position_units_json(units).map_err(EngineError::message);
+        }
         let geometry = self
             .engine
             .doc()
@@ -217,6 +228,13 @@ impl EditSessionCore {
             crate::story_ref(&txn, story),
             Ok(_) | Err(crate::EditError::CellHasNoStory(_))
         )
+    }
+
+    /// Whether the nearest content control around the contents of `story` locks them.
+    #[doc(hidden)]
+    pub fn content_locked(&self, story: &str) -> bool {
+        let doc = self.engine.doc();
+        crate::policy::content_locked_around(doc, &doc.yrs_doc().transact(), story)
     }
 
     /// `{"revision","stories":[…]}`: the current story revision and the sorted

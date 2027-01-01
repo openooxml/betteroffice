@@ -133,44 +133,56 @@ impl<'a> Pictures<'a> {
 
     /// Premultiplied pixels, or `None` past the image or frame budget.
     fn decode(&mut self, bytes: &[u8]) -> Option<Pixmap> {
-        use image::ImageDecoder as _;
-
-        let bytes = ooxml_raster::png_with_end(bytes);
-        let mut reader = image::ImageReader::new(Cursor::new(bytes.as_ref()))
-            .with_guessed_format()
-            .ok()?;
-        let mut header_limits = image::Limits::default();
-        header_limits.max_alloc =
-            Some(MAX_IMAGE_BYTES.min(MAX_FRAME_IMAGE_BYTES.saturating_sub(self.bytes)));
-        reader.limits(header_limits);
-        let mut decoder = reader.into_decoder().ok()?;
-        let (width, height) = decoder.dimensions();
-        let pixels = u64::from(width) * u64::from(height);
-        let cost = decoder
-            .total_bytes()
-            .saturating_add(pixels.saturating_mul(4));
-        if pixels > MAX_IMAGE_PIXELS
-            || cost > MAX_IMAGE_BYTES
-            || self.pixels + pixels > MAX_FRAME_IMAGE_PIXELS
-            || self.bytes + cost > MAX_FRAME_IMAGE_BYTES
-        {
-            return None;
-        }
-        self.pixels += pixels;
-        self.bytes += cost;
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(width);
-        limits.max_image_height = Some(height);
-        limits.max_alloc = Some(cost);
-        decoder.set_limits(limits).ok()?;
-        let orientation = decoder.orientation().ok()?;
-        let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
-        decoded.apply_orientation(orientation);
+        let decoded = decode_rgba(bytes, &mut self.pixels, &mut self.bytes, u32::MAX).ok()?;
         let size = IntSize::from_wh(decoded.width(), decoded.height())?;
-        let mut data = decoded.into_rgba8().into_raw();
+        let mut data = decoded.into_raw();
         ooxml_raster::premultiply_rgba(&mut data);
         Pixmap::from_vec(data, size)
     }
+}
+
+pub(crate) fn decode_rgba(
+    bytes: &[u8],
+    pixels_used: &mut u64,
+    bytes_used: &mut u64,
+    max_dimension: u32,
+) -> image::ImageResult<image::RgbaImage> {
+    use image::ImageDecoder as _;
+    use image::error::{LimitError, LimitErrorKind};
+
+    let bytes = ooxml_raster::png_with_end(bytes);
+    let mut reader = image::ImageReader::new(Cursor::new(bytes.as_ref())).with_guessed_format()?;
+    let mut header_limits = image::Limits::default();
+    header_limits.max_alloc =
+        Some(MAX_IMAGE_BYTES.min(MAX_FRAME_IMAGE_BYTES.saturating_sub(*bytes_used)));
+    reader.limits(header_limits);
+    let mut decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    let pixels = u64::from(width) * u64::from(height);
+    let cost = decoder
+        .total_bytes()
+        .saturating_add(pixels.saturating_mul(4));
+    if width.max(height) > max_dimension
+        || pixels > MAX_IMAGE_PIXELS
+        || cost > MAX_IMAGE_BYTES
+        || *pixels_used + pixels > MAX_FRAME_IMAGE_PIXELS
+        || *bytes_used + cost > MAX_FRAME_IMAGE_BYTES
+    {
+        return Err(image::ImageError::Limits(LimitError::from_kind(
+            LimitErrorKind::InsufficientMemory,
+        )));
+    }
+    *pixels_used += pixels;
+    *bytes_used += cost;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(cost);
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation()?;
+    let mut decoded = image::DynamicImage::from_decoder(decoder)?;
+    decoded.apply_orientation(orientation);
+    Ok(decoded.into_rgba8())
 }
 
 #[cfg(test)]
@@ -279,6 +291,7 @@ mod tests {
             grid: xlsx_render::GridMeta::default(),
             hyperlinks: Vec::new(),
             charts: Vec::new(),
+            pictures: Vec::new(),
         };
         Pixmap::decode_png(&crate::render_png_with_images(&list, images).unwrap()).unwrap()
     }

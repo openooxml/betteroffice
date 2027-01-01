@@ -5,7 +5,8 @@ use serde::de::{Error as _, IntoDeserializer};
 use serde::{Deserialize, Serialize};
 use xlsx_model::{
     Cell, CellRange, CellRef, CellValue, ChartAnchor, ColId, ColStyle, ConditionalFormatting,
-    DefinedName, DifferentialFormat, FreezePane, Hyperlink, RowId, SheetChart, SheetId, Table,
+    DataValidationEdit, DataValidationRule, DefinedName, DifferentialFormat, FreezePane, Hyperlink,
+    RowId, SheetChart, SheetId, Table,
 };
 
 use crate::formatting::{CapturedFormat, NumberFormatMutation, StylePatch};
@@ -50,6 +51,36 @@ impl From<CellState> for Cell {
             style: s.style,
         }
     }
+}
+
+mod picture_bytes {
+    use std::sync::Arc;
+
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Arc<[u8]>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(decoder)?)
+            .map(Arc::from)
+            .map_err(D::Error::custom)
+    }
+}
+
+macro_rules! field_name {
+    (content_type) => {
+        "contentType"
+    };
+    (alt_text) => {
+        "altText"
+    };
+    ($field:ident) => {
+        stringify!($field)
+    };
 }
 
 macro_rules! define_ops {
@@ -119,7 +150,7 @@ macro_rules! define_ops {
 
             fn fields(&self) -> &'static [&'static str] {
                 match self {
-                    $(Self::$variant => &[$(stringify!($field)),*],)*
+                    $(Self::$variant => &[$(field_name!($field)),*],)*
                 }
             }
         }
@@ -281,6 +312,23 @@ define_ops! {
             sheet: SheetId,
             formats: Vec<ConditionalFormatting>,
         },
+        /// Puts `rule` on `range`, taking those cells from the rules they had.
+        AddDataValidation => "addDataValidation" {
+            sheet: SheetId,
+            range: CellRange,
+            rule: DataValidationRule,
+        },
+        /// Leaves the cells of `range` without a rule.
+        RemoveDataValidation => "removeDataValidation" {
+            sheet: SheetId,
+            range: CellRange,
+        },
+        #[doc(hidden)]
+        SetDataValidations => "setDataValidations" {
+            sheet: SheetId,
+            from: u32,
+            edits: Vec<DataValidationEdit>,
+        },
         #[doc(hidden)]
         RestoreColStyles => "restoreColStyles" {
             sheet: SheetId,
@@ -331,6 +379,32 @@ define_ops! {
             part: String,
             from: ChartAnchor,
             to: ChartAnchor,
+        },
+        AddPicture => "addPicture" {
+            sheet: SheetId,
+            picture: String,
+            anchor: ChartAnchor,
+            #[serde(rename = "contentType")]
+            content_type: String,
+            #[serde(with = "picture_bytes")]
+            data: std::sync::Arc<[u8]>,
+            #[serde(rename = "altText", skip_serializing_if = "Option::is_none")]
+            alt_text: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            index: Option<usize>,
+        },
+        SetPictureAnchor => "setPictureAnchor" {
+            sheet: SheetId,
+            picture: String,
+            part: String,
+            from: ChartAnchor,
+            to: ChartAnchor,
+        },
+        RemovePicture => "removePicture" {
+            sheet: SheetId,
+            picture: String,
+            part: String,
+            from: ChartAnchor,
         },
         MergeCells => "mergeCells" {
             sheet: SheetId,

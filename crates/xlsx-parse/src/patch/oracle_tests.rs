@@ -109,6 +109,7 @@ impl Case {
             plan: plan.as_ref(),
             styles: &styles,
             dynamic_arrays: &DynamicArrayMarks::of_part(None),
+            written: WrittenCells::default(),
             names: FormulaNames::default(),
         })
     }

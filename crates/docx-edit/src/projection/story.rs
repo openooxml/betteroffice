@@ -645,10 +645,12 @@ fn lower_items(
                                 &item.attributes,
                             )
                         });
-                        if source.is_none() {
-                            story.defer_here(family, &unsourced(kind));
+                        match &source {
+                            None => story.defer_here(family, &unsourced(kind)),
+                            Some((_, true)) => story.defer_here(family, &format!("{MOVED}{kind}")),
+                            Some(_) => {}
                         }
-                        Lowered::Inline(source.into_iter().collect())
+                        Lowered::Inline(source.into_iter().map(|(source, _)| source).collect())
                     }
                     Lowered::Deferred => {
                         let mut source = fallback.take(story, hook.family(), kind, payload);
@@ -722,6 +724,11 @@ fn tracked_mark(
     Some((node_type, info))
 }
 
+/// Before the deferral kind of an inline that was opened in another paragraph than the one it
+/// stands in.
+pub(crate) const MOVED: &str = "moved:";
+
+/// What the source holds for an inline, and whether it was opened in another paragraph.
 fn native_inline(
     context: &ProjectionContext<'_, '_>,
     story: &StoryPosition<'_>,
@@ -730,7 +737,7 @@ fn native_inline(
     kind: &str,
     payload: &Attrs,
     attributes: &Attrs,
-) -> Option<ParagraphContent> {
+) -> Option<(ParagraphContent, bool)> {
     if payload.contains_key(crate::seed::LINK_RUNS) {
         return None;
     }
@@ -747,14 +754,20 @@ fn native_inline(
     if id.client != origin.client || origin.clock >= clock || seed_offset >= len {
         return None;
     }
-    let (node, child) = metadata.body_inline_slot(
-        key,
-        seed_offset,
-        (kind == "field").then_some(payload),
-        attributes,
-    )?;
+    let field = (kind == "field").then_some(payload);
+    let slot = |key: &str| metadata.body_inline_slot(key, seed_offset, field, attributes);
+    let mut source = source;
+    let own = slot(key);
+    let (node, child) = match own {
+        Some(slot) => slot,
+        None => {
+            let owner = metadata.body_inline_owner(seed_offset)?;
+            source = context.source.paragraphs.get(owner)?.as_ref();
+            slot(owner)?
+        }
+    };
     let source = source.content.get(node)?;
-    match (source, child) {
+    let source = match (source, child) {
         (ParagraphContent::Inline(InlineNode::Run(run)), Some(child)) => {
             let item = run.content.get(child)?;
             if run_item_kind(item) != Some(kind) {
@@ -784,7 +797,8 @@ fn native_inline(
             Some(source.clone())
         }
         _ => None,
-    }
+    };
+    source.map(|source| (source, own.is_none()))
 }
 
 fn can_replay_field_run(field: &ComplexField) -> bool {
@@ -1090,7 +1104,7 @@ impl SourceInlines {
 }
 
 /// The deferral kind for an embed dropped because no source item matched it.
-fn unsourced(kind: &str) -> String {
+pub(crate) fn unsourced(kind: &str) -> String {
     let (first, rest) = kind.split_at(kind.chars().next().map_or(0, char::len_utf8));
     format!("unsourced{}{rest}", first.to_ascii_uppercase())
 }

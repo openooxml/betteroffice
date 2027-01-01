@@ -16,6 +16,7 @@ import initWasmModule, {
 import type { InitInput } from './generated/pptx_wasm.js';
 import { wasmAssetUrl } from './asset';
 import { packagedWasmError, packagedWasmInput } from '../../../../shared/office-session/readWasmAsset';
+import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import type { PngFontFace } from '../../../../shared/office-session/pngFonts';
 import { isVectorMetafile, metafileImageBytes } from '../render/browserImage';
@@ -68,7 +69,9 @@ import type {
   HitTestResult,
   LineDraft,
   ParagraphAlignment,
+  ParagraphBullet,
   PictureDraft,
+  TableDraft,
   PresetShapeDraft,
   Profiled,
   ProfiledLayout,
@@ -77,6 +80,7 @@ import type {
   PptxTextMatch,
   PptxTextSearchOptions,
   ShapeAdjustReceipt,
+  UngroupReceipt,
   ShapeDraft,
   ShapeFillReceipt,
   ShapeReceipt,
@@ -86,7 +90,11 @@ import type {
   ShapeStrokeReceipt,
   ShapeZOrderReceipt,
   SlideDisplayList,
+  SlideHiddenReceipt,
   SlideReceipt,
+  SlideSizeReceipt,
+  SlideTransition,
+  SlideTransitionReceipt,
   StorySnapshot,
   TextReceipt,
   TextParagraphDraft,
@@ -151,6 +159,8 @@ export interface PresentationHandle extends CollaborationReplica {
    * `@betteroffice/pptx-native`.
    */
   renderPng(target: PptxPngTarget, options?: PptxPngOptions): Promise<Uint8Array>;
+  /** @internal */
+  exportPdf?(optionsJson: string): Promise<{ bytes: Uint8Array; warnings: Array<{ page: number | null; kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'visibility_unknown' | 'other'; name: string | null }> }>;
   isProposalsAvailable(): boolean;
   propose(agentId: string, note: string | null, edits: readonly ProposalEdit[]): Proposal;
   listProposals(): Proposal[];
@@ -242,6 +252,13 @@ export interface PresentationHandle extends CollaborationReplica {
     end: number,
     alignment: ParagraphAlignment | null
   ): TextReceipt;
+  /** Numbers or bullets every paragraph the range touches and keeps its text, where `setStoryParagraphs` replaces it; `null` restores the inherited bullet. */
+  setParagraphBullet(
+    storyId: string,
+    start: number,
+    end: number,
+    bullet: ParagraphBullet | null
+  ): TextReceipt;
   insertTableRow(slideId: string, shapeId: string, index: number, position: 'before' | 'after', cells?: readonly string[]): TableReceipt;
   deleteTableRow(slideId: string, shapeId: string, index: number): TableReceipt;
   insertTableColumn(slideId: string, shapeId: string, index: number, position: 'before' | 'after', cells?: readonly string[], width?: 'split' | 'copy'): TableReceipt;
@@ -261,14 +278,24 @@ export interface PresentationHandle extends CollaborationReplica {
   duplicateSlide(slideId: string, toIndex: number): SlideReceipt;
   deleteSlide(slideId: string): SlideReceipt;
   moveSlide(slideId: string, toIndex: number): SlideReceipt;
+  /**
+   * Changes the size of every slide, in EMU; shapes keep their position and size.
+   * Each side must be 914400 to 51206400.
+   */
+  setSlideSize(width: number, height: number): SlideSizeReceipt;
   /** Sets a slide's speaker notes; empty text clears them. */
   setSlideNotes(slideId: string, text: string): void;
+  /** Leaves a slide out of the slide show, or puts it back in. */
+  setSlideHidden(slideId: string, hidden: boolean): SlideHiddenReceipt;
+  /** Gives every listed slide the same transition, as one undo step; `null` removes it. */
+  setSlideTransition(slideIds: readonly string[], transition: SlideTransition | null): SlideTransitionReceipt;
   setSlideLayout(slideId: string, layoutId: string, mapping?: Array<[string, string]>): void;
   addTextBox(slideId: string, draft: ShapeDraft): ShapeReceipt;
   addTextBoxProfiled(slideId: string, draft: ShapeDraft): Profiled<ShapeReceipt>;
   addShape(slideId: string, draft: PresetShapeDraft): ShapeReceipt;
   addLine(slideId: string, draft: LineDraft): ShapeReceipt;
   addPicture(slideId: string, draft: PictureDraft): ShapeReceipt;
+  addTable(slideId: string, draft: TableDraft): ShapeReceipt;
   setShapeFill(slideId: string, shapeId: string, color: string | null): ShapeFillReceipt;
   setShapeStroke(
     slideId: string,
@@ -280,6 +307,10 @@ export interface PresentationHandle extends CollaborationReplica {
     shapeId: string,
     adjustments: Record<string, number>
   ): ShapeAdjustReceipt;
+  /** Groups two or more shapes of the slide, on the layer of the topmost one. */
+  groupShapes(slideId: string, shapeIds: string[]): ShapeReceipt;
+  /** Puts the shapes of a group back on the slide, where the group drew them. */
+  ungroupShapes(slideId: string, shapeId: string): UngroupReceipt;
   /** Turns a shape around its center to `degrees` clockwise. Tables and charts cannot be rotated. */
   setShapeRotation(slideId: string, shapeId: string, degrees: number): ShapeRotationReceipt;
   removeShape(slideId: string, shapeId: string): ShapeReceipt;
@@ -355,9 +386,9 @@ export class PresentationPeerError extends Error {
 }
 
 const replayMethods = [
-  'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
+  'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment', 'setParagraphBullet',
   'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn',
-  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture',
+  'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideTransition', 'setSlideLayout', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'groupShapes', 'ungroupShapes',
   'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
   'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
   'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
@@ -480,7 +511,7 @@ export function replayPresentation(
 
 type SessionMetadataDocument = PptxDocument & { sessionMetadataJson(): string };
 type PresentationMetadata = {
-  slides: { id: string; index: number; name: string | null; layoutPartPath: string | null }[];
+  slides: { id: string; index: number; name: string | null; layoutPartPath: string | null; hidden?: boolean }[];
   layouts?: {
     partPath: string;
     name: string | null;
@@ -570,6 +601,8 @@ export function initWasm(
     },
     (error: unknown) => {
       initialization = undefined;
+      const failure = engineStartError(error);
+      if (failure !== error) throw failure;
       throw asset && engineKind !== 'native' ? packagedWasmError(asset, error) : toError(error);
     }
   );
@@ -1096,6 +1129,12 @@ function openPresentationInternal(
         true
       );
     },
+    setParagraphBullet(storyId, start, end, bullet): TextReceipt {
+      return jsonWasmCall(
+        () => doc.setParagraphBulletJson(JSON.stringify({ storyId, start, end, bullet })),
+        true
+      );
+    },
     insertTableRow(slideId, shapeId, index, position, cells): TableReceipt {
       return jsonWasmCall(() => doc.insertTableRowJson(JSON.stringify({ slideId, shapeId, index, position, cells })), true);
     },
@@ -1160,8 +1199,17 @@ function openPresentationInternal(
       });
       jsonWasmCall(() => doc.setSlideLayoutJson(JSON.stringify({ slideId, layoutPartPath: layoutId, mapping: targets })), true);
     },
+    setSlideSize(width, height): SlideSizeReceipt {
+      return jsonWasmCall(() => doc.setSlideSizeJson(JSON.stringify({ width, height })), true);
+    },
     setSlideNotes(slideId, text): void {
       jsonWasmCall(() => doc.setSlideNotesJson(JSON.stringify({ slideId, text })), true);
+    },
+    setSlideHidden(slideId, hidden): SlideHiddenReceipt {
+      return jsonWasmCall(() => doc.setSlideHiddenJson(JSON.stringify({ slideId, hidden })), true);
+    },
+    setSlideTransition(slideIds, transition): SlideTransitionReceipt {
+      return jsonWasmCall(() => doc.setSlideTransitionJson(JSON.stringify({ slideIds, transition })), true);
     },
     addComment(slideId, comment): CommentReceipt {
       return jsonWasmCall(
@@ -1239,6 +1287,9 @@ function openPresentationInternal(
     addPicture(slideId, draft): ShapeReceipt {
       return jsonWasmCall(() => doc.addPictureJson(JSON.stringify({ slideId, ...draft })), true);
     },
+    addTable(slideId, draft): ShapeReceipt {
+      return jsonWasmCall(() => doc.addTableJson(JSON.stringify({ slideId, draft })), true);
+    },
     setShapeFill(slideId, shapeId, color): ShapeFillReceipt {
       return jsonWasmCall(
         () => doc.setShapeFillJson(JSON.stringify({ slideId, shapeId, color })),
@@ -1256,6 +1307,12 @@ function openPresentationInternal(
         () => doc.setShapeAdjustJson(JSON.stringify({ slideId, shapeId, adjustments })),
         true
       );
+    },
+    groupShapes(slideId, shapeIds): ShapeReceipt {
+      return jsonWasmCall(() => doc.groupShapesJson(JSON.stringify({ slideId, shapeIds })), true);
+    },
+    ungroupShapes(slideId, shapeId): UngroupReceipt {
+      return jsonWasmCall(() => doc.ungroupShapesJson(JSON.stringify({ slideId, shapeId })), true);
     },
     setShapeRotation(slideId, shapeId, degrees): ShapeRotationReceipt {
       return jsonWasmCall(
@@ -1409,6 +1466,22 @@ function openPresentationInternal(
       if (disposalError !== undefined) throw toError(disposalError);
     },
   };
+  if (engineKind === 'native') {
+    type PdfResult = Awaited<ReturnType<NonNullable<PresentationHandle['exportPdf']>>>;
+    handle.exportPdf = async (optionsJson) => wasmCall(() => {
+      const exporter = new PptxRenderer() as PptxRenderer & {
+        exportPdf(document: PptxDocument, optionsJson: string): PdfResult;
+      };
+      try {
+        for (const face of exportFaces.values()) {
+          registerFont(exporter, face, fontFaceBytes(face), face.fallback);
+        }
+        return exporter.exportPdf(doc, optionsJson);
+      } finally {
+        exporter.free();
+      }
+    });
+  }
   presentationContexts.set(handle, { doc, renderer, wasmCall, jsonWasmCall, peer: Boolean(peer) });
   Object.defineProperty(handle, Symbol.for('@betteroffice/pptx/slide-layout-cache'), {
     value: {

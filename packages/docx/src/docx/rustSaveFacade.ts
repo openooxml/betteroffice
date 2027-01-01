@@ -48,7 +48,12 @@ export interface RustParagraphIds {
   assignments: Array<{ part: string; ordinal: number; paraId: string }>;
   patchedParts: Array<{ part: string; paraIds: Array<[number, string]> }>;
   wholeParts?: Array<{ part: string; sha256: string; changed: number[] }>;
-  touchedParts?: Array<{ part: string; touched: number[] }>;
+  touchedParts?: Array<{
+    part: string;
+    touched: number[];
+    unedited?: Array<[number, string]>;
+    lines?: { stayed: NonNullable<NonNullable<RustParagraphIds['splicedParts']>[number]['stayed']>; edited: Array<[number, string]>; made: string[] };
+  }>;
   /** Page numbers an update changed, by the ordinal of their paragraph: written into the source part, every other byte of which stays. */
   pageNumbers?: {
     part: string;
@@ -76,6 +81,17 @@ export interface RustParagraphIds {
     removed?: number[];
     replaced?: Array<[number, string]>;
     formatOnly?: number[];
+    /** Which units of a changed or removed paragraph the document still holds, and where they stand now. */
+    stayed?: Array<{
+      ordinal: number;
+      width: number;
+      runs: Array<{ from: number; to: number; at: number; width: number; paragraph: { source: number } | { inserted: number } }>;
+      /** Whether it now goes on behind the paragraph ahead of it, or the one behind it goes on in it. */
+      joinedAhead?: boolean;
+      joinedBehind?: boolean;
+      /** Whether somebody decided on its mark that it goes, where the mark had to stay. */
+      went?: boolean;
+    }>;
   }>;
 }
 

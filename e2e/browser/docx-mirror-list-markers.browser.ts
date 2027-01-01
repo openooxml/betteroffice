@@ -15,9 +15,10 @@ async function docxFile() {
     + '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/></w:lvl><w:lvl w:ilvl="1"><w:start w:val="2"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>'
     + '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="Appendix %1"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>'
     + '<w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="\u2022"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>'
-    + '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num></w:numbering>');
+    + '<w:abstractNum w:abstractNumId="3"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="\u05d0\u05d1\u05d2%1"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum>'
+    + '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num><w:num w:numId="4"><w:abstractNumId w:val="3"/></w:num></w:numbering>');
   zip.file('word/document.xml', `<w:document xmlns:w="${w}"><w:body>`
-    + item(1, 0, 'Alpha') + item(1, 1, 'Beta') + item(2, 0, 'Gamma') + item(3, 0, 'Delta')
+    + item(1, 0, 'Alpha') + item(1, 1, 'Beta') + item(2, 0, 'Gamma') + item(3, 0, 'Delta') + item(4, 0, 'Epsilon')
     + '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>');
   return zip.generateAsync({ type: 'nodebuffer' });
 }
@@ -39,11 +40,12 @@ for (const worker of [false, true]) {
   test(`docx mirror lists read their numbers, labels and the word for a bullet (${worker ? 'worker' : 'in-thread'} editor)`, async ({ page }) => {
     await open(page, worker);
     const exposed = page.locator('.canvas-page-mirror .layout-list-marker:not([aria-hidden="true"])');
-    await expect(exposed).toHaveText(['3.', '3.2', 'Appendix 1', 'bullet'].map((text) => new RegExp(`^${text.replace('.', '\\.')}\\s*$`)));
+    await expect(exposed).toHaveText(['3.', '3.2', 'Appendix 1', 'bullet', '\u05d0\u05d1\u05d21'].map((text) => new RegExp(`^${text.replace('.', '\\.')}\\s*$`)));
     await expect(page.locator('.canvas-page-mirror .layout-list-marker[aria-hidden="true"]')).toHaveCount(0);
     const snapshot = await page.locator('.canvas-page-mirror').first().ariaSnapshot();
     for (const text of ['3.', '3.2', 'Appendix 1', 'bullet', 'Alpha', 'Beta', 'Gamma', 'Delta']) expect(snapshot).toContain(text);
     expect(snapshot).not.toContain('\u2022');
+    expect(snapshot).not.toContain('\u200e');
   });
 
   test(`docx list numbers stay out of what a selection copies (${worker ? 'worker' : 'in-thread'} editor)`, async ({ page }) => {
@@ -54,11 +56,20 @@ for (const worker of [false, true]) {
     await input.focus();
     await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('ControlOrMeta+c');
-    await expect.poll(() => page.evaluate(() => (window as unknown as { copied?: string }).copied ?? '')).toContain('Delta');
+    await expect.poll(() => page.evaluate(() => (window as unknown as { copied?: string }).copied ?? '')).toContain('Epsilon');
     const copied = await page.evaluate(() => (window as unknown as { copied: string }).copied);
     expect(copied).not.toContain('Appendix');
     expect(copied).not.toContain('3.2');
     expect(copied).not.toContain('bullet');
+    await page.evaluate(() => {
+      const field = document.body.appendChild(document.createElement('textarea'));
+      field.dataset.testid = 'plain-field';
+      field.focus();
+    });
+    await page.keyboard.press('ControlOrMeta+v');
+    const field = page.getByTestId('plain-field');
+    await expect(field).toHaveValue(/Alpha[^]*Epsilon/);
+    expect(await field.inputValue()).not.toContain('\u200e');
   });
 
   test(`docx find does not match a list number (${worker ? 'worker' : 'in-thread'} editor)`, async ({ page }) => {
