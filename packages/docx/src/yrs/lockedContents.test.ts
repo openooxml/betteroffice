@@ -273,6 +273,7 @@ const AT_A_LOCK: { [K in DocxCommandKind]: AtALock | 'elsewhere' | 'target' | 'f
   toggleList: { payload: { kind: 'bullet' } }, changeIndent: { payload: { direction: 'increase' } },
   setTabStops: { payload: { tabs: [{ position: 720, alignment: 'left' }] }, versioned: true }, removeTabStop: { payload: { positionTwips: 720 }, versioned: true },
   insertImage: { payload: { image: { src: PICTURE, alt: 'picture', width: 40, height: 20 } } }, insertShape: { payload: { shape: { preset: 'rect', width: 914400, height: 457200 } } },
+  insertEquation: { payload: { omml: '<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>' } },
   pasteFragment: { payload: { fragment: { paragraphs: [{ text: 'pasted', runs: [{ text: 'pasted' }] }] } } },
   insertTableRow: { payload: { side: 'below' }, cell: true }, insertTableColumn: { payload: { side: 'right' }, cell: true },
   autoFitTable: { payload: {}, cell: true },

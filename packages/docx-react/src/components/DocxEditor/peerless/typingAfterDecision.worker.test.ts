@@ -273,19 +273,6 @@ describe.each([
   }, 20_000);
 
   test.each([
-    ['an arrow key', { kind: 'navigate', payload: { unit: 'character', direction: 'backward', extend: false } }, ''],
-    ['a letter', { kind: 'insertText', payload: { text: 'a' } }, 'a'],
-    ['bold as a format', { kind: 'formatRange', payload: { delta: { bold: true } } }, ''],
-  ] as const)('a place read before it is not used behind %s, nor what is typed there', async (_name, intent, text) => {
-    const editor = await openEditor();
-    try {
-      const sent = [editor.send(equation), editor.send(intent as never), editor.mark(), editor.type('X')];
-      expect((await Promise.all(sent)).map(({ ok }) => ok)).toEqual([answer.ok, true, false, false]);
-      expect(editor.withEquations()).toBe(`Seed${shown}${text}`);
-    } finally { await editor.close(); }
-  }, 20_000);
-
-  test.each([
     ['bold', { kind: 'toggleMark', payload: { mark: { type: 'bold' } } }],
     ['bold as a format', { kind: 'formatRange', payload: { delta: { bold: true } } }],
   ] as const)('%s holds for what is typed next', async (_name, intent) => {

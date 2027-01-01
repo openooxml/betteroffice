@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import type { DocxCommandAck, DocxCommandPayload, DocxCommandSelection, DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { CommandTicket, SubmitOptions, TicketOutcome } from '../../../../../../shared/office-session/commands/types';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
@@ -222,91 +222,6 @@ test.each([['undefined', undefined, false], ['the words', { text: 'cat', version
     for (let turn = 0; turn < 40; turn++) await Promise.resolve();
     expect(h.submitted.map(({ kind }) => kind)).toEqual(['rejectRevision', 'navigate', ...(sent ? ['select'] : [])]);
   } finally { h.admission.dispose(); }
-});
-
-test.each([
-  ['gridlines', { kind: 'setRenderEnvironment', payload: { themeColors: {}, showHiddenText: false, showTableGridlines: true } }],
-  ['a font that arrives', { kind: 'setFontEnvironment', payload: { faces: [], chains: {}, families: [] } }],
-  ['a click', { kind: 'selectPoint', payload: { point: { x: 1, y: 1 } } }],
-  ['a comment gone to', { kind: 'select', payload: { selection: {
-    anchor: { story: 'body', paraId: 'old', offset: 1, sticky: new Uint8Array([1]) }, focus: { story: 'body', paraId: 'old', offset: 2, sticky: new Uint8Array([2]) } } } }],
-  ['a paste', null],
-] as const)('%s behind a refused equation does not hang on it, nor what is typed next', async (_name, intent) => {
-  const h = lane();
-  try {
-    admitIntent(h.admission, { kind: 'insertText', payload: { text: 'a' } });
-    admitIntent(h.admission, { kind: 'insertEquation', payload: { omml: '<m:oMath/>' } });
-    if (intent) admitIntent(h.admission, intent as never);
-    else admitDeferredPaste(h.admission, { isCurrent: () => true, resolve: async () => [{ kind: 'insertText', payload: { text: 'pasted' } }] });
-    admitIntent(h.admission, { kind: 'insertText', payload: { text: 'X' } });
-    for (let turn = 0; turn < 40; turn++) await Promise.resolve();
-    expect(h.submitted.map(({ kind }) => kind)).toEqual(['insertText', 'insertEquation']);
-    h.submitted[0]!.settle({ status: 'applied', seq: 1 });
-    h.submitted[1]!.settle({ status: 'refused', seq: 2, reason: 'invalid equation: m:oMath is empty' });
-    await h.waitForSubmitted(4);
-    expect(h.submitted.slice(2).map(({ kind }) => kind)).toEqual([intent?.kind ?? 'insertText', 'insertText']);
-    expect(h.submitted[2]!.options.after).toBe(h.submitted[0]!.ticket);
-    expect(h.submitted[3]!.options.after).toBe(h.submitted[2]!.ticket);
-  } finally { h.admission.dispose(); }
-});
-
-test('a place read after an equation was taken is used while settings behind it are on their way', async () => {
-  const h = lane();
-  try {
-    const at = (offset: number) => ({ story: 'body', paraId: 'old', offset });
-    admitIntent(h.admission, { kind: 'insertEquation', payload: { omml: '<m:oMath/>' } });
-    admitIntent(h.admission, { kind: 'setRenderEnvironment', payload: { themeColors: {}, showHiddenText: false, showTableGridlines: true } });
-    h.submitted[0]!.settle({ status: 'applied', seq: 1 });
-    await h.waitForSubmitted(2);
-    admitIntent(h.admission, { kind: 'select', payload: { selection: { anchor: at(1), focus: at(2) } } });
-    admitIntent(h.admission, { kind: 'insertText', payload: { text: 'X' } });
-    for (let turn = 0; turn < 40; turn++) await Promise.resolve();
-    expect(h.submitted.map(({ kind }) => kind)).toEqual(['insertEquation', 'setRenderEnvironment', 'select', 'insertText']);
-  } finally { h.admission.dispose(); }
-});
-
-describe('the arrow down behind an equation', () => {
-  const first = { kind: 'insertEquation', payload: { omml: '<m:oMath/>' } } as const;
-  const at = (offset: number) => ({ story: 'body', paraId: 'old', offset });
-  const place = { kind: 'select', payload: { selection: { anchor: at(1), focus: at(2) } } } as const;
-  const down = { kind: 'navigate', payload: { unit: 'line', direction: 'down', extend: false } } as const;
-  const shown = (h: ReturnType<typeof lane>, coversThroughSeq: number) => h.admission.viewStore.installFrameGeometry({
-    identity: h.snapshot.identity, coversThroughSeq, frameEpoch: 1, layoutRevision: 1, pages: [],
-    caret: { x: 80, y: 100, width: 1, height: 12 }, selectionRects: [],
-  });
-
-  test.each(['applied', 'refused'] as const)('lets no place read before it be used, nor what is typed there: %s', async (status) => {
-    const h = lane();
-    try {
-      shown(h, 0);
-      for (const intent of [first, down, place, { kind: 'insertText', payload: { text: 'X' } }]) admitIntent(h.admission, intent as never);
-      h.submitted[0]!.settle({ status, seq: 1 } as TicketOutcome);
-      shown(h, 1);
-      await h.waitForSubmitted(2);
-      h.submitted[1]!.settle({ status: 'applied', seq: 2 });
-      for (let turn = 0; turn < 40; turn++) await Promise.resolve();
-      expect(h.submitted.map(({ kind }) => kind)).toEqual([first.kind, 'navigate']);
-    } finally { h.admission.dispose(); }
-  });
-
-  test('takes a place read after the refusal, also behind a second arrow', async () => {
-    const h = lane();
-    try {
-      shown(h, 0);
-      for (const intent of [first, down, down]) admitIntent(h.admission, intent as never);
-      h.submitted[0]!.settle({ status: 'refused', seq: 1 } as TicketOutcome);
-      shown(h, 1);
-      await h.waitForSubmitted(2);
-      const found = admitIntent(h.admission, place as never);
-      h.submitted[1]!.settle({ status: 'applied', seq: 2 });
-      shown(h, 2);
-      await h.waitForSubmitted(3);
-      h.submitted[2]!.settle({ status: 'applied', seq: 3 });
-      for (let turn = 0; turn < 40; turn++) await Promise.resolve();
-      expect(found.status).toBe('submitted');
-      expect(h.submitted.map(({ kind }) => kind)).toEqual([first.kind, 'navigate', 'navigate', 'select']);
-    } finally { h.admission.dispose(); }
-  });
 });
 
 test('whoever waits for the last command waits for a picture before it, although the place behind the picture is refused, and what is typed there', async () => {

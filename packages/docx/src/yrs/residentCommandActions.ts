@@ -1324,7 +1324,7 @@ function sameSelection(left: DocxCommandSelection | null, right: DocxCommandSele
     left[key].paraId === right[key].paraId && left[key].offset === right[key].offset);
 }
 
-const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertImage', 'insertShape', 'pasteFragment']);
+const CELL_RESET_KINDS = new Set(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'insertImage', 'insertEquation', 'insertShape', 'pasteFragment']);
 const STAYS_AT_THE_CARET = new Set([...INLINE_FORMATTING, ...PARAGRAPH_FORMATTING, ...CELL_RESET_KINDS, 'insertPageBreak', 'insertSectionBreak', 'insertTableRow',
   'insertTableColumn', 'autoFitTable', 'setTableCellShading', 'setTableBorders', 'setTableHeaderRows', 'setTableProperties']);
 
@@ -1473,7 +1473,7 @@ export function applyDocxCommand(
   const typed = state.typed;
   const span = inputTime !== undefined ? [inputTime, lastInputTime ?? inputTime] as const
     : isDiscreteCommand(prepared.command.kind) ? UNTIMED_DISCRETE_SPAN : null;
-  const { selection, storedMarks } = state, cells = prepared.command.kind === 'insertShape' ? readCellSelection(engine) : undefined;
+  const { selection, storedMarks } = state, cells = ['insertShape', 'insertEquation'].includes(prepared.command.kind) ? readCellSelection(engine) : undefined;
   try {
     if (!span) return applyPreparedDocxCommand(engine, state, prepared, context, environment);
     engine.setUndoInputTime(span);
@@ -1490,7 +1490,7 @@ export function applyDocxCommand(
       : isLockedContentRefusal(error) ? 'locked-target' : shapeRefusal(error) ?? equationRefusal(error) ?? (isCellHasNoStoryRefusal(error) ? 'unsupported' : null);
     if (!reason) throw error;
     if (cells !== undefined) {
-      // The engine refuses a shape after the selection of its command was taken; the one before it comes back.
+      // The engine refuses a shape or an equation after the selection of its command was taken; the one before it comes back.
       Object.assign(state, { selection, storedMarks, typed });
       const kept = selection ? readCommandSelection(engine, state) : null;
       if (kept?.ok) engine.setSelection(kept.selection.anchor, kept.selection.focus);
@@ -1999,7 +1999,6 @@ function applyPreparedDocxCommand(
       const receipt = engine.insertEquation(range, command.payload.omml, command.payload.suggesting);
       if (!receipt.range) throw new Error('Equation receipt lacks range');
       state.storedMarks = null;
-      writeCellSelection(engine, cellsForCaret(engine, receipt.range.story));
       caret({ story: receipt.range.story, ...receipt.range.end });
       break;
     }
@@ -2174,10 +2173,10 @@ export const createResidentDocxCommandHooks: DocxCommandHooksFactory = (engine, 
   };
   /**
    * What a lock refuses `at` the caret that stands changes nothing, and everybody knows where the caret is: the command did
-   * nothing, and what was typed or clicked behind it goes on.
+   * nothing, and what was typed or clicked behind it goes on. So does an equation that is not valid.
    */
   const declined = <T extends DocxCommandApplyResult>(result: T, kind: string, standing: DocxCommandSelection | null, at: DocxCommandSelection | null) =>
-    result.status === 'refused' && result.reason === 'locked-target' && staysAtCaret(kind) && at && sameSelection(standing, at)
+    result.status === 'refused' && (result.reason === 'locked-target' || equationRefusal(result.reason) !== null) && staysAtCaret(kind) && at && sameSelection(standing, at)
       ? { ...result, status: 'noop' as const, declined: true as const } : result;
   const projected = () => {
     if (state.activePart && !engine.geometryReader.hasStory(state.activePart.story)) {
