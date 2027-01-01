@@ -91,7 +91,7 @@ export interface PptxNativeExtras {
 /** @internal */
 export interface DocxPdfWarning {
   page: number | null;
-  kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'other';
+  kind: 'text_shadow_dropped' | 'effect_dropped' | 'picture_rasterized' | 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'text_unmapped' | 'alt_text_missing' | 'other';
   name: string | null;
 }
 
@@ -107,6 +107,7 @@ export interface DocxPdfOptions {
   title?: string;
   author?: string;
   maxBytes?: number;
+  tagged?: boolean;
 }
 
 export interface DocxNativeExtras {

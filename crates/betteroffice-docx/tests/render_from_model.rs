@@ -73,7 +73,7 @@ fn final_empty_paragraph_across_layout_routes() {
         #[cfg(feature = "pdf")]
         {
             let pdf = document
-                .export_pdf(&betteroffice_docx::PdfOptions::default())
+                .export_pdf(&betteroffice_docx::PdfOptions::default().tagged(false))
                 .unwrap();
             let count = format!("/Count {pages}");
             assert!(

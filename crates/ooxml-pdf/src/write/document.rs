@@ -6,12 +6,13 @@ use pdf_writer::{Date, Dict, Filter, Finish, Name, Pdf, Rect, Ref, TextStr};
 
 use crate::font::FontSet;
 use crate::hash::DocumentId;
-use crate::page::{Document, FontId, ImageId, LinkTarget, Metadata, Point, Rect as ModelRect};
+use crate::page::{Document, FontId, ImageId, Metadata, Point, Rect as ModelRect};
 
 use super::content::{self, Resource, Stream};
 use super::gradient::{GradientRef, GradientSet, Pattern};
 use super::image::{self, ImageRef, ImageSet};
-use super::navigation::{Navigation, NavigationWriter};
+use super::navigation::{LinkGoal, Navigation, NavigationWriter};
+use super::structure::{Tags, Trailer};
 use super::{
     MemoryBudget, PdfError, PdfOutput, Warning, WarningKind, WriteOptions, canonical_number,
 };
@@ -38,9 +39,11 @@ pub(super) fn serialize(
 
     let mut pdf = Pdf::new();
     let mut accounted_output = 0;
+    // the end of a tagged file packs its objects, so only the whole tells its size
+    let limit = opts.max_bytes.filter(|_| doc.structure.is_none());
     let mut check_output = |size: usize| -> Result<(), PdfError> {
-        check_size(size, opts.max_bytes)?;
-        budget.charge((size - accounted_output) as u64)?;
+        check_size(size, limit)?;
+        budget.charge(size.saturating_sub(accounted_output) as u64)?;
         accounted_output = size;
         Ok(())
     };
@@ -55,6 +58,7 @@ pub(super) fn serialize(
     let mut digest = DocumentId::new();
     let mut warnings = Vec::new();
     let mut navigation = Navigation::default();
+    let mut tags = Tags::new(doc, &budget)?;
     check_output(pdf.as_bytes().len())?;
 
     for (index, page) in doc.pages.iter().enumerate() {
@@ -74,7 +78,11 @@ pub(super) fn serialize(
             page: id,
             page_index: index as u32,
         };
-        let content = content::render(page, &mut fonts, &budget, &mut resources)?;
+        let marks = tags.as_ref().map(|tags| tags.page(index));
+        let mut content = content::render(page, &mut fonts, &budget, &mut resources, marks)?;
+        if let Some(tags) = &mut tags {
+            tags.add_numbers(std::mem::take(&mut content.numbers));
+        }
         let uncompressed_size = content.stream.text.len() as u64
             + content
                 .resources
@@ -107,6 +115,10 @@ pub(super) fn serialize(
             .media_box(bounds)
             .crop_box(bounds)
             .contents(stream_id);
+        if tags.is_some() {
+            writer.pair(Name(b"StructParents"), index as i32);
+            writer.pair(Name(b"Tabs"), Name(b"S"));
+        }
         if first_link != navigation.link_count() {
             writer
                 .insert(Name(b"Annots"))
@@ -186,7 +198,9 @@ pub(super) fn serialize(
     budget.release(gradients.retained());
     drop(gradients);
 
-    pdf.pages(tree).count(kids.len() as i32).kids(kids);
+    pdf.pages(tree)
+        .count(kids.len() as i32)
+        .kids(kids.iter().copied());
     check_output(pdf.as_bytes().len())?;
     let font_start = pdf.as_bytes().len();
     let (font_refs, font_warnings) = fonts.write(&mut pdf, &mut next, |length| {
@@ -206,6 +220,7 @@ pub(super) fn serialize(
         dictionary.finish();
         check_output(pdf.as_bytes().len())?;
     }
+    let mut info = None;
     if let Some(metadata) = &doc.metadata {
         let info_id = next;
         next = next.checked_add(1).ok_or_else(too_many_objects)?;
@@ -217,26 +232,37 @@ pub(super) fn serialize(
         budget.check(encoded + 128)?;
         let start = pdf.as_bytes().len();
         write_info(&mut pdf, Ref::new(info_id), metadata, creation_date);
+        info = Some(Ref::new(info_id));
         check_output(pdf.as_bytes().len())?;
         digest.update(&pdf.as_bytes()[start..]);
     }
-    warnings.extend(navigation.write(
-        &mut NavigationWriter {
-            pdf: &mut pdf,
-            next: &mut next,
-            budget: &budget,
-            check_output: &mut check_output,
-            digest: &mut digest,
-        },
-        doc,
-        catalog,
-        tree,
-    )?);
+    let mut writer = NavigationWriter {
+        pdf: &mut pdf,
+        next: &mut next,
+        budget: &budget,
+        check_output: &mut check_output,
+        digest: &mut digest,
+    };
+    let tags = tags
+        .map(|tags| tags.write(&mut writer, doc, &kids, navigation.places()))
+        .transpose()?;
+    warnings.extend(navigation.write(&mut writer, doc, catalog, tree, tags.as_ref())?);
     let id = digest.finish();
     pdf.set_file_id((id.to_vec(), id.to_vec()));
     budget.check(next as u64 * XREF_ENTRY_BYTES)?;
-    let bytes = pdf.finish();
+    let bytes = match tags {
+        Some(tags) => {
+            let trailer = Trailer {
+                catalog,
+                info,
+                id: &id,
+            };
+            tags.end(pdf, &trailer, &mut next, &budget)?
+        }
+        None => pdf.finish(),
+    };
     check_output(bytes.len())?;
+    check_size(bytes.len(), opts.max_bytes)?;
     Ok(PdfOutput { bytes, warnings })
 }
 
@@ -278,17 +304,11 @@ impl<'doc> ResourceWriter<'_, 'doc> {
     pub(super) fn links(
         &mut self,
         rects: impl Iterator<Item = &'doc [ModelRect]>,
-        target: &'doc LinkTarget,
+        goal: LinkGoal<'doc>,
         matrix: [f64; 6],
     ) -> Result<(), PdfError> {
-        self.navigation.links(
-            rects,
-            target,
-            matrix,
-            self.next,
-            self.page_index,
-            self.budget,
-        )
+        self.navigation
+            .links(rects, goal, matrix, self.next, self.page_index, self.budget)
     }
 
     pub(super) fn destination(
