@@ -1373,6 +1373,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.paragraph_segments', call: ({ session: s }) => [s.paragraph_segments('body', paraId(s, 'First body')), s.paragraph_segments('body', 'missing')] },
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
+  { method: 'EditSession.content_locked', call: ({ session: s }) => [s.content_locked('body'), s.content_locked('missing')] },
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
   { method: 'EditSession.story_ids', call: ({ session: s }) => s.story_ids() },
   { method: 'EditSession.list_stories_json', call: ({ session: s }) => s.list_stories_json() },
