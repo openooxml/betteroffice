@@ -1301,6 +1301,7 @@ fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
     context.set_group_drawings(groups);
     context.set_text_box_wrappers(text_boxes);
     context.svg_blips = svg_blips_in_part(xml);
+    context.holds_passages = super::permissions::has_markers(xml);
 }
 
 /// The SVG relationship of each PNG relationship whose every use in the part carries that SVG.

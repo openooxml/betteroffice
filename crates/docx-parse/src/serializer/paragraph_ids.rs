@@ -73,6 +73,9 @@ pub struct S13StayedUnits {
     /// Whether this is known for the markers beside passages alone: nothing is put back by it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub markers_only: bool,
+    /// Whether one person has the document open, and all changes the paragraph showed are decided.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decided: bool,
 }
 
 impl S13StayedUnits {
