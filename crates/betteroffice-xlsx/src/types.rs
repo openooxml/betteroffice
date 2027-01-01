@@ -323,4 +323,9 @@ pub struct RenderedPng {
     pub height: u32,
     /// Stand-in faces drawn for requested families, with the text runs that used each.
     pub substitutions: Vec<betteroffice_fonts::FontSubstitution>,
+    /// Pictures left out: bytes missing from the package, undecodable, or past a limit.
+    pub skipped_images: usize,
+    /// The asset and the reason of each.
+    #[doc(hidden)]
+    pub skipped_pictures: Vec<(String, &'static str)>,
 }

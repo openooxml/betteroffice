@@ -362,6 +362,10 @@ pub struct PyPng {
     width: u32,
     #[pyo3(get)]
     height: u32,
+    /// Pictures the backend could not draw: bytes missing from the package,
+    /// undecodable, or past its budget.
+    #[pyo3(get)]
+    skipped_images: usize,
 }
 
 #[pymethods]
@@ -1157,6 +1161,7 @@ impl PyWorkbook {
             data: rendered.bytes,
             width: rendered.width,
             height: rendered.height,
+            skipped_images: rendered.skipped_images,
         })
     }
 
@@ -1186,6 +1191,7 @@ impl PyWorkbook {
             data: rendered.bytes,
             width: rendered.width,
             height: rendered.height,
+            skipped_images: rendered.skipped_images,
         })
     }
 
@@ -1585,6 +1591,7 @@ impl PyWorkbook {
             data: rendered.bytes,
             width: rendered.width,
             height: rendered.height,
+            skipped_images: rendered.skipped_images,
         })
     }
 
