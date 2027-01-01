@@ -4181,6 +4181,45 @@ fn deleting_break_beside_control_preserves_other_paragraphs() {
     assert!(saved.contains(untouched));
 }
 
+/// What a save writes of the lines of a body: their words, and `#` for a page break.
+fn lines_with_breaks(xml: &str) -> String {
+    let lines = xml.split("</w:p>").filter(|line| line.contains("<w:p "));
+    let shown = lines.map(|line| {
+        let parts = line
+            .split('<')
+            .filter_map(|part| match part.split_once('>')? {
+                (tag, text) if tag == "w:t" || tag.starts_with("w:t ") => Some(text.to_owned()),
+                (tag, _) if tag.starts_with("w:br ") && tag.contains("page") => {
+                    Some("#".to_owned())
+                }
+                _ => None,
+            });
+        parts.collect::<String>()
+    });
+    shown.collect::<Vec<_>>().join("|")
+}
+
+#[test]
+fn a_page_break_stays_in_its_line_when_one_is_put_behind_it() {
+    let source = package(concat!(
+        r#"<w:p w14:paraId="1A000001"><w:r><w:t>OK</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>"#,
+        r#"<w:p w14:paraId="1A000002"><w:r><w:t>Next</w:t></w:r></w:p>"#,
+    ));
+    let doc = EditingDoc::new(1);
+    seed_from_docx(&doc, &source).unwrap();
+    let peer = EditingDoc::new(2);
+    peer.apply_update_v1(&doc.encode_state_as_update_v1())
+        .unwrap();
+    peer.retain_source_docx(source.clone());
+    for doc in [doc, peer] {
+        let ctx = EditCtx::local(REVIEWER, DATE);
+        doc.split_paragraph(&ctx, Position::new("body", 2), None)
+            .unwrap();
+        let saved = doc.save_docx().unwrap();
+        assert_eq!(lines_with_breaks(&document_xml(&saved.bytes)), "OK#||Next");
+    }
+}
+
 const PERMISSION_RANGE: &str = concat!(
     r#"<w:r><w:t>a</w:t></w:r><w:permStart w:id="7" w:edGrp="everyone"/>"#,
     r#"<w:r><w:t>aa</w:t></w:r><w:permEnd w:id="7"/>"#,

@@ -24,6 +24,20 @@ export declare function marksKeyToYrsAttrs(marksKey: string | undefined): Record
  * @internal
  */
 export declare function yrsAttrsToMarksKey(attrs: Record<string, unknown>): string | undefined;
+type FlowBreak = Extract<RunContent, {
+    type: 'break';
+}>;
+/** The page and column breaks of `content` in order, each with how many story units stand before it. @internal */
+export declare function flowBreaks(content: readonly ParagraphContent[]): Array<{
+    entry: FlowBreak;
+    at: number;
+}>;
+type PlacedBreak = {
+    kind: FlowBreak['breakType'];
+    at: number;
+};
+/** `content` without the breaks in `goes`, and with those of `comes` in their places. @internal */
+export declare function withFlowBreaks(content: ParagraphContent[], goes: ReadonlySet<FlowBreak>, comes: readonly PlacedBreak[]): ParagraphContent[];
 export declare function assertCommentBookmarkReplacement(blocks: readonly BlockContent[]): void;
 export declare function restoreBlockBookmarks(projected: BlockContent[], base: readonly BlockContent[], storyId: string): BlockContent[];
 /** Editable runs preceding the page reference of an unlinked spanning TOC. @internal */
@@ -46,10 +60,6 @@ export declare function projectedSessionKey(paragraph: Paragraph): string | unde
  * projection the next one reuses. @internal
  */
 export declare function ownProjectedParagraphs(blocks: readonly BlockContent[]): BlockContent[];
-type BlockBreakKind = 'page' | 'column';
-type FlowToken = BlockBreakKind | 'visible';
-/** The page and column breaks of `content` and what stands between them, in order. @internal */
-export declare function flowTokens(content: readonly ParagraphContent[], tokens?: FlowToken[]): FlowToken[];
 /** Stories a committed op touched; `all` invalidates the whole session. */
 export declare function noteYrsStoriesDirty(session: YrsSession, stories: 'all' | string | Iterable<string>): void;
 /**

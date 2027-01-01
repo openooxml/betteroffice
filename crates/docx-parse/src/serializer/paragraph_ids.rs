@@ -197,6 +197,22 @@ pub struct S13SplicedPart {
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stayed: Vec<S13StayedUnits>,
+    /// Where the document says whose each page and column break is.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaks: Option<S13ToldBreaks>,
+}
+
+/// What a document says of the page and column breaks of a part.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct S13ToldBreaks {
+    /// For a paragraph of the body kept as its source the numbers of its own that are gone, and
+    /// whether each that now belongs in front of it is a page break.
+    pub lines: Vec<(u32, Vec<u32>, Vec<bool>)>,
+    /// The paragraphs of tables and controls where one of them holds a break or held one. Nothing is
+    /// said of those, so they are counted.
+    pub counted: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

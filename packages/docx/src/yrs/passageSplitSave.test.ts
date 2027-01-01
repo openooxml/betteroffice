@@ -46,6 +46,18 @@ const THINGS = {
   'a link': `<w:hyperlink w:anchor="a">${inserted('<w:r><w:t>5</w:t></w:r>')}</w:hyperlink>`,
 };
 
+/** What nobody reads in a link or a change, each at `=` of a line. */
+const DRAWN = {
+  'an emoji': '<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w16se"><w16se:symEx xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex" w16se:font="Segoe UI Emoji" w16se:char="1F60A"/></mc:Choice><mc:Fallback><w:t>5</w:t></mc:Fallback></mc:AlternateContent></w:r>',
+  'ruby text': '<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="center"/></w:rubyPr><w:rt><w:r><w:t>5</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>6</w:t></w:r></w:rubyBase></w:ruby></w:r>',
+};
+const linked = (xml: string) => `<w:hyperlink w:anchor="a">${xml}</w:hyperlink>`;
+const added = (xml: string) => `<w:ins w:id="72" w:author="Ben" w:date="2026-01-01T00:00:00Z">${xml}</w:ins>`;
+const UNREAD: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(DRAWN).flatMap(([name, xml]) => [[`${name} in a link`, linked(xml)], [`${name} in an insertion`, added(xml)], [`${name} in a link in an insertion`, added(linked(xml))]])),
+  'a control in a link': linked('<w:sdt><w:sdtContent><w:r><w:t>5</w:t></w:r></w:sdtContent></w:sdt>'),
+};
+
 const text = (value: string, look = '') => `<w:r>${look}<w:t xml:space="preserve">${value}</w:t></w:r>`;
 function paragraph(line: string, look: string, thing = THINGS['an equation']): string {
   const open: number[] = [];
@@ -187,6 +199,30 @@ for (const alone of [true, false]) {
         expect(await saved(other)).toBe(behind);
       }, TIMEOUT);
     }
+    for (const [name, thing] of Object.entries(UNREAD)) for (const line of ['abc [def]= ghi', 'abc =[def] ghi', 'ab[cd=ef] ghi']) {
+      test(`a letter typed or Enter at any letter of ${line} with ${name}: the passage holds the letters it held`, async () => {
+        const letters = expected(line).replace(/\[=\]|=/, '');
+        for (let offset = 0; offset <= width(line); offset++) {
+          const typed = await opened(docx(line, 'the text', '', 3, thing), alone);
+          typed.insertText(at(offset), 'X');
+          expect(`typed at ${offset}: ${(await saved(typed)).replace(/\[X\]|X/, '')}`).toBe(`typed at ${offset}: ${letters}`);
+          const split = await opened(docx(line, 'the text', '', 3, thing), alone);
+          split.splitParagraph(at(offset));
+          expect(`Enter at ${offset}: ${await saved(split)}`).toBe(`Enter at ${offset}: ${letters}`);
+        }
+      }, TIMEOUT);
+    }
+    test('a letter typed in a line with words in custom XML and emoji in links: the passage stays on its words', async () => {
+      const parts = unzipContainer(docx('w[d]e', 'the text', '<w:rPr><w:u w:val="single"/></w:rPr>'));
+      const path = 'word/document.xml';
+      const emoji = DRAWN['an emoji'];
+      const line = new TextDecoder().decode(parts[path])
+        .replace(text('w'), `$&<w:customXml w:element="part">${text('b')}</w:customXml>`)
+        .replace(text('e'), `$&${linked(emoji.replace('<w:r>', '<w:r><w:t>a</w:t>'))}${linked(emoji)}`);
+      const session = await opened(new Uint8Array(rezipPartsToArrayBuffer(new Map(Object.entries({ ...parts, [path]: toBytes(line) })))), alone);
+      session.insertText(at(0), 'X');
+      expect(await saved(session)).toBe('Xwb[d]ea');
+    }, TIMEOUT);
     for (const place of Object.keys(PLACES)) {
       test(`Enter in a passage in ${place}, saved twice and opened again`, async () => {
         for (const offset of [4, 5, 7, 8]) {
@@ -212,15 +248,14 @@ for (const alone of [true, false]) {
         const session = await opened(docx(line, place, '', 1), alone);
         for (let time = 0; time < 2; time++) session.splitParagraph({ ...at(0, place), paraId: '00000040' });
         session.insertText(at(0, place), 'X');
-        // An edited line of a short text does not get back what the shared document does not hold.
-        expect(await saved(session, place)).toBe('Xabc[d][e][f]ghi');
+        expect(await saved(session, place)).toBe(`X${expected(line)}`);
       }, TIMEOUT);
       if (place !== 'the text') test(`Enter taken back and a letter typed in ${line}, the only line of ${place}: a passage beside an equation holds the letters it held`, async () => {
         const session = await opened(docx(line, place, '', 0), alone);
         session.splitParagraph(at(5, place));
         session.undo();
         session.insertText(at(0, place), 'X');
-        expect(await saved(session, place)).toBe('Xabc[d][e][f]ghi');
+        expect(await saved(session, place)).toBe(`X${expected(line)}`);
       }, TIMEOUT);
     }
     const EDITS: [string, (session: YrsSession) => unknown, string][] = [

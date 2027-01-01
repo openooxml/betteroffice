@@ -7,16 +7,16 @@
 //! clock and the wasm host injects `Date.now`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use yrs::sync::time::Clock;
 use yrs::types::text::YChange;
-use yrs::types::{DeepObservable, Delta, EntryChange, Event};
+use yrs::types::{DeepObservable, Delta, EntryChange, Event, Events};
 use yrs::updates::decoder::Decode;
 use yrs::{
-    Any, Assoc, Doc, ID, IdSet, Map, MapRef, Origin, Out, ReadTxn, Snapshot, StickyIndex,
-    Subscription, Text, Transact,
+    Any, Assoc, BranchID, Doc, ID, IdSet, Map, MapRef, Origin, Out, ReadTxn, Snapshot, StickyIndex,
+    Subscription, Text, Transact, TransactionMut,
 };
 
 use crate::identity::{IdentityRepair, IdentityWatch};
@@ -64,6 +64,11 @@ struct CaptureClock {
     state: Mutex<CaptureClockState>,
 }
 
+#[cfg(test)]
+thread_local! {
+    static LINE_ENDS_FOUND: Cell<usize> = const { Cell::new(0) };
+}
+
 struct CaptureClockState {
     mode: UndoCaptureMode,
     ticks: u64,
@@ -71,6 +76,11 @@ struct CaptureClockState {
     input: Option<(u64, u64)>,
     last_input: Option<u64>,
     after_update: bool,
+    /// The line ends whose settings the open step has overwritten.
+    rewritten: BTreeSet<ID>,
+    /// Those the transaction being written overwrites.
+    rewriting: Vec<ID>,
+    takes_rewritten: bool,
 }
 
 impl CaptureClock {
@@ -83,6 +93,9 @@ impl CaptureClock {
                 input: None,
                 last_input: None,
                 after_update: false,
+                rewritten: BTreeSet::new(),
+                rewriting: Vec::new(),
+                takes_rewritten: false,
             }),
             source,
             update,
@@ -100,6 +113,51 @@ impl CaptureClock {
     fn set_input_time(&self, span: Option<(u64, u64)>) {
         self.state.lock().unwrap().input = span.map(|(first, last)| (first, first.max(last)));
     }
+
+    /// Reads which line ends an own transaction overwrites and whether it takes one the open step has
+    /// overwritten. One that somebody else takes is only forgotten: Undo does not bring it back.
+    fn note_line_ends(&self, own: bool, txn: &TransactionMut<'_>, events: &Events<'_>) {
+        let mut state = self.state.lock().unwrap();
+        if state.mode == UndoCaptureMode::Manual {
+            return;
+        }
+        let mut taken = Vec::new();
+        for (client, ranges) in txn.delete_set().iter() {
+            for range in ranges.iter() {
+                let ids = ID::new(*client, range.start)..ID::new(*client, range.end);
+                taken.extend(state.rewritten.range(ids).copied());
+            }
+        }
+        #[cfg(test)]
+        LINE_ENDS_FOUND.with(|found| found.set(found.get() + taken.len()));
+        state.takes_rewritten = own && !taken.is_empty();
+        for end in taken {
+            state.rewritten.remove(&end);
+        }
+        if !own {
+            return;
+        }
+        state.rewriting = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Map(event) if crate::is_pilcrow(event.target(), txn) => {
+                    let BranchID::Nested(id) = event.target().as_ref().id() else {
+                        return None;
+                    };
+                    event
+                        .keys(txn)
+                        .values()
+                        .any(|change| !matches!(change, EntryChange::Inserted(_)))
+                        .then_some(id)
+                }
+                _ => None,
+            })
+            .collect();
+    }
+
+    fn forget_line_ends(&self) {
+        self.state.lock().unwrap().rewritten.clear();
+    }
 }
 
 impl Clock for CaptureClock {
@@ -108,9 +166,12 @@ impl Clock for CaptureClock {
         let now = self.source.now();
         // Yrs has no runtime timeout setter; its clock controls capture policy.
         let update = !self.update.is_empty();
+        let takes_rewritten = std::mem::take(&mut state.takes_rewritten);
         let elapsed = match state.mode {
             // A page number update is a step of its own.
             _ if update || state.after_update => UNDO_CAPTURE_TIMEOUT_MS + 1,
+            // Undoing both in one step brings the line end back without its settings for the others.
+            UndoCaptureMode::Auto if takes_rewritten => UNDO_CAPTURE_TIMEOUT_MS + 1,
             UndoCaptureMode::Auto => match (state.input, state.last_input) {
                 (Some((first, _)), Some(previous)) => first.saturating_sub(previous),
                 _ => now.saturating_sub(state.last_source),
@@ -121,6 +182,11 @@ impl Clock for CaptureClock {
         state.last_source = now;
         state.last_input = state.input.map(|(_, last)| last);
         state.ticks = state.ticks.saturating_add(elapsed);
+        if elapsed >= UNDO_CAPTURE_TIMEOUT_MS {
+            state.rewritten.clear();
+        }
+        let rewriting = std::mem::take(&mut state.rewriting);
+        state.rewritten.extend(rewriting);
         state.ticks
     }
 }
@@ -137,6 +203,7 @@ pub struct DocUndoManager {
     _anchors: [Subscription; 2],
     _removals: Subscription,
     _history: [Subscription; 2],
+    _line_ends: Subscription,
     clock: Arc<CaptureClock>,
 }
 
@@ -185,6 +252,13 @@ impl DocUndoManager {
         let mut inner = yrs::undo::UndoManager::<AnchorHistory>::with_options(options);
         let root = stories_root(&doc.yrs_doc().transact());
         inner.expand_scope(doc.yrs_doc(), &root);
+        let line_ends = {
+            let clock = Arc::clone(&clock);
+            let own = Origin::from(doc.client_id());
+            root.observe_deep(move |txn, events| {
+                clock.note_line_ends(txn.origin() == Some(&own), txn, events);
+            })
+        };
         let removed = doc
             .yrs_doc()
             .transact()
@@ -320,6 +394,7 @@ impl DocUndoManager {
             _anchors: anchors,
             _removals: removals,
             _history: [added, updated],
+            _line_ends: line_ends,
             clock,
             inner,
             changed_stories,
@@ -436,6 +511,7 @@ impl DocUndoManager {
         };
         drop((restored, popped, provenance));
         if applied {
+            self.clock.forget_line_ends();
             let mut txn = self.doc.transact_mut_with("system");
             update.restore(&mut txn, undoing);
             let removed = txn
@@ -607,6 +683,7 @@ impl DocUndoManager {
 
     /// Closes the current capture group.
     pub fn add_undo_barrier(&mut self) {
+        self.clock.forget_line_ends();
         self.inner.reset();
     }
 
@@ -622,6 +699,7 @@ impl DocUndoManager {
 
     /// Clears both stacks (file-load reset).
     pub fn clear(&mut self) {
+        self.clock.forget_line_ends();
         self.inner.clear_all();
         *self.anchor_state.lock().unwrap() = AnchorState {
             current: anchor_boundaries(&self.doc.transact()),
@@ -1012,7 +1090,11 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
-    use crate::{EditCtx, FormatPolicy, Position, StoryRange};
+    use crate::format::Patch;
+    use crate::{
+        EditCtx, FormatPolicy, MergeDirection, ParaAttrDelta, ParaSelector, ParagraphSnapshot,
+        Position, StoryRange,
+    };
 
     #[test]
     fn discarded_history_releases_its_anchor_boundaries() {
@@ -1240,6 +1322,221 @@ mod tests {
         assert!(undo.undo());
         assert_eq!(text(&doc, BODY), "body");
         assert!(!undo.undo());
+    }
+
+    /// Four headings and the history behind them.
+    fn headings() -> (EditingDoc, UndoSession, Arc<AtomicU64>) {
+        let doc = EditingDoc::new(100);
+        doc.create_story(BODY, "AlphaBetaGammaDelta", "Heading1", "center")
+            .unwrap();
+        for end in [14, 9, 5] {
+            doc.split_paragraph(&EditCtx::local("", ""), Position::new(BODY, end), None)
+                .unwrap();
+        }
+        let (undo, now) = stepped_session();
+        undo.track(&doc);
+        (doc, undo, now)
+    }
+
+    /// Joins the line after `line` to it, as a held key does.
+    fn join(doc: &EditingDoc, line: usize, now: &AtomicU64) {
+        let id = doc.paragraphs(BODY).unwrap().remove(line).para_id;
+        doc.merge_paragraphs(&EditCtx::local("", ""), &id, MergeDirection::Forward)
+            .unwrap();
+        now.fetch_add(33, Ordering::Relaxed);
+    }
+
+    /// The lines of `doc`, which are those of everybody who opens it from its state.
+    fn lines(doc: &EditingDoc) -> Vec<ParagraphSnapshot> {
+        let lines = doc.paragraphs(BODY).unwrap();
+        let other = EditingDoc::new(300);
+        other
+            .apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        assert_eq!(other.paragraphs(BODY).unwrap(), lines);
+        lines
+    }
+
+    #[test]
+    fn a_join_that_takes_a_line_end_the_open_step_has_rewritten_begins_a_step() {
+        for joins in 2..=3 {
+            let (doc, undo, now) = headings();
+            let mut steps = vec![lines(&doc)];
+            for _ in 0..joins {
+                join(&doc, 0, &now);
+                steps.push(lines(&doc));
+            }
+            for _ in 0..2 {
+                for step in steps.iter().rev().skip(1) {
+                    assert!(undo.undo());
+                    assert_eq!(&lines(&doc), step);
+                }
+                assert!(!undo.can_undo());
+                for step in &steps[1..] {
+                    assert!(undo.redo());
+                    assert_eq!(&lines(&doc), step);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_redo_with_nothing_to_redo_forgets_no_rewritten_line_end() {
+        for across in [false, true] {
+            let (doc, undo, now) = headings();
+            if across {
+                let range = StoryRange::new(BODY, 3, 8);
+                doc.delete_range(&EditCtx::local("", ""), range).unwrap();
+                now.fetch_add(33, Ordering::Relaxed);
+            } else {
+                join(&doc, 0, &now);
+            }
+            let once = lines(&doc);
+            assert!(!undo.redo());
+            join(&doc, 0, &now);
+            assert!(undo.undo());
+            assert_eq!(lines(&doc), once);
+        }
+    }
+
+    #[test]
+    fn a_line_end_taken_right_behind_its_new_alignment_comes_back_with_the_old_one() {
+        let (doc, undo, now) = headings();
+        let opened = lines(&doc);
+        align(&doc, ParaSelector::One(opened[1].para_id.clone()), &now);
+        let aligned = lines(&doc);
+        join(&doc, 1, &now);
+        assert!(undo.undo());
+        assert_eq!(lines(&doc), aligned);
+        assert!(undo.undo());
+        assert_eq!(lines(&doc), opened);
+    }
+
+    #[test]
+    fn joins_that_take_no_rewritten_line_end_stay_one_step() {
+        let (doc, undo, now) = headings();
+        let opened = lines(&doc);
+        for line in [2, 1, 0] {
+            join(&doc, line, &now);
+        }
+        append(&doc, BODY, "!");
+        assert!(undo.undo());
+        assert_eq!(lines(&doc), opened);
+        assert!(!undo.can_undo());
+    }
+
+    fn align(doc: &EditingDoc, lines: ParaSelector, now: &AtomicU64) {
+        let delta = ParaAttrDelta {
+            alignment: Patch::Set("right".to_owned()),
+            ..ParaAttrDelta::default()
+        };
+        doc.set_paragraph_attrs(&EditCtx::local("", ""), &lines, &delta)
+            .unwrap();
+        now.fetch_add(33, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn letters_behind_many_rewritten_line_ends_find_none_of_them() {
+        for mode in [UndoCaptureMode::Auto, UndoCaptureMode::Manual] {
+            let (doc, undo, now) = headings();
+            undo.set_capture_mode(mode);
+            let all = StoryRange::new(BODY, 0, doc.story_len(BODY).unwrap() - 1);
+            align(&doc, ParaSelector::Range(all), &now);
+            LINE_ENDS_FOUND.set(0);
+            for _ in 0..20 {
+                append(&doc, BODY, "x");
+                now.fetch_add(33, Ordering::Relaxed);
+            }
+            assert_eq!(LINE_ENDS_FOUND.get(), 0);
+            assert_eq!(undo.undo_steps(), 1);
+        }
+    }
+
+    #[test]
+    fn letters_ahead_of_a_bookmark_find_no_rewritten_line_end() {
+        let body = r#"<w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p><w:p><w:r><w:t>ab</w:t></w:r><w:bookmarkStart w:id="1" w:name="mark"/><w:r><w:t>cd</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>"#;
+        let doc = EditingDoc::new(100);
+        crate::seed_from_docx(&doc, &crate::seed::fixture::Package::new(body).bytes()).unwrap();
+        let (undo, now) = stepped_session();
+        undo.track(&doc);
+        let all = StoryRange::new(BODY, 0, doc.story_len(BODY).unwrap() - 1);
+        align(&doc, ParaSelector::Range(all), &now);
+        LINE_ENDS_FOUND.set(0);
+        for _ in 0..20 {
+            let ctx = EditCtx::local("", "");
+            doc.insert_text(&ctx, Position::new(BODY, 8), "x", FormatPolicy::Plain)
+                .unwrap();
+            now.fetch_add(33, Ordering::Relaxed);
+        }
+        assert_eq!(LINE_ENDS_FOUND.get(), 0);
+        assert_eq!(undo.undo_steps(), 1);
+    }
+
+    #[test]
+    fn manual_capture_remembers_no_line_end_for_the_deletes_of_others() {
+        let (doc, undo, now) = headings();
+        undo.set_capture_mode(UndoCaptureMode::Manual);
+        let all = StoryRange::new(BODY, 0, doc.story_len(BODY).unwrap() - 1);
+        align(&doc, ParaSelector::Range(all), &now);
+        {
+            let manager = undo.manager.borrow();
+            let state = manager.as_ref().unwrap().clock.state.lock().unwrap();
+            assert!(state.rewritten.is_empty() && state.rewriting.is_empty());
+        }
+        let other = EditingDoc::new(300);
+        other
+            .apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        LINE_ENDS_FOUND.set(0);
+        join(&other, 0, &now);
+        doc.apply_update_v1(&other.encode_state_as_update_v1())
+            .unwrap();
+        assert_eq!(doc.paragraphs(BODY).unwrap().len(), 3);
+        assert_eq!(LINE_ENDS_FOUND.get(), 0);
+    }
+
+    #[test]
+    fn a_rewritten_line_end_that_somebody_else_takes_begins_no_step() {
+        let (doc, undo, now) = headings();
+        let first = doc.paragraphs(BODY).unwrap().remove(0).para_id;
+        align(&doc, ParaSelector::One(first), &now);
+        let other = EditingDoc::new(300);
+        other
+            .apply_update_v1(&doc.encode_state_as_update_v1())
+            .unwrap();
+        join(&other, 0, &now);
+        doc.apply_update_v1(&other.encode_state_as_update_v1())
+            .unwrap();
+        append(&doc, BODY, "x");
+        assert_eq!(undo.undo_steps(), 1);
+        assert!(undo.undo());
+        assert!(!undo.can_undo());
+    }
+
+    #[test]
+    fn a_cleared_history_has_rewritten_no_line_end() {
+        let (doc, _, now) = headings();
+        let clock = Arc::clone(&now);
+        let mut undo = DocUndoManager::new(&doc, Arc::new(move || clock.load(Ordering::Relaxed)));
+        let first = doc.paragraphs(BODY).unwrap().remove(0).para_id;
+        align(&doc, ParaSelector::One(first), &now);
+        undo.clear();
+        append(&doc, BODY, "x");
+        now.fetch_add(33, Ordering::Relaxed);
+        join(&doc, 0, &now);
+        assert_eq!(undo.undo_depth(), 1);
+    }
+
+    #[test]
+    fn joins_in_a_manual_step_stay_one_step() {
+        let (doc, undo, now) = headings();
+        let opened = doc.paragraphs(BODY).unwrap();
+        undo.set_capture_mode(UndoCaptureMode::Manual);
+        join(&doc, 0, &now);
+        join(&doc, 0, &now);
+        assert!(undo.undo());
+        assert_eq!(doc.paragraphs(BODY).unwrap(), opened);
+        assert!(!undo.can_undo());
     }
 
     #[test]

@@ -504,7 +504,17 @@ export interface DocxCommandPayloads {
   /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
   selectTableCells: DocxSelectionIntent & { target: 'table' | 'row' | 'column'; cells?: { anchor: string; head: string } };
   /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
-  select: { selection: DocxCommandSelection; object?: undefined } | { selection?: undefined; object: { handle: string; expectVersion: string } };
+  select: {
+    selection: DocxCommandSelection;
+    object?: undefined;
+    /** @internal The words a search found at that version: selected where the anchor stands now; the caret stays when they are not whole there. */
+    found?: { text: string; version: string };
+  } | {
+    selection?: undefined;
+    /** @internal */
+    found?: undefined;
+    object: { handle: string; expectVersion: string };
+  };
   navigate: DocxNavigationIntent;
   selectPoint: DocxSelectionPointIntent;
   extendSelection: DocxSelectionPointIntent;

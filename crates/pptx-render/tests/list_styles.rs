@@ -2,7 +2,9 @@ use pptx_edit::DeckSession;
 use pptx_parse::{
     Bullet, BulletSize, ParagraphProperties, PptxPackage, RunProperties, ShapeNode, TextBody,
 };
-use pptx_render::{PositionedTextLine, Primitive, SlideRenderer, SurfaceDisplayList};
+use pptx_render::{
+    PositionedTextLine, PositionedTextRun, Primitive, SlideRenderer, SurfaceDisplayList,
+};
 
 const DECK: &[u8] = include_bytes!("fixtures/list-style-bullets.pptx");
 const FONT: &[u8] = include_bytes!("../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
@@ -366,6 +368,79 @@ fn a_marker_its_bullet_font_cannot_draw_keeps_its_slot_but_paints_nothing() {
         (text_x(&drawn) - text_x(&missing)).abs() < 0.01,
         "the text stays where the marker's slot puts it"
     );
+}
+
+/// The marker's runs and the text of a paragraph in Noto Naskh Arabic, which has digits and the full
+/// stop but neither letters nor brackets; Liberation Sans stands in for it.
+fn arabic_list(bullet: &str) -> (Vec<PositionedTextRun>, PositionedTextRun) {
+    let naskh = include_bytes!("../../../packages/fonts/assets/NotoNaskhArabic-Regular.ttf");
+    let mut parts = ooxml_opc::unzip_parts(DECK).unwrap();
+    for (path, bytes) in &mut parts {
+        if path == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(bytes.clone()).unwrap();
+            let changed = xml.replacen(
+                r#"<a:pPr lvl="0" /><a:r><a:rPr /><a:t>First level</a:t>"#,
+                &format!(
+                    r#"<a:pPr lvl="0" rtl="1"><a:buFontTx/>{bullet}</a:pPr><a:r><a:rPr><a:latin typeface="Noto Naskh Arabic"/><a:cs typeface="Noto Naskh Arabic"/></a:rPr><a:t>مرحبا</a:t>"#
+                ),
+                1,
+            );
+            assert_ne!(changed, xml);
+            *bytes = changed.into_bytes();
+        }
+    }
+    let session = DeckSession::open(&ooxml_opc::rezip_parts(&parts).unwrap(), 2950).unwrap();
+    let mut renderer = renderer();
+    renderer
+        .register_font("Noto Naskh Arabic", false, false, naskh)
+        .unwrap();
+    renderer
+        .register_fallback_font("Liberation Sans", false, false, FONT)
+        .unwrap();
+    let list = renderer
+        .layout_slide(session.package(), &session.snapshot().unwrap(), 0)
+        .unwrap()
+        .display_list;
+    let (text, marker) = lines(&list, 3)[0]
+        .runs
+        .iter()
+        .cloned()
+        .partition::<Vec<_>, _>(|run| run.text == "مرحبا");
+    (marker, text[0].clone())
+}
+
+#[test]
+fn a_marker_takes_another_font_only_for_what_its_text_font_lacks() {
+    for (bullet, whole, own) in [
+        (r#"<a:buChar char="&#x2022;"/>"#, "•", ""),
+        (r#"<a:buAutoNum type="alphaUcPeriod"/>"#, "A.", ""),
+        (r#"<a:buAutoNum type="alphaLcParenBoth"/>"#, "(a)", ""),
+        (
+            r#"<a:buAutoNum type="romanUcPeriod" startAt="8"/>"#,
+            "VIII.",
+            "",
+        ),
+        (r#"<a:buAutoNum type="arabicParenR"/>"#, "1)", "1"),
+        (r#"<a:buAutoNum type="arabicPeriod"/>"#, "1.", "1."),
+    ] {
+        let (marker, text) = arabic_list(bullet);
+        let written = |runs: &[PositionedTextRun]| -> String {
+            let mut runs: Vec<_> = runs.iter().collect();
+            runs.sort_by_key(|run| whole.find(run.text.as_str()));
+            runs.iter().map(|run| run.text.as_str()).collect()
+        };
+        assert_eq!(written(&marker), whole);
+        for run in &marker {
+            assert!(
+                run.glyphs.iter().all(|glyph| glyph.glyph_id != 0),
+                "{bullet} {run:?}"
+            );
+        }
+        let (kept, _): (Vec<_>, Vec<_>) = marker
+            .into_iter()
+            .partition(|run| run.font_id == text.font_id);
+        assert_eq!(written(&kept), own, "{bullet}");
+    }
 }
 
 fn clear_bullets(body: &mut TextBody) {

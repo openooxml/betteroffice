@@ -1019,6 +1019,10 @@ impl<'t, 'a> Paragraph<'t, 'a> {
                 }
                 "w:r" | "w:hyperlink" | "w:smartTag" | "w:dir" | "w:bdo" => {}
                 name if CHANGES.contains(&name) => {}
+                // The model reads what it holds as the text of the paragraph.
+                "w:customXml" if self.within(&element.span).any(|at| self.name(at) == "w:r") => {
+                    return None;
+                }
                 "w:sdt" | "w:fldSimple" | "mc:AlternateContent" => {
                     passed = end;
                     pieces.push(object(end, None, 1));
@@ -1064,9 +1068,9 @@ impl<'t, 'a> Paragraph<'t, 'a> {
     }
 
     /// Where the parts lie that the model leaves out, which reads the fields inside changes when
-    /// `fields` says so.
+    /// `fields` says so: also those a save does not put back beside a passage.
     pub(in crate::serializer) fn left_out_spans(&self, fields: bool) -> Option<Vec<Range<usize>>> {
-        let left_out = self.left_out(fields, true, true)?;
+        let left_out = self.left_out(fields, true, false)?;
         Some(left_out.into_iter().map(|gone| gone.span).collect())
     }
 
@@ -1501,8 +1505,9 @@ mod tests {
             let xml = format!("<w:p>{line}</w:p>");
             let tags = tags(&xml).unwrap();
             let paragraph = Paragraph::new(&xml, &tags).unwrap();
-            assert!(paragraph.left_out_spans(true).unwrap().is_empty());
-            !paragraph.left_out(true, true, false).unwrap().is_empty()
+            let beside = paragraph.left_out(true, true, true).unwrap();
+            assert!(beside.is_empty());
+            !paragraph.left_out_spans(true).unwrap().is_empty()
         };
         // A control in a link that stands in a change is read: an equation beside it comes back.
         let math = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>";
@@ -1517,6 +1522,8 @@ mod tests {
             let control = link(&CONTROL.replace("<w:r><w:t>x</w:t></w:r>", &inner));
             assert_eq!(leaves_out(&control), !read, "{control}");
         }
+        // An equation in a link is read.
+        assert!(!leaves_out(&link(math)));
         // A picture is read, and so are a control in a change and what stands in neither.
         let picture = "<w:r><mc:AlternateContent><w:drawing/></mc:AlternateContent></w:r>";
         for line in [

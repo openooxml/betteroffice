@@ -646,6 +646,45 @@ fn a_turned_picture_is_cropped_before_its_turn() {
 }
 
 #[test]
+fn a_picture_past_the_pixel_cap_is_placed_smaller_or_reported() {
+    use crate::picture::tests::{large_interlaced_png, large_picture};
+
+    let frame = frame(vec![DrawCmd::Image {
+        x: 0.0,
+        y: 0.0,
+        w: 40.0,
+        h: 20.0,
+        asset_id: "photo".into(),
+        crop: ImageCrop::default(),
+        turn: ImageTurn::default(),
+        clip: None,
+    }]);
+    for (picture, placed) in [
+        (large_picture(ImageFormat::Png), true),
+        (large_picture(ImageFormat::Jpeg), true),
+        (large_interlaced_png(), false),
+    ] {
+        let images = ImageMap::from([("photo", picture.as_slice())]);
+        for black_and_white in [false, true] {
+            let page = PageGeometry {
+                black_and_white,
+                ..PAGE
+            };
+            let mut painter = SheetPdfPainter::default();
+            painter
+                .paint_print_page(&frame, page, &[], 0, &RasterFonts::default(), &images)
+                .unwrap();
+            let (doc, warnings) = painter.finish();
+            let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
+            assert_eq!(warnings.len() + output.warnings.len(), usize::from(!placed));
+            let image = b"/Subtype /Image";
+            let drawn = output.bytes.windows(image.len()).any(|part| part == image);
+            assert_eq!(drawn, placed);
+        }
+    }
+}
+
+#[test]
 fn undecodable_picture_has_no_placeholder() {
     let frame = frame(vec![DrawCmd::Image {
         x: 0.0,

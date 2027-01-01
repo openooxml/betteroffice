@@ -3553,11 +3553,13 @@ pub enum LaidOutTable<T> {
 }
 
 /// Reads the measured table named `id` in `block`, at any depth of nesting. `read` also gets
-/// the width inside the cell the table is in, if any.
+/// the width inside the cell the table is in, if any. A turned cell without a stated height
+/// offers the one around it, which is `width` outside every cell.
 fn find_measured_table<T>(
     block: &LayoutBlock,
     extent: &BlockExtent,
     id: &BlockId,
+    width: f64,
     room: Option<f64>,
     read: &impl Fn(&docx_layout::types::TableBlock, &docx_layout::types::TableExtent, Option<f64>) -> T,
 ) -> Option<T> {
@@ -3571,18 +3573,25 @@ fn find_measured_table<T>(
         .rows
         .iter()
         .zip(&extent.rows)
-        .find_map(|(row, extent)| {
+        .enumerate()
+        .find_map(|(index, (row, extent))| {
             row.cells
                 .iter()
                 .zip(&extent.cells)
                 .find_map(|(cell, extent)| {
-                    let padding = cell.padding.as_ref();
-                    let room = extent.width - padding.map_or(0.0, |sides| sides.left + sides.right);
+                    let around = room.unwrap_or(width);
+                    let room = docx_layout::measure_blocks::cell_blocks_width(
+                        table,
+                        index,
+                        cell,
+                        extent.width,
+                        around,
+                    );
                     cell.blocks
                         .iter()
                         .zip(&extent.blocks)
                         .find_map(|(block, extent)| {
-                            find_measured_table(block, extent, id, Some(room), read)
+                            find_measured_table(block, extent, id, width, Some(room), read)
                         })
                 })
         })
@@ -9621,6 +9630,7 @@ impl EngineSession {
                     &entry.block,
                     &entry.measure,
                     &id,
+                    *width,
                     None,
                     &|table, extent, room| {
                         let settled = || {
@@ -9721,7 +9731,7 @@ impl EngineSession {
         let id = BlockId::Str(format!("{}:table:{story}", table.story));
         let measured = |blocks: &[MeasuredBlock]| {
             blocks.iter().find_map(|entry| {
-                find_measured_table(&entry.block, &entry.measure, &id, None, &read)
+                find_measured_table(&entry.block, &entry.measure, &id, 0.0, None, &read)
             })
         };
         let found = measured(&input.measured)
@@ -9740,7 +9750,7 @@ impl EngineSession {
                         .iter()
                         .zip(&note.measures)
                         .find_map(|(block, extent)| {
-                            find_measured_table(block, extent, &id, None, &read)
+                            find_measured_table(block, extent, &id, 0.0, None, &read)
                         })
                 })
             });

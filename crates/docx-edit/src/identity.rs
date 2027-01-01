@@ -17,6 +17,7 @@
 //! published claims keep their IDs over unpublished ones and copies, and only
 //! an explicit persistence repairs duplicated source IDs.
 
+mod breaks;
 mod unit_matches;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -395,6 +396,12 @@ pub struct ParagraphSavePlan {
     /// parts that hold field data.
     #[doc(hidden)]
     pub field_origins: Vec<(String, docx_parse::serializer::FieldOrigins)>,
+    /// Each page and column break of the body, by the key of the line it stands in, how many units of
+    /// it before and from and to which other places it could stand as well. No key for one that is no
+    /// longer there; an `opens` one is a setting of its line. The document and its source say so,
+    /// whoever saves.
+    #[doc(hidden)]
+    pub break_places: Option<Vec<(&'static str, String, [u32; 3])>>,
 }
 
 /// A story part whose stories hold the paragraphs seeded from it that they still hold in the
@@ -424,6 +431,9 @@ pub struct SplicedPart {
     /// See [`S13SplicedPart::stayed`](docx_parse::serializer::S13SplicedPart::stayed).
     #[doc(hidden)]
     pub stayed: Vec<S13StayedUnits>,
+    /// See [`S13SplicedPart::breaks`](docx_parse::serializer::S13SplicedPart::breaks).
+    #[doc(hidden)]
+    pub breaks: Option<docx_parse::serializer::S13ToldBreaks>,
 }
 
 impl Eq for SplicedPart {}
@@ -1610,13 +1620,13 @@ struct UnitProjection {
     digest: [u8; 32],
     /// Digest of its table and block content control embeds, which open their own blocks.
     blocks: [u8; 32],
-    /// Digest of its page and column break embeds, which may belong to the preceding paragraph.
-    flow_breaks: [u8; 32],
     block_content: Vec<serde_json::Value>,
     single_leading_block: bool,
     /// Where those embeds stand in the unit.
     block_places: Vec<u32>,
     content_digest: [u8; 32],
+    /// The same without the breaks that stand ahead of its line.
+    line_digest: [u8; 32],
     section_digest: [u8; 32],
     /// Whether the unit holds anything besides those embeds and its pilcrow.
     inline: bool,
@@ -1632,6 +1642,13 @@ impl std::ops::Deref for UnitState {
 }
 
 impl UnitState {
+    /// Whether nothing but page and column breaks stands in it.
+    fn holds_breaks_alone(&self) -> bool {
+        use sha2::Digest as _;
+        let nothing: [u8; 32] = sha2::Sha256::new().finalize().into();
+        self.inline && !self.has_blocks() && self.line_digest == nothing
+    }
+
     fn same_projection(&self, other: &Self) -> bool {
         self.projection.same_projection(&other.projection)
     }
@@ -1694,11 +1711,6 @@ impl UnitState {
         use sha2::{Digest, Sha256};
         self.blocks != <[u8; 32]>::from(Sha256::new().finalize())
     }
-
-    fn has_flow_breaks(&self) -> bool {
-        use sha2::{Digest, Sha256};
-        self.flow_breaks != <[u8; 32]>::from(Sha256::new().finalize())
-    }
 }
 
 impl UnitProjection {
@@ -1706,8 +1718,8 @@ impl UnitProjection {
         self.key == other.key
             && self.digest == other.digest
             && self.blocks == other.blocks
-            && self.flow_breaks == other.flow_breaks
             && self.content_digest == other.content_digest
+            && self.line_digest == other.line_digest
             && self.section_digest == other.section_digest
             && self.inline == other.inline
     }
@@ -2427,9 +2439,12 @@ struct StoryFingerprint<'a> {
     units: Vec<UnitState>,
     unit: UnitDigest,
     blocks: sha2::Sha256,
-    flow_breaks: sha2::Sha256,
     block_content: Vec<serde_json::Value>,
     inline_content: sha2::Sha256,
+    /// The same without the breaks ahead of the current line, if there are any.
+    line_content: Option<sha2::Sha256>,
+    /// Whether anything of the current line but the blocks and breaks ahead of it was digested.
+    line_begun: bool,
     section_content: sha2::Sha256,
     inline: bool,
     unit_segments: Vec<crate::StorySegment>,
@@ -2494,9 +2509,10 @@ impl<'a> StoryFingerprint<'a> {
             units: Vec::new(),
             unit: UnitDigest::default(),
             blocks: sha2::Sha256::new(),
-            flow_breaks: sha2::Sha256::new(),
             block_content: Vec::new(),
             inline_content: sha2::Sha256::new(),
+            line_content: None,
+            line_begun: false,
             section_content: sha2::Sha256::new(),
             inline: false,
             unit_segments: Vec::new(),
@@ -2539,6 +2555,15 @@ impl<'a> StoryFingerprint<'a> {
             if !block {
                 self.inline_content.update(&self.bytes);
                 self.inline_content.update(b"\n");
+                if !self.line_begun && breaks::is_break(&segment) {
+                    self.line_content.get_or_insert_default();
+                } else {
+                    if let Some(line) = &mut self.line_content {
+                        line.update(&self.bytes);
+                        line.update(b"\n");
+                    }
+                    self.line_begun = !matches!(segment.content, crate::SegmentContent::Pilcrow(_));
+                }
             }
             self.position += match &segment.content {
                 crate::SegmentContent::Text(text) => {
@@ -2564,8 +2589,13 @@ impl<'a> StoryFingerprint<'a> {
                         self.markers.push((relative - excluded, key, end));
                         self.section_content.update(&marker);
                         self.inline_content.update(&marker);
+                        if let Some(line) = &mut self.line_content {
+                            line.update(&marker);
+                        }
                     }
                     self.start = self.position;
+                    let content = std::mem::take(&mut self.inline_content).finalize().into();
+                    let line = self.line_content.take();
                     let single_leading_block = self.block_positions == [0];
                     let block_places = std::mem::take(&mut self.block_positions);
                     self.units.push(UnitState::from_projection(
@@ -2573,13 +2603,11 @@ impl<'a> StoryFingerprint<'a> {
                             key: Some(properties.para_id.clone()),
                             digest: std::mem::take(&mut self.unit).finish(),
                             blocks: std::mem::take(&mut self.blocks).finalize().into(),
-                            flow_breaks: std::mem::take(&mut self.flow_breaks).finalize().into(),
                             block_content: std::mem::take(&mut self.block_content),
                             single_leading_block,
                             block_places,
-                            content_digest: std::mem::take(&mut self.inline_content)
-                                .finalize()
-                                .into(),
+                            content_digest: content,
+                            line_digest: line.map_or(content, |line| line.finalize().into()),
                             section_digest: std::mem::take(&mut self.section_content)
                                 .finalize()
                                 .into(),
@@ -2597,13 +2625,6 @@ impl<'a> StoryFingerprint<'a> {
                     self.blocks.update(&self.bytes);
                     self.blocks.update(b"\n");
                     self.block_content.push(segment_value(&segment));
-                }
-                crate::SegmentContent::OtherEmbed { kind, .. }
-                    if matches!(kind.as_str(), "pageBreak" | "columnBreak") =>
-                {
-                    self.flow_breaks.update(&self.bytes);
-                    self.flow_breaks.update(b"\n");
-                    self.inline = true;
                 }
                 _ => self.inline = true,
             }
@@ -2695,9 +2716,14 @@ impl<'a> StoryFingerprint<'a> {
                 .push((relative.saturating_sub(excluded), key, end));
             self.section_content.update(&marker);
             self.inline_content.update(&marker);
+            if let Some(line) = &mut self.line_content {
+                line.update(&marker);
+            }
         }
         let trailing = self.unit.finish();
         let empty: [u8; 32] = Sha256::new().finalize().into();
+        let content = self.inline_content.finalize().into();
+        let line = self.line_content;
         let mut units = self.units;
         if trailing != empty {
             units.push(UnitState::from_projection(
@@ -2705,11 +2731,11 @@ impl<'a> StoryFingerprint<'a> {
                     key: None,
                     digest: trailing,
                     blocks: self.blocks.finalize().into(),
-                    flow_breaks: self.flow_breaks.finalize().into(),
                     block_content: self.block_content,
                     single_leading_block: self.block_positions == [0],
                     block_places: self.block_positions,
-                    content_digest: self.inline_content.finalize().into(),
+                    content_digest: content,
+                    line_digest: line.map_or(content, |line| line.finalize().into()),
                     section_digest: self.section_content.finalize().into(),
                     inline: self.inline,
                     markers: self.markers,
@@ -5514,7 +5540,8 @@ impl EditingDoc {
         provenance_net: &mut u32,
         page_numbers: Option<&mut Option<S13PageNumbers>>,
         checkboxes: bool,
-        // Whether a line that took over a like field of a removed one is written from the model.
+        // Whether a line that took over a like field of a removed one is written from the model, and
+        // whether the document says where each break of the body belongs.
         like_fields: bool,
     ) -> ParagraphSavePlan {
         let Some(source) = self.source_index() else {
@@ -5564,6 +5591,7 @@ impl EditingDoc {
             unedited_parts: Vec::new(),
             edited_parts: Vec::new(),
             field_origins: Vec::new(),
+            break_places: None,
         };
         let metadata = self.source_metadata();
         let provenance = if use_local_provenance {
@@ -5728,6 +5756,22 @@ impl EditingDoc {
                     told.clear();
                 }
             }
+            let line_breaks = (like_fields && part.kind == SourceStoryKind::Body).then(|| {
+                let stories = [seeded.get("body")?, live.get("body")?].map(Arc::as_ref);
+                breaks::told(
+                    stories,
+                    [seeded_units, &live_units],
+                    part,
+                    |start| load_source()?.paragraph_xml(start),
+                    &by_key,
+                    || Some(fill("body")?.0),
+                    || positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn)),
+                )
+            });
+            let mut line_breaks = line_breaks.flatten().map(|breaks| {
+                plan.break_places = Some(breaks.places);
+                (breaks.lines, breaks.hold_others)
+            });
             let numbers = numbers
                 .as_ref()
                 .filter(|numbers| numbers.part == part.path());
@@ -5837,9 +5881,31 @@ impl EditingDoc {
                     markers_only,
                 })
             };
-            if let Some((mut spliced, stale, break_holders)) =
-                spliced_part(&source, index, seeded, &live, &by_key, load_xml, isolated)
-            {
+            let breaks_told = line_breaks.is_some();
+            let mut written_anew = BTreeSet::new();
+            if let Some((mut spliced, stale)) = spliced_part(
+                &source,
+                index,
+                seeded,
+                &live,
+                &by_key,
+                load_xml,
+                isolated,
+                breaks_told,
+            ) {
+                if let Some((told, hold_others)) = line_breaks.take() {
+                    spliced.breaks = Some(docx_parse::serializer::S13ToldBreaks {
+                        lines: told,
+                        counted: breaks::beside_the_body(part, [seeded_units, &live_units]),
+                    });
+                    spliced.changed.extend(&hold_others);
+                    spliced.changed.sort_unstable();
+                    spliced.changed.dedup();
+                    // One that ends a section whose settings changed too is more than its section.
+                    let section_only = &mut spliced.section_only;
+                    section_only.retain(|ordinal| !hold_others.contains(ordinal));
+                    written_anew = hold_others;
+                }
                 let same_stories = part_stories(seeded, part)
                     .keys()
                     .eq(part_stories(&live, part).keys());
@@ -6035,11 +6101,10 @@ impl EditingDoc {
                             .into_iter()
                             .flatten()
                             .filter(|(ordinal, _)| {
-                                !break_holders.contains(ordinal)
-                                    && spliced
-                                        .paragraphs
-                                        .binary_search_by_key(ordinal, |(at, _)| *at)
-                                        .is_ok()
+                                spliced
+                                    .paragraphs
+                                    .binary_search_by_key(ordinal, |(at, _)| *at)
+                                    .is_ok()
                             });
                     let mut equal_patches = Vec::new();
                     let steady = spliced.inserted.is_empty() && spliced.removed.is_empty();
@@ -6103,10 +6168,6 @@ impl EditingDoc {
                                     .push(crate::paragraph_patch_plan::unproven_paragraph(ordinal));
                             }
                         };
-                        if break_holders.contains(&ordinal) {
-                            unavailable();
-                            continue;
-                        }
                         let Some(key) = part.backed.get(&ordinal).and_then(|keys| keys.first())
                         else {
                             unavailable();
@@ -6147,6 +6208,28 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
+                        // What a break ahead of it was or is now is told, and no edit of the line.
+                        let told = breaks_told
+                            && story == "body"
+                            && equal.is_none()
+                            && [seeded, live]
+                                .iter()
+                                .any(|line| line.first().is_some_and(breaks::is_break));
+                        let (was_behind, now_behind) = (
+                            breaks::behind_breaks(seeded, &was.markers),
+                            breaks::behind_breaks(live, &now.markers),
+                        );
+                        let (seeded, live) = if told {
+                            (was_behind.0, now_behind.0)
+                        } else {
+                            (seeded, live)
+                        };
+                        let (was_markers, now_markers) = if told {
+                            (&was_behind.1, &now_behind.1)
+                        } else {
+                            (&was.markers, &now.markers)
+                        };
+                        let checked = checked.filter(|_| !told);
                         let widths = (units_width(seeded), units_width(live));
                         let shown = (holds_unit(seeded) || holds_unit(live))
                             .then(|| (Shown::new(seeded), Shown::new(live)));
@@ -6154,7 +6237,7 @@ impl EditingDoc {
                             (was.segments.as_slice(), now.segments.as_slice())
                         });
                         let markers = shown.as_ref().map(|(seeded, live)| {
-                            (seeded.markers(&was.markers), live.markers(&now.markers))
+                            (seeded.markers(was_markers), live.markers(now_markers))
                         });
                         let numbers = shown.as_ref().map(|(seeded, live)| live.changed(seeded));
                         // The story's next paragraph may stand behind a table. One with marks the save
@@ -6193,8 +6276,8 @@ impl EditingDoc {
                                     .strip_prefix(cell.as_str())
                                     .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
                             }),
-                            seeded_markers: markers.as_ref().map_or(&was.markers, |(was, _)| was),
-                            live_markers: markers.as_ref().map_or(&now.markers, |(_, now)| now),
+                            seeded_markers: markers.as_ref().map_or(was_markers, |(was, _)| was),
+                            live_markers: markers.as_ref().map_or(now_markers, |(_, now)| now),
                             page_numbers: numbers.as_deref().unwrap_or_default(),
                             checkboxes,
                             loose_marks: Some(&loose_marks),
@@ -6235,6 +6318,7 @@ impl EditingDoc {
                         if same_stories
                             && equal.is_none()
                             && !taken_over.contains(&ordinal)
+                            && !written_anew.contains(&ordinal)
                             && formatting_alone(was, now)
                         {
                             spliced.format_only.push(ordinal);
@@ -6337,6 +6421,13 @@ impl EditingDoc {
                                     ..crate::paragraph_patch_plan::unproven_paragraph(ordinal)
                                 });
                             }
+                            Ok(_) if written_anew.contains(&ordinal) => {
+                                spliced.legacy_paragraphs.push(LegacyParagraphV1 {
+                                    ordinal,
+                                    code: PatchErrorCode::UnsupportedStructure,
+                                    detail: "key:pageBreak".to_owned(),
+                                });
+                            }
                             Ok(patch) => {
                                 if equal.is_some() {
                                     equal_patches.push(patch);
@@ -6435,8 +6526,7 @@ impl EditingDoc {
                         .copied()
                         .filter(|ordinal| !spliced.section_only.contains(ordinal))
                         .collect();
-                    let formatting = break_holders.is_empty()
-                        && taken_over.is_empty()
+                    let formatting = taken_over.is_empty()
                         && formatted.iter().all(|ordinal| {
                             part.backed
                                 .get(ordinal)
@@ -6479,7 +6569,6 @@ impl EditingDoc {
                                 live_units.get(key.as_str()).is_none_or(|(now_story, now)| {
                                     story != now_story
                                         || was.blocks != now.blocks
-                                        || was.flow_breaks != now.flow_breaks
                                         || (was.digest != now.digest && !formatting_alone(was, now))
                                 })
                             })
@@ -6725,6 +6814,7 @@ fn with_numbers(
         let content = renumbered == segments;
         if content {
             projection.content_digest = now.content_digest;
+            projection.line_digest = now.line_digest;
         }
         if was.blocks == now.blocks {
             if content {
@@ -6854,10 +6944,7 @@ fn holds_other_than_text(segments: &[crate::StorySegment]) -> bool {
 
 /// Whether a page or column break stands in `segments`.
 fn shows_break(segments: &[crate::StorySegment]) -> bool {
-    segments.iter().any(|segment| {
-        matches!(&segment.content, crate::SegmentContent::OtherEmbed { kind, .. }
-            if kind == "pageBreak" || kind == "columnBreak")
-    })
+    segments.iter().any(breaks::is_break)
 }
 
 fn separator_paragraphs<'a>(
@@ -7230,9 +7317,7 @@ fn plain_cell_segment(run: &crate::StorySegment) -> bool {
 /// hold, each the only view of its source paragraph. A removed source paragraph held no block
 /// embeds except for a table that now leads its successor, and a paragraph the source lacks
 /// holds none and sits next to a source paragraph of its story with no block embed between
-/// them, unless it is an empty editor-only one. A page or column break leads the unit behind the
-/// paragraph that may hold it, so a paragraph with one in a change, a link or a control changes with
-/// the breaks; the last value lists those, which the units themselves do not show as changed.
+/// them, unless it is an empty editor-only one.
 fn spliced_part<'a>(
     source: &SourceIndex,
     index: usize,
@@ -7241,7 +7326,8 @@ fn spliced_part<'a>(
     by_key: &HashMap<&str, &Pilcrow>,
     load_xml: impl Fn() -> Option<&'a str>,
     isolated: Option<&EditingDoc>,
-) -> Option<(SplicedPart, HashSet<String>, Vec<u32>)> {
+    breaks_told: bool,
+) -> Option<(SplicedPart, HashSet<String>)> {
     let part = &source.parts[index];
     if part.kind == SourceStoryKind::Comment || part.backed.values().any(|views| views.len() != 1) {
         return None;
@@ -7336,7 +7422,6 @@ fn spliced_part<'a>(
     let mut inserted = Vec::new();
     let mut removed = Vec::new();
     let mut replaced = Vec::new();
-    let mut break_holders = Vec::new();
     let mut only_cells = true;
     let mut new_keys = HashSet::new();
     for (story, seed) in &before {
@@ -7364,6 +7449,11 @@ fn spliced_part<'a>(
         };
         let (was_units, was_tail) = split_tail(&seed.units);
         let (is_units, is_tail) = split_tail(&now.units);
+        // Of a line in a table or a control nothing is told.
+        let breaks_told = breaks_told && *story == "body";
+        // Breaks that are told and nothing else behind the last line are of a line before.
+        let tail = |tail: &&UnitState| !(breaks_told && tail.holds_breaks_alone());
+        let (was_tail, is_tail) = (was_tail.filter(tail), is_tail.filter(tail));
         match (was_tail, is_tail) {
             (None, None) => {}
             (Some(was), Some(is))
@@ -7396,28 +7486,6 @@ fn spliced_part<'a>(
             != kept(is_units, |key| was_keys.contains_key(key))
         {
             return None;
-        }
-        let live_breaks: HashMap<&str, [u8; 32]> = is_units
-            .iter()
-            .filter_map(|unit| Some((unit.key.as_deref()?, unit.flow_breaks)))
-            .collect();
-        for (holder, was) in was_units.iter().zip(was_units.iter().skip(1)) {
-            let holder = holder.key.as_deref()?;
-            if !was.has_flow_breaks()
-                || live_breaks.get(was.key.as_deref()?) == Some(&was.flow_breaks)
-                || !is_keys.contains(holder)
-            {
-                continue;
-            }
-            match source.view_of(holder) {
-                Some(((part_index, ordinal), 0)) if part_index == index && !was.has_blocks() => {
-                    let occurrence = part.occurrence(ordinal)?;
-                    if docx_parse::serializer::holds_nested_break(load_xml()?, occurrence)? {
-                        break_holders.push(ordinal);
-                    }
-                }
-                _ => return None,
-            }
         }
         for was in was_units {
             let key = was.key.as_deref()?;
@@ -7484,7 +7552,11 @@ fn spliced_part<'a>(
                 }
                 continue;
             };
-            let same = was.content_digest == is.content_digest;
+            let same = if breaks_told {
+                was.line_digest == is.line_digest
+            } else {
+                was.content_digest == is.content_digest
+            };
             match source.view_of(key) {
                 Some(((part_index, ordinal), 0)) if part_index == index => {
                     paragraphs.push((ordinal, key.to_owned()));
@@ -7554,7 +7626,6 @@ fn spliced_part<'a>(
     if paragraphs.len() + removed.len() != part.backed.len() {
         return None;
     }
-    changed.extend(&break_holders);
     if let Some(deleted) = rows.transfer {
         (removed == [deleted] && changed.is_empty() && inserted.is_empty()).then_some(())?;
     } else if !replaced.is_empty() {
@@ -7579,7 +7650,6 @@ fn spliced_part<'a>(
     );
     paragraphs.sort_unstable();
     changed.sort_unstable();
-    changed.dedup();
     removed.sort_unstable();
     replaced.sort_unstable();
     crate::sort::sort_by_key(&mut inserted, &|anchor| anchor.position());
@@ -7598,9 +7668,9 @@ fn spliced_part<'a>(
             table_patches: rows.tables,
             format_only: Vec::new(),
             stayed: Vec::new(),
+            breaks: None,
         },
         rows.stale,
-        break_holders,
     ))
 }
 

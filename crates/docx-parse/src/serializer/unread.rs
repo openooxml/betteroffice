@@ -68,33 +68,6 @@ pub fn holds_change(xml: &str) -> bool {
     })
 }
 
-fn is_flow_break(xml: &str, tag: &Tag<'_>) -> bool {
-    let kind = attribute(tag, "w:type").and_then(|at| unescaped(xml, at));
-    tag.name == "w:br" && matches!(kind.as_deref(), Some("page" | "column"))
-}
-
-/// Whether the paragraph at `occurrence` of `part` holds a page or column break inside a change, a
-/// link or a control. `None` where it cannot be read.
-#[doc(hidden)]
-pub fn holds_nested_break(part: &str, occurrence: &ParagraphOccurrence) -> Option<bool> {
-    let xml = &part[paragraph_span(part, occurrence)?];
-    let mut open = Vec::new();
-    let nested = tags(xml)?.iter().any(|tag| {
-        if tag.end {
-            open.pop();
-            return false;
-        }
-        let holder =
-            |name: &&str| CHANGES.contains(name) || matches!(*name, "w:hyperlink" | "w:sdt");
-        let nested = is_flow_break(xml, tag) && open.iter().any(holder);
-        if !tag.empty {
-            open.push(tag.name);
-        }
-        nested
-    });
-    Some(nested)
-}
-
 /// Whether a link of `xml` holds something that is not read there.
 fn link_holds_more(xml: &str) -> bool {
     holds(xml, "w:hyperlink", |held| any(held, &UNREAD))
@@ -182,7 +155,10 @@ fn holds_lone_mark(xml: &str) -> bool {
             let id = attribute(tag, "w:id").and_then(|at| unescaped(xml, at));
             !id.is_some_and(|id| bookmarks.contains(&*id))
         }
-        "w:br" => is_flow_break(xml, tag),
+        "w:br" => {
+            let kind = attribute(tag, "w:type").and_then(|at| unescaped(xml, at));
+            matches!(kind.as_deref(), Some("page" | "column"))
+        }
         // The mark of a note is written with its story.
         "w:footnoteRef" | "w:endnoteRef" => true,
         "w:commentReference"

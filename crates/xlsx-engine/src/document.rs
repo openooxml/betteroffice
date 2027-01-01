@@ -437,6 +437,19 @@ impl Document {
             .map_err(message)
     }
 
+    /// [`Self::render_png_target_with_faces`], with what the export left out.
+    #[cfg(feature = "raster")]
+    pub fn render_png_target_report(
+        &self,
+        target_json: &str,
+        options_json: &str,
+        faces: Option<&[betteroffice_xlsx::PngFontFace<'_>]>,
+    ) -> Result<betteroffice_xlsx::RenderedPng, EngineError> {
+        self.session
+            .render_png_target_report(target_json, options_json, faces)
+            .map_err(message)
+    }
+
     pub fn sheet_info_json(&self) -> Result<String, EngineError> {
         self.session.sheet_info_json().map_err(message)
     }
