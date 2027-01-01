@@ -6107,6 +6107,14 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
+                        // One that reads as the line in front did keeps its source, which does not
+                        // hold a break that the line before that one ends with.
+                        let same = front.is_some() && seeded == live;
+                        let breaks = seeded.iter().take_while(|_| same);
+                        let breaks =
+                            breaks.take_while(|unit| shows_break(std::slice::from_ref(unit)));
+                        let breaks = breaks.count();
+                        let (seeded, live) = (&seeded[breaks..], &live[breaks..]);
                         let widths = (units_width(seeded), units_width(live));
                         let shown = (holds_unit(seeded) || holds_unit(live))
                             .then(|| (Shown::new(seeded), Shown::new(live)));

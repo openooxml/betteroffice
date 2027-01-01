@@ -532,3 +532,19 @@ for (const [place, closing] of [['behind', text('Second') + `<w:r><w:br w:type="
     } finally { session.destroy(); }
   }, 30_000);
 }
+
+for (const ahead of ['', text('Ahead')]) for (const one of [true, false]) {
+  (one ? test : shared)(`a line behind ${ahead ? 'a line that ends in' : 'a line of its own for'} a page break, joined with an empty last line of a section, is written as it was, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`${line(7, '').replace('></w:p>', `>${ahead}<w:r><w:br w:type="page"/></w:r></w:p>`)}<w:p w14:paraId="10000005">${SET}</w:p>`));
+    const xml = (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), '');
+    opened.file('word/document.xml', xml);
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.mergeParagraphs('body', '10000005');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      const end = `<w:pPr>${section(1300, 'rId7', 3)}</w:pPr>`;
+      expect(saved).toBe(xml.replace(`<w:p w14:paraId="10000005">${SET}</w:p><w:p w14:paraId="10000002">${end}</w:p>`, `<w:p w14:paraId="10000002">${end}${SET}</w:p>`));
+    } finally { session.destroy(); }
+  }, 30_000);
+}
