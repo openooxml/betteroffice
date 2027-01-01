@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use docx_edit::projection::ProjectionFamily;
@@ -1168,6 +1168,17 @@ fn declared(omml: &str) -> String {
     format!("{}{MATH}{}", &omml[..end], &omml[end..])
 }
 
+/// The first equation of `xml` that has changes in it: as it stands, and how many there are.
+fn tracked_equation(xml: &str) -> (&str, usize) {
+    let equation = xml
+        .split("<m:oMath ")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</m:oMath>").unwrap()])
+        .find(|equation| equation.contains("<w:ins "))
+        .unwrap();
+    (equation, equation.matches("<w:ins ").count())
+}
+
 fn insert_equation(
     session: &EditSessionCore,
     para: &str,
@@ -1285,11 +1296,11 @@ fn a_suggested_equation_saves_as_an_insertion_after_the_deleted_text() {
         .unwrap();
     let xml = document_xml(&save(&session).bytes);
     let deleted = xml.find("<w:delText").unwrap();
-    let insertion = xml.find("<w:ins ").unwrap();
-    assert!(deleted < insertion, "{xml}");
-    let insertion = &xml[insertion..];
-    let insertion = &insertion[..insertion.find("</w:ins>").unwrap()];
-    assert!(insertion.contains(&declared(FRACTION)), "{xml}");
+    // The change stands in the equation, as in Word: in the fraction and in each of its letters.
+    assert!(deleted < xml.find("<m:oMath ").unwrap(), "{xml}");
+    let (insertion, changes) = tracked_equation(&xml);
+    assert_eq!(changes, 3, "{insertion}");
+    assert_eq!(xml.matches("<w:ins ").count(), 3, "{xml}");
     let reopened = open(&save(&session).bytes);
     let delta = key(&reopened, "body", "Delta");
     reopened
@@ -1340,25 +1351,26 @@ fn an_equation_joins_a_saved_suggestion_in_its_paragraph() {
     let session = open(&package(&body()));
     suggest_equation(&session, 7..7);
     let saved = save(&session).bytes;
-    let wrapper = format!(
-        r#"<w:ins w:id="1" w:author="{REVIEWER}" w:date="{DATE}">{}</w:ins>"#,
-        declared(FRACTION)
-    );
-    assert!(document_xml(&saved).contains(&wrapper));
+    let written = document_xml(&saved);
+    let (suggested, changes) = tracked_equation(&written);
+    assert_eq!(changes, 3, "{suggested}");
 
     let session = open(&saved);
     let epsilon = key(&session, "body", "Epsilon");
     let plain = "<m:oMath><m:r><m:t>new</m:t></m:r></m:oMath>";
     insert_equation(&session, &epsilon, 0..0, plain);
     let xml = document_xml(&save(&session).bytes);
-    assert!(xml.contains(&wrapper), "{xml}");
+    assert!(xml.contains(suggested), "{xml}");
     assert!(xml.contains(&declared(plain)), "{xml}");
 
     let session = open(&saved);
     suggest_equation(&session, 3..3);
     let saved = save(&session).bytes;
-    assert!(document_xml(&saved).contains(&wrapper));
-    assert_eq!(revision_ids(&saved), [("<w:ins ", 2), ("<w:ins ", 1)]);
+    let xml = document_xml(&saved);
+    assert!(xml.contains(suggested), "{xml}");
+    assert_eq!(xml.matches("<m:f>").count(), 2, "{xml}");
+    let ids: BTreeSet<_> = revision_ids(&saved).into_iter().collect();
+    assert_eq!(ids, BTreeSet::from([("<w:ins ", 1), ("<w:ins ", 2)]));
 }
 
 #[test]

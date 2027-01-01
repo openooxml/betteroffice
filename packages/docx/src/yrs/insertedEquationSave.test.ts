@@ -59,3 +59,23 @@ for (const shared of [false, true]) for (const [name, body, cell, from, to, befo
     expect(equations(await again.save(false))).toEqual(wanted);
   }
 }, 30_000);
+
+const ADA = { name: 'Ada', date: '2026-01-01T00:00:00Z' };
+const letters = (bytes: Uint8Array) => equations(bytes).map((omml) => omml.replace(/<[^>]*>/g, ''));
+const listed = (session: ResidentEngineSession) => (session.proposalEngine.listRevisions() as unknown as { revisionId: string; author: string; kind: string; preview: string }[]);
+const CELL = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${words}</w:tc></w:tr></w:tbl><w:p/>`;
+for (const shared of [false, true]) for (const [place, body] of [['a line', words], ['a table cell', CELL]] as const) for (const full of [false, true])
+  for (const [act, left, text] of [['acceptChange', ['ab'], 'See '], ['rejectChange', [], 'See here.']] as const) test(`an equation suggested over a word in ${place} is listed with its letters, and ${act === 'acceptChange' ? 'stays when it is accepted' : 'goes when it is rejected'}, at once and after ${full ? 'a whole' : 'a quick'} save, ${shared ? 'together' : 'alone'}`, async () => {
+    const first = await opened(makeDocx(body), shared), story = place === 'a line' ? 'body' : first.session.geometryReader.storyIds().find((id) => id.startsWith('body:'))!;
+    const { paraId } = first.session.paragraphs(story)[0]!;
+    first.session.insertEquation({ story, start: { paraId, offset: 4 }, end: { paraId, offset: 9 } }, inline(FRACTION), ADA);
+    const again = await opened(await first.save(full), shared);
+    for (const { session, save } of [again, first]) {
+      expect(listed(session).map(({ author, kind, preview }) => [author, kind, preview])).toEqual([['Ada', 'deletion', 'here.'], ['Ada', 'insertion', 'ab']]);
+      for (let [next] = listed(session); next; [next] = listed(session)) session[act]({ revisionId: next.revisionId });
+      const saved = await save(full);
+      expect(letters(saved)).toEqual([...left]);
+      expect(new TextDecoder().decode(unzipContainer(saved)['word/document.xml'])).not.toMatch(/<w:(ins|del) /);
+      expect(session.storySegments(story).map((segment) => segment.kind === 'text' ? segment.text : '').join('')).toBe(text);
+    }
+  }, 30_000);
