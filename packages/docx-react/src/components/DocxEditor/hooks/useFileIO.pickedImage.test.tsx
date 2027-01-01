@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createRef } from 'react';
+import { toast } from 'sonner';
 import { parseDocx } from '@betteroffice/docx/docx';
 import { rezipPartsToArrayBuffer, toBytes } from '@betteroffice/docx/docx/rezip/parts';
 import { unzipContainer } from '@betteroffice/docx/docx/wasm';
@@ -12,6 +13,7 @@ import * as wasm from '@betteroffice/docx/yrs/wasm/index';
 import { takePreloadedResidentEngineWorker } from '@betteroffice/docx/yrs';
 import { residentWorkerFactory, type InProcessResidentWorker } from '@betteroffice/docx/yrs/__fixtures__/residentWorker';
 import { resetEngineChoiceForTests, setMissingWorkerCapabilitiesForTests } from '../internals/engineChoice';
+import { pickPicture, pictureCases, pictureSource, smallPicture } from '../internals/pictureSize.testing';
 import { DocxEditor, type DocxEditorRef } from '../../DocxEditor';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
@@ -149,6 +151,61 @@ async function assertSavedImage(buffer: ArrayBuffer) {
   expect(images).toHaveLength(1);
   expect(images[0]!.rId).toBe(rId!);
   expect(images[0]!.src).toBe(`data:image/png;base64,${PNG_BASE64}`);
+}
+
+for (const { shared, fits } of pictureCases) {
+  test(`in-thread Insert and Paste check picture size (shared=${shared}, fits=${fits})`, async () => {
+    const ref = createRef<DocxEditorRef>();
+    const errors: Error[] = [];
+    const view = render(<DocxEditor ref={ref} experimentalWorkerOpen={false} documentBuffer={fixture()}
+      collaboration={shared ? {} : undefined} onError={error => errors.push(error)} />);
+    await until(() => ref.current?.commands.getState('save').enabled === true);
+    const editor = ref.current!.getEditorRef()!;
+    const session = editor.getYrsSession()!;
+    const at = { story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 1 };
+    await act(async () => {
+      session.setSelection(at, { ...at, offset: 4 });
+      editor.syncYrsInputState(false);
+    });
+    await until(() => ref.current?.commands.getState('insertImage').enabled === true);
+    const state = () => ({ version: session.version(), selection: session.selection(),
+      text: session.paragraphs('body')[0]!.text, undo: session.canUndo(), redo: session.canRedo() });
+    const before = state();
+    const boundary = spyOn(session, 'addUndoBoundary');
+    const sizes: number[] = [];
+    session.insertImage = (position, image) => {
+      sizes.push((image.src as string).length);
+      return session.insertText(position, '*');
+    };
+    const src = pictureSource(fits);
+    const refused = shared && !fits;
+    const start = toast.getHistory().length;
+    await act(async () => {
+      expect(await ref.current!.commands.execute('insertImage', null)).toEqual({ ok: true, status: 'opened' });
+      const input = view.container.querySelector<HTMLInputElement>('input[type="file"][accept="image/*"]')!;
+      pickPicture(src, file => fireEvent.change(input, { target: { files: [file] } }));
+      await editor.flushPendingInput();
+    });
+    expect(sizes).toEqual(refused ? [] : [src.length]);
+    if (refused) expect(state()).toEqual(before);
+    await act(async () => {
+      editor.pasteContent('fallback', { paragraphs: [{ text: '', inlines: [{ image: { src: smallPicture } }, { image: { src } }] }] });
+      await editor.flushPendingInput();
+    });
+    expect(sizes).toEqual(refused ? [] : [src.length, smallPicture.length, src.length]);
+    expect(toast.getHistory().slice(start)).toEqual(refused ? [
+      expect.objectContaining({ title: 'The command could not be completed.' }),
+      expect.objectContaining({ title: 'The paste could not be completed. Nothing was changed.' }),
+    ] : []);
+    if (refused) {
+      expect(state()).toEqual(before);
+      expect(boundary).not.toHaveBeenCalled();
+      await act(async () => { editor.insertText('abc'); await editor.flushPendingInput(); });
+      expect(state().text).toBe('Pabcure');
+    }
+    boundary.mockRestore();
+    expect(errors).toEqual([]);
+  }, 20_000);
 }
 
 test('an image inserted through the picker keeps its media after two saves and reopen', async () => {

@@ -1,12 +1,16 @@
 /// <reference lib="webworker" />
 
+import { docxInputText } from '../../../../shared/docxText';
 import { isEngineTrap, nativeBudgetFailure } from '../../../../shared/office-session/trap';
 import { isCellHasNoStoryRefusal } from './cellRefusal';
 import { resolveReservations, validReservationsPayload, type DocxResolvedReservations } from './reservations';
 import { readParsedToolbarMetadata, readResidentToolbarMetadata, type DocxToolbarMetadata } from './residentToolbarMetadata';
 import { readResidentRangeHighlights } from './residentRangeHighlights';
-import { releaseResidentDisplayListQueries, residentDisplayListQueries } from './residentDisplayListQueries';
+import {
+  releaseResidentCaretQueries, releaseResidentDisplayListQueries, residentCaretQueries, residentDisplayListQueries,
+} from './residentDisplayListQueries';
 import { readResidentCommentLiveness, readResidentReviewComments, readResidentReviewSnapshot, readReviewTarget } from './residentReview';
+import { rememberReviewCards, rememberReviewList } from './residentReviewLists';
 import { createResidentCollaboration, readResidentCollaborationState, readResidentPresence } from './residentCollaboration';
 import { stateVectorClock } from '../collaboration/protocol';
 import { LAYOUT_META_VERSION, type LayoutMetaV1, type RetainedLayoutMeta } from './layoutMeta';
@@ -27,7 +31,7 @@ import { residentSourceMetadata, validateResidentSource, type DocxSourceOpenRequ
 import { decodeDocxHostJson } from './yrsSessionFacade';
 import { extractEmbeddedFontFaces, getEmbeddedFontFaces, type EmbeddedFontFace } from '../utils/embeddedFonts';
 import { buildResidentRegionLayoutRequest } from '../editor/computeLayout';
-import { residentMediaImages } from './residentMediaImages';
+import { fetchStoredBitmap, residentMediaImages } from './residentMediaImages';
 import { commandMayNeedNewFonts, ResidentSessionFonts, type DocxFontEnvironment } from './residentFontEnvironment';
 import type {
   DocxCommandApplyContext,
@@ -51,7 +55,8 @@ import type {
 } from './residentCommandProtocol';
 import type { CollaborationCursor } from '../collaboration/types';
 import type { Comment } from '../types/content';
-import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot } from './index';
+import type { YrsLoc, YrsRegionLayoutProgress, YrsRenderEnv, YrsResidentCaretRect, YrsResidentWorkerSnapshot, YrsSelectionContext } from './index';
+import { caretAtEdge } from '../layout/render/caretEdge';
 import { createDisplayListQueries, onDisplayListQuerySourceFailure } from '../layout/render/displayListQueries';
 import { canvasPageStack } from '../layout/render/canvasPageMetrics';
 import {
@@ -92,7 +97,8 @@ import { readCommentInsertionRange } from './residentCommentProjection';
 import { partMetadata } from './residentParts';
 import { readControlHandles } from './residentControls';
 import { readResidentProperties } from './residentProperties';
-import { readResidentFrameGeometry, readResidentCellSelectionRects, resetResidentObjectHandles, selectsImage } from './residentObjectGeometry';
+import { readResidentFrameGeometry, readResidentCellSelectionRects, selectsImage } from './residentObjectGeometry';
+import { cellSelectionContainsCaret } from './cellSelectionFormatting';
 import { cellSelectionHeadPosition, readCellSelection, rootOf, shownStory } from './residentCommandTableSelection';
 import {
   resolveBookmarkPosition,
@@ -151,6 +157,8 @@ let hostEditModule = nextHostEditModule();
 let session: ResidentEngineSession | null = null;
 let collaboration: ReturnType<typeof createResidentCollaboration> | null = null;
 let commandHost: DocxCommandHost | null = null;
+/** The saves that wrote into the document, marking paragraph ids as saved. */
+let writingSaves = 0;
 const deferredSelectionFrames = new WeakSet<DocxCommandAck>();
 let releaseCommandHost: (() => void) | null = null;
 let commandQueries: ((frame: RetainedFrame, version: string) => ReturnType<typeof createDisplayListQueries>) | null = null;
@@ -251,6 +259,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   if (!commandHooksFactory) throw new Error('Worker command hooks are not installed');
   releaseCommandHost?.();
   releaseCommandHost = null;
+  writingSaves = 0;
   const engine = session;
   if (init.rasterScale !== undefined) setCommandRasterScale(init.rasterScale);
   init.layoutInput = resolveLayoutReservationInput(engine, init.layoutInput, true);
@@ -367,10 +376,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   const queriesFor = (frame: RetainedFrame, version: string) => {
     if (selectionQueries?.frame !== frame || selectionQueries.frameEpoch !== frame.frameEpoch ||
       selectionQueries.layoutRevision !== layoutRevision || selectionQueries.version !== version) {
-      selectionQueries?.queries.dispose();
       selectionQueries = {
         frame, frameEpoch: frame.frameEpoch, layoutRevision, version,
-        queries: createDisplayListQueries(frame.displayList, loadedRustDisplayListQueryEngine() ?? undefined),
+        queries: residentCaretQueries(engine, frame),
       };
     }
     return selectionQueries.queries;
@@ -417,7 +425,6 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     return caret && caret.height > 0 && caret.pageIndex < limit && frame.pages[caret.pageIndex] &&
       !frame.pages[caret.pageIndex]!.page.unbuilt ? caret.pageIndex : undefined;
   };
-  resetResidentObjectHandles(engine);
   const baseHooks = commandHooksFactory(engine, init, {
     getLayoutReservations() {
       return (JSON.parse(init.layoutInput) as { renderEnv?: YrsRenderEnv }).renderEnv?.reservations ?? null;
@@ -487,7 +494,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
               rect = queries.visualLinesOnPage(pageIndex).filter((line) =>
                 line.paraId === focus.paraId && line.from < position && line.to === position).at(-1);
             }
-            return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
+            return rect && rect.height > 0 ? caretAtEdge(rect, 'end') : null;
           };
           let caret = queriesFor(frame, version).caretRect(position);
           let failed = queryFailed();
@@ -560,7 +567,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     causes: new Set(['other']), pages: new Set<number>(), updates: [], layoutPreviewVersion, layoutStale: init.recoveryState !== undefined,
   };
   const wrapped = collaboration?.wrap(baseHooks) ?? baseHooks;
-  const hooks = { ...wrapped, ...(wrapped.recoveryState ? {
+  const hooks = { ...wrapped, ...(wrapped.end ? { end: () => ({ ...wrapped.end!(), saves: writingSaves }) } : {}), ...(wrapped.recoveryState ? {
     recoveryState: () => ({
       ...wrapped.recoveryState!(),
       comments: engine.commentRecoveryState?.(),
@@ -575,11 +582,32 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     const env = JSON.parse(init.layoutInput).renderEnv;
     return [env?.showHiddenText === true, env?.trackedChangeAppearance === 'word'].join(',');
   };
+  /** Whether text in the style at the caret is measured without its own face, by a stand-in or not at all. */
+  const lacksFace = ({ bold, italic, fontFamily }: Pick<YrsSelectionContext, 'bold' | 'italic' | 'fontFamily'>) => {
+    const { fontChains = {}, standInFonts = [] } = (JSON.parse(init.layoutInput) as {
+      measurement?: { fontChains?: Record<string, unknown>; standInFonts?: string[] };
+    }).measurement ?? {};
+    const style = `|${bold === true ? 1 : 0}|${italic === true ? 1 : 0}`;
+    const standIns = new Set(standInFonts);
+    const own = Object.keys(fontChains).filter(key => /\|[01]\|[01]$/.test(key) && !standIns.has(key));
+    if (!fontFamily && !own.length) return style !== '|0|0';
+    // Text without a family of its own takes one from its styles, which the caret does not name.
+    const families = fontFamily ? [fontFamily.toLowerCase()] : own.map(key => key.slice(0, -style.length));
+    return families.some(family => !own.includes(family + style));
+  };
+  let typedStyle: string | undefined;
   hooks.apply = async (prepared, context) => {
     const { kind, payload } = prepared.command;
     const shownBefore = kind === 'setRenderEnvironment' ? shownTextSettings() : undefined;
+    if (kind === 'insertFootnote' || kind === 'deleteFootnote') await engine.loadFootnotes();
     const result = await applyCommand(prepared, context);
-    if (!fontRequirementsHinted && ((result.status === 'applied' && commandMayNeedNewFonts(kind, payload)) ||
+    const applied = result.status === 'applied';
+    const toolbar = result.editState?.toolbar;
+    const types = applied && toolbar && (kind === 'insertText' || kind === 'replaceSelection') && (payload as { text?: string }).text !== '';
+    const style = types ? JSON.stringify([toolbar.bold, toolbar.italic, toolbar.fontFamily]) : undefined;
+    const typesNewStyle = types && style !== typedStyle && lacksFace(toolbar);
+    if (style || (kind !== 'setFontEnvironment' && result.status !== 'refused')) typedStyle = style;
+    if (!fontRequirementsHinted && (typesNewStyle || (applied && commandMayNeedNewFonts(kind, payload)) ||
       (shownBefore !== undefined && result.status !== 'refused' && shownTextSettings() !== shownBefore))) {
       fontRequirementsHinted = true;
       reply({ id: 0, ok: true, fontRequirementsHint: { session: init.session, incarnation: init.incarnation, epoch: init.epoch } });
@@ -673,6 +701,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           await loadRustDisplayListQueryEngine();
         }
         if (prefix && !(await host.withFrameWork(async () => canUsePrefix(command, context)))) await completeCommandPrefix(host);
+        if (command.kind === 'refreshPageNumbers' && (changes.layoutStale || layoutDirty)) relayout();
         selectionPage = command.kind === 'moveEmbed'
           ? (command.payload as { drop?: { page?: DocxCommandPageIdentity } } | null)?.drop?.page
           : command.kind === 'selectPoint' || command.kind === 'extendSelection'
@@ -919,9 +948,9 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
             if (caretPosition !== null) {
               const trailingCaretOnPage = (pageIndex: number) => {
                 const rect = focus.offset === length && caretPosition > 0
-                  ? residentDisplayListQueries(engine, retainedFrame!.displayList).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
+                  ? residentDisplayListQueries(engine, retainedFrame!).rangeRectsOnPages?.(caretPosition - 1, caretPosition, pageIndex, pageIndex).at(-1)
                   : undefined;
-                return rect && rect.height > 0 ? { ...rect, x: rect.x + rect.width, width: 0 } : null;
+                return rect && rect.height > 0 ? caretAtEdge(rect, 'end') : null;
               };
               const install = async (bytes: Uint8Array) => {
                 first ??= finalized.delta;
@@ -930,7 +959,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 trackBuilt(finalized.delta);
                 probed = true;
               };
-              let caret = residentDisplayListQueries(engine, retainedFrame.displayList).caretRect(caretPosition);
+              let caret = residentDisplayListQueries(engine, retainedFrame).caretRect(caretPosition);
               if (!caret || caret.height <= 0 || retainedFrame.pages[caret.pageIndex]?.page.unbuilt) {
                 for (const [pageId, pageIndex] of builtPages!) {
                   const page = retainedFrame.pages[pageIndex];
@@ -948,7 +977,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                 if (caret && retainedFrame.pages[caret.pageIndex]?.page.unbuilt) candidates.add(caret.pageIndex);
                 for (const index of candidates) {
                   await install(engine.buildDisplayPagesFrame([index], retainedFrame!.frameEpoch));
-                  caret = residentDisplayListQueries(engine, retainedFrame!.displayList).caretRect(caretPosition);
+                  caret = residentDisplayListQueries(engine, retainedFrame!).caretRect(caretPosition);
                   if (!caret || caret.height <= 0 || retainedFrame!.pages[caret.pageIndex]?.page.unbuilt) {
                     caret = trailingCaretOnPage(index) ?? caret;
                   }
@@ -967,7 +996,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
                   ? engine.resolveStickyPosition({ story: selectedAnchor.story, encoded: selectedAnchor.sticky }) : selectedAnchor;
                 if (anchor?.story === focus.story && anchor.paraId === focus.paraId && anchor.offset === focus.offset) {
                   modelCaret = { pageId: page.pageId.toString(), pageIndex: caret.pageIndex,
-                    x: caret.x, y: caret.y, height: caret.height };
+                    x: caret.x, y: caret.y, height: caret.height, ...(caret.width ? { width: caret.width } : {}) };
                 }
               }
             }
@@ -999,7 +1028,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           residency.caretFocus = focus ? { story: focus.story, paraId: focus.paraId } : undefined;
           if (modelCaret) finalized.caret = { frameEpoch: retainedFrame!.frameEpoch, caretRect: modelCaret };
           if (probed || entering.length || distant.length) {
-            selectionQueries?.queries.dispose();
+            releaseResidentCaretQueries(engine);
             selectionQueries = undefined;
           }
         }
@@ -1053,7 +1082,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
               try {
                 const resolved = /^media:(0|[1-9]\d*)$/.test(source) ? engine.mediaDataUrl(source) : source;
                 if (!resolved || (!resolved.startsWith('data:') && !resolved.startsWith('blob:'))) return null;
-                image = await createImageBitmap(await (await fetch(resolved)).blob());
+                image = await fetchStoredBitmap(resolved);
                 images.set(source, image);
               } catch {
                 failedImages.add(source);
@@ -1120,8 +1149,13 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
         for (const page of stagedPages) pendingOffscreenPageIds.delete(page.pageId);
         const shown: ReturnType<typeof presentLayout> = init.provisionalPages === undefined ? {} : presentLayout();
         const selected = hooks.selection();
-        const cells = readCellSelection(engine);
-        const cellRects = !shown.layoutProvisional ? readResidentCellSelectionRects(engine, layout.frame, cells) : null;
+        const held = readCellSelection(engine);
+        // Rows that somebody else sorts can leave the caret outside the cells: the commands then take its cell alone.
+        const cells = held && selected && !cellSelectionContainsCaret(engine, held, selected.focus.story) ? null : held;
+        const cellsShown = !shown.layoutProvisional && (!cells || !selected ||
+          (rootOf(cells.anchor.story) === 'body' && rootOf(selected.focus.story) === 'body') ||
+          hooks.editState().tableContext?.hasMultiCellSelection);
+        const cellRects = cellsShown ? readResidentCellSelectionRects(engine, layout.frame, cells) : null;
         const selectionRects = cellRects ?? (!shown.layoutProvisional && selected && (selected.anchor.story !== selected.focus.story ||
           selected.anchor.paraId !== selected.focus.paraId || selected.anchor.offset !== selected.focus.offset)
           ? (await readResidentRangeHighlights(engine, layout.frame, [{
@@ -1146,7 +1180,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
           pageFrames: preceding, coversThroughSeq, caret: finalized.caret,
           layoutRevision, documentVersion: engine.proposalEngine.version(),
           selectionRects,
-          selectionFocus: selected && !shown.layoutProvisional && !cellRects && !finalized.caret.caretRect
+          selectionFocus: selected && !shown.layoutProvisional && (!cellRects || rootOf(selected.focus.story) !== 'body') && !finalized.caret.caretRect
             ? readDocxSelectionFocus(engine, selected, layout) ?? undefined : undefined,
           ...(fonts.snapshot ? { fontEnvironment: fonts.snapshot } : {}),
           parts,
@@ -1171,7 +1205,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
     },
   });
   commandInit = init;
-  commandQueries = (frame) => residentDisplayListQueries(engine, frame.displayList);
+  commandQueries = (frame) => residentDisplayListQueries(engine, frame);
   commandShownText = () => {
     const input = JSON.parse(init.layoutWithRegions ? init.layoutInput : layoutInput);
     const renderEnv = (init.layoutWithRegions ? input : input.workerOwned).renderEnv ?? {};
@@ -1184,7 +1218,7 @@ function bindResidentCommands(init: DocxCommandInitRequest): DocxCommandHost {
   releaseCommandHost = () => {
     commandQueries = null;
     commandShownText = null;
-    selectionQueries?.queries.dispose();
+    releaseResidentCaretQueries(engine);
     selectionQueries = undefined;
     releaseResidentDisplayListQueries(engine);
     releaseResidentSelectionReads(engine);
@@ -1687,15 +1721,16 @@ function classify(request: ScheduledRequest): SchedulerMessage {
 }
 
 function isUserInputCommand(kind: string): boolean {
-  return kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
+  return kind === 'refreshPageNumbers' || kind === 'moveEmbed' || kind === 'resizeObject' || kind === 'moveObject' || kind === 'setSectionMargins' || kind === 'setTabStops' || kind === 'removeTabStop' || kind === 'setHyperlink' || kind === 'setObjectProperties' || kind === 'setSectionProperties' || kind === 'setNoteProperties' || kind === 'setWatermark' || kind === 'setContentControlValue' || kind === 'addRepeatingItem' || kind === 'removeRepeatingItem' || kind === 'openPart' || kind === 'ensurePart' || kind === 'removePart' || kind === 'replaceMatches' || kind === 'undo' || kind === 'redo' || kind === 'select' || kind === 'insertText' || kind === 'replaceSelection' ||
     kind === 'deleteBackward' || kind === 'deleteForward' || kind === 'paragraphBreak' || kind === 'lineBreak' ||
     kind === 'toggleMark' || kind === 'formatRange' || kind === 'clearFormatting' ||
     kind === 'setParagraphAttrs' || kind === 'applyParagraphStyle' || kind === 'formatSelection' || kind === 'toggleStrike' ||
-    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertTable' ||
+    kind === 'toggleList' || kind === 'changeIndent' || kind === 'insertImage' || kind === 'insertFootnote' || kind === 'deleteFootnote' || kind === 'insertTable' ||
     kind === 'pasteFragment' ||
     kind === 'replacePasteFragment' ||
     kind === 'insertPageBreak' || kind === 'insertSectionBreak' ||
-    kind === 'setTableBorders' || kind === 'setTableProperties';
+    kind === 'autoFitTable' ||
+    kind === 'setTableBorders' || kind === 'setTableProperties' || kind === 'setTableHeaderRows';
 }
 
 function isLegacyMutation(request: DocxEngineWorkerRequest): boolean {
@@ -1953,7 +1988,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     try {
       const pinned = source.collaboration;
       const reseeded = pinned?.clientClock !== undefined && pinned.initialUpdate === undefined;
-      opening = await createResidentEngineSession(source.heapLimitBytes, reseeded ? undefined : pinned?.clientId);
+      opening = await createResidentEngineSession(source.heapLimitBytes, reseeded ? undefined : pinned?.clientId ?? source.clientId);
       let opened = adoptResidentSource(opening, source);
       if (opened && !reseeded && pinned?.clientClock !== undefined &&
         stateVectorClock(opening.encodeStateVector(), opening.clientId) < pinned.clientClock) {
@@ -2217,6 +2252,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         ...(keptUnchanged || structureDropped ? { saveReport: { keptUnchanged, structureDropped } } : {}),
       };
       if (commandHost && answer.version !== before) {
+        writingSaves += 1;
         // Identities the save assigned change the document as a remote update would; the answer waits for their frame.
         noteDocumentChange();
         fontRequirements = null;
@@ -2445,13 +2481,13 @@ async function handle(request: ScheduledRequest): Promise<void> {
       case 'validateEdits':
         value = engine.validateEdits(request.read.request);
         break;
+      case 'isInContents':
+        value = session.isInContents(request.read.story, request.read.paraId);
+        break;
       case 'contentControlHandles': {
         const frame = retainedFrame && retainedLayoutVersion === engine.version() ? retainedFrame : undefined;
-        let queries: ReturnType<typeof createDisplayListQueries> | undefined;
-        try {
-          value = readControlHandles(session, frame, layoutRevision,
-            frame && (() => queries ??= createDisplayListQueries(frame.displayList, loadedRustDisplayListQueryEngine() ?? undefined)));
-        } finally { queries?.dispose(); }
+        value = readControlHandles(session, frame, layoutRevision,
+          frame && (() => residentDisplayListQueries(session!, frame)));
         break;
       }
       case 'fontOutlinesInstalled':
@@ -2476,7 +2512,8 @@ async function handle(request: ScheduledRequest): Promise<void> {
             const input = JSON.parse(currentRequest);
             const owned = JSON.parse(commandInit.layoutInput);
             if (input?.measurement && typeof input.measurement === 'object' && !Array.isArray(input.measurement) && owned.measurement?.fontChains) {
-              input.measurement = { ...input.measurement, fontChains: owned.measurement.fontChains };
+              const { fontChains, standInFonts } = owned.measurement;
+              input.measurement = { ...input.measurement, fontChains, standInFonts };
               currentRequest = JSON.stringify(input);
             }
           } catch {}
@@ -2514,6 +2551,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         value = commandHost && review && (review.previewVersion !== previewVersion || review.version !== layoutVersion ||
           registry.snapshot().previewVersion !== previewVersion || engine.version() !== layoutVersion || retainedFrame?.frameEpoch !== frame?.frameEpoch)
           ? null : review;
+        if (value) rememberReviewList(session);
         break;
       }
       case 'toolbarMetadata':
@@ -2547,6 +2585,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
         const revisions = session.geometryReader.listRevisions()
           .filter((revision) => !owned.has(revision.revisionId));
         value = request.read.kind === 'readReview' ? { revisions, comments: readResidentReviewComments(session) } : revisions;
+        rememberReviewList(session);
         break;
       }
       case 'listStories':
@@ -2675,11 +2714,15 @@ async function handle(request: ScheduledRequest): Promise<void> {
           request.read.expectVersion
         );
         break;
-      case 'sidebar':
-        value = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
+      case 'sidebar': {
+        const sidebar = readSidebar(session.geometryReader, request.read.commentIds, request.read.expectVersion);
+        if (sidebar) rememberReviewCards(session, sidebar.trackedChanges.entries);
+        value = sidebar;
         break;
+      }
       case 'headings':
-        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion);
+        value = readOutlineHeadings(session.geometryReader, request.read.expectVersion,
+          new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
       case 'pageTexts':
         value = !retainedFrame || retainedLayoutVersion !== engine.version() ||
@@ -2688,10 +2731,15 @@ async function handle(request: ScheduledRequest): Promise<void> {
           ? null : { pages: JSON.parse(session.pageTextsJson(Uint32Array.from(request.read.pages))),
             frameEpoch: retainedFrame.frameEpoch, layoutRevision };
         break;
-      case 'adjacentRevision':
-        value = readAdjacentRevision(session.geometryReader, request.read.selection, request.read.direction,
+      case 'adjacentRevision': {
+        const { selection, direction } = request.read;
+        // Others may have edited in front of the selection since the page saw it.
+        const now = selection && currentSelectionRange(session, selection);
+        value = readAdjacentRevision(session.geometryReader,
+          now ? { anchor: { story: now.story, ...now.start }, focus: { story: now.story, ...now.end } } : selection, direction,
           new Set(proposals?.snapshot().proposals.flatMap((proposal) => proposal.revisionIds)));
         break;
+      }
       case 'stickyAnchors': {
         const currentSession = session;
         value = request.read.locs.map((loc) => {
@@ -2986,7 +3034,7 @@ async function handle(request: ScheduledRequest): Promise<void> {
     if (request.type === 'applyInput') {
       const sent = request.selection.head;
       const head = session.selection()?.head;
-      const expected = sent.offset + request.text.length;
+      const expected = sent.offset + docxInputText(request.text).length;
       if (head && (head.paraId !== sent.paraId || head.offset !== expected)) {
         settled = session.encodeSelection();
       }
@@ -3714,6 +3762,7 @@ function destroySession(keepSurfaces = false): void {
   commandEnginePoisoned = false;
   supersedeBackgroundPageBuild();
   fontRequirements = null;
+  fontRequirementsHinted = false;
   forgetRequirementsCache();
   requestedRequirements = null;
   unsubscribe?.();

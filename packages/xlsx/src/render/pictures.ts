@@ -1,16 +1,29 @@
+import { keepQuarterTurn, storedPicture, type StoredPicture } from '../../../../shared/cameraTag';
+import { readImageHeader } from '../../../../shared/clipboard-picture/imageHeader';
 import { ownedBuffer } from '../../../../shared/collaboration-pipe/protocol';
-import { readImageHeader } from './imageHeader';
 
 const IMAGE_TYPES: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
 };
 const MAX_BITMAP_BYTES = 256 * 1024 * 1024;
 const MAX_DECODED_PICTURE_BYTES = 64 * 1024 * 1024;
+const MAX_SOURCE_PICTURE_BYTES = 512 * 1024 * 1024;
 const MAX_PART_BYTES = 64 * 1024 * 1024;
 const MAX_CONCURRENT_READS = 4;
 
 type PictureBytes = ArrayBuffer | Uint8Array;
 type PictureResolver = (assetId: string) => ImageBitmap | null;
+
+/**
+ * Bounds the shorter side so that the decoded picture stays within the limit, and of a photo stored a quarter turn off the
+ * longer one: with four of them on a sheet, all four are drawn. Only one side is set: the browser derives the other side
+ * itself, rounded up.
+ */
+function reducedSize(width: number, height: number, quarterTurned: boolean): ImageBitmapOptions {
+  const ratio = Math.max(width, height) / Math.min(width, height);
+  const side = Math.max(1, Math.floor(Math.sqrt(MAX_DECODED_PICTURE_BYTES / 4 / ratio)) - 1);
+  return width > height !== quarterTurned ? { resizeHeight: side } : { resizeWidth: side };
+}
 
 export function createSheetPictures(
   read: (assetId: string) => PictureBytes | Promise<PictureBytes>,
@@ -22,6 +35,7 @@ export function createSheetPictures(
   const activeReads = new Set<() => void>();
   let bitmapBytes = 0;
   let reservedBytes = 0;
+  let largeDecodes = Promise.resolve();
   let repaintPending = false;
   let disposed = false;
 
@@ -55,8 +69,28 @@ export function createSheetPictures(
       requests.set(assetId, 'failed');
       return;
     }
-    const estimatedBytes = header.width * header.height * 4;
-    if (estimatedBytes > Math.min(MAX_DECODED_PICTURE_BYTES, MAX_BITMAP_BYTES - bitmapBytes - reservedBytes)) {
+    const picture = storedPicture(new Uint8Array(buffer), type) ?? { blob: new Blob([buffer], { type }) };
+    const sourceBytes = header.width * header.height * 4;
+    if (sourceBytes <= MAX_DECODED_PICTURE_BYTES) return decode(assetId, picture, sourceBytes);
+    if (sourceBytes > MAX_SOURCE_PICTURE_BYTES) {
+      requests.set(assetId, 'failed');
+      return;
+    }
+    const reduced = reducedSize(header.width, header.height, Boolean(picture.quarterTurn));
+    largeDecodes = largeDecodes.then(() => decode(assetId, picture, MAX_DECODED_PICTURE_BYTES, reduced));
+    return largeDecodes;
+  }
+
+  async function decode(
+    assetId: string,
+    { blob, quarterTurn }: StoredPicture,
+    estimatedBytes: number,
+    options?: ImageBitmapOptions,
+  ): Promise<void> {
+    if (disposed) return;
+    // Nothing is evicted while the workbook is open, so a large picture leaves room for an ordinary one.
+    const kept = options ? MAX_DECODED_PICTURE_BYTES : 0;
+    if (estimatedBytes + kept > MAX_BITMAP_BYTES - bitmapBytes - reservedBytes) {
       requests.set(assetId, 'failed');
       return;
     }
@@ -64,7 +98,7 @@ export function createSheetPictures(
     let bitmap: ImageBitmap;
     reservedBytes += estimatedBytes;
     try {
-      bitmap = await createImageBitmap(new Blob([buffer], { type: header.type }));
+      bitmap = keepQuarterTurn(await (options ? createImageBitmap(blob, options) : createImageBitmap(blob)), quarterTurn);
     } catch {
       if (!disposed) requests.set(assetId, 'failed');
       return;
@@ -73,7 +107,8 @@ export function createSheetPictures(
     }
 
     const size = bitmap.width * bitmap.height * 4;
-    if (disposed || bitmapBytes + reservedBytes + size > MAX_BITMAP_BYTES) {
+    const unreduced = options !== undefined && size > MAX_DECODED_PICTURE_BYTES;
+    if (disposed || unreduced || bitmapBytes + reservedBytes + size > MAX_BITMAP_BYTES) {
       bitmap.close?.();
       if (!disposed) requests.set(assetId, 'failed');
       return;

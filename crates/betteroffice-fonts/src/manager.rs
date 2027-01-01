@@ -7,9 +7,9 @@ use serde::Deserialize;
 
 use crate::catalog::{BundledFontFace, catalog};
 use crate::{
-    Decoded, FaceError, LastResortOffice, decode_font_face, resolve_bundled_family_face,
-    resolve_family_script_fallback_face, resolve_glyph_fallback_face, resolve_last_resort_choice,
-    resolve_script_fallback_face,
+    Decoded, FaceError, LastResortOffice, decode_font_face, resolution::calibri_stands_in,
+    resolve_bundled_family_face, resolve_family_script_fallback_face, resolve_glyph_fallback_face,
+    resolve_last_resort_choice, resolve_script_fallback_face,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
@@ -205,12 +205,16 @@ impl FontManager {
                 push(face);
             }
         }
+        let last = provider.resolve_last_resort(family, bold, italic, office);
+        // Carlito draws the text; the glyph fallback behind it only the characters it lacks.
+        if !has_primary && office == LastResortOffice::Word && calibri_stands_in(family) {
+            push(last.clone());
+        }
         let glyph = provider
             .resolve_glyph_fallback(family, bold, italic, office)
             .and_then(&mut push);
-        let face = provider.resolve_last_resort(family, bold, italic, office);
-        if !face.only_if_primary_fails || !has_primary {
-            push(face);
+        if !has_primary || !last.only_if_primary_fails {
+            push(last);
         }
         (faces, glyph)
     }
@@ -224,6 +228,26 @@ impl FontManager {
                 .resolve_family(family, bold, italic)
                 .is_some_and(|face| self.admits(&face))
         })
+    }
+
+    /// Whether [`Self::resolve`] has more than a general fallback for `family`: a face of it in
+    /// some style, or the one its name leads to, a lighter or heavier member of a family it
+    /// carries or one with its widths.
+    #[doc(hidden)]
+    pub fn draws_family(
+        &self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        office: LastResortOffice,
+    ) -> bool {
+        [(false, false), (true, false), (false, true), (true, true)]
+            .into_iter()
+            .any(|(bold, italic)| self.resolves_family_face(family, bold, italic))
+            || crate::resolution::draws_family(family, bold, italic)
+                && self.provider.as_ref().is_some_and(|provider| {
+                    self.admits(&provider.resolve_last_resort(family, bold, italic, office))
+                })
     }
 
     /// Whether `face` comes from a pack this manager carries, or it limits none.

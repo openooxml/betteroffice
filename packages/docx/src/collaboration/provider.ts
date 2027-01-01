@@ -1,4 +1,12 @@
 import {
+  CHANGE_TOO_LARGE,
+  DOCUMENT_TOO_LARGE,
+  FrameSizeError,
+  INITIAL_SYNC_LIMIT,
+  connectionRecovery,
+  createErrorNormalizer,
+} from '../../../../shared/collaboration-errors';
+import {
   decodeAwarenessUpdate,
   decodeMessages,
   DEFAULT_MAX_FRAME_BYTES,
@@ -31,7 +39,6 @@ import {
   CollaborationError,
   type AsyncCollaborationReplica,
   type CollaborationCursor,
-  type CollaborationErrorCode,
   type CollaborationErrorListener,
   type CollaborationPeer,
   type CollaborationPeerListener,
@@ -80,20 +87,7 @@ function requireUpdates(value: unknown, operation: string): Uint8Array[] {
   return value;
 }
 
-function errorMessage(cause: unknown): string {
-  if (cause instanceof Error && cause.message) return cause.message;
-  if (typeof cause === 'string' && cause) return cause;
-  return 'Unknown error';
-}
-
-function normalizeError(
-  code: CollaborationErrorCode,
-  context: string,
-  cause: unknown
-): CollaborationError {
-  if (cause instanceof CollaborationError) return cause;
-  return new CollaborationError(code, `${context}: ${errorMessage(cause)}`, cause);
-}
+const normalizeError = createErrorNormalizer(CollaborationError);
 
 function requireBytes(value: unknown, operation: string): Uint8Array {
   if (!(value instanceof Uint8Array)) {
@@ -243,6 +237,8 @@ export class CollaborationProvider {
   private hasTransportSubscription = false;
   private connectionStatus: CollaborationStatus = 'disconnected';
   private isSynced = false;
+  private connectionEnded: CollaborationStatusChange['ended'];
+  private statusRevision = 0;
   private wantsConnection = false;
   private isOpen = false;
   private isDestroyed = false;
@@ -336,6 +332,10 @@ export class CollaborationProvider {
 
   get synced(): boolean {
     return this.piped ? this.piped.synced : this.isSynced;
+  }
+
+  get ended(): CollaborationStatusChange['ended'] {
+    return this.piped ? this.piped.ended : this.connectionEnded;
   }
 
   get pendingBytes(): number {
@@ -451,7 +451,7 @@ export class CollaborationProvider {
       this.isOpen ||
       this.hasTransportSubscription ||
       this.connectionStatus !== 'disconnected';
-    if (!active) return;
+    if (!active) return this.setStatus('disconnected', false);
 
     this.resetReplicaQueue();
     this.sendLeaveBestEffort();
@@ -539,7 +539,7 @@ export class CollaborationProvider {
     const unsubscribe = this.takeTransportSubscription();
     this.clearPending();
     const cleanupErrors = this.cleanupTransport(unsubscribe, true);
-    this.setStatus('disconnected', false);
+    this.setStatus('disconnected', false, connectionRecovery(error.code, error.cause));
     this.report(error);
     for (const cleanupError of cleanupErrors) this.report(cleanupError);
   }
@@ -697,7 +697,7 @@ export class CollaborationProvider {
       try {
         this.sendFrame(encodeUpdate(update, this.maxFrameBytes));
       } catch (cause) {
-        this.failConnection(token, normalizeError('protocol', 'Failed to encode collaboration handshake', cause));
+        this.failConnection(token, normalizeError('protocol', 'Failed to encode collaboration handshake', cause, DOCUMENT_TOO_LARGE));
       }
     };
     const fail = (cause: unknown) => {
@@ -1092,7 +1092,7 @@ export class CollaborationProvider {
     if (updates.some((update) => syncFrameBytes(update.byteLength) > this.maxFrameBytes)) {
       this.failConnection(
         token,
-        new CollaborationError('protocol', `Failed to encode SyncStep2: Frame exceeds ${this.maxFrameBytes} bytes`)
+        normalizeError('protocol', 'Failed to encode SyncStep2', new FrameSizeError(this.maxFrameBytes), DOCUMENT_TOO_LARGE)
       );
       return;
     }
@@ -1104,7 +1104,7 @@ export class CollaborationProvider {
           ? encodeSyncStep2(updates[index], this.maxFrameBytes)
           : encodeUpdate(updates[index], this.maxFrameBytes);
       } catch (cause) {
-        this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause));
+        this.failConnection(token, normalizeError('protocol', 'Failed to encode SyncStep2', cause, DOCUMENT_TOO_LARGE));
         return;
       }
       this.sendFrame(frame);
@@ -1117,7 +1117,7 @@ export class CollaborationProvider {
     if (cost > this.maxSyncBytes - this.syncHeldBytes) {
       this.failConnection(
         token,
-        new CollaborationError('backpressure', `Initial sync exceeds ${this.maxSyncBytes} bytes`)
+        new CollaborationError('backpressure', `Initial sync exceeds ${this.maxSyncBytes} bytes`, INITIAL_SYNC_LIMIT)
       );
       return false;
     }
@@ -1254,7 +1254,7 @@ export class CollaborationProvider {
     try {
       this.sendFrame(encodeUpdate(ownedUpdate, this.maxFrameBytes));
     } catch (cause) {
-      this.failConnection(token, normalizeError('protocol', 'Failed to encode update', cause));
+      this.failConnection(token, normalizeError('protocol', 'Failed to encode update', cause, CHANGE_TOO_LARGE));
     }
   }
 
@@ -1502,12 +1502,16 @@ export class CollaborationProvider {
     this.queuedBytes = 0;
   }
 
-  private setStatus(status: CollaborationStatus, synced: boolean): void {
-    if (this.connectionStatus === status && this.isSynced === synced) return;
+  private setStatus(status: CollaborationStatus, synced: boolean, ended?: CollaborationStatusChange['ended']): void {
+    if (this.connectionStatus === status && this.isSynced === synced && this.connectionEnded === ended) return;
     this.connectionStatus = status;
     this.isSynced = synced;
+    this.connectionEnded = ended;
+    const revision = ++this.statusRevision;
     const change: CollaborationStatusChange = { status, synced };
+    if (ended) change.ended = ended;
     for (const [id, listener] of [...this.statusListeners]) {
+      if (this.statusRevision !== revision) return;
       if (this.statusListeners.get(id) !== listener) continue;
       try {
         listener(change);

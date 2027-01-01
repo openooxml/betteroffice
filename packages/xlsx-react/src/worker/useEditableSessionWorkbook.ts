@@ -1,6 +1,7 @@
 import type { WorkbookHandle, WorkbookSession } from '@betteroffice/xlsx';
 import { failWorkbookEditPeer, type WorkbookEditPeer } from '@betteroffice/xlsx/worker';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useDocumentEffect, useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import type { XlsxInThreadEditorProps } from '../XlsxEditor';
 import { XlsxCommandAdmissionError } from '../commands/createXlsxCommandStore';
 import type { XlsxCommandStore } from '../commands/types';
@@ -17,7 +18,6 @@ export { editableWorkbookSessionBackend } from './workbookSessionBackend';
 
 export type EditableSessionWorkbookProps = Omit<XlsxInThreadEditorProps, 'file' | 'onReady' | 'collaboration' | 'experimentalWorkerOpen'> & {
   file?: Uint8Array;
-  onError?: (error: Error) => void;
   onReady?: (api: XlsxWorkerEditorApi) => void | (() => void);
 };
 
@@ -230,7 +230,7 @@ export function useLegacySessionWorkbook(
     try { latest.current.props.onError?.(error); } catch {}
   }, []);
 
-  useEffect(() => {
+  useDocumentEffect(() => {
     const token = ++generation.current;
     const controller = new AbortController();
     let disposed = false;
@@ -279,7 +279,7 @@ export function useLegacySessionWorkbook(
   useLayoutEffect(() => {
     if (run?.current) run.connectInput(bridge.coordinator());
   });
-  useLayoutEffect(() => () => run?.dispose(), [run, props.file, collaboration]);
+  useDocumentLayoutEffect(() => () => run?.dispose(), [run, props.file, collaboration]);
 
   return { run: run?.current ? run : null, error, loading, reportError };
 }

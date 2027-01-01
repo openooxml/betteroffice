@@ -12,12 +12,6 @@ const MAX_STATE_DEPTH: usize = 1024;
 
 /// Validates the entire model, including skipped content, before writing.
 pub(super) fn document(doc: &Document) -> Result<Option<Date>, PdfError> {
-    if let Some(lang) = &doc.lang
-        && !lang.is_empty()
-        && !valid_language_tag(lang)
-    {
-        return Err(PdfError::InvalidDocument("invalid language tag".into()));
-    }
     for font in &doc.fonts {
         finite(font.coords.iter().map(|&(_, coordinate)| coordinate))?;
     }
@@ -43,7 +37,11 @@ pub(super) fn document(doc: &Document) -> Result<Option<Date>, PdfError> {
         .transpose()
 }
 
-fn valid_language_tag(lang: &str) -> bool {
+/// `x-none` is the tag some programs write for no language.
+pub(super) fn valid_language_tag(lang: &str) -> bool {
+    if lang.eq_ignore_ascii_case("x-none") {
+        return false;
+    }
     let mut subtags = lang.split('-');
     let Some(first) = subtags.next() else {
         return false;

@@ -44,12 +44,12 @@ const ALL_NAMES = [...FONT_PACK_NAMES, ...PYTHON_PUBLISH_NAMES];
 const ALL_RUN_IDS = ALL_NAMES.map((_, index) => 4300 + index);
 const post = (name: string) =>
   `api --method POST -H X-GitHub-Api-Version: 2026-03-10 repos/openooxml/betteroffice/actions/workflows/publish-python-binding.yml/dispatches -f ref=main -f inputs[binding]=${name} -f inputs[sha]=${SHA} -F inputs[dry_run]=false --jq .workflow_run_id`;
-const watchRun = (id: number) => `run watch ${id} --exit-status`;
+const watchRun = (id: number) => `api repos/openooxml/betteroffice/actions/runs/${id} --jq [.status, .conclusion, .run_attempt] | @tsv --include`;
 const runCalls = (ids: number[]) => ids.flatMap((id) => [
   `api repos/openooxml/betteroffice/actions/runs/${id} --jq .id // empty`, watchRun(id)
 ]).sort();
 
-function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt = 0, names = PYTHON_PUBLISH_NAMES, runIds = RUN_IDS } = {}) {
+function dispatch({ failDispatchAt = 0, failing = 0, timedOut = false, failCheckAt = 0, names = PYTHON_PUBLISH_NAMES, runIds = RUN_IDS } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'dispatch-'));
   try {
     const log = join(directory, 'gh.log');
@@ -69,13 +69,9 @@ function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt =
         '    esac ;;',
         '  "api repos/"*/actions/runs/*)',
         '    id=${2##*/}',
-        '    if [ "$4" = "[.status, .conclusion] | @tsv" ]; then',
-        `      if [ "$id" = "${failing}" ]; then printf "completed\\tfailure\\n"; exit 0; fi`,
-        '      echo "gh: Not Found (HTTP 404)" >&2; exit 1',
-        '    else',
-        '      echo "$id"',
-        '    fi ;;',
-        `  "run watch") [ "$3" = "${timedOut}" ] && exit 124; [ "$3" = "${failing}" ] && exit 1 ;;`,
+        '    if [ "$4" = ".id // empty" ]; then echo "$id"; exit 0; fi',
+        '    printf "HTTP/2 200 OK\\r\\n\\r\\n"',
+        `    if [ "$id" = "${failing}" ]; then printf "completed\\tfailure\\t1\\n"; else printf "completed\\tsuccess\\t1\\n"; fi ;;`,
         'esac',
         'exit 0'
       ].join('\n'),
@@ -87,7 +83,8 @@ function dispatch({ failDispatchAt = 0, failing = 0, timedOut = 0, failCheckAt =
       `echo check-publisher-files >> "${log}"`,
       `[ "$(grep -c '^check-publisher-files$' "${log}")" -ne ${failCheckAt} ]`
     ].join('\n'));
-    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', dispatchStep.run], {
+    const step = timedOut ? dispatchStep.run.replace(/\d+ betteroffice-%s \$formats/, '0 betteroffice-%s $formats') : dispatchStep.run;
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step], {
       cwd: repository,
       encoding: 'utf8',
       env: {
@@ -384,9 +381,8 @@ globalThis.fetch = async (url) => {
 
     expect(result.status).toBe(1);
     expect(result.stdout).toContain(`::error::betteroffice-${PYTHON_PUBLISH_NAMES[0]} did not`);
-    expect(result.log.filter((line) => line.startsWith('run watch'))).toHaveLength(
-      PYTHON_PUBLISH_NAMES.length
-    );
+    expect(result.log.filter((line) => line.endsWith(' --include')).sort()).toEqual(RUN_IDS.map(watchRun));
+    expect(result.log.some((line) => line.includes('/rerun-failed-jobs'))).toBe(false);
     expect(result.log.some((line) => line.startsWith('run cancel'))).toBe(false);
   });
 
@@ -401,7 +397,7 @@ globalThis.fetch = async (url) => {
     expect(packs).toBeGreaterThanOrEqual(fontPack + afterBuild);
     expect(formats).toBeGreaterThanOrEqual(Math.max(wheelAndLoad, sdist) + afterBuild);
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(packs + formats + 10);
-    const result = dispatch({ timedOut: RUN_IDS[0]! });
+    const result = dispatch({ timedOut: true, names: PYTHON_PUBLISH_NAMES.slice(0, 1) });
     expect(result.status).toBe(1);
     expect(result.log.filter((line) => line.startsWith('run cancel'))).toEqual([`run cancel ${RUN_IDS[0]}`]);
     expect(result.stdout).toContain(`::error::betteroffice-${PYTHON_PUBLISH_NAMES[0]} did not publish: https://github.com/openooxml/betteroffice/actions/runs/${RUN_IDS[0]}`);
@@ -524,7 +520,7 @@ globalThis.fetch = async (url) => {
       .map((line) => line.match(/inputs\[binding\]=(\S+)/)?.[1]);
     expect(dispatched).toEqual(ALL_NAMES.slice(0, failedIndex));
     expect(result.log.filter((line) => line === 'check-publisher-files')).toHaveLength(failedIndex + 1);
-    expect(result.log.filter((line) => line.startsWith('run watch')).sort()).toEqual(ALL_RUN_IDS.slice(0, failedIndex).map(watchRun));
+    expect(result.log.filter((line) => line.endsWith(' --include')).sort()).toEqual(ALL_RUN_IDS.slice(0, failedIndex).map(watchRun));
   });
 
   test('a font pack builds and checks one pure wheel from the committed assets, and no Rust', () => {

@@ -10,12 +10,26 @@
 //! `(advance + pair) as f32 * horizontal`, the same product shaping computes.
 
 use std::collections::{BTreeSet, HashMap};
+use std::mem::discriminant;
 
 use serde::Serialize;
+
+use read_fonts::tables::gpos::{Gpos, PositionLookup, PositionSubtables};
+use read_fonts::tables::gsub::{
+    AlternateSubst, ChainedSequenceContext, Gsub, LigatureSubst, ReverseChainSingleSubst,
+    SequenceContext, SingleSubst, SubstitutionLookup, SubstitutionSubtables,
+};
+use read_fonts::tables::layout::CoverageTable;
+use read_fonts::types::{GlyphId, Tag};
+use read_fonts::{FontRef, ReadError, TableProvider};
 
 use crate::font_store::{FontError, FontId, FontStore, covered_character};
 use crate::shape::{ShapeDirection, ShapedGlyph, shape_with_properties};
 use crate::word_metrics::kern_features;
+
+/// Layout table entries the model reads before it declines a font: far above any real
+/// font, while a damaged one can claim billions.
+const MAX_LAYOUT_STEPS: usize = 1 << 17;
 
 /// The echo model of one font at one shaping size. Indices refer to the
 /// alphabet's characters in order.
@@ -214,37 +228,59 @@ pub fn echo_glyph_set_extending(
     })
 }
 
+fn spend(steps: &mut usize, count: usize) -> Result<(), ()> {
+    *steps = steps.checked_sub(count).ok_or(())?;
+    Ok(())
+}
+
+/// Whether the subtables of an extension lookup are of one type. `read-fonts` reads
+/// them all as the type of the first, shaping reads each as its own.
+fn one_type<T>(mut subtables: impl Iterator<Item = Result<T, ReadError>>) -> bool {
+    let first = match subtables.next() {
+        Some(Ok(first)) => first,
+        Some(Err(_)) => return false,
+        None => return true,
+    };
+    subtables.all(|next| next.is_ok_and(|next| discriminant(&next) == discriminant(&first)))
+}
+
+/// A list of a layout table, `None` where the table has none: then no lookup applies.
+fn listed<T>(list: Result<T, ReadError>) -> Result<Option<T>, ()> {
+    match list {
+        Ok(list) => Ok(Some(list)),
+        Err(ReadError::NullOffset) => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
 fn shaping_barriers(
     store: &FontStore,
     font: FontId,
     alphabet: &[char],
     glyph_ids: &mut [u32],
     kern: bool,
-) -> Result<Vec<[u32; 2]>, FontError> {
-    use rustybuzz::ttf_parser::{GlyphId, gsub::SubstitutionSubtable};
-
+) -> Result<BTreeSet<[u32; 2]>, FontError> {
     // pairs whose left glyph starts a ligature that continues with the right glyph
-    let mut ligatures = Vec::new();
-    let Some(face) = store.shaping_face(font)? else {
+    let mut ligatures = BTreeSet::new();
+    let Ok(face) = FontRef::new(store.font_bytes(font)?) else {
         glyph_ids.fill(0);
         return Ok(ligatures);
     };
-    if face.tables().morx.is_some() || face.tables().trak.is_some() {
-        glyph_ids.fill(0);
-        return Ok(ligatures);
-    }
-    if face
-        .tables()
-        .gpos
-        .is_some_and(|table| contextual_positioning(&table, alphabet, glyph_ids, kern))
+    if face.table_data(Tag::new(b"morx")).is_some() || face.table_data(Tag::new(b"trak")).is_some()
     {
         glyph_ids.fill(0);
         return Ok(ligatures);
     }
-    let Some(table) = face.tables().gsub else {
+    if let Ok(table) = face.gpos()
+        && contextual_positioning(&table, alphabet, glyph_ids, kern)
+    {
+        glyph_ids.fill(0);
+        return Ok(ligatures);
+    }
+    let Ok(table) = face.gsub() else {
         return Ok(ligatures);
     };
-    if table.variations.is_some() {
+    if table.feature_variations().is_some() {
         glyph_ids.fill(0);
         return Ok(ligatures);
     }
@@ -255,106 +291,358 @@ fn shaping_barriers(
             None => Ok(None),
         })
         .collect::<Result<_, _>>()?;
-    let mut lookups = BTreeSet::new();
+    if gsub_barriers(&table, alphabet, &nominal, glyph_ids, kern, &mut ligatures).is_err() {
+        glyph_ids.fill(0);
+    }
+    Ok(ligatures)
+}
+
+/// Walks the GSUB lookups shaping applies to echoable single glyphs: records
+/// the pairs a ligature continues, and clears the glyphs a contextual or
+/// single/multiple/alternate lookup rewrites. `Err` means a table could not be
+/// read, which declines the whole font as unechoable.
+fn gsub_barriers(
+    table: &Gsub<'_>,
+    alphabet: &[char],
+    nominal: &[Option<u16>],
+    glyph_ids: &mut [u32],
+    kern: bool,
+    ligatures: &mut BTreeSet<[u32; 2]>,
+) -> Result<(), ()> {
+    let (Some(script_list), Some(feature_list), Some(lookup_list)) = (
+        listed(table.script_list())?,
+        listed(table.feature_list())?,
+        listed(table.lookup_list())?,
+    ) else {
+        return Ok(());
+    };
+    let mut steps = MAX_LAYOUT_STEPS;
     let mut required = BTreeSet::new();
-    for index in 0..table.scripts.len() {
-        if let Some(script) = table.scripts.get(index) {
-            if let Some(feature) = script
-                .default_language
-                .and_then(|language| language.required_feature)
-            {
+    for index in 0..script_list.script_count() {
+        let Ok(record) = script_list.get(index) else {
+            continue;
+        };
+        let script = &*record;
+        spend(&mut steps, script.lang_sys_records().len())?;
+        if let Some(Ok(language)) = script.default_lang_sys() {
+            let feature = language.required_feature_index();
+            if feature != 0xFFFF {
                 required.insert(feature);
             }
-            for index in 0..script.languages.len() {
-                if let Some(feature) = script
-                    .languages
-                    .get(index)
-                    .and_then(|language| language.required_feature)
-                {
+        }
+        for language_record in script.lang_sys_records() {
+            if let Ok(language) = language_record.lang_sys(script.offset_data()) {
+                let feature = language.required_feature_index();
+                if feature != 0xFFFF {
                     required.insert(feature);
                 }
             }
         }
     }
-    for index in 0..table.features.len() {
-        let Some(feature) = table.features.get(index) else {
+    let feature_data = feature_list.offset_data();
+    let mut lookups = BTreeSet::new();
+    for index in 0..feature_list.feature_count() {
+        let Some(record) = feature_list.feature_records().get(index as usize) else {
             continue;
         };
-        let active = default_echo_feature(feature.tag.to_bytes(), alphabet, kern)
+        let Ok(feature) = record.feature(feature_data) else {
+            continue;
+        };
+        let active = default_echo_feature(record.feature_tag().to_be_bytes(), alphabet, kern)
             || required.contains(&index);
         if active {
-            lookups.extend(feature.lookup_indices);
+            spend(&mut steps, feature.lookup_list_indices().len())?;
+            lookups.extend(feature.lookup_list_indices().iter().map(|i| i.get()));
         }
     }
+    let lookup_offsets = lookup_list.lookups();
     for index in lookups {
-        let Some(lookup) = table.lookups.get(index) else {
-            glyph_ids.fill(0);
-            return Ok(ligatures);
-        };
-        for index in 0..lookup.subtables.len() {
-            let Some(subtable) = lookup.subtables.get::<SubstitutionSubtable<'_>>(index) else {
-                glyph_ids.fill(0);
-                return Ok(ligatures);
-            };
-            for (index, nominal_glyph) in nominal.iter().enumerate() {
-                let coverage = subtable.coverage();
-                let covered = nominal_glyph
-                    .and_then(|id| coverage.get(GlyphId(id)))
-                    .or_else(|| {
-                        (glyph_ids[index] != 0)
-                            .then(|| coverage.get(GlyphId(glyph_ids[index] as u16)))
-                            .flatten()
-                    });
-                let Some(covered) = covered else {
-                    continue;
-                };
-                match subtable {
-                    SubstitutionSubtable::Ligature(table) => {
-                        let Some(set) = table.ligature_sets.get(covered) else {
-                            glyph_ids[index] = 0;
-                            continue;
-                        };
-                        for ligature in set {
-                            let Some(next) = ligature.components.get(0) else {
-                                glyph_ids[index] = 0;
-                                break;
-                            };
-                            for (right, right_glyph) in nominal.iter().enumerate() {
-                                if *right_glyph == Some(next.0)
-                                    || glyph_ids[right] != 0
-                                        && glyph_ids[right] == u32::from(next.0)
-                                {
-                                    ligatures.push([index as u32, right as u32]);
-                                }
-                            }
-                        }
+        let lookup = lookup_offsets.get(index as usize).map_err(|_| ())?;
+        if let SubstitutionLookup::Extension(extension) = &lookup {
+            spend(&mut steps, extension.subtables().len())?;
+            if !one_type(extension.subtables().iter()) {
+                return Err(());
+            }
+        }
+        let subtables = lookup.subtables().map_err(|_| ())?;
+        match subtables {
+            SubstitutionSubtables::EmptyExtension => {}
+            SubstitutionSubtables::Ligature(set) => {
+                for index in 0..set.len() {
+                    let subtable = set.get(index).map_err(|_| ())?;
+                    ligature_barriers(&subtable, &mut steps, nominal, glyph_ids, ligatures)?;
+                }
+            }
+            SubstitutionSubtables::Contextual(set) => {
+                for index in 0..set.len() {
+                    let subtable = set.get(index).map_err(|_| ())?;
+                    context_barriers(&subtable, &mut steps, nominal, glyph_ids)?;
+                }
+            }
+            SubstitutionSubtables::ChainContextual(set) => {
+                for index in 0..set.len() {
+                    let subtable = set.get(index).map_err(|_| ())?;
+                    chained_context_barriers(&subtable, &mut steps, nominal, glyph_ids)?;
+                }
+            }
+            SubstitutionSubtables::Reverse(set) => {
+                for index in 0..set.len() {
+                    let subtable = set.get(index).map_err(|_| ())?;
+                    reverse_barriers(&subtable, &mut steps, nominal, glyph_ids)?;
+                }
+            }
+            SubstitutionSubtables::Single(set) => {
+                for index in 0..set.len() {
+                    let subtable = set.get(index).map_err(|_| ())?;
+                    let coverage = match &subtable {
+                        SingleSubst::Format1(t) => t.coverage(),
+                        SingleSubst::Format2(t) => t.coverage(),
+                        SingleSubst::Format3(t) => t.coverage(),
+                        SingleSubst::Format4(t) => t.coverage(),
                     }
-                    SubstitutionSubtable::Context(_)
-                    | SubstitutionSubtable::ChainContext(_)
-                    | SubstitutionSubtable::ReverseChainSingle(_) => {
-                        if !context_may_match(subtable, &nominal) {
-                            continue;
-                        }
-                        // a context substitutes only glyphs of its input sequence; one whose
-                        // input coverages are known leaves every other glyph as shaped alone
-                        let Some(inputs) = context_inputs(subtable) else {
-                            glyph_ids.fill(0);
-                            return Ok(ligatures);
-                        };
-                        for (other, id) in nominal.iter().enumerate() {
-                            if id.is_some_and(|id| {
-                                inputs.iter().any(|coverage| coverage.contains(GlyphId(id)))
-                            }) {
-                                glyph_ids[other] = 0;
-                            }
-                        }
+                    .map_err(|_| ())?;
+                    clear_covering(&coverage, &mut steps, nominal, glyph_ids)?;
+                }
+            }
+            SubstitutionSubtables::Multiple(set) => {
+                for index in 0..set.len() {
+                    let subtable = set.get(index).map_err(|_| ())?;
+                    let coverage = subtable.coverage().map_err(|_| ())?;
+                    clear_covering(&coverage, &mut steps, nominal, glyph_ids)?;
+                }
+            }
+            SubstitutionSubtables::Alternate(set) => {
+                for index in 0..set.len() {
+                    let subtable = set.get(index).map_err(|_| ())?;
+                    let coverage = match &subtable {
+                        AlternateSubst::Format1(t) => t.coverage(),
+                        AlternateSubst::Format2(t) => t.coverage(),
                     }
-                    _ => glyph_ids[index] = 0,
+                    .map_err(|_| ())?;
+                    clear_covering(&coverage, &mut steps, nominal, glyph_ids)?;
                 }
             }
         }
     }
-    Ok(ligatures)
+    Ok(())
+}
+
+/// The coverage index of a nominal glyph, or of the glyph echo currently
+/// assigns it when shaping has already substituted it.
+fn covered_index(coverage: &CoverageTable<'_>, nominal: Option<u16>, echoed: u32) -> Option<u32> {
+    nominal
+        .and_then(|id| coverage.get(GlyphId::from(id)))
+        .or_else(|| {
+            (echoed != 0)
+                .then(|| coverage.get(GlyphId::from(echoed as u16)))
+                .flatten()
+        })
+}
+
+/// Clears every glyph the subtable covers, nominal or already substituted.
+fn clear_covering(
+    coverage: &CoverageTable<'_>,
+    steps: &mut usize,
+    nominal: &[Option<u16>],
+    glyph_ids: &mut [u32],
+) -> Result<(), ()> {
+    spend(steps, 1)?;
+    for (index, nominal_glyph) in nominal.iter().enumerate() {
+        if covered_index(coverage, *nominal_glyph, glyph_ids[index]).is_some() {
+            glyph_ids[index] = 0;
+        }
+    }
+    Ok(())
+}
+
+/// Clears every nominal glyph any of the coverages covers.
+fn clear_nominal_covered(
+    coverages: &[CoverageTable<'_>],
+    nominal: &[Option<u16>],
+    glyph_ids: &mut [u32],
+) {
+    for (index, nominal_glyph) in nominal.iter().enumerate() {
+        if nominal_glyph.is_some_and(|id| {
+            coverages
+                .iter()
+                .any(|coverage| coverage.get(GlyphId::from(id)).is_some())
+        }) {
+            glyph_ids[index] = 0;
+        }
+    }
+}
+
+fn coverage_matches(coverage: &CoverageTable<'_>, nominal: &[Option<u16>]) -> bool {
+    nominal
+        .iter()
+        .any(|id| id.is_some_and(|id| coverage.get(GlyphId::from(id)).is_some()))
+}
+
+fn ligature_barriers(
+    subtable: &LigatureSubst<'_>,
+    steps: &mut usize,
+    nominal: &[Option<u16>],
+    glyph_ids: &mut [u32],
+    ligatures: &mut BTreeSet<[u32; 2]>,
+) -> Result<(), ()> {
+    spend(steps, 1)?;
+    let LigatureSubst::Format1(table) = subtable else {
+        return Err(());
+    };
+    let coverage = table.coverage().map_err(|_| ())?;
+    for (index, nominal_glyph) in nominal.iter().enumerate() {
+        let Some(covered) = covered_index(&coverage, *nominal_glyph, glyph_ids[index]) else {
+            continue;
+        };
+        let Ok(set) = table.ligature_sets().get(covered as usize) else {
+            glyph_ids[index] = 0;
+            continue;
+        };
+        spend(steps, set.ligatures().len())?;
+        for ligature in set.ligatures().iter().flatten() {
+            let Some(next) = ligature.component_glyph_ids().first() else {
+                glyph_ids[index] = 0;
+                break;
+            };
+            let next = next.get().to_u16();
+            for (right, right_glyph) in nominal.iter().enumerate() {
+                if *right_glyph == Some(next)
+                    || glyph_ids[right] != 0 && glyph_ids[right] == u32::from(next)
+                {
+                    ligatures.insert([index as u32, right as u32]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Declines the font when a contextual substitution that is not modelled can
+/// start at a glyph of the alphabet.
+fn decline_covered(
+    coverage: Result<CoverageTable<'_>, ReadError>,
+    nominal: &[Option<u16>],
+    glyph_ids: &[u32],
+) -> Result<(), ()> {
+    let coverage = coverage.map_err(|_| ())?;
+    let covered = nominal
+        .iter()
+        .zip(glyph_ids)
+        .any(|(&nominal, &echoed)| covered_index(&coverage, nominal, echoed).is_some());
+    if covered { Err(()) } else { Ok(()) }
+}
+
+/// A contextual substitution clears the glyphs its input coverage names; the
+/// glyph and class formats cannot be modelled and decline the font.
+fn context_barriers(
+    subtable: &SequenceContext<'_>,
+    steps: &mut usize,
+    nominal: &[Option<u16>],
+    glyph_ids: &mut [u32],
+) -> Result<(), ()> {
+    spend(steps, 1)?;
+    let table = match subtable {
+        SequenceContext::Format1(table) => {
+            return decline_covered(table.coverage(), nominal, glyph_ids);
+        }
+        SequenceContext::Format2(table) => {
+            return decline_covered(table.coverage(), nominal, glyph_ids);
+        }
+        SequenceContext::Format3(table) => table,
+        _ => return Err(()),
+    };
+    spend(steps, table.coverages().len())?;
+    let coverages: Vec<CoverageTable<'_>> = table
+        .coverages()
+        .iter()
+        .collect::<Result<_, _>>()
+        .map_err(|_| ())?;
+    if coverages
+        .iter()
+        .all(|coverage| coverage_matches(coverage, nominal))
+    {
+        clear_nominal_covered(&coverages, nominal, glyph_ids);
+    }
+    Ok(())
+}
+
+fn chained_context_barriers(
+    subtable: &ChainedSequenceContext<'_>,
+    steps: &mut usize,
+    nominal: &[Option<u16>],
+    glyph_ids: &mut [u32],
+) -> Result<(), ()> {
+    spend(steps, 1)?;
+    let table = match subtable {
+        ChainedSequenceContext::Format1(table) => {
+            return decline_covered(table.coverage(), nominal, glyph_ids);
+        }
+        ChainedSequenceContext::Format2(table) => {
+            return decline_covered(table.coverage(), nominal, glyph_ids);
+        }
+        ChainedSequenceContext::Format3(table) => table,
+        _ => return Err(()),
+    };
+    spend(steps, table.backtrack_coverages().len())?;
+    spend(steps, table.input_coverages().len())?;
+    spend(steps, table.lookahead_coverages().len())?;
+    let backtrack: Vec<CoverageTable<'_>> = table
+        .backtrack_coverages()
+        .iter()
+        .collect::<Result<_, _>>()
+        .map_err(|_| ())?;
+    let input: Vec<CoverageTable<'_>> = table
+        .input_coverages()
+        .iter()
+        .collect::<Result<_, _>>()
+        .map_err(|_| ())?;
+    let lookahead: Vec<CoverageTable<'_>> = table
+        .lookahead_coverages()
+        .iter()
+        .collect::<Result<_, _>>()
+        .map_err(|_| ())?;
+    if backtrack
+        .iter()
+        .chain(&input)
+        .chain(&lookahead)
+        .all(|coverage| coverage_matches(coverage, nominal))
+    {
+        clear_nominal_covered(&input, nominal, glyph_ids);
+    }
+    Ok(())
+}
+
+fn reverse_barriers(
+    subtable: &ReverseChainSingleSubst<'_>,
+    steps: &mut usize,
+    nominal: &[Option<u16>],
+    glyph_ids: &mut [u32],
+) -> Result<(), ()> {
+    let ReverseChainSingleSubst::Format1(table) = subtable else {
+        return Err(());
+    };
+    spend(steps, 1 + table.backtrack_coverages().len())?;
+    spend(steps, table.lookahead_coverages().len())?;
+    let coverage = table.coverage().map_err(|_| ())?;
+    let backtrack: Vec<CoverageTable<'_>> = table
+        .backtrack_coverages()
+        .iter()
+        .collect::<Result<_, _>>()
+        .map_err(|_| ())?;
+    let lookahead: Vec<CoverageTable<'_>> = table
+        .lookahead_coverages()
+        .iter()
+        .collect::<Result<_, _>>()
+        .map_err(|_| ())?;
+    if coverage_matches(&coverage, nominal)
+        && backtrack
+            .iter()
+            .chain(&lookahead)
+            .all(|coverage| coverage_matches(coverage, nominal))
+    {
+        clear_nominal_covered(std::slice::from_ref(&coverage), nominal, glyph_ids);
+    }
+    Ok(())
 }
 
 fn default_echo_feature(tag: [u8; 4], alphabet: &[char], kern: bool) -> bool {
@@ -387,166 +675,183 @@ fn default_echo_feature(tag: [u8; 4], alphabet: &[char], kern: bool) -> bool {
 }
 
 fn contextual_positioning(
-    table: &rustybuzz::ttf_parser::opentype_layout::LayoutTable<'_>,
+    table: &Gpos<'_>,
     alphabet: &[char],
     glyph_ids: &[u32],
     kern: bool,
 ) -> bool {
-    use rustybuzz::{UnicodeBuffer, script, ttf_parser::gpos::PositioningSubtable};
+    use unicode_script::{Script, UnicodeScript};
 
-    if table.variations.is_some() {
+    if table.feature_variations().is_some() {
         return true;
     }
+    let Ok(script_list) = listed(table.script_list()) else {
+        return true;
+    };
     let mut scripts = BTreeSet::new();
     for (&ch, &id) in alphabet.iter().zip(glyph_ids) {
         if id == 0 {
             continue;
         }
-        let mut buffer = UnicodeBuffer::new();
-        buffer.push_str(&ch.to_string());
-        buffer.set_direction(rustybuzz::Direction::LeftToRight);
-        buffer.guess_segment_properties();
-        let tags = match buffer.script() {
-            script::LATIN => [*b"latn", *b"DFLT", *b"dflt"],
-            script::COMMON | script::INHERITED | script::UNKNOWN => [*b"DFLT", *b"dflt", *b"latn"],
+        let tags: [Tag; 3] = match ch.script() {
+            Script::Latin => [Tag::new(b"latn"), Tag::new(b"DFLT"), Tag::new(b"dflt")],
+            Script::Common | Script::Inherited | Script::Unknown => {
+                [Tag::new(b"DFLT"), Tag::new(b"dflt"), Tag::new(b"latn")]
+            }
             // Hangul syllables and compatibility jamo shape as single glyphs; the
             // conjoining jamo that the Hangul shaper composes are not an alphabet's
-            script::HANGUL if !alphabet.iter().any(|&ch| is_conjoining_jamo(ch)) => {
-                [*b"hang", *b"DFLT", *b"dflt"]
+            Script::Hangul if !alphabet.iter().any(|&ch| is_conjoining_jamo(ch)) => {
+                [Tag::new(b"hang"), Tag::new(b"DFLT"), Tag::new(b"dflt")]
             }
             _ => return true,
         };
-        if let Some(selected) = tags.into_iter().find_map(|tag| {
-            (0..table.scripts.len()).find_map(|index| {
-                table
-                    .scripts
-                    .get(index)
-                    .filter(|script| script.tag.to_bytes() == tag)
-            })
-        }) {
-            scripts.insert(selected.tag.to_bytes());
+        if let Some(list) = &script_list
+            && let Some(&selected) = tags.iter().find(|&&tag| list.index_for_tag(tag).is_some())
+        {
+            scripts.insert(selected);
         }
     }
+    let (Ok(feature_list), Ok(lookup_list)) =
+        (listed(table.feature_list()), listed(table.lookup_list()))
+    else {
+        return true;
+    };
+    let (Some(script_list), Some(feature_list), Some(lookup_list)) =
+        (script_list, feature_list, lookup_list)
+    else {
+        return false;
+    };
+    let feature_data = feature_list.offset_data();
+    let lookup_offsets = lookup_list.lookups();
+    let mut steps = MAX_LAYOUT_STEPS;
     let mut lookups = BTreeSet::new();
-    for index in 0..table.scripts.len() {
-        let Some(script) = table.scripts.get(index) else {
+    for index in 0..script_list.script_count() {
+        let Ok(record) = script_list.get(index) else {
             return true;
         };
-        if !scripts.contains(&script.tag.to_bytes()) {
+        if !scripts.contains(&record.tag) {
             continue;
         }
+        let script = &*record;
+        if spend(&mut steps, 1 + script.lang_sys_records().len()).is_err() {
+            return true;
+        }
         let mut languages = Vec::new();
-        if let Some(language) = script.default_language {
-            languages.push(language);
+        match script.default_lang_sys() {
+            Some(Ok(language)) => languages.push(language),
+            Some(Err(_)) => return true,
+            None => {}
         }
-        for index in 0..script.languages.len() {
-            let Some(language) = script.languages.get(index) else {
-                return true;
-            };
-            languages.push(language);
+        for language_record in script.lang_sys_records() {
+            match language_record.lang_sys(script.offset_data()) {
+                Ok(language) => languages.push(language),
+                Err(_) => return true,
+            }
         }
-        for language in languages {
-            for index in language
-                .feature_indices
-                .into_iter()
-                .chain(language.required_feature)
-            {
-                let Some(feature) = table.features.get(index) else {
+        for language in &languages {
+            let required = language.required_feature_index();
+            let indices = language
+                .feature_indices()
+                .iter()
+                .map(|i| i.get())
+                .chain((required != 0xFFFF).then_some(required));
+            for index in indices {
+                if spend(&mut steps, 1).is_err() {
+                    return true;
+                }
+                let Some(record) = feature_list.feature_records().get(index as usize) else {
                     return true;
                 };
-                if default_echo_feature(feature.tag.to_bytes(), alphabet, kern)
-                    || language.required_feature == Some(index)
+                let Ok(feature) = record.feature(feature_data) else {
+                    return true;
+                };
+                if default_echo_feature(record.feature_tag().to_be_bytes(), alphabet, kern)
+                    || required == index
                 {
-                    lookups.extend(feature.lookup_indices);
+                    if spend(&mut steps, feature.lookup_list_indices().len()).is_err() {
+                        return true;
+                    }
+                    lookups.extend(feature.lookup_list_indices().iter().map(|i| i.get()));
                 }
             }
         }
     }
     for index in lookups {
-        let Some(lookup) = table.lookups.get(index) else {
+        let Ok(lookup) = lookup_offsets.get(index as usize) else {
             return true;
         };
-        for index in 0..lookup.subtables.len() {
-            if matches!(
-                lookup.subtables.get::<PositioningSubtable<'_>>(index),
-                None | Some(PositioningSubtable::Context(_) | PositioningSubtable::ChainContext(_))
-            ) {
+        if let PositionLookup::Extension(extension) = &lookup
+            && (spend(&mut steps, extension.subtables().len()).is_err()
+                || !one_type(extension.subtables().iter()))
+        {
+            return true;
+        }
+        let Ok(subtables) = lookup.subtables() else {
+            return true;
+        };
+        match subtables {
+            PositionSubtables::EmptyExtension => {}
+            PositionSubtables::Contextual(set) if set.is_empty() => {}
+            PositionSubtables::ChainContextual(set) if set.is_empty() => {}
+            PositionSubtables::Contextual(_) | PositionSubtables::ChainContextual(_) => {
                 return true;
+            }
+            PositionSubtables::Single(set) => {
+                if set
+                    .iter()
+                    .any(|subtable| subtable.is_err() || spend(&mut steps, 1).is_err())
+                {
+                    return true;
+                }
+            }
+            PositionSubtables::Pair(set) => {
+                if set
+                    .iter()
+                    .any(|subtable| subtable.is_err() || spend(&mut steps, 1).is_err())
+                {
+                    return true;
+                }
+            }
+            PositionSubtables::Cursive(set) => {
+                if set
+                    .iter()
+                    .any(|subtable| subtable.is_err() || spend(&mut steps, 1).is_err())
+                {
+                    return true;
+                }
+            }
+            PositionSubtables::MarkToBase(set) => {
+                if set
+                    .iter()
+                    .any(|subtable| subtable.is_err() || spend(&mut steps, 1).is_err())
+                {
+                    return true;
+                }
+            }
+            PositionSubtables::MarkToLig(set) => {
+                if set
+                    .iter()
+                    .any(|subtable| subtable.is_err() || spend(&mut steps, 1).is_err())
+                {
+                    return true;
+                }
+            }
+            PositionSubtables::MarkToMark(set) => {
+                if set
+                    .iter()
+                    .any(|subtable| subtable.is_err() || spend(&mut steps, 1).is_err())
+                {
+                    return true;
+                }
             }
         }
     }
     false
 }
 
-/// The coverages of a contextual substitution's input sequence, for the formats
-/// that name them; `None` for the glyph and class formats.
-fn context_inputs(
-    subtable: rustybuzz::ttf_parser::gsub::SubstitutionSubtable<'_>,
-) -> Option<Vec<rustybuzz::ttf_parser::opentype_layout::Coverage<'_>>> {
-    use rustybuzz::ttf_parser::{
-        gsub::SubstitutionSubtable,
-        opentype_layout::{ChainedContextLookup, ContextLookup},
-    };
-    match subtable {
-        SubstitutionSubtable::Context(ContextLookup::Format3 {
-            coverage,
-            coverages,
-            ..
-        }) => Some(std::iter::once(coverage).chain(coverages).collect()),
-        SubstitutionSubtable::ChainContext(ChainedContextLookup::Format3 {
-            coverage,
-            input_coverages,
-            ..
-        }) => Some(std::iter::once(coverage).chain(input_coverages).collect()),
-        SubstitutionSubtable::ReverseChainSingle(table) => Some(vec![table.coverage]),
-        _ => None,
-    }
-}
-
 /// Jamo the Hangul shaper composes into syllables (`ljmo` · `vjmo` · `tjmo`).
 fn is_conjoining_jamo(ch: char) -> bool {
     matches!(ch as u32, 0x1100..=0x11ff | 0xa960..=0xa97f | 0xd7b0..=0xd7ff)
-}
-
-fn context_may_match(
-    subtable: rustybuzz::ttf_parser::gsub::SubstitutionSubtable<'_>,
-    nominal: &[Option<u16>],
-) -> bool {
-    use rustybuzz::ttf_parser::{
-        GlyphId,
-        gsub::SubstitutionSubtable,
-        opentype_layout::{ChainedContextLookup, ContextLookup, Coverage},
-    };
-    let matches = |coverage: Coverage<'_>| {
-        nominal
-            .iter()
-            .any(|id| id.is_some_and(|id| coverage.contains(GlyphId(id))))
-    };
-    match subtable {
-        SubstitutionSubtable::Context(ContextLookup::Format3 {
-            coverage,
-            coverages,
-            ..
-        }) => matches(coverage) && coverages.into_iter().all(matches),
-        SubstitutionSubtable::ChainContext(ChainedContextLookup::Format3 {
-            coverage,
-            backtrack_coverages,
-            input_coverages,
-            lookahead_coverages,
-            ..
-        }) => {
-            matches(coverage)
-                && backtrack_coverages.into_iter().all(matches)
-                && input_coverages.into_iter().all(matches)
-                && lookahead_coverages.into_iter().all(matches)
-        }
-        SubstitutionSubtable::ReverseChainSingle(table) => {
-            matches(table.coverage)
-                && table.backtrack_coverages.into_iter().all(matches)
-                && table.lookahead_coverages.into_iter().all(matches)
-        }
-        _ => true,
-    }
 }
 
 /// A sequence over `count` symbols in which every ordered pair occurs exactly
@@ -834,37 +1139,146 @@ mod tests {
         let ligature = glyph('A');
         let components: Vec<u16> = rest.iter().map(|&ch| glyph(ch)).collect();
         let coverage = 16 + 2 * components.len() as u16;
-        let mut gsub = Vec::new();
-        for value in [1u16, 0, 10, 30, 44, 1] {
-            gsub.extend(value.to_be_bytes());
-        }
-        gsub.extend(b"DFLT");
-        for value in [8u16, 4, 0, 0, 0xffff, 1, 0, 1] {
-            gsub.extend(value.to_be_bytes());
-        }
-        gsub.extend(b"liga");
-        let mut tables = vec![
-            8u16, 0, 1, 0, 1, 4, 4, 0, 1, 8, 1, coverage, 1, 8, 1, 4, ligature,
-        ];
-        tables.push(components.len() as u16 + 1);
-        tables.extend(&components);
-        tables.extend([1, 1, f]);
-        for value in tables {
-            gsub.extend(value.to_be_bytes());
-        }
+        let mut subtable = vec![1, coverage, 1, 8, 1, 4, ligature];
+        subtable.push(components.len() as u16 + 1);
+        subtable.extend(&components);
+        subtable.extend([1, 1, f]);
+        font_with_substitution(4, &subtable)
+    }
+
+    fn font_with_substitution(kind: u16, subtable: &[u16]) -> (FontStore, FontId) {
+        let mut gsub: Vec<u16> = vec![1, 0, 10, 30, 44, 1];
+        gsub.extend([u16::from_be_bytes(*b"DF"), u16::from_be_bytes(*b"LT")]);
+        gsub.extend([8, 4, 0, 0, 0xffff, 1, 0, 1]);
+        gsub.extend([u16::from_be_bytes(*b"li"), u16::from_be_bytes(*b"ga")]);
+        gsub.extend([8, 0, 1, 0, 1, 4, kind, 0, 1, 8]);
+        gsub.extend(subtable);
+        font_with_layout(b"GSUB", &gsub)
+    }
+
+    fn font_with_layout(tag: &[u8; 4], table: &[u16]) -> (FontStore, FontId) {
         let mut bytes = LIBERATION_SANS.to_vec();
         let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
         let entry = (0..count)
             .map(|index| 12 + index * 16)
-            .find(|&offset| &bytes[offset..offset + 4] == b"GSUB")
+            .find(|&offset| &bytes[offset..offset + 4] == tag)
             .unwrap();
         let offset = bytes.len() as u32;
         bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
-        bytes[entry + 12..entry + 16].copy_from_slice(&(gsub.len() as u32).to_be_bytes());
-        bytes.extend(gsub);
+        bytes[entry + 12..entry + 16].copy_from_slice(&(2 * table.len() as u32).to_be_bytes());
+        bytes.extend(table.iter().flat_map(|value| value.to_be_bytes()));
         let mut store = FontStore::new();
         let font = store.register(bytes).unwrap();
         (store, font)
+    }
+
+    #[test]
+    fn contextual_substitution_declines_echo_only_when_it_covers_the_alphabet() {
+        let alphabet = ['A', 'B'];
+        let (store, font) = store();
+        let glyph = |ch| store.glyph_id(font, ch).unwrap().unwrap();
+        let plain = echo_glyph_set(&store, font, 16.0, false, &alphabet).unwrap();
+        for (covered, expected) in [('Z', &plain.glyph_ids), ('A', &vec![0, 0])] {
+            let g = glyph(covered);
+            for (kind, subtable) in [
+                (5, vec![1, 8, 1, 0, 1, 1, g]),
+                (5, vec![2, 10, 16, 1, 0, 1, 1, g, 2, 0]),
+                (6, vec![1, 8, 1, 0, 1, 1, g]),
+                (6, vec![2, 14, 20, 20, 20, 1, 0, 1, 1, g, 2, 0]),
+            ] {
+                let (store, font) = font_with_substitution(kind, &subtable);
+                let set = echo_glyph_set(&store, font, 16.0, false, &alphabet).unwrap();
+                assert_eq!(&set.glyph_ids, expected, "{covered} {kind} {subtable:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_font_that_claims_too_many_subtables_is_not_echoed() {
+        // 20,000 lookups that share one table of ten subtables, none of them for the alphabet
+        const LOOKUPS: u16 = 20_000;
+        let lookup = 2 + 2 * LOOKUPS;
+        let mut gsub: Vec<u16> = vec![1, 0, 10, 30, 42 + 2 * LOOKUPS, 1];
+        gsub.extend([u16::from_be_bytes(*b"DF"), u16::from_be_bytes(*b"LT")]);
+        gsub.extend([8, 4, 0, 0, 0xffff, 1, 0, 1]);
+        gsub.extend([u16::from_be_bytes(*b"li"), u16::from_be_bytes(*b"ga")]);
+        gsub.extend([8, 0, LOOKUPS]);
+        gsub.extend(0..LOOKUPS);
+        gsub.push(LOOKUPS);
+        gsub.extend((0..LOOKUPS).map(|_| lookup));
+        gsub.extend([1, 0, 10]);
+        gsub.extend([26; 10]);
+        gsub.extend([1, 6, 0, 1, 0]);
+        let (store, font) = font_with_layout(b"GSUB", &gsub);
+        let set = echo_glyph_set(&store, font, 16.0, false, &['A', 'B']).unwrap();
+        assert_eq!(set.glyph_ids, [0, 0]);
+    }
+
+    #[test]
+    fn a_font_that_claims_too_many_languages_is_not_echoed() {
+        // 1,000 script records that share one script of 1,000 empty languages
+        const RECORDS: u16 = 1_000;
+        let list = 2 + 6 * RECORDS;
+        let script = 4 + 6 * RECORDS;
+        let end = 10 + list + script + 6;
+        let record = |offset| {
+            [
+                u16::from_be_bytes(*b"DF"),
+                u16::from_be_bytes(*b"LT"),
+                offset,
+            ]
+        };
+        let mut gpos: Vec<u16> = vec![1, 0, 10, end, end, RECORDS];
+        gpos.extend((0..RECORDS).flat_map(|_| record(list)));
+        gpos.extend([0, RECORDS]);
+        gpos.extend((0..RECORDS).flat_map(|_| record(script)));
+        gpos.extend([0, 0xffff, 0]);
+        gpos.push(0);
+        let (store, font) = font_with_layout(b"GPOS", &gpos);
+        let set = echo_glyph_set(&store, font, 16.0, false, &['A', 'B']).unwrap();
+        assert_eq!(set.glyph_ids, [0, 0]);
+    }
+
+    #[test]
+    fn a_font_that_mixes_types_in_an_extension_lookup_is_not_echoed() {
+        // the second subtable is a context rule that also reads as a single adjustment
+        for (tag, extension, single, context) in [(b"GPOS", 9, 1, 7), (b"GSUB", 7, 1, 5)] {
+            let mut table: Vec<u16> = vec![1, 0, 10, 28, 42, 1];
+            table.extend([u16::from_be_bytes(*b"DF"), u16::from_be_bytes(*b"LT")]);
+            table.extend([8, 4, 0, 0, 0, 0, 1]);
+            table.extend([u16::from_be_bytes(*b"te"), u16::from_be_bytes(*b"st")]);
+            table.extend([8, 0, 1, 0, 1, 4, extension, 0, 2, 10, 18]);
+            table.extend([1, single, 0, 16, 1, context, 0, 20]);
+            table.extend([1, 6, 0, 1, 1, 0]);
+            table.extend([1, 8, 1, 14, 1, 1, 1, 0]);
+            let (store, font) = font_with_layout(tag, &table);
+            let set = echo_glyph_set(&store, font, 16.0, false, &['A', 'B']).unwrap();
+            assert_eq!(set.glyph_ids, [0, 0], "{}", String::from_utf8_lossy(tag));
+        }
+    }
+
+    #[test]
+    fn a_lookup_without_subtables_and_a_table_without_lists_keep_echo() {
+        let (store, font) = store();
+        let plain = echo_glyph_set(&store, font, 16.0, false, &['A', 'B']).unwrap();
+        for (tag, kinds) in [(b"GSUB", 1..=8), (b"GPOS", 1..=9)] {
+            for kind in kinds {
+                let mut table: Vec<u16> = vec![1, 0, 10, 28, 42, 1];
+                table.extend([u16::from_be_bytes(*b"DF"), u16::from_be_bytes(*b"LT")]);
+                table.extend([8, 4, 0, 0, 0, 0, 1]);
+                table.extend([u16::from_be_bytes(*b"te"), u16::from_be_bytes(*b"st")]);
+                table.extend([8, 0, 1, 0, 1, 4, kind, 0, 0]);
+                for absent in [None, Some(2), Some(3), Some(4)] {
+                    let mut table = table.clone();
+                    if let Some(list) = absent {
+                        table[list] = 0;
+                    }
+                    let (store, font) = font_with_layout(tag, &table);
+                    let set = echo_glyph_set(&store, font, 16.0, false, &['A', 'B']).unwrap();
+                    assert_eq!(set.glyph_ids, plain.glyph_ids, "{tag:?} {kind} {absent:?}");
+                }
+            }
+        }
     }
 
     #[test]

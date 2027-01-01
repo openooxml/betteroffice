@@ -6,7 +6,7 @@ use xlsx_model::{CellRange, CellRef, CellValue, SheetId, Table, Workbook};
 
 use crate::{CellState, Op, OpError};
 
-const MAX_TABLE_HEADER_CHARS: usize = 255;
+pub(crate) const MAX_TABLE_HEADER_CHARS: usize = 255;
 
 pub fn table_header_at(tables: &[Table], sheet: SheetId, at: CellRef) -> Option<(usize, usize)> {
     tables.iter().enumerate().find_map(|(index, table)| {
@@ -49,6 +49,28 @@ pub fn table_header_write_at(
     writes_header.then_some(header)
 }
 
+pub(crate) fn header_value_text(value: &CellValue) -> String {
+    match value {
+        CellValue::Empty => String::new(),
+        CellValue::Text { value } => value.clone(),
+        CellValue::Number { value } => {
+            let mut text = value.to_string();
+            if text.len() > MAX_TABLE_HEADER_CHARS {
+                text = format!("{value:E}");
+                if let Some(exponent) = text.find('E')
+                    && !text[exponent + 1..].starts_with('-')
+                {
+                    text.insert(exponent + 1, '+');
+                }
+            }
+            text
+        }
+        CellValue::Bool { value: true } => "TRUE".to_owned(),
+        CellValue::Bool { value: false } => "FALSE".to_owned(),
+        CellValue::Error { value } => value.as_str().to_owned(),
+    }
+}
+
 pub fn normalize_table_header(
     workbook: &Workbook,
     sheet: SheetId,
@@ -71,25 +93,7 @@ pub fn normalize_table_header(
             at.to_a1()
         )));
     }
-    let base = match &cell.value {
-        CellValue::Empty => String::new(),
-        CellValue::Text { value } => value.clone(),
-        CellValue::Number { value } => {
-            let mut text = value.to_string();
-            if text.len() > MAX_TABLE_HEADER_CHARS {
-                text = format!("{value:E}");
-                if let Some(exponent) = text.find('E')
-                    && !text[exponent + 1..].starts_with('-')
-                {
-                    text.insert(exponent + 1, '+');
-                }
-            }
-            text
-        }
-        CellValue::Bool { value: true } => "TRUE".to_owned(),
-        CellValue::Bool { value: false } => "FALSE".to_owned(),
-        CellValue::Error { value } => value.as_str().to_owned(),
-    };
+    let base = header_value_text(&cell.value);
     let taken = columns
         .iter()
         .enumerate()
@@ -408,6 +412,7 @@ mod tests {
                 totals_rows: 0,
                 columns: vec!["Status".into()],
                 style: Vec::new(),
+                created: None,
             }],
             ..Workbook::default()
         };

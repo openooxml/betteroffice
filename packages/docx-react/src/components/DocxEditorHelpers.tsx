@@ -7,6 +7,7 @@
 
 import { openFailureKind } from './openFailure';
 import React from 'react';
+import { browserTooOld } from '../../../../shared/office-session/engineSupport';
 import { useTranslation } from '../i18n';
 
 // ============================================================================
@@ -146,6 +147,7 @@ export function ParseError({ message, opening = true, recoveryFailed = false }: 
   opening?: boolean;
 }): React.ReactElement {
   const { t } = useTranslation();
+  if (opening && !recoveryFailed && browserTooOld()) return <EditorLoadError message={message} />;
   if (recoveryFailed) return <FailureState title={t('errors.somethingWentWrong')} description={t('errors.recoveryFailedDescription')} details={message} />;
   const kind = opening ? openFailureKind(message) : null;
   const description = kind === 'damaged'
@@ -160,14 +162,15 @@ export function ParseError({ message, opening = true, recoveryFailed = false }: 
  * Shown when the editor itself could not load (for example a lazy chunk
  * failed to download). `onReload` reloads the page, the only way to fetch it again.
  */
-export function EditorLoadError({ message, onReload }: { message: string; onReload: () => void }): React.ReactElement {
+export function EditorLoadError({ message, onReload }: { message: string; onReload?: () => void }): React.ReactElement {
   const { t } = useTranslation();
+  const tooOld = browserTooOld();
   return (
     <FailureState
       title={t('errors.editorUnavailable')}
-      description={t('errors.editorUnavailableDescription')}
+      description={t(tooOld ? 'errors.browserTooOld' : 'errors.editorUnavailableDescription')}
       details={message}
-      action={
+      action={tooOld || !onReload ? undefined : (
         <button
           type="button"
           onClick={onReload}
@@ -182,7 +185,7 @@ export function EditorLoadError({ message, onReload }: { message: string; onRelo
         >
           {t('errors.reloadPage')}
         </button>
-      }
+      )}
     />
   );
 }

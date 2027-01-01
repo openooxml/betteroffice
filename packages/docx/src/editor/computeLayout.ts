@@ -2,7 +2,7 @@ import { layoutMetaSummary, type LayoutMetaV1 } from '../yrs/layoutMeta';
 import type { ResidentMeasurementConfig } from '../layout/measure';
 import type { Layout, LayoutOptions, MeasuredBlock } from '../layout/pagination';
 import type { DisplayListHeadersFooters } from '../layout/render/rustDisplayList';
-import { getHeaderWatermarks } from '../docx/watermarkApi';
+import { layoutWatermarks } from '../docx/layoutWatermarks';
 import type { Document, NoteKind, SectionProperties, Watermark } from '../types/document';
 import type { YrsRenderEnv, YrsSession } from '../yrs';
 import { resolvedFinalSectionProperties } from './finalSection';
@@ -102,6 +102,8 @@ export function buildResidentRegionLayoutRequest(
     if (note.noteType && note.noteType !== 'normal') continue;
     contents.push({ id: note.id, noteKind: 'endnote', height: 0 });
   }
+  const sections = orderedSections(document);
+  const watermark = resolvedFinalSectionProperties(document?.package.document)?.watermark;
   return {
     bodyStory: 'body',
     options: {
@@ -109,10 +111,8 @@ export function buildResidentRegionLayoutRequest(
       pageGap,
     },
     regions: {
-      sections: orderedSections(document),
       settings: document?.package.settings,
-      watermark: resolvedFinalSectionProperties(document?.package.document)?.watermark,
-      headerWatermarks: getHeaderWatermarks(document),
+      ...layoutWatermarks(document, sections, watermark),
     },
     notes: { contents },
     renderEnv: {
@@ -155,7 +155,9 @@ function chainFontSizeEnv(
 ): Pick<YrsRenderEnv, 'paragraphStyleFontSizes' | 'hyperlinkStyleFontSizes' | 'docDefaultFontSize' | 'docDefaultLanguage'> {
   const styles = document?.package.styles;
   if (!styles) return {};
-  const docDefault = styles.docDefaults?.rPr?.fontSize ?? 20;
+  const run = styles.docDefaults?.rPr;
+  if (styles.styles?.length === 0 && run && Object.keys(run).length === 0) return {};
+  const docDefault = run?.fontSize ?? 20;
   const byId = new Map((styles.styles ?? []).map((style) => [style.styleId, style]));
   const sizes: Record<string, number> = { ...(renderEnv.paragraphStyleFontSizes ?? {}) };
   const hyperlinkSizes: Record<string, number> = { ...(renderEnv.hyperlinkStyleFontSizes ?? {}) };
@@ -185,7 +187,7 @@ function chainFontSizeEnv(
     ...(renderEnv.docDefaultFontSize == null
       ? { docDefaultFontSize: docDefault / 2 }
       : {}),
-    ...(renderEnv.docDefaultLanguage == null ? docDefaultLanguage(styles.docDefaults?.rPr?.language) : {}),
+    ...(renderEnv.docDefaultLanguage == null ? docDefaultLanguage(run?.language) : {}),
   };
 }
 

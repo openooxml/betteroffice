@@ -1151,7 +1151,7 @@ fn records_which_shared_strings_carry_runs() {
     let parsed = parse_workbook_with_package(&parts).unwrap();
     assert_eq!(
         parsed.workbook.shared_strings,
-        ["plain", "\n    Bold\n     tail & more\n  ", " spaced ph"]
+        ["plain", "\n    Bold\n     tail & more\n  ", " spaced "]
     );
     assert!(!parsed.package.shared_string_is_rich(0));
     assert!(parsed.package.shared_string_is_rich(1));
@@ -1162,6 +1162,59 @@ fn records_which_shared_strings_carry_runs() {
         b"<sst><si><t>open".to_vec(),
     ));
     assert!(parse_workbook(&truncated).is_err());
+}
+
+fn phonetic_string_package(shared: &str, inline: &str) -> Vec<(String, Vec<u8>)> {
+    let sst = format!(r#"<sst><si><t>A</t><rPh sb="0" eb="1"><t>{shared}</t></rPh></si></sst>"#);
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>B</t><rPh sb="0" eb="1"><t>{inline}</t></rPh></is></c></row></sheetData>"#
+    );
+    let mut parts = package(&body, &[], false);
+    parts.push(("xl/sharedStrings.xml".to_string(), sst.into_bytes()));
+    parts
+}
+
+#[test]
+fn rejects_unknown_entities_in_shared_and_inline_phonetic_text() {
+    for (shared, inline) in [("&bogus;", "&amp;"), ("&amp;", "&bogus;")] {
+        let parts = phonetic_string_package(shared, inline);
+        assert!(
+            matches!(
+                parse_workbook(&parts),
+                Err(ParseError::Malformed(message)) if message.contains("&bogus;")
+            ),
+            "shared={shared}, inline={inline}"
+        );
+    }
+}
+
+#[test]
+fn rejects_invalid_utf8_in_shared_and_inline_phonetic_text() {
+    for reading in ["~", "<![CDATA[~]]>"] {
+        for path in ["xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"] {
+            let mut parts = phonetic_string_package(reading, reading);
+            let (_, bytes) = parts.iter_mut().find(|(name, _)| name == path).unwrap();
+            let marker = bytes.iter().position(|&byte| byte == b'~').unwrap();
+            bytes[marker] = 0xff;
+            assert!(
+                matches!(parse_workbook(&parts), Err(ParseError::Xml(_))),
+                "{path}, reading={reading}"
+            );
+        }
+    }
+}
+
+#[test]
+fn accepts_defined_phonetic_entities_without_appending_them_to_cell_text() {
+    let wb = parse_workbook(&phonetic_string_package("&amp;", "&amp;")).unwrap();
+    for (address, base) in [("A1", "A"), ("B1", "B")] {
+        assert_eq!(
+            cell_at(&wb, address).value,
+            CellValue::Text {
+                value: base.to_string()
+            }
+        );
+    }
 }
 
 fn sources_package() -> Vec<(String, Vec<u8>)> {
@@ -1483,6 +1536,91 @@ fn honors_1904_date_system() {
     assert_eq!(wb.date_system, DateSystem::V1904);
     let wb = parse_workbook(&package("<sheetData/>", &[], false)).unwrap();
     assert_eq!(wb.date_system, DateSystem::V1900);
+}
+
+#[test]
+fn reads_iso_dates_as_serial_numbers() {
+    let read = |text: &str, date1904: bool| {
+        let body =
+            format!(r#"<sheetData><row r="1"><c r="A1" t="d"><v>{text}</v></c></row></sheetData>"#);
+        cell_at(
+            &parse_workbook(&package(&body, &[], date1904)).unwrap(),
+            "A1",
+        )
+        .value
+    };
+    for (text, value) in [
+        ("2023-03-20", 45_005.0),
+        (" 2023-03-20Z ", 45_005.0),
+        ("2023-03-20T12:00", 45_005.5),
+        ("2023-03-20T06:00:00", 45_005.25),
+        ("2023-03-20T18:00:00.000Z", 45_005.75),
+        ("2024-02-29", 45_351.0),
+        ("9999-12-31", 2_958_465.0),
+    ] {
+        assert_eq!(read(text, false), CellValue::Number { value }, "{text}");
+        let value = value - 1_462.0;
+        assert_eq!(read(text, true), CellValue::Number { value }, "{text}");
+    }
+    for (text, value) in [
+        ("06:00", 0.25),
+        ("12:00:00Z", 0.5),
+        ("00:00:00.5", 0.5 / 86_400.0),
+        ("45005", 45_005.0),
+    ] {
+        for date1904 in [false, true] {
+            assert_eq!(read(text, date1904), CellValue::Number { value }, "{text}");
+        }
+    }
+    for (text, date1904, value) in [
+        ("12:34:59.999999999999999", false, 45_300.0 / 86_400.0),
+        ("23:59:59.99999999999999999", false, 1_f64.next_down()),
+        ("2023-03-20T23:59:59.9999999", false, 45_006_f64.next_down()),
+        (
+            "9999-12-31T23:59:59.9999999Z",
+            false,
+            2_958_466_f64.next_down(),
+        ),
+        ("1899-12-31T12:00:00", false, 0.5),
+        ("1900-01-01", false, 1.0),
+        ("1900-02-28", false, 59.0),
+        ("1900-02-29", false, 60.0),
+        ("1900-03-01", false, 61.0),
+        ("1904-01-01", true, 0.0),
+        ("1904-02-29", true, 59.0),
+    ] {
+        assert_eq!(read(text, date1904), CellValue::Number { value }, "{text}");
+    }
+    assert_eq!(read("", false), CellValue::Empty);
+}
+
+#[test]
+fn keeps_an_unreadable_iso_date_as_text() {
+    for (text, date1904) in [
+        ("2023-02-29", false),
+        ("2023-13-01", false),
+        ("2023-3-20", false),
+        ("2023-03-20T", false),
+        ("2023-03-20T24:00:00", false),
+        ("2023-03-20T10:00:60", false),
+        ("2023-03-20T10:00:00.", false),
+        ("2023-03-20T14:28:07+01:00", false),
+        ("2023-03-20 10:00:00", false),
+        ("1899-12-30", false),
+        ("1900-02-29", true),
+        ("1903-12-31", true),
+        ("soon", false),
+    ] {
+        let body = format!(
+            r#"<sheetData><row r="1"><c r="A1" t="d"><v>{text}</v></c><c r="B1"><v>1</v></c></row></sheetData>"#
+        );
+        let workbook = parse_workbook(&package(&body, &[], date1904)).unwrap();
+        assert_eq!(cell_at(&workbook, "A1").value, text_cell(text).value);
+        assert_eq!(
+            cell_at(&workbook, "B1").value,
+            CellValue::Number { value: 1.0 }
+        );
+    }
 }
 
 #[test]
@@ -2646,16 +2784,112 @@ fn source_tab_color_survives_unrelated_edit_and_distant_row_insert() {
 fn source_implicit_empty_rows_survive_unrelated_edit_and_row_insert() {
     let body = r#"<sheetData><row/><row outlineLevel="1"/></sheetData>"#;
     let mut axes = SheetAxes::default();
-    axes.rows.insert(1, 1);
+    axes.rows.insert(2, 1);
     check_source_sheet_after_unrelated_edit(body, axes, true);
+}
+
+#[test]
+fn rows_and_cells_without_references_follow_the_previous_one() {
+    let parts = package(
+        concat!(
+            r#"<sheetData><row><c><v>1</v></c><c><v>2</v></c></row><row/>"#,
+            r#"<row ht="30" customHeight="1"><c><v>3</v></c></row><row r="10"><c r="C10"><v>4</v></c><c><v>5</v></c></row>"#,
+            r#"<row><c><v>6</v></c></row></sheetData>"#,
+        ),
+        &[],
+        false,
+    );
+    let parsed = parse_workbook_with_package(&parts).unwrap();
+    let cells = [
+        ("A1", 1.0),
+        ("B1", 2.0),
+        ("A3", 3.0),
+        ("C10", 4.0),
+        ("D10", 5.0),
+        ("A11", 6.0),
+    ];
+    let mut workbook = parsed.workbook.clone();
+    set_number(&mut workbook, 0, "F1", 7.0);
+    let saved = serialize_workbook_with_package(&workbook, &parsed.package).unwrap();
+    for workbook in [&parsed.workbook, &parse_workbook(&saved).unwrap()] {
+        for (at, value) in cells {
+            assert_eq!(
+                cell_at(workbook, at).value,
+                CellValue::Number { value },
+                "{at}"
+            );
+        }
+        assert_eq!(workbook.sheets[0].row_heights.get(&2), Some(&30.0));
+    }
+    let last = r#"<sheetData><row r="1048576"/><row/></sheetData>"#;
+    assert!(parse_workbook(&package(last, &[], false)).is_err());
+}
+
+#[test]
+fn control_anchor_rows_after_the_last_sheet_row_are_not_sheet_rows() {
+    let parts = package(
+        concat!(
+            r#"<sheetData><row r="1048576"><c r="A1048576" t="inlineStr"><is>"#,
+            r#"<r><rPr><b/></rPr><t>la</t></r><r><t>st</t></r></is></c></row></sheetData>"#,
+            r#"<controls><control><controlPr><anchor><from><xdr:row>4</xdr:row></from>"#,
+            r#"<to><xdr:row>6</xdr:row></to></anchor></controlPr></control></controls>"#,
+        ),
+        &[],
+        false,
+    );
+    let parsed = parse_workbook_with_package(&parts).unwrap();
+    let last = CellRef::parse_a1("A1048576").unwrap();
+    assert_eq!(
+        cell_at(&parsed.workbook, "A1048576").value,
+        CellValue::Text {
+            value: "last".into()
+        }
+    );
+    let runs = parsed.package.inline_string_text_runs(0, last).unwrap();
+    assert_eq!(runs.len(), 2);
+}
+
+#[test]
+fn row_elements_outside_the_sheet_rows_do_not_move_them() {
+    let extension = r#"<extLst><ext uri="u"><x:row/><x:sheetData/></ext></extLst>"#;
+    let last = format!(
+        r#"<sheetData><row r="1048576"><c r="A1048576"><v>1</v></c>{extension}</row></sheetData>"#
+    );
+    let workbook = parse_workbook(&package(&last, &[], false)).unwrap();
+    assert_eq!(
+        cell_at(&workbook, "A1048576").value,
+        CellValue::Number { value: 1.0 }
+    );
+    let controls = concat!(
+        "<controls><control><controlPr><anchor><from><xdr:row>4</xdr:row></from>",
+        "</anchor></controlPr></control></controls>",
+    );
+    let body = format!(
+        concat!(
+            r#"{0}<sheetData><row><c><v>1</v>{1}</c>{1}</row>"#,
+            r#"<row ht="30"><c t="inlineStr"><is><r><rPr><b/></rPr><t>x</t></r></is></c></row></sheetData>"#,
+        ),
+        controls, extension
+    );
+    let parsed = parse_workbook_with_package(&package(&body, &[], false)).unwrap();
+    assert_eq!(
+        cell_at(&parsed.workbook, "A1").value,
+        CellValue::Number { value: 1.0 }
+    );
+    assert_eq!(parsed.workbook.sheets[0].row_heights.get(&1), Some(&30.0));
+    let runs = parsed
+        .package
+        .inline_string_text_runs(0, CellRef::new(1, 0))
+        .unwrap();
+    assert_eq!(runs[0].style.bold, Some(true));
 }
 
 #[test]
 fn source_implicit_row_after_explicit_row_is_dropped_when_deleted() {
     let body = r#"<sheetData><row r="5"/><row outlineLevel="1"/></sheetData>"#;
     let mut axes = SheetAxes::default();
-    axes.rows.delete(0, 1);
-    axes.rows.insert(0, 1);
+    axes.rows.delete(5, 1);
+    axes.rows.insert(5, 1);
     check_source_sheet_after_unrelated_edit(body, axes, false);
 }
 
@@ -3514,6 +3748,86 @@ fn binds_new_strict_sheets_to_the_strict_relationship_namespace() {
         sheet.contains(r#"xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships""#),
         "{sheet}"
     );
+}
+
+#[test]
+fn a_created_table_takes_the_namespaces_and_place_of_its_sheet() {
+    let strict = "http://purl.oclc.org/ooxml";
+    for prefix in ["", "x:"] {
+        let bound = if prefix.is_empty() { "" } else { ":x" };
+        let main = format!(r#"xmlns{bound}="{strict}/spreadsheetml/main""#);
+        let workbook_xml = format!(
+            r#"<{prefix}workbook {main} xmlns:rel="{strict}/officeDocument/relationships"><{prefix}sheets><{prefix}sheet name="Sheet1" sheetId="1" rel:id="rId1"/></{prefix}sheets></{prefix}workbook>"#
+        );
+        let sheet_xml = format!(
+            r#"<{prefix}worksheet {main}><{prefix}sheetData><{prefix}row r="1"><{prefix}c r="A1" t="inlineStr"><{prefix}is><{prefix}t>A &amp; B</{prefix}t></{prefix}is></{prefix}c></{prefix}row></{prefix}sheetData><{prefix}pageMargins left="1" right="1" top="1" bottom="1" header="1" footer="1"/><{prefix}extLst><{prefix}ext uri="kept"/></{prefix}extLst></{prefix}worksheet>"#
+        );
+        let mut parts = package("<sheetData/>", &[], false);
+        for (path, bytes) in &mut parts {
+            match path.as_str() {
+                "xl/workbook.xml" => *bytes = workbook_xml.clone().into_bytes(),
+                "xl/worksheets/sheet1.xml" => *bytes = sheet_xml.clone().into_bytes(),
+                _ => {}
+            }
+        }
+        let parsed = parse_workbook_with_package(&parts).unwrap();
+        let mut workbook = parsed.workbook.clone();
+        workbook.tables.push(xlsx_model::Table {
+            name: "Sales".into(),
+            sheet: xlsx_model::SheetId(0),
+            range: xlsx_model::CellRange::parse_a1("A1:A2").unwrap(),
+            header_rows: 1,
+            totals_rows: 0,
+            columns: vec!["A & B".into()],
+            style: Vec::new(),
+            created: Some(xlsx_model::CreatedTable::default()),
+        });
+        let saved =
+            serialize_workbook_with_package_and_origins(&workbook, &parsed.package, &[Some(0)])
+                .unwrap();
+        let sheet = String::from_utf8(part_bytes(&saved, "xl/worksheets/sheet1.xml")).unwrap();
+        let (margins, list, rest) = (
+            sheet.find("pageMargins").unwrap(),
+            sheet.find("tableParts").unwrap(),
+            sheet.find("extLst").unwrap(),
+        );
+        assert!(margins < list && list < rest, "{sheet}");
+        assert!(sheet.contains(&format!("{strict}/officeDocument/relationships")));
+        let table = String::from_utf8(part_bytes(&saved, "xl/tables/table1.xml")).unwrap();
+        assert!(
+            table.contains(&format!("{strict}/spreadsheetml/main")),
+            "{table}"
+        );
+        let reopened = parse_workbook_with_package(&saved).unwrap();
+        assert_eq!(reopened.workbook.tables[0].columns, ["A & B"]);
+        assert_eq!(reopened.workbook.tables[0].range, workbook.tables[0].range);
+        let mut again = reopened.workbook.clone();
+        again.tables.push(xlsx_model::Table {
+            name: "More".into(),
+            range: xlsx_model::CellRange::parse_a1("C1:C2").unwrap(),
+            header_rows: 0,
+            columns: vec!["Column1".into()],
+            ..workbook.tables[0].clone()
+        });
+        let twice =
+            serialize_workbook_with_package_and_origins(&again, &reopened.package, &[Some(0)])
+                .unwrap();
+        for (parts, count) in [(&saved, 1), (&twice, 2)] {
+            let sheet = String::from_utf8(part_bytes(parts, "xl/worksheets/sheet1.xml")).unwrap();
+            let list = &sheet[sheet.find("tableParts").unwrap()..];
+            let list = &list[..list.find('>').unwrap()];
+            assert!(list.contains(&format!(r#"count="{count}""#)), "{list}");
+            assert!(list.matches("xmlns=").count() <= 1, "{list}");
+        }
+        assert_eq!(
+            parse_workbook_with_package(&twice)
+                .unwrap()
+                .workbook
+                .tables
+                .len(),
+            2
+        );
+    }
 }
 
 fn edit_a1(workbook: &mut Workbook, value: f64) {
@@ -6446,7 +6760,8 @@ fn follows_a_drawing_named_with_extra_leading_slashes_once() {
     );
     let sheet = "xl/worksheets/sheet1.xml";
     let drawings = crate::chart::sheet_drawings(&source, sheet).unwrap().len();
-    let anchors = crate::drawing_anchors::sheet_drawing_anchors(&source, sheet).len();
+    let anchors =
+        crate::drawing_anchors::sheet_drawing_anchors(&source, sheet, &Default::default()).len();
     let parsed = parse_workbook_with_package(&source).unwrap();
     let charts = parsed.workbook.sheets[0].charts.len();
     let mut objects = 0;
@@ -8173,7 +8488,7 @@ fn three_d_charts_read_as_their_flat_families() {
         };
         let flat = crate::chart_space(part(flat_plot, "").as_bytes(), &Default::default())
             .expect("flat chart");
-        let deep = crate::chart_space(
+        let mut deep = crate::chart_space(
             part(
                 deep_plot,
                 r#"<c:view3D><c:rotX val="15"/><c:rotY val="20"/></c:view3D>"#,
@@ -8182,7 +8497,38 @@ fn three_d_charts_read_as_their_flat_families() {
             &Default::default(),
         )
         .expect("3-D chart");
+        if deep_plot == "pie3DChart" {
+            let group = &mut deep.plot_groups[0];
+            assert_eq!(group.pie_tilt.take(), Some(15.0));
+            assert_eq!(group.first_slice_angle.take(), Some(20.0));
+        }
         assert_eq!(deep, flat, "{deep_plot}");
+    }
+}
+
+#[test]
+fn a_three_d_pie_without_an_elevation_has_the_one_of_office() {
+    for (view, tilt) in [
+        ("", 15.0),
+        (r#"<c:view3D><c:perspective val="30"/></c:view3D>"#, 15.0),
+        (r#"<c:view3D><c:rotX val="40"/></c:view3D>"#, 40.0),
+        (
+            r#"<c:extLst><c:ext><c:view3D><c:rotX val="70"/></c:view3D></c:ext></c:extLst>"#,
+            15.0,
+        ),
+    ] {
+        let part = format!(
+            concat!(
+                r#"<c:chartSpace xmlns:c="c"><c:chart>{view}<c:plotArea><c:pie3DChart>"#,
+                r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>S!$A$1</c:f>"#,
+                r#"<c:numCache><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numCache>"#,
+                r#"</c:numRef></c:val></c:ser></c:pie3DChart></c:plotArea></c:chart></c:chartSpace>"#,
+            ),
+            view = view,
+        );
+        let space = crate::chart_space(part.as_bytes(), &Default::default()).expect("3-D pie");
+        assert_eq!(space.plot_groups[0].pie_tilt, Some(tilt), "{view}");
+        assert_eq!(space.plot_groups[0].first_slice_angle, None);
     }
 }
 
@@ -8430,6 +8776,223 @@ fn imported_series(part: &[u8], workbook: &Workbook) -> ooxml_drawingml::chart::
         .clone()
 }
 
+fn range_chart(other_series: &str, extra: &str) -> String {
+    format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+        <c:chart><c:plotArea><c:barChart><c:barDir val="col"/>
+        <c:ser><c:idx val="0"/><c:order val="0"/>
+        <c:cat><c:numRef><c:f>'Data'!$A$2:$A$3</c:f></c:numRef></c:cat>
+        <c:val><c:numRef><c:f>'Data'!$B$2:$B$3</c:f></c:numRef></c:val>
+        </c:ser>{other_series}</c:barChart></c:plotArea></c:chart>{extra}</c:chartSpace>"#
+    )
+}
+
+#[test]
+fn openpyxl_ranges_draw_without_caches() {
+    use ooxml_drawingml::chart::{PlotChart, PlotRect, plot_chart};
+
+    let workbook = imported_source();
+    let theme = &workbook.styles.theme;
+    let xml = range_chart("", "")
+        .replace("xmlns:c", "xmlns")
+        .replace("c:", "");
+    let part = xml.as_bytes();
+    let space = crate::preserved_chart_space(part, &workbook, "Data", theme).unwrap();
+    let series = &space.plot_groups[0].series[0];
+    assert_eq!(series.categories, ["Spring", "Summer"]);
+    assert_eq!(series.values, [100.0, 200.0]);
+    let rect = PlotRect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 300.0,
+    };
+    let cached = imported_chart("Data!A2:A3", "Data!B2:B3");
+    let expected = crate::preserved_chart_space(&cached, &workbook, "Data", theme).unwrap();
+    assert_eq!(
+        plot_chart(&PlotChart::from(&space), rect),
+        plot_chart(&PlotChart::from(&expected), rect)
+    );
+    assert_eq!(
+        crate::edited_chart_space(part, &workbook, "Data", theme).unwrap(),
+        space
+    );
+}
+
+#[test]
+fn shared_categories_keep_their_cached_labels() {
+    let xml = range_chart(
+        r#"<c:ser><c:idx val="1"/><c:order val="1"/>
+        <c:cat><c:strRef><c:f>'Data'!$A$2:$A$3</c:f><c:strCache>
+        <c:pt idx="0"><c:v>Old</c:v></c:pt></c:strCache></c:strRef></c:cat>
+        <c:val><c:numRef><c:f>'Data'!$B$2:$B$3</c:f><c:numCache>
+        <c:pt idx="0"><c:v>7</c:v></c:pt><c:extLst/></c:numCache></c:numRef></c:val></c:ser>"#,
+        "",
+    );
+    let workbook = imported_source();
+    let theme = &workbook.styles.theme;
+    let space = crate::preserved_chart_space(xml.as_bytes(), &workbook, "Data", theme).unwrap();
+    assert_eq!(space, crate::chart_space(xml.as_bytes(), theme).unwrap());
+    let series = &space.plot_groups[0].series;
+    assert!(series[0].categories.is_empty());
+    assert!(series[0].values.is_empty());
+    assert_eq!(series[1].categories, ["Old"]);
+    assert_eq!(series[1].values, [7.0]);
+}
+
+#[test]
+fn extension_caches_and_literals_block_generation() {
+    for tag in [
+        "numCache",
+        "strCache",
+        "multiLvlStrCache",
+        "numLit",
+        "strLit",
+    ] {
+        let extra = format!("<c:extLst><c:ext><c:{tag}/></c:ext></c:extLst>");
+        let series = imported_series(range_chart("", &extra).as_bytes(), &imported_source());
+        assert!(series.categories.is_empty(), "{tag}");
+        assert!(series.values.is_empty(), "{tag}");
+    }
+}
+
+#[test]
+fn extension_cache_and_literal_suffixes_block_generation() {
+    for tag in ["dlblRangeCache", "vendorLit"] {
+        let extra = format!(
+            r#"<c:extLst><c:ext xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart">
+            <c15:{tag}/></c:ext></c:extLst>"#
+        );
+        let xml = range_chart("", &extra);
+        let part = xml.as_bytes();
+        let workbook = imported_source();
+        let theme = &workbook.styles.theme;
+        let authored = crate::chart_space(part, theme).unwrap();
+        assert!(authored.plot_groups[0].series[0].values.is_empty());
+        assert_eq!(
+            crate::preserved_chart_space(part, &workbook, "Data", theme).unwrap(),
+            authored
+        );
+        assert_eq!(
+            crate::edited_chart_space(part, &workbook, "Data", theme).unwrap(),
+            authored
+        );
+    }
+}
+
+#[test]
+fn oversized_generated_caches_leave_the_whole_chart_unchanged() {
+    let mut workbook = imported_source();
+    let label = "&".repeat(crate::MAX_TREE_BYTES / 128 / 2 / "&amp;".len());
+    for row in [1, 2] {
+        workbook.sheets[0].set_cell(
+            CellRef::new(row, 0),
+            Cell {
+                value: CellValue::Text {
+                    value: label.clone(),
+                },
+                ..Cell::default()
+            },
+        );
+    }
+    let series = r#"<c:ser>
+        <c:cat><c:strRef><c:f>Data!A2:A3</c:f></c:strRef></c:cat>
+        <c:val><c:numRef><c:f>Data!B2:B3</c:f></c:numRef></c:val></c:ser>"#;
+    let xml = range_chart(&series.repeat(127), "");
+    let part = xml.as_bytes();
+    let plan = crate::ChartRefreshPlan::new(part);
+    let refresh = plan.refresh(&workbook, "Data");
+    let no_edits = plan.refresh(&Workbook::default(), "Data");
+    assert!(refresh == no_edits);
+    let theme = &workbook.styles.theme;
+    assert_eq!(
+        plan.chart_space(&refresh, part, theme),
+        crate::chart_space(part, theme)
+    );
+}
+
+#[test]
+fn a_vendor_string_cache_blocks_generation_in_render_and_preview() {
+    let part = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:x="urn:vendor">
+        <c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/>
+        <c:cat><c:strRef><c:f>Data!A2:A3</c:f><c:extLst><c:ext><x:strCache>
+        <x:pt idx="0"><x:v>Old one</x:v></x:pt><x:pt idx="1"><x:v>Old two</x:v></x:pt>
+        </x:strCache></c:ext></c:extLst></c:strRef></c:cat>
+        <c:val><c:numRef><c:f>Data!B2:B3</c:f></c:numRef></c:val>
+        </c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#;
+    let workbook = imported_source();
+    let theme = &workbook.styles.theme;
+    let authored = crate::chart_space(part, theme).unwrap();
+    let series = &authored.plot_groups[0].series[0];
+    assert_eq!(series.categories, ["Old one", "Old two"]);
+    assert!(series.values.is_empty());
+    assert_eq!(
+        crate::preserved_chart_space(part, &workbook, "Data", theme).unwrap(),
+        authored
+    );
+    assert_eq!(
+        crate::edited_chart_space(part, &workbook, "Data", theme).unwrap(),
+        authored
+    );
+}
+
+#[test]
+fn nested_series_do_not_supply_points() {
+    let nested = r#"<c:extLst><c:ext><c:ser><c:val><c:numRef><c:f>Data!B2:B3</c:f>
+        </c:numRef></c:val></c:ser></c:ext></c:extLst>"#;
+    let chart = range_chart("", "");
+    let values = "<c:numRef><c:f>'Data'!$B$2:$B$3</c:f></c:numRef>";
+    let xml = chart.replace(values, nested);
+    let series = imported_series(xml.as_bytes(), &imported_source());
+    assert_eq!(series.categories, ["Spring", "Summer"]);
+    assert!(series.values.is_empty());
+
+    let literal = format!(r#"<c:numLit><c:pt idx="0"><c:v>7</c:v></c:pt>{nested}</c:numLit>"#);
+    let xml = chart.replace(values, &literal);
+    let series = imported_series(xml.as_bytes(), &imported_source());
+    assert!(series.categories.is_empty());
+    assert_eq!(series.values, [7.0]);
+}
+
+#[test]
+fn a_chart_space_cache_refreshes_on_save() {
+    let chart = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+        <c:f>Data!B2</c:f><c:numCache><c:pt idx="0"><c:v>7</c:v></c:pt></c:numCache>
+        </c:chartSpace>"#;
+    let mut source = charted_package();
+    set_part(&mut source, "xl/charts/chart1.xml", chart);
+    let parsed = parse_workbook_with_package(&source).unwrap();
+    let mut workbook = parsed.workbook.clone();
+    workbook.sheets[0].set_cell(
+        CellRef::new(1, 1),
+        Cell {
+            value: CellValue::Number { value: 42.0 },
+            ..Cell::default()
+        },
+    );
+    let saved = serialize_workbook_with_package(&workbook, &parsed.package).unwrap();
+    let written = part_bytes(&saved, "xl/charts/chart1.xml");
+    let expected = std::str::from_utf8(chart).unwrap().replace(
+        r#"<c:pt idx="0"><c:v>7</c:v>"#,
+        r#"<c:ptCount val="1"/><c:pt idx="0"><c:v>42</c:v>"#,
+    );
+    assert_eq!(written, expected.as_bytes());
+}
+
+#[test]
+fn fully_cached_series_refresh_without_rewriting_the_source() {
+    let part = imported_chart("Data!A2:A3", "Data!B2:B3");
+    let workbook = imported_source();
+    let series = imported_series(&part, &workbook);
+    assert_eq!(series.categories, ["Spring", "Summer"]);
+    assert_eq!(series.values, [100.0, 200.0]);
+    let mut source = charted_package();
+    set_part(&mut source, "xl/charts/chart1.xml", &part);
+    let parsed = parse_workbook_with_package(&source).unwrap();
+    let saved = serialize_workbook_with_package(&parsed.workbook, &parsed.package).unwrap();
+    assert_eq!(part_bytes(&saved, "xl/charts/chart1.xml"), part);
+}
+
 /// An imported chart replayed the cache the file was saved with, so a cell
 /// edit never reached it. Every reference this crate can resolve now comes
 /// from the grid instead.
@@ -8651,48 +9214,158 @@ fn three_point_chart() -> Vec<u8> {
     br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:cat><c:strRef><c:f>Data!$A$2:$A$4</c:f><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>Data!$B$2:$B$4</c:f><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>12</c:v></c:pt><c:pt idx="1"><c:v>7</c:v></c:pt><c:pt idx="2"><c:v>9</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>"#.to_vec()
 }
 
-/// A hole between two live points must never be projected. The shared cache
-/// parser collects points positionally and ignores `@idx`, so a sparse cache
-/// slides every later point left: the value after the hole would be drawn in
-/// the wrong slot, under the wrong category label.
+fn package_of(workbook: &Workbook) -> crate::PreservedPackage {
+    let parts = crate::serialize_workbook(workbook).unwrap();
+    parse_workbook_with_package(&parts).unwrap().package
+}
+
+/// `package` with its one sheet where the file has it.
+fn unmoved(package: &crate::PreservedPackage) -> crate::chart::ChartFile<'_> {
+    static AXES: std::sync::LazyLock<[Option<crate::SheetAxes>; 1]> =
+        std::sync::LazyLock::new(|| [Some(crate::SheetAxes::default())]);
+    (package, &[Some(0)], &*AXES)
+}
+
+/// The first series as drawn when the file held the cells of `before`.
+fn edited_series(
+    part: &[u8],
+    workbook: &Workbook,
+    before: &Workbook,
+) -> ooxml_drawingml::chart::ChartSeries {
+    let package = package_of(before);
+    let plan = crate::ChartRefreshPlan::new(part);
+    let file = || Some(unmoved(&package));
+    let refresh = plan.refresh_with_file(&plan, workbook, "Data", file);
+    let space = plan.chart_space(&refresh, part, &workbook.styles.theme);
+    space.unwrap().plot_groups[0].series[0].clone()
+}
+
+/// A chart that stores a point for a cell the file leaves without a number stays as it is. With no
+/// such point it follows an edit, unless a formula nobody calculated yet leaves the blank.
 #[test]
-fn an_interior_hole_is_never_projected() {
-    for (middle, reason) in [
-        (CellValue::Empty, "a cleared cell"),
-        (
-            CellValue::Text {
-                value: "n/a".to_owned(),
-            },
-            "text where a number was",
-        ),
-        (
-            CellValue::Error {
-                value: ErrorValue::NA,
-            },
-            "an =NA() result",
-        ),
+fn an_interior_hole_of_the_file_keeps_the_stored_points() {
+    let holed = holed_source(CellValue::Empty);
+    let mut uncalculated = holed.clone();
+    uncalculated.sheets[0].set_cell(
+        CellRef::parse_a1("B3").unwrap(),
+        Cell {
+            formula: Some("3+4".to_owned()),
+            ..Cell::default()
+        },
+    );
+    let mut edited = uncalculated.clone();
+    edited.sheets[0].set_cell(
+        CellRef::parse_a1("B2").unwrap(),
+        Cell {
+            value: CellValue::Number { value: 13.0 },
+            ..Cell::default()
+        },
+    );
+    let chart = three_point_chart();
+    for series in [
+        imported_series(&chart, &holed),
+        edited_series(&chart, &holed, &holed),
+        edited_series(&chart, &uncalculated, &uncalculated),
+        edited_series(&chart, &edited, &uncalculated),
     ] {
-        let series = imported_series(&three_point_chart(), &holed_source(middle));
-        assert_eq!(
-            series.values,
-            vec![12.0, 7.0, 9.0],
-            "{reason} must keep the authored cache rather than slide points left"
-        );
-        assert_eq!(
-            series.categories,
-            vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
-            "{reason}"
-        );
+        assert_eq!(series.values, [12.0, 7.0, 9.0]);
+        assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
+    }
+
+    let saved = |part: &[u8], workbook: &Workbook, before: &Workbook| {
+        let package = package_of(before);
+        let plan = crate::ChartRefreshPlan::new(part);
+        let part = plan.saved_with_gaps(&plan, workbook, "Data", unmoved(&package));
+        part.map(|part| String::from_utf8(part).unwrap())
+    };
+    let fitting = String::from_utf8(chart.clone()).unwrap();
+    let fitting = fitting.replace(r#"<c:pt idx="1"><c:v>7</c:v></c:pt>"#, "");
+    let fitting = fitting.as_bytes();
+    assert!(saved(&chart, &edited, &uncalculated).is_none());
+    assert!(saved(fitting, &holed, &holed).is_none());
+    assert!(saved(fitting, &edited, &uncalculated).is_none());
+    edited.sheets[0].set_cell(CellRef::parse_a1("B3").unwrap(), Cell::default());
+    assert!(saved(&chart, &edited, &holed).is_none());
+    assert!(
+        saved(fitting, &edited, &holed)
+            .unwrap()
+            .contains(r#"<c:pt idx="0"><c:v>13</c:v></c:pt><c:pt idx="2">"#)
+    );
+}
+
+/// A series that stores no points is drawn from its cells, with a hole of the file or of an edit.
+#[test]
+fn an_interior_hole_is_drawn_where_no_points_are_stored() {
+    let mut chart = String::from_utf8(three_point_chart()).unwrap();
+    for cache in ["strCache", "numCache"] {
+        let from = chart.find(&format!("<c:{cache}>")).unwrap();
+        let end = format!("</c:{cache}>");
+        let to = chart.find(&end).unwrap() + end.len();
+        chart.replace_range(from..to, "");
+    }
+    let holed = holed_source(CellValue::Empty);
+    let whole = holed_source(CellValue::Number { value: 7.0 });
+    for before in [&holed, &whole] {
+        let series = edited_series(chart.as_bytes(), &holed, before);
+        assert_eq!(series.values.len(), 3);
+        assert!(series.values[1].is_nan());
+        assert_eq!([series.values[0], series.values[2]], [12.0, 9.0]);
+        assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
     }
 }
 
-/// A hole in the categories shifts labels under values the same way, so it
-/// declines too — and it declines the whole series, not just its own cache,
-/// because live labels over authored numbers is a pairing no version of the
-/// file ever had.
+/// A word among the numbers of a series counts as zero and an error is told from a blank, in an
+/// edited chart and in one whose file stores no point for such a cell. Any stored point stays.
 #[test]
-fn an_interior_category_hole_declines_the_whole_series() {
-    let mut workbook = holed_source(CellValue::Number { value: 7.0 });
+fn a_word_and_an_error_among_the_numbers_are_no_hole() {
+    let part = three_point_chart();
+    let point = r#"<c:pt idx="1"><c:v>7</c:v></c:pt>"#;
+    let without = String::from_utf8(part.clone()).unwrap().replace(point, "");
+    assert!(without.len() < part.len());
+    let before = holed_source(CellValue::Number { value: 7.0 });
+    let word = CellValue::Text {
+        value: "n/a".to_owned(),
+    };
+    let error = |value| CellValue::Error { value };
+    for (cell, point, value, [not_available, errors]) in [
+        (word, "0", Some(0.0), [&[][..], &[]]),
+        (error(ErrorValue::NA), "#N/A", None, [&[1], &[]]),
+        (error(ErrorValue::Div0), "#DIV/0!", None, [&[], &[1]]),
+    ] {
+        let workbook = holed_source(cell);
+        for series in [
+            edited_series(&part, &workbook, &before),
+            edited_series(without.as_bytes(), &workbook, &workbook),
+        ] {
+            assert_eq!(series.values.len(), 3, "{point}");
+            let middle = series.values[1];
+            assert_eq!(middle.is_finite().then_some(middle), value, "{point}");
+            assert_eq!([series.values[0], series.values[2]], [12.0, 9.0], "{point}");
+            assert_eq!(series.not_available_indices, not_available, "{point}");
+            assert_eq!(series.error_indices, errors, "{point}");
+        }
+        let kept = edited_series(&part, &workbook, &workbook);
+        assert_eq!(kept.values, [12.0, 7.0, 9.0], "{point}");
+    }
+}
+
+/// The value after a hole keeps its slot, under its own category label.
+#[test]
+fn an_interior_hole_projects_as_a_gap() {
+    let before = holed_source(CellValue::Number { value: 7.0 });
+    let holed = holed_source(CellValue::Empty);
+    let series = edited_series(&three_point_chart(), &holed, &before);
+    assert_eq!(series.values.len(), 3);
+    assert!(series.values[1].is_nan());
+    assert!(series.not_available_indices.is_empty() && series.error_indices.is_empty());
+    assert_eq!([series.values[0], series.values[2]], [12.0, 9.0]);
+    assert_eq!(series.categories, ["Q1", "Q2", "Q3"]);
+}
+
+#[test]
+fn an_interior_category_hole_leaves_its_label_blank() {
+    let before = holed_source(CellValue::Number { value: 7.0 });
+    let mut workbook = before.clone();
     workbook.sheets[0].set_cell(CellRef::parse_a1("A3").unwrap(), Cell::default());
     workbook.sheets[0].set_cell(
         CellRef::parse_a1("B2").unwrap(),
@@ -8701,12 +9374,11 @@ fn an_interior_category_hole_declines_the_whole_series() {
             ..Cell::default()
         },
     );
-    let series = imported_series(&three_point_chart(), &workbook);
-    assert_eq!(series.categories, vec!["Q1", "Q2", "Q3"]);
-    assert_eq!(series.values, vec![12.0, 7.0, 9.0]);
+    let series = edited_series(&three_point_chart(), &workbook, &before);
+    assert_eq!(series.categories, vec!["Q1", "", "Q3"]);
+    assert_eq!(series.values, vec![4242.0, 7.0, 9.0]);
 }
 
-/// A hole after the last live point shifts nothing, so it still projects.
 #[test]
 fn a_trailing_hole_still_projects() {
     let mut workbook = holed_source(CellValue::Number { value: 7.0 });

@@ -36,11 +36,24 @@ export interface TextRunSnapshot {
 /** OOXML `a:pPr@algn` token. */
 export type ParagraphAlignment = 'l' | 'ctr' | 'r' | 'just';
 
+export type ParagraphNumberScheme = `${'alphaLc' | 'alphaUc' | 'arabic' | 'romanLc' | 'romanUc'}${'ParenBoth' | 'ParenR' | 'Period'}` | 'arabicPlain';
+
+/** A paragraph's list marker; `none` also hides an inherited one. */
+export type ParagraphBullet =
+  | { type: 'none' }
+  | { type: 'character'; value: string }
+  /** `startAt` defaults to 1; any other value starts a new list. */
+  | { type: 'autoNumber'; scheme: ParagraphNumberScheme; startAt?: number };
+
 export interface ParagraphSnapshot {
   id: string;
   alignment: string | null;
   level: number;
   bulletJson: string | null;
+  /** The left margin in EMU an edit gave the paragraph. */
+  marginLeft?: number;
+  /** The first-line indent in EMU an edit gave the paragraph. */
+  indent?: number;
   runs: TextRunSnapshot[];
 }
 
@@ -174,9 +187,12 @@ export interface ShapeSnapshot {
   flipV: boolean;
   /** The geometry the shape draws at, present only while it has none of its own. */
   inherited?: InheritedGeometry | null;
+  /** The rectangle a group made in this session measures its shapes in. */
+  childFrame?: ShapeRect;
   /** Hides this shape and its descendants; omitted when false. */
   hidden?: boolean;
   textBox?: boolean;
+  textAnchor?: TextVerticalAnchor;
   autofit?: TextAutofitMode;
   textInsets?: TextInsets;
   aspectRatioLocked?: boolean;
@@ -244,7 +260,10 @@ export interface SlideLayoutSnapshot {
 export interface SlideSnapshot {
   headerFooter?: SlideHeaderFooter | null;
   title?: string | null;
+  /** Left out of the slide show, as `readContent()` reports it, `null` when unknown; other snapshots only say `true`. */
   hidden?: boolean | null;
+  /** The visibility an edit gave the slide, where the file has another. */
+  hiddenEdit?: boolean;
   layout?: SlideLayoutSnapshot | null;
   id: string;
   sourcePartPath: string | null;
@@ -256,6 +275,8 @@ export interface SlideSnapshot {
   background?: ShapeFill;
   /** `true` once an edit changed the background from the one the file declares. */
   backgroundEdited?: boolean;
+  /** Absent when the slide has none. */
+  transition?: SlideTransition;
   shapes: ShapeSnapshot[];
 }
 
@@ -291,6 +312,13 @@ export interface CommentReceipt {
   resolved: boolean;
 }
 
+export interface SlideHiddenReceipt {
+  slideId: string;
+  /** `null` when the deck was stored before slide visibility was read. */
+  before: boolean | null;
+  after: boolean;
+}
+
 export interface SlideReceipt {
   slideId: string;
   fromIndex: number | null;
@@ -317,6 +345,49 @@ export interface ShapeRect {
   height: number;
 }
 
+/** The width and height every slide of a deck has, in EMU. */
+export interface SlideSize {
+  width: number;
+  height: number;
+}
+
+export interface SlideSizeReceipt {
+  before: SlideSize;
+  after: SlideSize;
+}
+
+/** The way a transition effect moves; defaults to `left`. */
+export type SlideTransitionDirection = 'left' | 'up' | 'right' | 'down';
+
+export type SlideTransitionEffect =
+  /** No effect, only the advance settings. */
+  | { type: 'none' }
+  | { type: 'cut' | 'fade'; throughBlack?: boolean }
+  | { type: 'push' | 'wipe'; direction?: SlideTransitionDirection }
+  /** Defaults to `horizontal` and `out`. */
+  | { type: 'split'; orientation?: 'horizontal' | 'vertical'; motion?: 'in' | 'out' }
+  /** An effect the file has that is not modeled; it can be kept or replaced, not written. */
+  | { type: 'other'; name: string };
+
+/** How a slide replaces the previous one in a slide show. The editor does not play it. */
+export interface SlideTransition {
+  effect: SlideTransitionEffect;
+  /** PowerPoint reads an absent speed as fast. */
+  speed?: 'slow' | 'medium' | 'fast';
+  /** The exact length, which PowerPoint 2010 and later prefer over `speed`. */
+  durationMs?: number;
+  /** Defaults to true. */
+  advanceOnClick?: boolean;
+  /** Moves on by itself after this time on the slide. */
+  advanceAfterMs?: number;
+}
+
+export interface SlideTransitionReceipt {
+  /** The slides whose transition was different. */
+  changedSlides: string[];
+  after: SlideTransition | null;
+}
+
 export interface TransformReceipt {
   slideId: string;
   shapeId: string;
@@ -330,6 +401,9 @@ export interface TextReceipt {
   end: number;
   text: string;
 }
+
+/** Vertical text alignment (`a:bodyPr/@anchor`): top, center or bottom. */
+export type TextVerticalAnchor = 't' | 'ctr' | 'b';
 
 export type TextAutofitMode = 'normal' | 'none';
 
@@ -346,6 +420,7 @@ export interface ShapeDraft {
   rect: ShapeRect;
   text: string;
   style: TextStyle;
+  textAnchor?: TextVerticalAnchor;
   autofit?: TextAutofitMode;
   textInsets?: TextInsets;
 }
@@ -389,12 +464,22 @@ export type ConnectorGeometry =
   | 'curvedConnector4'
   | 'curvedConnector5';
 
+/** The side of a box a routed connector leaves or arrives at. */
+export type ConnectorSide = 'top' | 'right' | 'bottom' | 'left';
+
 export interface LineDraft {
   name?: string;
   from: ShapePoint;
   to: ShapePoint;
   geometry?: ConnectorGeometry;
   stroke?: ShapeStroke;
+  /** With `toSide`, routes a bent connector; the route picks the `bentConnector` preset. */
+  fromSide?: ConnectorSide;
+  toSide?: ConnectorSide;
+  /** How far, in EMU, a route runs past its ends when it has to turn back; at least 2,500. */
+  detour?: number;
+  /** Bend positions (`adj1` to `adj3`) of a bent connector as fractions of its frame, replacing the computed ones. */
+  adjustValues?: Record<string, number>;
 }
 
 export interface PresetShapeDraft {
@@ -402,6 +487,26 @@ export interface PresetShapeDraft {
   geometry: string;
   rect: ShapeRect;
   fill?: string | null;
+  text?: string;
+  style?: TextStyle;
+  textAnchor?: TextVerticalAnchor;
+}
+
+/**
+ * A new table with even column widths and row heights, a header row and banded rows, in the
+ * deck's default table style. Its cells start with the story ids
+ * `story:{shapeId}:table:{row}:{column}`, counted from zero.
+ */
+export interface TableDraft {
+  /** Defaults to `Table`. */
+  name?: string;
+  rect: ShapeRect;
+  /** 1 to 75, as in PowerPoint. */
+  rows: number;
+  /** 1 to 75, as in PowerPoint. */
+  columns: number;
+  /** Cell texts row by row; missing rows and cells stay empty. */
+  cells?: string[][];
 }
 
 export interface PictureDraft {
@@ -435,11 +540,27 @@ export interface ShapeStrokeReceipt {
   after: ShapeStroke | null;
 }
 
+export interface UngroupReceipt {
+  slideId: string;
+  /** The group that is gone. */
+  shapeId: string;
+  /** Its shapes, now on the slide itself, from back to front. */
+  shapeIds: string[];
+}
+
 export interface ShapeAdjustReceipt {
   slideId: string;
   shapeId: string;
   before: Record<string, number>;
   after: Record<string, number>;
+}
+
+export interface ShapeRotationReceipt {
+  slideId: string;
+  shapeId: string;
+  /** Clockwise degrees. */
+  before: number;
+  after: number;
 }
 
 export interface HistoryResult {

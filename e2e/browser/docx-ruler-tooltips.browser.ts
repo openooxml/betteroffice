@@ -7,7 +7,7 @@ async function open(page: Page, arm: string) {
   await page.goto('/?format=docx' + arm);
   await page.locator('input[type=file]').last().setInputFiles(resolve(root, 'apps/demo/public/betteroffice-demo.docx'));
   await expect(page.locator('.editor-stage canvas').first()).toBeVisible({ timeout: 60_000 });
-  await page.locator('.canvas-page canvas, .paged-editor__page canvas').first().click({ position: { x: 150, y: 150 } });
+  await page.locator('.canvas-page').first().click({ position: { x: 150, y: 150 } });
 }
 
 for (const arm of ['&peerless=0', '']) {
@@ -35,7 +35,7 @@ for (const arm of ['&peerless=0', '']) {
     await expect(tooltip).toHaveText('Left indent: 0.50"');
     await page.mouse.up();
     const vertical = page.locator('.docx-vertical-ruler');
-    await vertical.getByRole('slider', { name: 'Top margin', exact: true }).hover();
+    await vertical.getByRole('slider', { name: 'Top margin: Page 1', exact: true }).hover();
     await expect(vertical.getByRole('tooltip')).toHaveText(/^Top margin: \d+\.\d\d"$/);
   });
 }

@@ -57,6 +57,8 @@ pub struct TableRow {
     pub property_changes: Option<Vec<TableRowPropertyChange>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structural_change: Option<TableStructuralChangeInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_deletion: Option<TrackedChangeInfo>,
     pub cells: Vec<TableCell>,
     /// Bookmark boundaries between the previous row (or the table start) and this row, as source XML.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -524,7 +526,7 @@ pub fn parse_document_table_cell_properties(
         .to_owned()
     });
     formatting.fit_text = true_child(element, "tcFitText");
-    formatting.no_wrap = true_child(element, "noWrap");
+    formatting.no_wrap = boolean_child(element, "noWrap");
     formatting.hide_mark = true_child(element, "hideMark");
     formatting.conditional_format = parse_conditional_format_style(element.child("w", "cnfStyle"));
     (formatting != TableCellFormatting::default()).then_some(formatting)
@@ -777,13 +779,13 @@ pub fn is_floating_table(table: &Table) -> bool {
         .is_some()
 }
 
-fn row_skipped_columns(row: &TableRow) -> f64 {
+pub(crate) fn row_skipped_columns(row: &TableRow) -> f64 {
     row.formatting.as_ref().map_or(0.0, |formatting| {
         formatting.grid_before.unwrap_or(0.0) + formatting.grid_after.unwrap_or(0.0)
     })
 }
 
-fn row_grid_span(row: &TableRow) -> f64 {
+pub(crate) fn row_grid_span(row: &TableRow) -> f64 {
     row.cells
         .iter()
         .map(|cell| {
@@ -795,11 +797,11 @@ fn row_grid_span(row: &TableRow) -> f64 {
         .sum()
 }
 
-fn parse_change_info(element: &XmlElement) -> TrackedChangeInfo {
+pub(crate) fn parse_change_info(element: &XmlElement) -> TrackedChangeInfo {
     let id = element
         .attribute(Some("w"), "id")
         .and_then(parse_javascript_integer_prefix)
-        .filter(|id| id.fract() == 0.0 && *id >= 0.0)
+        .filter(|id| id.fract() == 0.0 && *id >= crate::MIN_TRACKED_CHANGE_ID)
         .unwrap_or(0.0);
     let author = element
         .attribute(Some("w"), "author")
@@ -1061,7 +1063,7 @@ mod tests {
         );
         assert_eq!(parsed.grid_span, None);
         assert_eq!(parsed.v_merge.as_deref(), Some("continue"));
-        assert_eq!(parsed.no_wrap, None);
+        assert_eq!(parsed.no_wrap, Some(false));
     }
 
     #[test]

@@ -448,6 +448,12 @@ impl Scalar for u32 {}
 impl Scalar for usize {}
 impl<T: Scalar> Scalar for Option<T> {}
 impl<T: Scalar> Scalar for Vec<T> {}
+impl Scalar for docx_parse::serializer::S13PageNumbers {}
+impl Scalar for docx_parse::serializer::S13StayedUnits {}
+impl Scalar for docx_parse::serializer::S13EditedLines {}
+impl Scalar for docx_parse::serializer::FieldOrigins {}
+/// A part as it was opened, whose numbers the written one does not take.
+impl Scalar for (String, Option<String>) {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1201,7 +1207,7 @@ record!(docx_parse::paragraph::Paragraph {
     content,
     list_rendering => "listRendering",
     section_properties => "sectionProperties",
-} skip { repeated_para_id, source_ordinal, rendered_page_break_before });
+} skip { repeated_para_id, source_ordinal, field_origins, rendered_page_break_before });
 
 record!(docx_parse::paragraph::TrackedInline { node_type => "type", info, content });
 
@@ -1226,6 +1232,7 @@ record!(docx_parse::table::TableRow {
     formatting,
     property_changes => "propertyChanges",
     structural_change => "structuralChange",
+    structural_deletion => "structuralDeletion",
     cells,
     leading_bookmarks => "leadingBookmarks",
     trailing_bookmarks => "trailingBookmarks",
@@ -1399,7 +1406,7 @@ record!(docx_parse::chart::Chart {
     axis_list => "axisList",
     description,
     drawing_xml => "drawingXml",
-} skip { decorative, relative_height });
+} skip { decorative, relative_height, omitted_series, omitted_points });
 
 record!(ooxml_drawingml::chart::ChartAxes { category, value });
 
@@ -1458,12 +1465,12 @@ record!(ooxml_drawingml::chart::ChartPlotGroup {
     size_represents => "sizeRepresents",
     data_labels => "dataLabels",
 } skip {
-    overlap, gap_width, vary_colors, first_slice_angle, hole_size, show_data_labels,
+    overlap, gap_width, vary_colors, first_slice_angle, hole_size, pie_tilt, show_data_labels,
     bubble_scale, wireframe, hi_low_lines, up_down_bars, marker,
 });
 
 record!(ooxml_drawingml::chart::ChartPoint {
-    color,
+    color, line,
 } skip { index, explosion });
 
 record!(ooxml_drawingml::chart::ChartPointLabel {
@@ -1483,7 +1490,7 @@ record!(ooxml_drawingml::chart::ChartSeries {
     marker,
     data_labels => "dataLabels",
     line,
-} skip { values, index, order, smooth, x_values, bubble_sizes });
+} skip { values, index, order, smooth, x_values, bubble_sizes, not_available_indices, error_indices });
 
 record!(ooxml_drawingml::chart::ChartTextProperties {
     font, color,
@@ -1770,6 +1777,7 @@ record!(docx_parse::formatting::ParagraphFrame {
 record!(docx_parse::paragraph_patch::ParagraphPatchV1 {
     session_key => "sessionKey",
     seed,
+    control_text => "controlText",
     text_edits => "textEdits",
     run_edits => "runEdits",
     para_deltas => "paraDeltas",
@@ -1814,7 +1822,8 @@ record!(docx_parse::serializer::S13ParagraphIds {
     spliced_parts => "splicedParts",
     whole_parts => "wholeParts",
     touched_parts => "touchedParts",
-});
+    opened_watermarks => "openedWatermarks",
+} skip { page_numbers, opened_fields });
 
 record!(docx_parse::serializer::S13PatchedPart { part, para_ids => "paraIds" });
 
@@ -1836,14 +1845,16 @@ record!(docx_parse::serializer::S13SplicedPart {
     part,
     sha256,
     inserted,
+    replaced,
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",
-} skip { paragraphs, changed, removed, format_only });
+} skip { paragraphs, changed, removed, format_only, stayed });
 
 record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,
-} skip { touched });
+    unedited,
+} skip { touched, lines });
 
 record!(docx_parse::serializer::paragraph_ids::S13WholePart {
     part, sha256,
@@ -2062,6 +2073,7 @@ record!(docx_parse::formatting::TableMeasurement {
 } skip { value });
 
 record!(docx_parse::formatting::TableRowFormatting {
+    cell_margins => "cellMargins",
     height,
     height_rule => "heightRule",
     justification,
@@ -2125,9 +2137,11 @@ record!(docx_parse::formatting::TextShadow {
 
 record!(docx_parse::scalars::UnderlineValue { style, color });
 
-record!(docx_parse::vml::WatermarkBox {
-    horizontal,
-    horizontal_relative => "horizontalRelative",
-    vertical,
-    vertical_relative => "verticalRelative",
-} skip { width_pt, height_pt, rotation });
+impl Visit for docx_parse::vml::WatermarkBox {
+    fn visit<const PATHS: bool>(&self, collector: &mut Collector<PATHS>) {
+        collector.field("horizontal", &self.horizontal);
+        collector.field("horizontalRelative", &self.horizontal_relative);
+        collector.field("vertical", &self.vertical);
+        collector.field("verticalRelative", &self.vertical_relative);
+    }
+}

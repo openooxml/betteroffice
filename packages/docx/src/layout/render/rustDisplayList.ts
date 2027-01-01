@@ -23,6 +23,12 @@
 import type { Layout } from '../pagination/types';
 import type { MeasuredBlock } from '../pagination/measuredBlock';
 import type { DisplayList, DisplayPage } from './displayList';
+import type {
+  DisplayListPagesUpdate,
+  DisplayListRect,
+  DisplayListRegionHit,
+  DisplayListVerticalMove,
+} from './displayListQueries';
 import { applyFrameDelta, decodeFrameDelta, type RetainedFrame } from './frameDelta';
 
 /**
@@ -370,6 +376,36 @@ export interface RustDisplayListQueryEngine {
   ): string;
 }
 
+/** @internal The display lists an engine stores, with data in and out: `data` on a function of {@link RustDisplayListQueryEngine}. */
+export interface DisplayListDataEngine {
+  /** `apart` stores the list for one question: it evicts no other, and the caller closes it. */
+  openDisplayList(list: DisplayList, apart?: boolean): number;
+  closeDisplayList(handle: number): void;
+  updateDisplayList(handle: number, update: DisplayListPagesUpdate): void;
+  hitTestRegionsByHandle(handle: number, pageIndex: number, x: number, y: number): DisplayListRegionHit | null;
+  verticalMoveByHandle(
+    handle: number,
+    position: number,
+    direction: 'up' | 'down',
+    goalX: number
+  ): DisplayListVerticalMove | null;
+  rangeRectsByHandle(handle: number, from: number, to: number): DisplayListRect[];
+  rangeRectsOnPagesByHandle(
+    handle: number,
+    from: number,
+    to: number,
+    firstPage: number,
+    lastPage: number
+  ): DisplayListRect[];
+  rangeRectsRegionByHandle(
+    handle: number,
+    region: string,
+    partId: string,
+    from: number,
+    to: number
+  ): DisplayListRect[];
+}
+
 let enginePromise: Promise<RustDisplayListEngine & RustDisplayListQueryEngine> | null = null;
 let queryEnginePromise: Promise<RustDisplayListQueryEngine> | null = null;
 let loadedEngine: RustDisplayListQueryEngine | null = null;
@@ -378,7 +414,7 @@ function loadEngine(): Promise<RustDisplayListEngine & RustDisplayListQueryEngin
   enginePromise ??= import('../wasm/index').then(async (m) => {
     await m.preloadLayoutWasm();
     return { ...(await loadRustDisplayListQueryEngine()), buildDisplayListJson: m.buildDisplayListJson };
-  });
+  }).catch((error: unknown) => { enginePromise = null; throw error; });
   return enginePromise;
 }
 
@@ -405,7 +441,7 @@ export function loadRustDisplayListQueryEngine(): Promise<RustDisplayListQueryEn
       rangeRectsOnPagesByHandle: m.rangeRectsOnPagesByHandle,
       rangeRectsRegionByHandle: m.rangeRectsRegionByHandle,
     });
-  });
+  }).catch((error: unknown) => { queryEnginePromise = null; throw error; });
   return queryEnginePromise;
 }
 

@@ -33,7 +33,7 @@ import { EditableCombobox } from '../ui/EditableCombobox';
 import { ToolbarIcon, type ToolbarIconName } from '../ui/ToolbarIcon';
 import {
   ToolbarButtonBase,
-  ToolbarDropdown,
+  ToolbarDropdownBase,
   ToolbarMenuItem,
   ToolbarMenuSeparator,
 } from '../ui/ToolbarPrimitives';
@@ -58,6 +58,8 @@ const COMMAND_ICONS: Partial<Record<XlsxCommandId, ToolbarIconName>> = {
   merge: 'merge',
   save: 'save',
   exportPng: 'image',
+  insertImage: 'insertImage',
+  removeImage: 'removeImage',
   proposalsPanel: 'proposals',
 };
 
@@ -67,6 +69,8 @@ const TEST_IDS: Partial<Record<XlsxCommandId, string>> = {
   redo: 'xlsx-redo',
   save: 'xlsx-save',
   exportPng: 'xlsx-export-png',
+  insertImage: 'xlsx-insert-image',
+  removeImage: 'xlsx-remove-image',
   proposalsPanel: 'xlsx-proposals-button',
 };
 
@@ -555,7 +559,7 @@ function BordersControl() {
   const current = isHexColor(color.value) ? color.value : COLOR_DEFAULTS.borderColor;
   return (
     <>
-      <ToolbarDropdown
+      <ToolbarDropdownBase
         title={t('toolbar.borders')}
         disabled={!state.enabled}
         description={reasonOf(state as XlsxCommandState)}
@@ -586,7 +590,7 @@ function BordersControl() {
             />
           </>
         )}
-      </ToolbarDropdown>
+      </ToolbarDropdownBase>
       <HiddenColorInput
         inputRef={inputRef}
         onPick={(picked) => void pending.current?.execute({ color: picked })}
@@ -613,7 +617,7 @@ function MergeControl() {
       >
         <ToolbarIcon name="merge" />
       </ToolbarButtonBase>
-      <ToolbarDropdown
+      <ToolbarDropdownBase
         title={t('toolbar.mergeCells')}
         disabled={!state.enabled}
         description={reasonOf(state as XlsxCommandState)}
@@ -622,7 +626,7 @@ function MergeControl() {
         trigger={<ToolbarIcon name="chevronDown" size={18} />}
       >
         {(close) => <OptionMenu id="merge" close={close} />}
-      </ToolbarDropdown>
+      </ToolbarDropdownBase>
     </>
   );
 }
@@ -644,7 +648,7 @@ function dropdownTrigger(
       return (
         <>
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {typeof state.value === 'string' ? state.value : ''}
+            {state.value as string | null}
           </span>
           {chevron}
         </>
@@ -757,10 +761,11 @@ export function ToolbarCommandSelect<K extends XlsxSelectCommandId>({
     control = <MergeControl />;
   } else {
     control = (
-      <ToolbarDropdown
+      <ToolbarDropdownBase
         title={t(
           id === 'numberFormat' ? 'toolbar.moreNumberFormats' : commandLabelKey(id)
         )}
+        value={id === 'fontFamily' ? (state.value as string | null) : id === 'numberFormat' && '123'}
         disabled={disabled}
         description={description}
         menuWidth={DROPDOWN_WIDTHS[id] ?? 180}
@@ -768,7 +773,7 @@ export function ToolbarCommandSelect<K extends XlsxSelectCommandId>({
         trigger={dropdownTrigger(id, state, t)}
       >
         {(close) => <OptionMenu id={id} close={close} />}
-      </ToolbarDropdown>
+      </ToolbarDropdownBase>
     );
   }
   return (

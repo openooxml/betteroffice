@@ -160,7 +160,7 @@ export function StylePicker({
         aria-label={t('styles.selectAriaLabel')}
         aria-disabled={reason.triggerProps['aria-disabled']}
         aria-describedby={reason.triggerProps['aria-describedby']}
-        title={reason.title}
+        title={reason.title ?? displayName}
       >
         <span className="truncate">{displayName}</span>
         {reason.node}

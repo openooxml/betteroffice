@@ -340,6 +340,8 @@
       "widthType": "نوع العرض",
       "widthLabel": "العرض",
       "alignmentLabel": "المحاذاة",
+      "cellMargins": "هوامش الخلية",
+      "cellMarginRange": "أدخل هوامش خلية من 0 إلى {max} twips.",
       "widthTypes": {
         "auto": "تلقائي",
         "fixed": "ثابت (twips)",
@@ -353,7 +355,39 @@
         "left": "يسار",
         "center": "توسيط",
         "right": "يمين"
-      }
+      },
+      "indentFromLeft": "مسافة بادئة من اليسار",
+      "indentRange": "أدخل مسافة بادئة من {min} إلى {max} twips.",
+      "altText": {
+        "title": "عنوان",
+        "description": "الوصف"
+      },
+      "rowHeight": "ارتفاع الصف",
+      "heightRules": {
+        "atLeast": "على الأقل",
+        "exact": "تمامًا"
+      },
+      "allowRowBreak": "السماح بتقسيم الصف عبر الصفحات",
+      "columnWidth": "عرض العمود"
+    },
+    "tableSort": {
+      "title": "فرز الجدول",
+      "sortBy": "الفرز حسب",
+      "thenBy": "ثم حسب",
+      "none": "(بلا)",
+      "column": "العمود {number}",
+      "type": "النوع",
+      "types": {
+        "automatic": "تلقائي",
+        "text": "نص",
+        "number": "رقم",
+        "date": "تاريخ"
+      },
+      "order": "الترتيب",
+      "ascending": "تصاعدي",
+      "descending": "تنازلي",
+      "headerRow": "الصف الأول رأس",
+      "selectedRows": "الصفوف المحدّدة فقط"
     },
     "footnoteProperties": {
       "title": "خصائص الحواشي السفلية والتعليقات الختامية",
@@ -543,6 +577,10 @@
     "tableDeleted": "تم حذف جدول"
   },
   "pasteOptions": {
+    "menu": "خيارات اللصق",
+    "pasteTextOnly": "لصق النص فقط",
+    "clipboardUnsupported": "لا يستطيع هذا المتصفح قراءة الحافظة.",
+    "clipboardDenied": "رُفض إذن قراءة الحافظة.",
     "button": "خيارات اللصق (Ctrl)",
     "keepSource": "الاحتفاظ بتنسيق المصدر",
     "merge": "دمج التنسيق",
@@ -567,7 +605,8 @@
     "addComment": "تعليق",
     "resizeImage": "تغيير حجم الصورة",
     "moveImage": "نقل الصورة",
-    "columnWidth": "عرض العمود"
+    "columnWidth": "عرض العمود",
+    "updatePageNumbers": "تحديث أرقام الصفحات"
   },
   "documentOutline": {
     "ariaLabel": "مخطط المستند التفصيلي",
@@ -594,10 +633,12 @@
     "failedToLoad": "تعذر فتح هذا المستند",
     "failedToLoadDescription": "قد يكون الملف تالفًا، أو يستخدم شيئًا لا يستطيع هذا المحرر قراءته بعد.",
     "recoveryFailedDescription": "توقف المحرر وتعذّر عليه استعادة تغييراتك الأخيرة. الملف نفسه سليم.",
+    "changesNotRestored": "أُعيد تشغيل المحرر. تعذّرت استعادة بعض تغييراتك الأخيرة.",
     "failedToLoadDamaged": "الملف تالف أو ليس مستند Word كاملاً.",
     "failedToLoadUnsupported": "يستخدم هذا المستند شيئًا لا يستطيع هذا المحرر قراءته بعد.",
     "editorUnavailable": "تعذر تحميل المحرر",
     "editorUnavailableDescription": "تحقق من اتصالك، ثم أعد تحميل الصفحة.",
+    "browserTooOld": "هذا المتصفح قديم جدًا بالنسبة إلى المحرر.",
     "reloadPage": "إعادة تحميل الصفحة",
     "unableToParse": "تعذر تحليل المستند",
     "somethingWentWrong": "حدث خطأ ما",
@@ -629,9 +670,16 @@
     "deleteRow": "حذف صف",
     "deleteColumn": "حذف عمود",
     "deleteTable": "حذف جدول",
+    "selectRow": "تحديد صف",
+    "selectColumn": "تحديد عمود",
     "selectTable": "تحديد الجدول بأكمله",
     "mergeCells": "دمج الخلايا",
     "splitCell": "تقسيم الخلايا",
+    "sort": {
+      "ascending": "فرز تصاعدي",
+      "descending": "فرز تنازلي",
+      "more": "فرز…"
+    },
     "editingTools": "أدوات تحرير الجدول",
     "label": "جدول:",
     "cellFillColor": "لون تعبئة الخلية",
@@ -649,6 +697,8 @@
       "bottom": "الحد السفلي",
       "left": "الحد الأيسر",
       "right": "الحد الأيمن",
+      "diagonalDown": "حد قطري للأسفل",
+      "diagonalUp": "حد قطري للأعلى",
       "styleAriaLabel": "نمط الحد",
       "tooltip": "حدود"
     },
@@ -680,6 +730,7 @@
     "toggleNoWrap": "تبديل عدم الالتفاف",
     "height": "الارتفاع",
     "toggleHeaderRow": "تبديل صف الرأس",
+    "distributeRows": "توزيع الصفوف بالتساوي",
     "distributeColumns": "توزيع الأعمدة بالتساوي",
     "autoFit": "احتواء تلقائي حسب المحتويات",
     "tableProperties": "خصائص الجدول…",
@@ -724,6 +775,12 @@
     "resolvedComment": "تعليق تم حلّه",
     "comment": "تعليق"
   },
+  "connection": {
+    "ended": "انقطع الاتصال.",
+    "notShared": "لن يرى الآخرون ما تكتبه الآن.",
+    "saveCopy": "احفظ نسخة أولًا.",
+    "connectAgain": "إعادة الاتصال"
+  },
   "editor": {
     "toggleCommentsSidebar": "تبديل الشريط الجانبي للتعليقات",
     "showDocumentOutline": "إظهار المخطط التفصيلي للمستند",
@@ -737,9 +794,11 @@
     "linkRemoved": "تمت إزالة الارتباط",
     "linkCopied": "تم نسخ الارتباط إلى الحافظة",
     "pasteFailed": "تعذّر إكمال اللصق. لم يتم تغيير أي شيء.",
+    "tableChangeFailed": "تعذّر إكمال تغيير الجدول. لم يتم تغيير أي شيء.",
     "cutRefused": "يحتوي التحديد على كائنات لا يمكن قصها. لم يتم تغيير أي شيء.",
-    "failedToSave": "فشل حفظ المستند",
+    "failedToSave": "تعذر حفظ المستند. لا تزال تغييراتك هنا.",
     "documentInput": "إدخال المستند",
+    "leaveDocument": "لنقل التركيز خارج المستند، اضغط على مفتاح Esc ثم اتركه، ثم اضغط على Tab، أو على Shift وTab معًا للرجوع.",
     "documentPreview": "معاينة المستند",
     "closeNote": "إغلاق الملاحظة",
     "recoverableText": "نص مستند قابل للاسترداد",
@@ -825,6 +884,8 @@
     "removeRepeatingItem": "إزالة عنصر"
   },
   "commands": {
+    "insertFootnote": "إدراج حاشية سفلية",
+    "deleteFootnote": "إزالة الحاشية السفلية",
     "paragraphStyle": "نمط الفقرة",
     "fontFamily": "الخط",
     "imageWrap": "التفاف النص",
@@ -858,6 +919,14 @@
       "cannotSplitCell": "لا يمكن تقسيم هذه الخلية.",
       "lastRow": "يحتاج الجدول إلى صف واحد على الأقل.",
       "lastColumn": "يحتاج الجدول إلى عمود واحد على الأقل.",
+      "mergedCells": "يحتوي الجدول على خلايا مدمجة. قسّمها أولًا.",
+      "pendingRevisions": "يحتوي الجدول على تغييرات متعقّبة. اقبلها أو ارفضها أولًا.",
+      "tooFewRows": "يتطلب الفرز صفين على الأقل بالإضافة إلى الرأس.",
+      "rangeAcrossRows": "تمتد إشارة مرجعية أو تعليق أو حقل أو إذن تحرير عبر عدة صفوف.",
+      "notANumber": "تتعذر قراءة بعض القيم كأرقام.",
+      "ambiguousNumber": "قد تكون بعض الأرقام، مثل 1,250، آلافًا أو كسورًا. اكتب الآلاف بدون فاصل.",
+      "notADate": "تتعذر قراءة بعض القيم كتواريخ.",
+      "mixedUnits": "للقيم وحدات أو عملات مختلفة.",
       "revisionRequired": "ضع المؤشر في تغيير متعقّب.",
       "revisionNotFound": "لم يعد هذا التغيير المتعقّب موجودًا.",
       "noRevisions": "لا يحتوي المستند على تغييرات متعقّبة.",

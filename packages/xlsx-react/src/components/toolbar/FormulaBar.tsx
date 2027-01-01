@@ -1,4 +1,3 @@
-import { parseHyperlinkLocation } from '@betteroffice/xlsx/headless';
 import type { CellAddr } from '@betteroffice/xlsx';
 import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, Ref } from 'react';
@@ -9,6 +8,7 @@ import {
   useFocusRing,
 } from '../../../../../shared/react-toolbar/theme';
 import { useTranslation } from '../../i18n';
+import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../../sheetLimits';
 
 /** The editor's formula input, shared with whichever chrome renders the formula bar. */
 export interface FormulaBarBinding {
@@ -76,6 +76,15 @@ export interface FormulaBarProps {
   style?: CSSProperties;
 }
 
+/** Reads a typed cell address here: the engine package's parser would bring its whole headless entry into the first load. */
+function parseCell(text: string): CellAddr | null {
+  const match = /^\$?([A-Za-z]{1,3})\$?([1-9]\d*)$/.exec(text);
+  if (!match) return null;
+  const col = [...match[1].toUpperCase()].reduce((sum, letter) => sum * 26 + letter.charCodeAt(0) - 64, 0);
+  const row = Number(match[2]);
+  return row > XLSX_MAX_ROWS || col > XLSX_MAX_COLUMNS ? null : { row: row - 1, col: col - 1 };
+}
+
 /**
  * The name box and formula input of the surrounding `XlsxEditor`. It edits
  * the focused cell through the editor's input ordering, so commands issued
@@ -113,7 +122,7 @@ export function FormulaBar({ className, style }: FormulaBarProps) {
           if (event.key !== 'Enter' && event.key !== 'Escape') return;
           event.preventDefault(); event.stopPropagation();
           const value = event.currentTarget.value.trim();
-          const cell = /^\$?[A-Za-z]{1,3}\$?[1-9]\d*$/.test(value) ? parseHyperlinkLocation(value, 'Sheet') : null;
+          const cell = parseCell(value);
           setNameDraft(null);
           if (event.key === 'Enter' && cell) binding.onNavigate?.(cell);
         }}

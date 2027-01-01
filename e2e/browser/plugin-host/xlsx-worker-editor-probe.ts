@@ -16,6 +16,7 @@ export interface WorkerEditorApiProbe {
     execute(id: 'proposalsPanel', args: { open: boolean } | null): Promise<CommandResult>;
     execute(id: 'proposalAccept' | 'proposalReject', args: { proposalId: string }): Promise<CommandResult>;
     execute(id: 'merge', args: { value: 'all' | 'unmerge' }): Promise<CommandResult>;
+    execute(id: 'save', args: null): Promise<CommandResult>;
   };
   proposeChanges?(request: { agentId: string; note?: string | null; edits: ProposalEdit[] }):
     Promise<{ ok: true; proposal: Proposal } | Extract<CommandResult, { ok: false }>>;
@@ -41,6 +42,8 @@ export interface WorkerEditorProbe {
     } | null>;
     formulaBar(index?: number): string;
     workerCount(): number;
+    /** The last edit in the checkpoint kept for a lost worker, and the edits since. */
+    checkpoint(index?: number): { throughSeq: number; retainedCommands: number };
     saveAndReopen(): Promise<number>;
     recoverAndReopen(): Promise<number>;
   } | null;

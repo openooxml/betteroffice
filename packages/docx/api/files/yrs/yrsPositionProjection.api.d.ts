@@ -44,6 +44,8 @@ export interface YrsProjectedTable extends YrsProjectedNode {
 export interface YrsProjectedCell {
     row: number;
     column: number;
+    /** The engine's column; `column` leaves out the grid columns a row skips, as the published cell boxes do. */
+    gridColumn: number;
     rowspan: number;
     colspan: number;
     story: string;

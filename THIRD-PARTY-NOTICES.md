@@ -6,30 +6,6 @@ Entries are appended as new third-party material is incorporated.
 
 ---
 
-## eigenpal docx editor
-
-The API design and portions of the TypeScript packages in this repository
-derive from the eigenpal docx editor (upstream repository:
-https://github.com/eigenpal/docx-editor, mirrored at
-https://github.com/sorenlouv/docx-editor), published on npm as the following
-packages (last release: 1.9.0):
-
-- `@eigenpal/docx-editor-core`
-- `@eigenpal/docx-editor-react`
-- `@eigenpal/docx-editor-vue`
-- `@eigenpal/docx-editor-i18n`
-- `@eigenpal/docx-editor-agents`
-- `@eigenpal/nuxt-docx-editor`
-
-License: Apache License, Version 2.0 (per the `license` field of the published
-package metadata and the `LICENSE` file shipped in the packages).
-Copyright 2026 EigenPal Inc.
-
-The license terms are identical to this repository's root `LICENSE`; that
-file serves as the copy of the license for this derivation.
-
----
-
 ## Carlito (metric-compatible with Calibri)
 
 `crates/xlsx-raster/assets/Carlito-Regular.ttf` is vendored unmodified from
@@ -195,6 +171,19 @@ packages, for decoder redistribution.
 
 ---
 
+## Hyperfly
+
+The `docx_query` wasm engine of `@betteroffice/docx` links `hyperfly-core` and
+`hyperfly-derive`, and the package bundles the pooled reader and writer of the
+npm package `hyperfly`, https://github.com/eliahilse/hyperfly.
+
+Copyright 2025-2026 Elia Hilse
+
+License: Apache-2.0. The upstream notice and licence are included under
+`packages/docx/LICENSES/Apache-2.0-Hyperfly.txt`.
+
+---
+
 ## lol_alloc
 
 The standalone font decoder links `lol_alloc` 0.4.1's single-threaded freelist
@@ -248,3 +237,12 @@ its terms require: "Unicode, Inc. hereby grants the right to freely use the
 information supplied in this file in the creation of products supporting the
 Unicode Standard, and to make copies of this file in any form for internal or
 external distribution as long as this notice remains attached."
+
+---
+
+## Wingdings and Webdings to Unicode table
+
+`crates/ooxml-drawingml/src/wingdings-webdings.txt` contains the mappings from
+section 7, "Source reference", of [Status of encoding of Wingdings and Webdings
+Symbols](https://www.unicode.org/wg2/docs/n4384.pdf), ISO/IEC JTC1/SC2/WG2
+N4384 (UTC L2/12-368), 2012-11-06.

@@ -6,7 +6,7 @@ use std::path::Path;
 use flate2::read::ZlibDecoder;
 use ooxml_pdf::{
     Affine, Cluster, Color, Document, Font, FontId, Glyph, GlyphRun, LineCap, LineJoin, Op, Page,
-    Paint, PdfError, Point, Stroke, TextMode, Warning, WarningKind, WriteOptions, write,
+    Paint, PdfError, Point, Stroke, TextMode, WriteOptions, write,
 };
 
 include!("support/fixture_font_metrics.rs");
@@ -580,7 +580,7 @@ fn writes_stroke_and_invisible_modes() {
 }
 
 #[test]
-fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
+fn writes_actual_text_for_text_its_glyphs_do_not_name() {
     let font = font(LATIN);
     let mut rtl = run(
         "א😀",
@@ -597,6 +597,53 @@ fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
         ],
     );
     rtl.level = 1;
+    let mut pointed = run(
+        "א\u{5bc}",
+        vec![glyph(&font, 'A', 0.0, 0.0), glyph(&font, 'e', 2.0, -2.0)],
+        vec![Cluster {
+            glyphs: 0..2,
+            text: 0..4,
+        }],
+    );
+    pointed.level = 1;
+    let mut spaced = run(
+        "א ב",
+        vec![glyph(&font, 'B', 0.0, 0.0), glyph(&font, 'A', 10.0, 0.0)],
+        vec![
+            Cluster {
+                glyphs: 0..1,
+                text: 3..5,
+            },
+            Cluster {
+                glyphs: 1..2,
+                text: 0..2,
+            },
+        ],
+    );
+    spaced.level = 1;
+    let mut unnamed = run(
+        "אב",
+        vec![
+            glyph(&font, 'B', 0.0, 0.0),
+            glyph(&font, '-', 10.0, 0.0),
+            glyph(&font, 'A', 16.0, 0.0),
+        ],
+        vec![
+            Cluster {
+                glyphs: 0..1,
+                text: 2..4,
+            },
+            Cluster {
+                glyphs: 1..2,
+                text: 2..2,
+            },
+            Cluster {
+                glyphs: 2..3,
+                text: 0..2,
+            },
+        ],
+    );
+    unnamed.level = 1;
     let combined = run(
         "é",
         vec![glyph(&font, 'e', 0.0, 0.0), glyph(&font, 'A', 2.0, -2.0)],
@@ -663,6 +710,9 @@ fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
     };
     let ops = vec![
         Op::GlyphRun(rtl),
+        Op::GlyphRun(pointed),
+        Op::GlyphRun(spaced),
+        Op::GlyphRun(unnamed),
         Op::GlyphRun(combined),
         Op::GlyphRun(glyphless),
         Op::GlyphRun(explicit_space),
@@ -671,7 +721,10 @@ fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
     ];
     let output = write(&document(font, ops), &WriteOptions::default()).unwrap();
     let stream = &content_streams(&output.bytes, 1)[0];
-    assert!(stream.contains("/Span << /ActualText <FEFF05D0D83DDE00> >> BDC"));
+    assert!(!stream.contains("05D0D83DDE00"));
+    assert!(stream.contains("/Span << /ActualText <FEFF05D005BC> >> BDC"));
+    assert!(stream.contains("/Span << /ActualText <FEFF05D0002005D1> >> BDC"));
+    assert!(stream.contains("/Span << /ActualText <FEFF05D005D1> >> BDC"));
     assert!(stream.contains("/Span << /ActualText <FEFF00E9> >> BDC"));
     assert!(stream.contains("/Span << /ActualText <FEFF000900410009> >> BDC"));
     assert!(stream.contains("/Span << /ActualText <FEFF00480069> >> BDC"));
@@ -681,7 +734,7 @@ fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
             .count(),
         1
     );
-    assert_eq!(stream.matches(" BDC").count(), 5);
+    assert_eq!(stream.matches(" BDC").count(), 7);
     assert_eq!(
         stream.matches(" BDC").count(),
         stream.matches("EMC\n").count()
@@ -689,7 +742,7 @@ fn writes_actual_text_for_rtl_clusters_and_unpainted_spaces() {
 }
 
 #[test]
-fn embeds_the_korean_cff_face_in_full() {
+fn subsets_the_korean_cff_face_without_changing_cids() {
     let font = font(KOREAN);
     let run = run(
         "한글",
@@ -710,13 +763,7 @@ fn embeds_the_korean_cff_face_in_full() {
         &WriteOptions::default(),
     )
     .unwrap();
-    assert_eq!(
-        output.warnings,
-        vec![Warning {
-            page: None,
-            kind: WarningKind::FontEmbeddedWhole { font: FontId(0) },
-        }]
-    );
+    assert!(output.warnings.is_empty());
     let streams = content_streams(&output.bytes, 1);
     let pdf = String::from_utf8_lossy(&output.bytes);
     assert!(pdf.contains("/Subtype /CIDFontType0"));

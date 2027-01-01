@@ -463,6 +463,7 @@ test('xlsx view: date, percent, currency, red negative, and custom number format
   const formats = ['yyyy-mm-dd', '0.0%', '$#,##0.00', '#,##0.00;[Red](#,##0.00)', '"Units: "0.00'];
   const values = [45292, 0.125, 1234.5, -1234.5, 12.5];
   const displays = ['2024-01-01', '12.5%', '$1,234.50', '(1,234.50)', 'Units: 12.50'];
+  const inputs = ['1/1/2024', '0.125', '1234.5', '-1234.5', '12.5'];
   const source = await workbook([{ name: 'Formats', data: values.map((value, index) =>
     `<row r="${index + 1}"><c r="A${index + 1}" s="${index + 1}"><v>${value}</v></c></row>`).join(''),
   }], styles(formats));
@@ -472,7 +473,7 @@ test('xlsx view: date, percent, currency, red negative, and custom number format
     await expect(page.getByRole('gridcell', { name: new RegExp(`^A${index + 1}, `) })).toContainText(display);
     await canvas(page).click({ position: { x: 30, y: index * rowHeight + 20 } });
     await expect(page.getByTestId('xlsx-name-box')).toHaveValue(`A${index + 1}`);
-    await expect(page.getByTestId('xlsx-formula-input')).toHaveValue(String(values[index]));
+    await expect(page.getByTestId('xlsx-formula-input')).toHaveValue(inputs[index]);
     await expect(page.getByRole('gridcell', { name: new RegExp(`^A${index + 1}, `) })).toHaveText(`A${index + 1}, ${display}, selected`);
     expect((await pixels(page, { x: origin.x + 2, y: origin.y + index * rowHeight + 2, width: columnWidth - 4, height: rowHeight - 4 })).nonWhite).toBeGreaterThan(20);
   }

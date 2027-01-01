@@ -7,6 +7,7 @@ import json
 from typing import Any, TypedDict, Callable, Iterator, Literal, Mapping, Sequence, Union, overload
 
 from .edits import (
+    PptxAddTableStep,
     PptxEditFailure,
     PptxEditFailureCode,
     PptxEditHistory,
@@ -23,8 +24,14 @@ from .edits import (
     PptxParagraphText,
     PptxReadRequest,
     PptxReadResult,
+    PptxGroupShapesStep,
     PptxShapeAdjustStep,
+    PptxShapeRotationStep,
     PptxSlideBackgroundStep,
+    PptxSlideSizeStep,
+    PptxSlideHiddenStep,
+    PptxUngroupShapesStep,
+    PptxSlideTransitionStep,
     PptxShapeTarget,
     PptxSlideTarget,
     PptxStoryTarget,
@@ -64,6 +71,7 @@ from ._betteroffice_pptx import (
     decode_font_face,
     font_substitute,
     AdjustEdit,
+    RotationEdit,
     CaretAnchor,
     CollaborativeStateError,
     Comment,
@@ -78,6 +86,8 @@ from ._betteroffice_pptx import (
     NotCollaborativeError,
     Paragraph,
     ParseError,
+    PdfExport,
+    PdfWarning,
     Png,
     RangeError,
     Rect,
@@ -111,9 +121,16 @@ __all__ = [
     "decode_font_face",
     "font_substitute",
     "AdjustEdit",
+    "RotationEdit",
     "CaretAnchor",
+    "PptxGroupShapesStep",
     "PptxShapeAdjustStep",
+    "PptxShapeRotationStep",
     "PptxSlideBackgroundStep",
+    "PptxSlideSizeStep",
+    "PptxSlideHiddenStep",
+    "PptxUngroupShapesStep",
+    "PptxSlideTransitionStep",
     "CollaborativeStateError",
     "Comment",
     "CommentEdit",
@@ -133,12 +150,15 @@ __all__ = [
     "NotCollaborativeError",
     "Paragraph",
     "ParseError",
+    "PdfExport",
+    "PdfWarning",
     "Png",
     "PptxError",
     "Presentation",
     "PresentationInspection",
     "PptxAnchor",
     "PptxAnchorScope",
+    "PptxAddTableStep",
     "PptxEditFailure",
     "PptxEditFailureCode",
     "PptxEditHistory",
@@ -347,6 +367,10 @@ class Presentation:
     def height_emu(self) -> int:
         return self._inner.height_emu
 
+    def set_slide_size(self, width: int, height: int) -> bool:
+        """Change the size of every slide, in EMU; shapes stay as they are. Returns whether it changed."""
+        return self._inner.set_slide_size(width, height)
+
     @property
     def layouts(self) -> "list[str]":
         """Layout part paths, as ``insert_slide`` expects them."""
@@ -401,6 +425,10 @@ class Presentation:
     def set_slide_notes(self, slide: SlideKey, text: str) -> None:
         self._inner.set_slide_notes(slide, text)
 
+    def set_slide_hidden(self, slide: SlideKey, hidden: bool = True) -> bool:
+        """Leave a slide out of the slide show, or put it back in; returns whether it changed."""
+        return self._inner.set_slide_hidden(slide, hidden)
+
     def set_slide_layout(
         self, slide: SlideKey, layout: str, mapping: Sequence[tuple[str, int]] = (),
     ) -> None:
@@ -413,6 +441,15 @@ class Presentation:
             slide, json.dumps(None if background is None else dict(background), allow_nan=False),
         )
 
+    def set_slide_transition(
+        self, slides: "SlideKey | Sequence[SlideKey]", transition: "Mapping[str, Any] | None",
+    ) -> dict[str, Any]:
+        """Give one or more slides the same transition, as one undo step; None removes it."""
+        keys = [slides] if isinstance(slides, (int, str)) else list(slides)
+        return self._inner.set_slide_transition_json(
+            keys, json.dumps(None if transition is None else dict(transition), allow_nan=False),
+        )
+
     def add_picture(
         self, slide: SlideKey, data: "bytes | bytearray | memoryview", *,
         content_type: str, x: int, y: int, width: int, height: int,
@@ -421,6 +458,17 @@ class Presentation:
         return self._inner.add_picture(
             slide, _as_bytes(data), content_type=content_type,
             x=x, y=y, width=width, height=height, name=name,
+        )
+
+    def add_table(
+        self, slide: SlideKey, rows: int, columns: int, *,
+        x: int, y: int, width: int, height: int,
+        cells: "list[list[str]] | None" = None,
+        name: "str | None" = None,
+    ) -> ShapeEdit:
+        return self._inner.add_table(
+            slide, rows, columns, x=x, y=y, width=width, height=height,
+            cells=cells or [], name=name,
         )
 
     def add_text_box(
@@ -444,6 +492,7 @@ class Presentation:
         baseline_pct: "float | None" = None,
         kern_pt: "float | None" = None,
         caps: "Literal['none', 'small', 'all'] | None" = None,
+        text_anchor: "Literal['t', 'ctr', 'b'] | None" = None,
         autofit: "Literal['normal', 'none'] | None" = None,
         text_insets: "Mapping[str, object] | None" = None,
     ) -> ShapeEdit:
@@ -467,6 +516,7 @@ class Presentation:
             baseline_pct=baseline_pct,
             kern_pt=kern_pt,
             caps=caps,
+            text_anchor=text_anchor,
             autofit=autofit,
             text_insets=None if text_insets is None else dict(text_insets),
         )
@@ -482,10 +532,43 @@ class Presentation:
         height: int,
         fill: "str | None" = None,
         name: "str | None" = None,
+        text: "str | None" = None,
+        bold: "bool | None" = None,
+        italic: "bool | None" = None,
+        font_size: "float | None" = None,
+        color: "str | None" = None,
+        font_family: "str | None" = None,
+        underline: "str | None" = None,
+        strike: "str | None" = None,
+        spacing_pt: "float | None" = None,
+        baseline_pct: "float | None" = None,
+        kern_pt: "float | None" = None,
+        caps: "Literal['none', 'small', 'all'] | None" = None,
+        text_anchor: "Literal['t', 'ctr', 'b'] | None" = None,
     ) -> ShapeEdit:
         """Add a preset shape such as ``rect``, ``ellipse``, or ``roundRect``."""
         return self._inner.add_shape(
-            slide, geometry, x=x, y=y, width=width, height=height, fill=fill, name=name
+            slide,
+            geometry,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            fill=fill,
+            name=name,
+            text=text,
+            bold=bold,
+            italic=italic,
+            font_size=font_size,
+            color=color,
+            font_family=font_family,
+            underline=underline,
+            strike=strike,
+            spacing_pt=spacing_pt,
+            baseline_pct=baseline_pct,
+            kern_pt=kern_pt,
+            caps=caps,
+            text_anchor=text_anchor,
         )
 
     def add_line(
@@ -503,6 +586,10 @@ class Presentation:
         dash: "str | None" = None,
         head_end: "Mapping[str, object] | None" = None,
         tail_end: "Mapping[str, object] | None" = None,
+        from_side: "Literal['top', 'right', 'bottom', 'left'] | None" = None,
+        to_side: "Literal['top', 'right', 'bottom', 'left'] | None" = None,
+        detour: "int | None" = None,
+        adjust_values: "Mapping[str, float] | None" = None,
     ) -> ShapeEdit:
         """Add a straight, bent, or curved connector line between two EMU points."""
         return self._inner.add_line(
@@ -518,6 +605,10 @@ class Presentation:
             dash=dash,
             head_end=None if head_end is None else dict(head_end),
             tail_end=None if tail_end is None else dict(tail_end),
+            from_side=from_side,
+            to_side=to_side,
+            detour=detour,
+            adjust_values=None if adjust_values is None else dict(adjust_values),
         )
 
     def set_shape_fill(
@@ -553,6 +644,18 @@ class Presentation:
     ) -> AdjustEdit:
         """Set preset geometry guides. Values are clamped into legal range."""
         return self._inner.set_shape_adjust(slide, shape_id, dict(adjustments))
+
+    def group_shapes(self, slide: SlideKey, shape_ids: "list[str]") -> ShapeEdit:
+        return self._inner.group_shapes(slide, shape_ids)
+
+    def ungroup_shapes(self, slide: SlideKey, shape_id: str) -> "list[str]":
+        return self._inner.ungroup_shapes(slide, shape_id)
+
+    def set_shape_rotation(
+        self, slide: SlideKey, shape_id: str, degrees: float
+    ) -> RotationEdit:
+        """Turn a shape around its center to ``degrees`` clockwise."""
+        return self._inner.set_shape_rotation(slide, shape_id, degrees)
 
     def remove_shape(self, slide: SlideKey, shape_id: str) -> ShapeEdit:
         return self._inner.remove_shape(slide, shape_id)
@@ -705,6 +808,17 @@ class Presentation:
 
     def delete_paragraph_break(self, story_id: str, index: int) -> TextEdit:
         return self._inner.delete_paragraph_break(story_id, index)
+
+    def set_paragraph_bullet(
+        self, story_id: str, start: int, end: int, bullet: "dict[str, Any] | None",
+    ) -> TextEdit:
+        """Number or bullet the paragraphs a range touches.
+
+        ``bullet`` is ``{"type": "autoNumber", "scheme": "arabicPeriod"}``,
+        ``{"type": "character", "value": "•"}`` or ``{"type": "none"}``. ``None``
+        restores the inherited bullet.
+        """
+        return self._inner.set_paragraph_bullet(story_id, start, end, json.dumps(bullet))
 
     def set_paragraph_alignment(
         self, story_id: str, start: int, end: int, alignment: "str | None",
@@ -910,7 +1024,7 @@ class Presentation:
         max_blocks: int = 10_000,
         max_bytes: int = 8_388_608,
     ) -> PptxStructuredResult:
-        """Structured slide content with the version it was read at; nothing changes.
+        """Structured slide content and its version. ``max_bytes`` counts compact JSON bytes.
 
         Returns ``{"ok": True, "version", "content"}``, or ``{"ok": False, "version",
         "failure"}`` when the limits are unusable. Anchors belong to that version.
@@ -938,9 +1052,14 @@ class Presentation:
         include_comments: bool = False,
         include_formatting: bool = True,
         max_blocks: int = 10_000,
-        max_bytes: int = 8_388_608,
+        max_bytes: int | None = None,
+        block_markers: bool = True,
     ) -> PptxMarkdownResult:
-        """``export_structured`` rendered as Markdown with anchor markers, from the same read."""
+        """Export the committed deck as Markdown with versioned anchors.
+
+        ``max_bytes`` counts UTF-8 bytes of Markdown text, including markers. The default is 8 MiB.
+        Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
+        """
         return json.loads(
             self._inner.export_markdown_json(
                 _export_options(
@@ -951,7 +1070,8 @@ class Presentation:
                     include_formatting,
                     max_blocks,
                     max_bytes,
-                )
+                ),
+                _request_json({"blockMarkers": block_markers}),
             )
         )
 
@@ -971,6 +1091,24 @@ class Presentation:
                    background: str = "slide", max_shadow_pixels: "int | None" = None) -> Png:
         return self._inner.render_png(
             target, scale=scale, background=background, max_shadow_pixels=max_shadow_pixels
+        )
+
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = None,
+        include_hidden: bool = False,
+        title: str | None = None,
+        author: str | None = None,
+        max_bytes: int | None = None,
+    ) -> PdfExport:
+        """Export slides in deck order. Zero-based indexes count hidden slides."""
+        return self._inner.export_pdf(
+            slides=slides,
+            include_hidden=include_hidden,
+            title=title,
+            author=author,
+            max_bytes=max_bytes,
         )
 
     def save(self) -> bytes:
@@ -1082,23 +1220,37 @@ def export_pptx_markdown(
     data: "bytes | bytearray | memoryview",
     *,
     options: "PptxExportOptions | None" = None,
+    block_markers: bool = True,
 ) -> PptxMarkdownContent:
-    """``export_pptx_structured`` rendered as Markdown with anchor markers."""
-    return _content(_export_pptx_markdown_json(_as_bytes(data), _request_json(options or {})))
+    """Export PPTX bytes as Markdown. ``maxBytes`` counts UTF-8 bytes of Markdown text.
+
+    Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
+    """
+    return _content(
+        _export_pptx_markdown_json(
+            _as_bytes(data),
+            _request_json(options or {}),
+            _request_json({"blockMarkers": block_markers}),
+        )
+    )
 
 
 def render_pptx_markdown(
-    content: "PptxStructuredContent | Mapping[str, Any]", *, max_bytes: int = 8_388_608
+    content: "PptxStructuredContent | Mapping[str, Any]",
+    *,
+    max_bytes: int = 8_388_608,
+    block_markers: bool = True,
 ) -> PptxMarkdownContent:
-    """Render structured content (schema version 1) as Markdown.
+    """Render structured content as Markdown. ``max_bytes`` counts UTF-8 bytes of Markdown text.
 
+    Set ``block_markers=False`` to omit numbered comments and leave ``anchors`` empty.
     Raises ``ExportError`` for a refused limit or content that contradicts itself, and
     ``ValueError`` for content that is not schema version 1.
     """
     return _content(
         _render_pptx_markdown_json(
             json.dumps(dict(content), allow_nan=False),
-            _request_json({"maxBytes": max_bytes}),
+            _request_json({"maxBytes": max_bytes, "blockMarkers": block_markers}),
         )
     )
 
@@ -1119,7 +1271,7 @@ def _export_options(
     include_comments: bool,
     include_formatting: bool,
     max_blocks: int,
-    max_bytes: int,
+    max_bytes: int | None,
 ) -> str:
     return _request_json(
         {
@@ -1129,7 +1281,7 @@ def _export_options(
             "includeComments": include_comments,
             "includeFormatting": include_formatting,
             "maxBlocks": max_blocks,
-            "maxBytes": max_bytes,
+            **({"maxBytes": max_bytes} if max_bytes is not None else {}),
         }
     )
 

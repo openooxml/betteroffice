@@ -335,6 +335,26 @@ pub struct ChartRegion {
     /// whether the anchor can be resized. A two-cell anchor writes both
     /// corners back, so it can; a one-cell extent never is.
     pub resizable: bool,
+    /// Where the chart lies among the frame's charts and pictures, the topmost
+    /// highest; only in a frame with [`PictureRegion`]s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+}
+
+/// An image on the sheet that an edit can name, placed like a [`ChartRegion`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureRegion {
+    pub id: String,
+    /// The alternative text, empty when there is none.
+    pub label: String,
+    pub rect: Rect,
+    /// `rect` intersected with the pane band it paints in: the hit area.
+    pub clip: Rect,
+    pub movable: bool,
+    pub resizable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
 }
 
 /// former name of [`ChartRegion`], when it carried the label alone.
@@ -352,6 +372,8 @@ pub struct DisplayList {
     pub hyperlinks: Vec<HyperlinkRegion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub charts: Vec<ChartRegion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<PictureRegion>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
 }
@@ -568,6 +590,16 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 clip: scale_rect(chart.clip, factor),
                 movable: chart.movable,
                 resizable: chart.resizable,
+                order: chart.order,
+            })
+            .collect(),
+        pictures: dl
+            .pictures
+            .into_iter()
+            .map(|picture| PictureRegion {
+                rect: scale_rect(picture.rect, factor),
+                clip: scale_rect(picture.clip, factor),
+                ..picture
             })
             .collect(),
     }
@@ -771,7 +803,9 @@ mod tests {
                 },
                 movable: true,
                 resizable: true,
+                order: None,
             }],
+            pictures: Vec::new(),
         }
     }
 

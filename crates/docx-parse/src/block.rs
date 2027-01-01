@@ -12,8 +12,10 @@ use crate::inline::{
 use crate::media::MediaMap;
 use crate::numbering::NumberingMap;
 use crate::paragraph::{
-    DrawingContext, HexIdAllocator, Paragraph, ParagraphContent, parse_paragraph_with_story_context,
+    DrawingContext, HexIdAllocator, Paragraph, ParagraphContent, authored_paragraph_id,
+    paragraph_text_id, parse_paragraph_with_story_context,
 };
+use crate::paragraph_identity::parse_paragraph_id;
 use crate::relationships::RelationshipMap;
 use crate::shape::{RelativeRect, Shape, ShapeTextBody, ShapeTextBodyProperties};
 use crate::smart_art::SmartArtContext;
@@ -188,7 +190,7 @@ pub struct StoryParser<'a, 'limits> {
     pub part: &'a str,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct StoryContext {
     pub in_header_footer: bool,
     pub watermark_claimed_separately: bool,
@@ -382,16 +384,7 @@ impl StoryParser<'_, '_> {
             }
             let paragraphs_before = self.budget.paragraph_count();
             if !typed_block(child) {
-                let raw = if is_block_bookmark(parent, child) {
-                    Some(crate::inline::RawInlineXml {
-                        node_type: crate::inline::RawInlineXmlType::RawXml,
-                        xml: bookmark_source(child),
-                        source_ordinal: None,
-                    })
-                } else {
-                    crate::inline::raw_foreign_node(child, self.budget)
-                };
-                if let Some(raw) = raw {
+                if let Some(raw) = self.raw_block(parent, child) {
                     extend_open_fields(&mut records, &open_fields, content.len());
                     content.push(BlockContent::RawXml(Arc::new(raw)));
                     weight = weight.saturating_add(
@@ -412,19 +405,7 @@ impl StoryParser<'_, '_> {
             {
                 open.mode = FieldMode::Result;
             }
-            self.budget.charge_block(self.part)?;
-            let mut parsed = match child.local_name() {
-                "p" => self.parse_story_paragraph(child, depth, context)?,
-                "tbl" => BlockContent::Table(Arc::new(self.parse_table(child, depth, context)?)),
-                "sdt" => {
-                    BlockContent::BlockSdt(Arc::new(self.parse_block_sdt(child, depth, context)?))
-                }
-                "oMath" | "oMathPara" => {
-                    self.budget.charge_paragraph(self.part)?;
-                    BlockContent::Paragraph(Arc::new(math_paragraph(child)))
-                }
-                _ => unreachable!(),
-            };
+            let mut parsed = self.parse_typed_block(child, depth, context)?;
 
             remove_external_field_end_runs(&mut parsed, events.external_ends);
             let parsed_index = content.len();
@@ -466,6 +447,72 @@ impl StoryParser<'_, '_> {
 
         attach_recorded_field_blocks(&mut content, records);
         Ok((content, read, budget_stopped))
+    }
+
+    /// Reads the body blocks among `children` for what the whole document takes from them:
+    /// budget charges, warnings and the paragraph IDs it returns. Keeps an empty paragraph where
+    /// they start and, without their content, the paragraphs that end a section.
+    pub(crate) fn skim_blocks(
+        &mut self,
+        children: &[&XmlElement],
+    ) -> Result<(Vec<BlockContent>, Vec<u32>), ParseError> {
+        let mut kept = vec![BlockContent::Paragraph(Arc::new(empty_paragraph()))];
+        let mut para_ids = Vec::new();
+        for child in children.iter().filter(|child| typed_block(child)) {
+            ooxml_opc::progress::tick();
+            if is_plain_paragraph(child) {
+                self.budget.charge_block(self.part)?;
+                self.budget.charge_paragraph(self.part)?;
+                paragraph_text_id(child, self.ids);
+                para_ids.extend(
+                    authored_paragraph_id(child).and_then(|(_, id)| parse_paragraph_id(id)),
+                );
+                continue;
+            }
+            match self.parse_typed_block(child, 0, StoryContext::default())? {
+                BlockContent::Paragraph(paragraph) if paragraph.section_properties.is_some() => {
+                    let mut paragraph = Arc::unwrap_or_clone(paragraph);
+                    paragraph.content.clear();
+                    kept.push(BlockContent::Paragraph(Arc::new(paragraph)));
+                }
+                block => push_paragraph_ids(&block, &mut para_ids),
+            }
+        }
+        Ok((kept, para_ids))
+    }
+
+    fn raw_block(
+        &self,
+        parent: &XmlElement,
+        child: &XmlElement,
+    ) -> Option<crate::inline::RawInlineXml> {
+        if is_block_bookmark(parent, child) {
+            return Some(crate::inline::RawInlineXml {
+                node_type: crate::inline::RawInlineXmlType::RawXml,
+                xml: bookmark_source(child),
+                source_ordinal: None,
+            });
+        }
+        crate::inline::raw_foreign_node(child, self.budget)
+    }
+
+    fn parse_typed_block(
+        &mut self,
+        child: &XmlElement,
+        depth: usize,
+        context: StoryContext,
+    ) -> Result<BlockContent, ParseError> {
+        self.budget.charge_block(self.part)?;
+        Ok(match child.local_name() {
+            "p" => self.parse_story_paragraph(child, depth, context)?,
+            "tbl" => BlockContent::Table(Arc::new(self.parse_table(child, depth, context)?)),
+            "sdt" => BlockContent::BlockSdt(Arc::new(self.parse_block_sdt(child, depth, context)?)),
+            "oMath" | "oMathPara" => {
+                self.budget.charge_paragraph(self.part)?;
+                BlockContent::Paragraph(Arc::new(math_paragraph(child)))
+            }
+            _ => unreachable!(),
+        })
     }
 
     #[inline(never)]
@@ -563,6 +610,13 @@ impl StoryParser<'_, '_> {
         let properties = element.child("w", "trPr");
         let mut formatting = parse_document_table_row_properties(properties);
         let property_changes = parse_table_row_property_changes(properties, formatting.as_ref());
+        if let Some(margins) = crate::table::parse_cell_margins(
+            element
+                .child("w", "tblPrEx")
+                .and_then(|pr| pr.child("w", "tblCellMar")),
+        ) {
+            formatting.get_or_insert_with(Default::default).cell_margins = Some(margins);
+        }
         if let Some(formatting) = formatting
             .as_mut()
             .filter(|value| value.hidden == Some(true))
@@ -584,6 +638,10 @@ impl StoryParser<'_, '_> {
             }),
             property_changes,
             structural_change: parse_table_row_structural_change(properties),
+            structural_deletion: properties
+                .filter(|pr| pr.child("w", "ins").is_some())
+                .and_then(|pr| pr.child("w", "del"))
+                .map(crate::table::parse_change_info),
             formatting,
             cells: Vec::new(),
             leading_bookmarks: None,
@@ -640,11 +698,9 @@ impl StoryParser<'_, '_> {
         if paragraph.content.is_empty() {
             return Ok(());
         }
+        let children = direction_scoped_elements(source);
         let mut run_index = 0usize;
-        for run in direction_scoped_elements(source)
-            .into_iter()
-            .filter(|child| child.local_name() == "r")
-        {
+        for run in children.iter().filter(|child| child.local_name() == "r") {
             let target = runs.get(run_index).copied().flatten().unwrap_or(run_index);
             for child in run.child_elements() {
                 match child.local_name() {
@@ -662,15 +718,7 @@ impl StoryParser<'_, '_> {
                         {
                             continue;
                         }
-                        let branch = child
-                            .child_elements()
-                            .find(|branch| branch.local_name() == "Choice")
-                            .or_else(|| {
-                                child
-                                    .child_elements()
-                                    .find(|branch| branch.local_name() == "Fallback")
-                            });
-                        if let Some(branch) = branch {
+                        if let Some(branch) = drawn_branch(child) {
                             for item in branch.child_elements() {
                                 match item.local_name() {
                                     "drawing" => self.enrich_text_box_drawing(
@@ -691,7 +739,64 @@ impl StoryParser<'_, '_> {
             }
             run_index = run_index.saturating_add(1);
         }
+        self.show_nested_text_boxes(paragraph, &children, depth);
         Ok(())
+    }
+
+    /// A text box in a tracked change or a link stays the XML it was read from. This puts the box to
+    /// show beside it, matching the drawings of the file and of the paragraph in their order.
+    fn show_nested_text_boxes(
+        &mut self,
+        paragraph: &mut Paragraph,
+        children: &[&XmlElement],
+        depth: usize,
+    ) {
+        let mut sources = Vec::new();
+        for child in children {
+            nested_text_boxes(child, &mut sources);
+        }
+        if sources.is_empty() {
+            return;
+        }
+        let sources: Vec<_> = sources
+            .into_iter()
+            .map(|source| (crate::text_box::source_xml(source), source))
+            .collect();
+        let ids = self.ids.clone();
+        let budget = self.budget.clone();
+        self.budget.connector_story = None;
+        let mut next = 0;
+        for (xml, slot) in nested_text_box_slots(paragraph) {
+            let Some(at) = sources[next..].iter().position(|(source, _)| source == xml) else {
+                continue;
+            };
+            *slot = self
+                .shown_text_box(sources[next + at].1, depth)
+                .map(Box::new);
+            next += at + 1;
+        }
+        *self.ids = ids;
+        *self.budget = budget;
+    }
+
+    /// The box `source`, a drawing or its alternate content, shows.
+    fn shown_text_box(&mut self, source: &XmlElement, depth: usize) -> Option<Shape> {
+        match source.local_name() {
+            "drawing" => {
+                let mut shape = crate::text_box::text_box_shape(source, Vec::new())?;
+                let container = find_descendant_by_name(source, "wps:wsp", 0)
+                    .and_then(get_text_box_content_element)?;
+                shape.text_body.as_mut()?.content =
+                    self.parse_text_box_content(container, depth).ok()?;
+                Some(shape)
+            }
+            "pict" => self.vml_text_box(source, depth),
+            "AlternateContent" => drawn_branch(source)?
+                .child_elements()
+                .filter(|item| matches!(item.local_name(), "drawing" | "pict"))
+                .find_map(|item| self.shown_text_box(item, depth)),
+            _ => None,
+        }
     }
 
     fn enrich_text_box_drawing(
@@ -752,12 +857,9 @@ impl StoryParser<'_, '_> {
         pict: &XmlElement,
         depth: usize,
     ) -> Result<(), ParseError> {
-        let Some(mut text_box) = crate::vml::parse_vml_text_box(pict) else {
+        if crate::vml::vml_text_box_content_element(pict).is_none() {
             return Ok(());
-        };
-        let Some(container) = crate::vml::vml_text_box_content_element(pict) else {
-            return Ok(());
-        };
+        }
         let pict_xml = crate::text_box::source_xml(pict);
         let slot = paragraph
             .content
@@ -788,12 +890,16 @@ impl StoryParser<'_, '_> {
         let ids = self.ids.clone();
         let budget = self.budget.clone();
         self.budget.connector_story = None;
-        let content = self.parse_text_box_content(container, depth);
+        *slot = self.vml_text_box(pict, depth).map(Box::new);
         *self.ids = ids;
         *self.budget = budget;
-        let Ok(content) = content else {
-            return Ok(());
-        };
+        Ok(())
+    }
+
+    fn vml_text_box(&mut self, pict: &XmlElement, depth: usize) -> Option<Shape> {
+        let mut text_box = crate::vml::parse_vml_text_box(pict)?;
+        let container = crate::vml::vml_text_box_content_element(pict)?;
+        let content = self.parse_text_box_content(container, depth).ok()?;
         let mut shape = Shape::empty("textBox".to_owned(), text_box.size);
         shape.text_box = Some(true);
         shape.id = text_box.id;
@@ -831,9 +937,78 @@ impl StoryParser<'_, '_> {
             content,
         });
         shape.text_body_properties = body;
-        *slot = Some(Box::new(shape));
-        Ok(())
+        Some(shape)
     }
+}
+
+/// Collects the drawings with a text box in the runs that a tracked change or a link holds.
+fn nested_text_boxes<'a>(element: &'a XmlElement, sources: &mut Vec<&'a XmlElement>) {
+    if !matches!(
+        element.local_name(),
+        "ins" | "del" | "moveFrom" | "moveTo" | "hyperlink"
+    ) {
+        return;
+    }
+    for child in direction_scoped_elements(element) {
+        if child.local_name() == "r" {
+            sources.extend(child.child_elements().filter(|item| {
+                matches!(item.local_name(), "drawing" | "pict" | "AlternateContent")
+                    && find_descendant_by_name(item, "w:txbxContent", 0).is_some()
+            }));
+        } else {
+            nested_text_boxes(child, sources);
+        }
+    }
+}
+
+/// The XML of each drawing with a text box that a tracked change or a link of the paragraph keeps,
+/// and where the box to show goes.
+fn nested_text_box_slots(paragraph: &mut Paragraph) -> Vec<(&str, &mut Option<Box<Shape>>)> {
+    fn collect<'a>(
+        nodes: &'a mut [InlineNode],
+        slots: &mut Vec<(&'a str, &'a mut Option<Box<Shape>>)>,
+    ) {
+        for node in nodes {
+            match node {
+                InlineNode::Run(run) => {
+                    slots.extend(run.content.iter_mut().filter_map(|content| match content {
+                        RunContent::OpaqueDrawing { xml, text_box, .. }
+                            if xml.contains("txbxContent") =>
+                        {
+                            Some((xml.as_str(), text_box))
+                        }
+                        _ => None,
+                    }));
+                }
+                InlineNode::Hyperlink(link) => match &mut link.structured_children {
+                    Some(children) => collect(children, slots),
+                    None => collect(&mut link.children, slots),
+                },
+                InlineNode::Tracked(change) => collect(&mut change.content, slots),
+                _ => {}
+            }
+        }
+    }
+    let mut slots = Vec::new();
+    for content in &mut paragraph.content {
+        match content {
+            ParagraphContent::Tracked(change) => collect(&mut change.content, &mut slots),
+            ParagraphContent::Inline(node @ InlineNode::Hyperlink(_)) => {
+                collect(std::slice::from_mut(node), &mut slots);
+            }
+            _ => {}
+        }
+    }
+    slots
+}
+
+/// The branch of an `mc:AlternateContent` that is read: the choice, else the fallback.
+fn drawn_branch(alternate: &XmlElement) -> Option<&XmlElement> {
+    ["Choice", "Fallback"].into_iter().find_map(|name| {
+        alternate
+            .child_elements()
+            .find(|branch| branch.local_name() == name)
+    })
 }
 
 /// `parent`'s children in document order, descending through `w:customXml`
@@ -984,8 +1159,85 @@ fn visit_direction_scoped_elements<'a>(parent: &'a XmlElement, children: &mut Ve
 }
 
 /// Whether the story dispatcher reads `element` as a typed block.
-fn typed_block(element: &XmlElement) -> bool {
+pub(crate) fn typed_block(element: &XmlElement) -> bool {
     typed_block_name(&element.name)
+}
+
+/// How many of the blocks among these `children` of `body` to parse for its first `limit` ones.
+/// The last of them is a paragraph, for what an export says about a block can name the paragraph
+/// after it. `None` when there are no more blocks, and when blocks in front may depend on them:
+/// an export says up front where raw markup after the last paragraph lies, and a tracked move
+/// makes other changes with the same revision moves too.
+pub(crate) fn leading_blocks(
+    body: &XmlElement,
+    children: &[&XmlElement],
+    limit: usize,
+) -> Option<usize> {
+    let mut blocks = children
+        .iter()
+        .filter(|child| is_story_block(child) || is_block_bookmark(body, child));
+    let paragraph = |child: &&&XmlElement| child.matches_name("w", "p");
+    let last = blocks
+        .clone()
+        .rfind(|child| paragraph(child) || !typed_block(child))?;
+    let before = limit.saturating_sub(1);
+    let rest = blocks
+        .by_ref()
+        .skip(before)
+        .position(|child| paragraph(&child))?;
+    let more = blocks.clone().next().is_some();
+    (paragraph(&last) && more && !blocks.any(|child| holds_move(child)))
+        .then_some(before + rest + 1)
+}
+
+/// Whether `element` holds a tracked move. The path of a drawn shape holds commands of that name.
+fn holds_move(element: &XmlElement) -> bool {
+    let path = element.local_name() == "path";
+    element.child_elements().any(|child| {
+        let moved = matches!(child.local_name(), "moveFrom" | "moveTo");
+        (moved && !path) || holds_move(child)
+    })
+}
+
+/// Whether `element` is a paragraph of plain text runs that ends no section: parsing it raises
+/// nothing and adds nothing but the paragraph.
+fn is_plain_paragraph(element: &XmlElement) -> bool {
+    let named = |element: &XmlElement, names: &[&str]| {
+        names.iter().any(|name| element.matches_name("w", name))
+    };
+    named(element, &["p"])
+        && element.child_elements().all(|child| {
+            if named(child, &["pPr"]) {
+                child.child("w", "sectPr").is_none()
+            } else if named(child, &["r"]) {
+                child
+                    .child_elements()
+                    .all(|item| named(item, &["rPr", "t", "tab", "br", "cr"]))
+            } else {
+                named(child, &["proofErr", "bookmarkStart", "bookmarkEnd"])
+            }
+        })
+}
+
+/// The authored paragraph IDs of `block` and the blocks inside it, repeats included.
+fn push_paragraph_ids(block: &BlockContent, ids: &mut Vec<u32>) {
+    match block {
+        BlockContent::Paragraph(paragraph) => {
+            ids.extend(paragraph.para_id.as_deref().and_then(parse_paragraph_id));
+        }
+        BlockContent::Table(table) => {
+            let cells = table.rows.iter().flat_map(|row| &row.cells);
+            for block in cells.flat_map(|cell| &cell.content) {
+                push_paragraph_ids(block, ids);
+            }
+        }
+        BlockContent::BlockSdt(sdt) => {
+            for block in &sdt.content {
+                push_paragraph_ids(block, ids);
+            }
+        }
+        BlockContent::RawXml(_) => {}
+    }
 }
 
 pub(crate) fn typed_block_name(name: &str) -> bool {
@@ -1266,6 +1518,7 @@ fn math_paragraph(element: &XmlElement) -> Paragraph {
         repeated_para_id: None,
         para_id_attribute: None,
         source_ordinal: None,
+        field_origins: None,
         text_id: None,
         extra_attributes: Vec::new(),
         formatting: None,
@@ -1300,6 +1553,7 @@ fn empty_paragraph() -> Paragraph {
         repeated_para_id: None,
         para_id_attribute: None,
         source_ordinal: None,
+        field_origins: None,
         text_id: None,
         extra_attributes: Vec::new(),
         formatting: None,
@@ -1528,6 +1782,52 @@ mod tests {
     }
 
     #[test]
+    fn row_revisions_round_trip_before_property_changes() {
+        use crate::serializer::{SerializerContext, SerializerDeterminism, serialize_table_row};
+
+        let ins = r#"<w:ins w:id="7" w:author="Alice"/>"#;
+        let del = r#"<w:del w:id="8" w:author="Carol"/>"#;
+        let change = concat!(
+            r#"<w:trPrChange w:id="9" w:author="Bob">"#,
+            "<w:trPr><w:cantSplit/></w:trPr></w:trPrChange>"
+        );
+        let row = |marks: &str| format!("<w:tr><w:trPr>{marks}</w:trPr></w:tr>");
+        let pair = row(&format!("{ins}{del}{change}"));
+        let blocks = parse(&format!(
+            r#"<w:body xmlns:w="w"><w:tbl>{pair}{}{}</w:tbl></w:body>"#,
+            row(ins),
+            row(del)
+        ));
+        let BlockContent::Table(table) = &blocks[0] else {
+            panic!("table")
+        };
+        let mut context = SerializerContext::new(&SerializerDeterminism {
+            seed: "0".repeat(64),
+            now: "2000-01-01T00:00:00.000Z".to_owned(),
+        })
+        .unwrap();
+        let mut serialize = |row: &TableRow| serialize_table_row(row, &mut context).unwrap();
+        let paired = &table.rows[0];
+        let json = serde_json::to_value(paired).unwrap();
+        assert_eq!(json["structuralChange"]["type"], "tableRowInsertion");
+        assert_eq!(json["structuralChange"]["info"]["author"], "Alice");
+        assert_eq!(json["structuralDeletion"]["author"], "Carol");
+        assert_eq!(serialize(paired), pair);
+        for (single, mark) in table.rows[1..].iter().zip([ins, del]) {
+            let json = serde_json::to_value(single).unwrap();
+            assert!(json.get("structuralDeletion").is_none());
+            assert_eq!(serialize(single), row(mark));
+        }
+
+        let mut deleted = table.rows[2].clone();
+        deleted.structural_deletion = Some(paired.structural_change.as_ref().unwrap().info.clone());
+        assert_eq!(serialize(&deleted), row(del));
+        deleted.structural_change = None;
+        deleted.structural_deletion = paired.structural_deletion.clone();
+        assert_eq!(serialize(&deleted), row(del));
+    }
+
+    #[test]
     fn parses_typed_rows_cells_and_nested_tables_through_the_same_dispatcher() {
         let blocks = parse(
             r#"<w:body xmlns:w="w"><w:tbl>
@@ -1602,6 +1902,23 @@ mod tests {
             content[1]["rows"][0]["cells"][0]["content"][0]["type"],
             "paragraph"
         );
+    }
+
+    #[test]
+    fn a_strict_text_box_reads_as_in_every_other_file() {
+        let shape = r#"<wps:wsp><wps:cNvPr id="1"/><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="190500" y="95250"/><a:ext cx="762000" cy="381000"/></a:xfrm></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr lIns="9525" anchor="ctr"/></wps:wsp>"#;
+        let read = |shape: &str| {
+            let blocks = parse(&format!(
+                r#"<w:body xmlns:w="w" xmlns:wp="http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing" xmlns:a="a" xmlns:wps="wps" xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml"><w:p><w:r><w:drawing><wp:inline><wp:extent cx="3810000" cy="1905000"/><wp:docPr id="1"/><a:graphic><a:graphicData>{shape}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:body>"#
+            ));
+            serde_json::to_value(blocks).unwrap()
+        };
+        let strict = shape
+            .replace("w:txbxContent", "wne:txbxContent")
+            .replace("<wps:", "<wp:")
+            .replace("</wps:", "</wp:");
+        assert_eq!(read(&strict), read(shape));
+        assert!(read(&strict).to_string().contains(r#""text":"Boxed""#));
     }
 
     #[test]

@@ -6,6 +6,9 @@
     "failed": "Không thể chỉnh sửa. Hãy tải xuống bản trình bày đã khôi phục.",
     "disabled": "Tính năng này không khả dụng trong chế độ chỉnh sửa này.",
     "recovery": "Tải xuống bản trình bày đã khôi phục",
+    "recoveryFailed": "Không thể tải xuống bản trình bày đã khôi phục. Hãy thử lại.",
+    "recoveryIncomplete": "Những thay đổi gần nhất của bạn có thể bị thiếu.",
+    "recoveryOlder": "Không thể khôi phục các thay đổi mới nhất. Bạn có thể tải xuống bản trình bày như lúc {time}.",
     "image": "Đang chuẩn bị hình ảnh"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "Đã chọn {name}",
     "editingText": "Đang chỉnh sửa {name}"
   },
+  "connection": {
+    "ended": "Đã mất kết nối.",
+    "notShared": "Những người khác sẽ không thấy nội dung bạn nhập lúc này.",
+    "saveCopy": "Hãy lưu một bản sao trước.",
+    "connectAgain": "Kết nối lại"
+  },
   "editor": {
     "appLabel": "Trình chỉnh sửa trang chiếu",
     "opening": "Đang mở bản trình bày…",
@@ -125,6 +134,8 @@
     "stoppedErrorDescription": "Không thể chỉnh sửa. Hãy tải xuống bản trình bày đã khôi phục để giữ thay đổi của bạn.",
     "loadError": "Trình chỉnh sửa không thể tải",
     "loadErrorDescription": "Kiểm tra kết nối, rồi tải lại trang.",
+    "browserTooOld": "Trình duyệt này quá cũ để dùng trình chỉnh sửa.",
+    "failedToSave": "Không thể lưu bản trình bày. Các thay đổi của bạn vẫn còn ở đây.",
     "reloadPage": "Tải lại trang",
     "showDetails": "Hiển thị chi tiết",
     "placeholders": {
@@ -183,6 +194,9 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Đã thay đổi bố cục",
     "backgroundChanged": "Đã thay đổi nền",
+    "slideHidden": "Đã ẩn trang chiếu",
+    "slideShown": "Đã hiện trang chiếu",
+    "transitionChanged": "Đã thay đổi chuyển tiếp",
     "rowInserted": "Đã chèn hàng",
     "rowDeleted": "Đã xóa hàng",
     "columnInserted": "Đã chèn cột",

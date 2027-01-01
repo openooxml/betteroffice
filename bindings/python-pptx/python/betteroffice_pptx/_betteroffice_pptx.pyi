@@ -1,4 +1,5 @@
 import os
+from collections.abc import Sequence
 from typing import TypedDict, Any, Callable, Literal, final, overload
 
 class PngTarget(TypedDict):
@@ -160,6 +161,8 @@ class Shape:
     @property
     def media_path(self) -> str | None: ...
     @property
+    def text_anchor(self) -> Literal['t', 'ctr', 'b'] | None: ...
+    @property
     def autofit(self) -> Literal['normal', 'none'] | None: ...
     @property
     def text_insets(self) -> dict[str, int] | None: ...
@@ -222,6 +225,40 @@ class Png:
     def write(self, path: str | os.PathLike[str]) -> None: ...
     def __len__(self) -> int:
         """Byte count."""
+
+@final
+class PdfWarning:
+    @property
+    def page(self) -> int | None: ...
+    @property
+    def kind(self) -> Literal[
+        "text_shadow_dropped",
+        "effect_dropped",
+        "picture_rasterized",
+        "image_undecodable",
+        "font_substituted",
+        "font_collection_index_ignored",
+        "font_variation_ignored",
+        "font_embedded_whole",
+        "link_scheme_rejected",
+        "destination_missing",
+        "vertical_text_unsupported",
+        "op_unsupported",
+        "text_unmapped",
+        "visibility_unknown",
+        "other",
+    ]: ...
+    @property
+    def name(self) -> str | None: ...
+
+@final
+class PdfExport:
+    @property
+    def bytes(self) -> bytes: ...
+    @property
+    def warnings(self) -> list[PdfWarning]: ...
+    def write(self, path: str | os.PathLike[str]) -> None: ...
+    def __len__(self) -> int: ...
 
 @final
 class DisplayList:
@@ -301,6 +338,17 @@ class AdjustEdit:
     def after(self) -> dict[str, float]: ...
 
 @final
+class RotationEdit:
+    @property
+    def slide_id(self) -> str: ...
+    @property
+    def shape_id(self) -> str: ...
+    @property
+    def before(self) -> float: ...
+    @property
+    def after(self) -> float: ...
+
+@final
 class Comment:
     @property
     def id(self) -> str: ...
@@ -356,7 +404,10 @@ class Presentation:
     def resolve_caret_anchor(self, anchor: CaretAnchor) -> int | None: ...
     def media_bytes(self, asset_id: str) -> bytes: ...
     def duplicate_slide(self, slide: int | str, index: int) -> SlideEdit: ...
+    def set_slide_size(self, width: int, height: int) -> bool: ...
+    def set_slide_transition_json(self, slides: list[int | str], transition: str) -> dict[str, Any]: ...
     def set_slide_notes(self, slide: int | str, text: str) -> None: ...
+    def set_slide_hidden(self, slide: int | str, hidden: bool) -> bool: ...
     def set_slide_layout(
         self, slide: int | str, layout: str, mapping: list[tuple[str, int]] = ...,
     ) -> None: ...
@@ -364,6 +415,12 @@ class Presentation:
     def add_picture(
         self, slide: int | str, data: bytes, *, content_type: str,
         x: int, y: int, width: int, height: int, name: str | None = None,
+    ) -> ShapeEdit: ...
+    def set_paragraph_bullet(self, story_id: str, start: int, end: int, bullet: str) -> TextEdit: ...
+    def add_table(
+        self, slide: int | str, rows: int, columns: int, *,
+        x: int, y: int, width: int, height: int,
+        cells: list[list[str]] = ..., name: str | None = None,
     ) -> ShapeEdit: ...
     def set_paragraph_alignment(
         self, story_id: str, start: int, end: int, alignment: str | None,
@@ -418,7 +475,7 @@ class Presentation:
     def validate_edits_json(self, request: str) -> str: ...
     def apply_edits_json(self, request: str) -> str: ...
     def export_structured_json(self, options: str) -> str: ...
-    def export_markdown_json(self, options: str) -> str: ...
+    def export_markdown_json(self, options: str, markdown_options: str = ...) -> str: ...
     def render_proposal(self, id: str, slide: int | str) -> DisplayList: ...
     def layout_proposal_diff_slide(
         self, id: str, slide: int | str,
@@ -496,6 +553,7 @@ class Presentation:
         baseline_pct: float | None = ...,
         kern_pt: float | None = ...,
         caps: Literal['none', 'small', 'all'] | None = ...,
+        text_anchor: Literal['t', 'ctr', 'b'] | None = ...,
         autofit: Literal['normal', 'none'] | None = ...,
         text_insets: dict[str, Any] | None = ...,
     ) -> ShapeEdit: ...
@@ -510,6 +568,19 @@ class Presentation:
         height: int,
         fill: str | None = ...,
         name: str | None = ...,
+        text: str | None = ...,
+        bold: bool | None = ...,
+        italic: bool | None = ...,
+        font_size: float | None = ...,
+        color: str | None = ...,
+        font_family: str | None = ...,
+        underline: str | None = ...,
+        strike: str | None = ...,
+        spacing_pt: float | None = ...,
+        baseline_pct: float | None = ...,
+        kern_pt: float | None = ...,
+        caps: Literal['none', 'small', 'all'] | None = ...,
+        text_anchor: Literal['t', 'ctr', 'b'] | None = ...,
     ) -> ShapeEdit: ...
     def add_line(
         self,
@@ -526,6 +597,10 @@ class Presentation:
         dash: str | None = ...,
         head_end: dict[str, Any] | None = ...,
         tail_end: dict[str, Any] | None = ...,
+        from_side: Literal['top', 'right', 'bottom', 'left'] | None = ...,
+        to_side: Literal['top', 'right', 'bottom', 'left'] | None = ...,
+        detour: int | None = ...,
+        adjust_values: dict[str, float] | None = ...,
     ) -> ShapeEdit: ...
     def set_shape_fill(
         self, slide: int | str, shape_id: str, color: str | None
@@ -544,6 +619,11 @@ class Presentation:
     def set_shape_adjust(
         self, slide: int | str, shape_id: str, adjustments: dict[str, float]
     ) -> AdjustEdit: ...
+    def group_shapes(self, slide: int | str, shape_ids: list[str]) -> ShapeEdit: ...
+    def ungroup_shapes(self, slide: int | str, shape_id: str) -> list[str]: ...
+    def set_shape_rotation(
+        self, slide: int | str, shape_id: str, degrees: float
+    ) -> RotationEdit: ...
     def remove_shape(self, slide: int | str, shape_id: str) -> ShapeEdit: ...
     def move_shape(
         self, slide: int | str, shape_id: str, x: int, y: int
@@ -639,6 +719,15 @@ class Presentation:
     def render_slide(self, slide: int | str) -> DisplayList: ...
     def render_png(self, target: PngTarget, *, scale: float = ...,
                    background: str = ..., max_shadow_pixels: int | None = ...) -> Png: ...
+    def export_pdf(
+        self,
+        *,
+        slides: Sequence[int] | None = ...,
+        include_hidden: bool = ...,
+        title: str | None = ...,
+        author: str | None = ...,
+        max_bytes: int | None = ...,
+    ) -> PdfExport: ...
     def save(self) -> bytes:
         """Serialize back to PPTX bytes, edits included."""
     def save_path(self, path: str | os.PathLike[str]) -> None:
@@ -661,5 +750,5 @@ class Presentation:
     def __getitem__(self, slide: int | str) -> Slide: ...
 
 def export_pptx_structured_json(data: bytes, options: str) -> str: ...
-def export_pptx_markdown_json(data: bytes, options: str) -> str: ...
+def export_pptx_markdown_json(data: bytes, options: str, markdown_options: str = ...) -> str: ...
 def render_pptx_markdown_json(content: str, options: str) -> str: ...

@@ -17,6 +17,7 @@ const MAX_FONT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_FONT_FACES: usize = 256;
 const MAX_FONT_REGISTRATIONS: usize = 4_096;
 
+#[derive(Clone)]
 struct ApplicationFont {
     family: String,
     bold: bool,
@@ -24,15 +25,33 @@ struct ApplicationFont {
     data: Arc<[u8]>,
 }
 
+impl ApplicationFont {
+    fn register(&self, fonts: &mut RasterFonts) -> Result<()> {
+        fonts
+            .register_shared_font(
+                &self.family,
+                self.bold,
+                self.italic,
+                Arc::clone(&self.data),
+                self.bold,
+                self.italic,
+            )
+            .map_err(Error::Raster)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FontRegistry {
     fonts: RasterFonts,
     application: Vec<ApplicationFont>,
-    source: HashMap<(String, bool, bool), Arc<[u8]>>,
+    source: HashMap<SourceKey, Arc<[u8]>>,
     resolved: HashSet<(String, bool, bool, Vec<String>)>,
     stand_ins: HashMap<RunKey, StandIn>,
     runs: BTreeMap<RunKey, u32>,
 }
+
+/// A loaded font: its family, the family it stands for, which tells the weights apart, and its style.
+type SourceKey = (String, Option<String>, bool, bool);
 
 /// A requested family, its style and the scripts its text needs.
 type RunKey = (String, bool, bool, Vec<String>);
@@ -92,16 +111,7 @@ impl Workbook {
             .iter()
             .chain(std::iter::once(&definition))
         {
-            fonts
-                .register_shared_font(
-                    &font.family,
-                    font.bold,
-                    font.italic,
-                    Arc::clone(&font.data),
-                    font.bold,
-                    font.italic,
-                )
-                .map_err(Error::Raster)?;
+            font.register(&mut fonts)?;
         }
         registry.application.push(definition);
         registry.fonts = fonts;
@@ -125,6 +135,16 @@ impl Workbook {
         policy: FontPolicy,
     ) -> Result<MutexGuard<'_, FontRegistry>> {
         let mut registry = self.fonts.lock().unwrap_or_else(PoisonError::into_inner);
+        self.resolve_frame_fonts(&mut registry, display, policy)?;
+        Ok(registry)
+    }
+
+    pub(crate) fn resolve_frame_fonts(
+        &self,
+        registry: &mut FontRegistry,
+        display: &DisplayList,
+        policy: FontPolicy,
+    ) -> Result<()> {
         registry.runs.clear();
         for command in &display.commands {
             let DrawCmd::Text {
@@ -151,123 +171,159 @@ impl Workbook {
                     continue;
                 }
                 let family = font_family.as_deref().unwrap_or("Calibri");
-                let requested = primary_family(family);
-                let scripts = ooxml_text::paragraph_scripts_with_han_fallback([text], false);
-                let stand_key = (
-                    requested.trim().to_lowercase(),
-                    bold,
-                    italic,
-                    scripts.clone(),
-                );
-                if index > 0 || pieces.is_empty() {
-                    *registry.runs.entry(stand_key.clone()).or_insert(0) += 1;
-                }
-                if policy == FontPolicy::Strict
-                    && registry
-                        .stand_ins
-                        .get(&stand_key)
-                        .is_some_and(|stand_in| stand_in.backstop)
-                {
+                self.resolve_font_run(
+                    registry,
+                    (family, bold, italic, text),
+                    policy,
+                    index > 0 || pieces.is_empty(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_font_run(
+        &self,
+        registry: &mut FontRegistry,
+        (family, bold, italic, text): (&str, bool, bool, &str),
+        policy: FontPolicy,
+        count: bool,
+    ) -> Result<()> {
+        let requested = primary_family(family);
+        let scripts = ooxml_text::paragraph_scripts_with_han_fallback([text], false);
+        let stand_key = (
+            requested.trim().to_lowercase(),
+            bold,
+            italic,
+            scripts.clone(),
+        );
+        if count {
+            *registry.runs.entry(stand_key.clone()).or_insert(0) += 1;
+        }
+        if policy == FontPolicy::Strict
+            && registry
+                .stand_ins
+                .get(&stand_key)
+                .is_some_and(|stand_in| stand_in.backstop)
+        {
+            return Err(Error::FontUnavailable {
+                family: requested.trim().to_owned(),
+            });
+        }
+        let key = (family.trim().to_lowercase(), bold, italic, scripts.clone());
+        if registry.resolved.contains(&key) {
+            return Ok(());
+        }
+        let faces =
+            self.font_manager
+                .resolve(requested, bold, italic, &scripts, LastResortOffice::Word);
+        let supplied = registry.application.iter().any(|font| {
+            font.family.trim().eq_ignore_ascii_case(requested.trim())
+                && font.bold == bold
+                && font.italic == italic
+        });
+        if !supplied {
+            let stand_in = match faces.first() {
+                None if requested.trim().eq_ignore_ascii_case(EMBEDDED_FAMILY) => None,
+                None if policy == FontPolicy::Strict => {
                     return Err(Error::FontUnavailable {
                         family: requested.trim().to_owned(),
                     });
                 }
-                let key = (family.trim().to_lowercase(), bold, italic, scripts.clone());
-                if registry.resolved.contains(&key) {
-                    continue;
+                None => Some((
+                    EMBEDDED_FAMILY.to_owned(),
+                    SubstitutionReason::Fallback,
+                    true,
+                )),
+                Some(face) if face.family.eq_ignore_ascii_case(requested.trim()) => None,
+                Some(face) => {
+                    let metric = resolve_metric_compat_family(requested)
+                        .is_some_and(|family| family.eq_ignore_ascii_case(&face.family));
+                    Some((
+                        face.family.clone(),
+                        if metric {
+                            SubstitutionReason::MetricCompatible
+                        } else {
+                            SubstitutionReason::Fallback
+                        },
+                        false,
+                    ))
                 }
-                let faces = self.font_manager.resolve(
-                    requested,
-                    bold,
-                    italic,
-                    &scripts,
-                    LastResortOffice::Word,
-                );
-                let supplied = registry.application.iter().any(|font| {
-                    font.family.trim().eq_ignore_ascii_case(requested.trim())
-                        && font.bold == bold
-                        && font.italic == italic
-                });
-                if !supplied {
-                    let stand_in = match faces.first() {
-                        None if requested.trim().eq_ignore_ascii_case(EMBEDDED_FAMILY) => None,
-                        None if policy == FontPolicy::Strict => {
-                            return Err(Error::FontUnavailable {
-                                family: requested.trim().to_owned(),
-                            });
-                        }
-                        None => Some((
-                            EMBEDDED_FAMILY.to_owned(),
-                            SubstitutionReason::Fallback,
-                            true,
-                        )),
-                        Some(face) if face.family.eq_ignore_ascii_case(requested.trim()) => None,
-                        Some(face) => {
-                            let metric = resolve_metric_compat_family(requested)
-                                .is_some_and(|family| family.eq_ignore_ascii_case(&face.family));
-                            Some((
-                                face.family.clone(),
-                                if metric {
-                                    SubstitutionReason::MetricCompatible
-                                } else {
-                                    SubstitutionReason::Fallback
-                                },
-                                false,
-                            ))
-                        }
-                    };
-                    if let Some((used, reason, backstop)) = stand_in {
-                        registry
-                            .stand_ins
-                            .entry(stand_key)
-                            .or_insert_with(|| StandIn {
-                                backstop,
-                                requested: requested.trim().to_owned(),
-                                used,
-                                reason,
-                            });
-                    }
-                }
-                for face in faces {
-                    if registry.fonts.registration_count() >= MAX_FONT_REGISTRATIONS {
-                        break;
-                    }
-                    let cache_key = (face.family.clone(), face.bold, face.italic);
-                    let data = if let Some(data) = registry.source.get(&cache_key) {
-                        Arc::clone(data)
-                    } else {
-                        if registry.fonts.face_count() >= MAX_FONT_FACES {
-                            continue;
-                        }
-                        let bytes = face.load()?;
-                        if bytes.len() > MAX_FONT_BYTES {
-                            continue;
-                        }
-                        Arc::from(bytes)
-                    };
-                    if registry
-                        .fonts
-                        .register_shared_font(
-                            family,
-                            bold,
-                            italic,
-                            Arc::clone(&data),
-                            face.bold,
-                            face.italic,
-                        )
-                        .is_ok()
-                    {
-                        let data = registry
-                            .fonts
-                            .shared_font_data(&data)
-                            .expect("registered font");
-                        registry.source.entry(cache_key).or_insert(data);
-                    }
-                }
-                registry.resolved.insert(key);
+            };
+            if let Some((used, reason, backstop)) = stand_in {
+                registry
+                    .stand_ins
+                    .entry(stand_key)
+                    .or_insert_with(|| StandIn {
+                        backstop,
+                        requested: requested.trim().to_owned(),
+                        used,
+                        reason,
+                    });
             }
         }
-        Ok(registry)
+        for face in faces {
+            if registry.fonts.registration_count() >= MAX_FONT_REGISTRATIONS {
+                break;
+            }
+            let cache_key = (
+                face.family.clone(),
+                face.measure_as.clone(),
+                face.bold,
+                face.italic,
+            );
+            let data = if let Some(data) = registry.source.get(&cache_key) {
+                Arc::clone(data)
+            } else {
+                if registry.fonts.face_count() >= MAX_FONT_FACES {
+                    continue;
+                }
+                let bytes = face.load()?;
+                if bytes.len() > MAX_FONT_BYTES {
+                    continue;
+                }
+                Arc::from(bytes)
+            };
+            if registry
+                .fonts
+                .register_shared_font(
+                    family,
+                    bold,
+                    italic,
+                    Arc::clone(&data),
+                    face.bold,
+                    face.italic,
+                )
+                .is_ok()
+            {
+                let data = registry
+                    .fonts
+                    .shared_font_data(&data)
+                    .expect("registered font");
+                registry.source.entry(cache_key).or_insert(data);
+            }
+        }
+        registry.resolved.insert(key);
+        Ok(())
+    }
+
+    #[cfg(feature = "pdf")]
+    pub(crate) fn print_fonts(&self) -> Result<FontRegistry> {
+        let application = self
+            .fonts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .application
+            .clone();
+        let mut fonts = RasterFonts::default();
+        for font in &application {
+            font.register(&mut fonts)?;
+        }
+        Ok(FontRegistry {
+            fonts,
+            application,
+            ..FontRegistry::default()
+        })
     }
 }
 
@@ -384,6 +440,11 @@ pub(crate) fn supplied_report(
 }
 
 impl FontRegistry {
+    #[cfg(feature = "pdf")]
+    pub(crate) fn has_application_fonts(&self) -> bool {
+        !self.application.is_empty()
+    }
+
     pub(crate) fn fonts(&self) -> &RasterFonts {
         &self.fonts
     }
@@ -659,6 +720,34 @@ mod tests {
             fonts.fonts.font_data("Calibri", false, false),
             Some(&regular[..])
         );
+    }
+
+    #[cfg(feature = "fonts-latin")]
+    #[test]
+    fn weights_of_one_family_keep_their_own_fonts() {
+        let workbook = Workbook::open(&fixture()).unwrap();
+        let mut fonts = workbook.fonts.lock().unwrap();
+        let families = [
+            "Segoe UI Semilight",
+            "Segoe UI",
+            "Segoe UI Semibold",
+            "Segoe UI Light",
+        ];
+        for family in families {
+            let run = (family, false, false, "Total");
+            workbook
+                .resolve_font_run(&mut fonts, run, FontPolicy::Fallback, false)
+                .unwrap();
+        }
+        for family in families {
+            let own = BundledFonts::default()
+                .resolve_family(family, false, false)
+                .unwrap()
+                .load()
+                .unwrap();
+            let used = fonts.fonts.font_data(family, false, false);
+            assert!(used == Some(&own[..]), "{family} has another font");
+        }
     }
 
     #[test]

@@ -11,53 +11,122 @@ npm install @betteroffice/docx-react @betteroffice/docx react react-dom
 ```
 
 `react` and `react-dom` (18 or 19) are peer dependencies of every `-react`
-package.
+package. The editors and cores run in Safari 16.4, Chrome or Edge 101, Firefox 125
+or newer.
 
 ## Add a React editor
 
 ```tsx
 import { DocxEditor } from "@betteroffice/docx-react";
-import "@betteroffice/docx-react/styles.css";
-
-<DocxEditor documentBuffer={bytes} onSave={(saved) => upload(saved)} />;
-```
-
-`documentBuffer` accepts an `ArrayBuffer`, `Uint8Array`, `Blob`, or `File`.
-`file` and `fileName` are aliases of `documentBuffer` and `documentName`; when
-both names are set, `documentBuffer` and `documentName` win.
-`DocxEditor` reads asynchronously by default and supports `collaboration`.
-The deprecated `legacySyncApi` prop enables the synchronous API. It stays available
-through 0.x and is planned for removal in 1.0.0. See [Migrating to 0.5](./migrating-to-0-5).
-Without `onSave`, File > Save downloads the edited bytes. Configure
-[fonts](./packages#fonts) before mounting the DOCX editor for consistent text
-measurement and pagination.
-
-The spreadsheet and presentation editors take a `Uint8Array` or an `ArrayBuffer`:
-
-```tsx
 import { XlsxEditor } from "@betteroffice/xlsx-react";
 import { PptxEditor } from "@betteroffice/pptx-react";
+import "@betteroffice/docx-react/styles.css";
 
-<XlsxEditor file={bytes} fileName="report.xlsx" />;
-<PptxEditor file={bytes} fonts={[{ family: "Inter", bytes: fontBytes }]} />;
+<DocxEditor file={file} fileName="report.docx" onSave={(saved) => upload(saved)} onError={(error, info) => report(error, info)} />;
+<XlsxEditor file={file} fileName="report.xlsx" onSave={(saved) => upload(saved)} onError={(error, info) => report(error, info)} />;
+<PptxEditor file={file} fileName="report.pptx" onSave={(saved) => upload(saved)} onError={(error, info) => report(error, info)} />;
 ```
 
-`fonts` is optional: by default `PptxEditor` loads bundled faces for the document families that
-`fonts` does not supply. See [Fonts](/docs/fonts) for `fontSource` and `fontLoading`.
-`onDocumentChange({ version })` fires
-alongside `onChange` after a committed edit; `downloadOnSave` (default: true
-only without `onSave`), `initialZoom`, `loadingIndicator` and `style` match
-`DocxEditor`, and a `collaboration.clientId` is generated when omitted.
-Both default to the worker-owned async editor, whose `onReady` API answers reads
-and exports with promises. The deprecated `legacySyncApi` prop enables the synchronous API.
+Give the editor's container a height. Pass an `ArrayBuffer`, `Uint8Array`, `Blob`, or `File`
+to `file`. Until the user picks a file, `null` works like omitting `file`.
+
+```tsx
+import { useState } from "react";
+import { DocxEditor } from "@betteroffice/docx-react";
+import "@betteroffice/docx-react/styles.css";
+
+export function Editor({ onSave }: { onSave: (bytes: ArrayBuffer) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  return (
+    <>
+      <input type="file" accept=".docx" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+      <div style={{ height: 600 }}>
+        <DocxEditor
+          file={file}
+          fileName={file?.name ?? "report.docx"}
+          onSave={onSave}
+          onError={(error, info) => {
+            if (info?.recoverable) console.warn(error);
+            else console.error(error);
+          }}
+        />
+      </div>
+    </>
+  );
+}
+```
+
+The same file picker works with `XlsxEditor` for `.xlsx` files and `PptxEditor` for `.pptx` files.
+
+- Only `DocxEditor` needs the stylesheet.
+- Word calls `onSave` with an `ArrayBuffer` and an optional second argument (`info`), while Excel and PowerPoint pass a `Uint8Array`.
+- File > Save downloads a copy when `downloadOnSave` is `true`. Word defaults to `true` even with `onSave`. Excel and PowerPoint default to `true` only without `onSave`.
+- In Word, the deprecated `documentBuffer` and `documentName` take precedence over `file` and `fileName`, respectively. They work through 0.x and are planned for removal in 1.0.0.
+
+All three editors call `onError(error, info?)`. When the editor can keep working,
+`info.recoverable` is `true`. After a committed edit, all three call
+`onDocumentChange({ version })`. Excel and PowerPoint also call `onChange`.
+
+All three support `initialZoom`, `loadingIndicator`, `style`, and `collaboration`.
+Excel and PowerPoint generate `collaboration.clientId` if you omit it.
+By default, the editors run in a worker. Reads and exports on the API passed to
+`onReady` return promises. The deprecated `legacySyncApi` prop enables the synchronous API.
 It stays available through 0.x and is planned for removal in 1.0.0.
 See [Migrating to 0.5](./migrating-to-0-5).
+
+A React `ref` and `onReady` give you the editor's functions in all three. Read `ref.current` each
+time you need it. A function you return from `onReady` runs once, when another file opens or the
+editor unmounts.
+
+```tsx
+const editor = useRef<XlsxAsyncEditorApi>(null);
+
+<XlsxEditor ref={editor} file={file} />
+<button onClick={async () => console.log(await editor.current?.version())}>Version</button>
+```
+
+These work the same way in Word, Excel and PowerPoint, and return promises:
+
+| Method | What it does |
+| --- | --- |
+| `flushPendingInput()` | Writes what is being typed. |
+| `version()` | Returns the version of the document, for `expectVersion` in `applyEdits`. |
+| `clearSelection()` | Drops the selection. In Word the caret stays at the end of it that moved last. |
+| `readPositionAtPoint(clientX, clientY)` | Returns the text, cell or shape under the pointer, or `null`. |
+| `proposeChanges(request)` | Adds changes for people to accept or reject. |
+| `readProposals()` | Returns the open proposals with the version they were read at. |
+
+Excel and PowerPoint also offer `renderPng(target, options?)` and `mediaBytes(path)`.
+`collaboration.presence` shows who else is in the document in all three.
+
+All three accept optional fonts such as `fonts={[{ family: "Inter", data: fontBytes }]}`
+or `fonts={[{ family: "Inter", src: "/Inter.ttf" }]}`. By default, `PptxEditor` loads
+bundled faces for families you omit. See [Fonts](/docs/fonts) for `fontSource` and `fontLoading`.
+For consistent text measurement and pagination, [configure fonts](./packages#fonts)
+before mounting `DocxEditor`.
+
+In the default Word editor, Tab and Shift+Tab stay in the document while editing.
+Press Escape, then Tab or Shift+Tab, to move focus out.
+
+Pass `formatLocale="de-DE"` to the async `XlsxEditor` to display and enter numbers like `2.135,00` and dates like `31.12.2026`.
+The BCP-47 tag selects number separators and date conventions independently of the UI language. The default is `en-US`.
+Typed amounts with a unit after the number and numbers grouped with an ordinary space stay text.
+Formula syntax, chart labels, search, find and replace (also the replacement text), proposal previews, clipboard data, API reads and PNG export stay unchanged. They are read and shown with en-US separators and date formats, and a `beforeCellCommit` plugin receives the text as the user typed it.
+
+Pass `formulaLocale="nl"` to type and show formulas in Dutch in the cell editor and formula bar: `=ALS(A1>0,5;"ja";"nee")`. It is separate from `formatLocale`, which sets how numbers and dates in cells are written: a Dutch user usually needs both.
+The workbook, API reads and collaboration keep `=IF(A1>0.5,"ja","nee")`. English formulas such as `=IF(A1>0,1)` are accepted too.
+Conditions in quotes work in Dutch as well: `=AANTAL.ALS(A1:A9;">0,5")`, `"WAAR"`, `">31-7-2023"`. English is read first, except in a workbook saved by a Dutch Excel.
+Structured reference keywords such as `[#Headers]` stay English. A language without translations shows English formulas. `localizeFormula(formula, locale)` and `delocalizeFormula(formula, locale)` from `@betteroffice/xlsx` translate a formula either way after `initWasm`.
+
 The XLSX async API offers `calculationStatus()` and `setCalculationContext(ctx)` to read live status and pin the clock and random seed for later edits. Pass `null` to return to the automatic clock and seed.
 
 After pending input commits, `readConditionalFormats({ sheetId })` returns a sheet's rules and the workbook
 version. An unknown sheet returns `ok: false` and an empty `rules` array. `readDefinedNames(request?)`
 returns a page of defined names. Omit `scope` for all names, pass `null` for workbook names, or pass a
 zero-based sheet index for local names.
+
+`readDataValidations({ sheetId, range? })` returns a sheet's data validation rules, or only those on an A1
+`range`, each with the `ranges` it covers and the `rule` that `addDataValidation` takes.
 
 `readSheetLayout({ sheetId, columns?, rows? })` reads column widths and row heights after pending input
 commits, with the workbook version. `columns` and `rows` are inclusive A1 spans such as `"B:D"`, `"C"`,
@@ -83,7 +152,7 @@ const [state, setState] = useState<AutosaveState>("idle");
 const allowed = enabled && connection.online && !writeLockedElsewhere;
 
 <DocxEditor
-  documentBuffer={bytes}
+  file={bytes}
   onSave={(saved) => upload(saved)}
   autosave={allowed ? { idleMs: 2_000, maxMs: 60_000 } : false}
   onSaveState={(next) => setState(next)}
@@ -159,6 +228,7 @@ import {
   DocxEditor,
   EditorToolbar,
   ToolbarButton,
+  ToolbarCommand,
   ToolbarCommandButton,
   ToolbarCommandSelect,
   ToolbarGroup,
@@ -169,6 +239,7 @@ import {
   toolbar={
     <EditorToolbar>
       <EditorToolbar.Toolbar>
+        <ToolbarCommand id="paste" />
         <ToolbarGroup label="Formatting">
           <ToolbarCommandSelect id="paragraphStyle" />
           <ToolbarCommandButton id="bold" />
@@ -181,6 +252,16 @@ import {
   }
 />;
 ```
+
+The default toolbar starts with the **Paste** button, `<ToolbarCommand id="paste" />`.
+In the worker-based editor, it reads the clipboard like **Paste**
+in the context menu and shows no message if the browser blocks the read.
+When the clipboard has no formatted content, the button reads it twice, so
+Firefox and Safari may ask for permission twice.
+Its menu there also offers **Merge Formatting**: the pasted text takes the font,
+size and colour of the text at the caret and keeps its links and the bold,
+italic, underline and strikethrough that mark a part of it. A paste with a table
+keeps them all.
 
 Omit `toolbar` for the default chrome, pass `null` for none, or render the same
 parts outside the editor inside `<DocxCommandProvider commands={commands}>`, with
@@ -199,6 +280,18 @@ is `input-failed`, `document-replaced`, `target-changed` or `editor-unavailable`
 document and selection they opened with. At narrow widths, groups move into an
 accessible More menu that keeps every built-in choice; wrap other host content
 in `ToolbarOverflow` to give it an entry there.
+
+`insertFootnote` adds a footnote after the selection and puts the caret in the
+empty note; `deleteFootnote` removes the one the caret is in or whose number it
+touches. Only the worker-based editor runs them, outside suggesting mode:
+
+```ts
+await ref.commands.execute("insertFootnote", null);
+await ref.commands.execute("deleteFootnote", null);
+```
+
+Footnotes are numbered in document order, and saving leaves out a note whose
+number was deleted from the text.
 
 ## Host DOCX editor plugins
 
@@ -542,7 +635,9 @@ so one component can draw every card and keep its state while that `id` stays.
 `navigation.scrollToParagraph`
 flushes input, waits briefly for a matching layout, keeps focus unless asked, and
 reports `layout-unavailable` or `unsupported` instead of success when it cannot
-scroll. In a narrow editor, side docks show tabs that open panels as drawers.
+scroll. `block` (`start`, `center` or `nearest`) and `offset`, a top inset in
+CSS pixels, choose where the paragraph's first line goes; `offset` alone means
+`start`. In a narrow editor, side docks show tabs that open panels as drawers.
 
 **Failures.** Each contribution renders behind its own error boundary and with
 a command context restricted to its plugin. A throwing hook, renderer, sidebar
@@ -936,6 +1031,9 @@ chain, and the first refusal leaves the cells unchanged, keeps an in-cell draft
 open and refuses pending work with `host-refused`. A clear or cut asks once per
 cell that holds content, a paste once per cell whose input it changes, with a
 copied formula already moved to that cell; a replaced input is written as given.
+Cells copied in the same workbook bring formats and merged cells: such a paste then
+asks about the other cells of its target too, each with the input it holds, and
+where one is refused or replaced it writes the inputs alone.
 Each is refused as a whole, a refused cut before the clipboard is written, and
 one that would ask about more than 50,000 cells is refused outright. Until every
 plugin that defines either hook has loaded the workbook or failed, these edits
@@ -1143,12 +1241,12 @@ most 64 MiB, searches marking the cut with `truncated`.
 
 ### PPTX structured export
 
-`exportStructured()` returns the committed deck as JSON with the version it was
-read at, and `exportMarkdown()` renders that same read as Markdown; neither
-flushes input or changes anything. The `PptxEditor` editor API has both too, run after pending input.
-`exportPptxStructured(bytes)`,
-`exportPptxMarkdown(bytes)` and `renderPptxMarkdown(content)` do the same
-headless, anchored to the returned snapshot.
+`exportStructured()` and `exportMarkdown(options?, markdownOptions?)` return the
+committed deck as JSON or Markdown with the version read. Neither flushes input
+or changes anything. The `PptxEditor` API flushes pending input before calling
+either method. `exportPptxStructured(bytes)`,
+`exportPptxMarkdown(bytes, options?, markdownOptions?)` and
+`renderPptxMarkdown(content)` do the same headless, anchored to the returned snapshot.
 
 ```ts
 import { exportPptxMarkdown } from "@betteroffice/pptx";
@@ -1164,14 +1262,24 @@ Slides follow deck order and shapes the current shape tree, depth first; this
 is the authored order, not one inferred from geometry. Paragraphs carry levels,
 resolved list markers, runs with marks, links, line breaks and cached field
 results; tables keep spans and merges; pictures, media, charts, SmartArt and
-embedded objects become placeholders with their alternative text. Every record
+embedded objects become placeholders with their alternative text. An `equation`
+run holds `latex`, `text` and `display` as in a DOCX export. Every record
 carries an anchor (`range` anchors are batch text targets in `readContent()`
 offsets) and, when read from the file, its source part, SHA-256 and element
-path. Hidden slides and shapes, notes and comments are explicit options, layout
+path. When a symbol font changes what a reader sees in a text or field run,
+Markdown uses `displayText` while offsets and edit guards use the stored `text`.
+Hidden slides and shapes, notes and comments are explicit options, layout
 and master content is not exported, and every omission is a diagnostic.
-`maxBlocks` and `maxBytes` stop the export at a whole record and set
-`truncated`. Markdown marks each
-block with `<!-- pptx-export:N -->`, mapped back to its source in `anchors`.
+`maxBytes` counts UTF-8 bytes of compact JSON for structured exports and of
+Markdown text for Markdown exports. When `maxBlocks` or `maxBytes` cuts an
+export short, `truncated` is true. In Markdown, a table that does not fit ends
+after its last complete row. If fewer than two rows fit, the table is left out.
+Each `<!-- pptx-export:N -->` marker maps a block back to its source in `anchors`.
+Markers are on by default. Pass `{ blockMarkers: false }` as the optional last
+argument to `exportMarkdown`, `exportPptxMarkdown` or
+`renderPptxMarkdown(content, markdownOptions)` to omit numbered comments and
+return empty `anchors`. The smaller supplied `maxBytes` applies, defaulting to
+8 MiB.
 
 ## Edit XLSX in version-checked batches
 
@@ -1209,7 +1317,7 @@ if (!result.ok) console.warn(result.failure.code);
 ```
 
 Cell steps are `setCellInputs`, `setCellValues`, `setFormulas`, `setNumberFormat`,
-`patchStyle`, `applyFormat`, `fillRange`, `moveRange` and `replaceText`. Inputs are
+`patchStyle`, `applyFormat`, `fillRange`, `copyRange`, `moveRange` and `replaceText`. Inputs are
 parsed against each cell's current number format, and formulas are stored as formulas regardless of format.
 `setCellInputs` and `setFormulas` accept an optional `copyFrom` cell address
 (`sheetId`, `row`, `col` and `a1`) for the matrix's top-left entry.
@@ -1226,12 +1334,21 @@ source cells untouched. A fill reads its source as it existed before any step in
 the request. Like the synchronous `fillRange`,
 the edit step refuses fills that intersect merged cells, tables or array formulas
 with `unsupported`.
+`copyRange` copies a `source` range to `target`, on the same sheet or another: values,
+formulas with their relative references shifted, formats, and each merged cell that lies
+wholly in the source. A target that is larger holds the source a whole number of times.
+In a shared workbook one copy merges or splits at most 256 ranges, on a sheet that has at
+most 1,024 such changes with them; more return `limit-exceeded`.
+`expect: { sourceInputs }` applies the copy only while the source still shows those inputs,
+one text per source cell as a user would type it; otherwise the step returns
+`content-mismatch`. It requires `history: "separate"` (the default).
 `moveRange` must be the only step in its request and requires `history: "separate"` (the default).
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
 exactly. Guards compare a cell's value, formula or display text before the
-batch, and steps may combine content with formatting on the same cells but not
-write one property twice. `findText` searches display text, ignoring case unless `matchCase` is set,
+batch. A `displayText` guard accepts the formatted text or the structured export's
+display text. Steps may combine content with formatting on the same cells but not
+write one property twice. `findText` searches the formatted text, ignoring case unless `matchCase` is set,
 and skips hidden sheets when neither `sheetIds` nor `range` is given. Volatile functions see only `calculation.nowSerial`. Versions
 and sheet ids belong to one session. Content writes, `patchStyle`
 and `setNumberFormat` refuse merged-cell followers and array-formula cells.
@@ -1250,8 +1367,9 @@ live workbook, history and proposal unchanged; an unknown ID throws.
 
 ### XLSX layout edits
 
-Layout steps use the same version and history rules, report the changed sheet and
-return an empty `changedCells` list. All take a `target`. An `expect` guard
+Layout steps use the same version and history rules and report the changed sheet.
+Layout steps and `copyRange` return an empty `changedCells` list, except for the
+header cells `addTable` rewrites. All layout steps take a `target`. An `expect` guard
 returns `invalid-step`. A stale version, missing sheet, read-only editor, two steps
 writing the same layout property, or an engine limit can also refuse the batch.
 Dimension and visibility edits to the same row or column conflict. Merges and
@@ -1265,6 +1383,7 @@ unmerges also conflict with content edits to the same cells.
 - `mergeCells` merges the target, or merges each row separately with `across: true`. A merge needs at least two cells. A partial overlap with an existing merge or any overlap with a table returns `invalid-step`. Protected sheets return `locked-target`.
 - `unmergeCells` removes every merge fully contained in the target. A partial overlap returns `invalid-step`. Protected sheets return `locked-target`.
 - `setAutoFilter` sets the filter to the target range with `enabled: true`. Pass `false` and any valid range on the sheet to remove it. A range that overlaps a table or cannot preserve the current filter settings returns `invalid-step`. Protected sheets require permission to use AutoFilter.
+- `addTable` makes a table named `name` of the target range, header and totals rows included. `headerRow` defaults to `true`, `totalsRow` to `false` and `style` to `TableStyleMedium2`; pass `null` for no style. Header cells name the columns and become unique text. Cell edits in the same request are applied first. An invalid name or style, or a range that overlaps a table, merge, filter or multi-cell array formula, returns `invalid-step`. Protected sheets return `locked-target`.
 
 Missing sheet permissions return `locked-target`. Layout edits the workbook
 cannot represent, including unsupported changes in collaboration, return
@@ -1286,10 +1405,12 @@ support appending sheets.
 
 Sheet names must be nonblank, at most 31 UTF-16 code units, and unique regardless of case. They cannot contain `:\\/?*[]`, start or end with an apostrophe, or be `History` in any casing.
 
-### XLSX conditional format and defined name edits
+### XLSX conditional format, data validation and defined name edits
 
 - `addConditionalFormat` adds a rule to `target`. Pass `rule` with `type`, `formulas`, `format` and an `operator` for `cellIs` rules. The committed receipt includes `ruleId`.
 - `removeConditionalFormat` removes an editable rule by `sheetId` and `ruleId`.
+- `addDataValidation` puts `rule` on `target`; a rule already on some of those cells keeps the others. `rule.type` is `list`, `whole`, `decimal`, `date`, `time`, `textLength`, `custom` or `any`. A list takes `values` (at most 255 characters together) or a range in `formula1`; the comparing types take an `operator` and `formula1`, plus `formula2` for `between` and `notBetween`. Set `promptTitle` and `prompt`, or `errorStyle`, `errorTitle` and `error`, for the messages.
+- `removeDataValidation` leaves the cells of `target` without a rule. Both data validation edits are for workbooks outside a collaborative session and are refused in one; there a workbook reads and keeps its rules.
 - `setDefinedName` creates or updates `name` with `refersTo` and optional `hidden`. Pass a sheet ID as `scope`, or omit it or pass `null` for workbook scope.
 - `deleteDefinedName` removes `name` at the given `scope`. An absent name succeeds with `changed: false`.
 
@@ -1297,14 +1418,14 @@ A request can include one conditional-format step per sheet alongside cell and
 layout steps. Two conditional-format steps on the same sheet return
 `overlapping-steps`. A structure or defined-name edit must be the sole step in
 its request. Combining either with any other step returns `invalid-step`.
-Structure, conditional-format and defined-name edits refuse `history: 'none'`.
+Structure, table, conditional-format, data-validation and defined-name edits refuse `history: 'none'`.
 
 ## Export DOCX as structured content
 
 `exportDocxStructured` reads a DOCX into read-only JSON: ordered stories of
 headings, paragraphs, list items, tables and content controls, with the location
 of every block and inline and a diagnostic for everything omitted or not
-represented. `exportDocxMarkdown` renders the same content as Markdown with a
+represented. `exportDocxMarkdown` writes the content as Markdown with a
 marker per block.
 
 ```ts
@@ -1322,16 +1443,33 @@ const { markdown, anchors } = await exportDocxMarkdown(bytes, {
 selects headers, footers, footnotes, endnotes or comments; omitted stories,
 formatting and revision content are listed in `diagnostics`. Ranges use the edit
 batch offsets (UTF-16, one U+FFFC per inline atom) in the view they name.
+Text inlines keep the stored `text` for offsets. When a symbol font changes
+what a reader sees, Markdown uses the inline's `displayText`.
 A list number its format cannot write, such as a Roman numeral past 3,999, is
 drawn and exported without a marker, with an `unsupported-numbering` diagnostic.
 Fields export their cached result and are never evaluated; images export alt
-text and relationship metadata, not image data. On a live session,
-`session.exportStructured(options)` and `session.exportMarkdown(options)` return
-the content with the version its anchors belong to, without committing or
-publishing anything, and `session.headings(story)` lists a story's headings
-classified the same way. Exports stop at whole blocks when they reach `maxBlocks` or
-`maxBytes` and report `truncated`. Markdown does not preserve Word pagination or
-layout.
+text and relationship metadata, not image data. An `equation` inline
+holds the equation as `latex` (null when it cannot be read), its letters as
+`text`, and `display` when Word shows it on its own line; Markdown writes the
+LaTeX between `$` signs, or `$$` for a display equation. Only direct Markdown export
+includes the text of text boxes and the state of empty checkbox and drop-down
+fields and empty checkbox controls. `exportDocxMarkdown` leaves out text that
+Word hides. A live session does the same, but prints hidden text once the
+document has been changed. On a live session,
+`session.exportStructured(options)` and
+`session.exportMarkdown(options, markdownOptions?)` return the content with the
+version its anchors belong to, without committing or publishing anything, and
+`session.headings(story)` lists a story's headings classified the same way. Exports stop at whole blocks, or at whole rows of a table,
+when they reach `maxBlocks` or `maxBytes` and report `truncated`; `maxBytes` counts
+the compact JSON of a structured export and the text of a Markdown export. Markdown
+does not preserve Word pagination or layout.
+
+Each `<!-- docx-export:N -->` marker maps a block back to its source in `anchors`.
+Markers are on by default. Pass `{ blockMarkers: false }` as the optional last
+argument to `exportMarkdown`, `exportDocxMarkdown`, `renderDocxMarkdown` or
+`renderDocxMarkdownWithPages` to omit them and return empty `anchors`. A list that
+would run into the one before it then changes its sign: `-` to `*`, `1.` to `1)`.
+The smaller supplied `maxBytes` applies.
 
 ### Page fragments
 
@@ -1435,17 +1573,26 @@ sheet or `null`. `exportXlsxStructured`, `exportXlsxMarkdown` and
 Cells carry a typed value, the formula without `=`, the engine's display text,
 the number format and merge membership; formula results are stored values
 marked `unverified`, `missing` (the file stored none and nothing has calculated
-since), `uncertain`, `cycle` or `limited`. Sheets also list merges,
+since), `uncertain`, `cycle` or `limited`. For text in a symbol font,
+`displayText` gives the characters a reader sees. Sheets also list merges,
 tables, hyperlinks, hidden row and column spans, and drawing objects as
 placeholders; defined names are listed read-only. Comments, rich-text formatting
 runs (the text is exported), sheet features such as conditional formatting, data
 validation and pivot tables, and unreadable charts, which stay placeholders, are
 diagnosed rather than exported. Anchors are sheet index, sheet
 name and A1 in that version or snapshot, not identities that survive structural
-edits. `maxCells` and `maxBytes` stop at a complete record with `truncated`.
+edits. Structured exports stop at a complete record and set `truncated` when
+they reach `maxCells` or `maxBytes`.
+The export's `maxCells` limit on stored cells can also stop Markdown before later sheets.
 Markdown renders one labelled grid per sheet (200 rows, 50 columns and 10,000
 positions by default), escaped HTML tables for merges, and
-`<!-- xlsx-export:N -->` markers whose anchors are returned beside it.
+`<!-- xlsx-export:N -->` markers by default, each mapped to its source in
+`anchors`. Set `blockMarkers: false` in the Markdown options to omit these
+comments and leave `anchors` empty.
+Sheets share the grid positions and the UTF-8 bytes of the returned Markdown,
+keeping whole rows. The smaller `maxBytes` supplied in either options object
+applies, with an 8 MiB default when neither is set.
+A formula with no stored or calculated result appears as inline code in the grid.
 
 ## Fill DOCX content controls
 
@@ -1481,7 +1628,13 @@ and content other than text, tabs and line breaks are refused as data with a
 `ooxmlId` or alias, and `listDocxContentControls(bytes)` and
 `findDocxContentControls` read bytes without a session. Control ids belong to the
 version they were read at and do not survive save and reopen; `ooxmlId` does, and
-tags are the template author's names. Checkbox, dropdown and date controls keep
+tags are the template author's names. A `setCheckbox` step ticks or clears a
+checkbox control (`{ op: "setCheckbox", target, checked: true }`): it sets
+`w14:checked` and swaps the glyph run's text for the control's checked or
+unchecked character and font, and `listContentControls` reports a checkbox's
+value as `{ kind: "checkbox", checked }`. A box inside a content-locked group
+control can be set, as in Word; its own content lock, or any other control's,
+refuses the step. Checkbox, dropdown and date controls keep
 `setContentControlValue`; passing a string to it fills a text control the same
 way. The React editor exposes `listContentControls` and `findContentControls` on
 its ref. Filling needs a session opened from DOCX bytes; rich-text run input is
@@ -1491,9 +1644,9 @@ exists, tag and `ooxmlId` fills refuse with `provenance-unavailable`.
 
 ## Compare DOCX files into tracked changes
 
-`compareDocx` compares the body paragraph text of an original and a revised DOCX
-and returns the original with the differences as tracked insertions and
-deletions, attributed to the author and date you pass. Everything else in the
+`compareDocx` compares body paragraphs, text and supported run formatting in two
+DOCX files and returns the original with tracked changes attributed to the
+author and date you pass. The redline lists the fonts of both files. Everything else in the
 package keeps the original's bytes.
 
 ```ts
@@ -1511,19 +1664,36 @@ if (result.ok) {
 }
 ```
 
-Only text inside body paragraphs whose structure is unchanged is compared.
-Whole-paragraph additions, removals and moves, table and content-control
-changes, formatting or style changes, field, hyperlink and object changes,
-edits in paragraphs holding such content, existing tracked changes, and
-differences outside the body return `{ ok: false, diagnostics }` and never a
-partial redline; `unsupported: "report"` collects every diagnostic instead of
-stopping at the first. `granularity` reports differences by Unicode word
+`changes` lists text edits and whole paragraphs. Each added or removed paragraph
+also has a `paragraph-insertion` or `paragraph-deletion` info diagnostic.
+Moves and most paragraph formatting changes appear as deletions and insertions.
+When paragraphs are added or removed at the end of a group, a change to the
+preceding paragraph's properties has a `formatting-change` info diagnostic.
+The empty span points to the start of the next retained paragraph in the other file.
+At the end of a group of consecutive paragraphs, it points to the end of the last retained paragraph.
+Run formatting changes on shared text appear in `formatting-change` info
+diagnostics, so `changes` can be empty.
+
+Each group of consecutive body paragraphs must keep its last paragraph mark
+and its properties. Its text can change. Whole paragraphs can contain text
+runs, tabs, special hyphens and line breaks. Changes to tables, content controls,
+style definitions, fields, hyperlinks and objects,
+edits in paragraphs holding such content, and existing tracked changes return
+`{ ok: false, diagnostics }` and never a partial redline. Differences outside
+the body also block comparison, with a few exceptions for settings that do
+not appear in the document, such as zoom and some web-page settings, and for
+properties such as title and author when no field, bound control or imported
+content in either file could display one. Differences in word counts, the
+last save date and who last saved the file usually do not block comparison.
+`unsupported: "report"` collects every diagnostic instead of stopping at the first.
+`granularity` reports differences by Unicode word
 (the default) or grapheme cluster, and `limits` can tighten the documented v1
 bounds. The result is reopened and checked against both inputs before it is
 returned: accepting every change gives the revised text and formatting,
 rejecting every change gives the original. Review in BetterOffice is tested;
-Word validation is reported separately. Native Rust and Python comparison is
-not available.
+Word validation is reported separately. In Rust, use
+[`compare_docx`](./rust), which refuses some documents that this function can
+redline. Python does not offer comparison.
 
 ## Operation profiles
 

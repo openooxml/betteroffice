@@ -1,6 +1,6 @@
 // @betteroffice/docx declaration yrs/residentEngineSession.d.ts
 // Regenerate: bun scripts/api-surface.ts --write docx
-import type { YrsReplaceReceipt, YrsSession, YrsStorySegment, YrsStoryRange, YrsLoc, YrsInlineFormatDelta } from './index';
+import type { YrsReplaceReceipt, YrsSession, YrsStorySegment, YrsStoryRange, YrsLoc, YrsCellLoc, YrsInlineFormatDelta, YrsTableLoc, YrsTableReceipt } from './index';
 import type { DocxParagraphIdentitySnapshot } from './paragraphIdentity';
 import type { DocxSidebarReader } from './sidebarReads';
 import type { ProposalGeometryReader, ProposalGeometryRevision } from './proposalGeometry';
@@ -10,10 +10,11 @@ import type { ResidentSaveRecord } from './residentSave';
 import type { Comment } from '../types/content';
 import type { Document, SectionProperties } from '../types/document';
 import type { DocxCommentPatch } from './residentReview';
-import type { DocxSvgMedia } from './residentCommandProtocol';
+import type { DocxRowFormat, DocxRowHeight, DocxSvgMedia } from './residentCommandProtocol';
 import { type ResidentCommentRecoveryState, type ResidentCommentProjection } from './residentCommentProjection';
 import { type ResidentPartGeometry } from './residentParts';
-import type { RetainedFrame } from '../layout/render/frameDelta';
+import { type RetainedFrame } from '../layout/render/frameDelta';
+import type { DrawnPages } from './residentDisplayListQueries';
 import type { DisplayListHitRegion, DisplayListRect } from '../layout/render/displayListQueries';
 import type { ResidentControlTarget, ResidentControlPosition } from './residentControls';
 import { type DocxSectionMargins, type ResidentSectionParagraphs, type ResidentSectionSnapshot } from './residentSections';
@@ -24,7 +25,31 @@ export interface ResidentExactPrefixLayout {
     /** The widest page of the whole document, while only a prefix is laid out. */
     documentWidth?: number;
 }
-export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' | 'applyDeleteProfiled' | 'applyInput' | 'applyInputProfiled' | 'applyRawOps' | 'applyUpdate' | 'applyUpdateChunks' | 'paragraphs' | 'selectionContext' | 'storySegments' | 'cellSelection' | 'setCellSelection' | 'insertRow' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'setCellBorders' | 'setTableProperties' | 'insertTable' | 'insertTableFragment' | 'validateTableFragment' | 'insertImage' | 'insertPageBreak' | 'insertSectionBreak' | 'tablePayload' | 'setHyperlink' | 'setImageGeometryAt' | 'setColumnWidth' | 'setRowHeight' | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'beginUndoCapture' | 'addUndoBoundary' | 'canUndo' | 'canRedo' | 'undo' | 'redo' | 'addComment' | 'setCommentRanges' | 'listComments' | 'acceptChange' | 'rejectChange' | 'beginRegionLayout' | 'buildDisplayListFrame' | 'buildDisplayPagesFrame' | 'releaseDisplayPagesFrame' | 'clearFonts' | 'destroy' | 'encodeSelection' | 'encodeStateAsUpdate' | 'encodeStateAsUpdateChunks' | 'encodeStateVector' | 'findContentControls' | 'listContentControls' | 'layoutDocumentJson' | 'layoutFontRequirementsJson' | 'layoutDocumentWithRegionsRetainedJson' | 'layoutDocumentWithRegionsRetainedMeta' | 'retainedLayoutJson' | 'loadMediaSources' | 'loadNoteSeparators' | 'loadState' | 'setPartialDocument' | 'measureParagraphJson' | 'onUpdate' | 'outlineGlyphJson' | 'registerFont' | 'updateFontOutlines' | 'registerSubstituteFont' | 'residentCaretSnapshot' | 'residentDeletedUnits' | 'resumeRegionLayout' | 'selection' | 'selectionText' | 'resolveComment' | 'searchText' | 'encodeStickyPosition' | 'resolveStickyPosition' | 'setDisplayRetainBuiltPages' | 'setDisplayWindow' | 'setSelection' | 'readStories' | 'listStories' | 'storiesChangedSince' | 'yrsBlocksForStory'> & {
+export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' | 'applyDeleteProfiled' | 'applyInput' | 'applyInputProfiled' | 'applyRawOps' | 'applyUpdate' | 'applyUpdateChunks' | 'paragraphs' | 'selectionContext' | 'storySegments' | 'contentLocked' | 'cellSelection' | 'setCellSelection' | 'insertRow' | 'insertColumn' | 'deleteRow' | 'deleteColumn' | 'deleteTable' | 'mergeCells' | 'splitCell' | 'setCellShading' | 'setCellBorders' | 'setTableProperties' | 'setCellTextFormat' | 'setTableHeaderRows' | 'insertTable' | 'insertTableFragment' | 'validateTableFragment' | 'insertImage' | 'insertPageBreak' | 'insertSectionBreak' | 'tablePayload' | 'setHyperlink' | 'setImageGeometryAt' | 'setColumnWidth' | 'setRowHeight' | 'insertText' | 'insertLineBreak' | 'replaceRange' | 'deleteRange' | 'splitParagraph' | 'toggleMark' | 'formatRange' | 'clearFormatting' | 'setParagraphAttrs' | 'applyParagraphStyle' | 'beginUndoCapture' | 'addUndoBoundary' | 'canUndo' | 'canRedo' | 'undo' | 'redo' | 'addComment' | 'setCommentRanges' | 'listComments' | 'acceptChange' | 'rejectChange' | 'beginRegionLayout' | 'buildDisplayListFrame' | 'buildDisplayPagesFrame' | 'releaseDisplayPagesFrame' | 'clearFonts' | 'destroy' | 'encodeSelection' | 'encodeStateAsUpdate' | 'encodeStateAsUpdateChunks' | 'encodeStateVector' | 'findContentControls' | 'listContentControls' | 'layoutDocumentJson' | 'layoutFontRequirementsJson' | 'layoutDocumentWithRegionsRetainedJson' | 'layoutDocumentWithRegionsRetainedMeta' | 'retainedLayoutJson' | 'loadMediaSources' | 'loadNoteSeparators' | 'loadState' | 'setPartialDocument' | 'measureParagraphJson' | 'onUpdate' | 'outlineGlyphJson' | 'registerFont' | 'updateFontOutlines' | 'registerSubstituteFont' | 'residentCaretSnapshot' | 'residentDeletedUnits' | 'resumeRegionLayout' | 'selection' | 'selectionText' | 'resolveComment' | 'searchText' | 'encodeStickyPosition' | 'resolveStickyPosition' | 'setDisplayRetainBuiltPages' | 'setDisplayWindow' | 'setSelection' | 'readStories' | 'listStories' | 'storiesChangedSince' | 'yrsBlocksForStory'> & {
+    /** Whether the table style keeps the text of a cell from wrapping. The cell's own setting comes first. */
+    styleNoWrap(at: YrsCellLoc): boolean;
+    /** Whether a table formats its first row as a header, by its own look or else that of its style. */
+    tableHasHeaderRow(table: YrsTableLoc): boolean;
+    /** The rows of a table that a bookmark, comment, field or permission with an end in one of them covers beyond that row. */
+    tableRowsSharingRanges(table: YrsTableLoc): number[];
+    /** Puts the rows of a table in `order`, their current indexes in the new order. */
+    reorderTableRows(table: YrsTableLoc, order: readonly number[]): YrsTableReceipt;
+    /**
+     * The heights that paint rows `first` to `last` of a table as high as the tallest of them, each
+     * with the exact height in twips that does the same.
+     * `undefined` while the layout is not of the current document, `null` for a table it does not hold.
+     */
+    equalRowHeights(table: YrsTableLoc, first: number, last: number): [row: number, height: DocxRowHeight, exact: number][] | null | undefined;
+    /** Whether the style of a table keeps a row on one page. The row's own setting comes first. */
+    styleCantSplit(table: YrsTableLoc, first: number, last: number): boolean[];
+    /** The width in twips each column of a table is laid out at. `undefined` and `null` as for `equalRowHeights`. */
+    shownColumnWidths(table: YrsTableLoc): number[] | null | undefined;
+    /** Sets the widths of the first grid columns of a table in one change. */
+    setColumnWidths(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
+    /** Formats rows of a table in one change; an omitted property keeps its value. */
+    setRowFormats(table: YrsTableLoc, formats: readonly DocxRowFormat[]): YrsTableReceipt;
+    /** Internal: the pages the engine drew last, which the worker's queries read. */
+    drawnPages?: DrawnPages;
     /** Moves an inline embed in one transaction. Internal: concurrent moves would duplicate it, so collaboration never reaches it. */
     moveEmbed(at: YrsLoc, to: YrsLoc): YrsReplaceReceipt;
     /**
@@ -37,6 +62,9 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
      */
     typeWithCaretMarks?(range: YrsStoryRange, text: string, delta: YrsInlineFormatDelta): YrsReplaceReceipt | null;
     setUndoInputTime(span: readonly [first: number, last: number] | null): void;
+    /** Grid widths that fit a table to its content: empty when it already is, `null` until the current document is laid out. */
+    fittedColumnWidths(table: YrsTableLoc): number[] | null;
+    fitTableColumns(table: YrsTableLoc, widths: readonly number[]): YrsTableReceipt;
     splitSection(at: YrsLoc, properties: SectionProperties, start: NonNullable<SectionProperties['sectionStart']>): YrsLoc;
     /**
      * Display ranges of the paragraphs, tables and block controls of `root` that `ranges` touch.
@@ -96,7 +124,17 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     repeatControlAt(at: ResidentControlPosition, remove: boolean): boolean;
     setControlValue(at: ResidentControlPosition, value: import('./index').YrsContentControlValue): void;
     partDocument(): Document;
+    /** The header and footer references a section of the opened file takes over from earlier ones, which its mark does not list; empty until margins change. */
+    inheritedReferences(section: string): Pick<SectionProperties, 'headerReferences' | 'footerReferences'>;
+    /** False once margins changed and this section's mark did too: a header or footer added to it now would not reach the saved file. */
+    storesAddedReferences(section: string): boolean;
     setPartDocument(document: Document, removeStories?: string[]): boolean;
+    /** The ids of every footnote in the opened package, the separators included, and of those with a mark of their own; empty until `loadFootnotes` has run. */
+    readonly openedFootnotes: {
+        ids: readonly number[];
+        ownMarks: readonly number[];
+    };
+    loadFootnotes(): Promise<void>;
     partStory(relationshipId: string): string;
     partGeometry(frame: RetainedFrame): ResidentPartGeometry[];
     propertyDocument(): Document;
@@ -130,6 +168,15 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
      * region pass or where no text run holds `position`.
      */
     echoFacesJson?(position: number, alphabet: string, lineStart: number, lineEnd: number): string | undefined;
+    refreshPageNumbers(): {
+        ok: true;
+        changed: number;
+        skipped?: string[];
+    } | {
+        ok: false;
+        reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only';
+    };
+    isInContents(story: string, paragraphId: string): boolean;
     /** @internal */
     proposalEngine: DocxProposalSession & Pick<YrsSession, 'validateEdits'>;
     /** @internal */
@@ -144,6 +191,10 @@ export type ResidentEngineSession = Pick<YrsSession, 'clientId' | 'applyDelete' 
     revisionIdsAt(at: YrsLoc): string[];
     /** @internal */
     paragraphIdentities(): DocxParagraphIdentitySnapshot;
+    /** @internal Marks Word paragraph ids as saved, as a save does. */
+    recordSavedParagraphIds(saved: readonly (readonly [owner: string, paraId: string])[]): void;
+    /** @internal How many steps can be undone, one after the other. */
+    undoSteps(): number;
     /** @internal */
     exportStructuredWithPagesJson(options: DocxPageExportOptions, currentRequest: string): string;
     /** The region layout of only as much of the body as fills `pages` pages. */

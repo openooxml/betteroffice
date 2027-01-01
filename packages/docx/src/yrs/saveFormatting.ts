@@ -50,7 +50,7 @@ function isStyleSourcedNumPr(attrs: ParagraphSaveAttrs): boolean {
   );
 }
 
-function sameValue(left: unknown, right: unknown): boolean {
+export function sameValue(left: unknown, right: unknown): boolean {
   return left === right || JSON.stringify(left) === JSON.stringify(right);
 }
 
@@ -233,17 +233,26 @@ export interface TableSaveAttrs extends Record<string, unknown> {
   _originalResolvedMargins?: TableSaveAttrs['cellMargins'];
   look?: TableFormatting['look'];
   bidi?: boolean;
+  indent?: TableFormatting['indent'];
+  caption?: string;
+  description?: string;
   _originalFormatting?: TableFormatting;
   tblPrChange?: TablePropertyChange[] | null;
 }
 
+/** Table properties that an opened table keeps in the original formatting and an inserted one on itself. */
+const OWN_TABLE_KEYS = ['indent', 'caption', 'description'] as const;
+
 export function tableAttrsToFormatting(attrs: TableSaveAttrs): TableFormatting | undefined {
+  const own: TableFormatting = Object.fromEntries(
+    OWN_TABLE_KEYS.filter((key) => attrs[key] != null).map((key) => [key, attrs[key]])
+  );
   const margins = sameValue(attrs.cellMargins, attrs._originalResolvedMargins)
     ? attrs._originalFormatting?.cellMargins
     : attrs.cellMargins ? measurementMargins(attrs.cellMargins) : undefined;
   if (attrs._originalFormatting) {
     const orig = attrs._originalFormatting;
-    const result = { ...orig };
+    const result = { ...orig, ...own };
     if (attrs.styleId !== (orig.styleId || undefined)) result.styleId = attrs.styleId || undefined;
     if (attrs.justification !== (orig.justification || undefined)) {
       result.justification = attrs.justification || undefined;
@@ -278,7 +287,8 @@ export function tableAttrsToFormatting(attrs: TableSaveAttrs): TableFormatting |
     attrs.floating ||
     margins ||
     attrs.look ||
-    attrs.bidi;
+    attrs.bidi ||
+    Object.keys(own).length > 0;
   if (!hasFormatting) return undefined;
   return {
     styleId: attrs.styleId || undefined,
@@ -295,6 +305,7 @@ export function tableAttrsToFormatting(attrs: TableSaveAttrs): TableFormatting |
     cellMargins: margins,
     look: attrs.look || undefined,
     bidi: attrs.bidi || undefined,
+    ...own,
   };
 }
 
@@ -358,6 +369,7 @@ export interface TableCellSaveAttrs extends Record<string, unknown> {
   textDirection?: TableCellFormatting['textDirection'];
   borders?: TableCellFormatting['borders'];
   margins?: { top?: number; bottom?: number; left?: number; right?: number };
+  noWrap?: boolean;
   _originalFormatting?: TableCellFormatting;
   _originalResolvedFill?: string;
   _originalResolvedBorders?: TableCellSaveAttrs['borders'];
@@ -404,6 +416,7 @@ export function tableCellAttrsToFormatting(
     if (attrs.textDirection !== (orig.textDirection || undefined)) {
       result.textDirection = attrs.textDirection || undefined;
     }
+    if (!!attrs.noWrap !== !!orig.noWrap) result.noWrap = attrs.noWrap || undefined;
     return result;
   }
 
@@ -417,6 +430,7 @@ export function tableCellAttrsToFormatting(
     fill ||
     borders ||
     margins ||
+    attrs.noWrap ||
     attrs.textDirection;
   if (!hasFormatting) return undefined;
   return {
@@ -433,6 +447,7 @@ export function tableCellAttrsToFormatting(
     shading: fill ? { fill: { rgb: fill } } : undefined,
     borders,
     margins,
+    noWrap: attrs.noWrap || undefined,
   };
 }
 

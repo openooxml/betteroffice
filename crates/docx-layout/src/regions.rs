@@ -900,6 +900,7 @@ mod tests {
             footnote_ids: None,
             footnote_reserved_height: None,
             float_bands: Vec::new(),
+            unobstructed_lines: Default::default(),
             opening_fragment_geometry: None,
             footnote_columns: None,
             columns: None,
@@ -1345,8 +1346,9 @@ mod tests {
         let (mut input, mut regions) = sdt_section_input(Some(0));
         for (index, section) in regions.sections.iter_mut().enumerate() {
             section.note_settings.footnote_columns = Some(index as u64 + 2);
+            let grid_type = ["lines", "linesAndChars", "snapToChars"][index];
             section.properties = Some(AuthoredSectionProperties {
-                doc_grid: Some(json!({"type": "lines", "linePitch": 300 + index * 150})),
+                doc_grid: Some(json!({"type": grid_type, "linePitch": 300 + index * 150})),
                 ..AuthoredSectionProperties::default()
             });
             section.page_numbering = Some(PageNumbering {

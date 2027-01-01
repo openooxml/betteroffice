@@ -158,6 +158,35 @@ for (const [index, order] of (['synced', 'concurrent'] as const).entries()) {
 }
 
 for (const [index, order] of (['synced', 'concurrent'] as const).entries()) {
+  test(`paragraph formatting of a table with a missing cell (${order}) reaches the other cells, and refuses for that cell alone`, async () => {
+    const { arm, story, paraId } = await openOn(11_200 + index * 10, order);
+    const rows = arm.engine.tablePayload('body', 0)!.rows as { cells: { story: string }[] }[];
+    const live = rows.flatMap(({ cells }) => cells.map((entry) => entry.story)).filter((entry) => entry !== story);
+    const first = selection(arm.engine.paragraphs(live[0]!)[0]!.paraId, 0, 0, live[0]!);
+    const intents = [
+      ['alignment', 'center', () => command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })],
+      ['pStyle', 'Heading1', () => command(arm, 'applyParagraphStyle', { styleId: 'Heading1' })],
+      ['indentLeft', 720, () => command(arm, 'changeIndent', { direction: 'increase' })],
+    ] as const;
+    for (const caret of [first, selection(paraId, 0, 0, story)]) {
+      for (const [key, value, intent] of intents) {
+        const read = () => live.map((entry) => arm.engine.paragraphs(entry)[0]!.properties[key] ?? null);
+        execute(arm, command(arm, 'select', { selection: caret }));
+        expect(execute(arm, command(arm, 'selectTableCells', { target: 'table' })).status).toBe('noop');
+        expect(execute(arm, intent()).status).toBe('applied');
+        expect(read()).toEqual(live.map(() => value));
+        expect(execute(arm, command(arm, 'undo', {})).status).toBe('applied');
+        expect(read()).toEqual(live.map(() => null));
+      }
+    }
+    expect(execute(arm, command(arm, 'select', { selection: selection(paraId, 0, 0, story) })).status).toBe('noop');
+    const before = stateBytes(arm);
+    expect(execute(arm, intents[0][2]())).toMatchObject({ status: 'refused', reason: 'unsupported' });
+    expect(stateBytes(arm) === before).toBe(true);
+  }, 60_000);
+}
+
+for (const [index, order] of (['synced', 'concurrent'] as const).entries()) {
   test(`${order}: an editor caret placed in the new cell before it went missing reads at the start of its empty paragraph, with toolbar state, and writes nothing`, async () => {
     const base = 11_300 + index * 10;
     const a = await createYrsSession({ clientId: base + 1 });

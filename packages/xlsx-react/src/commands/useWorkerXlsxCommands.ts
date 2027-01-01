@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { normalizeRange, StaleProposalError } from '@betteroffice/xlsx';
+import { normalizeRange, StaleProposalError, WorkbookEditPeerFailedError } from '@betteroffice/xlsx';
 import type { EditResult, MergedRange, SelectionFormatting, WorkbookHandle } from '@betteroffice/xlsx';
 import type { WorkbookEditPeer } from '@betteroffice/xlsx/worker';
 
@@ -16,7 +16,10 @@ import {
   type XlsxSelectionEnvironment,
 } from './evaluate';
 import { XLSX_COMMAND_DESCRIPTORS } from './descriptors';
+import { engineStructuralRefusal, REFUSAL_CAUSE_KEYS } from './refusalCause';
 import { inputRefusal, WorkerInputRefusal, type WorkerInputCoordinator } from './workerInputCoordinator';
+import { SessionFailure } from '../../../../shared/office-session';
+import { isEngineTrap } from '../../../../shared/office-session/trap';
 import { isSheetProtectedError } from './workerInputErrors';
 
 import { sheetEditable, type XlsxEditorBridge } from './useXlsxCommands';
@@ -44,6 +47,9 @@ interface EngineRead {
   canUndo: boolean;
   canRedo: boolean;
 }
+
+/** Images go into the default editor only. */
+const UNSUPPORTED_COMMANDS: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>(['insertImage', 'removeImage']);
 
 const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'zoom',
@@ -161,6 +167,7 @@ export function createWorkerXlsxCommandBinding(
       allowHostProposals: current.allowHostProposals?.(),
       collaborative: current.collaborative(),
       selection,
+      unsupportedCommands: UNSUPPORTED_COMMANDS,
       canUndo: read?.canUndo ?? false,
       canRedo: read?.canRedo ?? false,
       pendingInput: current.coordinator.draft !== null || current.coordinator.committed.length > 0,
@@ -207,11 +214,24 @@ export function createWorkerXlsxCommandBinding(
       if (!result.ok) current.refuse?.({ message: result.failure.message });
       return result;
     };
+    /** An undo or redo the engine will not make is declined. One that changed something, or a failed session, is not. */
+    const declinedStep = (error: unknown, before: string | undefined): boolean => before !== undefined &&
+      error instanceof Error && !isEngineTrap(error) && !(error instanceof SessionFailure) &&
+      !(error instanceof WorkbookEditPeerFailedError) && peer.version() === before;
     const attempt = (work: () => XlsxCommandResult): XlsxCommandResult => {
+      let before: string | undefined;
       try {
+        if (id === 'undo' || id === 'redo') before = peer.version();
         return work();
       } catch (error) {
         if (isSheetProtectedError(error)) return protectedSheet();
+        const declined = engineStructuralRefusal(error, 'applyOps') ??
+          (declinedStep(error, before) ? { cause: 'other' as const } : null);
+        if (declined) {
+          const message = current.translate(REFUSAL_CAUSE_KEYS[declined.cause]);
+          current.refuse?.({ message });
+          return { ok: false, failure: { code: 'edit-unsupported', message } };
+        }
         if (inputRefusal(error)) current.refuse?.({ message: (error as Error).message });
         else current.fail(error);
         return fail('command-failed');

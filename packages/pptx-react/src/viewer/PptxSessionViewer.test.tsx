@@ -131,6 +131,48 @@ describe('session viewer', () => {
     await waitFor(() => expect(notes()).toBeNull());
   });
 
+  it('hides the slide panel and notes, and tracks thumbnails once the panel is shown', async () => {
+    open(session(2).viewer);
+    const ready = mock(() => {});
+    const fonts = [] as const;
+    const ui = (shown: boolean) => <PptxEditor legacySyncApi file={file} fonts={fonts} readOnly experimentalWorkerOpen
+      showSlidePanel={shown} showNotes={shown} onReady={ready} />;
+    const view = render(ui(false));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    expect(view.queryByRole('complementary')).toBeNull();
+    expect(view.queryByTestId('pptx-notes-textarea')).toBeNull();
+    expect(observed).toHaveLength(0);
+
+    view.rerender(ui(true));
+    expect(within(view.getByRole('complementary')).getAllByRole('button')).toHaveLength(2);
+    expect(observed).toHaveLength(2);
+    await waitFor(() => expect((view.getByTestId('pptx-notes-textarea') as HTMLTextAreaElement).value).toBe('Notes 0'));
+  });
+
+  it('drops queued thumbnail requests when the slide panel is hidden', async () => {
+    const { viewer, call } = session();
+    const held = deferred<PresentationFrame>();
+    call.frame.mockImplementation(async (index) => index === 1 ? held.promise : frame(index));
+    open(viewer);
+    const ready = mock(() => {});
+    const fonts = [] as const;
+    const ui = (showSlidePanel: boolean) => <PptxEditor legacySyncApi file={file} fonts={fonts} readOnly experimentalWorkerOpen
+      showSlidePanel={showSlidePanel} onReady={ready} />;
+    const view = render(ui(true));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    await act(async () => visible([0, 1, 2, 3]));
+    await waitFor(() => expect(call.frame.mock.calls.map(([index]) => index)).toEqual([0, 1]));
+
+    view.rerender(ui(false));
+    await act(async () => { held.resolve(frame(1)); await new Promise((done) => setTimeout(done)); });
+    expect(call.frame.mock.calls.map(([index]) => index)).toEqual([0, 1]);
+
+    view.rerender(ui(true));
+    observed = observed.slice(-4);
+    await act(async () => visible([2]));
+    await waitFor(() => expect(call.frame.mock.calls.map(([index]) => index)).toEqual([0, 1, 2]));
+  });
+
   it('opens through the seam, paints active first and requests only visible thumbnails', async () => {
     const { viewer, call } = session();
     const opener = open(viewer);
@@ -406,6 +448,21 @@ describe('session viewer', () => {
     expect(errors).toHaveBeenCalledWith(failure);
     expect(local).not.toHaveBeenCalled();
     expect(init).not.toHaveBeenCalled();
+  });
+
+  it('keeps the legacy error signature when a viewer save can be retried', async () => {
+    open(session().viewer);
+    const failure = new Error('Save request failed');
+    const onError = mock((_error: Error) => {});
+    const requested = mock(async () => true).mockRejectedValueOnce(failure);
+    let api!: PptxWorkerViewerApi;
+    render(<PptxEditor legacySyncApi file={file} fonts={[]} readOnly experimentalWorkerOpen
+      onReady={(value) => { api = value; }} onSave={() => {}} onSaveRequest={requested} onError={onError} />);
+    await waitFor(() => expect(api).toBeDefined());
+    await act(async () => { expect(await api.commands.execute('save', null)).toMatchObject({ ok: false }); });
+    expect(onError.mock.calls[0]).toHaveLength(1);
+    expect(onError.mock.calls[0][0]).toBe(failure);
+    await act(async () => { expect(await api.commands.execute('save', null)).toMatchObject({ ok: true }); });
   });
 
   it('binds host save and zoom while disabling edits and exports', async () => {

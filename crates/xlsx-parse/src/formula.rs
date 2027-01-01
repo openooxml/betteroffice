@@ -162,6 +162,49 @@ fn translate(source: &str, rows: i64, cols: i64, limit: usize) -> Result<String,
     Ok(output)
 }
 
+/// Whether two formulas differ at most in what they refer to, as a row or column
+/// edit or a rename leaves them.
+pub(crate) fn same_apart_from_references(left: &str, right: &str) -> bool {
+    left == right || parts(left).eq(parts(right))
+}
+
+/// The parts of a formula in order without the space between them, `None` for a
+/// reference or a name.
+fn parts(source: &str) -> impl Iterator<Item = Option<&str>> {
+    const LOST: &str = "#REF!";
+    let mut index = 0;
+    std::iter::from_fn(move || {
+        index = source.len() - source[index..].trim_start().len();
+        let start = index;
+        let character = source[start..].chars().next()?;
+        if source[start..].starts_with(LOST) {
+            index += LOST.len();
+            return Some(None);
+        }
+        if character == '"' {
+            index = skip_quoted(source, start, b'"');
+            return Some(Some(&source[start..index]));
+        }
+        if separator(character) {
+            index += character.len_utf8();
+            return Some(Some(&source[start..index]));
+        }
+        index = operand_end(source, start);
+        let operand = &source[start..index];
+        if source[index..].trim_start().starts_with('(') {
+            return Some(operand.rsplit(':').next().map(str::trim_start));
+        }
+        if operand.ends_with('!') && source[index..].starts_with(LOST) {
+            index += LOST.len();
+        }
+        let literal = !operand.contains(':')
+            && (operand.starts_with(|first: char| first.is_ascii_digit() || first == '.')
+                || operand.eq_ignore_ascii_case("TRUE")
+                || operand.eq_ignore_ascii_case("FALSE"));
+        Some(literal.then_some(operand))
+    })
+}
+
 fn separator(character: char) -> bool {
     character.is_whitespace()
         || matches!(
@@ -576,6 +619,38 @@ mod tests {
             "#REF!+$A$1+A$1+$A1"
         );
         assert_eq!(translate_formula("XFD1048576", from, to).unwrap(), "#REF!");
+    }
+
+    #[test]
+    fn formulas_compare_apart_from_what_they_refer_to() {
+        for (left, right) in [
+            ("SEQUENCE(H1)", "SEQUENCE(H1)"),
+            ("SUM(A1:B2)*2", "SUM(A3:B4)*2"),
+            ("SUM('Old name'!A1,\"A1\")", "SUM(New!$A$3,\"A1\")"),
+            ("Sheet1!A1+Rate", "Sheet1!#REF!+#REF!"),
+            ("SUM(A1:INDEX(B1:B9,2))", "SUM(A2:INDEX(B2:B10,2))"),
+            ("SORT(T[Old])#", "SORT(T[New])#"),
+            ("IF( A1 > 2, \"a b\",\n3 )", "IF(A2>2,\"a b\",3)"),
+            ("SUM(A1 : INDEX (B1:B9, 2))", "SUM(A2:INDEX(B2:B10,2))"),
+        ] {
+            assert!(same_apart_from_references(left, right), "{left} {right}");
+        }
+        for (left, right) in [
+            ("SEQUENCE(H1)", "SORT(H1)"),
+            ("SEQUENCE(H1)", "SEQUENCE(H1,2)"),
+            ("SEQUENCE(H1)", "SEQUENCE(3)"),
+            ("A1*2", "A1*3"),
+            ("A1*{1;2}", "A1*{1;3}"),
+            ("A1&\"a\"", "A1&\"b\""),
+            ("A1&\"a b\"", "A1&\"ab\""),
+            ("SUM(A1:B9 B2:C3)", "SUM(A1:B9,B2:C3)"),
+            ("SUM(A1:B9 B2:C3)", "SUM(A1:C9)"),
+            ("IF(A1,TRUE)", "IF(A1,FALSE)"),
+            ("A1+B1", "A1-B1"),
+            ("A1", ""),
+        ] {
+            assert!(!same_apart_from_references(left, right), "{left} {right}");
+        }
     }
 
     #[test]

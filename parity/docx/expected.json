@@ -6345,24 +6345,6 @@
           {
             "anchor": {
               "end": {
-                "offset": 19,
-                "paraId": "00000015"
-              },
-              "kind": "range",
-              "start": {
-                "offset": 18,
-                "paraId": "00000015"
-              },
-              "story": "body",
-              "view": "accepted"
-            },
-            "code": "unsupported-content",
-            "message": "An inline m:oMath is not represented in the export.",
-            "severity": "warning"
-          },
-          {
-            "anchor": {
-              "end": {
                 "offset": 35,
                 "paraId": "00000015"
               },
@@ -8495,7 +8477,6 @@
                       "text": ", equation "
                     },
                     {
-                      "altText": "x=1",
                       "anchor": {
                         "end": {
                           "offset": 19,
@@ -8509,13 +8490,14 @@
                         "story": "body",
                         "view": "accepted"
                       },
-                      "drawing": null,
-                      "element": "m:oMath",
+                      "display": false,
                       "id": "s0.b22.i3",
-                      "kind": "unsupported",
+                      "kind": "equation",
+                      "latex": "x=1",
                       "link": null,
                       "marks": [],
-                      "revisions": []
+                      "revisions": [],
+                      "text": "x=1"
                     },
                     {
                       "anchor": {
@@ -9458,24 +9440,6 @@
           {
             "anchor": {
               "end": {
-                "offset": 19,
-                "paraId": "00000015"
-              },
-              "kind": "range",
-              "start": {
-                "offset": 18,
-                "paraId": "00000015"
-              },
-              "story": "body",
-              "view": "accepted"
-            },
-            "code": "unsupported-content",
-            "message": "An inline m:oMath is not represented in the export.",
-            "severity": "warning"
-          },
-          {
-            "anchor": {
-              "end": {
                 "offset": 35,
                 "paraId": "00000015"
               },
@@ -9534,7 +9498,7 @@
             "severity": "info"
           }
         ],
-        "markdown": "<!-- docx-story: body body -->\n\n<!-- docx-export:0 -->\n# Structured export\n\n<!-- docx-export:1 -->\n## Direct outline\n\n<!-- docx-export:2 -->\n# Inherited from Heading1\n\n<!-- docx-export:3 -->\n## Built-in style fallback\n\n<!-- docx-export:4 -->\nExplicit body level\n\n<!-- docx-export:5 -->\n1. First\n    <!-- docx-export:6 -->\n    - a) Nested\n        <!-- docx-export:7 -->\n        - Bullet\n<!-- docx-export:8 -->\n2. Second\n<!-- docx-export:9 -->\n7. Overridden start\n<!-- docx-export:10 -->\n- I. Numbered heading\n<!-- docx-export:11 -->\n- Unrendered format\n\n<!-- docx-export:12 -->\n<table>\n<tr><th colspan=\"2\"><!-- docx-export:13 --><p>Wide header</p></th><th><!-- docx-export:14 --><p>Right header</p></th></tr>\n<tr><td rowspan=\"2\"><!-- docx-export:15 --><p>Merged</p></td><td><!-- docx-export:16 --><p>Middle</p></td><td><!-- docx-export:17 --><p>Nested:</p><!-- docx-export:18 --><table>\n<tr><td><!-- docx-export:19 --><p>Inner</p></td></tr>\n</table>\n<!-- docx-export:20 --><p></p></td></tr>\n<tr><td><!-- docx-export:21 --><p>Lower middle</p></td><td><!-- docx-export:22 --><p>Lower right</p></td></tr>\n<tr><td colspan=\"2\"><!-- docx-export:23 --><p>After a skipped column</p></td></tr>\n</table>\n\n<!-- docx-export:24 -->\n<!-- docx-export:25 -->\nInside a block control\n\n<!-- docx-export:26 -->\nDear Ada and Grace\n\n<!-- docx-export:27 -->\nKeep added end\n\n<!-- docx-export:28 -->\nLogo: ![Company logo]()\n\n<!-- docx-export:29 -->\nPage 4, year 2026, author \n\n<!-- docx-export:30 -->\nCommented words with a note[^fn-1]\n\n<!-- docx-export:31 -->\nSee [a link](https://example.com/docs \"Visit\")\n\n<!-- docx-export:32 -->\nAtoms:\ttabbed\\\né 😀 ￼ done\n\n<!-- docx-export:33 -->\n<!-- docx-unsupported: bofx:block -->\n\n<!-- docx-export:34 -->\nShape <!-- docx-unsupported: wps:wsp -->Process arrow, equation <!-- docx-unsupported: m:oMath -->x=1, unread chart <!-- docx-unsupported: w:drawing -->end\n\n<!-- docx-export:35 -->\nMoved to here\n\n<!-- docx-export:36 -->\nPage<!-- docx-break: page -->break Bold\tresult\n\n<!-- docx-export:37 -->\nEnd of section one\n\n<!-- docx-export:38 -->\n<!-- docx-section-break: nextPage -->\n\n<!-- docx-export:39 -->\nSection two\n",
+        "markdown": "<!-- docx-story: body body -->\n\n<!-- docx-export:0 -->\n# Structured export\n\n<!-- docx-export:1 -->\n## Direct outline\n\n<!-- docx-export:2 -->\n# Inherited from Heading1\n\n<!-- docx-export:3 -->\n## Built-in style fallback\n\n<!-- docx-export:4 -->\nExplicit body level\n\n<!-- docx-export:5 -->\n1. First\n    <!-- docx-export:6 -->\n    - a) Nested\n        <!-- docx-export:7 -->\n        - Bullet\n<!-- docx-export:8 -->\n2. Second\n<!-- docx-export:9 -->\n7. Overridden start\n<!-- docx-export:10 -->\n- I. Numbered heading\n<!-- docx-export:11 -->\n- Unrendered format\n\n<!-- docx-export:12 -->\n<table>\n<tr><th colspan=\"2\"><!-- docx-export:13 --><p>Wide header</p></th><th><!-- docx-export:14 --><p>Right header</p></th></tr>\n<tr><td rowspan=\"2\"><!-- docx-export:15 --><p>Merged</p></td><td><!-- docx-export:16 --><p>Middle</p></td><td><!-- docx-export:17 --><p>Nested:</p><!-- docx-export:18 --><table>\n<tr><td><!-- docx-export:19 --><p>Inner</p></td></tr>\n</table>\n<!-- docx-export:20 --><p></p></td></tr>\n<tr><td><!-- docx-export:21 --><p>Lower middle</p></td><td><!-- docx-export:22 --><p>Lower right</p></td></tr>\n<tr><td colspan=\"2\"><!-- docx-export:23 --><p>After a skipped column</p></td></tr>\n</table>\n\n<!-- docx-export:24 -->\n<!-- docx-export:25 -->\nInside a block control\n\n<!-- docx-export:26 -->\nDear Ada and Grace\n\n<!-- docx-export:27 -->\nKeep added end\n\n<!-- docx-export:28 -->\nLogo: ![Company logo]()\n\n<!-- docx-export:29 -->\nPage 4, year 2026, author \n\n<!-- docx-export:30 -->\nCommented words with a note[^fn-1]\n\n<!-- docx-export:31 -->\nSee [a link](https://example.com/docs \"Visit\")\n\n<!-- docx-export:32 -->\nAtoms:\ttabbed\\\né 😀 ￼ done\n\n<!-- docx-export:33 -->\n<!-- docx-unsupported: bofx:block -->\n\n<!-- docx-export:34 -->\nShape <!-- docx-unsupported: wps:wsp -->Process arrow, equation $x=1$, unread chart <!-- docx-unsupported: w:drawing -->end\n\n<!-- docx-export:35 -->\nMoved to here\n\n<!-- docx-export:36 -->\nPage<!-- docx-break: page -->break Bold\tresult\n\n<!-- docx-export:37 -->\nEnd of section one\n\n<!-- docx-export:38 -->\n<!-- docx-section-break: nextPage -->\n\n<!-- docx-export:39 -->\nSection two\n",
         "truncated": false
       }
     },

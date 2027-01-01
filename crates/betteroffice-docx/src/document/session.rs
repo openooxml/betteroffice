@@ -16,26 +16,26 @@ use docx_edit::{
 };
 use docx_parse::block::BlockContent;
 use docx_parse::document::DocumentBody;
-use docx_parse::paragraph::Paragraph;
+use docx_parse::inline::{Hyperlink, InlineNode, RunContent};
+use docx_parse::paragraph::{Paragraph, ParagraphContent};
 use docx_parse::paragraph_identity::{
     ParagraphOccurrence, paragraph_occurrences, patch_paragraph_ids,
 };
 use docx_parse::relationships::{
     RelationshipTarget, office_document_path, relationship_types, resolve_relationship_target,
 };
-use docx_parse::serializer::s13::element_span;
-use docx_parse::serializer::{
-    S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor,
-    write_docx_s13_parts_with_report,
-};
+use docx_parse::s9::{S9ParseOptions, parse_docx_s9_wire_with_limits};
+use docx_parse::serializer::s13::{element_span, write_docx_s13_parts_with_used_patches};
+use docx_parse::serializer::{S13ParagraphId, S13ParagraphIds, S13SaveRequest, S13SpliceAnchor};
 use docx_parse::xml::{ParseBudget, XmlElement, namespaces, parse_xml};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Dirty, Document, Locator, SAVE_SEED_MAX_INFLATED_BYTES, SAVE_SEED_MAX_PARAGRAPHS, body_part,
-    collect_paragraphs, part_path, plain_run_template, story_paragraph_range, visit_paragraphs_mut,
+    Dirty, Document, EmptyInsertion, Locator, SAVE_SEED_MAX_INFLATED_BYTES,
+    SAVE_SEED_MAX_PARAGRAPHS, body_part, collect_paragraphs, part_path, plain_run_template,
+    story_paragraph_range, visit_paragraphs_mut,
 };
-use crate::{Error, Result};
+use crate::{Error, Result, SaveReport};
 
 static OPENED: AtomicU64 = AtomicU64::new(0);
 
@@ -163,6 +163,7 @@ enum SessionOp<'a> {
         key: String,
         text: String,
         context: EditCtx,
+        preserve_link: Option<(u32, &'a str)>,
     },
     Remote(&'a [u8]),
 }
@@ -246,6 +247,7 @@ impl Replica {
                 key,
                 text,
                 context,
+                ..
             } => {
                 let range = story_paragraph_range(&self.doc, story, key)?
                     .ok_or_else(|| Error::ParagraphNotFound(key.clone()))?;
@@ -383,11 +385,73 @@ impl ModelIds {
 
 struct PreparedSave {
     request: S13SaveRequest,
+    write_body: Option<DocumentBody>,
+    empty_insertions: BTreeMap<u32, EmptyInsertion>,
     authored_ids: BTreeMap<usize, (String, String)>,
+    issued_ids: Vec<(String, Option<String>)>,
 }
 
 fn resolve_context() -> EditCtx {
     EditCtx::local(String::new(), String::new())
+}
+
+fn empty_hyperlink(link: &Hyperlink) -> bool {
+    let children = link.structured_children.as_ref().unwrap_or(&link.children);
+    match children.as_slice() {
+        [] => true,
+        [InlineNode::Run(run)] => run
+            .content
+            .iter()
+            .all(|item| matches!(item, RunContent::Text { text, .. } if text.is_empty())),
+        _ => false,
+    }
+}
+
+impl EmptyInsertion {
+    fn hyperlink_xml(&self, limits: &docx_parse::ParseLimits) -> Option<&str> {
+        if self.kept_markup.is_some() {
+            return None;
+        }
+        let parsed = parse_xml(self.xml.as_bytes(), "w:p", &mut ParseBudget::new(limits)).ok()?;
+        let index = parsed
+            .root()?
+            .child_elements()
+            .position(|child| child.matches_name("w", "hyperlink"))?;
+        Some(&self.xml[element_span(&self.xml, &[index as u32])?])
+    }
+}
+
+fn tracked_marks_in_part(
+    part: &str,
+    xml: &[u8],
+    budget: &mut ParseBudget<'_>,
+    exclude_fallback: bool,
+) -> Result<BTreeSet<u32>> {
+    let mut marks = BTreeSet::new();
+    if !String::from_utf8_lossy(xml).contains("rPrChange") {
+        return Ok(marks);
+    }
+    budget.record_source_ordinals();
+    let document = parse_xml(xml, part, budget)?;
+    let mut pending = document
+        .root()
+        .into_iter()
+        .map(|node| (node, false))
+        .collect::<Vec<_>>();
+    while let Some((node, in_fallback)) = pending.pop() {
+        let in_fallback = in_fallback || node.matches_name("mc", "Fallback");
+        if !(exclude_fallback && in_fallback)
+            && let Some(id) = node.paragraph_ordinal
+            && node
+                .child("w", "pPr")
+                .and_then(|properties| properties.child("w", "rPr"))
+                .is_some_and(|mark| mark.child("w", "rPrChange").is_some())
+        {
+            marks.insert(id);
+        }
+        pending.extend(node.child_elements().map(|child| (child, in_fallback)));
+    }
+    Ok(marks)
 }
 
 impl Document {
@@ -423,7 +487,7 @@ impl Document {
                     replica.model_ids.failure(&mut refusal.failure)?;
                     return Ok(Err(self.refusal(refusal.failure)));
                 }
-                if self.prepare_session_save(&replica.doc)?.is_some() {
+                if self.prepare_session_save(&replica.doc, None)?.is_some() {
                     replica.doc.checkpoint(&replica.base)?;
                     self.record_paragraph_ids(&replica.doc, &mut replica.model_ids)?;
                 }
@@ -440,6 +504,22 @@ impl Document {
     /// Applies every step of `request` or none, through the editing session. A step in
     /// suggesting mode records an attributed tracked change. A batch the save cannot write is
     /// refused with [`Error::SessionSave`] and changes nothing.
+    ///
+    /// `ReplaceText`, `InsertText` and `DeleteText` steps on a `Range` or `Search` target edit
+    /// text also in paragraphs of several runs, with hyperlinks and bookmarks, and keep what
+    /// stands outside the range. Where a range meets structure:
+    ///
+    /// | The range | Result |
+    /// | --- | --- |
+    /// | spans runs | the new text looks like the first of them; a suggestion is one deletion and one insertion |
+    /// | lies in a hyperlink, or beside one | the link stays, with its target |
+    /// | lies in a bookmark, or beside one | both of its marks stay |
+    /// | crosses the edge of a hyperlink, touches the edge of a bookmark, or is a suggestion beside one | `Unsupported::Paragraph` |
+    /// | lies in a paragraph with a bookmark inside a hyperlink, or with neighbours that differ only in what a session does not hold, such as a character border | `Unsupported::Paragraph` |
+    /// | lies beside a hyperlink or bookmark in a document with a permission range, or in a paragraph with a tracked change | `Unsupported::Paragraph` |
+    /// | holds a field or content control | `EditFailureCode::Unsupported`, which names it |
+    /// | overlaps the tracked change of another author | `EditFailureCode::TrackedRevisionConflict` |
+    /// | lies in a document with a comment on some text | `Unsupported::Comments` |
     pub fn apply_edits(
         &mut self,
         request: &EditRequest,
@@ -490,6 +570,56 @@ impl Document {
             });
         }
         Ok(())
+    }
+
+    pub(super) fn tracked_mark_ordinals(&mut self) -> Result<&BTreeSet<u32>> {
+        if self.dirty == Dirty::ModelChanged {
+            static EMPTY: BTreeSet<u32> = BTreeSet::new();
+            return Ok(&EMPTY);
+        }
+        if let Some(ref mut marks) = self.tracked_marks {
+            return Ok(marks);
+        }
+        let mut budget = ParseBudget::new(&self.parse_limits);
+        let path = office_document_path(&self.original_parts, &mut budget)?;
+        let marks = match self
+            .original_parts
+            .iter()
+            .find(|(part, _)| part.eq_ignore_ascii_case(&path))
+        {
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget, false)?,
+            None => BTreeSet::new(),
+        };
+        Ok(self.tracked_marks.insert(marks))
+    }
+
+    pub(super) fn marks_before_box_edit(&mut self) -> Option<usize> {
+        let cached = self.tracked_marks.is_some();
+        if self.tracked_mark_ordinals().ok()?.is_empty() {
+            return Some(0);
+        }
+        if !cached {
+            self.tracked_marks = None;
+        }
+        self.saved_mark_count(self.save_report())
+    }
+
+    pub(super) fn saved_mark_count(&self, saved: Result<SaveReport>) -> Option<usize> {
+        let report = saved.ok()?;
+        let mut budget = ParseBudget::new(&self.parse_limits);
+        let path = office_document_path(&self.original_parts, &mut budget).ok()?;
+        let parts = ooxml_opc::unzip_parts_where(
+            &report.bytes,
+            ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES,
+            |part| part.eq_ignore_ascii_case(&path),
+        )
+        .ok()?;
+        match parts.first() {
+            Some((part, xml)) => tracked_marks_in_part(part, xml, &mut budget, true)
+                .ok()
+                .map(|marks| marks.len()),
+            None => Some(0),
+        }
     }
 
     pub(super) fn check_collaborative_source(&self) -> Result<()> {
@@ -564,7 +694,8 @@ impl Document {
         })
     }
 
-    /// The Yrs update a peer at `remote_state_vector` lacks.
+    /// The Yrs update a peer at `remote_state_vector` lacks. A peer whose library version seeded
+    /// this file differently is refused.
     pub fn encode_diff_v1(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>> {
         let mut clients = BTreeSet::new();
         let mut reserved = BTreeSet::new();
@@ -638,6 +769,10 @@ impl Document {
     /// Applies a peer's Yrs update and returns whether it changed the document. The update is
     /// adopted only when it integrates completely and the session save can write the result;
     /// otherwise the error is returned and the document is unchanged.
+    /// An update is refused when it shows that another library version seeded the file differently,
+    /// or that its sender holds only part of the seed.
+    /// An update that only names shared positions does not show it: pass the peer's state vector to
+    /// [`Self::encode_diff_v1`] first. A relay's merge of both versions cannot be recognised.
     pub fn apply_update_v1(&mut self, update: &[u8]) -> Result<bool> {
         let Some(client_id) = self.client_id else {
             return Err(Error::NotCollaborative);
@@ -655,6 +790,31 @@ impl Document {
         })
     }
 
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn remember_paragraph_ids(&mut self) {
+        self.issued_ids.get_or_insert_default();
+    }
+
+    /// Runs `read` on a private editing session of the current state. Its second argument turns
+    /// a story's session paragraph id into the id the model shows.
+    ///
+    /// For betteroffice-agents, no promise.
+    #[doc(hidden)]
+    pub fn with_session<T, E: From<Error>>(
+        &self,
+        read: impl FnOnce(&EditingDoc, &dyn Fn(&str, &str) -> String) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        self.read_session(|replica| {
+            Ok(read(&replica.doc, &|story, id| {
+                let ids = replica.model_ids.0.get(story);
+                ids.and_then(|ids| ids.get(id)?.as_deref())
+                    .unwrap_or(id)
+                    .to_owned()
+            }))
+        })?
+    }
+
     /// Accepts the tracked changes `target` names, source revisions and session suggestions alike.
     pub fn accept_change(&mut self, target: &ChangeTarget) -> Result<Receipt> {
         self.resolve(1, |_, _| Ok(SessionOp::Accept(target.clone())))
@@ -665,15 +825,35 @@ impl Document {
         self.resolve(1, |_, _| Ok(SessionOp::Reject(target.clone())))
     }
 
-    fn resolve(
+    fn resolve<'a>(
         &mut self,
         client_id: u64,
-        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'static>>,
+        op: impl FnOnce(&Self, &EditingDoc) -> Result<SessionOp<'a>>,
     ) -> Result<Receipt> {
         match self.commit(client_id, false, op)? {
             Outcome::Resolved(receipt) => Ok(receipt),
             _ => unreachable!("a resolve returns its receipt"),
         }
+    }
+
+    fn check_session_replacement(&self, paragraph: &Paragraph, label: &str) -> Result<Option<u32>> {
+        let content = paragraph.content.as_slice();
+        if plain_run_template(content).is_some() {
+            return Ok(None);
+        }
+        if let [ParagraphContent::Inline(InlineNode::Hyperlink(link)), _] = content
+            && let Some(ordinal) = paragraph.source_ordinal
+            && self
+                .empty_insertions
+                .get(&ordinal)
+                .is_some_and(|entry| entry.kept_markup.is_none())
+            && empty_hyperlink(link)
+            && plain_run_template(&content[1..]).is_some()
+            && !docx_parse::get_paragraph_text(paragraph).is_empty()
+        {
+            return Ok(Some(ordinal));
+        }
+        Err(Error::UnsupportedParagraphEdit(label.to_owned()))
     }
 
     /// Replaces the located paragraph's text through the editing session. An ID the model lacks
@@ -687,9 +867,10 @@ impl Document {
         context: &EditCtx,
     ) -> Result<Receipt> {
         let unsupported = || Error::UnsupportedParagraphEdit(label.to_owned());
+        let mut preserve_link = None;
         let target = match (self.unique_located(locator, label), locator) {
             (Ok(paragraph), _) => {
-                plain_run_template(paragraph).ok_or_else(unsupported)?;
+                preserve_link = self.check_session_replacement(paragraph, label)?;
                 match (paragraph.source_ordinal, &paragraph.para_id) {
                     (Some(ordinal), _) => SessionTarget::Ordinal(ordinal),
                     (None, Some(para_id)) => SessionTarget::ParaId(para_id.clone()),
@@ -718,7 +899,7 @@ impl Document {
                 if paragraph.para_id.is_none() {
                     return Err(Error::ParagraphNotFound(label.to_owned()));
                 }
-                plain_run_template(paragraph).ok_or_else(unsupported)?;
+                preserve_link = document.check_session_replacement(paragraph, label)?;
             }
             let ParagraphRef::Session { story, para_id } = identity.paragraph else {
                 return Err(Error::ParagraphNotFound(label.to_owned()));
@@ -728,6 +909,7 @@ impl Document {
                 key: para_id,
                 text: text.to_owned(),
                 context: context.clone(),
+                preserve_link: preserve_link.map(|ordinal| (ordinal, label)),
             })
         })
     }
@@ -743,6 +925,10 @@ impl Document {
         docx_parse::nesting::with_nesting_stack(self.nesting_depth, || {
             let mut replica = self.replica(client_id)?;
             let op = op(self, &replica.doc)?;
+            let preserve_link = match &op {
+                SessionOp::Replace { preserve_link, .. } => *preserve_link,
+                _ => None,
+            };
             let before = replica.doc.version();
             let mut outcome = replica.run(&op)?;
             let prepared = if matches!(
@@ -753,7 +939,8 @@ impl Document {
             {
                 None
             } else {
-                self.prepare_session_save(&replica.doc)?
+                let read_back = preserve_link.map(|(ordinal, _)| ordinal);
+                self.prepare_session_save(&replica.doc, read_back)?
             };
             if report_model_ids && let SessionOp::Batch(batch) = &op {
                 if prepared.is_some() {
@@ -763,12 +950,32 @@ impl Document {
             }
             let Some(PreparedSave {
                 request,
+                write_body,
+                empty_insertions,
                 authored_ids,
+                issued_ids,
             }) = prepared
             else {
                 return Ok(outcome);
             };
+            if let Some((ordinal, label)) = preserve_link {
+                let before = self
+                    .empty_insertions
+                    .get(&ordinal)
+                    .and_then(|entry| entry.hyperlink_xml(&self.parse_limits));
+                let after = empty_insertions
+                    .get(&ordinal)
+                    .and_then(|entry| entry.hyperlink_xml(&self.parse_limits));
+                if before.is_none() || before != after {
+                    return Err(Error::UnsupportedParagraphEdit(label.to_owned()));
+                }
+            }
             let checkpoint = replica.doc.checkpoint(&replica.base)?;
+            if !issued_ids.is_empty()
+                && let Some(known) = &mut self.issued_ids
+            {
+                Arc::make_mut(known).extend(issued_ids);
+            }
             self.authored_ids = authored_ids;
             let model = &mut self.model;
             model.body = request.document;
@@ -783,7 +990,9 @@ impl Document {
                 model.numbering = numbering;
             }
             self.session_plan = request.paragraph_ids;
-            self.session_checkpoint = Some((checkpoint, replica.base));
+            self.session_write_body = write_body;
+            self.empty_insertions = empty_insertions;
+            self.session_checkpoint = Some(Arc::new((checkpoint, replica.base)));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
             self.generation += 1;
@@ -791,27 +1000,55 @@ impl Document {
         })
     }
 
-    fn prepare_session_save(&self, session: &EditingDoc) -> Result<Option<PreparedSave>> {
-        let Some(mut request) = session
-            .save_docx_request(&SessionSaveOptions::default())
+    fn prepare_session_save(
+        &self,
+        session: &EditingDoc,
+        read_back: Option<u32>,
+    ) -> Result<Option<PreparedSave>> {
+        match self.prepare_session_save_by(session, read_back, true) {
+            // A line written for a like citation can stand in the way of another edit.
+            Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+                if session.tells_like_fields() =>
+            {
+                self.prepare_session_save_by(session, read_back, false)
+            }
+            prepared => prepared,
+        }
+    }
+
+    fn prepare_session_save_by(
+        &self,
+        session: &EditingDoc,
+        read_back: Option<u32>,
+        like_fields: bool,
+    ) -> Result<Option<PreparedSave>> {
+        let Some((mut request, kept)) = session
+            .save_docx_request_with_kept_markup(&SessionSaveOptions::default(), like_fields)
             .map_err(Error::SessionSave)?
         else {
             return Ok(None);
         };
-        let source = self.session_source_body()?;
+        let failure = |error| match kept.first() {
+            Some((_, refusal)) => Error::SessionSave(refusal.clone().into()),
+            None => error,
+        };
+        let source = self.session_source_body().map_err(failure)?;
         let identities = session.paragraph_identities();
         let body_part = body_part(&identities);
+        let required: BTreeMap<_, _> = kept.iter().map(|(id, reason)| (*id, reason)).collect();
         request.document = keep_source_blocks(
             request.document,
             request.paragraph_ids.as_ref(),
             &body_part,
             source,
         );
-        let authored_ids = self.adopt_paragraph_ids(
-            &mut request.document,
-            &mut request.paragraph_ids,
-            &body_part,
-        )?;
+        let authored_ids = self
+            .adopt_paragraph_ids(
+                &mut request.document,
+                &mut request.paragraph_ids,
+                &body_part,
+            )
+            .map_err(failure)?;
         let mut write_request = request.clone();
         write_request.document = Self::with_authored_ids(write_request.document, &authored_ids);
         write_request
@@ -821,17 +1058,29 @@ impl Document {
         if FAIL_NEXT_SESSION_PACKAGE_WRITE.replace(false) {
             write_request.determinism.now = "invalid clock".to_owned();
         }
-        let (bytes, report) = write_docx_s13_parts_with_report(
+        let (bytes, report, used) = write_docx_s13_parts_with_used_patches(
             write_request,
             &self.original_parts,
             Some(&self.source),
         )
-        .map_err(|error| Error::SessionSave(SessionSaveError::Write(error.to_string())))?;
+        .map_err(|error| {
+            failure(Error::SessionSave(SessionSaveError::Write(
+                error.to_string(),
+            )))
+        })?;
+        for (ordinal, refusal) in &kept {
+            if !used
+                .get(&body_part)
+                .is_some_and(|set| set.contains(ordinal))
+            {
+                return Err(Error::SessionSave(refusal.clone().into()));
+            }
+        }
         let saved =
             ooxml_opc::unzip_parts_where(&bytes, ooxml_opc::MAX_TOTAL_UNCOMPRESSED_BYTES, |part| {
                 part == body_part
             })
-            .map_err(|error| Error::SessionSave(SessionSaveError::Write(error)))?;
+            .map_err(|error| failure(Error::SessionSave(SessionSaveError::Write(error))))?;
         if self.is_collaborative()
             && let Some((_, body)) = saved.first()
             && !std::str::from_utf8(body).is_ok_and(|xml| {
@@ -844,30 +1093,32 @@ impl Document {
                 })
             })
         {
-            return Err(Error::SessionSave(SessionSaveError::Write(
+            return Err(failure(Error::SessionSave(SessionSaveError::Write(
                 "body projection contains invalid XML characters".to_owned(),
-            )));
+            ))));
         }
         let original = self
             .original_parts
             .iter()
             .find(|(part, _)| part == &body_part);
-        let preserved = original
+        let splices = original
             .zip(saved.first())
             .and_then(|((_, before), (_, after))| {
-                keeps_body_source(
+                preserved_body_splices(
                     before,
                     after,
                     request.paragraph_ids.as_ref()?,
                     &identities,
                     &body_part,
+                    read_back,
                 )
-            });
-        if preserved != Some(true) || report.kept_unchanged.contains_key(&body_part) {
-            return Err(Error::SessionSave(
+            })
+            .filter(|_| !report.kept_unchanged.contains_key(&body_part));
+        let Some(splices) = splices else {
+            return Err(failure(Error::SessionSave(
                 Unsupported::WholePart { part: body_part }.into(),
-            ));
-        }
+            )));
+        };
         if report
             .structure_dropped
             .iter()
@@ -895,14 +1146,47 @@ impl Document {
                 .iter()
                 .any(|ordinal| !body_ordinals.contains(ordinal))
             {
-                return Err(Error::SessionSave(
+                return Err(failure(Error::SessionSave(
                     Unsupported::WholePart { part: body_part }.into(),
-                ));
+                )));
+            }
+        }
+        let replacements = read_splices(
+            source,
+            &splices,
+            &bytes,
+            &self.parse_limits,
+            &self.empty_insertions,
+            &required,
+        );
+        let empty_insertions = match replacements {
+            Some(entries) => entries,
+            None if kept.is_empty() => BTreeMap::new(),
+            None => return Err(failure(Error::SessionConflict)),
+        };
+        let write_body = apply_splices(&mut request.document, &empty_insertions);
+        if !kept.is_empty() {
+            verify_markup(session, source, &request.document, &kept, &empty_insertions)?;
+        }
+        let mut issued_ids = Vec::new();
+        if let Some(known) = &self.issued_ids {
+            for identity in identities.paragraphs {
+                if identity.source.is_none()
+                    && let ParagraphRef::Session { para_id, .. } = identity.paragraph
+                {
+                    let pair = (para_id, identity.ooxml_para_id);
+                    if !known.contains(&pair) {
+                        issued_ids.push(pair);
+                    }
+                }
             }
         }
         Ok(Some(PreparedSave {
             request,
+            write_body,
+            empty_insertions,
             authored_ids,
+            issued_ids,
         }))
     }
 
@@ -923,7 +1207,7 @@ impl Document {
             }
             Some(client_id) => self.joined_replica(client_id)?,
         };
-        let base = match &self.session_checkpoint {
+        let base = match self.session_checkpoint.as_deref() {
             Some((checkpoint, base)) => {
                 doc.restore_checkpoint(checkpoint)?;
                 base.clone()
@@ -939,6 +1223,12 @@ impl Document {
                 base
             }
         };
+        if self.reserve_ids
+            && let Some(known) = &self.issued_ids
+            && !known.is_empty()
+        {
+            doc.reserve_paragraph_ids(known);
+        }
         let mut model_ids = ModelIds::default();
         let aliases = self.record_paragraph_ids(&doc, &mut model_ids)?;
         Ok(Replica {
@@ -956,7 +1246,7 @@ impl Document {
             self.seed_replica(&seeded)?;
         }
         let peer = EditingDoc::new(client_id);
-        peer.join_seeded(&seeded, self.source.clone().into(), client_id)
+        peer.join_seeded(&seeded, self.source.to_vec().into(), client_id)
             .map_err(|error| match error {
                 PeerMetadataError::InvalidState(ref message)
                     if message == "the replica's client ID is already in the seed" =>
@@ -977,6 +1267,7 @@ impl Document {
             &self.source,
             &self.seed[..32],
             &self.parse_limits,
+            true,
         )
         .map_err(invalid_sync)
     }
@@ -1169,6 +1460,199 @@ impl Document {
     }
 }
 
+struct WrittenParagraph<'a> {
+    ordinal: u32,
+    tail: &'a str,
+}
+
+fn paragraph_xml(tail: &str) -> Option<&str> {
+    Some(&tail[element_span(tail, &[])?])
+}
+
+#[derive(PartialEq)]
+enum Markup<'a> {
+    Link {
+        id: Option<&'a str>,
+        href: Option<&'a str>,
+        anchor: Option<&'a str>,
+        tooltip: Option<&'a str>,
+        target: Option<&'a str>,
+        history: Option<bool>,
+        location: Option<&'a str>,
+    },
+    EndLink,
+    Start(f64, &'a str, Option<f64>, Option<f64>),
+    End(f64),
+}
+
+fn markup(paragraph: &Paragraph) -> Option<Vec<Markup<'_>>> {
+    fn visit<'a>(node: &'a InlineNode, result: &mut Vec<Markup<'a>>) -> Option<()> {
+        match node {
+            InlineNode::Run(_) => {}
+            InlineNode::Hyperlink(link) => {
+                result.push(Markup::Link {
+                    id: link.relationship_id.as_deref(),
+                    href: link.href.as_deref(),
+                    anchor: link.anchor.as_deref(),
+                    tooltip: link.tooltip.as_deref(),
+                    target: link.target.as_deref(),
+                    history: link.history,
+                    location: link.doc_location.as_deref(),
+                });
+                for child in link.structured_children.as_ref().unwrap_or(&link.children) {
+                    visit(child, result)?;
+                }
+                result.push(Markup::EndLink);
+            }
+            InlineNode::BookmarkStart(mark) => result.push(Markup::Start(
+                mark.id,
+                &mark.name,
+                mark.col_first,
+                mark.col_last,
+            )),
+            InlineNode::BookmarkEnd(mark) => result.push(Markup::End(mark.id)),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    let mut result = Vec::new();
+    for item in &paragraph.content {
+        let ParagraphContent::Inline(node) = item else {
+            return None;
+        };
+        visit(node, &mut result)?;
+    }
+    (!result.is_empty()).then_some(result)
+}
+
+fn verify_markup(
+    session: &EditingDoc,
+    source: &DocumentBody,
+    adopted: &DocumentBody,
+    kept: &[(u32, Unsupported)],
+    replacements: &BTreeMap<u32, EmptyInsertion>,
+) -> Result<()> {
+    fn paragraphs(body: &DocumentBody) -> BTreeMap<u32, &Paragraph> {
+        body.content
+            .iter()
+            .filter_map(|block| match block {
+                BlockContent::Paragraph(p) => Some((p.source_ordinal?, p.as_ref())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let originals = paragraphs(source);
+    let model = paragraphs(adopted);
+    let live = session.paragraphs("body").ok();
+    for (ordinal, refusal) in kept {
+        if let Unsupported::Paragraph { paragraph, .. } = refusal
+            && let Some(expected) = live.as_ref().and_then(|body| body.get(*paragraph))
+            && let Some(original) = originals.get(ordinal)
+            && let Some(saved) = replacements.get(ordinal)
+            && let Some(current) = model.get(ordinal)
+            && current.content == saved.paragraph.content
+            && let Some(marks) = markup(original)
+            && markup(current).as_ref() == Some(&marks)
+            && docx_parse::get_paragraph_text(current) == expected.text
+        {
+            continue;
+        }
+        return Err(Error::SessionSave(refusal.clone().into()));
+    }
+    Ok(())
+}
+
+fn read_splices(
+    source: &DocumentBody,
+    splices: &BTreeMap<u32, WrittenParagraph<'_>>,
+    bytes: &[u8],
+    limits: &docx_parse::ParseLimits,
+    previous: &BTreeMap<u32, EmptyInsertion>,
+    required: &BTreeMap<u32, &Unsupported>,
+) -> Option<BTreeMap<u32, EmptyInsertion>> {
+    if splices.is_empty() {
+        return None;
+    }
+    let mut originals = Vec::new();
+    collect_paragraphs(&source.content, &mut originals);
+    let mut wanted = BTreeMap::new();
+    for paragraph in originals {
+        if let Some(ordinal) = paragraph.source_ordinal
+            && let Some(saved) = splices.get(&ordinal)
+            && (required.contains_key(&ordinal)
+                || docx_parse::get_paragraph_text(paragraph).is_empty())
+        {
+            let xml = paragraph_xml(saved.tail)?;
+            wanted.insert(saved.ordinal, (ordinal, xml));
+        }
+    }
+    if required.is_empty()
+        && let Some(cached) = wanted
+            .values()
+            .map(|&(ordinal, xml)| {
+                let entry = previous.get(&ordinal)?;
+                (entry.xml.as_ref() == xml).then(|| (ordinal, entry.clone()))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()
+    {
+        return Some(cached);
+    }
+    let options = S9ParseOptions {
+        source_ordinals: true,
+        parse_headers_footers: false,
+        parse_notes: false,
+        detect_variables: false,
+        ..S9ParseOptions::default()
+    };
+    let parsed = parse_docx_s9_wire_with_limits(bytes, options, limits).ok()?;
+    let mut content = parsed.document.package.document.content;
+    let mut replacements = BTreeMap::new();
+    visit_paragraphs_mut(&mut content, &mut |paragraph| {
+        if let Some(saved) = paragraph.source_ordinal
+            && let Some(&(ordinal, xml)) = wanted.get(&saved)
+        {
+            replacements.insert(
+                ordinal,
+                EmptyInsertion {
+                    xml: Arc::from(xml),
+                    paragraph: Arc::clone(paragraph),
+                    kept_markup: required.get(&ordinal).copied().cloned(),
+                },
+            );
+        }
+    });
+    (replacements.len() == wanted.len()).then_some(replacements)
+}
+
+fn apply_splices(
+    body: &mut DocumentBody,
+    replacements: &BTreeMap<u32, EmptyInsertion>,
+) -> Option<DocumentBody> {
+    if replacements.is_empty() {
+        return None;
+    }
+    let write_body = body.clone();
+    let mut changed = false;
+    let mut replace = |paragraph: &mut Arc<Paragraph>| {
+        if let Some(ordinal) = paragraph.source_ordinal
+            && let Some(written) = replacements.get(&ordinal)
+            && paragraph.content != written.paragraph.content
+        {
+            Arc::make_mut(paragraph)
+                .content
+                .clone_from(&written.paragraph.content);
+            changed = true;
+        }
+    };
+    visit_paragraphs_mut(&mut body.content, &mut replace);
+    for section in body.sections.iter_mut().flatten() {
+        visit_paragraphs_mut(&mut section.content, &mut replace);
+    }
+    changed.then_some(write_body)
+}
+
 /// `projected` with the body blocks the save keeps as source bytes taken from `source`, as the
 /// projection defers or drops content they hold, such as page breaks.
 fn keep_source_blocks(
@@ -1248,13 +1732,15 @@ fn keep_source_blocks(
     projected
 }
 
-fn keeps_body_source(
+/// Maps source ordinals to written ordinals after checking all unedited bytes.
+fn preserved_body_splices<'a>(
     original: &[u8],
-    saved: &[u8],
+    saved: &'a [u8],
     plan: &S13ParagraphIds,
     identities: &ParagraphIdentities,
     body_part: &str,
-) -> Option<bool> {
+    read_back: Option<u32>,
+) -> Option<BTreeMap<u32, WrittenParagraph<'a>>> {
     let original = std::str::from_utf8(original).ok()?;
     let saved = std::str::from_utf8(saved).ok()?;
     let original_paragraphs = paragraph_occurrences(original)?;
@@ -1280,6 +1766,7 @@ fn keeps_body_source(
         .peekable();
     let mut saved_order = saved_paragraphs.iter();
     let mut edited_saved = BTreeSet::new();
+    let mut splices = BTreeMap::new();
     let mut ids = BTreeMap::new();
     for paragraph in &original_paragraphs {
         let ordinal = paragraph.ordinal;
@@ -1290,11 +1777,26 @@ fn keeps_body_source(
             edited_saved.insert(saved_order.next()?.ordinal);
         }
         if !removed.contains(&ordinal) {
-            let saved = saved_order.next()?;
-            if edited_original.contains(&ordinal) {
-                edited_saved.insert(saved.ordinal);
-            } else if paragraph.para_id != saved.para_id {
-                ids.insert(ordinal, saved.para_id.clone()?);
+            let written = saved_order.next()?;
+            let edited = edited_original.contains(&ordinal);
+            if edited {
+                edited_saved.insert(written.ordinal);
+            } else if paragraph.para_id != written.para_id {
+                ids.insert(ordinal, written.para_id.clone()?);
+            }
+            let tail = &saved[written.tag.start..];
+            if edited
+                || (read_back == Some(ordinal)
+                    && written.ordinal == ordinal
+                    && paragraph_xml(&original[paragraph.tag.start..])? == paragraph_xml(tail)?)
+            {
+                splices.insert(
+                    ordinal,
+                    WrittenParagraph {
+                        ordinal: written.ordinal,
+                        tail,
+                    },
+                );
             }
         }
         while anchors
@@ -1305,7 +1807,7 @@ fn keeps_body_source(
         }
     }
     if saved_order.next().is_some() || anchors.next().is_some() {
-        return Some(false);
+        return None;
     }
     let patched;
     let (original, original_paragraphs) = if ids.is_empty() {
@@ -1336,7 +1838,7 @@ fn keeps_body_source(
             .iter()
             .all(|(ordinal, id)| allowed.get(ordinal) == Some(&id))
         {
-            return Some(false);
+            return None;
         }
         patched = patch_paragraph_ids(original, &ids, true)?;
         (patched.as_str(), paragraph_occurrences(&patched)?)
@@ -1352,7 +1854,7 @@ fn keeps_body_source(
             .eq(after.iter().copied().flat_map(str::bytes))
     };
     if same_bytes(&original_slices, &saved_slices) {
-        return Some(true);
+        return Some(splices);
     }
     let saved_id = edited_saved
         .iter()
@@ -1368,11 +1870,11 @@ fn keeps_body_source(
         patch_paragraph_ids(&root_sample, &BTreeMap::from([(0, saved_id.clone())]), true)?;
     let sample_child = element_span(&root_sample, &[0])?;
     if root_sample[..sample_child.start] != saved[..saved_child.start] {
-        return Some(false);
+        return None;
     }
     original_slices[0] = original_slices[0].get(original_child.start..)?;
     saved_slices[0] = saved_slices[0].get(saved_child.start..)?;
-    Some(same_bytes(&original_slices, &saved_slices))
+    same_bytes(&original_slices, &saved_slices).then_some(splices)
 }
 
 fn unedited_body_slices<'a>(
@@ -1691,7 +2193,7 @@ mod tests {
         );
 
         assert!(matches!(
-            document.prepare_session_save(&replica.doc),
+            document.prepare_session_save(&replica.doc, None),
             Err(Error::SessionSave(SessionSaveError::Unsupported(Unsupported::WholePart { part })))
                 if part == body_part
         ));
@@ -1737,6 +2239,7 @@ mod tests {
                 key: "1A000001".to_owned(),
                 text: "Updated".to_owned(),
                 context: EditCtx::local("Reviewer", "2026-01-01T00:00:00Z"),
+                preserve_link: None,
             })
             .unwrap();
         let options = SessionSaveOptions {
@@ -1803,6 +2306,7 @@ mod tests {
                 key: inserted(4),
                 text: format!("Replaced {step}"),
                 context: EditCtx::local("Reviewer", "2026-01-01T00:00:00Z").suggesting(),
+                preserve_link: None,
             },
             5 => batch(json!([{
                 "op": "insertText", "target": paragraph("1A000001"), "at": "end",

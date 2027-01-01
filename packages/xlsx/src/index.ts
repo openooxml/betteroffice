@@ -32,6 +32,7 @@ export type {
   HyperlinkRegion,
   ChartRegion,
   ChartA11yAttrs,
+  PictureRegion,
 } from './display-list/types';
 
 export type { TrackOffsets, ViewportState, VisibleRange, VisibleCells } from './viewport/index';
@@ -104,6 +105,8 @@ export {
   StaleProposalError,
   DisplayTooLargeError,
   getDisplayListCellLimit,
+  localizeFormula,
+  delocalizeFormula,
   exportXlsxMarkdown,
   exportXlsxStructured,
   renderXlsxMarkdown,
@@ -149,6 +152,9 @@ export type {
   XlsxAutoFilterOp,
   ConditionalFormatOp,
   ConditionalFormatRuleInput,
+  DataValidationInfo,
+  DataValidationOp,
+  DataValidationRule,
   DifferentialFormatInput,
   HistoryState,
   HorizontalAlignment,
@@ -240,6 +246,7 @@ export type {
 export type { XlsxDefinedNameOp, XlsxDefinedName, XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from './definedNames';
 
 export type { ChartInfo, ChartSeriesInfo, ChartEdit, ChartMutation, ChartSeriesName, ChartResizeEdges } from './charts';
+export type { PictureInfo, XlsxPictureDraft } from './pictures';
 export type { FontSource, FontLoading, FontDefinition, FontProvider, FontOptions, FontPack } from '@betteroffice/fonts/options';
 export { fontPackDiagnostics } from './fontPackDiagnostics';
 export type { FontPackDiagnostic } from './fontPackDiagnostics';

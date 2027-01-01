@@ -22,6 +22,8 @@ const probe = {
   issues: [] as ShortcutIssue[],
   hostKeys: [] as { key: string; prevented: boolean }[],
   pluginRuns: 0,
+  changes: 0,
+  version: null as (() => Promise<string>) | null,
   async load(shortcuts: XlsxShortcuts, bytes?: number[]) {
     const file = bytes ? Uint8Array.from(bytes) : new Uint8Array(await (await fetch(workbookUrl)).arrayBuffer());
     open({ file, shortcuts });
@@ -50,6 +52,7 @@ function Harness() {
   if (!state) return null;
   return <XlsxEditor {...(route as object)} file={state.file} plugins={plugins} shortcuts={state.shortcuts}
     onShortcutIssue={(issue) => probe.issues.push(issue)}
-    onReady={(api) => { probe.commands = api.commands; }} />;
+    onChange={() => { probe.changes++; }}
+    onReady={(api) => { probe.commands = api.commands; probe.version = () => api.version(); }} />;
 }
 createRoot(document.getElementById('root')!).render(<Harness />);

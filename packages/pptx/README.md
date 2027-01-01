@@ -9,6 +9,8 @@ Use it to build a presentation viewer or editor with your own interface.
 bun add @betteroffice/pptx
 ```
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 No peer dependencies.
 
 ## Usage
@@ -78,7 +80,7 @@ All entry points below are exported from `@betteroffice/pptx`.
 | `sizeCanvasForSlide(canvas, frame, dpr, scale?)` | Set canvas backing dimensions and CSS size for a slide. |
 | `paintSlide(context, frame, dpr?, scale?, options?)` | Paint a display list asynchronously onto a canvas. |
 | `exportPptxStructured(bytes, options?)` | Export structured content asynchronously without fonts or a DOM. |
-| `exportPptxMarkdown(bytes, options?)` | Export Markdown and source anchors asynchronously. |
+| `exportPptxMarkdown(bytes, options?, markdownOptions?)` | Export Markdown and source anchors asynchronously. |
 | `renderPptxMarkdown(content, options?)` | Render structured content as Markdown asynchronously. |
 
 `openPresentation` accepts `fonts`, `fallbackFonts`, `clientId`, and `initialUpdate`. Fallback fonts
@@ -131,7 +133,8 @@ for request shapes, atomicity, refusals, and limits.
 
 ## Structured export
 
-`exportStructured` and `exportMarkdown` read committed state; headless exports accept file bytes.
+`exportStructured` and `exportMarkdown(options?, markdownOptions?)` read committed state.
+Headless exports accept file bytes.
 See [PPTX structured export](https://docs.betteroffice.dev/docs/javascript#pptx-structured-export)
 for options, anchors, diagnostics, and truncation.
 

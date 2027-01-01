@@ -23,20 +23,11 @@ type Engine = Pick<
   | 'hit_test_regions_by_handle'
   | 'hit_test_regions_json'
   | 'install_panic_hook'
-  | 'layout_document_json'
   | 'list_docx_content_controls_json'
   | 'measure_paragraph_json'
   | 'open_display_list'
   | 'outline_glyph_json'
   | 'paragraphPatchWriterVersion'
-  | 'parse_docx_relationships'
-  | 'parse_docx_s2'
-  | 'parse_docx_s3'
-  | 'parse_docx_s4'
-  | 'parse_docx_s5'
-  | 'parse_docx_s6'
-  | 'parse_docx_s7'
-  | 'parse_docx_s8'
   | 'parse_docx_s9'
   | 'parse_relationships_xml'
   | 'range_rects_by_handle'
@@ -93,20 +84,11 @@ export const hit_test_json = binding.hit_test_json;
 export const hit_test_regions_by_handle = binding.hit_test_regions_by_handle;
 export const hit_test_regions_json = binding.hit_test_regions_json;
 export const install_panic_hook = binding.install_panic_hook;
-export const layout_document_json = binding.layout_document_json;
 export const list_docx_content_controls_json = binding.list_docx_content_controls_json;
 export const measure_paragraph_json = binding.measure_paragraph_json;
 export const open_display_list = binding.open_display_list;
 export const outline_glyph_json = binding.outline_glyph_json;
 export const paragraphPatchWriterVersion = binding.paragraphPatchWriterVersion;
-export const parse_docx_relationships = binding.parse_docx_relationships;
-export const parse_docx_s2 = binding.parse_docx_s2;
-export const parse_docx_s3 = binding.parse_docx_s3;
-export const parse_docx_s4 = binding.parse_docx_s4;
-export const parse_docx_s5 = binding.parse_docx_s5;
-export const parse_docx_s6 = binding.parse_docx_s6;
-export const parse_docx_s7 = binding.parse_docx_s7;
-export const parse_docx_s8 = binding.parse_docx_s8;
 export const parse_docx_s9 = binding.parse_docx_s9;
 export const parse_relationships_xml = binding.parse_relationships_xml;
 export const range_rects_by_handle = binding.range_rects_by_handle;

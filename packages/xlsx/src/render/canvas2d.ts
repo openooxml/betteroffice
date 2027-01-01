@@ -7,6 +7,7 @@
  * no allocation of app state and no reads back from the canvas.
  */
 
+import { drawStored, quarterTurnOf } from '../../../../shared/cameraTag';
 import type { CellScriptFamilies, ScriptFontDisplayList } from '../../../../shared/office-session/xlsxScriptFonts';
 import type {
   DisplayList,
@@ -84,7 +85,7 @@ export function paintDisplayList(
   const bottom = Math.min(dl.height, ((ctx.canvas?.height ?? Infinity) - origin.y) / dpr);
   const bounds = { x: left, y: top, w: right - left, h: bottom - top };
   const { cellScriptFamilies } = dl as ScriptFontDisplayList;
-  for (const cmd of dl.commands) paintCommand(ctx, cmd, dpr, origin, options, bounds, cellScriptFamilies);
+  for (const cmd of dl.commands) paintCommand(ctx, cmd, dpr, origin, options, bounds, cellScriptFamilies, dl.numberDecimal);
   ctx.restore();
 }
 
@@ -96,6 +97,7 @@ function paintCommand(
   options: PaintOptions,
   bounds: Rect,
   cellScriptFamilies?: CellScriptFamilies,
+  decimal?: string,
 ): void {
   switch (cmd.op) {
     case 'image':
@@ -117,7 +119,7 @@ function paintCommand(
       paintClipped(ctx, cmd.clip, () => paintPath(ctx, cmd));
       return;
     case 'text':
-      paintText(ctx, cmd, bounds, cellScriptFamilies);
+      paintText(ctx, cmd, bounds, cellScriptFamilies, decimal);
       return;
   }
 }
@@ -172,11 +174,13 @@ function paintImage(ctx: CanvasRenderingContext2D, cmd: ImageCmd, options: Paint
   const image = options.resolveImage?.(cmd.assetId);
   if (!image) return;
   const [width, height] = 'naturalWidth' in image ? [image.naturalWidth, image.naturalHeight] : [image.width, image.height];
-  const { left = 0, top = 0, right = 0, bottom = 0 } = cmd.crop ?? {};
-  const sw = width * (1 - left - right);
-  const sh = height * (1 - top - bottom);
-  if (!(sw > 0 && sh > 0 && cmd.w > 0 && cmd.h > 0)) return;
-  ctx.drawImage(image, width * left, height * top, sw, sh, cmd.x, cmd.y, cmd.w, cmd.h);
+  drawStored(ctx, quarterTurnOf(image), cmd, cmd.crop, ({ x, y, w, h }, crop = {}) => {
+    const { left = 0, top = 0, right = 0, bottom = 0 } = crop;
+    const sw = width * (1 - left - right);
+    const sh = height * (1 - top - bottom);
+    if (!(sw > 0 && sh > 0 && w > 0 && h > 0)) return;
+    ctx.drawImage(image, width * left, height * top, sw, sh, x, y, w, h);
+  });
 }
 
 function paintClipped(
@@ -288,7 +292,7 @@ function strokeSegment(
 // this run so it never bleeds into later commands. underline/strike are drawn
 // as lines positioned off the measured run box, since canvas has no native
 // text-decoration.
-function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, cellScriptFamilies?: CellScriptFamilies): void {
+function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, cellScriptFamilies?: CellScriptFamilies, decimal?: string): void {
   ctx.save();
   if (cmd.clip) {
     ctx.beginPath();
@@ -308,9 +312,9 @@ function paintText(ctx: CanvasRenderingContext2D, cmd: TextCmd, bounds: Rect, ce
   } else if (cmd.stacked) {
     paintStackedText(ctx, cmd);
   } else if (cmd.rotationDeg !== undefined && cmd.rotationDeg !== null) {
-    paintRotatedText(ctx, cmd, cmd.rotationDeg);
+    paintRotatedText(ctx, cmd, cmd.rotationDeg, decimal);
   } else if (cmd.numberFormat) {
-    paintNumberFormat(ctx, cmd, cmd.numberFormat, paintRun);
+    paintNumberFormat(ctx, cmd, cmd.numberFormat, paintRun, decimal);
   } else if (cmd.wrap) {
     const wrap = cmd.wrap;
     const align = cmd.align ?? 'left';
@@ -492,7 +496,7 @@ function graphemeClusters(text: string): string[] {
   return [...text];
 }
 
-function paintRotatedText(ctx: CanvasRenderingContext2D, cmd: TextCmd, deg: number): void {
+function paintRotatedText(ctx: CanvasRenderingContext2D, cmd: TextCmd, deg: number, decimal?: string): void {
   const box = cmd.rotationBox ?? cmd.clip ?? { x: cmd.x, y: cmd.y, w: 0, h: 0 };
   const fontSize = fontSizePx(cmd);
   let segments: { text: string; offset: number }[] = [{ text: cmd.text, offset: 0 }];
@@ -508,7 +512,8 @@ function paintRotatedText(ctx: CanvasRenderingContext2D, cmd: TextCmd, deg: numb
         const w = ctx.measureText(text).width;
         const left = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
         raw.push({ text, x: left });
-      }
+      },
+      decimal
     );
     if (raw.length > 0) {
       const minX = Math.min(...raw.map((run) => run.x));

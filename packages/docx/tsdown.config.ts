@@ -54,7 +54,7 @@ export default defineConfig((inline) => [
     format: ['esm'],
     dts: { sourcemap: false },
     external: ['@betteroffice/fonts', '#session-worker'],
-    noExternal: ['@betteroffice/fonts/remote'],
+    noExternal: ['@betteroffice/fonts/remote', /^hyperfly/],
     sourcemap: false,
     clean: true,
     treeshake: true,

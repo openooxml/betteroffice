@@ -892,3 +892,980 @@ fn finding_changed_chart_parts_is_linear_in_the_charts() {
         vec!["xl/charts/chart59999.xml"]
     );
 }
+
+/// The first series of the chart on Sheet1 as it is drawn, and as the saved file stores it. A
+/// point without a number is `None`.
+fn drawn_and_saved(workbook: &Workbook) -> [(Vec<Option<f64>>, Vec<String>); 2] {
+    let sheet = &workbook.model.sheets[0];
+    let drawn = workbook
+        .resolve_chart_space(&sheet.name, &sheet.charts[0])
+        .unwrap();
+    let saved = xlsx_parse::chart_space(saved_chart(workbook).as_bytes(), &Default::default());
+    [(*drawn).clone(), saved.unwrap()].map(|space| {
+        let series = &space.plot_groups[0].series[0];
+        let values = series.values.iter();
+        (
+            values.map(|v| v.is_finite().then_some(*v)).collect(),
+            series.categories.clone(),
+        )
+    })
+}
+
+fn assert_shows(workbook: &Workbook, values: &[Option<f64>], label: &str) {
+    let [drawn, saved] = drawn_and_saved(workbook);
+    assert_eq!(drawn.0, values, "{label}, drawn");
+    assert_eq!(saved.0, values, "{label}, saved");
+    assert_eq!(drawn.1, saved.1, "{label}, labels");
+}
+
+fn type_in(workbook: &mut Workbook, address: &str, input: &str) {
+    let at = CellRef::parse_a1(address).unwrap();
+    workbook
+        .edit_cell(SheetId(0), at, input, options())
+        .unwrap();
+}
+
+/// `MODELLED_CHART` with the labels of A5:A7, as stored.
+fn labelled_chart() -> String {
+    MODELLED_CHART.replace(
+        r#"<c:idx val="0"/>"#,
+        r#"<c:idx val="0"/><c:cat><c:strRef><c:f>Sheet1!$A$5:$A$7</c:f><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>North</c:v></c:pt><c:pt idx="1"><c:v>North</c:v></c:pt><c:pt idx="2"><c:v>South</c:v></c:pt></c:strCache></c:strRef></c:cat>"#,
+    )
+}
+
+#[test]
+fn a_chart_follows_its_cells_when_one_between_them_is_cleared() {
+    let mut workbook = charted_workbook_with_chart(&labelled_chart());
+    let (ten, twenty, thirty) = (Some(10.0), Some(20.0), Some(30.0));
+    assert_shows(&workbook, &[ten, twenty, thirty], "as opened");
+    type_in(&mut workbook, "B6", "");
+    assert_shows(&workbook, &[ten, None, thirty], "cleared");
+    type_in(&mut workbook, "B7", "40");
+    assert_shows(&workbook, &[ten, None, Some(40.0)], "the next value typed");
+    let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert_shows(&reopened, &[ten, None, Some(40.0)], "opened again");
+    type_in(&mut workbook, "B6", "25");
+    assert_shows(&workbook, &[ten, Some(25.0), Some(40.0)], "filled");
+    type_in(&mut workbook, "B6", "=NA()");
+    assert_shows(&workbook, &[ten, None, Some(40.0)], "no value");
+    for _ in 0..4 {
+        workbook.undo(options()).unwrap();
+    }
+    assert_shows(&workbook, &[ten, twenty, thirty], "undone");
+}
+
+/// B1:B4 are blank in the file, but the chart stores numbers for them: it says nothing about
+/// where its values belong and stays as it is.
+#[test]
+fn a_chart_with_points_for_blank_cells_stays_as_stored() {
+    let chart = MODELLED_CHART
+        .replace("$B$5:$B$7", "$B$1:$B$5")
+        .replace(r#"<c:ptCount val="3"/>"#, r#"<c:ptCount val="5"/>"#)
+        .replace(
+            r#"<c:pt idx="2"><c:v>30</c:v></c:pt>"#,
+            r#"<c:pt idx="2"><c:v>30</c:v></c:pt><c:pt idx="3"><c:v>40</c:v></c:pt><c:pt idx="4"><c:v>10</c:v></c:pt>"#,
+        );
+    let stored = [10.0, 20.0, 30.0, 40.0, 10.0].map(Some);
+    let mut workbook = charted_workbook_with_chart(&chart);
+    assert_shows(&workbook, &stored, "as opened");
+    type_in(&mut workbook, "A1", "5");
+    assert_shows(&workbook, &stored, "another cell edited");
+    format_cell(&mut workbook, "B5", "0.00");
+    assert_shows(&workbook, &stored, "a cell of the series formatted");
+    assert_eq!(saved_chart(&workbook), chart);
+    type_in(&mut workbook, "B5", "11");
+    assert_shows(&workbook, &stored, "a cell of the series edited");
+    assert_eq!(saved_chart(&workbook), chart);
+}
+
+/// A row put in takes no part in the number formats of a series and the points around it.
+#[test]
+fn a_row_put_in_leaves_the_number_formats_of_a_series_with_their_points() {
+    let points = r#"<c:ptCount val="3"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1" formatCode="0%"><c:v>20</c:v></c:pt><c:pt idx="2"><c:v>30</c:v></c:pt>"#;
+    let chart = point_format_chart("Sheet1!$B$5:$B$7", points);
+    let mut workbook = charted_workbook_with_chart(&chart);
+    format_cell(&mut workbook, "B6", "0%");
+    let mut parts = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();
+    let (_, part) = parts
+        .iter_mut()
+        .find(|(path, _)| path == CHART_PART)
+        .unwrap();
+    *part = chart.into_bytes();
+    let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+    apply(&mut workbook, row_put_in());
+    let rest = [(2, "20", "0%"), (3, "30", "General")];
+    let points = |first: &'static str| [&[(0, first, "General")][..], &rest[..]].concat();
+    for (input, label) in [("10", "a row put in"), ("11", "then an edit")] {
+        type_in(&mut workbook, "B5", input);
+        let saved = saved_chart(&workbook);
+        expect_points(&saved, 4, &points(input), label);
+        assert!(saved.contains("<c:formatCode>General</c:formatCode>"));
+    }
+}
+
+fn row_put_in() -> Op {
+    Op::InsertRows {
+        sheet: SheetId(0),
+        at: 5,
+        count: 1,
+    }
+}
+
+/// The labels stand on another sheet, where the file has a blank and the chart a label for it. A
+/// row put in between the values edits neither, and an edited value no label.
+#[test]
+fn a_row_put_in_keeps_the_stored_labels_of_another_sheet() {
+    let chart = labelled_chart()
+        .replace("Sheet1!$A$5:$A$7", "Data!$C$1:$C$3")
+        .replace(
+            r#"<c:pt idx="1"><c:v>North</c:v></c:pt><c:pt idx="2"><c:v>South</c:v></c:pt>"#,
+            r#"<c:pt idx="1"><c:v>5</c:v></c:pt><c:pt idx="2"><c:v>6</c:v></c:pt>"#,
+        );
+    let mut workbook = charted_workbook_with_chart(&chart);
+    apply(&mut workbook, row_put_in());
+    assert!(saved_chart(&workbook).contains("<c:v>North</c:v>"));
+    type_in(&mut workbook, "B5", "11");
+    let edited = saved_chart(&workbook);
+    assert!(edited.contains("<c:v>North</c:v>") && edited.contains("<c:v>11</c:v>"));
+}
+
+/// Dates as labels stay dates when a value beside a blank is edited.
+#[test]
+fn labels_keep_their_format_beside_a_gap() {
+    let mut workbook = charted_workbook_with_chart(&labelled_chart());
+    for (address, input) in [
+        ("A5", "45658"),
+        ("A6", "45659"),
+        ("A7", "45660"),
+        ("B6", ""),
+    ] {
+        type_in(&mut workbook, address, input);
+    }
+    for address in ["A5", "A6", "A7"] {
+        format_cell(&mut workbook, address, "yyyy-mm-dd");
+    }
+    let mut workbook = Workbook::open(&workbook.save().unwrap()).unwrap();
+    type_in(&mut workbook, "B5", "12");
+    assert_shows(&workbook, &[Some(12.0), None, Some(30.0)], "edited");
+    let [(_, labels), _] = drawn_and_saved(&workbook);
+    assert_eq!(labels, ["2025-01-01", "2025-01-02", "2025-01-03"]);
+}
+
+fn type_on(workbook: &mut Workbook, sheet: u32, address: &str, input: &str) {
+    let at = CellRef::parse_a1(address).unwrap();
+    workbook
+        .edit_cell(SheetId(sheet), at, input, options())
+        .unwrap();
+}
+
+fn stored_cache(tag: &str, count: usize, points: &[&str]) -> String {
+    let points = points
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(index, value)| format!(r#"<c:pt idx="{index}"><c:v>{value}</c:v></c:pt>"#))
+        .collect::<String>();
+    let format = if tag == "numCache" {
+        "<c:formatCode>General</c:formatCode>"
+    } else {
+        ""
+    };
+    format!(r#"<c:{tag}>{format}<c:ptCount val="{count}"/>{points}</c:{tag}>"#)
+}
+
+/// One series: the label range and its cache, the value range and its cache.
+fn labelled_series(index: usize, labels: (&str, String), values: (&str, String)) -> String {
+    format!(
+        r#"<c:ser><c:idx val="{index}"/><c:order val="{index}"/><c:cat><c:strRef><c:f>{}</c:f>{}</c:strRef></c:cat><c:val><c:numRef><c:f>{}</c:f>{}</c:numRef></c:val></c:ser>"#,
+        labels.0, labels.1, values.0, values.1
+    )
+}
+
+/// A workbook that holds `cells` and this chart in its file, `change` applied to Sheet1's xml.
+fn file_with_chart(
+    series: &[String],
+    cells: &[(u32, &str, &str)],
+    change: (&str, &str),
+) -> Workbook {
+    let chart = format!(
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>{}</c:barChart></c:plotArea></c:chart></c:chartSpace>"#,
+        series.concat()
+    );
+    let mut workbook = charted_workbook();
+    for address in ["A5", "B5", "A6", "B6", "A7", "B7"] {
+        type_on(&mut workbook, 0, address, "");
+    }
+    for (sheet, address, input) in cells {
+        type_on(&mut workbook, *sheet, address, input);
+    }
+    let mut parts = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();
+    for (path, bytes) in &mut parts {
+        if path == CHART_PART {
+            *bytes = chart.clone().into_bytes();
+        } else if path == "xl/worksheets/sheet1.xml" && !change.0.is_empty() {
+            let text = String::from_utf8(std::mem::take(bytes)).unwrap();
+            assert_eq!(text.matches(change.0).count(), 1, "{text}");
+            *bytes = text.replace(change.0, change.1).into_bytes();
+        }
+    }
+    Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+}
+
+/// Drawing a chart with a gap must not read a deferred package again while nobody edited it.
+#[test]
+fn an_unedited_chart_with_a_gap_leaves_the_package_deferred() {
+    let labels = stored_cache("strCache", 3, &["North", "", "South"]);
+    let values = stored_cache("numCache", 3, &["10", "20.0", "#N/A"]);
+    let mut workbook = file_with_chart(
+        &[labelled_series(
+            0,
+            ("Sheet1!$A$5:$A$7", labels),
+            ("Sheet1!$B$5:$B$7", values),
+        )],
+        &[
+            (0, "A5", "North"),
+            (0, "A7", "South"),
+            (0, "B5", "10"),
+            (0, "B6", "20"),
+            (0, "B7", "=NA()"),
+        ],
+        ("", ""),
+    );
+    workbook.defer_source_package_for_test().unwrap();
+    let drawn = |workbook: &Workbook| {
+        let sheet = &workbook.model.sheets[0];
+        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+        let space = space.unwrap();
+        let values = space.plot_groups[0].series[0].values.iter();
+        values
+            .map(|value| value.is_finite().then_some(*value))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(drawn(&workbook)[..2], [Some(10.0), Some(20.0)]);
+    type_in(&mut workbook, "D1", "1");
+    assert_eq!(drawn(&workbook)[..2], [Some(10.0), Some(20.0)]);
+    assert!(workbook.source_package_is_unmaterialized_for_test());
+
+    type_in(&mut workbook, "B5", "");
+    assert_eq!(drawn(&workbook)[..2], [None, Some(20.0)]);
+    assert!(!workbook.source_package_is_unmaterialized_for_test());
+}
+
+/// Nor after an edit elsewhere, where the cells of the chart still give what it stores.
+fn assert_an_edit_elsewhere_leaves_the_package(workbook: &mut Workbook, expected: &str) {
+    workbook.defer_source_package_for_test().unwrap();
+    type_in(workbook, "D1", "1");
+    let sheet = &workbook.model.sheets[0];
+    let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+    assert_eq!(pairs(&space.unwrap()), expected);
+    assert!(workbook.source_package_is_unmaterialized_for_test());
+}
+
+#[test]
+fn a_word_among_the_numbers_leaves_the_package_deferred() {
+    let values = three("numCache", ["10", "", "30"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "10"), (0, "B6", "pending"), (0, "B7", "30")];
+    let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    assert_an_edit_elsewhere_leaves_the_package(&mut workbook, "[Q1=10 Q2=0 Q3=30 | General]");
+}
+
+/// The name of a series and its labels are dates and percents the file stores as text. They stay
+/// so beside a word or an error, whether the file has a point for that cell or not.
+#[test]
+fn names_and_labels_stay_as_stored_beside_a_word() {
+    let name = stored_cache("strCache", 1, &["Jan-24"]);
+    let name = format!("<c:tx><c:strRef><c:f>Sheet1!$B$1</c:f>{name}</c:strRef></c:tx><c:cat>");
+    let labels = three("strCache", ["Jan-24", "50%", "Total"]);
+    let texts = |workbook: &Workbook| {
+        let sheet = &workbook.model.sheets[0];
+        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+        let series = space.unwrap().plot_groups[0].series[0].clone();
+        (series.name.unwrap_or_default(), series.categories)
+    };
+    let expected = ["Jan-24", "50%", "Total"].map(str::to_owned).to_vec();
+    let expected = ("Jan-24".to_owned(), expected);
+    for (middle, stored) in [
+        ("pending", "0"),
+        ("pending", ""),
+        ("=NA()", "#N/A"),
+        ("=NA()", ""),
+        ("=1/0", "#DIV/0!"),
+        ("", ""),
+    ] {
+        let values = ("Sheet1!$B$5:$B$7", three("numCache", ["10", stored, "30"]));
+        let series = labelled_series(0, ("Sheet1!$A$5:$A$7", labels.clone()), values);
+        let series = [series.replace("<c:cat>", &name)];
+        let cells = [
+            (0, "B1", "45292"),
+            (0, "A5", "45292"),
+            (0, "A6", "0.5"),
+            (0, "A7", "Total"),
+            (0, "B5", "10"),
+            (0, "B6", middle),
+            (0, "B7", "30"),
+        ];
+        let mut workbook = file_with_chart(&series, &cells, ("", ""));
+        let chart = saved_chart(&workbook);
+        for (address, pattern) in [("B1", "mmm-yy"), ("A5", "mmm-yy"), ("A6", "0%")] {
+            format_cell(&mut workbook, address, pattern);
+        }
+        let mut parts = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();
+        let part = parts.iter_mut().find(|(path, _)| path == CHART_PART);
+        part.unwrap().1 = chart.into_bytes();
+        let mut workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let step = |workbook: &Workbook, step: &str| {
+            assert_eq!(texts(workbook), expected, "{middle} {stored} {step}");
+        };
+        step(&workbook, "opened");
+        type_on(&mut workbook, 0, "B5", "11");
+        step(&workbook, "edited");
+        workbook.undo(options()).unwrap();
+        step(&workbook, "undone");
+        let row = Op::InsertRows {
+            sheet: SheetId(0),
+            at: 2,
+            count: 1,
+        };
+        apply(&mut workbook, row);
+        step(&workbook, "a row above");
+        let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+        step(&reopened, "saved");
+    }
+}
+
+/// A chart whose file leaves out a number, as for a filtered row, stays as stored beside a word.
+#[test]
+fn a_number_without_a_point_stays_out_beside_a_word() {
+    let stored = |tag, points: [&str; 4]| stored_cache(tag, 4, &points);
+    let labels = stored("strCache", ["Q1", "", "Q3", "Q4"]);
+    let values = stored("numCache", ["10", "", "", "30"]);
+    let series = [labelled_series(
+        0,
+        ("Sheet1!$A$5:$A$8", labels),
+        ("Sheet1!$B$5:$B$8", values),
+    )];
+    let values = [
+        (0, "B5", "10"),
+        (0, "B6", "20"),
+        (0, "B7", "pending"),
+        (0, "A8", "Q4"),
+        (0, "B8", "30"),
+    ];
+    let cells = [&values[..], &QUARTERS].concat();
+    let workbook = file_with_chart(&series, &cells, ("", ""));
+    assert_eq!(everywhere(&workbook)[0], "[Q1=10 Q4=30 | General]");
+}
+
+/// Numbers as labels, which a name gives, do not keep a word among the values from its place.
+#[test]
+fn a_word_is_a_point_beside_number_labels_of_a_name() {
+    let years = ("Years", three("numCache", ["2024", "2025", "2026"]));
+    let values = three("numCache", ["10", "", "30"]);
+    let series = labelled_series(0, years, ("Sheet1!$B$5:$B$7", values));
+    let cells = [(0, "B5", "10"), (0, "B6", "open"), (0, "B7", "30")];
+    let workbook = file_with_chart(&[series.replace("strRef", "numRef")], &cells, ("", ""));
+    let expected = "[2024=10 2025=0 2026=30 | General]";
+    assert_eq!(everywhere(&workbook)[0], expected);
+}
+
+/// A scatter chart whose file stores other positions than its cells hold stays as stored: a word
+/// among the values is no point beside a position it never had.
+#[test]
+fn a_word_is_no_point_beside_a_position_the_cells_do_not_hold() {
+    let positions = three("numCache", ["1", "2", "3"]);
+    let values = three("numCache", ["10", "", "30"]);
+    let labels = ("Sheet1!$A$5:$A$7", positions);
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    for (position, middle) in [("2", Some(0.0)), ("20", None)] {
+        let cells = [
+            (0, "A5", "1"),
+            (0, "A6", position),
+            (0, "A7", "3"),
+            (0, "B5", "10"),
+            (0, "B6", "open"),
+            (0, "B7", "30"),
+        ];
+        let workbook = file_with_chart(&series, &cells, ("", ""));
+        let mut parts = ooxml_opc::unzip_parts(&workbook.save().unwrap()).unwrap();
+        let part = parts.iter_mut().find(|(path, _)| path == CHART_PART);
+        let bytes = &mut part.unwrap().1;
+        let mut chart = String::from_utf8(std::mem::take(bytes)).unwrap();
+        for (bar, scatter) in [
+            ("barChart", "scatterChart"),
+            ("strRef", "numRef"),
+            ("c:cat>", "c:xVal>"),
+            ("c:val>", "c:yVal>"),
+        ] {
+            assert!(chart.contains(bar));
+            chart = chart.replace(bar, scatter);
+        }
+        *bytes = chart.into_bytes();
+        let workbook = Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap();
+        let sheet = &workbook.model.sheets[0];
+        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+        let drawn = space.unwrap().plot_groups[0].series[0].clone();
+        assert_eq!(drawn.x_values, Some(vec![1.0, 2.0, 3.0]));
+        let value = drawn.values[1];
+        assert_eq!(value.is_finite().then_some(value), middle, "{position}");
+    }
+}
+
+#[test]
+fn a_point_with_a_format_of_its_own_leaves_the_package_deferred() {
+    let values = three("numCache", ["10", "", "30"]);
+    let values = values.replace("General", "$#,##0");
+    let values = values.replace(r#"idx="2""#, r##"idx="2" formatCode="#,##0""##);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "10"), (0, "B6", ""), (0, "B7", "30")];
+    let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    format_cell(&mut workbook, "B5", "$#,##0");
+    format_cell(&mut workbook, "B7", "#,##0");
+    let mut workbook = Workbook::open(&workbook.save().unwrap()).unwrap();
+    assert!(saved_chart(&workbook).contains(r##"formatCode="#,##0""##));
+    assert_an_edit_elsewhere_leaves_the_package(&mut workbook, "[Q1=10 Q3=30 | $#,##0]");
+}
+
+/// Each series as label=value pairs, with the labels the drawing takes: the first series'.
+fn pairs(space: &ChartSpace) -> String {
+    let series = &space.plot_groups[0].series;
+    let labels = &series[0].categories;
+    series
+        .iter()
+        .map(|series| {
+            let pairs = series
+                .values
+                .iter()
+                .enumerate()
+                .filter(|(_, value)| value.is_finite())
+                .map(|(index, value)| {
+                    let label = labels.get(index).map_or("?", String::as_str);
+                    format!("{}={value}", label.chars().take(12).collect::<String>())
+                })
+                .collect::<Vec<_>>();
+            let format = series.value_format.as_deref().unwrap_or("-");
+            format!("[{} | {format}]", pairs.join(" "))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The chart as drawn, as the saved part stores it, and as drawn from the saved file.
+fn everywhere(workbook: &Workbook) -> [String; 3] {
+    let drawn = |workbook: &Workbook| {
+        let sheet = &workbook.model.sheets[0];
+        let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+        pairs(&space.unwrap())
+    };
+    let part = xlsx_parse::chart_space(saved_chart(workbook).as_bytes(), &Default::default());
+    let reopened = Workbook::open(&workbook.save().unwrap()).unwrap();
+    [drawn(workbook), pairs(&part.unwrap()), drawn(&reopened)]
+}
+
+fn assert_everywhere(workbook: &Workbook, expected: &str) {
+    assert_eq!(everywhere(workbook), [expected; 3]);
+}
+
+fn three(tag: &str, points: [&str; 3]) -> String {
+    stored_cache(tag, 3, &points)
+}
+
+const QUARTERS: [(u32, &str, &str); 3] = [(0, "A5", "Q1"), (0, "A6", "Q2"), (0, "A7", "Q3")];
+
+fn quarters(cells: &str) -> (&str, String) {
+    (cells, three("strCache", ["Q1", "Q2", "Q3"]))
+}
+
+/// Two series over the same labels, `rows` rows long, of which three are filled.
+fn two_series(rows: usize) -> Workbook {
+    let wide = |col: &str, tag: &str, points: [&str; 3]| {
+        let cells = format!("Sheet1!${col}$2:${col}${}", rows + 1);
+        (cells, stored_cache(tag, rows, &points))
+    };
+    let series = [("B", ["1", "", "3"]), ("C", ["10", "20", "30"])];
+    let series = series
+        .iter()
+        .enumerate()
+        .map(|(index, (col, points))| {
+            let labels = wide("A", "strCache", ["North", "East", "South"]);
+            let values = wide(col, "numCache", *points);
+            labelled_series(index, (&labels.0, labels.1), (&values.0, values.1))
+        })
+        .collect::<Vec<_>>();
+    let cells = [
+        (0, "A2", "North"),
+        (0, "B2", "1"),
+        (0, "C2", "10"),
+        (0, "A3", "East"),
+        (0, "C3", "20"),
+        (0, "A4", "South"),
+        (0, "B4", "3"),
+        (0, "C4", "30"),
+    ];
+    file_with_chart(&series, &cells, ("", ""))
+}
+
+/// Series share the labels the chart draws, so they are updated together or not at all.
+#[test]
+fn series_over_the_same_labels_never_part_from_them() {
+    let edits = [
+        ("A2", "South"),
+        ("B2", "3"),
+        ("C2", "30"),
+        ("A4", "North"),
+        ("B4", "1"),
+        ("C4", "10"),
+    ];
+    for (rows, expected) in [
+        (
+            1000,
+            "[South=3 North=1 | General] [South=30 East=20 North=10 | General]",
+        ),
+        // too many cells to rebuild
+        (
+            1025,
+            "[North=1 South=3 | General] [North=10 East=20 South=30 | General]",
+        ),
+    ] {
+        let mut workbook = two_series(rows);
+        for (address, input) in edits {
+            type_on(&mut workbook, 0, address, input);
+        }
+        assert_everywhere(&workbook, expected);
+    }
+}
+
+/// Labels of several levels cannot be rebuilt, so no value may move away from the stored ones.
+#[test]
+fn values_never_move_under_labels_of_several_levels() {
+    let months = three("lvl", ["Jan", "Feb", "Mar"]);
+    let regions = three("lvl", ["North", "", "South"]);
+    let levels = [months, regions].concat();
+    let levels = levels.replace(r#"<c:ptCount val="3"/>"#, "");
+    let labels = three("multiLvlStrCache", ["", "", ""]);
+    let labels = labels.replace("</c:multi", &format!("{levels}</c:multi"));
+    let values = three("numCache", ["10", "", "30"]);
+    let values = ("Sheet1!$C$5:$C$7", values);
+    let series = labelled_series(0, ("Sheet1!$A$5:$B$7", labels), values);
+    let series = series.replace("c:strRef", "c:multiLvlStrRef");
+    let cells = [
+        (0, "A5", "North"),
+        (0, "B5", "Jan"),
+        (0, "C5", "10"),
+        (0, "B6", "Feb"),
+        (0, "A7", "South"),
+        (0, "B7", "Mar"),
+        (0, "C7", "30"),
+    ];
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    let stored = everywhere(&workbook);
+    for (address, input) in [
+        ("A5", "South"),
+        ("B5", "Mar"),
+        ("C5", "30"),
+        ("A7", "North"),
+        ("B7", "Jan"),
+        ("C7", "10"),
+    ] {
+        type_on(&mut workbook, 0, address, input);
+    }
+    assert_everywhere(&workbook, &stored[0]);
+}
+
+/// Nor under labels named, joined from two areas or taken from a whole column.
+#[test]
+fn values_never_move_under_labels_that_cannot_be_read() {
+    let union = "(Sheet1!$A$5:$A$6,Sheet1!$A$7)";
+    for range in ["Quarters", union, "Sheet1!$A:$A"] {
+        let values = three("numCache", ["10", "", "30"]);
+        let values = ("Sheet1!$B$5:$B$7", values);
+        let series = labelled_series(0, quarters(range), values);
+        let values = [(0, "B5", "10"), (0, "B6", ""), (0, "B7", "30")];
+        let cells = [values, QUARTERS].concat();
+        let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+        for (address, input) in [("A5", "Q3"), ("B5", "30"), ("A7", "Q1"), ("B7", "10")] {
+            type_on(&mut workbook, 0, address, input);
+        }
+        assert_everywhere(&workbook, "[Q1=10 Q3=30 | General]");
+    }
+}
+
+/// A label typed over by a number of the same value shows its new form, drawn as saved.
+#[test]
+fn a_text_label_beside_a_gap_follows_a_number_of_the_same_value() {
+    let labels = ("Sheet1!$A$5:$A$7", three("strCache", ["10", "", "30"]));
+    let values = three("numCache", ["1", "2", "3"]);
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let cells = [
+        (0, "A5", "'10"),
+        (0, "A7", "'30"),
+        (0, "B5", "1"),
+        (0, "B6", "2"),
+        (0, "B7", "3"),
+    ];
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    assert_everywhere(&workbook, "[10=1 =2 30=3 | General]");
+    type_on(&mut workbook, 0, "A5", "1000%");
+    assert_everywhere(&workbook, "[1000%=1 =2 30=3 | General]");
+}
+
+/// The file stores other labels than its cells hold, and the range ends in a blank.
+#[test]
+fn stale_labels_of_a_range_that_ends_in_a_blank_follow_the_cells() {
+    let labels = stored_cache("strCache", 4, &["West", "East", "South", ""]);
+    let series = [("B", ["10", "20", "30", ""]), ("C", ["1", "", "3", ""])];
+    let series = series
+        .iter()
+        .enumerate()
+        .map(|(index, (col, points))| {
+            let labels = ("Sheet1!$A$2:$A$5", labels.clone());
+            let cells = format!("Sheet1!${col}$2:${col}$5");
+            labelled_series(index, labels, (&cells, stored_cache("numCache", 4, points)))
+        })
+        .collect::<Vec<_>>();
+    let cells = [
+        (0, "A2", "East"),
+        (0, "B2", "10"),
+        (0, "C2", "1"),
+        (0, "A3", "West"),
+        (0, "B3", "20"),
+        (0, "A4", "South"),
+        (0, "B4", "30"),
+        (0, "C4", "3"),
+    ];
+    let mut workbook = file_with_chart(&series, &cells, ("", ""));
+    type_on(&mut workbook, 0, "B2", "11");
+    let expected = "[East=11 West=20 South=30 | General] [East=1 South=3 | General]";
+    assert_everywhere(&workbook, expected);
+}
+
+/// Text under labels stored as numbers, and a point stored beyond the end of the range.
+#[test]
+fn a_chart_that_came_in_with_other_points_stays_as_stored() {
+    let numbers = three("numCache", ["1", "2", "3"]);
+    let values = three("numCache", ["10", "", "30"]);
+    let labels = ("Sheet1!$A$5:$A$7", numbers);
+    let texts = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let texts = texts.replacen("strRef", "numRef", 2);
+    let values = stored_cache("numCache", 4, &["30", "", "10", "40"]);
+    let labels = ("Sheet1!$A$5:$A$7", three("strCache", ["3", "2", "1"]));
+    let longer = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let cells = [
+        (0, "A5", "'3"),
+        (0, "A6", "'2"),
+        (0, "A7", "'1"),
+        (0, "B5", "30"),
+        (0, "B7", "10"),
+    ];
+    for series in [texts, longer] {
+        let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+        let stored = everywhere(&workbook);
+        type_on(&mut workbook, 0, "B5", "31");
+        assert_everywhere(&workbook, &stored[0]);
+    }
+}
+
+/// The label of a single point stands beside its value too, and a name cannot be read.
+#[test]
+fn values_never_move_under_a_point_label_linked_by_a_name() {
+    let label = three("strCache", ["North", "", ""]);
+    let label = format!("<c:tx><c:strRef><c:f>First</c:f>{label}</c:strRef></c:tx>");
+    let shown = r#"<c:showVal val="1"/>"#;
+    let label = format!(r#"<c:dLbl><c:idx val="0"/>{label}{shown}</c:dLbl>"#);
+    let values = three("numCache", ["10", "", "30"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let labelled = format!("<c:dLbls>{label}</c:dLbls><c:cat>");
+    let series = series.replacen("<c:cat>", &labelled, 1);
+    let values = [(0, "B5", "10"), (0, "B6", ""), (0, "B7", "30")];
+    let cells = [values, QUARTERS].concat();
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    type_on(&mut workbook, 0, "B5", "30");
+    type_on(&mut workbook, 0, "B7", "10");
+    assert_everywhere(&workbook, "[Q1=10 Q3=30 | General]");
+}
+
+/// A row deleted and another put in leave a range as long as the file has it, over other cells.
+#[test]
+fn a_row_put_in_for_a_deleted_one_takes_no_stored_label() {
+    let values = [(0, "B5", "10"), (0, "B6", "20"), (0, "B7", "30")];
+    let stored = three("numCache", ["10", "20", "30"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", stored))];
+    let sheet = SheetId(0);
+    for (deleted, address, input, expected) in [
+        (4, "B5", "21", "[Q2=21 Q3=30 | General]"),
+        (5, "B6", "25", "[Q1=10 =25 Q3=30 | General]"),
+    ] {
+        let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+        let (at, count) = (deleted, 1);
+        apply(&mut workbook, Op::DeleteRows { sheet, at, count });
+        apply(&mut workbook, row_put_in());
+        type_on(&mut workbook, 0, address, input);
+        assert_everywhere(&workbook, expected);
+    }
+}
+
+/// The format of a series that ends in a blank arrives with the edit of the one beside it.
+#[test]
+fn a_new_format_beside_a_gap_reaches_a_series_that_ends_in_a_blank() {
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let shares = three("numCache", ["0.1", "0.2", ""]);
+    let counts = three("numCache", ["1", "", "3"]);
+    let series = [
+        labelled_series(0, labels.clone(), ("Sheet1!$B$5:$B$7", shares)),
+        labelled_series(1, labels, ("Sheet1!$C$5:$C$7", counts)),
+    ];
+    let values = [(0, "B5", "0.1"), (0, "B6", "0.2"), (0, "C5", "1")];
+    let mut cells = [values, QUARTERS].concat();
+    cells.push((0, "C7", "3"));
+    let mut workbook = file_with_chart(&series, &cells, ("", ""));
+    format_cell(&mut workbook, "B5", "0%");
+    format_cell(&mut workbook, "B6", "0%");
+    type_on(&mut workbook, 0, "C5", "4");
+    let expected = "[Q1=0.1 Q2=0.2 | 0%] [Q1=4 Q3=3 | General]";
+    assert_everywhere(&workbook, expected);
+}
+
+/// A chart too large to update is drawn as stored, without a look at the file.
+#[test]
+fn an_edited_chart_too_large_to_update_leaves_the_package_deferred() {
+    let mut workbook = two_series(1025);
+    workbook.defer_source_package_for_test().unwrap();
+    type_in(&mut workbook, "B2", "2");
+    let sheet = &workbook.model.sheets[0];
+    let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+    let stored = "[North=1 South=3 | General] [North=10 East=20 South=30 | General]";
+    assert_eq!(pairs(&space.unwrap()), stored);
+    assert!(workbook.source_package_is_unmaterialized_for_test());
+}
+
+/// The file stores the labels as numbers. A word among them leaves the chart as stored, a blank
+/// one does not.
+#[test]
+fn a_word_among_number_labels_leaves_the_chart_as_stored() {
+    let labels = ("Sheet1!$A$5:$A$7", three("numCache", ["1", "2", "3"]));
+    let values = three("numCache", ["10", "20", "30"]);
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let series = series.replacen("strRef", "numRef", 2);
+    let cells = [
+        (0, "A5", "1"),
+        (0, "A6", "2"),
+        (0, "A7", "3"),
+        (0, "B5", "10"),
+        (0, "B6", "20"),
+        (0, "B7", "30"),
+    ];
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    type_on(&mut workbook, 0, "A6", "two");
+    type_on(&mut workbook, 0, "B7", "40");
+    assert_everywhere(&workbook, "[1=10 2=20 3=30 | General]");
+    type_on(&mut workbook, 0, "A6", "");
+    assert_everywhere(&workbook, "[1=10 =20 3=40 | General]");
+}
+
+/// Nor does an error among them, which the file stores a label for, though nobody edited it.
+#[test]
+fn an_error_among_number_labels_leaves_the_chart_as_stored() {
+    let labels = three("numCache", ["1", "#N/A", "3"]);
+    let values = three("numCache", ["10", "20", "30"]);
+    let labels = ("Sheet1!$A$5:$A$7", labels);
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let series = series.replacen("strRef", "numRef", 2);
+    let values = [(0, "B5", "10"), (0, "B6", "20"), (0, "B7", "30")];
+    let labels = [(0, "A5", "1"), (0, "A6", "=NA()"), (0, "A7", "3")];
+    let cells = [values, labels].concat();
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    let stored = everywhere(&workbook);
+    assert!(stored[0].contains("#N/A=20"), "{}", stored[0]);
+    type_on(&mut workbook, 0, "B5", "11");
+    assert_everywhere(&workbook, &stored[0]);
+}
+
+/// A renamed sheet makes the chart store its cells anew, which hides that one was edited.
+#[test]
+fn a_format_given_before_a_rename_is_drawn_as_it_is_saved() {
+    let values = three("numCache", ["0.1", "0.2", "0.3"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "0.1"), (0, "B6", "0.2"), (0, "B7", "0.3")];
+    let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    type_on(&mut workbook, 0, "B6", "");
+    for address in ["B5", "B6", "B7"] {
+        format_cell(&mut workbook, address, "0%");
+    }
+    let (sheet, name) = (SheetId(0), "Shares".to_owned());
+    apply(&mut workbook, Op::RenameSheet { sheet, name });
+    assert_everywhere(&workbook, "[Q1=0.1 Q3=0.3 | 0%]");
+}
+
+/// Where points have formats of their own, a chart that moved holds a new one at its point only,
+/// beside the old one its axis is drawn with.
+#[test]
+fn a_format_given_before_a_move_reaches_a_chart_with_formats_at_its_points() {
+    let values = three("numCache", ["0.1", "", "0.3"]);
+    let values = values.replace("General", "$0.00");
+    let values = values.replace(r#"idx="2""#, r#"idx="2" formatCode="0.0""#);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "0.1"), (0, "B6", ""), (0, "B7", "0.3")];
+    let mut file = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    format_cell(&mut file, "B5", "$0.00");
+    format_cell(&mut file, "B7", "0.0");
+    let file = file.save().unwrap();
+    let (sheet, at, count) = (SheetId(0), 0, 1);
+    let name = "Shares".to_owned();
+    for op in [
+        Op::InsertRows { sheet, at, count },
+        Op::RenameSheet { sheet, name },
+    ] {
+        let mut workbook = Workbook::open(&file).unwrap();
+        type_on(&mut workbook, 0, "B5", "0.2");
+        format_cell(&mut workbook, "B5", "0%");
+        assert_everywhere(&workbook, "[Q1=0.2 Q3=0.3 | 0%]");
+        apply(&mut workbook, op);
+        assert_everywhere(&workbook, "[Q1=0.2 Q3=0.3 | 0%]");
+    }
+}
+
+/// A word typed into the blank counts as zero and leaves the format of the numbers beside it.
+#[test]
+fn a_format_given_beside_a_word_in_the_gap_is_drawn_as_it_is_saved() {
+    let values = three("numCache", ["0.1", "", "0.3"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "0.1"), (0, "B6", ""), (0, "B7", "0.3")];
+    let mut workbook = file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    type_on(&mut workbook, 0, "B6", "none yet");
+    for address in ["B5", "B7"] {
+        format_cell(&mut workbook, address, "0%");
+    }
+    assert_everywhere(&workbook, "[Q1=0.1 Q2=0 Q3=0.3 | 0%]");
+}
+
+/// Whether a chart came in with its own points is asked once, not with every key typed.
+#[test]
+fn an_edit_elsewhere_reads_no_part_of_an_updated_chart_again() {
+    let mut workbook = charted_workbook_with_chart(&labelled_chart());
+    type_in(&mut workbook, "B6", "");
+    let shown = [Some(10.0), None, Some(30.0)];
+    assert_shows(&workbook, &shown, "cleared");
+    xlsx_parse::reset_chart_counters();
+    type_in(&mut workbook, "D1", "1");
+    let sheet = &workbook.model.sheets[0];
+    let space = workbook.resolve_chart_space(&sheet.name, &sheet.charts[0]);
+    assert!(space.unwrap().plot_groups[0].series[0].values[1].is_nan());
+    assert_eq!(xlsx_parse::chart_counters(), (0, 0));
+}
+
+/// The chart keeps its stored values where every value of a series is gone, and then as a whole.
+#[test]
+fn a_chart_with_a_series_cleared_throughout_stays_as_stored() {
+    let mut workbook = two_series(3);
+    for address in ["C2", "C3", "C4", "B2"] {
+        type_on(&mut workbook, 0, address, "");
+    }
+    let stored = "[North=1 South=3 | General] [North=10 East=20 South=30 | General]";
+    assert_everywhere(&workbook, stored);
+    type_on(&mut workbook, 0, "C2", "11");
+    assert_everywhere(&workbook, "[South=3 | General] [North=11 | General]");
+}
+
+#[test]
+fn a_cleared_value_shows_after_a_row_was_put_in_above_labels_of_another_sheet() {
+    let values = three("numCache", ["10", "20", "30"]);
+    let labels = quarters("Data!$A$2:$A$4");
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let cells = [
+        (0, "B5", "10"),
+        (0, "B6", "20"),
+        (0, "B7", "30"),
+        (1, "A2", "Q1"),
+        (1, "A3", "Q2"),
+        (1, "A4", "Q3"),
+    ];
+    let mut workbook = file_with_chart(&[series], &cells, ("", ""));
+    let row = Op::InsertRows {
+        sheet: SheetId(1),
+        at: 0,
+        count: 1,
+    };
+    apply(&mut workbook, row);
+    type_on(&mut workbook, 0, "B6", "");
+    assert_everywhere(&workbook, "[Q1=10 Q3=30 | General]");
+}
+
+#[test]
+fn a_chart_with_a_number_for_a_formula_without_a_value_stays_as_stored() {
+    let values = three("numCache", ["12", "7", "9"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values));
+    let values = [(0, "B5", "12"), (0, "B6", "7"), (0, "B7", "=3+6")];
+    let no_value = ("<f>3+6</f><v>9</v>", "<f>3+6</f>");
+    let mut workbook = file_with_chart(&[series], &[values, QUARTERS].concat(), no_value);
+    type_on(&mut workbook, 0, "A6", "");
+    assert_everywhere(&workbook, "[Q1=12 Q2=7 Q3=9 | General]");
+}
+
+/// Formats of the cells reach the chart with an edit, also when a row of it was deleted.
+#[test]
+fn number_formats_follow_the_cells_of_an_edited_chart() {
+    let values = three("numCache", ["0.1", "0.2", "0.3"]);
+    let labels = quarters("Sheet1!$A$5:$A$7");
+    let series = [labelled_series(0, labels, ("Sheet1!$B$5:$B$7", values))];
+    let values = [(0, "B5", "0.1"), (0, "B6", "0.2"), (0, "B7", "0.3")];
+    let open = || file_with_chart(&series, &[values, QUARTERS].concat(), ("", ""));
+    let percent = |workbook: &mut Workbook| {
+        for address in ["B5", "B6", "B7"] {
+            format_cell(workbook, address, "0%");
+        }
+    };
+    let mut workbook = open();
+    type_on(&mut workbook, 0, "B6", "");
+    percent(&mut workbook);
+    assert_everywhere(&workbook, "[Q1=0.1 Q3=0.3 | 0%]");
+
+    let mut workbook = open();
+    percent(&mut workbook);
+    let row = Op::DeleteRows {
+        sheet: SheetId(0),
+        at: 6,
+        count: 1,
+    };
+    apply(&mut workbook, row);
+    let [_, saved, reopened] = everywhere(&workbook);
+    assert_eq!([saved, reopened], ["[Q1=0.1 Q2=0.2 | 0%]"; 2]);
+}
+
+/// A chart that stores no values: a series too large to draw does not cost the one beside it.
+#[test]
+fn a_large_series_with_a_blank_label_leaves_the_others_drawn() {
+    let bare = |index, labels: &str, values: &str| {
+        labelled_series(index, (labels, String::new()), (values, String::new()))
+    };
+    let long = "&".repeat(32_000);
+    let rows = (2..=212).map(|row| (format!("C{row}"), format!("D{row}")));
+    let rows = rows.collect::<Vec<_>>();
+    let mut cells = vec![
+        (0, "A2", "Spring"),
+        (0, "A3", "Summer"),
+        (0, "B2", "100"),
+        (0, "B3", "200"),
+    ];
+    for (index, (label, value)) in rows.iter().enumerate() {
+        if index != 1 {
+            cells.push((0, label.as_str(), long.as_str()));
+        }
+        cells.push((0, value.as_str(), "1"));
+    }
+    let series = [
+        bare(0, "Sheet1!$A$2:$A$3", "Sheet1!$B$2:$B$3"),
+        bare(1, "Sheet1!$C$2:$C$212", "Sheet1!$D$2:$D$212"),
+    ];
+    let mut workbook = file_with_chart(&series, &cells, ("", ""));
+    type_on(&mut workbook, 0, "B2", "101");
+    let [drawn, ..] = everywhere(&workbook);
+    assert_eq!(drawn, "[Spring=101 Summer=200 | -] [ | -]");
+}

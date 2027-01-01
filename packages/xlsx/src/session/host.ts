@@ -2,6 +2,7 @@ import type { CollaborationPipeHost } from '../../../../shared/collaboration-pip
 import type { PipeCommandPayload, PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import { createSessionHost, type SessionHost } from '../../../../shared/office-session/host';
+import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { setFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { deferReply, isHostMessage, transferable } from '../../../../shared/office-session/protocol';
 import { canvasUnavailable } from '../render/png';
@@ -10,6 +11,7 @@ import { SessionFailure, type MethodHandlers, type MethodPolicies, type MethodPo
 import type { XlsxEditRefusal } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from '../exports';
 import { wasmAssetUrl } from '../wasm/asset';
+import type { FormulaLanguageOptions } from '../wasm/formulaLanguage';
 import {
   decodeFontFace, engineAllocationFailure, initWasm, isPngExportAvailable, openWorkbook, openWorkbookPeer, StaleProposalError, workbookDisplayListJson, workbookPeerHydration,
   workbookPeerSnapshot, workbookRecoveryCheckpoint,
@@ -457,7 +459,9 @@ export function createWorkbookSessionHost(
       const retainPeerHydration = 'retainPeerHydration' in input && input.retainPeerHydration === true;
       retainedHydration = retainPeerHydration;
       let wasm = input.wasm;
-      if (retainPeerHydration && wasm instanceof ArrayBuffer) wasm = await WebAssembly.compile(wasm);
+      if (retainPeerHydration && wasm instanceof ArrayBuffer) {
+        wasm = await WebAssembly.compile(wasm).catch((error: unknown) => { throw engineStartError(error); });
+      }
       setFontCdnConfiguration(input.fontCdn);
       enginePng = input.png;
       await (options.initWasm ?? initWasm)(wasm, { png: input.png });
@@ -472,12 +476,17 @@ export function createWorkbookSessionHost(
         nowSerial: localNowSerial(Date.now()),
         randSeed: globalThis.crypto.getRandomValues(new Uint32Array(1))[0] >>> 0,
       } : undefined);
-      const opened = openWorkbook(new Uint8Array(bytes), {
+      // An edit peer on the page types and reads English alone, and so does the worker beside it.
+      const asked: FormulaLanguageOptions = input;
+      const formulaLocale = retainPeerHydration ? undefined : asked.formulaLocale ?? initial?.formatConventions?.formulaLocale;
+      const openOptions: FormulaLanguageOptions = {
         collaborative: input.collaborative,
         clientId: input.clientId,
         calculation,
         recalculate: input.recalculate,
-      });
+        ...formulaLocale && { formulaLocale },
+      };
+      const opened = openWorkbook(new Uint8Array(bytes), openOptions);
       collaborative = input.collaborative === true;
       try {
         if (input.initialUpdate) {
@@ -537,7 +546,8 @@ export function createWorkbookSessionHost(
         if (!initial) return state;
         const view = sheetView(info.activeSheet);
         const paint = { ...frame({ x: view.initialScrollX, y: view.initialScrollY,
-          width: initial.width / initial.zoom, height: initial.height / initial.zoom }, info.activeSheet),
+          width: initial.width / initial.zoom, height: initial.height / initial.zoom,
+          ...initial.formatConventions && { formatConventions: initial.formatConventions } }, info.activeSheet),
           ...commandIdentity, coversThroughSeq: 0, requestGeneration: initial.requestGeneration,
           zoom: initial.zoom, dpr: initial.dpr };
         commandHost!.rememberFrame({ sheet: info.activeSheet, viewport: paint.viewport,
@@ -582,6 +592,15 @@ export function createWorkbookSessionHost(
       const version = opened.version();
       if (sheet < 0) return { ok: false, version, rules: [] };
       return { ok: true, version, rules: opened.conditionalFormats(sheet) };
+    },
+    readDataValidations(_, { sheetId, range }) {
+      const opened = workbook();
+      const sheetIds = commands && (commands.throughSeq || commands.sheetRevision)
+        ? commands.sheetIds : opened.sheetInfo().sheetIds;
+      const sheet = sheetIds.indexOf(sheetId);
+      const version = opened.version();
+      if (sheet < 0) return { ok: false, version, rules: [] };
+      return { ok: true, version, rules: opened.dataValidations(sheet, range) };
     },
     readSheetLayout(_, { sheetId, columns, rows }) {
       const opened = workbook();
@@ -686,10 +705,10 @@ export function createWorkbookSessionHost(
       checkSheet(opened, sheet);
       return opened.selectionData(sheet, row, col, direction);
     },
-    cellInputs(_, sheet, range) {
+    cellInputs(_, sheet, range, formatConventions) {
       const opened = workbook();
       checkSheet(opened, sheet);
-      return { sheet, version: opened.version(), cells: opened.rangeCells(sheet, range) };
+      return { sheet, version: opened.version(), cells: opened.rangeCells(sheet, range, formatConventions) };
     },
     translateFormulas: (_, items) => translateFormulasOn(workbook(), items),
     captureFormat(_, sheet, range) {
@@ -708,10 +727,6 @@ export function createWorkbookSessionHost(
       const opened = workbook();
       const result = opened.exportMarkdown(options, markdownOptions);
       if (!commands || !(commands.throughSeq || commands.sheetRevision)) return result;
-      if (result.ok) {
-        const structured = exported(options);
-        if (!structured.ok) return structured;
-      }
       return translateWorkbookSheetIds(result, opened.sheetInfo().sheetIds, commands.sheetIds);
     },
     printDisplayList(_, sheet, range, metrics, gridlines) {

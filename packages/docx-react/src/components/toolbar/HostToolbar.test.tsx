@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
-import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 
 const ownsDom = !GlobalRegistrator.isRegistered;
 if (ownsDom) GlobalRegistrator.register();
@@ -16,6 +16,7 @@ const {
   DocxCommandProvider,
   EditorToolbar,
   ToolbarButton,
+  ToolbarCommand,
   ToolbarCommandButton,
   ToolbarCommandSelect,
   ToolbarGroup,
@@ -78,6 +79,97 @@ function reasonOf(element: Element): string | null {
   return id ? (document.getElementById(id)?.textContent ?? null) : null;
 }
 
+describe('Paste split button', () => {
+  const restore: Array<() => void> = [];
+  afterEach(() => {
+    for (const reset of restore.splice(0)) reset();
+  });
+
+  function browser(key: 'clipboard' | 'permissions', value: unknown) {
+    const previous = Object.getOwnPropertyDescriptor(navigator, key);
+    Object.defineProperty(navigator, key, { configurable: true, value });
+    restore.push(() => {
+      if (previous) Object.defineProperty(navigator, key, previous);
+      else Reflect.deleteProperty(navigator, key);
+    });
+  }
+
+  function mount(overrides = {}) {
+    const { controller, harness } = editor(overrides);
+    render(
+      <DocxCommandProvider commands={controller.store}>
+        <ToolbarCommand id="paste" />
+      </DocxCommandProvider>
+    );
+    const main = screen().getByRole('button', { name: 'Paste' });
+    const arrow = screen().queryByRole('button', { name: 'Paste options' });
+    expect(arrow).not.toBeNull();
+    return { main, arrow: arrow!, controller, harness };
+  }
+
+  test('closes Paste options when editing is disabled', () => {
+    browser('clipboard', { readText: async () => '' });
+    browser('permissions', undefined);
+    const { arrow, controller, harness } = mount();
+    fireEvent.click(arrow);
+    expect(arrow.getAttribute('aria-expanded')).toBe('true');
+    for (const readOnly of [true, false]) {
+      harness.update({ readOnly });
+      act(() => controller.refresh());
+      expect(arrow.getAttribute('aria-expanded')).toBe('false');
+      expect(screen().queryByRole('menu')).toBeNull();
+    }
+  });
+
+  test('exposes live Paste shortcuts on menu items', () => {
+    browser('clipboard', { readText: async () => '' });
+    browser('permissions', undefined);
+    const { arrow, controller } = mount();
+    fireEvent.click(arrow);
+    const shortcuts = () => screen().getAllByRole('menuitem').map(item => item.getAttribute('aria-keyshortcuts'));
+    const mod = isMacPlatform() ? 'Meta' : 'Control';
+    expect(shortcuts()).toEqual([`${mod}+V`, `${mod}+Shift+V`]);
+    act(() => { controller.setShortcuts({ paste: null, pasteAsPlainText: 'Mod+Alt+V' }); });
+    expect(shortcuts()).toEqual([null, `${mod}+Alt+V`]);
+  });
+
+  test('shows exactly two choices with live shortcuts', () => {
+    browser('clipboard', { readText: async () => '' });
+    browser('permissions', undefined);
+    const { arrow, controller } = mount();
+    fireEvent.click(arrow);
+    const labels = () => within(screen().getByRole('menu')).getAllByRole('menuitem').map(item => item.textContent);
+    expect(labels()).toEqual([
+      'Paste' + (isMacPlatform() ? '⌘V' : 'Ctrl+V'),
+      'Paste text only' + (isMacPlatform() ? '⇧⌘V' : 'Ctrl+Shift+V'),
+    ]);
+    act(() => { controller.setShortcuts({ paste: null, pasteAsPlainText: 'Mod+Alt+V' }); });
+    expect(labels()).toEqual(['Paste', 'Paste text only' + (isMacPlatform() ? '⌥⌘V' : 'Ctrl+Alt+V')]);
+  });
+
+  test.each([
+    ['unsupported', 'This browser cannot read the clipboard.'],
+    ['denied', 'Clipboard read permission was denied.'],
+    ['read-only', 'commands.reasons.readOnly'],
+    ['viewing', 'commands.reasons.viewingMode'],
+  ])('explains why both buttons are disabled when %s', async (cause, reason) => {
+    browser('clipboard', cause === 'unsupported' ? undefined : { readText: async () => '' });
+    browser('permissions', { query: async () => ({ state: cause === 'denied' ? 'denied' : 'prompt' }) });
+    const { main, arrow, harness } = mount({
+      readOnly: cause === 'read-only',
+      mode: cause === 'viewing' ? 'viewing' : 'editing',
+    });
+    await act(async () => {});
+    for (const button of [main, arrow]) {
+      expect(button.getAttribute('aria-disabled')).toBe('true');
+      expect(reasonOf(button)).toBe(reason);
+      fireEvent.click(button);
+    }
+    expect(screen().queryByRole('menu')).toBeNull();
+    expect(harness.calls).toEqual([]);
+  });
+});
+
 describe('host-composed toolbar', () => {
   test('renders built-in controls in the host order next to a host action', async () => {
     const { harness, controller } = editor();
@@ -110,6 +202,16 @@ describe('host-composed toolbar', () => {
     expect(harness.calls).toEqual([{ id: 'bold', args: null, ordered: true }]);
   });
 
+  test('the font size button is named by the size it shows', () => {
+    const { controller } = editor();
+    render(
+      <DocxCommandProvider commands={controller.store}>
+        <EditorToolbar><EditorToolbar.Toolbar><ToolbarCommandSelect id="fontSize" /></EditorToolbar.Toolbar></EditorToolbar>
+      </DocxCommandProvider>
+    );
+    expect(screen().getByRole('button', { name: 'Select font size: 11' }).textContent).toBe('11');
+  });
+
   test('reflects mixed marks, history and review availability with reasons', async () => {
     const { harness, controller } = editor({ currentRevisionId: null, canUndo: false });
     render(
@@ -139,6 +241,71 @@ describe('host-composed toolbar', () => {
     fireEvent.click(accept);
     await act(async () => {});
     expect(harness.calls.map((call) => call.id)).toEqual(['undo', 'reviewAccept']);
+  });
+
+  test('a press on Accept or Reject decides one change and goes on to the next', async () => {
+    let time = 1000;
+    const clock = spyOn(performance, 'now').mockImplementation(() => time);
+    const after = (ms: number) => act(() => new Promise<void>((resolve) => {
+      time += ms;
+      setTimeout(resolve, 10);
+    }));
+    try {
+      for (const [name, id] of [['Accept change', 'reviewAccept'], ['Reject change', 'reviewReject']] as const) {
+        const { harness, controller } = editor();
+        const goOnReview = mock(() => {});
+        harness.binding.goOnReview = goOnReview;
+        render(
+          <DocxCommandProvider commands={controller.store}>
+            <CompactToolbar onHostAction={() => {}} />
+          </DocxCommandProvider>
+        );
+        const button = screen().getByRole('button', { name });
+        const pressed = () => [harness.calls.map((call) => call.id), goOnReview.mock.calls.length];
+        fireEvent.click(button, { detail: 1 });
+        await after(180);
+        fireEvent.click(button, { detail: 2 });
+        await after(180);
+        expect(pressed()).toEqual([[id], 1]);
+        fireEvent.click(button, { detail: 3 });
+        await after(0);
+        expect(pressed()).toEqual([[id, id], 2]);
+        // A click after one elsewhere, and the keyboard.
+        for (const detail of [1, 0]) {
+          fireEvent.click(button, { detail });
+          await after(0);
+        }
+        expect(pressed()).toEqual([[id, id, id, id], 4]);
+        harness.state.result = () => ({ ok: false, failure: { code: 'command-failed', message: 'Refused' } });
+        fireEvent.click(button);
+        await after(0);
+        expect(pressed()).toEqual([[id, id, id, id, id], 4]);
+        // The browser clicks the button again for every repeat it may handle.
+        expect([false, true].map((repeat) => fireEvent.keyDown(button, { key: 'Enter', repeat }))).toEqual([true, false]);
+        cleanup();
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test('a button that names its change decides at every press and stays', async () => {
+    const { harness, controller } = editor();
+    const goOnReview = mock(() => {});
+    harness.binding.goOnReview = goOnReview;
+    const named = (revisionId: string) => (
+      <DocxCommandProvider commands={controller.store}>
+        <ToolbarCommandButton id="reviewAccept" args={{ revisionId }} />
+      </DocxCommandProvider>
+    );
+    const view = render(named('r1'));
+    for (const revisionId of ['r1', 'r2']) {
+      view.rerender(named(revisionId));
+      fireEvent.click(screen().getByRole('button', { name: 'Accept change' }));
+    }
+    await act(async () => {});
+    expect(harness.calls.map((call) => call.args)).toEqual([{ revisionId: 'r1' }, { revisionId: 'r2' }]);
+    expect(goOnReview).not.toHaveBeenCalled();
   });
 
   test('keyboard shortcuts and toolbar clicks run the same command', async () => {

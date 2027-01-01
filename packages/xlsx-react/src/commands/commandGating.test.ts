@@ -56,8 +56,9 @@ describe('xlsx command gating', () => {
   test('every command is available in a writable workbook with cells selected', () => {
     for (const id of XLSX_COMMAND_IDS) {
       if (id === 'searchMenus') continue;
-      expect([id, code(evaluate(id))]).toEqual([id, null]);
+      expect([id, code(evaluate(id))]).toEqual([id, id === 'removeImage' ? 'image-selection-required' : null]);
     }
+    expect(code(evaluate('removeImage', undefined, { pictureSelected: true }))).toBeNull();
   });
 
   test('document writes stop in read-only mode; viewing commands stay available', () => {

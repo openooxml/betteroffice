@@ -34,6 +34,14 @@ export function tableBoundaryDeleteTarget(
         ? { story: cell.story, paraId: paragraph.paraId, offset: paragraph.length }
         : at;
     }
+    if (segment.kind === 'embed' && segment.embedKind === 'blockSdt' &&
+      (direction === 'backward' ? offset === start + width || offset === start : at.paraId === spans[index]!.paraId && offset === start)) {
+      if (direction === 'forward') return at;
+      const story = segment.payload.story as string;
+      const locked = segment.payload.lock === 'contentLocked' || segment.payload.lock === 'sdtContentLocked';
+      const paragraph = locked ? undefined : reader.paragraphSpans(story).at(-1);
+      return paragraph ? { story, paraId: paragraph.paraId, offset: paragraph.length } : at;
+    }
     start += width;
     if (start > offset) break;
   }

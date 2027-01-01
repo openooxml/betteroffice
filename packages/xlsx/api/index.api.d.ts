@@ -242,6 +242,8 @@ export type CollaborationStatus = 'disconnected' | 'connecting' | 'connected' | 
 export interface CollaborationStatusChange {
     status: CollaborationStatus;
     synced: boolean;
+    /** When sharing ends, call `connect()` for `retry` or reload the page for `reload`. */
+    ended?: 'retry' | 'reload';
 }
 export interface CollaborationUser {
     name: string;
@@ -635,6 +637,30 @@ export interface ChartRegion {
     movable: boolean;
     /** whether the anchor can be resized. A two-cell anchor writes both corners back, so it can. */
     resizable: boolean;
+    /**
+     * Where the chart lies among the frame's charts and pictures, the topmost highest; only in a
+     * frame with {@link DisplayList.pictures}.
+     */
+    order?: number;
+}
+/**
+ * An image on the sheet that an edit can name, placed like a {@link ChartRegion}.
+ *
+ * Hand-mirrored from crates/xlsx-render/src/display_list.rs — keep in sync.
+ */
+export interface PictureRegion {
+    id: string;
+    /** The alternative text, empty when there is none. */
+    label: string;
+    rect: Rect;
+    /** `rect` intersected with the pane band it paints in: the hit area. */
+    clip: Rect;
+    /** Whether an edit can move it. */
+    movable: boolean;
+    /** Whether an edit can resize it. */
+    resizable: boolean;
+    /** Where it lies among the frame's charts and pictures, the topmost highest. */
+    order?: number;
 }
 /** Former name of {@link ChartRegion}, when it carried the label alone. */
 export type ChartA11yAttrs = ChartRegion;
@@ -644,12 +670,15 @@ export type ChartA11yAttrs = ChartRegion;
  * hit-test and a11y builders treat its absence as "no addressable cells".
  */
 export interface DisplayList {
+    numberDecimal?: string;
     width: number;
     height: number;
     commands: DrawCmd[];
     grid?: GridMeta;
     hyperlinks?: HyperlinkRegion[];
     charts?: ChartRegion[];
+    /** The images on the sheet that an edit can name. */
+    pictures?: PictureRegion[];
     /** The cell budget omitted the bottom of this viewport. */
     truncated?: boolean;
     /** Visible cells whose conditional formats this frame left undecided; until a later frame of the same view decides them, each paints its result from before the last direct edit of one cell or recalculation, or no conditional format. */
@@ -668,7 +697,7 @@ export interface DisplayList {
  */
 import type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DataValidationRule, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, } from '../../../shared/host-contracts/edits';
 /** Provenance only: it neither grants permission nor selects history. */
 export type XlsxEditSource = 'host' | 'agent';
@@ -729,7 +758,7 @@ export interface XlsxCellGuard {
     value?: XlsxCellValue;
     /** Formula source without the leading `=`; `null` asserts there is no formula. */
     formula?: string | null;
-    /** The exact text the engine formats the cell as. */
+    /** The formatted text or the structured export's display text. */
     displayText?: string;
 }
 /** Matrices are row-major and exactly the target's shape. */
@@ -773,6 +802,14 @@ export type XlsxEditOperation = {
     source: XlsxRangeTarget;
     target: XlsxRangeTarget;
 } | {
+    /**
+     * Copies stored values, shifted formulas, formats and contained merges, once for each time the source
+     * fits into the target. Refuses `history: 'none'`.
+     */
+    op: 'copyRange';
+    source: XlsxRangeTarget;
+    target: XlsxRangeTarget;
+} | {
     op: 'setColumnWidth';
     target: XlsxRangeTarget;
     width: number | null;
@@ -806,6 +843,20 @@ export type XlsxEditOperation = {
     target: XlsxRangeTarget;
     enabled: boolean;
 } | {
+    /**
+     * Makes a table of `target`, header and totals rows included. Header cells name the
+     * columns and become unique text. `style` is a built-in style, `null` for none;
+     * default `TableStyleMedium2`.
+     */
+    op: 'addTable';
+    target: XlsxRangeTarget;
+    name: string;
+    /** Default true. */
+    headerRow?: boolean;
+    /** Default false. */
+    totalsRow?: boolean;
+    style?: string | null;
+} | {
     op: 'addConditionalFormat';
     target: XlsxRangeTarget;
     rule: ConditionalFormatRuleInput & {
@@ -815,6 +866,17 @@ export type XlsxEditOperation = {
     op: 'removeConditionalFormat';
     sheetId: string;
     ruleId: string;
+}
+/** Puts `rule` on `target`; a rule already on some of its cells keeps the others. */
+ | {
+    op: 'addDataValidation';
+    target: XlsxRangeTarget;
+    rule: DataValidationRule;
+}
+/** Leaves the cells of `target` without a rule. */
+ | {
+    op: 'removeDataValidation';
+    target: XlsxRangeTarget;
 } | {
     op: 'setDefinedName';
     name: string;
@@ -879,7 +941,9 @@ export type XlsxEditOperation = {
 };
 export type XlsxEditStep = XlsxEditOperation & {
     expect?: {
-        cells: XlsxCellGuard[][];
+        cells?: XlsxCellGuard[][];
+        /** For `copyRange` alone: the inputs its source must still show, exactly the source's shape. */
+        sourceInputs?: string[][];
     };
 };
 /** Requests above 16 MiB and results above 64 MiB are refused with `limit-exceeded`. */
@@ -931,7 +995,7 @@ export interface XlsxEditReceipt {
     stepIndex: number;
     changed: boolean;
     target: XlsxRangeTarget;
-    /** Row-major. */
+    /** Row-major. Empty for layout steps and `copyRange`. */
     changedCells: XlsxCellAddress[];
     replace?: XlsxReplaceStats;
     sheetId?: string;
@@ -1044,7 +1108,7 @@ export type XlsxReadResult = {
     ranges: XlsxRangeRead[];
     calculation: XlsxReadCalculation;
 } | XlsxEditRefusal;
-/** A literal substring search over display text, case-insensitive unless `matchCase`. */
+/** A literal substring search over formatted text, case-insensitive unless `matchCase`. */
 export interface XlsxFindRequest {
     text: string;
     /** Defaults to every sheet. */
@@ -1052,7 +1116,7 @@ export interface XlsxFindRequest {
     /** Restricts the search to one rectangle. Takes precedence over `sheetIds`. */
     range?: XlsxRangeTarget;
     /**
-     * Omit or pass `values` to search the display text of every stored cell; `formulas`
+     * Omit or pass `values` to search the formatted text of every stored cell; `formulas`
      * searches the entered text the formula bar shows, which is what `replaceText` edits.
      */
     lookIn?: 'values' | 'formulas';
@@ -1065,7 +1129,7 @@ export interface XlsxFindRequest {
 }
 export interface XlsxFindMatch {
     cell: XlsxCellAddress;
-    /** The cell's whole display text. */
+    /** The cell's whole formatted text. */
     text: string;
 }
 export type XlsxFindResult = {
@@ -1105,7 +1169,10 @@ export interface XlsxExportOptions {
     includeHiddenNames?: boolean;
     /** Stored cells, 1 to 1,000,000; defaults to 100,000. */
     maxCells?: number;
-    /** Compact UTF-8 JSON bytes of the content, at most 16 MiB; defaults to 8 MiB. */
+    /**
+     * UTF-8 bytes of compact JSON including diagnostics, or of the returned Markdown.
+     * Markdown uses the smaller supplied limit. Default 8 MiB, maximum 16 MiB.
+     */
     maxBytes?: number;
 }
 /** Empty grid positions count toward `maxCells`. */
@@ -1116,8 +1183,13 @@ export interface XlsxMarkdownOptions {
     maxColumns?: number;
     /** Grid positions across all sheets; defaults to 10,000. */
     maxCells?: number;
-    /** UTF-8 bytes of Markdown; defaults to 8 MiB. */
+    /**
+     * UTF-8 bytes of Markdown shared across sheets. The smaller supplied `maxBytes` applies,
+     * defaulting to 8 MiB if neither is set.
+     */
     maxBytes?: number;
+    /** Defaults to `true`. Set to `false` to omit marker comments and leave `anchors` empty. */
+    blockMarkers?: boolean;
 }
 /** A sheet by the id edit batches take and, descriptively, its current position and name. */
 export interface XlsxSheetIdentity {
@@ -1179,7 +1251,10 @@ export interface XlsxExportCell {
     value: XlsxExportValue;
     /** Without the leading `=`. */
     formula: string | null;
-    /** The engine's formatting of the value, without column-width clipping or overflow. */
+    /**
+     * The engine's formatting of the value, without column-width clipping or overflow.
+     * Text in a symbol font appears as the characters a reader sees.
+     */
     displayText: string;
     numberFormat: string;
     /** `null` for cells without a formula. */
@@ -1286,7 +1361,7 @@ export interface XlsxMarkdownContent extends ExportCompletion {
     markdown: string;
     /** One per `<!-- xlsx-export:N -->` marker, in order. */
     anchors: MarkdownAnchor<XlsxAnchor>[];
-    /** The structured export's diagnostics, then what Markdown lost. */
+    /** Diagnostics from the content used to make the Markdown, then what Markdown lost. */
     diagnostics: XlsxExportDiagnostic[];
 }
 export type XlsxExportFailureCode = 'invalid-options' | 'invalid-scope' | 'limit-exceeded';
@@ -1369,7 +1444,7 @@ export * from './workerSession';
 export { WorkbookPeerHydrationError } from './session/peerHydrationError';
 /** @experimental */
 export { WorkbookEditPeerFailedError } from './session/editPeer';
-export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, TextWrap, TextRun, ImageCmd, ImageCrop, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, } from './display-list/types';
+export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, TextWrap, TextRun, ImageCmd, ImageCrop, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, PictureRegion, } from './display-list/types';
 export type { TrackOffsets, ViewportState, VisibleRange, VisibleCells } from './viewport/index';
 export { trackCount, totalExtent, visibleRange, visibleCells, clampScroll, uniformOffsets, } from './viewport/index';
 export type { CellAddr, Selection, CellRange, Direction, SelectionLimits, SelectionData, SelectionHidden, SelectionMerges, MoveOpts, KeyInput, SelectionAction, } from './selection/index';
@@ -1383,19 +1458,45 @@ export type { A11yStrings, A11yCell, A11yChart, A11yColumnHeader, A11yRow, A11yG
 export { buildA11yGrid } from './a11y/index';
 export { paintDisplayList } from './render/canvas2d';
 export type { PaintOptions, PictureSource } from './render/canvas2d';
-export { initWasm, decodeFontFace, isWasmAvailable, isPngExportAvailable, isProposalsAvailable, openWorkbook, wasmVersion, StaleProposalError, DisplayTooLargeError, getDisplayListCellLimit, exportXlsxMarkdown, exportXlsxStructured, renderXlsxMarkdown, } from './wasm/loader';
+export { initWasm, decodeFontFace, isWasmAvailable, isPngExportAvailable, isProposalsAvailable, openWorkbook, wasmVersion, StaleProposalError, DisplayTooLargeError, getDisplayListCellLimit, localizeFormula, delocalizeFormula, exportXlsxMarkdown, exportXlsxStructured, renderXlsxMarkdown, } from './wasm/loader';
 /** @internal */
 export { translateFormulasOn } from './wasm/loader';
-export type { WasmInitInput, WasmInitOptions, OpenWorkbookOptions, WorkbookCalculationContext, Viewport, PrintMetrics, SheetInfo, WorkbookHandle, XlsxTextMatch, XlsxTextSearchOptions, XlsxWriteOptions, WorkbookUpdateInfo, WorkbookUpdateListener, WorkbookUpdateOrigin, CellEdit, CellPosition, CellInputEdit, EditResult, EditProfile, ProfiledEditResult, DisplayListProfile, ProfiledDisplayList, CalculationStatus, UnevaluatedCellStatus, BorderPatch, BorderPreset, BorderStyle, CapturedFormat, CapturedColor, CapturedFill, CapturedBorderStyle, CapturedBorderEdge, CapturedCellFormat, CellPoint, ConditionalFormatInfo, XlsxAutoFilterOp, ConditionalFormatOp, ConditionalFormatRuleInput, DifferentialFormatInput, HistoryState, HorizontalAlignment, MergedRange, WorkbookHyperlink, NumberFormat, NumberFormatMutation, Proposal, ProposalCell, ProposalEdit, RangeStylePatch, SelectionFormatting, StaleProposalTarget, StyleProperty, TextWrapping, VerticalAlignment, } from './wasm/loader';
+export type { WasmInitInput, WasmInitOptions, OpenWorkbookOptions, WorkbookCalculationContext, Viewport, PrintMetrics, SheetInfo, WorkbookHandle, XlsxTextMatch, XlsxTextSearchOptions, XlsxWriteOptions, WorkbookUpdateInfo, WorkbookUpdateListener, WorkbookUpdateOrigin, CellEdit, CellPosition, CellInputEdit, EditResult, EditProfile, ProfiledEditResult, DisplayListProfile, ProfiledDisplayList, CalculationStatus, UnevaluatedCellStatus, BorderPatch, BorderPreset, BorderStyle, CapturedFormat, CapturedColor, CapturedFill, CapturedBorderStyle, CapturedBorderEdge, CapturedCellFormat, CellPoint, ConditionalFormatInfo, XlsxAutoFilterOp, ConditionalFormatOp, ConditionalFormatRuleInput, DataValidationInfo, DataValidationOp, DataValidationRule, DifferentialFormatInput, HistoryState, HorizontalAlignment, MergedRange, WorkbookHyperlink, NumberFormat, NumberFormatMutation, Proposal, ProposalCell, ProposalEdit, RangeStylePatch, SelectionFormatting, StaleProposalTarget, StyleProperty, TextWrapping, VerticalAlignment, } from './wasm/loader';
 export type { EditSuccess, OperationFailure, OperationRefusal, ValidationSuccess, XlsxCellAddress, XlsxCellGuard, XlsxCellPosition, XlsxCellRead, XlsxCellValue, XlsxEditCalculation, XlsxEditFailure, XlsxEditFailureCode, XlsxEditHistory, XlsxEditOperation, XlsxEditPreview, XlsxEditReceipt, XlsxEditRefusal, XlsxEditRequest, XlsxEditResult, XlsxEditSource, XlsxEditStep, XlsxErrorValue, XlsxFindMatch, XlsxFindRequest, XlsxFindResult, XlsxRangeAddress, XlsxRangeRead, XlsxRangeTarget, XlsxReadCalculation, XlsxReadRequest, XlsxReplaceStats, XlsxUnevaluatedCell, XlsxReadResult, XlsxSheetEntry, XlsxHeaderFooterText, XlsxHeaderFooterPair, XlsxSheetHeaderFooter, XlsxValidationResult, } from './edits';
 export type { ExportCompletion, ExportDiagnostic, ExportSeverity, MarkdownAnchor, XlsxAnchor, XlsxExportCell, XlsxExportDefinedName, XlsxExportDiagnostic, XlsxExportDiagnosticCode, XlsxExportFailure, XlsxExportFailureCode, XlsxExportHyperlink, XlsxExportMerge, XlsxExportObject, XlsxExportOptions, XlsxExportResult, XlsxExportScope, XlsxExportSheet, XlsxExportTable, XlsxExportValue, XlsxFormulaResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxObjectKind, XlsxSheetIdentity, XlsxSheetVisibility, XlsxSourcePart, XlsxStructuredContent, } from './exports';
 export type { XlsxDefinedNameOp, XlsxDefinedName, XlsxDefinedNamesRequest, XlsxDefinedNamesResult } from './definedNames';
 export type { ChartInfo, ChartSeriesInfo, ChartEdit, ChartMutation, ChartSeriesName, ChartResizeEdges } from './charts';
+export type { PictureInfo, XlsxPictureDraft } from './pictures';
 export type { FontSource, FontLoading, FontDefinition, FontProvider, FontOptions, FontPack } from '@betteroffice/fonts/options';
 export { fontPackDiagnostics } from './fontPackDiagnostics';
 export type { FontPackDiagnostic } from './fontPackDiagnostics';
 export { fontPreflight, preloadPreflightWasm } from './wasm/preflight';
 export type { FontPreflight, FontPreflightFace } from './wasm/preflight';
+
+// ---- pictures.d.ts ----
+import type { ChartResizeEdges } from './charts';
+export interface XlsxPictureDraft {
+    contentType: 'image/png' | 'image/jpeg';
+    bytes: Uint8Array;
+    width?: number;
+    height?: number;
+    altText?: string;
+}
+export interface PictureInfo {
+    id: string;
+    altText: string | null;
+    anchorRange: string | null;
+    /** Whether `movePicture` can move it. */
+    editable: boolean;
+}
+/** `instanceof` is false for the bytes of another frame, their name is not. */
+export declare const isPictureBytes: (value: unknown) => value is Uint8Array;
+/** What both sides of a session read of a draft, with bytes of its own. */
+export declare function ownPictureDraft({ contentType, bytes, width, height, altText }: XlsxPictureDraft): XlsxPictureDraft;
+/** The four edges and nothing else the caller's object holds; an edge left out stays put. */
+export declare function ownEdges({ left, top, right, bottom }: ChartResizeEdges): ChartResizeEdges;
+export declare const replayPictureId: unique symbol;
+export declare function newPictureId(): string;
 
 // ---- render/canvas2d.d.ts ----
 /**
@@ -1706,6 +1807,12 @@ export declare const workbookRecoveryBackend: {
 };
 /** Checkpoints are only restorable by the same engine version and codec. */
 export declare function createWorkbookRecoverySession(bytes: Uint8Array, options: OpenWorkbookSessionOptions, transport: SessionTransport, checkpoint?: Checkpoint, version?: string): Promise<RecoverySession>;
+export declare function copyPicturePayload(payload: WorkbookCommand['payload']): {
+    payload: WorkbookCommand["payload"];
+    buffer: ArrayBuffer;
+} | undefined;
+/** What a picture command sends: only what the engine reads of the caller's objects, and a new picture's ID. */
+export declare function stampPicturePayload(kind: string, payload: WorkbookCommand['payload']): WorkbookCommand['payload'];
 export declare function createWorkbookSessionRecovery(bytes: Uint8Array, options: OpenWorkbookSessionOptions, checkpoint: (allowed: () => boolean) => Promise<WorkbookCheckpoint | undefined>, epoch: number, liveCalculation?: boolean, version?: string, fail?: (error: unknown) => void): {
     recovery: WorkbookSessionRecovery;
     stampCalculationClear: (payload: WorkbookCommand["payload"]) => WorkbookCommand["payload"];
@@ -1773,12 +1880,17 @@ type CommandArgs<K extends WorkbookReplayMethod> = K extends 'propose' ? [string
 }>['args'];
 type ReplayPayload<K extends WorkbookReplayMethod> = Extract<WorkbookReplayOp, {
     method: K;
-}> extends infer O ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & {
+}> extends infer O ? O extends WorkbookReplayOp ? Pick<O, 'calculation'> & (K extends 'editCell' ? Pick<O, 'formatConventions'> : {}) & {
     args: CommandArgs<K>;
 } & WorkbookIntent & {
     target?: XlsxRangeTarget;
 } & (K extends 'setActiveSheet' ? {
     expectVersion?: string;
+} : K extends 'applyEdits' ? {
+    /** @internal What the copied cells showed: the one `copyRange` is guarded by it, and it is typed where that is refused. */
+    fallbackInputs?: string[][];
+    /** @internal The cells of the target that typing leaves as they are, a picture pasted onto itself. */
+    fallbackKept?: CellPoint[];
 } : {}) : never : never;
 export type WorkbookCommandKind = WorkbookReplayMethod | 'recalculate' | 'select' | 'setReadOnly' | 'applyUpdate' | 'collabPipe';
 export type WorkbookToolbarPayload = {
@@ -1886,8 +1998,8 @@ export type WorkbookCommandTicket = Omit<CommandTicket, 'ack'> & {
 };
 export type WorkbookSubmitOptions<X = unknown> = SubmitOptions<X>;
 export type WorkbookEchoHooks<X = unknown> = EchoHooks<X, WorkbookCommandFrame>;
-export declare function isConditionalFormatOrNameEdit(step: unknown): boolean;
-export declare function hasConditionalFormatOrNameEdit(steps: unknown): boolean;
+export declare function isRuleOrNameEdit(step: unknown): boolean;
+export declare function hasRuleOrNameEdit(steps: unknown): boolean;
 export declare function isWorkbookCommandFrameRequest(value: unknown): value is WorkbookCommandFrameRequest;
 export declare function validateWorkbookCommandEnvelope(value: unknown): asserts value is WorkbookCommand;
 export declare function validateWorkbookCommandPayload(command: WorkbookCommand, pipeFrameBytes?: ReadonlyMap<number, number>): void;
@@ -1974,7 +2086,7 @@ import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMark
 import type { WorkbookCommand, WorkbookCommandContext, WorkbookCommandFrame, WorkbookCommandSelection, WorkbookCommandWireFrame, WorkbookEditState, WorkbookWireAck, WorkbookSharedCommand, WorkbookSharedWireAck, WorkbookCommandFrameRequest } from './commandProtocol';
 import type { Checkpoint, FrameEnvelope } from '../../../../shared/office-session/commands/types';
 import type { XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxReadRequest, XlsxReadResult, XlsxValidationResult } from '../edits';
-import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
+import type { CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, DataValidationInfo, MergedRange, FormatConventions, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport } from '../wasm/loader';
 /** @internal */
 export interface WorkbookCollaborationPipeReply {
     collabPipe?: PipeOutputBatch<AwarenessPeer>[];
@@ -2042,6 +2154,7 @@ export interface WorkbookSessionOpenOptions extends OpenWorkbookOptions {
 }
 /** @experimental */
 export interface WorkbookInitialPaintRequest {
+    formatConventions?: FormatConventions;
     sheet?: number;
     width: number;
     height: number;
@@ -2123,6 +2236,14 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
         version: string;
         rules: ConditionalFormatInfo[];
     };
+    readDataValidations(request: {
+        sheetId: string;
+        range?: string;
+    }): {
+        ok: boolean;
+        version: string;
+        rules: DataValidationInfo[];
+    };
     /** @internal */
     readSheetLayout(request: {
         sheetId: string;
@@ -2154,7 +2275,8 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
     frame(viewport: Viewport, options?: WorkbookFrameOptions): WorkbookWireFrame;
     sheetView(sheet: number): WorkbookSheetView;
     cellGeometry(sheet: number, row: number, col: number): WorkbookCellGeometry;
-    cellInputs(sheet: number, range: string): WorkbookCellInputs;
+    /** With `formatConventions`, each input is the text to edit: a date as a date if typing it back gives the same value, else its serial number. */
+    cellInputs(sheet: number, range: string, formatConventions?: FormatConventions): WorkbookCellInputs;
     /** @internal Formulas, without their `=`, moved between cells as a paste moves them. */
     translateFormulas(items: readonly {
         formula: string;
@@ -2198,6 +2320,7 @@ export declare const WORKBOOK_SESSION_METHODS: {
     collaborationStateAsUpdate: true;
     listDefinedNames: true;
     readConditionalFormats: true;
+    readDataValidations: true;
     readSheetLayout: true;
     readCells: true;
     findText: true;
@@ -2241,7 +2364,7 @@ export declare class WorkbookPeerHydrationError extends Error {
 // ---- session/replay.d.ts ----
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import type { FormatConventions, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 export declare const WORKBOOK_REPLAY_MUTATORS: {
@@ -2258,13 +2381,17 @@ export declare const WORKBOOK_REPLAY_MUTATORS: {
     applyFormat: true;
     moveChart: true;
     resizeChart: true;
+    addPicture: true;
+    movePicture: true;
+    resizePicture: true;
+    removePicture: true;
     moveRange: true;
     undo: true;
     redo: true;
     setActiveSheet: true;
 };
 export type WorkbookReplayMethod = keyof typeof WORKBOOK_REPLAY_MUTATORS;
-type DirectWriteMethod = 'editCell' | 'editCells' | 'patchRangeStyle' | 'setNumberFormat' | 'applyFormat' | 'moveChart' | 'resizeChart';
+type DirectWriteMethod = 'editCell' | 'editCells' | 'patchRangeStyle' | 'setNumberFormat' | 'applyFormat' | 'moveChart' | 'resizeChart' | 'addPicture' | 'movePicture' | 'resizePicture' | 'removePicture';
 type WithoutLast<P extends unknown[]> = P extends [...infer Head, unknown] ? Head : P;
 /** Replayed arguments; a direct write's trailing `XlsxWriteOptions` never replays. */
 type WorkbookReplayArgs<K extends WorkbookReplayMethod> = K extends DirectWriteMethod ? WithoutLast<Required<Parameters<WorkbookHandle[K]>>> : Parameters<WorkbookHandle[K]>;
@@ -2275,6 +2402,7 @@ export type WorkbookReplayOp = {
     };
 }[WorkbookReplayMethod] & {
     calculation?: WorkbookCalculationContext;
+    formatConventions?: FormatConventions;
 };
 export interface WorkbookReplayEnvelope {
     sequence: number;
@@ -2334,14 +2462,16 @@ export declare const workbookSessionInternals: WeakMap<WorkbookSession, {
 }>;
 export declare function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | undefined;
 export declare function hasLayoutEdit(request: XlsxEditRequest): boolean;
+export declare function validFormatConventions(value: unknown): value is FormatConventions;
+export declare function stampPictureOp(op: WorkbookReplayOp): WorkbookReplayOp;
 export declare function validateWorkbookReplayEnvelope(value: unknown): asserts value is WorkbookReplayEnvelope;
 export declare function workbookReplayRefused(result: unknown): boolean;
 export declare function applyWorkbookReplayOp(handle: WorkbookHandle, op: WorkbookReplayOp): WorkbookReplayReply['result'];
 export {};
 
 // ---- shared/collaboration-pipe/main.d.ts ----
-import { type PipeCursor, type PipeErrorCode, type PipeOp, type PipeOutput, type PipePeer, type PipeProviderOptions } from './protocol';
-type Status = 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+import { type PipeCursor, type PipeErrorCode, type PipeOp, type PipeOutput, type PipePeer, type PipeProviderOptions, type PipeStatusChange } from './protocol';
+type Status = PipeStatusChange['status'];
 type TransportEvent = {
     type: 'open';
 } | {
@@ -2398,6 +2528,10 @@ export declare class PipedCollaboration<E extends Error, C = PipeCursor, P = Pip
     private nextListenerId;
     private connectionStatus;
     private isSynced;
+    private connectionEnded;
+    private statusRevision;
+    /** What helps once the worker gave this provider up while the document stays open. */
+    private lost;
     private peerList;
     private seq;
     /** The op of main's latest lifecycle call; older worker output describes a connection main has left. */
@@ -2425,17 +2559,15 @@ export declare class PipedCollaboration<E extends Error, C = PipeCursor, P = Pip
     constructor(channel: CollaborationPipeChannel<C, P>, transport: PipeHostTransport, options: PipedCollaborationOptions<E, P>);
     get status(): Status;
     get synced(): boolean;
+    get ended(): PipeStatusChange['ended'];
     get pendingBytes(): number;
     get peers(): readonly P[];
     setCursor(cursor: C | null, broadcast: boolean): void;
     onPeers(listener: (peers: readonly P[]) => void): () => void;
-    onStatus(listener: (change: {
-        status: Status;
-        synced: boolean;
-    }) => void): () => void;
+    onStatus(listener: (change: PipeStatusChange) => void): () => void;
     onError(listener: (error: E) => void): () => void;
     connect(): void;
-    disconnect(): void;
+    disconnect(ended?: 'retry'): void;
     destroy(): void;
     private transportError;
     /** Leaves the connection main holds: drops the subscription, disconnects, clears queued bytes and peers. */
@@ -2472,9 +2604,17 @@ export {};
  * answers with frames to send, state and the transport calls its own failures need.
  */
 export type PipeErrorCode = 'backpressure' | 'protocol' | 'replica' | 'transport';
+/** Why the editor gives a replica up when it closes the document; every other loss ends the connection. */
+export declare const REPLICA_RETIRED = "Collaboration replica is retired";
 export interface PipeError {
     code: PipeErrorCode;
     message: string;
+    cause?: string;
+}
+export interface PipeStatusChange {
+    status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
+    synced: boolean;
+    ended?: 'retry' | 'reload';
 }
 export interface PipeUser {
     name: string;
@@ -2571,12 +2711,10 @@ export type PipeOutput<P = PipePeer> = {
     do: 'leave';
     data: ArrayBuffer | null;
     through: number;
-} | {
+} | ({
     do: 'status';
-    status: 'disconnected' | 'connecting' | 'connected' | 'destroyed';
-    synced: boolean;
     through: number;
-} | {
+} & PipeStatusChange) | {
     do: 'peers';
     peers: P[];
     timeOrigin: number;
@@ -3199,9 +3337,12 @@ export type RecoveryHooks<O, P, S, E, F> = {
         epoch: number;
         refusedSeqs: readonly number[];
         replayAppliedSeqs: readonly number[];
+        /** Commands the lost worker accepted without a change. */
+        replayNoopSeqs: readonly number[];
     }): Promise<CommandConnection<P, S, E, F>>;
     checkpoint?(connection: CommandConnection<P, S, E, F>): Promise<Checkpoint>;
-    onRecovery?(event: RecoveryEvent): void;
+    /** `cancelUnsent` cancels, as left out, the commands of the given kinds that are not sent yet, and what hangs on them. */
+    onRecovery?(event: RecoveryEvent, cancelUnsent?: (which: (kind: string) => boolean) => void): void;
 };
 /** @internal Worker-backed session limits, recovery, reconciliation, and injected scheduling. */
 export type WorkerEditSessionOptions<O, P, S, E, F, X, Q extends QueryTable = {}> = {
@@ -3766,6 +3907,7 @@ export class XlsxDocument {
      * plus `proposalId`, or a `{"code":"staleProposal",...}` error when the base moved.
      */
     acceptProposalJson(args: string): string;
+    addPictureJson(args: string, bytes: Uint8Array): string;
     adoptPeerVersion(version: string): void;
     /**
      * apply an edit batch all-or-nothing; volatile functions see only the request's clock.
@@ -3797,6 +3939,7 @@ export class XlsxDocument {
      */
     clearUpdateObservation(): void;
     conditionalFormatsJson(sheet: number): string;
+    dataValidationsJson(sheet: number, range?: string | null): string;
     /**
      * @experimental
      */
@@ -3850,6 +3993,7 @@ export class XlsxDocument {
      * slide a chart by a pixel delta as one undo step.
      */
     moveChartJson(args: string): string;
+    movePictureJson(args: string): string;
     moveRangeJson(args: string): string;
     nextPeerSnapshotChunk(): Uint8Array | undefined;
     /**
@@ -3873,6 +4017,7 @@ export class XlsxDocument {
     static open(bytes: Uint8Array): XlsxDocument;
     patchRangeStyleJson(args: string): string;
     peerHydrationJson(): string;
+    picturesJson(sheet: number): string;
     pngDisplayListJson(viewport_json: string): string;
     printDisplayListJson(args: string): string;
     /**
@@ -3902,10 +4047,12 @@ export class XlsxDocument {
      * reject a proposal by id; returns `{"removed":bool}`.
      */
     rejectProposalJson(args: string): string;
+    removePictureJson(args: string): string;
     /**
      * move a chart's edges by pixel deltas as one undo step.
      */
     resizeChartJson(args: string): string;
+    resizePictureJson(args: string): string;
     /**
      * serialize the current workbook back to `.xlsx` bytes.
      */
@@ -3973,6 +4120,11 @@ export function allocationFailure(): number;
  */
 export function decodeFontFace(bytes: Uint8Array, codec: string, dict?: Uint8Array | null, maxOutput?: number | null): DecodedFontFace;
 
+/**
+ * A formula in the language of `locale` in English.
+ */
+export function delocalizeFormula(formula: string, locale: string): string;
+
 export function displayListCellLimit(): number;
 
 export function exportXlsxMarkdownJson(bytes: Uint8Array, options: string, markdown_options: string): string;
@@ -3987,6 +4139,11 @@ export function exportXlsxStructuredJson(bytes: Uint8Array, options: string): st
  * unreachable executed`. Log the panic first so it stays diagnosable.
  */
 export function install_panic_hook(): void;
+
+/**
+ * An English formula in the language of `locale`.
+ */
+export function localizeFormula(formula: string, locale: string): string;
 
 export function renderXlsxMarkdownJson(content: string, options: string): string;
 
@@ -4005,13 +4162,16 @@ export interface InitOutput {
     readonly __wbindgen_start: () => void;
     readonly allocationFailure: () => number;
     readonly decodeFontFace: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
+    readonly delocalizeFormula: (a: number, b: number, c: number, d: number) => [number, number];
     readonly displayListCellLimit: () => number;
     readonly exportXlsxMarkdownJson: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly exportXlsxStructuredJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly install_panic_hook: () => void;
+    readonly localizeFormula: (a: number, b: number, c: number, d: number) => [number, number];
     readonly memory: WebAssembly.Memory;
     readonly renderXlsxMarkdownJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_acceptProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_addPictureJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly xlsxdocument_adoptPeerVersion: (a: number, b: number, c: number) => [number, number];
     readonly xlsxdocument_applyEditsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_applyFormatJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4029,6 +4189,7 @@ export interface InitOutput {
     readonly xlsxdocument_clearUpdateObservation: (a: number) => void;
     readonly xlsxdocument_clientId: (a: number) => number;
     readonly xlsxdocument_conditionalFormatsJson: (a: number, b: number) => [number, number, number, number];
+    readonly xlsxdocument_dataValidationsJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_displayListForJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly xlsxdocument_displayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_displayListProfiledJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4039,7 +4200,7 @@ export interface InitOutput {
     readonly xlsxdocument_editCellsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_editChartsJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_encodeDiff: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly xlsxdocument_encodeStateAsUpdate: (a: number) => [number, number];
+    readonly xlsxdocument_encodeStateAsUpdate: (a: number) => [number, number, number, number];
     readonly xlsxdocument_encodeStateVector: (a: number) => [number, number];
     readonly xlsxdocument_endPeerSnapshot: (a: number) => void;
     readonly xlsxdocument_exportMarkdownJson: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
@@ -4052,6 +4213,7 @@ export interface InitOutput {
     readonly xlsxdocument_mediaBytes: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_mergedRangesJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_moveChartJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_movePictureJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_moveRangeJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_nextPeerSnapshotChunk: (a: number) => [number, number, number];
     readonly xlsxdocument_open: (a: number, b: number) => [number, number, number];
@@ -4062,6 +4224,7 @@ export interface InitOutput {
     readonly xlsxdocument_openWithPeerHydrationJson: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly xlsxdocument_patchRangeStyleJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_peerHydrationJson: (a: number) => [number, number, number, number];
+    readonly xlsxdocument_picturesJson: (a: number, b: number) => [number, number, number, number];
     readonly xlsxdocument_pngDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_printDisplayListJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_proposeJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4073,7 +4236,9 @@ export interface InitOutput {
     readonly xlsxdocument_recoveryCheckpoint: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_redoJson: (a: number) => [number, number, number, number];
     readonly xlsxdocument_rejectProposalJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_removePictureJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_resizeChartJson: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly xlsxdocument_resizePictureJson: (a: number, b: number, c: number) => [number, number, number, number];
     readonly xlsxdocument_saveBytes: (a: number) => [number, number, number, number];
     readonly xlsxdocument_saveWarningsJson: (a: number) => [number, number, number, number];
     readonly xlsxdocument_searchTextJson: (a: number, b: number, c: number) => [number, number, number, number];
@@ -4121,6 +4286,7 @@ export default function __wbg_init (module_or_path?: { module_or_path: InitInput
 
 // ---- wasm/loader.d.ts ----
 import type { ChartInfo, ChartMutation, ChartResizeEdges } from '../charts';
+import { type PictureInfo, type XlsxPictureDraft } from '../pictures';
 /**
  * Wasm loader for the xlsx-wasm core.
  *
@@ -4140,11 +4306,32 @@ import type { CollaborationReplica, CollaborationUpdateOrigin } from '../collabo
 import type { ChartRegion, DisplayList, Rect } from '../display-list/types';
 import type { XlsxCellAddress, XlsxEditRequest, XlsxEditResult, XlsxFindRequest, XlsxFindResult, XlsxReadRequest, XlsxReadResult, XlsxValidationResult } from '../edits';
 import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxStructuredContent } from '../exports';
+export interface FormatConventions {
+    decimal: string;
+    group: string;
+    dates?: DateConventions;
+    /** BCP-47 tag of the language formulas are typed and shown in. English when absent. */
+    formulaLocale?: string;
+}
+/** Excel format codes and calendar names, starting with January and Sunday. */
+export interface DateConventions {
+    language: string;
+    shortDate: string;
+    longDate: string;
+    time: string;
+    months?: string[];
+    /** Month names beside a day, such as `grudnia`, where they differ from `months`. */
+    monthsGenitive?: string[];
+    monthsShort?: string[];
+    weekdays?: string[];
+    weekdaysShort?: string[];
+}
 /**
  * A scrolled window into a sheet. `x`/`y` are content-pixel offsets into the
  * non-frozen body. Mirrors the Rust `Viewport`.
  */
 export interface Viewport {
+    formatConventions?: FormatConventions;
     x: number;
     y: number;
     width: number;
@@ -4398,6 +4585,46 @@ export type ConditionalFormatOp = {
     sheet: number;
     id: string;
 };
+export interface DataValidationRule {
+    type: 'any' | 'whole' | 'decimal' | 'list' | 'date' | 'time' | 'textLength' | 'custom';
+    /** For every type but `any`, `list` and `custom`. */
+    operator?: 'between' | 'notBetween' | 'equal' | 'notEqual' | 'greaterThan' | 'lessThan' | 'greaterThanOrEqual' | 'lessThanOrEqual';
+    /** Typed list entries, at most 255 characters together; otherwise a list reads `formula1`. */
+    values?: string[];
+    /** A bound, a list's range or a custom formula; relative references are read from the top left corner of its cells. */
+    formula1?: string;
+    /** The second bound of `between` and `notBetween`. */
+    formula2?: string;
+    /** Default true, as are the other booleans. */
+    allowBlank?: boolean;
+    inCellDropdown?: boolean;
+    showInputMessage?: boolean;
+    showErrorMessage?: boolean;
+    /** Default `stop`. */
+    errorStyle?: 'stop' | 'warning' | 'information';
+    /** Titles take 32 characters, messages 255. */
+    errorTitle?: string;
+    error?: string;
+    promptTitle?: string;
+    prompt?: string;
+}
+export interface DataValidationInfo {
+    /** The covered ranges in A1 notation. */
+    ranges: string[];
+    rule: DataValidationRule;
+    /** Whether the file keeps the rule in its extension list, as Excel may for one that refers to another sheet. */
+    extension: boolean;
+}
+export type DataValidationOp = {
+    type: 'addDataValidation';
+    sheet: number;
+    range: MergedRange;
+    rule: DataValidationRule;
+} | {
+    type: 'removeDataValidation';
+    sheet: number;
+    range: MergedRange;
+};
 export interface HistoryState {
     canUndo: boolean;
     canRedo: boolean;
@@ -4441,6 +4668,8 @@ export interface CellEdit {
     input: string;
     isFormula: boolean;
     isArrayFormula?: boolean;
+    /** The cell's value is a picture placed in the cell; a picture floating over it does not count. */
+    isPicture?: boolean;
 }
 /**
  * Options for a direct cell or format write. `protectedSheets: 'allow'` writes locked cells,
@@ -4600,13 +4829,22 @@ export interface WorkbookHandle extends CollaborationReplica {
      * which a save can rewrite.
      */
     resizeChart(sheet: number, chart: string, edges: ChartResizeEdges, options?: XlsxWriteOptions): EditResult;
+    pictures(sheet: number): PictureInfo[];
+    addPicture(sheet: number, at: string, picture: XlsxPictureDraft, options?: XlsxWriteOptions): EditResult & {
+        pictureId: string;
+    };
+    movePicture(sheet: number, picture: string, dx: number, dy: number, options?: XlsxWriteOptions): EditResult;
+    resizePicture(sheet: number, picture: string, edges: ChartResizeEdges, options?: XlsxWriteOptions): EditResult;
+    removePicture(sheet: number, picture: string, options?: XlsxWriteOptions): EditResult;
     setActiveSheet(index: number): void;
     /**
      * apply one user input to a cell (parses number/bool/formula/text) and
      * recalc its transitive dependents. one undo step; moved dependents come back
      * in `EditResult.changed`.
      */
-    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions): EditResult;
+    editCell(sheet: number, row: number, col: number, input: string, options?: XlsxWriteOptions & {
+        formatConventions?: FormatConventions;
+    }): EditResult;
     /** `editCell` with the facade's stage timings attached. */
     editCellProfiled(sheet: number, row: number, col: number, input: string): ProfiledEditResult;
     /** apply a batch of inputs (paste path) as one undo step; dependents recalc. */
@@ -4626,6 +4864,8 @@ export interface WorkbookHandle extends CollaborationReplica {
     charts(sheet: number): ChartInfo[];
     editCharts(edits: ChartMutation[]): EditResult;
     conditionalFormats(sheet: number): ConditionalFormatInfo[];
+    /** The sheet's data validation rules, or only those on an A1 `range`. */
+    dataValidations(sheet: number, range?: string): DataValidationInfo[];
     /**
      * Every column and row of the inclusive A1 spans in index order, in the units `<col width>` and
      * `<row ht>` take; a hidden track reports the size unhiding restores. An unknown sheet, an
@@ -4662,8 +4902,8 @@ export interface WorkbookHandle extends CollaborationReplica {
     /** Absolute sheet rectangle in unzoomed pixels. */
     cellRect(sheet: number, row: number, col: number): Rect;
     selectionData(sheet: number, row: number, col: number, direction?: Direction | 'usedRange' | 'rowEnd' | 'merge'): SelectionData;
-    /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). */
-    rangeCells(sheet: number, range: string): CellEdit[][];
+    /** row-major editable views for a range, e.g. "A1:C3" (clipboard copy). With `formatConventions`, each input is the text to edit: a date as a date if typing it back gives the same value, else its serial number. */
+    rangeCells(sheet: number, range: string, formatConventions?: FormatConventions): CellEdit[][];
     patchRangeStyle(sheet: number, range: string, patch: RangeStylePatch, options?: XlsxWriteOptions): EditResult;
     setNumberFormat(sheet: number, range: string, format: NumberFormatMutation, options?: XlsxWriteOptions): EditResult;
     selectionFormatting(sheet: number, range: string): SelectionFormatting;
@@ -4679,6 +4919,19 @@ export interface WorkbookHandle extends CollaborationReplica {
      * `@betteroffice/xlsx-native`.
      */
     renderPng(target: XlsxPngTarget, options?: XlsxPngOptions): Promise<Uint8Array>;
+    /** @internal */
+    exportPdf?(optionsJson: string): Promise<{
+        bytes: Uint8Array;
+        warnings: Array<{
+            page: number | null;
+            kind: 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'cell_comments_unsupported' | 'print_errors_unsupported' | 'other';
+            name: string | null;
+        }>;
+        pageSources: Array<{
+            sheet: number;
+            page: number;
+        }>;
+    }>;
     /**
      * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
      * @internal
@@ -4731,7 +4984,7 @@ export interface WorkbookHandle extends CollaborationReplica {
     listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
     /** Cells with the version they were read at; empty `ranges` reads the sheet catalog. */
     readCells(request: XlsxReadRequest): XlsxReadResult;
-    /** Literal search over display text, one match per cell; ignores case unless `matchCase`. */
+    /** Literal search over formatted text, one match per cell; ignores case unless `matchCase`. */
     findText(request: XlsxFindRequest): XlsxFindResult;
     /** Resolves, stages and rehearses a batch like `applyEdits`, changing nothing. */
     validateEdits(request: XlsxEditRequest): XlsxValidationResult;
@@ -4746,7 +4999,7 @@ export interface WorkbookHandle extends CollaborationReplica {
      * flushed or published. Options it cannot honor refuse; malformed ones throw.
      */
     exportStructured(options?: XlsxExportOptions): XlsxExportResult<XlsxStructuredContent>;
-    /** {@link WorkbookHandle.exportStructured} rendered as Markdown from the same read. */
+    /** {@link WorkbookHandle.exportStructured} as Markdown; `maxBytes` then counts the Markdown. */
     exportMarkdown(options?: XlsxExportOptions, markdownOptions?: XlsxMarkdownOptions): XlsxExportResult<XlsxMarkdownContent>;
     dispose(): void;
 }
@@ -4772,6 +5025,13 @@ export declare function engineAllocationFailure(): {
 } | null;
 /** Maximum counted cells per frame, including boundary and frozen tracks; call after `initWasm`. */
 export declare function getDisplayListCellLimit(): number;
+/**
+ * An English formula as the language of a BCP-47 tag writes it: `=SUM(A1,1.5)` in `nl` is
+ * `=SOM(A1;1,5)`. Unchanged for a language without a table, or text that is no formula. Call after `initWasm`.
+ */
+export declare function localizeFormula(formula: string, locale: string): string;
+/** The English form of a formula in the language of a BCP-47 tag, the reverse of `localizeFormula`. */
+export declare function delocalizeFormula(formula: string, locale: string): string;
 /**
  * Whether this environment exposes the WebAssembly runtime required by the core.
  */
@@ -4831,7 +5091,7 @@ export declare function translateFormulasOn(handle: WorkbookHandle, items: reado
  * always give the same content. Unreadable bytes and unusable options reject.
  */
 export declare function exportXlsxStructured(bytes: Uint8Array, options?: XlsxExportOptions): Promise<XlsxStructuredContent>;
-/** {@link exportXlsxStructured} rendered as Markdown. */
+/** {@link exportXlsxStructured} as Markdown; `maxBytes` then counts the Markdown. */
 export declare function exportXlsxMarkdown(bytes: Uint8Array, options?: XlsxExportOptions, markdownOptions?: XlsxMarkdownOptions): Promise<XlsxMarkdownContent>;
 /** Renders structured content as Markdown; content that does not validate rejects. */
 export declare function renderXlsxMarkdown(content: XlsxStructuredContent, options?: XlsxMarkdownOptions): Promise<XlsxMarkdownContent>;

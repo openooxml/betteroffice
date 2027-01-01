@@ -19,7 +19,7 @@ crate-type = ["cdylib", "rlib"]
 engine = []
 metafile-svg = ["ooxml-metafile/svg"]
 wasm = ["engine", "dep:js-sys", "dep:wasm-bindgen"]
-test-counters = []
+test-counters = ["engine"]
 
 [dependencies]
 base64 = "0.22"
@@ -42,3 +42,11 @@ ooxml-opc.workspace = true
 [[test]]
 name = "attach_scaling"
 required-features = ["test-counters"]
+
+[[test]]
+name = "edit_wire_golden"
+required-features = ["engine"]
+
+[[test]]
+name = "strikethrough"
+required-features = ["engine"]

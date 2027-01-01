@@ -47,11 +47,13 @@ impl EditSessionCore {
             .doc()
             .load_state_v1(update)
             .map_err(EngineError::message)?;
+        self.engine.doc().continue_ids_from_state();
         if self.engine.doc().session_id() != session_id {
             self.engine.set_relayout_trigger(RelayoutTrigger::Open);
         }
         if let Some(written) = written {
-            self.engine.doc().rebase_comment_writes(written);
+            self.engine.doc().rebase_loaded_comment_writes(written);
+            self.engine.doc().note_headers_when_filled();
             self.awaiting_comment_baseline.set(false);
         }
         self.engine.doc().rotate_version(self.host.entropy());
@@ -149,10 +151,49 @@ impl EditSessionCore {
         serde_json::to_string(&aliases).expect("header/footer aliases serialize")
     }
 
-    /// Unions seeded opaque sequence names into document state.
+    /// Seeds document-wide layout metadata.
     pub fn seed_opaque_sequences(&self, names_json: &str) -> EngineResult<()> {
-        let names: Vec<String> = serde_json::from_str(names_json).map_err(EngineError::message)?;
-        self.on_stack(|| crate::seed::seed_opaque_sequences(self.engine.doc(), &names, None));
+        let invalid = || EngineError::message("invalid document seed metadata");
+        let mut input: Value = serde_json::from_str(names_json).map_err(EngineError::message)?;
+        let document_metadata = input.is_object();
+        let (names, spacing, styles) = if let Some(fields) = input.as_object_mut() {
+            let names = fields
+                .remove(crate::seed::OPAQUE_SEQUENCES)
+                .ok_or_else(invalid)?;
+            let spacing = fields.remove(crate::seed::CELL_EDGE_CONTEXTUAL_SPACING);
+            let styles = fields.remove(crate::shape_styles::SHAPE_STYLES);
+            if !fields.is_empty() {
+                return Err(invalid());
+            }
+            (names, spacing, styles)
+        } else {
+            (input, None, None)
+        };
+        let names: Vec<String> = serde_json::from_value(names).map_err(EngineError::message)?;
+        let spacing = if let Some(value) = &spacing {
+            let (Some(id), Some(inherited)) = (
+                value.get("styleId").and_then(Value::as_str),
+                value.get("inherited").and_then(Value::as_bool),
+            ) else {
+                return Err(invalid());
+            };
+            if id.is_empty() || value.as_object().is_none_or(|map| map.len() != 2) {
+                return Err(invalid());
+            }
+            Some((id, inherited))
+        } else {
+            None
+        };
+        self.on_stack(|| {
+            let doc = self.engine.doc();
+            crate::seed::seed_opaque_sequences(doc, &names, None);
+            if document_metadata {
+                crate::seed::seed_cell_edge_spacing(doc, spacing);
+                let styles = styles
+                    .map(|styles| crate::StyleResolver::new(Some(&styles)).for_shape_styles());
+                crate::shape_styles::seed(doc, styles.as_ref());
+            }
+        });
         Ok(())
     }
 
@@ -252,11 +293,14 @@ impl EditSessionCore {
                 .borrow()
                 .clone()
                 .unwrap_or_else(|| crate::seed::package_digest(source));
-            let (envelope, _) = crate::seed::parse_docx_package_with_digest_and_limits(
-                source,
-                digest,
-                &self.parse_limits.borrow(),
-            )?;
+            let read = || {
+                crate::seed::parse_docx_package_with_digest_and_limits(
+                    source,
+                    digest,
+                    &self.parse_limits.borrow(),
+                )
+            };
+            let (envelope, _) = self.engine.doc().as_opened(read)?;
             let json = serde_json::to_string(&envelope).map_err(EngineError::message)?;
             Ok(Some(json))
         })
@@ -379,6 +423,7 @@ impl EditSessionCore {
     /// The full document state as one yrs v1 update. Hand it to
     /// [`EditSessionCore::load`] on a fresh replica to reproduce this document.
     pub fn encode_state(&self) -> Vec<u8> {
+        self.engine.doc().continue_ids_from_state();
         self.engine.doc().encode_state_as_update_v1()
     }
 

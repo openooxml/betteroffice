@@ -100,17 +100,25 @@ pub(super) fn assign_projected_revision_ids(
     session: &BTreeSet<u64>,
     original_parts: &[(String, Vec<u8>)],
     handles: &SaveRevisionIds,
-    previous: Option<&BTreeMap<u32, String>>,
-) -> Result<BTreeMap<u32, String>, RevisionIdsError> {
+    ledger: &mut BTreeMap<u32, Option<String>>,
+) -> Result<(), RevisionIdsError> {
     if session.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(());
     }
     let mut source = Collected::default();
     source.reserve_source_ids(original_parts);
-    let previous = previous
-        .into_iter()
-        .flatten()
-        .map(|(&id, revision)| (id, handles.0.get(revision).copied().unwrap_or(0)))
+    let previous = ledger
+        .iter()
+        .filter_map(|(&id, revision)| {
+            if handles.explicit.contains_key(&id) {
+                return None;
+            }
+            let Some(revision) = revision else {
+                source.used.insert(id);
+                return None;
+            };
+            Some((id, handles.placeholders.get(revision).copied().unwrap_or(0)))
+        })
         .collect();
     let assigned = assign(
         request,
@@ -121,12 +129,12 @@ pub(super) fn assign_projected_revision_ids(
         Some(source),
         || {},
     )?;
-    let assigned = handles
-        .0
-        .iter()
-        .filter_map(|(revision, handle)| assigned.get(handle).map(|&id| (id, revision.clone())))
-        .collect();
-    Ok(assigned)
+    for (revision, handle) in &handles.placeholders {
+        if let Some(&id) = assigned.get(handle) {
+            ledger.entry(id).or_insert_with(|| Some(revision.clone()));
+        }
+    }
+    Ok(())
 }
 
 #[doc(hidden)]
@@ -219,10 +227,12 @@ fn assign(
     let mut max = found.max;
     for (&id, &placeholder) in previous {
         if !found.used.insert(id) {
-            return Err(RevisionIdsError::Unassigned(placeholder));
+            continue;
         }
         max = max.max(id);
-        if let Some(count) = found.sites.get_mut(&placeholder) {
+        if let Some(count) = found.sites.get_mut(&placeholder)
+            && count.assigned == 0
+        {
             count.assigned = id;
         }
     }
@@ -268,12 +278,18 @@ fn assign(
 }
 
 #[derive(Default)]
-pub(crate) struct SaveRevisionIds(BTreeMap<String, u64>);
+pub(crate) struct SaveRevisionIds {
+    placeholders: BTreeMap<String, u64>,
+    pub(crate) explicit: BTreeMap<u32, String>,
+}
 
 impl SaveRevisionIds {
     pub(crate) fn placeholder(&mut self, revision_id: &str) -> (u64, f64) {
-        let next = self.0.len() as u64 + 1;
-        let id = *self.0.entry(revision_id.to_owned()).or_insert(next);
+        let next = self.placeholders.len() as u64 + 1;
+        let id = *self
+            .placeholders
+            .entry(revision_id.to_owned())
+            .or_insert(next);
         // A NaN payload keeps the handle outside the space of numeric source IDs.
         (id, f64::from_bits(SAVE_PLACEHOLDER_TAG | id))
     }
@@ -733,6 +749,9 @@ impl<'a, 's, 'p> SiteWalker<'a, 's, 'p> {
                     walker.info(&mut change.info.id)
                 });
             }
+            if let Some(info) = &mut row.structural_deletion {
+                walker.at("structuralDeletion", |walker| walker.id(&mut info.id));
+            }
             walker.field_entries(
                 "propertyChanges",
                 row.property_changes.iter_mut().flatten(),
@@ -1055,7 +1074,12 @@ impl ModelKind {
         match self {
             Self::Paragraph => &["content", "pPrIns", "pPrDel", "propertyChanges"],
             Self::Table => &["rows", "propertyChanges"],
-            Self::Row => &["cells", "structuralChange", "propertyChanges"],
+            Self::Row => &[
+                "cells",
+                "structuralChange",
+                "structuralDeletion",
+                "propertyChanges",
+            ],
             Self::Cell => &["content", "structuralChange", "propertyChanges"],
             Self::Tracked => &["info", "content"],
             Self::Run => {

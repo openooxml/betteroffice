@@ -13,6 +13,7 @@ import { decodeEncodedSelection } from '../../packages/docx/src/yrs/encodedSelec
 import type { YrsStorySegment } from '../../packages/docx/src/yrs/index';
 import { deobfuscateFont } from '../../packages/docx/src/utils/fontDeobfuscation';
 import { chunkEntries, parseSkeleton } from '../../packages/fonts/src/slices';
+import { docxQueryWasmOnly } from '../native-extras';
 import { FORMATS, parseSurface } from '../../scripts/check-engine-surface';
 import { expectFontFace, fontCases, type FontCase } from '../font-fixtures';
 import {
@@ -129,6 +130,9 @@ let effectFixture: Uint8Array;
 let embeddedFontFixture: Uint8Array;
 let pageTotalFixture: Uint8Array;
 let rawMarkFixture: Uint8Array;
+let rowStyleFixture: Uint8Array;
+let contentsFixture: Uint8Array;
+let noWrapFixture: Uint8Array;
 
 const SECOND_RUN = '<w:r><w:t xml:space="preserve">Second body paragraph, alpha again.</w:t></w:r>';
 
@@ -183,6 +187,16 @@ function effectParts(): Record<string, string> {
 const KEPT_MARKS_FINAL = '<w:r><w:t xml:space="preserve">Final </w:t></w:r><w:customXmlInsRangeStart w:id="7" w:author="Grace"/><w:r><w:t>paragraph</w:t></w:r>' +
   '<w:customXmlInsRangeEnd w:id="7"/><w:r><w:t>.</w:t></w:r><w:subDoc r:id="rIdImage"/>';
 
+/** A contents of one line with the wrong number, and its heading on the second page. */
+function contentsParts(): Record<string, string> {
+  const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const field = (code: string, result: string) => `${mark('begin')}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>${mark('separate')}${result}${mark('end')}`;
+  const line = `<w:hyperlink w:anchor="One"><w:r><w:t>One</w:t></w:r><w:r><w:tab/></w:r>${field('PAGEREF One \\h', '<w:r><w:t>9</w:t></w:r>')}</w:hyperlink>`;
+  return {
+    'word/document.xml': `<w:document ${ROOT}><w:body><w:p>${field('TOC \\h', line)}</w:p><w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p><w:bookmarkStart w:id="1" w:name="One"/><w:r><w:t>One</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p><w:sectPr/></w:body></w:document>`,
+  };
+}
+
 function rawMarkParts(): Record<string, string> {
   return { 'word/document.xml': patched('word/document.xml', FINAL_RUN, KEPT_MARKS_FINAL) };
 }
@@ -210,6 +224,22 @@ function embeddedFontParts(): Record<string, string | Uint8Array> {
   };
 }
 
+/** A default table style that keeps the text of the first row on one line. */
+function noWrapParts(): Record<string, string> {
+  return { 'word/styles.xml': patched('word/styles.xml', '</w:styles>', '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/>' +
+    '<w:tblStylePr w:type="firstRow"><w:tcPr><w:noWrap/></w:tcPr></w:tblStylePr></w:style></w:styles>'),
+  'word/document.xml': patched('word/document.xml', '<w:tblW w:w="0" w:type="auto"/>', '<w:tblW w:w="0" w:type="auto"/><w:tblLook w:firstRow="1"/>') };
+}
+
+// The fixture table in a style that keeps every row but the first on one page.
+function rowStyleParts(): Record<string, string> {
+  return {
+    'word/styles.xml': patched('word/styles.xml', '</w:styles>', '<w:style w:type="table" w:styleId="KeptRows"><w:name w:val="Kept Rows"/><w:trPr><w:cantSplit/></w:trPr>' +
+      '<w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit w:val="0"/></w:trPr></w:tblStylePr></w:style></w:styles>'),
+    'word/document.xml': patched('word/document.xml', '<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>', '<w:tbl><w:tblPr><w:tblStyle w:val="KeptRows"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:firstRow="1"/>'),
+  };
+}
+
 beforeAll(async () => {
   await initWasm({ module_or_path: readFileSync(new URL('../../packages/docx/src/wasm/generated/edit/docx_edit_bg.wasm', import.meta.url)) });
   await initPreflight({ module_or_path: readFileSync(new URL('../../packages/docx/src/wasm/generated/preflight/docx_preflight_bg.wasm', import.meta.url)) });
@@ -223,6 +253,9 @@ beforeAll(async () => {
   embeddedFontFixture = await buildFixture(embeddedFontParts());
   pageTotalFixture = await buildFixture(pageTotalParts());
   rawMarkFixture = await buildFixture(rawMarkParts());
+  rowStyleFixture = await buildFixture(rowStyleParts());
+  contentsFixture = await buildFixture(contentsParts());
+  noWrapFixture = await buildFixture(noWrapParts());
 });
 
 // version() is "{nonce:016x}-{epoch}"; mint_nonce in crates/docx-edit/src/batch.rs mixes host entropy and the clock.
@@ -1156,8 +1189,6 @@ function decodedPng(png: Uint8Array, width: number): Uint8Array {
   return png;
 }
 
-const PARSES =['parse_docx_s2', 'parse_docx_s3', 'parse_docx_s4', 'parse_docx_s5', 'parse_docx_s6', 'parse_docx_s7', 'parse_docx_s8'] as const;
-
 const rows: Row<Docx>[] = [
   { method: 'EditSession.open_docx_preview', call: ({ fresh }) => fresh().open_docx_preview(fixture, 4) },
   { method: 'EditSession.open_docx_preview_with_budget', call: ({ fresh }) => fresh().open_docx_preview_with_budget(fixture, 4, 2) },
@@ -1213,6 +1244,34 @@ const rows: Row<Docx>[] = [
     mutates: true,
     setup: ({ session: s }: Docx) => addedComment(s),
     call: ({ session: s }, commentId) => [s.has_live_comment_anchor(commentId), settled(() => s.has_live_comment_anchor('missing'))],
+  }),
+  defineRow({
+    method: 'EditSession.refreshPageNumbers',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(contentsFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const early = f.refreshPageNumbers();
+      laidOut(f);
+      const results = [f.refreshPageNumbers(), f.refreshPageNumbers()];
+      if (results[0] !== '{"changed":1,"ok":true}') throw new Error(`the page number was not updated: ${results[0]}`);
+      return { early, results, segments: f.story_segments('body') };
+    },
+  }),
+  defineRow({
+    method: 'EditSession.isInContents',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(contentsFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const found = (JSON.parse(f.paragraphs('body')) as { paraId: string }[]).map(p => f.isInContents('body', p.paraId));
+      if (found.join() !== 'true,false,false') throw new Error(`the contents were found in ${found.join()}`);
+      return found;
+    },
   }),
   defineRow({
     method: 'EditSession.resolve_raw_marks',
@@ -1324,6 +1383,7 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.paragraph_segments', call: ({ session: s }) => [s.paragraph_segments('body', paraId(s, 'First body')), s.paragraph_segments('body', 'missing')] },
   { method: 'EditSession.paragraph_spans', call: ({ session: s }) => s.paragraph_spans('body') },
   { method: 'EditSession.story_len', call: ({ session: s }) => s.story_len('body') },
+  { method: 'EditSession.content_locked', call: ({ session: s }) => [s.content_locked('body'), s.content_locked('missing')] },
   { method: 'EditSession.has_story', call: ({ session: s }) => [s.has_story('body'), s.has_story('missing')] },
   { method: 'EditSession.story_ids', call: ({ session: s }) => s.story_ids() },
   { method: 'EditSession.list_stories_json', call: ({ session: s }) => s.list_stories_json() },
@@ -1400,6 +1460,19 @@ const rows: Row<Docx>[] = [
       return { result, after: s.undo() };
     },
   },
+  {
+    method: 'EditSession.undo_steps',
+    mutates: true,
+    call: ({ session: s }) => {
+      undoableEdit(s);
+      const result = s.undo_steps();
+      s.add_undo_boundary();
+      s.insert_text('body', paraId(s, 'Final'), 0, 'Later ');
+      const later = s.undo_steps();
+      s.undo();
+      return { result, after: [later, s.undo_steps()] };
+    },
+  },
   { method: 'EditSession.undo_capture_mode', call: ({ session: s }) => s.undo_capture_mode() },
   {
     method: 'EditSession.set_undo_capture_mode',
@@ -1431,6 +1504,19 @@ const rows: Row<Docx>[] = [
     mutates: true,
     call: ({ session: s }) => s.set_cell_text_format(cellRange([0, 0], [1, 1]), JSON.stringify({ margins: { left: 240, right: 108 } })),
   },
+  defineRow({
+    method: 'EditSession.style_no_wrap',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(noWrapFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const found = [f.style_no_wrap(cellLoc(0, 0)), f.style_no_wrap(cellLoc(1, 0))];
+      if (found.join() !== 'true,false') throw new Error(`no-wrap was found in ${found.join()}`);
+      return found;
+    },
+  }),
   {
     method: 'EditSession.set_cell_borders',
     mutates: true,
@@ -1438,7 +1524,54 @@ const rows: Row<Docx>[] = [
   },
   { method: 'EditSession.set_column_width', mutates: true, call: ({ session: s }) => s.set_column_width(cellLoc(0, 1), 3000) },
   { method: 'EditSession.set_row_height', mutates: true, call: ({ session: s }) => s.set_row_height(cellLoc(1, 0), 400, 'atLeast') },
+  { method: 'EditSession.set_table_header_rows', mutates: true, call: ({ session: s }) => s.set_table_header_rows(TABLE_LOC, 1) },
+  { method: 'EditSession.table_has_header_row', call: ({ session: s }) => s.table_has_header_row(TABLE_LOC) },
+  { method: 'EditSession.table_rows_sharing_ranges', call: ({ session: s }) => s.table_rows_sharing_ranges(TABLE_LOC) },
+  { method: 'EditSession.reorder_rows', mutates: true, call: ({ session: s }) => s.reorder_rows(TABLE_LOC, Uint32Array.of(1, 0)) },
   { method: 'EditSession.set_table_width', mutates: true, call: ({ session: s }) => s.set_table_width(TABLE_LOC, 5000) },
+  { method: 'EditSession.set_column_widths', mutates: true, call: ({ session: s }) => s.set_column_widths(TABLE_LOC, '[3000,1500]') },
+  { method: 'EditSession.set_row_formats', mutates: true, call: ({ session: s }) => s.set_row_formats(TABLE_LOC, JSON.stringify([[0, 1, { height: { exact: 400 }, cantSplit: true }]])) },
+  defineRow({
+    method: 'EditSession.shown_column_widths',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const widths = s.shown_column_widths(TABLE_LOC);
+      expect(JSON.parse(widths!)).toHaveLength(2);
+      return widths;
+    },
+  }),
+  defineRow({
+    method: 'EditSession.style_cant_split',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(rowStyleFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const kept = f.style_cant_split(TABLE_LOC, 0, 1);
+      expect(kept).toBe('[false,true]');
+      return kept;
+    },
+  }),
+  defineRow({
+    method: 'EditSession.equal_row_heights',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const heights = s.equal_row_heights(TABLE_LOC, 0, 1);
+      expect(JSON.parse(heights!)).toHaveLength(2);
+      return heights;
+    },
+  }),
+  { method: 'EditSession.fit_table_columns', mutates: true, call: ({ session: s }) => s.fit_table_columns(TABLE_LOC, Float64Array.of(3000, 1500)) },
+  defineRow({
+    method: 'EditSession.fitted_column_widths',
+    setup: ({ session: s }: Docx) => layout(s),
+    call: ({ session: s }) => {
+      const widths = s.fitted_column_widths(TABLE_LOC);
+      expect(widths?.length).toBeGreaterThan(0);
+      return [...widths!];
+    },
+  }),
   {
     method: 'EditSession.set_table_properties',
     mutates: true,
@@ -1468,8 +1601,6 @@ const rows: Row<Docx>[] = [
   { method: 'write_docx_s13_wasm', call: ({ engine }) => new ZipReturn(engine.write_docx_s13_wasm(saveRequest(engine), fixture)) },
   { method: 'write_docx_s13_wasm_with_warnings', call: ({ engine }) => new FramedZipReturn(engine.write_docx_s13_wasm_with_warnings(saveRequest(engine), fixture)) },
   { method: 'parse_docx_s9', call: ({ engine }) => engine.parse_docx_s9(fixture, '') },
-  { method: 'parse_docx_relationships', call: ({ engine }) => engine.parse_docx_relationships(fixture) },
-  ...PARSES.map((method): Row<Docx> => ({ method, call: ({ engine }) => engine[method](fixture) })),
   { method: 'export_docx_structured_json', call: ({ engine }) => engine.export_docx_structured_json(fixture, EXPORT) },
   { method: 'export_docx_markdown_json', call: ({ engine }) => engine.export_docx_markdown_json(fixture, EXPORT) },
   { method: 'list_docx_content_controls_json', call: ({ engine }) => engine.list_docx_content_controls_json(fixture, '{}') },
@@ -2283,16 +2414,9 @@ const rows: Row<Docx>[] = [
     throws: { name: 'string', reason: 'input that is not JSON is refused' },
     call: ({ session: s }) => s.layout_document_json('{'),
   },
-  { method: 'layout_document_json', call: ({ engine }) => engine.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS })) },
-  {
-    method: 'layout_document_json',
-    name: 'layout_document_json (unparseable)',
-    throws: { name: 'string', reason: 'input that is not JSON is refused' },
-    call: ({ engine }) => engine.layout_document_json('{'),
-  },
   defineRow({
     method: 'build_display_list_json',
-    setup: ({ engine }: Docx) => JSON.parse(engine.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS }))) as unknown,
+    setup: ({ session: s }: Docx) => JSON.parse(s.layout_document_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS }))) as unknown,
     call: ({ engine }, layout) => engine.build_display_list_json(JSON.stringify({ measured: [], options: MODULE_OPTIONS, layout })),
   }),
   {
@@ -3432,6 +3556,7 @@ const rows: Row<Docx>[] = [
     setup: ({ session: s }: Docx) => [
       JSON.stringify({ ranges: [[0, 400]], selection: [residentLoc(s, 'Second body', 0), residentLoc(s, 'Second body', 6)] }),
       JSON.stringify({ ranges: [[0, 40], [60, 120]] }),
+      JSON.stringify({ ranges: [], positionUnits: [0, 1, 2, 5] }),
     ],
     call: ({ session: s }, requests) => requests.map((request) => s.resident_geometry_json('body', request)),
   }),
@@ -3721,16 +3846,17 @@ const notYetCovered: string[] = [
 ];
 
 const NO_RASTERIZER = 'the wasm build carries no rasterizer; wasm draws PNG targets through the canvas in packages/docx/src/wasm/enginePng.ts';
-const PROJECTION_DIAGNOSTIC = 'WASM projection diagnostic for the parity harness without a native binding yet';
 const NATIVE_SAVE_DIAGNOSTIC = 'WASM diagnostic for the native session save parity test without a native binding yet';
 const oneEngineOnly: OneEngineOnly[] = [
-  { name: 'EditSession.project_document_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
-  { name: 'EditSession.project_story_json', side: 'wasm', reason: 'PARKED', note: PROJECTION_DIAGNOSTIC },
+  { name: 'layout_document_json', side: 'native', reason: 'BY_DESIGN', note: 'the editor lays out in its session; the native package also lays out a measured document without one' },
+  ...['parse_docx_relationships', 'parse_docx_s2', 'parse_docx_s3', 'parse_docx_s4', 'parse_docx_s5', 'parse_docx_s6', 'parse_docx_s7', 'parse_docx_s8']
+    .map((name): OneEngineOnly => ({ name, side: 'native', reason: 'BY_DESIGN', note: 'the editor reads the whole document; the native package also reads it stage by stage' })),
   { name: 'EditSession.save_docx_native', side: 'wasm', reason: 'PARKED', note: NATIVE_SAVE_DIAGNOSTIC },
   { name: 'EditSession.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'EditSession.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'the wasm build carries no PDF painter; PDF export paints through the native PdfPainter' },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
+  ...Object.keys(docxQueryWasmOnly).map((name): OneEngineOnly => ({ name, side: 'wasm', reason: 'BY_DESIGN', note: docxQueryWasmOnly[name]!.reason })),
   { name: 'compare_docx_native', side: 'wasm', reason: 'PARKED', note: 'standalone WASM diagnostic bridge that returns the native compare result with its saved redline, for the native compare parity test' },
 ];
 

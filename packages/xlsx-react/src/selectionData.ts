@@ -136,6 +136,11 @@ export function mergeAnchorCell(cell: CellAddr, merges: SelectionMerges): CellAd
   return merged && (merged.top !== cell.row || merged.left !== cell.col) ? { row: merged.top, col: merged.left } : cell;
 }
 
+/** The merged block that a single selected cell stands for; `merge` is the engine's answer for that cell. */
+export function selectedBlock({ top, left, bottom, right }: CellRange, merge: SelectionData['merge']): CellRange | undefined {
+  return merge && top === bottom && left === right && merge.top === top && merge.left === left ? merge : undefined;
+}
+
 type MergeWorkbook = Pick<WorkbookHandle, 'version' | 'mergedRanges'>;
 const workbookMergeCache = new WeakMap<MergeWorkbook, { version: string; sheets: Map<number, SelectionMerges> }>();
 
@@ -212,11 +217,15 @@ export interface NavigationOptions {
   known?(context: NavigationContext, cell: CellAddr): boolean;
   query(context: NavigationContext, direction: Direction | 'usedRange' | 'rowEnd' | 'merge' | undefined): SelectionData | Promise<SelectionData>;
   apply(selection: Selection, sheet?: number): boolean | Promise<boolean>;
+  /** The end of the composition whose text this deferred action takes, while that is still open. */
+  held?(run: () => void): Promise<void> | null;
 }
 
 interface DeferredAction {
   run(): void;
   cancel?(): void;
+  /** It leaves the workbook as it is. */
+  reads?: boolean;
 }
 
 interface SelectionTarget {
@@ -310,6 +319,8 @@ export function createSelectionDataNavigation() {
         const selected = itemOptions.context();
         if (!samePosition(batch.context, selected) || !selected) return;
         if (isAction(key)) {
+          const held = itemOptions.held?.(key.run);
+          if (held) { await held; continue; }
           batch.keys.shift();
           inAction = true;
           actionInsert = 0;
@@ -413,15 +424,17 @@ export function createSelectionDataNavigation() {
     },
     merges,
     known,
+    /** Keys or typed text wait for a jump to arrive. */
+    get holdsInput(): boolean { return pending?.keys.some((key) => isAction(key) && !key.reads) ?? false; },
     isPending: (context: NavigationContext | null) => Boolean(pending && context && joins(pending, context)),
-    beforeInput(options: NavigationOptions, run: () => void, cancel?: () => void): boolean {
+    beforeInput(options: NavigationOptions, run: () => void, cancel?: () => void, reads?: boolean): boolean {
       if (inAction) return false;
       const context = options.context();
       if (!context) return false;
-      if (pending && joins(pending, context)) { pending.keys.push({ run, cancel }); return true; }
+      if (pending && joins(pending, context)) { pending.keys.push({ run, cancel, reads }); return true; }
       if (originSelection(context.selection) || knownSelection(context, context.selection, options)) return false;
       void this.select(context.selection, options);
-      if (pending && joins(pending, context)) { pending.keys.push({ run, cancel }); return true; }
+      if (pending && joins(pending, context)) { pending.keys.push({ run, cancel, reads }); return true; }
       return false;
     },
     select(selection: Selection, options: NavigationOptions, sheet?: number, replace = false): Promise<boolean> {

@@ -1,4 +1,5 @@
 import type { YrsLoc, YrsSession } from './index';
+import { changeBeside } from '../../../../shared/office-session/docxReview';
 import type { TrackedChangeEntry } from '../utils/comments';
 import {
   createYrsSidebarProjection,
@@ -6,6 +7,7 @@ import {
   type YrsSidebarDisplayPoint,
 } from '../layout/render/yrsSidebarProjection';
 import { extractTrackedChangesFromYrs } from '../layout/render/yrsTrackedChanges';
+import { linkedPageNumber } from './linkedPageNumber';
 
 export type DocxSidebarReader = Pick<
   YrsSession,
@@ -63,7 +65,7 @@ export function readSidebar(
     }),
     revisions: revisions.map((revision) => ({
       key: `revision-${yrsIdToNumericId(revision.revisionId)}`,
-      start: projection.locToDisplayPoint({ story: revision.story, ...revision.range.start }),
+      start: projection.locToDisplayPoint({ story: revision.range.story, ...revision.range.start }),
     })),
     trackedChanges: { entries: tracked.entries, commentToRevision: [...tracked.commentToRevision] },
   };
@@ -78,24 +80,25 @@ export function readAdjacentRevision(
 ): { revisionId: string } | null {
   const projection = createYrsSidebarProjection(reader);
   const positions = new Map<string, number>();
+  const withLength = new Set<string>();
   for (const revision of reader.listRevisions()) {
     if (excluded.has(revision.revisionId) || positions.has(revision.revisionId)) continue;
-    const point = projection.locToDisplayPoint({ story: revision.story, ...revision.range.start });
+    const { start, end } = revision.range;
+    if (start.paraId !== end.paraId || start.offset !== end.offset) withLength.add(revision.revisionId);
+    const point = projection.locToDisplayPoint({ story: revision.range.story, ...revision.range.start });
     if (point && !point.hfRid) positions.set(revision.revisionId, point.position);
   }
-  const navigation = [...positions].sort((first, second) => first[1] - second[1]);
-  if (!navigation.length) return null;
+  const navigation = [...positions].map(([revisionId, position]) => ({ revisionId, position })).sort((first, second) => first.position - second.position);
   const points = selection ? [selection.anchor, selection.focus].map((at) => projection.locToDisplayPoint(at)) : [];
   const bounds = points.length && points.every((point) => point && !point.hfRid) ? points.map((point) => point!.position) : null;
-  const target = direction === 'next'
-    ? navigation.find(([, position]) => position > (bounds ? Math.max(...bounds) : -1)) ?? navigation[0]!
-    : [...navigation].reverse().find(([, position]) => position < (bounds ? Math.min(...bounds) : -1)) ?? navigation.at(-1)!;
-  return { revisionId: target[0] };
+  const target = changeBeside(navigation, bounds && { from: Math.min(...bounds), to: Math.max(...bounds) }, direction, ({ revisionId }) => withLength.has(revisionId));
+  return target ? { revisionId: target.revisionId } : null;
 }
 
 export function readOutlineHeadings(
   reader: DocxSidebarReader,
-  expectVersion: string
+  expectVersion: string,
+  proposalRevisions?: ReadonlySet<string>
 ): DocxOutlineHeading[] | null {
   if (reader.version() !== expectVersion) return null;
   const levels = new Map(
@@ -104,23 +107,29 @@ export function readOutlineHeadings(
   const headings: DocxOutlineHeading[] = [];
   if (levels.size === 0) return headings;
   const projection = createYrsSidebarProjection(reader);
-  // A paragraph's text is its text segments up to its pilcrow, as `paragraphs()` reads it.
+  // Host proposal decisions affect rendering only, so their text stays in the outline until withdrawal.
   const parts: string[] = [];
   for (const segment of reader.storySegments('body')) {
-    if (segment.kind === 'text') {
-      parts.push(segment.text);
+    const text = segment.kind === 'text' ? segment.text : linkedPageNumber(segment);
+    if (text) {
+      const deletion = segment.attributes?.del as { revisionId?: unknown; id?: unknown } | undefined;
+      if (deletion != null) {
+        const id = deletion.revisionId ?? deletion.id;
+        if (typeof id !== 'string' || !proposalRevisions?.has(id)) continue;
+      }
+      parts.push(text);
       continue;
     }
     if (segment.kind !== 'pilcrow') continue;
     const level = levels.get(segment.paraId);
-    const text = level == null ? '' : parts.join('').trim();
+    const heading = level == null ? '' : parts.join('').trim();
     parts.length = 0;
-    if (level == null || !text) continue;
+    if (level == null || !heading) continue;
     const position = projection.locToDisplayPoint({
       story: 'body', paraId: segment.paraId, offset: 0,
     })?.position;
     if (position == null) continue;
-    headings.push({ story: 'body', paraId: segment.paraId, text, level, position });
+    headings.push({ story: 'body', paraId: segment.paraId, text: heading, level, position });
   }
   return headings;
 }

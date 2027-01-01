@@ -1,6 +1,7 @@
 import type { MethodPolicies } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxEditStep } from '../edits';
-import type { Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
+import { newPictureId, ownEdges, ownPictureDraft, replayPictureId } from '../pictures';
+import type { FormatConventions, Proposal, StaleProposalTarget, Viewport, WorkbookCalculationContext, WorkbookHandle } from '../wasm/loader';
 import type { WorkbookSession } from './client';
 import type { WorkbookFrame, WorkbookWireFrame } from './methods';
 
@@ -18,6 +19,10 @@ export const WORKBOOK_REPLAY_MUTATORS = {
   applyFormat: true,
   moveChart: true,
   resizeChart: true,
+  addPicture: true,
+  movePicture: true,
+  resizePicture: true,
+  removePicture: true,
   moveRange: true,
   undo: true,
   redo: true,
@@ -26,7 +31,8 @@ export const WORKBOOK_REPLAY_MUTATORS = {
 
 export type WorkbookReplayMethod = keyof typeof WORKBOOK_REPLAY_MUTATORS;
 
-type DirectWriteMethod = 'editCell' | 'editCells' | 'patchRangeStyle' | 'setNumberFormat' | 'applyFormat' | 'moveChart' | 'resizeChart';
+type DirectWriteMethod = 'editCell' | 'editCells' | 'patchRangeStyle' | 'setNumberFormat' | 'applyFormat' |
+  'moveChart' | 'resizeChart' | 'addPicture' | 'movePicture' | 'resizePicture' | 'removePicture';
 type WithoutLast<P extends unknown[]> = P extends [...infer Head, unknown] ? Head : P;
 /** Replayed arguments; a direct write's trailing `XlsxWriteOptions` never replays. */
 type WorkbookReplayArgs<K extends WorkbookReplayMethod> = K extends DirectWriteMethod
@@ -34,7 +40,7 @@ type WorkbookReplayArgs<K extends WorkbookReplayMethod> = K extends DirectWriteM
 
 export type WorkbookReplayOp = {
   [K in WorkbookReplayMethod]: { method: K; args: WorkbookReplayArgs<K> }
-}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext };
+}[WorkbookReplayMethod] & { calculation?: WorkbookCalculationContext; formatConventions?: FormatConventions };
 
 export interface WorkbookReplayEnvelope {
   sequence: number;
@@ -209,12 +215,14 @@ export function findStructureEdit(request: XlsxEditRequest): XlsxEditStep | unde
 export function hasLayoutEdit(request: XlsxEditRequest): boolean {
   return Array.isArray(request?.steps) && Array.prototype.some.call(request.steps, (step: XlsxEditStep) =>
     ['setColumnWidth', 'setRowHeight', 'setColumnsHidden', 'setRowsHidden', 'setFreezePanes',
-      'mergeCells', 'unmergeCells', 'setAutoFilter'].includes(step?.op));
+      'mergeCells', 'unmergeCells', 'setAutoFilter', 'addTable'].includes(step?.op));
 }
 
 function editGuard(field: unknown): boolean {
-  return record(field) && Array.isArray(field.cells) &&
-    Array.from(field.cells).every((row) => Array.isArray(row) && Array.from(row).every(guard));
+  return record(field) && (field.cells !== undefined || field.sourceInputs !== undefined) && optionalFields(field, {
+    cells: (rows) => Array.isArray(rows) && Array.from(rows).every((row) => Array.isArray(row) && Array.from(row).every(guard)),
+    sourceInputs: matrix,
+  });
 }
 
 function editRequest(value: unknown): boolean {
@@ -262,6 +270,7 @@ function editRequest(value: unknown): boolean {
       case 'patchStyle': return style(step.patch);
       case 'applyFormat':
       case 'fillRange':
+      case 'copyRange':
       case 'moveRange': return target(step.source);
       case 'setColumnWidth': return step.width === null || typeof step.width === 'number';
       case 'setRowHeight': return step.height === null || typeof step.height === 'number';
@@ -271,6 +280,10 @@ function editRequest(value: unknown): boolean {
       case 'mergeCells': return step.across === undefined || typeof step.across === 'boolean';
       case 'unmergeCells': return true;
       case 'setAutoFilter': return typeof step.enabled === 'boolean';
+      case 'addTable': return typeof step.name === 'string' &&
+        (step.headerRow === undefined || typeof step.headerRow === 'boolean') &&
+        (step.totalsRow === undefined || typeof step.totalsRow === 'boolean') &&
+        (step.style === undefined || step.style === null || typeof step.style === 'string');
       case 'addConditionalFormat': {
         const { rule } = step;
         return record(rule) && typeof rule.type === 'string' && strings(rule.formulas) &&
@@ -282,6 +295,8 @@ function editRequest(value: unknown): boolean {
             italic: (field) => field === null || typeof field === 'boolean',
           });
       }
+      case 'addDataValidation': return record(step.rule) && typeof step.rule.type === 'string';
+      case 'removeDataValidation': return true;
       case 'replaceText': return typeof step.query === 'string' && step.query.length > 0 &&
         typeof step.replacement === 'string' &&
         optionalFields(step, {
@@ -341,8 +356,53 @@ function capturedBorder(value: unknown): boolean {
   return record(value) && ['left', 'right', 'top', 'bottom'].every((side) => capturedEdge(value[side]));
 }
 
+const dateFields = new Set(['language', 'shortDate', 'longDate', 'time', 'months', 'monthsGenitive', 'monthsShort', 'weekdays', 'weekdaysShort']);
+
+function dateField(value: unknown): boolean {
+  return typeof value === 'string' && value.length > 0 && value.length <= 80;
+}
+
+function dateNames(value: unknown, size: number): boolean {
+  return value === undefined || Array.isArray(value) && value.length === size &&
+    Object.keys(value).length === size && Array.from(value).every(dateField);
+}
+
+function validDates(value: unknown): boolean {
+  return record(value) && Object.keys(value).every(key => dateFields.has(key)) &&
+    dateField(value.language) && dateField(value.shortDate) && dateField(value.longDate) && dateField(value.time) &&
+    dateNames(value.months, 12) && dateNames(value.monthsGenitive, 12) && dateNames(value.monthsShort, 12) &&
+    dateNames(value.weekdays, 7) && dateNames(value.weekdaysShort, 7);
+}
+
+export function validFormatConventions(value: unknown): value is FormatConventions {
+  return record(value) && typeof value.decimal === 'string' && /^[.,٫]$/u.test(value.decimal) &&
+    typeof value.group === 'string' && /^[\p{Po}\p{Pf}\p{Zs}ʼ]$/u.test(value.group) && value.decimal !== value.group &&
+    Object.keys(value).every(key => key === 'decimal' || key === 'group' || key === 'dates' || key === 'formulaLocale') &&
+    (value.dates === undefined || validDates(value.dates)) &&
+    (value.formulaLocale === undefined ||
+      typeof value.formulaLocale === 'string' && /^[A-Za-z0-9-]{2,35}$/.test(value.formulaLocale));
+}
+
+const insertionIds = new WeakMap<WorkbookReplayOp, string>();
+
+export function stampPictureOp(op: WorkbookReplayOp): WorkbookReplayOp {
+  if (op.method === 'resizePicture') {
+    const [sheet, picture, edges] = op.args;
+    return { ...op, args: [sheet, picture, ownEdges(edges)] };
+  }
+  if (op.method !== 'addPicture' || 'pictureId' in op) return op;
+  const pictureId = insertionIds.get(op) ?? newPictureId();
+  insertionIds.set(op, pictureId);
+  const args: typeof op.args = [...op.args];
+  const draft = args[2];
+  if (draft) args[2] = ownPictureDraft(draft);
+  const stamped = { ...op, args, pictureId };
+  return stamped;
+}
+
 function validOp(value: unknown): boolean {
   if (!record(value) || !Array.isArray(value.args)) return false;
+  if (value.formatConventions !== undefined && (value.method !== 'editCell' || !validFormatConventions(value.formatConventions))) return false;
   const args = Array.from(value.args);
   switch (value.method) {
     case 'editCell':
@@ -375,9 +435,21 @@ function validOp(value: unknown): boolean {
       return args.length === 3 && integer(args[0]) && typeof args[1] === 'string' &&
         record(args[2]) && integer(args[2].rows) && integer(args[2].columns) &&
         Array.isArray(args[2].formats) && Array.from(args[2].formats).every(capturedCellFormat);
+    case 'addPicture':
+      return typeof value.pictureId === 'string' && value.pictureId.trim().length > 0 && !value.pictureId.includes('#') &&
+        args.length === 3 && integer(args[0]) && typeof args[1] === 'string' && record(args[2]) &&
+        typeof args[2].contentType === 'string' && args[2].bytes instanceof Uint8Array &&
+        strictOptionalFields(args[2], {
+          contentType: field => typeof field === 'string', bytes: field => field instanceof Uint8Array,
+          width: finite, height: finite, altText: field => typeof field === 'string',
+        });
+    case 'removePicture':
+      return args.length === 2 && integer(args[0]) && typeof args[1] === 'string';
+    case 'movePicture':
     case 'moveChart':
       return args.length === 4 && integer(args[0]) && typeof args[1] === 'string' &&
         args.slice(2).every(finite);
+    case 'resizePicture':
     case 'resizeChart':
       return args.length === 3 && integer(args[0]) && typeof args[1] === 'string' &&
         record(args[2]) && ['left', 'top', 'right', 'bottom'].every((edge) =>
@@ -421,7 +493,8 @@ export function applyWorkbookReplayOp(
   handle: WorkbookHandle, op: WorkbookReplayOp
 ): WorkbookReplayReply['result'] {
   switch (op.method) {
-    case 'editCell': return handle.editCell(...op.args);
+    case 'editCell': return op.formatConventions
+      ? handle.editCell(...op.args, { formatConventions: op.formatConventions }) : handle.editCell(...op.args);
     case 'editCells': return handle.editCells(...op.args);
     case 'applyEdits': return handle.applyEdits(...op.args);
     case 'applyOps': return handle.applyOps(...op.args);
@@ -433,6 +506,15 @@ export function applyWorkbookReplayOp(
     case 'applyFormat': return handle.applyFormat(...op.args);
     case 'moveChart': return handle.moveChart(...op.args);
     case 'resizeChart': return handle.resizeChart(...op.args);
+    case 'addPicture': {
+      if (!('pictureId' in op)) throw new TypeError('Missing picture ID');
+      const [sheet, at, picture] = op.args;
+      const draft = { ...picture, [replayPictureId]: op.pictureId };
+      return handle.addPicture(sheet, at, draft);
+    }
+    case 'movePicture': return handle.movePicture(...op.args);
+    case 'resizePicture': return handle.resizePicture(...op.args);
+    case 'removePicture': return handle.removePicture(...op.args);
     case 'moveRange': return handle.moveRange(...op.args);
     case 'fillRange': return handle.fillRange(...op.args);
     case 'undo': return handle.undo(...op.args);

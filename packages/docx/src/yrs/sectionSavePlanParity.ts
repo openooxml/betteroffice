@@ -1,10 +1,12 @@
-import { afterAll, expect } from 'bun:test';
+import { afterAll, expect, mock } from 'bun:test';
 import { appendFileSync } from 'node:fs';
 import { relative } from 'node:path';
 import type { RustParagraphIds } from '../docx/rustSaveFacade';
 import type { BlockContent, Document, DocumentBody } from '../types/document';
+import * as edit from '../wasm/edit';
 import { engineKind } from '../wasm/engineEdit';
 import type { YrsSession } from './index';
+import { createProjectionSession, preloadProjectionWasm } from './projectionParity.support';
 import { withPartMetadata, type ResidentPartMetadata } from './residentParts';
 import { captureSessionSave, type DocxSessionSave } from './saveYrsDocx';
 import { sectionSavePlanTestSeam, type SectionPlanInputObserver } from './sectionSavePlanTestSeam';
@@ -23,6 +25,11 @@ const stats = {
 };
 
 if (engineKind !== 'native') {
+  await preloadProjectionWasm();
+  const published = { ...edit };
+  mock.module('../wasm/edit', () => ({ ...published, createEditSession: createProjectionSession }));
+  afterAll(() => mock.module('../wasm/edit', () => published));
+
   afterAll(() => {
     if (stats.differences > 0) {
       throw new Error(`Section save plan parity found ${stats.differences} differences`);
@@ -156,6 +163,7 @@ async function compareSectionPlans(
     if (!raw && !source) return;
     try {
       if (!raw) throw new Error('Section parity requires an opened WASM session');
+      if (!raw.section_save_plan_json) throw new Error('The session is not one of the parity engine');
       const { metadata } = sectionSavePlanTestSeam.reference!;
       native = JSON.parse(raw.section_save_plan_json(JSON.stringify({
         source: source && splitBody(source.package.document),

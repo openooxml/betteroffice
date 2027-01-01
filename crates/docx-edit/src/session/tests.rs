@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
 use serde_json::Value;
+use yrs::Transact;
 
 use super::{EditSessionCore, EngineErrorKind, Host};
+use crate::seed::fixture::{NS, Package};
+use crate::structured::{ExportRead, MarkdownContent};
 use crate::{EditTextView, ReadParagraphsRequest, StoryRange, TriState};
 
 const BODY: &str = r#"[{"storyId":"body","paragraphs":[{"text":"First"},{"text":"Second"}]}]"#;
@@ -19,6 +22,34 @@ fn load_json_then_load_converges() {
     loaded.load(&source.encode_state()).unwrap();
     assert_eq!(source.encode_state_vector(), loaded.encode_state_vector());
     assert_eq!(loaded.story_ids(), vec!["body".to_owned()]);
+}
+
+#[test]
+fn a_session_that_loads_a_handed_out_state_draws_the_same_ids() {
+    let first = core(41);
+    first.load_json(BODY).unwrap();
+    // Ids that nothing in the document holds any more.
+    for _ in 0..3 {
+        let doc = first.engine.doc();
+        doc.next_id(&doc.yrs_doc().transact());
+    }
+    let state = first.encode_state();
+    let second = core(41);
+    second.load(&state).unwrap();
+    for session in [&first, &second] {
+        let paragraph = session.engine.doc().read_paragraphs(&body()).unwrap();
+        let id = &paragraph.paragraphs[0].para_id;
+        session.split_paragraph("body", id, 2, None, None).unwrap();
+    }
+    // The bytes of the states may differ: the entries of a map are written in no fixed order.
+    let held = |session: &EditSessionCore| {
+        (
+            session.paragraphs("body").unwrap(),
+            session.story_segments("body").unwrap(),
+            session.encode_state_vector(),
+        )
+    };
+    assert_eq!(held(&first), held(&second));
 }
 
 #[test]
@@ -75,20 +106,78 @@ fn version_nonce_depends_on_host_entropy() {
     assert_ne!(one.engine.doc().version(), two.engine.doc().version());
 }
 
+fn body() -> ReadParagraphsRequest {
+    ReadParagraphsRequest {
+        story: None,
+        para_ids: None,
+        view: EditTextView::Accepted,
+    }
+}
+
 fn paragraph_texts(session: &EditSessionCore) -> Vec<String> {
     session
         .engine
         .doc()
-        .read_paragraphs(&ReadParagraphsRequest {
-            story: None,
-            para_ids: None,
-            view: EditTextView::Accepted,
-        })
+        .read_paragraphs(&body())
         .unwrap()
         .paragraphs
         .into_iter()
         .map(|paragraph| paragraph.text)
         .collect()
+}
+
+#[test]
+fn markdown_omits_hidden_text_only_until_the_first_edit() {
+    let body = r#"<w:p w14:paraId="10000001">
+        <w:pPr><w:pStyle w:val="SecretPara"/></w:pPr>
+        <w:r><w:t>Secret</w:t></w:r>
+    </w:p>
+    <w:p w14:paraId="10000002"><w:r><w:t>Other</w:t></w:r></w:p>"#;
+    let styles = format!(
+        r#"<w:styles {NS}>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"/>
+            <w:style w:type="paragraph" w:styleId="SecretPara">
+                <w:rPr><w:vanish/></w:rPr>
+            </w:style>
+        </w:styles>"#
+    );
+    let bytes = Package::new(body).styles(&styles).bytes();
+    let export = |session: &EditSessionCore| {
+        let json = session
+            .export_markdown_json(r#"{"revisionView":"accepted"}"#)
+            .unwrap();
+        serde_json::from_str::<ExportRead<MarkdownContent>>(&json)
+            .unwrap()
+            .content
+    };
+    let session = core(1);
+    session.open_docx(&bytes, true, None, None).unwrap();
+    let opened = export(&session);
+    assert!(opened.markdown.contains("Other"));
+    assert!(!opened.markdown.contains("Secret"));
+    let replica = core(3);
+    replica.load(&session.encode_state()).unwrap();
+    assert!(export(&replica).markdown.contains("Secret"));
+
+    session
+        .insert_text("body", "10000002", 5, "!", None, None)
+        .unwrap();
+    let edited = export(&session);
+    assert!(edited.markdown.contains("Secret"));
+    assert!(
+        edited
+            .diagnostics
+            .iter()
+            .any(|note| note.message == "Hidden text is rendered as visible text.")
+    );
+
+    let session = core(2);
+    session.open_docx(&bytes, true, None, None).unwrap();
+    let id = "10000001";
+    session
+        .apply_paragraph_style("body", id, 0, id, 6, "Normal", None, None)
+        .unwrap();
+    assert!(export(&session).markdown.contains("Secret"));
 }
 
 #[test]
@@ -224,7 +313,7 @@ fn table_edits_run_without_wasm() {
     assert_eq!(row["columns"], 2);
     let deleted: Value = serde_json::from_str(
         &session
-            .delete_table(&inserted["table"].to_string())
+            .delete_table(&inserted["table"].to_string(), None, None)
             .unwrap(),
     )
     .unwrap();

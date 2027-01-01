@@ -56,6 +56,49 @@ pub(super) fn png_pixel() -> Vec<u8> {
 }
 
 #[test]
+fn a_photo_is_turned_by_its_box_and_not_by_its_camera_tag() {
+    let mut bytes = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+    for (orientation, w, h, rotation, upright) in [
+        (6, 40, 20, 0, false),
+        (6, 40, 20, 90, false),
+        (6, 30, 25, 0, false),
+        (3, 20, 40, 0, false),
+        (6, 20, 40, 0, true),
+        (6, 20, 40, 90, true),
+    ] {
+        bytes[30] = orientation;
+        let mut picture = image(&inline_picture("image/jpeg", &bytes), w as f32, h as f32);
+        picture["rotationDeg"] = json!(rotation);
+        let mut resources = Resources::new(None, None, None);
+        let page = paint_display(&display_page(vec![picture]), &mut resources).unwrap();
+        let at = page
+            .ops
+            .iter()
+            .position(|op| matches!(op, Op::Image { .. }))
+            .unwrap();
+        let Op::Image { rect, .. } = &page.ops[at] else {
+            unreachable!()
+        };
+        let (w, h) = (w as f32 * PT, h as f32 * PT);
+        if upright {
+            let Op::Transform(ooxml_pdf::Affine([a, b, c, d, ..])) = page.ops[at - 1] else {
+                panic!("{:?}", page.ops)
+            };
+            assert_eq!([a, b, c, d], [0.0, 1.0, -1.0, 0.0]);
+            assert_eq!([rect.width, rect.height], [h, w]);
+            let middle = 10.0 * PT;
+            assert_eq!(
+                [rect.x + h / 2.0, rect.y + w / 2.0],
+                [middle + w / 2.0, middle + h / 2.0]
+            );
+        } else {
+            assert!(!matches!(page.ops[at - 1], Op::Transform(_)));
+            assert_eq!([rect.width, rect.height], [w, h]);
+        }
+    }
+}
+
+#[test]
 fn warning_kind_names_cover_every_variant_without_duplicates() {
     let variants = [
         PdfWarningKind::TextShadowDropped,
@@ -178,6 +221,15 @@ fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
     )
     .unwrap();
     assert!(!next.ops.iter().any(|op| matches!(op, Op::Link { .. })));
+    let mut document = ooxml_pdf::Document {
+        pages: vec![output, next],
+        ..Default::default()
+    };
+    resources.navigation.painted(0);
+    resources.navigation.painted(1);
+    resources
+        .navigation
+        .finish(&mut document, &mut resources.warnings);
     assert_eq!(
         resources.warnings,
         [(0, "bookmark"), (0, "other"), (1, "bookmark")].map(|(page, name)| {
@@ -186,6 +238,124 @@ fn link_whitespace_is_trimmed_and_internal_destinations_are_deferred() {
                 kind: PdfWarningKind::DestinationMissing { name: name.into() },
             }
         })
+    );
+}
+
+#[test]
+fn forward_links_share_one_short_destination_and_keep_their_clip() {
+    let name = "n".repeat(1 << 20);
+    let mut navigation = super::Navigation::default();
+    navigation.bookmark(&name, 7, 8.0, 20.0);
+    let mut link = shape(10, 10);
+    link["href"] = json!(format!("#{name}"));
+    link["clipGroup"] = json!({"clip": {"x": 15, "y": 10, "w": 5, "h": 10}});
+    let mut painter = super::PdfPainter::new(None, None, None);
+    painter.set_navigation(navigation);
+    let page = display_page(vec![link.clone(), link]);
+    let fonts = Default::default();
+    let chains = Default::default();
+    painter.paint_page(&page, 3, &fonts, &chains).unwrap();
+    painter
+        .paint_page(&display_page(vec![]), 7, &fonts, &chains)
+        .unwrap();
+    let (doc, warnings) = painter.finish();
+    assert!(warnings.is_empty());
+    let [_, Op::Dest { name, point }] = doc.pages[1].ops.as_slice() else {
+        panic!("one destination after the background")
+    };
+    assert!(name.len() < 32);
+    assert_eq!((point.x, point.y), (6.0, 15.0));
+    let mut count = 0;
+    for op in &doc.pages[0].ops {
+        if let Op::Link { target, rects } = op {
+            assert_eq!(target, &LinkTarget::Dest(name.clone()));
+            assert_eq!(rects[0].width, 5.0 * PT);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn every_part_of_a_field_leads_to_the_bookmark_of_its_own_instruction() {
+    let mut navigation = super::Navigation::default();
+    for (instruction, name) in [
+        (r"REF First \h", "First"),
+        (r"REF Second \h", "Second"),
+        (r"TOC \o", "First"),
+        (r"TOC \o", "Second"),
+    ] {
+        navigation.field("p1", instruction, Some(name));
+        navigation.bookmark(name, 0, 0.0, 10.0);
+    }
+    // A change of font inside a field shifts the start of what follows it.
+    let part = |start: i64, key: &str, instruction: &str| {
+        let mut part = shape(10, 10);
+        part["docStart"] = json!(start);
+        part["blockKey"] = json!(key);
+        part["field"] = json!({"instruction": instruction});
+        part
+    };
+    let page = display_page(vec![
+        part(1, "p1", r"REF First \h"),
+        part(9, "p1", r"REF First \h"),
+        part(9, "p1:part4", r"REF Second \h"),
+        part(20, "p1", r"TOC \o"),
+        part(1, "p2", r"REF First \h"),
+    ]);
+    let mut painter = super::PdfPainter::new(None, None, None);
+    painter.set_navigation(navigation);
+    painter
+        .paint_page(&page, 0, &Default::default(), &Default::default())
+        .unwrap();
+    let (doc, warnings) = painter.finish();
+    assert!(warnings.is_empty());
+    let targets: Vec<_> = doc.pages[0]
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Link { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        ["b0", "b0", "b1"].map(|name| LinkTarget::Dest(name.into()))
+    );
+}
+
+#[test]
+fn many_links_to_one_of_many_bookmarks_emit_one_destination() {
+    let mut navigation = super::Navigation::default();
+    let frame = super::geometry::BoxPx::new(1.0, 2.0, 3.0, 4.0).unwrap();
+    for index in 0..100_000 {
+        navigation.bookmark(&format!("part{index}"), 0, 8.0, 20.0);
+        navigation.link(0, "part99999", frame);
+    }
+    let mut painter = super::PdfPainter::new(None, None, None);
+    painter.set_navigation(navigation);
+    painter
+        .paint_page(
+            &display_page(vec![]),
+            0,
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+    let (doc, warnings) = painter.finish();
+    assert!(warnings.is_empty());
+    let ops = &doc.pages[0].ops;
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, Op::Dest { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, Op::Link { .. }))
+            .count(),
+        100_000
     );
 }
 
@@ -276,6 +446,47 @@ fn malformed_encoded_image_never_reaches_the_writer() {
     .unwrap();
     assert!(!output.ops.iter().any(|op| matches!(op, Op::Image { .. })));
     assert_eq!(resources.warnings[0].kind, PdfWarningKind::ImageUndecodable);
+}
+
+#[test]
+fn a_photo_stored_on_its_side_and_a_png_without_its_closing_chunk_share_a_page() {
+    let mut photo = include_bytes!("../../../ooxml-raster/tests/fixtures/quarters.jpg").to_vec();
+    photo[30] = 6;
+    let mut png = png_pixel();
+    png.truncate(png.len() - 12);
+    let mut resources = Resources::new(None, None, None);
+    let page = display_page(vec![
+        image(&inline_picture("image/jpeg", &photo), 20.0, 40.0),
+        image(&inline_picture("image/png", &png), 20.0, 40.0),
+    ]);
+    resources.document.pages = vec![paint_display(&page, &mut resources).unwrap()];
+    assert!(resources.warnings.is_empty());
+    let ops = &resources.document.pages[0].ops;
+    let drawn: Vec<_> = (0..ops.len())
+        .filter(|&at| matches!(ops[at], Op::Image { .. }))
+        .map(|at| matches!(ops[at - 1], Op::Transform(_)))
+        .collect();
+    assert_eq!(drawn, [true, false]);
+    let output = ooxml_pdf::write(&resources.document, &Default::default()).unwrap();
+    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+    let pictures = output
+        .bytes
+        .windows(b"/Subtype /Image".len())
+        .filter(|window| window == b"/Subtype /Image");
+    assert_eq!(pictures.count(), 2);
+}
+
+#[test]
+fn a_png_without_its_closing_chunk_is_drawn_without_a_raster_helper() {
+    let mut png = png_pixel();
+    assert!(png.ends_with(b"IEND\xaeB`\x82"));
+    png.truncate(png.len() - 12);
+    let mut resources = Resources::new(None, None, None);
+    let page = display_page(vec![image(&inline_picture("image/png", &png), 10.0, 10.0)]);
+    resources.document.pages = vec![paint_display(&page, &mut resources).unwrap()];
+    assert!(resources.warnings.is_empty());
+    let output = ooxml_pdf::write(&resources.document, &Default::default()).unwrap();
+    assert!(output.warnings.is_empty(), "{:?}", output.warnings);
 }
 
 struct SvgStub;
@@ -438,7 +649,6 @@ fn glyph_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
 #[cfg(feature = "base-latin")]
 const BASE_LATIN: &str = "12px BetterOffice Base Latin";
 
-#[cfg(feature = "base-latin")]
 fn text_run(text: &str, font: &str) -> serde_json::Value {
     json!({
         "kind": "text", "text": text, "font": font, "width": 60,
@@ -470,12 +680,200 @@ fn rtl_word(text: &str, doc_start: i64, x: f64) -> serde_json::Value {
     run
 }
 
-#[cfg(feature = "base-latin")]
 fn runs(ops: &[Op]) -> impl Iterator<Item = &ooxml_pdf::GlyphRun> {
     ops.iter().filter_map(|op| match op {
         Op::GlyphRun(run) => Some(run),
         _ => None,
     })
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn an_undirected_run_keeps_the_override_level() {
+    let run = text_run("x\u{202e}AZ\u{202c}", BASE_LATIN);
+    let (page, _) = written_page(&display_page(vec![run]));
+    let written: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(
+        (written[0].text.chars().next(), written[0].level),
+        (Some('x'), 0)
+    );
+    assert!(written[1].text.contains("AZ"));
+    assert_eq!(written[1].level, 1);
+}
+
+#[test]
+fn an_undirected_run_is_written_in_source_order() {
+    let mut fonts = ooxml_text::FontStore::new();
+    let bytes = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+    let face = fonts.register_slice(bytes).unwrap();
+    let chains = std::collections::HashMap::from([("face|0|0".to_owned(), vec![face])]);
+    let page = display_page(vec![text_run("xאyאב 12", "12px Face")]);
+    let mut res = Resources::new(None, None, None);
+    let page = paint_page(&page, 0, &fonts, &chains, &mut res).unwrap();
+    let written: Vec<_> = runs(&page.ops).collect();
+    let pieces: Vec<_> = written
+        .iter()
+        .map(|run| (run.text.as_str(), run.level))
+        .collect();
+    assert_eq!(
+        pieces,
+        [("x", 0), ("א", 1), ("y", 0), ("אב ", 1), ("12", 2)]
+    );
+    assert!(written[4].origin.x < written[3].origin.x);
+    res.document.pages.push(page);
+    ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+}
+
+#[allow(dead_code)]
+mod measured {
+    use crate as docx_layout;
+    include!("../../tests/fixtures/base_latin.rs");
+
+    #[test]
+    fn a_marked_list_label_shows_its_number_on_the_right_and_copies_without_the_mark() {
+        use super::{Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let latin = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let unmarked = include_bytes!("../../../../packages/fonts/assets/OpenSans-Regular.ttf");
+        let latin = fonts.register_slice(latin).unwrap();
+        let unmarked = fonts.register_slice(unmarked).unwrap();
+        assert!(!fonts.covers(unmarked, '\u{200e}').unwrap());
+        assert!(!fonts.covers(latin, '\u{2011}').unwrap());
+        let spaced = ("אבג 1.2)", "אבג \u{200e}1.2)");
+        let hyphen = ("א\u{2011}1", "א\u{2011}\u{200e}1");
+        for (faces, hanging, (label, drawn)) in [
+            (vec![latin], 0, spaced),
+            (vec![latin], 72, spaced),
+            (vec![latin], 0, hyphen),
+            (vec![latin], 72, hyphen),
+            (vec![unmarked, latin], 0, spaced),
+            (vec![unmarked, latin], 72, spaced),
+        ] {
+            let ids: Vec<_> = faces.iter().map(|face| face.to_u32()).collect();
+            let block = json!({
+                "kind": "paragraph", "id": 0,
+                "attrs": {"listMarker": label, "listMarkerDrawn": drawn,
+                          "listMarkerFontFamily": "Face",
+                          "listMarkerFontSize": 12, "indent": {"left": hanging, "hanging": hanging}},
+                "runs": [{"kind": "text", "text": "Item", "fontFamily": "Face",
+                          "fontSize": 12, "pmStart": 1, "pmEnd": 5}]
+            });
+            let scene = measured_block(&fonts, block, json!({"face|0|0": ids}), 200);
+            let chains = std::collections::HashMap::from([("face|0|0".to_owned(), faces)]);
+            let mut res = Resources::new(None, None, None);
+            let page = paint_page(&scene.pages[0], 0, &fonts, &chains, &mut res).unwrap();
+            let mut ordered: Vec<_> = runs(&page.ops).collect();
+            ordered.sort_by_key(|run| run.reading_index);
+            let source: String = ordered.iter().map(|run| run.text.as_str()).collect();
+            let source = source.replace(['\u{2010}', '-'], "\u{2011}");
+            assert_eq!(source, format!("{label}Item"));
+            let x = |text: &str| {
+                let run = ordered.iter().find(|run| run.text.contains(text));
+                run.unwrap().origin.x
+            };
+            assert!(x("א") < x("1"), "{label} {hanging} {ordered:?}");
+            assert!(x("1") < x("Item"), "{label} {hanging} {ordered:?}");
+            res.document.pages.push(page);
+            let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+            assert!(output.bytes.starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
+    fn rtl_fields_copy_in_source_order_with_left_to_right_numbers() {
+        use super::{Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let bytes = include_bytes!("../../../ooxml-text/tests/fonts/LiberationSans-Regular.ttf");
+        let face = fonts.register_slice(bytes).unwrap();
+        let chains = std::collections::HashMap::from([("face|0|0".to_owned(), vec![face])]);
+        for (text, shadow) in [("12", false), ("אבג 12", false), ("אבג 12", true)] {
+            let block = json!({
+                "kind": "paragraph", "id": 0, "attrs": {"bidi": true},
+                "runs": [{"kind": "field", "fieldType": "OTHER", "fallback": text,
+                          "fontFamily": "Face", "fontSize": 12, "textShadow": shadow,
+                          "pmStart": 1, "pmEnd": 2}]
+            });
+            let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 200);
+            let mut res = Resources::new(None, None, None);
+            let page = paint_page(&scene.pages[0], 0, &fonts, &chains, &mut res).unwrap();
+            let mut ordered: Vec<_> = runs(&page.ops).collect();
+            ordered.sort_by_key(|run| run.reading_index);
+            let source: String = ordered.iter().map(|run| run.text.as_str()).collect();
+            assert_eq!(source, text);
+            let number = ordered.last().unwrap();
+            assert_eq!(number.text, "12");
+            assert_eq!(number.level % 2, 0);
+            assert_eq!(number.clusters[0].text, 0..1);
+            assert_eq!(number.clusters[1].text, 1..2);
+            if text != "12" {
+                assert!(number.origin.x < ordered[0].origin.x);
+            }
+            res.document.pages.push(page);
+            let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+            assert!(output.bytes.starts_with(b"%PDF-"));
+        }
+    }
+
+    #[test]
+    fn justified_east_asian_text_keeps_its_source_at_the_gap_limit() {
+        use super::{PT, Resources, paint_page, runs};
+
+        let mut fonts = FontStore::new();
+        let bytes =
+            include_bytes!("../../../../packages/fonts-cjk/assets/NotoSansJP-Regular.otf.zst");
+        let face = fonts
+            .register(betteroffice_fonts::decode(bytes, None, 64 << 20).unwrap())
+            .unwrap();
+        let block = json!({
+            "kind": "paragraph", "id": 0, "attrs": {"alignment": "justify"},
+            "runs": [{"kind": "text", "text": "中文日本", "fontFamily": "Face",
+                      "fontSize": 18.75, "pmStart": 1, "pmEnd": 5}]
+        });
+        let scene = measured_block(&fonts, block, json!({"face|0|0": [face.to_u32()]}), 52);
+        let mut res = Resources::new(None, None, None);
+        let page = paint_page(&scene.pages[0], 0, &fonts, &Default::default(), &mut res).unwrap();
+        let first = runs(&page.ops).next().unwrap();
+        assert_eq!(first.text, "中文");
+        assert_eq!(first.clusters[0].text, 0..3);
+        assert_eq!(first.clusters[1].text, 3..6);
+        assert_eq!(first.glyphs[0].advance, 27.0 * PT);
+        assert_eq!(first.glyphs[1].x, 27.0 * PT);
+        let text: String = runs(&page.ops).map(|run| run.text.as_str()).collect();
+        assert_eq!(text, "中文日本");
+        res.document.pages.push(page);
+        let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&output.bytes).to_ascii_uppercase();
+        for ch in "中文日本".encode_utf16() {
+            assert!(pdf.contains(&format!("> <{ch:04X}>")));
+        }
+    }
+}
+
+#[test]
+fn justified_wrap_space_is_written_at_the_margin_without_marks() {
+    use ooxml_pdf::PathSeg::{LineTo, MoveTo};
+
+    let mut fonts = ooxml_text::FontStore::new();
+    let scene = measured::justified_wrap(&mut fonts);
+    let mut res = Resources::new(None, None, None);
+    let page = paint_page(&scene.pages[0], 0, &fonts, &Default::default(), &mut res).unwrap();
+    assert_eq!(res.unmapped_runs, 0);
+    let space = runs(&page.ops).nth(3).unwrap();
+    assert_eq!((space.text.as_str(), space.origin.x), (" ", 34.5));
+    let glyph = &space.glyphs[0];
+    assert!(glyph.advance > 0.0);
+    assert_eq!(glyph.advance, 0.00225);
+    for op in &page.ops {
+        if let Op::FillPath { path, .. } | Op::StrokePath { path, .. } = op {
+            assert!(matches!(&path.0[..], [MoveTo(a), LineTo(b), ..] if b.x - a.x > 0.01));
+        }
+    }
+    let mapping = format!("<{:04X}> <0020>", glyph.id);
+    res.document.pages.push(page);
+    let output = ooxml_pdf::write(&res.document, &Default::default()).unwrap();
+    assert!(String::from_utf8_lossy(&output.bytes).contains(&mapping));
 }
 
 #[cfg(feature = "base-latin")]
@@ -520,6 +918,93 @@ fn adjacent_glyph_runs_merge_into_one_run() {
             })
             .collect::<Vec<_>>()
     );
+}
+
+#[cfg(feature = "base-latin")]
+fn slanted(mut run: serde_json::Value) -> serde_json::Value {
+    run["syntheticItalic"] = json!(true);
+    run
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn adjacent_slanted_runs_merge_under_one_balanced_transform() {
+    fn positions(page: &ooxml_pdf::Page) -> Vec<(f32, f32)> {
+        let [Op::FillPath { .. }, Op::PushState, body @ .., Op::PopState] = &page.ops[..] else {
+            panic!("expected one primitive");
+        };
+        let [
+            Op::PushState,
+            Op::Transform(matrix),
+            Op::GlyphRun(run),
+            Op::PopState,
+        ] = body
+        else {
+            panic!("expected one isolated slant");
+        };
+        let [a, b, c, d, e, f] = matrix.0;
+        run.glyphs
+            .iter()
+            .map(|glyph| {
+                let x = run.origin.x + glyph.x;
+                let y = run.origin.y + glyph.y;
+                (a * x + c * y + e, b * x + d * y + f)
+            })
+            .collect()
+    }
+
+    let first = slanted(glyph_word("ab", 0, 1.0));
+    let mut second = slanted(glyph_word("cd", 2, 7.0));
+    second["glyphs"][1]["y"] = json!(7);
+    let mut expected = positions(&painted(vec![first.clone()]));
+    expected.extend(positions(&painted(vec![second.clone()])));
+    let (page, _) = written_page(&display_page(vec![first, second]));
+    let actual = positions(&page);
+    assert_eq!(runs(&page.ops).next().unwrap().text, "abcd");
+    assert_eq!(actual.len(), expected.len());
+    for ((x, y), (px, py)) in actual.into_iter().zip(expected) {
+        assert!((x - px).abs() < 1e-4 && (y - py).abs() < 1e-4);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn merge_refused_between_slanted_and_upright_runs() {
+    let page = painted(vec![
+        slanted(glyph_word("ab", 0, 1.0)),
+        glyph_word("cd", 2, 7.0),
+    ]);
+    assert_eq!(runs(&page.ops).count(), 2);
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn merge_refused_for_matching_outer_transforms_around_a_slant() {
+    for (key, value) in [("rotationDeg", 45), ("horizontalScale", 80)] {
+        let mut first = slanted(glyph_word("a", 0, 1.0));
+        let mut second = slanted(glyph_word("b", 1, 1.0));
+        first[key] = json!(value);
+        second[key] = json!(value);
+        assert_eq!(runs(&painted(vec![first, second]).ops).count(), 2);
+    }
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn slanted_rtl_runs_merge_in_reading_order() {
+    let mut left = slanted(rtl_word("ב", 1, 1.0));
+    let mut right = slanted(rtl_word("א", 0, 4.0));
+    left["docEnd"] = json!(2);
+    right["docEnd"] = json!(1);
+    let (page, _) = written_page(&display_page(vec![left, right]));
+    let placed: Vec<_> = runs(&page.ops).collect();
+    assert_eq!(placed.len(), 1);
+    let run = placed[0];
+    assert_eq!(run.text, "אב");
+    assert_eq!(run.level, 1);
+    assert_eq!(run.reading_index, 0);
+    assert_eq!(run.clusters[0].text, 2..4);
+    assert_eq!(run.clusters[1].text, 0..2);
 }
 
 #[cfg(feature = "base-latin")]
@@ -642,6 +1127,53 @@ fn merge_refused_for_non_contiguous_source() {
     assert_eq!(
         runs(&painted(vec![glyph_word("ab", 0, 1.0), glyph_word("cd", 10, 7.0)]).ops).count(),
         2
+    );
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn touching_pieces_with_one_position_merge_and_a_repeated_header_does_not() {
+    let at = |start: i64, end: i64, mut run: serde_json::Value| {
+        run["docStart"] = json!(start);
+        run["docEnd"] = json!(end);
+        run
+    };
+    let texts = |primitives| {
+        let page = painted(primitives);
+        runs(&page.ops)
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let mark = |text: &str, x: f64| at(2, 3, glyph_word(text, 2, x));
+    assert_eq!(
+        texts(vec![
+            glyph_word("ab", 0, 1.0),
+            mark("1", 7.0),
+            mark("0", 10.0),
+            mark("4", 13.0),
+            glyph_word("cd", 3, 16.0),
+        ]),
+        ["ab104cd"]
+    );
+    assert_eq!(
+        texts(vec![
+            rtl_word("d", 3, 1.0),
+            at(2, 3, rtl_word("c", 2, 4.0)),
+            at(2, 3, rtl_word("b", 2, 7.0)),
+            rtl_word("a", 1, 10.0),
+        ]),
+        ["abcd"]
+    );
+    assert_eq!(
+        texts(vec![mark("1", 7.0), shape(10, 10), mark("0", 10.0)]),
+        ["1", "0"]
+    );
+    assert_eq!(
+        texts(vec![
+            glyph_word("Name", 3, 80.0),
+            glyph_word("Name", 3, 300.0)
+        ]),
+        ["Name", "Name"]
     );
 }
 
@@ -1219,6 +1751,149 @@ fn translucent_synthetic_bold_uses_an_isolated_round_stroke() {
         matches!(&run.mode, ooxml_pdf::TextMode::FillStroke(stroke) if stroke.join == ooxml_pdf::LineJoin::Round)
     );
     assert!(matches!(&run.paint, ooxml_pdf::Paint::Solid(color) if color.a == 255));
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn synthetic_italic_shears_pdf_glyph_run_about_its_baseline() {
+    let plain = glyph("a", 0);
+    let mut italic = plain.clone();
+    italic["syntheticItalic"] = json!(true);
+    let mut resources = Resources::new(None, None, None);
+    let plain_page = paint_display(&display_page(vec![plain]), &mut resources).unwrap();
+    assert!(
+        !plain_page
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::Transform(_)))
+    );
+
+    let italic_page = paint_display(&display_page(vec![italic]), &mut resources).unwrap();
+    let run = runs(&italic_page.ops).next().unwrap();
+    let transform = italic_page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("synthetic italic emits a shear transform");
+    assert_eq!(transform.0[0], 1.0);
+    assert_eq!(transform.0[1], 0.0);
+    assert_eq!(transform.0[2], -0.21);
+    assert_eq!(transform.0[3], 1.0);
+    assert!((transform.0[4] - 0.21 * run.origin.y).abs() < 1e-4);
+    assert_eq!(transform.0[5], 0.0);
+
+    resources.document.pages.push(italic_page);
+    let pdf = ooxml_pdf::write(&resources.document, &ooxml_pdf::WriteOptions::default())
+        .expect("sheared glyph run writes a valid PDF");
+    assert!(pdf.bytes.starts_with(b"%PDF-"));
+}
+
+#[cfg(feature = "base-latin")]
+#[test]
+fn synthetic_italic_preserves_off_baseline_glyph_positions() {
+    let apply_affine = |affine: ooxml_pdf::Affine, x: f32, y: f32| {
+        let [a, b, c, d, e, f] = affine.0;
+        (a * x + c * y + e, b * x + d * y + f)
+    };
+
+    let mut run_prim = json!({
+        "kind": "glyphRun",
+        "fontId": ooxml_text::FontId::base_latin(false, false).to_u32(),
+        "size": 12,
+        "color": "#000000",
+        "text": "a\u{0301}",
+        "syntheticItalic": true,
+        "glyphs": [
+            {"id": 1, "x": 12.0, "y": 20.0, "cluster": 0, "advance": 6.0},
+            {"id": 2, "x": 15.0, "y": 12.0, "cluster": 0, "advance": 0.0}
+        ],
+    });
+    let mut resources = Resources::new(None, None, None);
+    let page = paint_display(&display_page(vec![run_prim.clone()]), &mut resources).unwrap();
+    let run = runs(&page.ops).next().unwrap();
+    let transform = page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("synthetic italic emits a shear transform");
+
+    let expected = [
+        (12.0_f32 * PT, 20.0_f32 * PT),
+        (15.0_f32 * PT, 12.0_f32 * PT),
+    ];
+    assert_eq!(run.glyphs.len(), expected.len());
+    for (glyph, (expected_x, expected_y)) in run.glyphs.iter().zip(expected) {
+        let (tx, ty) = apply_affine(transform, run.origin.x + glyph.x, run.origin.y + glyph.y);
+        assert!(
+            (tx - expected_x).abs() < 1e-4,
+            "transformed x {tx} != expected {expected_x}"
+        );
+        assert!(
+            (ty - expected_y).abs() < 1e-4,
+            "transformed y {ty} != expected {expected_y}"
+        );
+    }
+
+    resources.document.pages.push(page);
+    let pdf = ooxml_pdf::write(&resources.document, &ooxml_pdf::WriteOptions::default())
+        .expect("sheared glyph run with combining mark writes a valid PDF");
+    assert!(pdf.bytes.starts_with(b"%PDF-"));
+
+    let mut fonts = ooxml_text::FontStore::new();
+    let owner = fonts
+        .register_slice(ooxml_text::base_latin_face(false, false))
+        .unwrap();
+    let view = fonts
+        .register_named_substitute(owner, "Lucida Bright")
+        .unwrap();
+    assert_ne!(fonts.advance_scale(view).unwrap(), 1.0);
+    run_prim["fontId"] = json!(view.to_u32());
+    let mut scaled_resources = Resources::new(None, None, None);
+    let scaled_page = paint_page(
+        &display_page(vec![run_prim]),
+        0,
+        &fonts,
+        &Default::default(),
+        &mut scaled_resources,
+    )
+    .unwrap();
+    let scaled_run = runs(&scaled_page.ops).next().unwrap();
+    let scaled_transform = scaled_page
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Transform(affine) => Some(*affine),
+            _ => None,
+        })
+        .expect("scaled synthetic italic emits a combined transform");
+    for (glyph, (expected_x, expected_y)) in scaled_run.glyphs.iter().zip(expected) {
+        let (tx, ty) = apply_affine(
+            scaled_transform,
+            scaled_run.origin.x + glyph.x,
+            scaled_run.origin.y + glyph.y,
+        );
+        assert!(
+            (tx - expected_x).abs() < 1e-4,
+            "scaled transformed x {tx} != expected {expected_x}"
+        );
+        assert!(
+            (ty - expected_y).abs() < 1e-4,
+            "scaled transformed y {ty} != expected {expected_y}"
+        );
+    }
+    scaled_resources.document.pages.push(scaled_page);
+    let scaled_pdf = ooxml_pdf::write(
+        &scaled_resources.document,
+        &ooxml_pdf::WriteOptions::default(),
+    )
+    .expect("scaled sheared glyph run with combining mark writes a valid PDF");
+    assert!(scaled_pdf.bytes.starts_with(b"%PDF-"));
 }
 
 #[cfg(feature = "base-latin")]

@@ -28,6 +28,15 @@ export function markRevisionInfo<T extends object>(info: T, session: boolean): T
   return info;
 }
 
+/** Marks in `copy`, `tree` read back from its JSON, each info that is a session's in `tree`. @internal */
+export function markCopiedRevisionInfos(tree: unknown, copy: unknown): void {
+  if (tree === null || typeof tree !== 'object' || copy === null || typeof copy !== 'object') return;
+  if (sessionInfos.has(tree)) markRevisionInfo(copy, true);
+  for (const key of Object.keys(tree)) {
+    markCopiedRevisionInfos((tree as Record<string, unknown>)[key], (copy as Record<string, unknown>)[key]);
+  }
+}
+
 interface Site {
   holder: Record<string | number, unknown>;
   key: string | number;
@@ -73,7 +82,8 @@ export function withSessionRevisionIds<T>(tree: object, write: () => T): T {
     } else if (typeof record.type === 'string' && ANNOTATIONS.has(record.type)) {
       note(record.id, !COMMENT_MARKERS.has(record.type));
     }
-    for (const child of Object.keys(record)) visit(record[child], record, child);
+    // The opened parts that a save looks something up in take no id: they are not written.
+    for (const child of Object.keys(record)) if (child !== 'openedFields') visit(record[child], record, child);
   };
   visit(tree, {}, '');
   if (sites.length === 0) return write();

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { createConnection } from "node:net";
 
 import { generateKeyPair } from "../proof";
 import { startServer } from "../server";
@@ -20,9 +21,11 @@ import {
   encodeSyncStep1,
   encodeSyncStep2,
   encodeUpdateFrame,
+  encodeVarUint,
+  MAX_COLLABORATION_FRAME_BYTES,
 } from "./frames";
 import { CollabRelay, MAX_AWARENESS_CLIENTS_PER_SOCKET, type RelaySocket } from "./relay";
-import { decodeSequenceAck, encodeSequencedFrame, type SocketSaveBarrier } from "./sequence";
+import { decodeSequenceAck, encodeSequenceAck, encodeSequencedFrame, type SocketSaveBarrier } from "./sequence";
 import { CollaborationProvider as DocxProvider } from "../../../../packages/docx/src/collaboration/index";
 import { CollaborationProvider as XlsxProvider } from "../../../../packages/xlsx/src/collaboration/index";
 import { CollaborationProvider as PptxProvider } from "../../../../packages/pptx/src/collaboration/index";
@@ -59,6 +62,7 @@ afterEach(async () => {
 });
 
 const TOKENS = ["SECRETTOKEN-relay-a-111", "SECRETTOKEN-relay-b-222", "SECRETTOKEN-relay-c-333"];
+const SEND_BACKPRESSURE_LIMIT_BYTES = 18 * 1024 * 1024;
 
 interface Setup {
   h: Harness;
@@ -99,12 +103,90 @@ async function hydrate(s: Setup, handle: string, clientId: number): Promise<Hydr
   return Object.assign(await openTestClient(decodeJoinPayload(join), source, clientId), { baselineGeneration: join.baselineGeneration });
 }
 
-async function waitFor(fn: () => boolean, label: string): Promise<void> {
-  const deadline = Date.now() + 8000;
+async function waitFor(fn: () => boolean, label: string, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (!fn()) {
     if (Date.now() > deadline) throw new Error(`timeout waiting for ${label}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+}
+
+async function startPausedRawClient(relay: CollabRelay, handle: string, baselineGeneration: number) {
+  const websocket = relay.websocket;
+  const data = { handle, baselineGeneration };
+  let socket!: RelaySocket & Pick<Bun.ServerWebSocket, "getBufferedAmount">;
+  const server = Bun.serve<typeof data>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, server) {
+      if (!server.upgrade(request, { data })) return new Response("upgrade failed", { status: 400 });
+    },
+    websocket: {
+      ...websocket,
+      open(ws: typeof socket) {
+        socket = ws;
+        websocket.open(ws);
+      },
+    } as never,
+  });
+  servers.push(server);
+  const raw = createConnection({ host: "127.0.0.1", port: server.port! });
+  cleanups.push(() => { raw.destroy(); });
+  const chunks: Buffer[] = [];
+  let received = 0;
+  let failure: Error | undefined;
+  let ended = false;
+  raw.on("error", (error) => { failure = error; });
+  raw.on("data", (chunk: Buffer) => { chunks.push(chunk); received += chunk.length; });
+  raw.on("end", () => { ended = true; });
+  raw.write([
+    "GET /collab HTTP/1.1",
+    `Host: 127.0.0.1:${server.port}`,
+    "Connection: Upgrade",
+    "Upgrade: websocket",
+    "Sec-WebSocket-Version: 13",
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+    "", "",
+  ].join("\r\n"));
+  await waitFor(() => {
+    if (failure) throw failure;
+    return Buffer.concat(chunks).includes("\r\n\r\n");
+  }, "WebSocket upgrade");
+  expect(Buffer.concat(chunks).toString()).toStartWith("HTTP/1.1 101");
+  raw.pause();
+  chunks.length = 0;
+  received = 0;
+  return {
+    websocket,
+    get socket() { return socket; },
+    raw,
+    chunks,
+    get received() { return received; },
+    get ended() { return ended; },
+    get failure() { return failure; },
+  };
+}
+
+async function closeWhileQueued() {
+  const h = makeHarness();
+  addToken(h, TOKENS[0]!, "user-a", { canWrite: false });
+  const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "view" });
+  cleanups.push(() => a.session.abandon());
+  const relay = new CollabRelay(h.registry);
+  const connect = () => startPausedRawClient(relay, a.user.id, a.session.baselineGeneration);
+  const slow = await connect();
+  const update = new Uint8Array(14 * 1024 * 1024).fill(0x5a);
+  const reply = encodeSyncStep2(update);
+  const encode = spyOn(a.session.replica!, "encodeStateAsUpdate").mockReturnValue(update);
+  try {
+    relay.handleMessage(slow.socket, encodeSyncStep1(Uint8Array.of(0)));
+  } finally {
+    encode.mockRestore();
+  }
+  expect(slow.socket.getBufferedAmount()).toBeGreaterThan(0);
+  relay.closeUser(a.user.id, 1013, "delivery dropped, reconnect");
+  expect(relay.hasSocket(a.session, a.user.id)).toBe(false);
+  return { relay, a, connect, slow, reply };
 }
 
 class FrameClient {
@@ -291,7 +373,382 @@ describe("collab relay", () => {
     });
   }
 
-  for (const failure of [0, -1, "throw"] as const) {
+  test("queued sync replies, broadcasts and sequence acknowledgements stay attached and in order", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a");
+    addToken(h, TOKENS[1]!, "user-b");
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
+    const b = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "edit" });
+    const relay = new CollabRelay(h.registry);
+    const frames: Uint8Array[] = [];
+    const closed: number[] = [];
+    const queued: RelaySocket = {
+      send: (frame) => { frames.push(frame); return -1; },
+      close: (code) => { closed.push(code!); },
+    };
+    const peerFrames: Uint8Array[] = [];
+    const peer: RelaySocket = { send: (frame) => { peerFrames.push(frame); return frame.length; }, close: () => {} };
+    relay.attach(queued, relay.resolve(a.user.id)!, a.session.baselineGeneration);
+    relay.attach(peer, relay.resolve(b.user.id)!, b.session.baselineGeneration);
+    const client = await openTestClient(b.joinPayload, b.session.sourceBytes!, 909201);
+    try {
+      const connectionId = crypto.randomUUID();
+      const vector = client.encodeStateVector();
+      const reply = encodeSyncStep2(a.session.replica!.encodeStateAsUpdate(vector));
+      const request = encodeSyncStep1(a.session.replica!.encodeStateVector());
+      relay.handleMessage(queued, encodeSequencedFrame({ connectionId, seq: 0 }));
+      relay.handleMessage(queued, encodeSequencedFrame({ connectionId, seq: 1 }, encodeSyncStep1(vector)));
+      expect(relay.appliedSequence(a.session, a.user.id, connectionId)).toBe(1);
+
+      client.edit("queued-broadcast ", 0);
+      const update = encodeUpdateFrame(client.encodeStateAsUpdate());
+      relay.handleMessage(peer, update);
+      relay.handleMessage(queued, encodeSequencedFrame({ connectionId, seq: 2 }, encodeQueryAwarenessFrame()));
+      expect(closed).toEqual([]);
+      expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
+      expect(relay.appliedSequence(a.session, a.user.id, connectionId)).toBe(2);
+      expect(frames.slice(0, 4)).toEqual([
+        reply, request, encodeSequenceAck({ connectionId, seq: 1 }), update,
+      ]);
+      expect(frames.at(-1)).toEqual(encodeSequenceAck({ connectionId, seq: 2 }));
+      const followUps = frames.slice(4, -1);
+      expect(followUps).toEqual(peerFrames);
+      expect(followUps.every((frame) => {
+        const messages = decodeMessages(frame);
+        return messages.length === 1 && messages[0]!.type === "update";
+      })).toBe(true);
+    } finally {
+      client.destroy();
+      a.session.abandon();
+    }
+  });
+
+  test("a paused TCP reader receives a very large sync reply and subsequent frames in order", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a");
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const paused = await startPausedRawClient(relay, a.user.id, a.session.baselineGeneration);
+    const { websocket, socket, raw, chunks } = paused;
+
+    const replica = a.session.replica!;
+    const size = MAX_COLLABORATION_FRAME_BYTES - 2 * 1024 * 1024;
+    const update = new Uint8Array(size - 2 - encodeVarUint(size).byteLength).fill(0x5a);
+    const reply = encodeSyncStep2(update);
+    expect(reply.byteLength).toBe(size);
+    const connectionId = crypto.randomUUID();
+    const acks = [1, 2, 3, 4].map((seq) => encodeSequenceAck({ connectionId, seq }));
+    const small = [encodeSyncStep1(replica.encodeStateVector()), ...acks];
+    const encode = spyOn(replica, "encodeStateAsUpdate").mockReturnValueOnce(update);
+    try {
+      relay.handleMessage(socket, encodeSequencedFrame({ connectionId, seq: 0 }));
+      relay.handleMessage(socket, encodeSequencedFrame({ connectionId, seq: 1 }, encodeSyncStep1(Uint8Array.of(0))));
+      expect(socket.getBufferedAmount()).toBeGreaterThan(0);
+      for (let seq = 2; seq <= acks.length; seq++) {
+        relay.handleMessage(socket, encodeSequencedFrame({ connectionId, seq }, encodeQueryAwarenessFrame()));
+      }
+      expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
+    } finally {
+      encode.mockRestore();
+    }
+
+    const header = Buffer.alloc(10);
+    header.set([0x82, 127]);
+    header.writeBigUInt64BE(BigInt(reply.byteLength), 2);
+    const expected = Buffer.concat([header, reply, ...small.flatMap((frame) => {
+      expect(frame.byteLength).toBeLessThan(126);
+      return [Buffer.from([0x82, frame.byteLength]), frame];
+    })]);
+    expect(websocket.backpressureLimit).toBeGreaterThanOrEqual(expected.length);
+    raw.resume();
+    await waitFor(() => {
+      if (paused.failure) throw paused.failure;
+      return paused.received >= expected.length || raw.destroyed;
+    }, "queued WebSocket frames", 30_000);
+    expect(paused.received).toBe(expected.length);
+    expect(Buffer.concat(chunks).equals(expected)).toBe(true);
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+  }, 45_000);
+
+  test("a frame that would queue past the backpressure limit closes with 1013 instead of sending", async () => {
+    const h = makeHarness();
+    TOKENS.forEach((token, i) => addToken(h, token, `user-${i}`, { canWrite: false }));
+    const joins = [
+      await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "view" }),
+      await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "view" }),
+      await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[2]!, accessTokenTtl: 0, mode: "view" }),
+    ];
+    const session = joins[0]!.session;
+    cleanups.push(() => session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const limit = SEND_BACKPRESSURE_LIMIT_BYTES;
+    expect(relay.websocket.backpressureLimit).toBeGreaterThan(limit);
+    const connect = (index: number, queued: number) => {
+      const frames: Uint8Array[] = [];
+      const closed: number[] = [];
+      let ping: Uint8Array | undefined;
+      const socket: RelaySocket = {
+        send: (frame) => { frames.push(frame); return -1; },
+        close: (code) => { closed.push(code!); },
+        ping: (data) => { ping = data; },
+        getBufferedAmount: () => queued,
+      };
+      relay.attach(socket, relay.resolve(joins[index]!.user.id)!, session.baselineGeneration);
+      return { frames, closed, socket, readAll: () => { queued = 0; relay.drained(socket); relay.websocket.pong(socket, ping); } };
+    };
+    const peer = connect(0, 0);
+    const leave = (clock: number) => encodeAwarenessFrame([{ clientId: 954001, clock, state: null }]);
+    const size = leave(1).byteLength;
+    const blocked = connect(1, limit - size - 10 + 1);
+    const fits = connect(2, limit - size - 10);
+    relay.handleMessage(peer.socket, leave(1));
+    expect(fits.frames).toEqual([leave(1)]);
+    expect(fits.closed).toEqual([]);
+    expect(relay.hasSocket(session, joins[2]!.user.id)).toBe(true);
+    expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(false);
+    blocked.readAll();
+    expect(blocked.frames).toEqual([]);
+    expect(blocked.closed).toEqual([1013]);
+
+    const entries = Array.from({ length: 300 }, (_, i) => [...encodeVarUint(1000 + i), ...encodeVarUint(1)]);
+    const vector = Uint8Array.from([...encodeVarUint(entries.length), ...entries.flat()]);
+    const owed = connect(1, limit - vector.byteLength - size);
+    relay.handleMessage(owed.socket, encodeSyncStep1(vector));
+    expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(true);
+    relay.handleMessage(peer.socket, leave(2));
+    expect(owed.frames).toEqual([]);
+    expect(relay.hasSocket(session, joins[1]!.user.id)).toBe(false);
+
+    const large = new Uint8Array(limit + 1024).fill(0x5a);
+    const encode = spyOn(session.replica!, "encodeStateAsUpdate").mockReturnValue(large);
+    try {
+      relay.handleMessage(peer.socket, encodeSyncStep1(Uint8Array.of(0)));
+    } finally {
+      encode.mockRestore();
+    }
+    expect(peer.frames.at(-1)).toEqual(encodeSyncStep2(large));
+    expect(peer.closed).toEqual([1013]);
+    expect(relay.hasSocket(session, joins[0]!.user.id)).toBe(false);
+  });
+
+  test("a connection on which data had to wait closes before the page has too much to work through", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a", { canWrite: false });
+    addToken(h, TOKENS[1]!, "user-b", { canWrite: false });
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "view" });
+    const b = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "view" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const MiB = 1024 * 1024;
+    let size = 0;
+    const encode = spyOn(a.session.replica!, "encodeStateAsUpdate").mockImplementation(() => new Uint8Array(size).fill(0x5a));
+    cleanups.push(() => { encode.mockRestore(); });
+    const peer: RelaySocket = { send: () => 1, close: () => {} };
+    relay.attach(peer, relay.resolve(b.user.id)!, b.session.baselineGeneration);
+    let clock = 0;
+    const announce = () => relay.handleMessage(peer, encodeAwarenessFrame([{ clientId: 954201, clock: ++clock, state: { user: { name: "Peer", color: "#000000" }, cursor: null } }]));
+    const connect = (sent: number) => {
+      const log: unknown[] = [];
+      const socket: RelaySocket = {
+        send: (frame) => { log.push(frame[0] === 0 ? "data" : "other"); return frame.byteLength < 100 ? 1 : sent; },
+        close: (code) => { log.push(code); },
+        getBufferedAmount: () => 0,
+      };
+      relay.attach(socket, relay.resolve(a.user.id)!, a.session.baselineGeneration);
+      return {
+        log,
+        ask: (bytes: number) => { size = bytes; relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0))); },
+        drained: () => relay.drained(socket),
+      };
+    };
+
+    const quick = connect(1);
+    for (let i = 0; i < 3; i++) quick.ask(9 * MiB);
+    expect(quick.log).toEqual(["data", "data", "data"]);
+
+    const slow = connect(-1);
+    slow.ask(9 * MiB);
+    announce();
+    slow.ask(5 * MiB);
+    announce();
+    slow.ask(2 * MiB);
+    expect(slow.log).toEqual(["data", "other", "data", "other", 1013]);
+
+    let now = Date.now();
+    const time = spyOn(Date, "now").mockImplementation(() => now);
+    cleanups.push(() => { time.mockRestore(); });
+    const rested = connect(-1);
+    rested.ask(2 * MiB);
+    rested.drained();
+    now += 249;
+    rested.ask(10);
+    now += 1;
+    rested.ask(14 * MiB);
+    now += 1000;
+    rested.drained();
+    now += 249;
+    rested.ask(3 * MiB);
+    expect(rested.log).toEqual(["data", "data", "data", 1013]);
+
+    const large = connect(-1);
+    large.ask(15 * MiB - 16);
+    announce();
+    expect(large.log).toEqual(["data", "other"]);
+    const tooLarge = connect(-1);
+    tooLarge.ask(15 * MiB);
+    announce();
+    expect(tooLarge.log).toEqual(["data", 1013]);
+  });
+
+  test("requests that come while bytes are queued get one answer each once the queue is empty", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a");
+    addToken(h, TOKENS[1]!, "user-b");
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
+    const b = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "edit" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const peer: RelaySocket = { send: (frame) => frame.length, close: () => {} };
+    relay.attach(peer, relay.resolve(a.user.id)!, a.session.baselineGeneration);
+    relay.handleMessage(peer, encodeAwarenessFrame([{ clientId: 954101, clock: 1, state: { user: { name: "Peer", color: "#000000" }, cursor: null } }]));
+    const frames: Uint8Array[] = [];
+    const closed: number[] = [];
+    let queued = 7;
+    const slow: RelaySocket = {
+      send: (frame) => { frames.push(frame); queued += frame.byteLength; return -1; },
+      close: (code) => { closed.push(code!); },
+      getBufferedAmount: () => queued,
+    };
+    const drain = (bytes: number) => { queued = bytes; relay.drained(slow); };
+    relay.attach(slow, relay.resolve(b.user.id)!, b.session.baselineGeneration);
+    const replica = a.session.replica!;
+    const newest = replica.encodeStateVector();
+    const reply = encodeSyncStep2(replica.encodeStateAsUpdate(newest));
+    const encode = spyOn(replica, "encodeStateAsUpdate");
+    cleanups.push(() => { encode.mockRestore(); });
+    const connectionId = crypto.randomUUID();
+    const requests = [encodeSyncStep1(Uint8Array.of(0)), encodeQueryAwarenessFrame(), encodeSyncStep1(newest), encodeQueryAwarenessFrame()];
+    relay.handleMessage(slow, encodeSequencedFrame({ connectionId, seq: 0 }));
+    requests.forEach((request, i) => relay.handleMessage(slow, encodeSequencedFrame({ connectionId, seq: i + 1 }, request)));
+    drain(3);
+    expect(encode).not.toHaveBeenCalled();
+    expect(frames.splice(0)).toEqual(requests.map((_, i) => encodeSequenceAck({ connectionId, seq: i + 1 })));
+
+    drain(0);
+    expect(encode).toHaveBeenCalledTimes(1);
+    expect(frames.splice(0)).toEqual([reply, encodeSyncStep1(newest)]);
+    drain(0);
+    const awareness = frames.splice(0).flatMap((frame) => decodeMessages(frame));
+    expect(awareness.map((message) => message.type === "awareness" && message.entries.map((entry) => entry.clientId))).toEqual([[954101]]);
+    drain(0);
+    expect(frames).toEqual([]);
+    expect(closed).toEqual([]);
+  });
+
+  test("cursors that move while bytes are queued arrive once, the newest, and hold up no answer", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a");
+    addToken(h, TOKENS[1]!, "user-b");
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "edit" });
+    const b = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[1]!, accessTokenTtl: 0, mode: "edit" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const peer: RelaySocket = { send: (frame) => frame.length, close: () => {} };
+    relay.attach(peer, relay.resolve(a.user.id)!, a.session.baselineGeneration);
+    let clock = 0;
+    const move = (gone = false) => relay.handleMessage(peer, encodeAwarenessFrame([
+      { clientId: 954301, clock: ++clock, state: gone ? null : { user: { name: "Peer", color: "#000000" }, cursor: null } },
+    ]));
+    const cursors: number[] = [];
+    let states = 0;
+    let queued = 0;
+    const slow: RelaySocket = {
+      send: (frame) => {
+        for (const message of decodeMessages(frame)) {
+          if (message.type === "awareness") cursors.push(...message.entries.map((entry) => entry.clock));
+          if (message.type === "sync-step-2") states += 1;
+        }
+        queued += frame.byteLength;
+        return -1;
+      },
+      close: () => {},
+      getBufferedAmount: () => queued,
+    };
+    const drain = () => { queued = 0; relay.drained(slow); };
+    relay.attach(slow, relay.resolve(b.user.id)!, b.session.baselineGeneration);
+    move();
+    expect(cursors).toEqual([1]);
+    const waiting = queued;
+    relay.handleMessage(slow, encodeSyncStep1(Uint8Array.of(0)));
+    for (let i = 0; i < 5; i++) move();
+    expect({ cursors, states, queued }).toEqual({ cursors: [1], states: 0, queued: waiting });
+    drain();
+    expect({ cursors, states }).toEqual({ cursors: [1], states: 1 });
+    drain();
+    expect(cursors).toEqual([1, 6]);
+    move(true);
+    expect(cursors).toEqual([1, 6, 7]);
+    drain();
+    expect(cursors).toEqual([1, 6, 7]);
+
+    move();
+    relay.handleMessage(slow, encodeSyncStep1(Uint8Array.of(0)));
+    queued = 0;
+    move();
+    expect({ cursors, states }).toEqual({ cursors: [1, 6, 7, 8], states: 1 });
+    relay.drained(slow);
+    expect({ cursors, states }).toEqual({ cursors: [1, 6, 7, 8], states: 2 });
+    drain();
+    expect(cursors).toEqual([1, 6, 7, 8, 9]);
+
+    relay.handleMessage(peer, encodeAwarenessFrame([
+      { clientId: 954301, clock: ++clock, state: { user: { name: "Peer", color: "#000000" }, cursor: null } },
+      { clientId: 954302, clock: 100, state: null },
+    ]));
+    expect(cursors).toEqual([1, 6, 7, 8, 9, 100]);
+    drain();
+    expect(cursors).toEqual([1, 6, 7, 8, 9, 100, 10]);
+  });
+
+  test("a paused TCP reader that keeps asking gets the state once more after its queue", async () => {
+    const h = makeHarness();
+    addToken(h, TOKENS[0]!, "user-a", { canWrite: false });
+    const a = await h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[0]!, accessTokenTtl: 0, mode: "view" });
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const paused = await startPausedRawClient(relay, a.user.id, a.session.baselineGeneration);
+    const { socket, raw, chunks } = paused;
+    const first = new Uint8Array(12 * 1024 * 1024).fill(0x5a);
+    const second = new Uint8Array(2 * 1024 * 1024).fill(0x5b);
+    const encode = spyOn(a.session.replica!, "encodeStateAsUpdate").mockReturnValueOnce(first).mockReturnValue(second);
+    cleanups.push(() => { encode.mockRestore(); });
+    relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0)));
+    const queued = socket.getBufferedAmount();
+    expect(queued).toBeGreaterThan(0);
+    for (let i = 0; i < 20; i++) relay.handleMessage(socket, encodeSyncStep1(Uint8Array.of(0)));
+    expect(socket.getBufferedAmount()).toBeLessThanOrEqual(queued);
+    expect(encode).toHaveBeenCalledTimes(1);
+
+    const expected = Buffer.concat([first, second].flatMap((update) => {
+      const reply = encodeSyncStep2(update);
+      const header = Buffer.alloc(10);
+      header.set([0x82, 127]);
+      header.writeBigUInt64BE(BigInt(reply.byteLength), 2);
+      return [header, reply];
+    }));
+    raw.resume();
+    await waitFor(() => {
+      if (paused.failure) throw paused.failure;
+      return paused.received >= expected.length || raw.destroyed;
+    }, "second answer", 30_000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(Buffer.concat(chunks).equals(expected)).toBe(true);
+    expect(encode).toHaveBeenCalledTimes(2);
+    expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
+  }, 45_000);
+
+  for (const failure of [0, "throw"] as const) {
     for (const delivery of ["broadcast", "sync"] as const) {
       test(`${delivery} delivery ${failure} closes and detaches the dropped socket`, async () => {
         const h = makeHarness();
@@ -400,6 +857,178 @@ describe("collab relay", () => {
     } finally {
       a.session.abandon();
     }
+  });
+
+  test("a slow reader gets its whole queue and then the close, and can connect again", async () => {
+    const { relay, a, connect, slow, reply } = await closeWhileQueued();
+    const header = Buffer.alloc(10);
+    header.set([0x82, 127]);
+    header.writeBigUInt64BE(BigInt(reply.byteLength), 2);
+    const close = Buffer.concat([Buffer.from([0x03, 0xf5]), Buffer.from("delivery dropped, reconnect")]);
+    const queue = Buffer.concat([header, reply]);
+    slow.raw.resume();
+    await waitFor(() => {
+      if (slow.failure) throw slow.failure;
+      return slow.received >= queue.length + 11;
+    }, "whole queue and the frame behind it", 30_000);
+    const behind = Buffer.concat(slow.chunks).subarray(queue.length);
+    expect(behind[0]).toBe(0x89);
+    const ping = behind.subarray(2, 2 + behind[1]!);
+    slow.raw.write(Buffer.concat([Buffer.from([0x8a, 0x80 | ping.length, 0, 0, 0, 0]), ping]));
+    await waitFor(() => slow.ended, "end of the slow connection", 5_000);
+    const all = Buffer.concat(slow.chunks);
+    expect(all.subarray(0, queue.length).equals(queue)).toBe(true);
+    expect(all.subarray(queue.length + 2 + ping.length).equals(Buffer.concat([Buffer.from([0x88, close.length]), close]))).toBe(true);
+
+    const again = await connect();
+    again.raw.resume();
+    relay.handleMessage(again.socket, encodeSyncStep1(Uint8Array.of(0)));
+    await waitFor(() => again.received > 0, "answer on the new connection");
+    expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
+    expect(again.ended).toBe(false);
+  }, 45_000);
+
+  test("a new connection ends the closing one of the same user", async () => {
+    const { relay, a, connect, slow, reply } = await closeWhileQueued();
+    await connect();
+    expect(relay.hasSocket(a.session, a.user.id)).toBe(true);
+    slow.raw.resume();
+    await waitFor(() => slow.ended || slow.raw.destroyed, "end of the first connection", 30_000);
+    expect(slow.received).toBeLessThan(reply.byteLength);
+  }, 45_000);
+
+  describe("a closing socket with a queue", () => {
+    async function closing() {
+      const h = makeHarness({ maxEditorsPerFile: 2, reconnectGraceMs: 0 });
+      TOKENS.forEach((token, i) => addToken(h, token, `user-${i}`, { canWrite: false }));
+      const join = (i: number) => h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[i]!, accessTokenTtl: 0, mode: "view" });
+      const a = await join(0);
+      const b = await join(1);
+      cleanups.push(() => a.session.abandon());
+      const relay = new CollabRelay(h.registry);
+      const log: string[] = [];
+      let queued = 0;
+      let payload: Uint8Array | undefined;
+      const ws: RelaySocket = {
+        send: () => { log.push("send"); queued = 5; return 0; },
+        close: (code) => { log.push(`close ${code}`); },
+        terminate: () => { log.push("terminate"); },
+        ping: (data) => { log.push("ping"); payload = data; },
+        getBufferedAmount: () => queued,
+      };
+      const attach = (user: { id: string }) =>
+        relay.attach({ send: (frame) => frame.length, close: () => {} }, relay.resolve(user.id)!, a.session.baselineGeneration) !== null;
+      relay.attach(ws, relay.resolve(a.user.id)!, a.session.baselineGeneration);
+      expect(attach(b.user)).toBe(true);
+      const setTimer = globalThis.setTimeout;
+      let expire!: () => void;
+      const timerOf = (run: () => void): number | undefined => {
+        let delay: number | undefined;
+        const timers = spyOn(globalThis, "setTimeout").mockImplementation(((expired: () => void, ms: number) => {
+          expire = expired;
+          delay = ms;
+          return setTimer(() => {}, ms);
+        }) as never);
+        try {
+          run();
+        } finally {
+          timers.mockRestore();
+        }
+        return delay;
+      };
+      expect(timerOf(() => relay.handleMessage(ws, encodeSyncStep1(Uint8Array.of(0))))).toBe(16_000);
+      await h.clock.drain();
+      const c = await join(2);
+      expect(log).toEqual(["send"]);
+      expect(attach(c.user)).toBe(false);
+      const drain = (bytes: number) => timerOf(() => {
+        queued = bytes;
+        relay.drained(ws);
+      });
+      return { relay, ws, log, drain, expire: () => expire(), pong: () => relay.websocket.pong(ws, payload), attach: () => attach(c.user) };
+    }
+
+    test("counts for the file and closes once the client has read everything", async () => {
+      const { relay, ws, log, drain, pong, attach } = await closing();
+      relay.handleMessage(ws, encodeSyncStep1(Uint8Array.of(0)));
+      expect(drain(2)).toBe(104_000);
+      expect(log).toEqual(["send"]);
+      expect(drain(0)).toBe(104_000);
+      expect(drain(0)).toBeUndefined();
+      relay.websocket.pong(ws);
+      relay.websocket.pong(ws, Uint8Array.of(1));
+      expect(log).toEqual(["send", "ping"]);
+      expect(attach()).toBe(false);
+      pong();
+      expect(log).toEqual(["send", "ping", "close 1013"]);
+      expect(attach()).toBe(true);
+      pong();
+      expect(log).toHaveLength(3);
+    });
+
+    test("is ended when something is queued again behind the last byte", async () => {
+      const { log, drain, pong, attach } = await closing();
+      expect(drain(0)).toBe(104_000);
+      expect(drain(3)).toBeUndefined();
+      pong();
+      expect(log).toEqual(["send", "ping", "terminate"]);
+      expect(attach()).toBe(true);
+    });
+
+    test("gets more time only when the queue is shorter than ever before", async () => {
+      const { log, drain, expire, attach } = await closing();
+      expect(drain(3)).toBe(104_000);
+      expect(drain(4)).toBeUndefined();
+      expect(drain(3)).toBeUndefined();
+      expect(drain(2)).toBe(104_000);
+      expire();
+      expect(log).toEqual(["send", "terminate"]);
+      expect(attach()).toBe(true);
+    });
+
+    test("closes in time when the client does not say that it has read everything", async () => {
+      const { log, drain, expire, attach } = await closing();
+      drain(0);
+      expire();
+      expect(log).toEqual(["send", "ping", "close 1013"]);
+      expect(attach()).toBe(true);
+    });
+
+    test("is ended when nothing leaves the queue in time", async () => {
+      const { log, expire, attach } = await closing();
+      expire();
+      expect(log).toEqual(["send", "terminate"]);
+      expect(attach()).toBe(true);
+    });
+
+    test("is ended when the queue stands still later on", async () => {
+      const { log, drain, expire, attach } = await closing();
+      drain(2);
+      expire();
+      expect(log).toEqual(["send", "terminate"]);
+      expect(attach()).toBe(true);
+    });
+
+    test("no longer counts when the client goes away", async () => {
+      const { relay, ws, log, attach } = await closing();
+      relay.websocket.close(ws);
+      expect(log).toEqual(["send"]);
+      expect(attach()).toBe(true);
+    });
+  });
+
+  test("a user whose socket is replaced counts once while the old one has a queue", async () => {
+    const h = makeHarness({ maxEditorsPerFile: 2 });
+    TOKENS.slice(0, 2).forEach((token, i) => addToken(h, token, `user-${i}`, { canWrite: false }));
+    const join = (i: number) => h.registry.join({ wopiSrc: SRC, accessToken: TOKENS[i]!, accessTokenTtl: 0, mode: "view" });
+    const a = await join(0);
+    const b = await join(1);
+    cleanups.push(() => a.session.abandon());
+    const relay = new CollabRelay(h.registry);
+    const attach = (user: { id: string }, queued = 0) => relay.attach({
+      send: (frame) => frame.length, close: () => {}, getBufferedAmount: () => queued,
+    }, relay.resolve(user.id)!, a.session.baselineGeneration) !== null;
+    expect([attach(a.user, 5), attach(b.user), attach(a.user), attach(b.user)]).toEqual([true, true, true, true]);
   });
 
   test("reconnecting saved handles cannot open more sockets than the editor limit", async () => {

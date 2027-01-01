@@ -18,6 +18,7 @@ import type {
   DisplayBorderStyle,
   DisplayPaintClip,
 } from './displayList';
+import { drawStored, quarterTurnOf } from '../../../../../shared/cameraTag';
 import type { GlyphCache } from '../../../../../shared/glyphCache';
 import { glyphRunRect, textRunRect, type GeoRect } from './displayListGeometry';
 
@@ -517,6 +518,8 @@ function drawGlyphRun(
       const outlines = run.glyphs.map((g) => cache.get(run.fontId, g.id, run.syntheticBold === true));
       const effects = run.modernEffects;
       const paint = modernTextFillStyle(ctx, effects, rect, run.color);
+      // The y-flip is applied after the shear in canvas order (before in point order), so negative shear leans the top right.
+      const italicShear = run.syntheticItalic ? -0.21 : 0;
       const paintOutlines = (): void => {
         const anchor = run.glyphs.find((_, i) => outlines[i].path);
         const dy = anchor ? baselineSnapOffset(ctx, anchor.y) : 0;
@@ -524,11 +527,13 @@ function drawGlyphRun(
           const { path, upem } = outlines[i];
           if (!path) continue; // whitespace / empty-contour glyph
           const g = run.glyphs[i];
-          const scale = run.size / upem;
+          const size = run.smallCapsScale ? (run.size * run.smallCapsScale) / 100 : run.size;
+          const scale = size / upem;
           ctx.save();
           ctx.translate(g.x, dy === 0 ? g.y : g.y + dy);
+          if (italicShear) ctx.transform(1, 0, italicShear, 1, 0, 0);
           ctx.scale(scale, -scale);
-          const modernOutline = effects?.textOutline;
+          const modernOutline = effects?.textOutline?.noFill ? undefined : effects?.textOutline;
           if (run.textOutline || modernOutline) {
             ctx.strokeStyle = modernOutline?.color ?? run.color;
             const strokeWidth = modernOutline?.width ?? Math.max(0.5, run.size / 16);
@@ -627,7 +632,7 @@ function drawRunText(
       paint(text, x);
       return;
     }
-    drawWithoutLigatures(ctx, text, x, run.rtl, paint);
+    drawWithoutLigatures(ctx, text, x, run, paint);
   } finally {
     ctx.restore();
   }
@@ -637,7 +642,7 @@ function drawWithoutLigatures(
   ctx: CanvasRenderingContext2D,
   text: string,
   x: number,
-  rtl: boolean | undefined,
+  run: TextRunPrimitive | GlyphRunPrimitive,
   paint: (text: string, x: number) => void
 ): void {
   const chars = [...text];
@@ -652,11 +657,13 @@ function drawWithoutLigatures(
     if (last?.disable === disable) last.text += ch;
     else spans.push({ text: ch, disable });
   }
-  if (!spans.some(span => span.disable)) {
+  const rtlLetter = /(?=\p{L})[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+  const reordered = run.field && spans.length > 1 && (run.rtl || rtlLetter.test(text));
+  if (reordered || !spans.some(span => span.disable)) {
     paint(text, x);
     return;
   }
-  if (rtl) spans.reverse();
+  if (run.rtl) spans.reverse();
   let pen = x;
   for (const span of spans) {
     ctx.save();
@@ -1564,10 +1571,10 @@ async function drawImagePrimitive(
     ctx.save();
     traceImageEllipse(ctx, frame);
     ctx.clip();
-    drawCroppedImage(ctx, source, frame, image.crop);
+    drawPicture(ctx, source, frame, image);
     ctx.restore();
   } else {
-    drawCroppedImage(ctx, source, frame, image.crop);
+    drawPicture(ctx, source, frame, image);
   }
   drawImageBorder(ctx, image, frame);
   const revision = image.revision;
@@ -1604,6 +1611,11 @@ function imageContentFrame(image: ImagePrimitive): GeoRect {
     w: Math.max(0, finiteOr(image.contentFrame?.w, image.w)),
     h: Math.max(0, finiteOr(image.contentFrame?.h, image.h)),
   };
+}
+
+function drawPicture(ctx: CanvasRenderingContext2D, source: CanvasImageSource, frame: GeoRect, image: ImagePrimitive): void {
+  drawStored(ctx, quarterTurnOf(source), frame, image.crop,
+    (box, crop) => drawCroppedImage(ctx, source, box, crop as ImagePrimitive['crop']));
 }
 
 function drawCroppedImage(

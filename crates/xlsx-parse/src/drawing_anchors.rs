@@ -12,6 +12,7 @@ use crate::chart::{
     NS_SPREADSHEET_DRAWING, anchor_geometry, holds_related_chart, is_anchor, sheet_drawings,
 };
 use crate::tree::{Element, Part};
+use crate::write::controls::{FormControls, is_form_control};
 
 /// One drawing part a source sheet relates to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,10 +20,16 @@ pub(crate) struct SheetDrawing {
     pub(crate) part: String,
     /// The anchors no chart claims, in document order; `None` when the part holds markup this
     /// module cannot place, which then refuses every row or column edit on the sheet.
-    pub(crate) anchors: Option<Vec<ChartAnchor>>,
+    pub(crate) anchors: Option<Vec<UnclaimedAnchor>>,
     /// Whether another source sheet relates to the same part, so moving it for one sheet would
     /// move it on the other too.
     pub(crate) shared: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnclaimedAnchor {
+    geometry: ChartAnchor,
+    needs_area: bool,
 }
 
 /// What a row or column edit does to a sheet's drawings.
@@ -32,7 +39,8 @@ pub(crate) enum Verdict {
     Still,
     /// Some anchor moves, and a save can place it.
     Moves,
-    /// A save could not place some anchor where the edit leaves it.
+    /// A save could not place an anchor where the edit leaves it, or the edit would flatten
+    /// a picture, shape or group.
     Refused,
 }
 
@@ -51,6 +59,7 @@ pub struct GridShift {
 pub(crate) fn sheet_drawing_anchors(
     parts: &[(String, Vec<u8>)],
     sheet_path: &str,
+    controls: &FormControls,
 ) -> Vec<SheetDrawing> {
     let Ok(drawings) = sheet_drawings(parts, sheet_path) else {
         return vec![SheetDrawing {
@@ -62,7 +71,7 @@ pub(crate) fn sheet_drawing_anchors(
     drawings
         .into_iter()
         .map(|(part, bytes)| SheetDrawing {
-            anchors: unclaimed_anchors(bytes).ok(),
+            anchors: unclaimed_except(bytes, controls, |_| false).ok(),
             part,
             shared: false,
         })
@@ -112,13 +121,19 @@ pub fn sheet_drawings_may_move(parts: &[(String, Vec<u8>)], sheet_path: &str) ->
     targets
         .iter()
         .any(|target| crate::xml::find_part(parts, target).is_none())
-        || !sheet_drawing_anchors(parts, sheet_path).is_empty()
+        || !sheet_drawing_anchors(parts, sheet_path, &FormControls::new()).is_empty()
 }
 
-/// Every anchor of a drawing part that no chart claims, one per `mc:AlternateContent` wrapper.
-/// Any other child of the drawing (or a wrapper [`alternate_anchors`] cannot read) is markup that
-/// may name cells, so it makes the part unreadable rather than being left where it was.
-fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<ChartAnchor>, ParseError> {
+/// Every anchor of a drawing part that no chart claims and `skip` does not name, one per
+/// `mc:AlternateContent` wrapper. Any other child of the drawing (or a wrapper
+/// [`alternate_anchors`] cannot read, or one with an empty branch around anything but one of
+/// `controls`) is markup that may name cells, so it makes the part unreadable rather than being
+/// left where it was.
+pub(crate) fn unclaimed_except(
+    bytes: &[u8],
+    controls: &FormControls,
+    skip: impl Fn(usize) -> bool,
+) -> Result<Vec<UnclaimedAnchor>, ParseError> {
     let part = Part::decode(bytes)?;
     let root = part.tree()?;
     if !root.is(NS_SPREADSHEET_DRAWING, "wsDr") {
@@ -127,23 +142,70 @@ fn unclaimed_anchors(bytes: &[u8]) -> Result<Vec<ChartAnchor>, ParseError> {
         ));
     }
     let mut anchors = Vec::new();
+    let mut ordinal = 0;
     for child in root.child_elements() {
-        if child.is(NS_MARKUP_COMPATIBILITY, "AlternateContent") {
-            let branches = alternate_anchors(child)?;
-            anchors.push(anchor_geometry(branches[0])?);
-            continue;
-        }
-        if !is_anchor(&child) {
-            return Err(ParseError::UnsupportedEdit(format!(
-                "drawing holds {} beside its anchors",
-                child.local_name()
-            )));
-        }
-        if !holds_related_chart(child) {
-            anchors.push(anchor_geometry(child)?);
-        }
+        let anchor = if child.is(NS_MARKUP_COMPATIBILITY, "AlternateContent") {
+            let anchor = alternate_anchors(child)?[0];
+            let fallback = child.child_elements().last();
+            if fallback.is_some_and(|branch| branch.child_elements().next().is_none())
+                && !is_form_control(anchor, &anchor_geometry(anchor)?, controls)
+            {
+                return Err(ParseError::UnsupportedEdit(
+                    "an alternate-content drawing has an empty branch".into(),
+                ));
+            }
+            anchor
+        } else {
+            if !is_anchor(&child) {
+                return Err(ParseError::UnsupportedEdit(format!(
+                    "drawing holds {} beside its anchors",
+                    child.local_name()
+                )));
+            }
+            ordinal += 1;
+            if holds_related_chart(child) || skip(ordinal - 1) {
+                continue;
+            }
+            child
+        };
+        anchors.push(UnclaimedAnchor {
+            geometry: anchor_geometry(anchor)?,
+            needs_area: anchor.child_elements().any(|object| {
+                object.is(NS_SPREADSHEET_DRAWING, "pic")
+                    || object.is(NS_SPREADSHEET_DRAWING, "grpSp")
+                    || (object.is(NS_SPREADSHEET_DRAWING, "sp") && !is_line_shape(object))
+            }),
+        });
     }
     Ok(anchors)
+}
+
+const NS_DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+fn is_line_shape(shape: &Element) -> bool {
+    let Some(preset) = shape
+        .child_elements()
+        .filter(|child| child.is(NS_SPREADSHEET_DRAWING, "spPr"))
+        .flat_map(Element::child_elements)
+        .find(|child| child.is(NS_DRAWING, "prstGeom"))
+        .and_then(|geometry| geometry.attribute(None, "prst"))
+    else {
+        return false;
+    };
+    matches!(
+        preset,
+        "line"
+            | "lineInv"
+            | "straightConnector1"
+            | "bentConnector2"
+            | "bentConnector3"
+            | "bentConnector4"
+            | "bentConnector5"
+            | "curvedConnector2"
+            | "curvedConnector3"
+            | "curvedConnector4"
+            | "curvedConnector5"
+    )
 }
 
 pub(crate) const NS_MARKUP_COMPATIBILITY: &str =
@@ -152,8 +214,8 @@ pub(crate) const NS_MARKUP_COMPATIBILITY: &str =
 /// The anchor in each branch of an `mc:AlternateContent` wrapper, when every branch is an
 /// `mc:Choice` or `mc:Fallback` holding exactly one anchor and nothing else, and all of them sit
 /// on the same cells. A consumer reads one branch, so a save moves every branch alike and they
-/// stay one drawing; anything else is refused. A chart inside a branch is not one the model
-/// reads, so it moves here too.
+/// stay one drawing; anything else is refused. A last `mc:Fallback` may be empty, as it is beside
+/// a control. A chart inside a branch is not one the model reads, so it moves here too.
 pub(crate) fn alternate_anchors(wrapper: &Element) -> Result<Vec<&Element>, ParseError> {
     let unsupported = |what: &str| {
         Err(ParseError::UnsupportedEdit(format!(
@@ -162,13 +224,21 @@ pub(crate) fn alternate_anchors(wrapper: &Element) -> Result<Vec<&Element>, Pars
     };
     let mut anchors = Vec::new();
     let mut placed: Option<ChartAnchor> = None;
+    let mut ended = false;
     for branch in wrapper.child_elements() {
+        if ended {
+            return unsupported("holds something behind an empty branch");
+        }
         if !(branch.is(NS_MARKUP_COMPATIBILITY, "Choice")
             || branch.is(NS_MARKUP_COMPATIBILITY, "Fallback"))
         {
             return unsupported("holds something besides its branches");
         }
-        let mut children = branch.child_elements();
+        let mut children = branch.child_elements().peekable();
+        if children.peek().is_none() && branch.is(NS_MARKUP_COMPATIBILITY, "Fallback") {
+            ended = true;
+            continue;
+        }
         let (Some(anchor), None) = (children.next(), children.next()) else {
             return unsupported("branch does not hold exactly one anchor");
         };
@@ -314,10 +384,11 @@ fn shifted(anchor: &ChartAnchor, shift: GridShift) -> Option<ChartAnchor> {
 }
 
 /// What `shift` does to `drawing` on a sheet whose source rows and columns sit where `axes` says.
-/// Refused: a part that cannot be read, or that another sheet shares; a sheet without axes; a
-/// cell anchor that does not move with cells, at or after the edit; an object wholly inside
-/// deleted rows or columns, or a one-cell anchor whose cell is deleted; a corner pushed off the
-/// grid; and an edit after which the save, mapping source corners through the composed axes,
+/// Refused: a part that cannot be read, or that another sheet shares; a sheet without axes; an
+/// object wholly inside deleted rows or columns, unless it leaves cells alone as a chart does
+/// then, or a one-cell anchor whose cell is deleted; a two-cell picture,
+/// shape or group with positive width and height losing either dimension; a corner pushed off
+/// the grid; and an edit after which the save, mapping source corners through the composed axes,
 /// would place an anchor anywhere but where the op-by-op rules put it. That last check keeps
 /// every accepted sequence of edits saving exactly as the op-by-op rules move it.
 pub(crate) fn verdict(
@@ -341,7 +412,7 @@ pub(crate) fn verdict(
     }
     let mut verdict = Verdict::Still;
     for anchor in anchors {
-        let Some(current) = followed(anchor, axes) else {
+        let Some(current) = followed(&anchor.geometry, axes) else {
             return Verdict::Refused;
         };
         if refused(&current, shift) {
@@ -350,7 +421,10 @@ pub(crate) fn verdict(
         let Some(moved) = shifted(&current, shift) else {
             return Verdict::Refused;
         };
-        if followed(anchor, &after) != Some(moved) {
+        if anchor.needs_area && has_area(current) && !has_area(moved) {
+            return Verdict::Refused;
+        }
+        if followed(&anchor.geometry, &after) != Some(moved) {
             return Verdict::Refused;
         }
         if moved != current {
@@ -358,6 +432,21 @@ pub(crate) fn verdict(
         }
     }
     verdict
+}
+
+fn has_area(anchor: ChartAnchor) -> bool {
+    let ChartAnchor::TwoCell { from, to, .. } = anchor else {
+        return false;
+    };
+    (to.row, to.row_off) > (from.row, from.row_off)
+        && (to.col, to.col_off) > (from.col, from.col_off)
+}
+
+/// Whether `shift` deletes, flattens or pushes off the grid a picture edited since the file was
+/// opened, which no longer follows its source corners.
+pub(crate) fn loses_edited(current: &ChartAnchor, shift: GridShift) -> bool {
+    refused(current, shift)
+        || shifted(current, shift).is_none_or(|moved| has_area(*current) && !has_area(moved))
 }
 
 fn refused(current: &ChartAnchor, shift: GridShift) -> bool {
@@ -369,10 +458,9 @@ fn refused(current: &ChartAnchor, shift: GridShift) -> bool {
         ChartAnchor::Absolute { .. } => false,
         ChartAnchor::OneCell { from, .. } => deleted(from),
         ChartAnchor::TwoCell {
-            from,
-            to,
             edit_as: AnchorEditAs::Absolute,
-        } => index(from) >= shift.at || index(to) >= shift.at,
+            ..
+        } => false,
         ChartAnchor::TwoCell { from, to, .. } => deleted(from) && deleted(to),
     }
 }
@@ -399,6 +487,13 @@ mod tests {
     }
 
     fn drawing(anchors: Vec<ChartAnchor>) -> SheetDrawing {
+        let anchors = anchors
+            .into_iter()
+            .map(|geometry| UnclaimedAnchor {
+                geometry,
+                needs_area: true,
+            })
+            .collect();
         SheetDrawing {
             part: "xl/drawings/drawing1.xml".into(),
             anchors: Some(anchors),
@@ -450,22 +545,22 @@ mod tests {
     }
 
     #[test]
-    fn an_anchor_that_does_not_move_with_cells_refuses_edits_at_or_before_its_end() {
-        let mut axes = SheetAxes::default();
-        axes.rows.insert(20, 5);
+    fn a_picture_that_leaves_cells_alone_stays_through_every_edit() {
+        let axes = SheetAxes::default();
         let pinned = drawing(vec![two((1, 4), (3, 8), AnchorEditAs::Absolute)]);
-        assert_eq!(
-            verdict(&pinned, Some(&axes), rows(3, 1, true)),
-            Verdict::Refused
-        );
-        assert_eq!(
-            verdict(&pinned, Some(&axes), rows(8, 1, false)),
-            Verdict::Refused
-        );
-        assert_eq!(
-            verdict(&pinned, Some(&axes), rows(9, 1, true)),
-            Verdict::Still
-        );
+        for shift in [
+            rows(2, 1, true),
+            rows(6, 1, true),
+            rows(9, 1, true),
+            rows(2, 1, false),
+            rows(4, 5, false),
+        ] {
+            assert_eq!(
+                verdict(&pinned, Some(&axes), shift),
+                Verdict::Still,
+                "{shift:?}"
+            );
+        }
     }
 
     #[test]
@@ -479,6 +574,10 @@ mod tests {
         );
         assert_eq!(
             verdict(&moving, Some(&axes), rows(14, 2, false)),
+            Verdict::Refused
+        );
+        assert_eq!(
+            verdict(&moving, Some(&axes), rows(14, 1, false)),
             Verdict::Moves
         );
         assert_eq!(
@@ -506,6 +605,66 @@ mod tests {
             verdict(&shared, Some(&axes), rows(30, 1, true)),
             Verdict::Refused
         );
+    }
+
+    #[test]
+    fn a_delete_refuses_only_a_new_loss_of_area_for_pictures_shapes_and_groups() {
+        use Verdict::{Moves, Refused, Still};
+
+        let axes = SheetAxes::default();
+        let line = r#"<xdr:sp><xdr:spPr><a:prstGeom prst="line"/></xdr:spPr></xdr:sp>"#;
+        for rows in [true, false] {
+            let marker = |tag: &str, pos, other, off| {
+                let (col, row) = if rows { (other, pos) } else { (pos, other) };
+                format!(
+                    "<xdr:{tag}><xdr:col>{col}</xdr:col><xdr:colOff>{off}</xdr:colOff>\
+                     <xdr:row>{row}</xdr:row><xdr:rowOff>{off}</xdr:rowOff></xdr:{tag}>"
+                )
+            };
+            for (kind, start, other, from_off, to_off, edit_as, at, expected) in [
+                ("pic", 4, 4, 7, 7, "twoCell", 4, Refused),
+                ("sp", 4, 4, 7, 7, "twoCell", 4, Refused),
+                ("line", 4, 4, 7, 7, "twoCell", 4, Moves),
+                ("grpSp", 4, 4, 7, 7, "twoCell", 4, Refused),
+                ("cxnSp", 4, 4, 7, 7, "twoCell", 4, Moves),
+                ("graphicFrame", 4, 4, 7, 7, "twoCell", 4, Moves),
+                ("pic", 4, 8, 7, 7, "twoCell", 4, Moves),
+                ("pic", 4, 4, 9, 7, "twoCell", 4, Refused),
+                ("pic", 4, 4, 7, 9, "twoCell", 4, Moves),
+                ("pic", 4, 4, 7, 7, "oneCell", 4, Still),
+                ("pic", 8, 4, 7, 7, "twoCell", 4, Moves),
+                ("pic", 4, 4, 7, 7, "twoCell", 3, Refused),
+            ] {
+                let from = marker("from", start, other, from_off);
+                let to = marker("to", 8, 8, to_off);
+                let object = match kind {
+                    "line" => line.to_owned(),
+                    _ => format!("<xdr:{kind}/>"),
+                };
+                let xml = format!(
+                    r#"<xdr:wsDr xmlns:xdr="{NS_SPREADSHEET_DRAWING}" xmlns:a="{NS_DRAWING}">
+                        <xdr:twoCellAnchor editAs="{edit_as}">{from}{to}{object}
+                        <xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>"#
+                );
+                let drawing = SheetDrawing {
+                    anchors: Some(
+                        unclaimed_except(xml.as_bytes(), &FormControls::new(), |_| false).unwrap(),
+                    ),
+                    ..drawing(Vec::new())
+                };
+                let shift = GridShift {
+                    rows,
+                    at,
+                    count: 8 - at,
+                    inserting: false,
+                };
+                assert_eq!(
+                    verdict(&drawing, Some(&axes), shift),
+                    expected,
+                    "{xml} {shift:?}"
+                );
+            }
+        }
     }
 
     #[test]

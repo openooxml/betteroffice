@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
-use quick_xml::{Reader, events::Event};
+use quick_xml::events::Event;
 
-use crate::xml::{XmlElement, XmlNode};
+use crate::xml::{PlacedEvents, XmlElement, XmlNode};
 
 pub(crate) fn patch_attributes(
     bytes: &[u8],
@@ -13,19 +13,18 @@ pub(crate) fn patch_attributes(
     if !collect(before, after, &mut changes) {
         return None;
     }
-    let mut reader = Reader::from_reader(bytes);
+    let mut events = PlacedEvents::new(bytes);
     let mut index = 0;
     let mut cursor = 0;
     let mut output = Vec::new();
     loop {
-        let start = reader.buffer_position() as usize;
-        match reader.read_event().ok()? {
+        let (event, place) = events.read().ok()?;
+        match event {
             Event::Start(_) | Event::Empty(_) => {
                 if let Some((before, after)) = changes.get(index)? {
-                    let end = reader.buffer_position() as usize;
-                    output.extend_from_slice(&bytes[cursor..start]);
-                    output.extend(patch_start(&bytes[start..end], before, after)?);
-                    cursor = end;
+                    output.extend_from_slice(&bytes[cursor..place.start]);
+                    output.extend(patch_start(&bytes[place.clone()], before, after)?);
+                    cursor = place.end;
                 }
                 index += 1;
             }

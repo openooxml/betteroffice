@@ -89,6 +89,25 @@ function limit(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
+function releaseRecoverySource(source: unknown): void {
+  const transfer = (ArrayBuffer.prototype as ArrayBuffer & { transfer?(length: number): ArrayBuffer }).transfer;
+  if (!source || typeof transfer !== 'function') return;
+  const seen = new WeakSet<object>();
+  const release = (value: unknown): void => {
+    if (ArrayBuffer.isView(value)) value = value.buffer;
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (value instanceof ArrayBuffer) {
+      try { transfer.call(value, 0); } catch {}
+    } else if (Array.isArray(value) || value instanceof Map) {
+      for (const entry of value.values()) release(entry);
+    } else if (Object.getPrototypeOf(value) === Object.prototype) {
+      for (const child of Object.values(value)) release(child);
+    }
+  };
+  release(source);
+}
+
 const ledgers = new WeakMap<object, () => readonly CommandEnvelope<unknown>[]>();
 const cancellers = new WeakMap<object, (ticket: CommandTicket) => boolean>();
 
@@ -111,7 +130,7 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
 ): WorkerEditSession<P, S, E, X, Q> {
   const initial = options.connection.initial;
   const maxAttempts = options.maxRecoveryAttempts === 0 ? 0 : limit(options.maxRecoveryAttempts, 2);
-  const source = maxAttempts === 0 ? undefined : cloneData(options.source);
+  let source = maxAttempts === 0 ? undefined : cloneData(options.source);
   const sessionId = initial.session;
   const epoch = initial.epoch;
   const maxInFlight = limit(options.maxInFlight, 4);
@@ -451,12 +470,19 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     catch (error) { terminate(failureFor(error)); throw error; }
   }
 
+  function cancelUnsent(which: (kind: string) => boolean): void {
+    presenter.event(() => {
+      for (const entry of outbox.remove(({ draft }) => which(draft.kind))) cancelTickets(entry.tickets, 'left-out');
+      if (waitingReads.size) checkReads();
+    });
+  }
+
   function report(phase: RecoveryEvent['phase'], failure?: SessionFailure): void {
     try {
       options.recovery.onRecovery?.({
         phase, incarnation, attempt: recoveryAttempt,
         diverged: [...diverged].sort((a, b) => a - b), historyReset: checkpoint !== undefined, failure,
-      });
+      }, cancelUnsent);
     } catch {}
   }
 
@@ -787,8 +813,15 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
     });
   }
 
+  /** Seqs of the logged commands that ended with one of `outcomes`. */
+  function loggedSeqs(ended: (outcome: TicketOutcome) => boolean): number[] {
+    return [...log.values()].filter(({ outcome }) => outcome && ended(outcome)).map(({ envelope }) => envelope.seq);
+  }
+
   async function recover(firstFailure: SessionFailure): Promise<void> {
     let failure = firstFailure;
+    // The command a worker was at when it was lost. One that ends two workers is left out.
+    let suspect = Math.min(...[...log.values()].filter(({ outcome }) => !outcome).map(({ envelope }) => envelope.seq));
     while (!disposed && !terminal && recoveryAttempt < maxAttempts) {
       recoveryAttempt += 1;
       incarnation += 1;
@@ -803,7 +836,8 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
           source: cloneData(source!), checkpoint: retainedCheckpoint,
           session: sessionId, incarnation, epoch,
           refusedSeqs: blockedSeqs.values(),
-          replayAppliedSeqs: [...log.values()].filter((entry) => isCommittedApplied(entry.outcome)).map((entry) => entry.envelope.seq),
+          replayAppliedSeqs: loggedSeqs(isCommittedApplied),
+          replayNoopSeqs: loggedSeqs((outcome) => !blocked(outcome) && !isCommittedApplied(outcome)),
         });
         const opened = next.initial;
         initialFrame = opened?.frame;
@@ -849,8 +883,10 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
           try {
             ack = await replayCall(record, envelope);
           } catch (error) {
-            if (error instanceof SessionFailure) throw error;
-            throw unknown(entry, error, true);
+            if (!(error instanceof SessionFailure)) throw unknown(entry, error, true);
+            if (recoverable(error) && suspect === entry.envelope.seq) unknown(entry, error, true);
+            suspect = entry.envelope.seq;
+            throw error;
           }
           replayed = Math.max(replayed, entry.envelope.seq);
           acceptAck(record, ack, true);
@@ -1297,6 +1333,8 @@ export function createWorkerEditSession<O, P, S, E, F, X, Q extends QueryTable =
       listeners.clear();
       diverged.clear();
       void closing.then(() => finished.resolve());
+      releaseRecoverySource(source);
+      source = undefined;
       return disposal;
     },
   };

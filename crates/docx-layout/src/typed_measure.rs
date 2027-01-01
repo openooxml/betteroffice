@@ -230,6 +230,7 @@ pub(crate) fn attrs_in(attrs: &ParagraphAttrs) -> Option<AttrsIn> {
         default_font_family: attrs.default_font_family.clone(),
         suppress_empty_paragraph_height: attrs.suppress_empty_paragraph_height.unwrap_or(false),
         list_marker: attrs.list_marker.clone(),
+        list_marker_drawn: attrs.list_marker_drawn.clone(),
         list_marker_hidden: attrs.list_marker_hidden.unwrap_or(false),
         list_marker_font_family: attrs.list_marker_font_family.clone(),
         list_marker_font_size: attrs.list_marker_font_size.and_then(finite),
@@ -629,6 +630,7 @@ mod parity_tests {
             vec![
                 text_run("000 000 000 000"),
                 Run::LineBreak(crate::types::LineBreakRun {
+                    is_deletion: false,
                     pm_start: None,
                     pm_end: None,
                 }),
