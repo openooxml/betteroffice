@@ -1996,13 +1996,13 @@ impl<'a> SeriesView<'a> {
             .unwrap_or_else(|| series_color(Some(self.series), series_index))
     }
 
-    /// The colour of a key beside the point's name or label.
-    fn point_key(&self, point_index: usize, series_index: usize) -> String {
+    /// The key beside the point's name or label.
+    fn point_key(&self, point_index: usize, series_index: usize) -> LegendKey {
         let point = self.point(point_index).and_then(|point| point.color);
-        key_color(point.or(self.series.color), || {
-            self.point_stroke(point_index)
-        })
-        .unwrap_or_else(|| self.point_color(point_index, series_index))
+        if point.or(self.series.color) == Some(NO_FILL) {
+            return LegendKey::Hollow(self.point_stroke(point_index));
+        }
+        LegendKey::Filled(self.point_color(point_index, series_index))
     }
 
     fn point_stroke(&self, index: usize) -> Option<PlotStroke> {
@@ -2334,7 +2334,7 @@ struct LegendRow {
 
 struct LegendEntry {
     lines: Vec<String>,
-    color: String,
+    key: LegendKey,
     width: f64,
 }
 
@@ -2422,7 +2422,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
     let lead = size * (LEGEND_KEY_EM + LEGEND_KEY_GAP_EM);
     let limit = (rect.w / 3.0).max(lead + size);
     let mut rows = Vec::new();
-    for (label, color) in legend_entries(chart, &mut ScanBudget::new()) {
+    for (label, key) in legend_entries(chart, &mut ScanBudget::new()) {
         let lines = wrap_legend_label(&label, limit - lead, style, ops);
         let width = lead
             + lines
@@ -2431,11 +2431,7 @@ fn side_legend_band<S: PlotSink + ?Sized>(
                 .fold(0.0, f64::max);
         let height = size * LEGEND_PITCH_EM + size * 1.22 * lines.len().saturating_sub(1) as f64;
         rows.push(LegendRow {
-            entries: vec![LegendEntry {
-                lines,
-                color,
-                width,
-            }],
+            entries: vec![LegendEntry { lines, key, width }],
             width,
             height,
         });
@@ -2496,7 +2492,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
         return Vec::new();
     }
     let mut rows = vec![LegendRow::default()];
-    for (label, color) in legend_entries(chart, &mut ScanBudget::new()) {
+    for (label, key) in legend_entries(chart, &mut ScanBudget::new()) {
         let lines = wrap_legend_label(&label, width - lead, style, ops);
         let entry_width = lead
             + lines
@@ -2517,7 +2513,7 @@ fn legend_rows<S: PlotSink + ?Sized>(
             .max(size * (LEGEND_ROW_EM + TITLE_LINE_EM * (lines.len() - 1) as f64));
         row.entries.push(LegendEntry {
             lines,
-            color,
+            key,
             width: entry_width,
         });
     }
@@ -2665,16 +2661,55 @@ fn shape_stroke(series: Option<PlotLine<'_>>, point: Option<PlotLine<'_>>) -> Op
     })
 }
 
-/// The colour of the key of a series.
-fn series_key(series: &PlotSeries<'_>, index: usize) -> String {
-    key_color(series.color, || shape_stroke(series.line, None))
-        .unwrap_or_else(|| series_color(Some(series), index))
+/// What stands beside a name in the legend or beside a label.
+#[derive(Clone, Debug, PartialEq)]
+enum LegendKey {
+    Filled(String),
+    /// Of a shape without a fill: its outline around nothing, and no key without one, as in PowerPoint.
+    Hollow(Option<PlotStroke>),
 }
 
-/// Of a hollow shape, whose key has the colour of its outline.
-fn key_color(fill: Option<&str>, outline: impl FnOnce() -> Option<PlotStroke>) -> Option<String> {
-    let hollow = fill == Some(NO_FILL);
-    hollow.then(outline).flatten().map(|outline| outline.color)
+/// The key of a series.
+fn series_key(series: &PlotSeries<'_>, index: usize) -> LegendKey {
+    if series.color == Some(NO_FILL) {
+        return LegendKey::Hollow(shape_stroke(series.line, None));
+    }
+    LegendKey::Filled(series_color(Some(series), index))
+}
+
+/// Draws the square `key` of this edge.
+fn push_key<S: PlotSink + ?Sized>(
+    ops: &mut Emitter<'_, S>,
+    x: f64,
+    y: f64,
+    edge: f64,
+    key: &LegendKey,
+) {
+    match key {
+        LegendKey::Filled(fill) => push_rect(ops, x, y, edge, edge, fill),
+        LegendKey::Hollow(Some(stroke)) if edge > 0.0 && !ops.exhausted() => {
+            let (right, bottom) = (x + edge, y + edge);
+            ops.push(PlotOp::Path {
+                x,
+                y,
+                w: edge,
+                h: edge,
+                commands: vec![
+                    GeometryPathCommand::Move { x, y },
+                    GeometryPathCommand::Line { x: right, y },
+                    GeometryPathCommand::Line {
+                        x: right,
+                        y: bottom,
+                    },
+                    GeometryPathCommand::Line { x, y: bottom },
+                    GeometryPathCommand::Close,
+                ],
+                fill: NO_FILL.to_owned(),
+                stroke: Some(stroke.clone()),
+            });
+        }
+        LegendKey::Hollow(_) => {}
+    }
 }
 
 fn series_color(series: Option<&PlotSeries<'_>>, index: usize) -> String {
@@ -3736,14 +3771,8 @@ fn push_legend_key<S: PlotSink + ?Sized>(
 ) {
     let shows = point_label_spec(series, index).is_some_and(|labels| labels.show_legend_key);
     if shows {
-        push_rect(
-            ops,
-            x - 10.0,
-            baseline_y - 7.0,
-            7.0,
-            7.0,
-            &series.point_key(index, series_index),
-        );
+        let key = series.point_key(index, series_index);
+        push_key(ops, x - 10.0, baseline_y - 7.0, 7.0, &key);
     }
 }
 
@@ -5689,7 +5718,7 @@ fn emit_legend<S: PlotSink + ?Sized>(
             continue;
         };
         let middle = top + size * LEGEND_PITCH_EM / 2.0;
-        push_rect(ops, band.x, middle - key / 2.0, key, key, &entry.color);
+        push_key(ops, band.x, middle - key / 2.0, key, &entry.key);
         for (index, line) in entry.lines.iter().enumerate() {
             push_text(
                 ops,
@@ -5704,7 +5733,7 @@ fn emit_legend<S: PlotSink + ?Sized>(
     }
 }
 
-fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String, String)> {
+fn legend_entries(chart: &PlotChart<'_>, budget: &mut ScanBudget) -> Vec<(String, LegendKey)> {
     let series: Vec<&PlotSeries<'_>> = if chart.plot_groups.is_empty() {
         chart.series.iter().take(MAX_LEGEND_ENTRIES).collect()
     } else {
@@ -5784,7 +5813,7 @@ fn emit_legend_rows<S: PlotSink + ?Sized>(
         let mut x = band.x + ((band.w - row.width) / 2.0).max(0.0);
         let middle = y + row.height / 2.0;
         for entry in &row.entries {
-            push_rect(ops, x, middle - key / 2.0, key, key, &entry.color);
+            push_key(ops, x, middle - key / 2.0, key, &entry.key);
             let first = middle - line * (entry.lines.len() - 1) as f64 / 2.0;
             for (index, text) in entry.lines.iter().enumerate() {
                 push_text(
@@ -6650,22 +6679,32 @@ mod tests {
     }
 
     #[test]
-    fn a_hollow_shape_has_the_color_of_its_outline_in_every_key() {
+    fn a_hollow_shape_has_its_outline_as_its_key_and_none_without_one() {
         let data = source(&[1.0, 2.0]);
         let red = PlotLine {
             color: Some("#FF0000"),
+            width_emu: Some(3.0 * EMU_PER_PIXEL),
             ..PlotLine::default()
         };
+        let none = PlotLine {
+            none: true,
+            ..PlotLine::default()
+        };
+        let outline = Some(PlotStroke {
+            color: "#FF0000".to_owned(),
+            width: 3.0,
+        });
         for (kind, line, key) in [
-            ("pie", Some(red), "#FF0000"),
-            ("pie", None, CHART_BACKGROUND_COLOR),
-            ("bubble", Some(red), "#FF0000"),
+            ("pie", red, outline.clone()),
+            ("pie", none, None),
+            ("bubble", red, outline),
+            ("bubble", none, None),
         ] {
             let mut values = series("Share", &data);
             values.x_values = &[1.0, 2.0];
             values.bubble_sizes = &[3.0, 1.0];
             values.color = Some(NO_FILL);
-            values.line = line;
+            values.line = Some(line);
             values.labels = Some(PlotDataLabels {
                 show_value: true,
                 show_legend_key: true,
@@ -6674,17 +6713,27 @@ mod tests {
             let mut chart = grouped(kind, group(kind, vec![values]));
             chart.legend = Some(PlotLegend::default());
             chart.fill = Some(PlotFill::None);
-            let (mut shapes, mut keys) = (Vec::new(), Vec::new());
+            let (mut shapes, mut keys) = (0, Vec::new());
             for op in plot_chart(&chart, rect()) {
                 match op {
-                    PlotOp::Path { fill, .. } => shapes.push(fill),
-                    PlotOp::Rect { fill, w, h, .. } if w == h => keys.push(fill),
+                    PlotOp::Path {
+                        fill, stroke, w, ..
+                    } => {
+                        assert_eq!(fill, NO_FILL, "{kind}");
+                        if w < 12.0 {
+                            keys.push(stroke);
+                        } else {
+                            shapes += 1;
+                        }
+                    }
+                    PlotOp::Rect { w, h, .. } => assert!(w != h, "{kind}: a filled key"),
                     _ => {}
                 }
             }
-            assert_eq!(shapes, [NO_FILL; 2], "{kind}");
+            assert_eq!(shapes, 2, "{kind}");
             let names = if kind == "pie" { 2 } else { 1 };
-            assert_eq!(keys, vec![key; 2 + names], "{kind}");
+            let all = key.is_some().then(|| vec![key; 2 + names]);
+            assert_eq!(keys, all.unwrap_or_default(), "{kind}");
         }
     }
 
@@ -6694,7 +6743,10 @@ mod tests {
             color: Some("#FFFFFF00"),
             ..PlotSeries::default()
         };
-        assert_eq!(series_key(&clear, 0), "#FFFFFF00");
+        assert_eq!(
+            series_key(&clear, 0),
+            LegendKey::Filled("#FFFFFF00".to_owned())
+        );
     }
 
     #[test]
