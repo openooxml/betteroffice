@@ -907,6 +907,7 @@
       "documentLoading": "The document is still loading.",
       "noDocument": "No document is open.",
       "readOnly": "This document is read-only.",
+      "lockedContent": "This part of the document is locked.",
       "viewingMode": "Switch to Editing or Suggesting to make changes.",
       "suggestingUnsupported": "This change can't be recorded as a suggestion.",
       "selectionRequired": "Place the cursor in the document first.",

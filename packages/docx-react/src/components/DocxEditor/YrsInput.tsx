@@ -1435,7 +1435,7 @@ const YrsInputComponent = forwardRef<YrsInputRef, YrsInputProps>(function YrsInp
         }
       };
       if (queued) enqueueInputOperation(apply, 'mutation');
-      else apply();
+      else void declineCellRefusal(session, apply);
     },
     [
       advanceInteractionEpoch,

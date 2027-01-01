@@ -907,6 +907,7 @@
       "documentLoading": "Tài liệu vẫn đang tải.",
       "noDocument": "Không có tài liệu nào đang mở.",
       "readOnly": "Tài liệu này ở chế độ chỉ đọc.",
+      "lockedContent": "Phần này của tài liệu đã bị khóa.",
       "viewingMode": "Hãy chuyển sang Chỉnh sửa hoặc Đề xuất để thực hiện thay đổi.",
       "suggestingUnsupported": "Không thể ghi thay đổi này dưới dạng đề xuất.",
       "selectionRequired": "Hãy đặt con trỏ trong tài liệu trước.",

@@ -25,6 +25,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::mem::size_of;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -400,7 +401,8 @@ pub struct ParagraphSavePlan {
     /// Each page and column break of the body, by the key of the line it stands in, how many units of
     /// it before and from and to which other places it could stand as well. No key for one that is no
     /// longer there; an `opens` one is a setting of its line. The document and its source say so,
-    /// whoever saves.
+    /// whoever saves. `None`: there is none to tell of. Empty: the body has or had breaks, and the
+    /// document cannot say which is which, as it was filled from another version of the source.
     #[doc(hidden)]
     pub break_places: Option<Vec<(&'static str, String, [u32; 3])>>,
 }
@@ -5796,6 +5798,7 @@ impl EditingDoc {
             let first = yrs::ID::new(story.client, clock);
             own.then_some(crate::provenance::Fill { first, len })
         };
+        let shown_changes = RefCell::new(HashMap::new());
         let unread = self.unread_headers(&source, &live);
         'parts: for (index, part) in source.parts.iter().enumerate() {
             if seeded.is_empty() {
@@ -5828,7 +5831,7 @@ impl EditingDoc {
             }
             let line_breaks = (like_fields && part.kind == SourceStoryKind::Body).then(|| {
                 let stories = [seeded.get("body")?, live.get("body")?].map(Arc::as_ref);
-                breaks::told(
+                let told = breaks::told(
                     stories,
                     [seeded_units, &live_units],
                     part,
@@ -5836,10 +5839,14 @@ impl EditingDoc {
                     &by_key,
                     || Some(fill("body")?.0),
                     || positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn)),
-                )
+                );
+                if told.is_none() && breaks::holds_any(stories, seeded_units) {
+                    plan.break_places = Some(Vec::new());
+                }
+                told
             });
             let mut line_breaks = line_breaks.flatten().map(|breaks| {
-                plan.break_places = Some(breaks.places);
+                plan.break_places = Some(breaks.places).filter(|places| !places.is_empty());
                 (breaks.lines, breaks.hold_others)
             });
             let numbers = numbers
@@ -5895,6 +5902,15 @@ impl EditingDoc {
                         !changes.is_empty() && changes.is_disjoint(&living.changes)
                     })
             };
+            // The changes a paragraph shows, by its address: `seeded` and `live` stay as they are here.
+            let shown = |unit: &UnitState| {
+                let mut read = shown_changes.borrow_mut();
+                let changes = read.entry(std::ptr::from_ref(unit)).or_insert_with(|| {
+                    let segments = unit.segments.as_deref().unwrap_or_default();
+                    Rc::new(crate::queries::shown_changes(segments))
+                });
+                Rc::clone(changes)
+            };
             // Which units of the source paragraph are left, and where, by the names `name` gives
             // the paragraphs of a story.
             let stayed_in = |ordinal: u32, name: &NameParagraph<'_>, every: bool| {
@@ -5912,8 +5928,8 @@ impl EditingDoc {
                 let mark = yrs::ID::new(first.client, first.clock.checked_add(was.end)?);
                 let start = mark.clock.checked_sub(width)?;
                 let opened = &seeded.get(story)?.units;
-                let ahead = opened.iter().rev().find(|unit| unit.end < was.end);
-                let ahead = match ahead {
+                let ahead = opened.partition_point(|unit| unit.end < was.end);
+                let ahead = match opened[..ahead].last() {
                     Some(unit) => Some(first.clock.checked_add(unit.end)?),
                     None => None,
                 };
@@ -5928,9 +5944,12 @@ impl EditingDoc {
                     width,
                 )?;
                 let units = &live.get(story)?.units;
+                let own = live_units.get(key.as_str()).map(|(_, unit)| *unit);
+                let mut held: Vec<&UnitState> = own.into_iter().collect();
                 let runs = runs.into_iter().map(|(from, to, offset)| {
                     let at = units.partition_point(|unit| unit.end <= offset);
                     let unit = units.get(at)?;
+                    held.push(unit);
                     let width = inline_width(unit.segments.as_deref()?);
                     Some(S13StayedRun {
                         from,
@@ -5940,15 +5959,22 @@ impl EditingDoc {
                         paragraph: name(units, at)?,
                     })
                 });
+                let runs = runs.collect::<Option<_>>()?;
+                let decided = source.fields_in_changes && {
+                    let changes = shown(was);
+                    !changes.is_empty()
+                        && (held.iter()).all(|unit| shown(unit).is_disjoint(&changes))
+                };
                 Some(S13StayedUnits {
                     ordinal,
                     width,
-                    runs: runs.collect::<Option<_>>()?,
+                    runs,
                     joined_ahead: ahead
                         .is_some_and(|mark| !positions.holds(yrs::ID::new(first.client, mark))),
                     joined_behind: !positions.holds(mark),
                     went: width == 0 && gone_at(key.as_str(), was),
                     markers_only,
+                    decided,
                 })
             };
             let breaks_told = line_breaks.is_some();
@@ -5971,6 +5997,9 @@ impl EditingDoc {
                     spliced.changed.extend(&hold_others);
                     spliced.changed.sort_unstable();
                     spliced.changed.dedup();
+                    // One that ends a section whose settings changed too is more than its section.
+                    let section_only = &mut spliced.section_only;
+                    section_only.retain(|ordinal| !hold_others.contains(ordinal));
                     written_anew = hold_others;
                 }
                 let same_stories = part_stories(seeded, part)
@@ -6264,8 +6293,10 @@ impl EditingDoc {
                     let hides = |ordinal: u32| {
                         let leaves_out = docx_parse::serializer::leaves_out;
                         part.holds_change(load_xml)
-                            && source_paragraph(ordinal)
-                                .is_some_and(|xml| leaves_out(xml, source.fields_in_changes))
+                            && source_paragraph(ordinal).is_some_and(|xml| {
+                                let passages = part.holds_permission(load_xml);
+                                leaves_out(xml, source.fields_in_changes, passages)
+                            })
                     };
                     let lost_its_breaks = |ordinal: u32| {
                         let told = spliced.breaks.iter().flat_map(|told| &told.lines);

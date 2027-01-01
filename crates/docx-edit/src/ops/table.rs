@@ -2566,15 +2566,8 @@ impl EditingDoc {
         locator: &TableLocator,
     ) -> OpResult<(TextRef, MapRef, u32)> {
         let found = table_at(txn, locator)?;
-        self.refuse_locked(txn, locator)?;
+        self.refuse_locked(txn, &locator.story)?;
         Ok(found)
-    }
-
-    fn refuse_locked<T: ReadTxn>(&self, txn: &T, locator: &TableLocator) -> OpResult<()> {
-        if crate::policy::content_locked_around(self, txn, &locator.story) {
-            return Err(OpError::LockedSdt);
-        }
-        Ok(())
     }
 
     /// The payload of `locator`'s table embed, as [`EditingDoc::story_segments`]
@@ -2768,6 +2761,7 @@ impl EditingDoc {
         if rows == 0 || columns == 0 {
             return Err(invalid("table dimensions must be positive"));
         }
+        self.refuse_content_write(&at.story)?;
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
@@ -2900,6 +2894,7 @@ impl EditingDoc {
     ) -> OpResult<TableFragmentReceipt> {
         let mut remaining = MAX_FRAGMENT_CELLS;
         let (valid, columns) = validate_fragment_table(fragment, 1, &mut remaining)?;
+        self.refuse_content_write(&at.story)?;
         let _watch = self.watch_provenance(crate::provenance::WatchKind::All);
         let mut txn = self.transact_for(ctx);
         let revision_id = ctx.is_suggesting().then(|| self.next_id(&txn));
@@ -3520,7 +3515,7 @@ impl EditingDoc {
             }
             read => read?,
         };
-        self.refuse_locked(&txn, locator)?;
+        self.refuse_locked(&txn, &locator.story)?;
         if ctx.is_suggesting() {
             let rows = rows_without_deletion(&data, 0..data.rows.len());
             return self.suggest_row_deletion(ctx, &mut txn, locator.clone(), &table, data, rows);

@@ -1301,6 +1301,7 @@ fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
     context.set_group_drawings(groups);
     context.set_text_box_wrappers(text_boxes);
     context.svg_blips = svg_blips_in_part(xml);
+    context.holds_passages = super::permissions::has_markers(xml);
 }
 
 /// The SVG relationship of each PNG relationship whose every use in the part carries that SVG.
@@ -2937,6 +2938,9 @@ impl StoryParts<'_> {
             })
         };
         let part = original;
+        let joined = |xml: String| {
+            super::permissions::marks_at_joints(source, part, &written, &xml).unwrap_or(xml)
+        };
         let kept = KeptSource::new(source);
         if let Some(spliced) = spliced {
             for paragraph in unplaced.into_iter().filter(|_| !model_only) {
@@ -2964,7 +2968,7 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: spliced,
+                xml: joined(spliced),
                 spliced: true,
                 whole: false,
                 modeled: false,
@@ -3028,7 +3032,7 @@ impl StoryParts<'_> {
                     .insert(part.part.clone(), patched.into_keys().collect());
             }
             return Ok(StoryWrite {
-                xml: replaced,
+                xml: joined(replaced),
                 spliced: false,
                 whole: false,
                 modeled: false,
@@ -3091,7 +3095,7 @@ impl StoryParts<'_> {
             );
             if let Some(xml) = short.filter(|_| reasons.is_empty()) {
                 return Ok(StoryWrite {
-                    xml,
+                    xml: joined(xml),
                     spliced: true,
                     whole: false,
                     modeled: true,

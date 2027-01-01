@@ -5879,6 +5879,8 @@ struct ResolvedParagraph {
     default_tab_px: f32,
     marker: Option<String>,
     bullet_style: Option<ResolvedStyle>,
+    /// The faces that draw the marker where its own lacks a character, as byte starts in it.
+    marker_faces: Vec<(usize, Option<FontFace>)>,
     /// `a:pPr/@rtl`: margins, indent, bullet and run order mirror.
     rtl: bool,
     /// A break stays the last place of its line: where a slide number shifts the
@@ -6104,6 +6106,13 @@ fn resolve_content(
                 Ok::<_, RenderError>(style)
             })
             .transpose()?;
+        let marker_faces = bullet_style
+            .as_ref()
+            .zip(marker.as_deref())
+            .filter(|(style, _)| style.color != TRANSPARENT)
+            .map_or_else(Vec::new, |(style, marker)| {
+                renderer.coverage_pieces(&style.face, marker, style.bold, style.italic)
+            });
         paragraphs.push(ResolvedParagraph {
             links: paragraph.links.clone(),
             languages: resolved_languages(
@@ -6128,6 +6137,7 @@ fn resolve_content(
             ),
             default_tab_px: resolve_default_tab(properties.default_tab_size),
             bullet_style,
+            marker_faces,
             marker,
             rtl: properties.rtl.unwrap_or(false),
             keeps_breaks: content.renumbered || properties.rtl == Some(true),
@@ -6807,6 +6817,7 @@ fn text_layout_key(
             default_tab_px,
             marker,
             bullet_style,
+            marker_faces,
             rtl,
             keeps_breaks,
             runs,
@@ -6842,6 +6853,13 @@ fn text_layout_key(
                 key_style(&mut key, style);
             }
             None => key.push(0),
+        }
+        for (start, face) in marker_faces {
+            key_u32(&mut key, *start as u32);
+            key_u32(
+                &mut key,
+                face.as_ref().map_or(u32::MAX, |face| face.id.to_u32()),
+            );
         }
         key_u32(&mut key, runs.len() as u32);
         for ResolvedRun { text, start, style } in runs {
@@ -7441,7 +7459,13 @@ fn shape_bullet(
         start: paragraph.runs[0].start,
         style: style.clone(),
     };
-    shape_runs(fonts, &[marker], false, scale)
+    let mut pieces = Vec::new();
+    if paragraph.marker_faces.is_empty() {
+        pieces.push(marker);
+    } else {
+        split_coverage_pieces(marker, paragraph.marker_faces.clone(), &mut pieces);
+    }
+    shape_runs(fonts, &pieces, false, scale)
 }
 
 /// Prepends a marker outside the story's character space.
@@ -12032,6 +12056,7 @@ mod tests {
             default_tab_px: resolve_default_tab(None),
             marker: None,
             bullet_style: None,
+            marker_faces: Vec::new(),
             rtl: false,
             keeps_breaks: false,
             runs: vec![ResolvedRun {
@@ -12328,6 +12353,7 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
                 keeps_breaks: false,
                 runs: [style.clone(), changed.clone(), style.clone()]
@@ -12416,6 +12442,7 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
                 keeps_breaks: false,
                 runs: parts
@@ -12498,6 +12525,7 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
                 keeps_breaks: false,
                 runs: vec![ResolvedRun {

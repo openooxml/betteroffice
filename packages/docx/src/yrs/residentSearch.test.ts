@@ -32,8 +32,8 @@ test('resident search filters unsupported stories and ranges and sorts without e
   expect(readResidentSearch(source, 'cat', true)).toEqual({
     carried: 0,
     matches: [
-      { story: 'body', paraId: 'p1', start: 0, displayFrom: 1, displayTo: 4 },
-      { story: 'body', paraId: 'p1', start: 4, displayFrom: 5, displayTo: 8 },
+      { story: 'body', paraId: 'p1', start: 0, text: 'cat', displayFrom: 1, displayTo: 4 },
+      { story: 'body', paraId: 'p1', start: 4, text: 'cat', displayFrom: 5, displayTo: 8 },
     ],
   });
   expect(source.searchText).toHaveBeenCalledWith('cat', { caseSensitive: true });
@@ -67,7 +67,7 @@ test('resident search carries an old match offset encoded in the current paragra
   const result = readResidentSearch(source, 'cat', false, carry);
   expect(result.carried).toBe(1);
   expect(result.matches[result.carried]).toEqual({
-    story: 'body', paraId: 'p1', start: 6, displayFrom: 7, displayTo: 10,
+    story: 'body', paraId: 'p1', start: 6, text: 'cat', displayFrom: 7, displayTo: 10,
   });
   expect(source.encodeStickyPosition).not.toHaveBeenCalled();
 });

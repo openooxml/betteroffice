@@ -907,6 +907,7 @@
       "documentLoading": "Dokumentet indlæses stadig.",
       "noDocument": "Der er ikke åbnet noget dokument.",
       "readOnly": "Dette dokument er skrivebeskyttet.",
+      "lockedContent": "Denne del af dokumentet er låst.",
       "viewingMode": "Skift til Redigering eller Foreslå for at foretage ændringer.",
       "suggestingUnsupported": "Denne ændring kan ikke registreres som et forslag.",
       "selectionRequired": "Placér først markøren i dokumentet.",

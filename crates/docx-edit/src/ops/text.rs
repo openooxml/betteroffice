@@ -712,7 +712,7 @@ impl EditingDoc {
         policy: FormatPolicy,
         observe: impl FnOnce(&Attrs),
     ) -> OpResult<Receipt> {
-        self.refuse_cell_write(&at.story)?;
+        self.refuse_content_write(&at.story)?;
         validate_text(text)?;
         let mut txn = self.transact_for(ctx);
         self.insert_text_observed_in(&mut txn, ctx, at, text, policy, observe)
@@ -761,7 +761,7 @@ impl EditingDoc {
         marks: &CaretMarks,
         observe: impl FnOnce(&Attrs),
     ) -> OpResult<Receipt> {
-        self.refuse_cell_write(&at.story)?;
+        self.refuse_content_write(&at.story)?;
         validate_text(text)?;
         let mut txn = self.transact_for(ctx);
         self.insert_runs_observed_in(
@@ -913,7 +913,7 @@ impl EditingDoc {
         range: StoryRange,
         observe: impl FnOnce(bool),
     ) -> OpResult<Receipt> {
-        self.refuse_cell_write(&range.story)?;
+        self.refuse_content_write(&range.story)?;
         let len = crate::format::range_len(&range)?;
         if len == 0 {
             return Err(OpError::EmptyRange);
@@ -1112,7 +1112,7 @@ impl EditingDoc {
         text: &str,
         observed: Option<(Option<&CaretMarks>, impl FnOnce(&Attrs))>,
     ) -> OpResult<(Receipt, u32)> {
-        self.refuse_cell_write(&range.story)?;
+        self.refuse_content_write(&range.story)?;
         validate_text(text)?;
         let len = crate::format::range_len(&range)?;
         if len == 0 && text.is_empty() {
@@ -1434,7 +1434,7 @@ impl EditingDoc {
         range: StoryRange,
         runs: &[RichRun],
     ) -> OpResult<(Receipt, u32)> {
-        self.refuse_cell_write(&range.story)?;
+        self.refuse_content_write(&range.story)?;
         let mut txn = self.transact_for(ctx);
         self.replace_range_rich_placed_in(&mut txn, ctx, range, runs)
     }
@@ -1575,6 +1575,7 @@ impl EditingDoc {
     /// Inserts a one-unit hard-break embed (`_kind: "break"`), inheriting run formatting like
     /// typing.
     pub fn insert_hard_break(&self, ctx: &EditCtx, mut at: Position) -> OpResult<Receipt> {
+        self.refuse_content_write(&at.story)?;
         let mut txn = self.transact_for(ctx);
         let story = story_ref(&txn, &at.story)?;
         check_position(&story, &txn, at.index)?;
@@ -1621,6 +1622,7 @@ impl EditingDoc {
     /// Inserts a one-unit tab. Tabs are the `\t` character in the story vocabulary (the render
     /// bridge splits text runs at `\t`), inheriting run formatting like typing.
     pub fn insert_tab(&self, ctx: &EditCtx, mut at: Position) -> OpResult<Receipt> {
+        self.refuse_content_write(&at.story)?;
         let mut txn = self.transact_for(ctx);
         let story = story_ref(&txn, &at.story)?;
         check_position(&story, &txn, at.index)?;

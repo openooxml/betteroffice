@@ -907,6 +907,7 @@
       "documentLoading": "O documento ainda está sendo carregado.",
       "noDocument": "Nenhum documento está aberto.",
       "readOnly": "Este documento é somente leitura.",
+      "lockedContent": "Esta parte do documento está bloqueada.",
       "viewingMode": "Alterne para Edição ou Sugestões para fazer alterações.",
       "suggestingUnsupported": "Não é possível registrar esta alteração como sugestão.",
       "selectionRequired": "Posicione primeiro o cursor no documento.",

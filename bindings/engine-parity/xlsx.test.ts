@@ -953,6 +953,7 @@ const FONT_PACKS = 'native reads installed font pack directories; wasm has no fi
 const oneEngineOnly: OneEngineOnly[] = [
   { name: 'XlsxDocument.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'Only the native workbook includes the PDF painter.' },
   { name: 'XlsxDocument.renderPngTarget', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
+  { name: 'XlsxDocument.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: 'configureFontPacks', side: 'native', reason: 'BY_DESIGN', note: FONT_PACKS },
   { name: 'fontPackDiagnosticsJson', side: 'native', reason: 'BY_DESIGN', note: FONT_PACKS },
   { name: 'engineHeapLiveBytes', side: 'native', reason: 'PARKED', note: 'heap accounting of the native allocator; no wasm counterpart yet' },

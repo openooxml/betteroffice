@@ -179,14 +179,16 @@ fn one_match_per_cell_even_when_the_cursor_falls_between_repeated_hits() {
     options.story = Some("Hidden".into());
     assert_eq!(book.grep(&options).unwrap_err().code, "STALE_CURSOR");
     options.cursor = None;
-    assert_eq!(book.grep(&options).unwrap(), last);
+    let mut again = book.grep(&options).unwrap();
+    again.matches[0].cell.clone_from(&last.matches[0].cell);
+    assert_eq!(again, last);
     let anchor = first.matches[0].anchor.clone();
     let proposal = book
         .propose_cells(ProposeCellsRequest {
             author: "Agent".into(),
             note: None,
             edits: vec![CellEdit {
-                sheet: anchor.sheet,
+                sheet: Some(anchor.sheet),
                 cell: anchor.range,
                 input: "dog".into(),
             }],
@@ -203,7 +205,7 @@ fn formula_results_are_marked_and_read_separately_from_the_source() {
     assert_eq!(
         json!(hit),
         json!({
-            "ref": "sheet:0!C2", "sheet": "sheet:0", "a1": "C2",
+            "ref": "sheet:0!C2", "cell": hit.cell, "sheet": "sheet:0", "a1": "C2",
             "anchor": { "sheet": "sheet:0", "range": "C2" },
             "text": "42", "length": 2, "formula": true
         })

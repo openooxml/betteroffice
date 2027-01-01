@@ -187,6 +187,8 @@ pub struct SerializerContext {
     group_drawings: HashMap<String, String>,
     text_box_wrappers: Arc<HashMap<String, TextBoxSource>>,
     pub(crate) svg_blips: HashMap<String, String>,
+    /// Whether the part being written holds passages only some may edit.
+    pub(crate) holds_passages: bool,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
     kept_unchanged: BTreeMap<String, u32>,
@@ -268,6 +270,7 @@ impl SerializerContext {
             group_drawings: HashMap::new(),
             text_box_wrappers: Arc::default(),
             svg_blips: HashMap::new(),
+            holds_passages: false,
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),
             kept_unchanged: BTreeMap::new(),

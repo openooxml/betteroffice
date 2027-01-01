@@ -293,6 +293,59 @@ describe('a break that goes or comes while the page gets another width', () => {
   }
 });
 
+describe('somebody who opened another version of the file', () => {
+  const lines = [t('cat') + PAGE + t('dog'), t('one'), t('ab') + PAGE + t('cd'), t('two')];
+  /** Somebody in the same document whose own file has `other` lines. */
+  async function guest(session: YrsSession, other: readonly string[]): Promise<YrsSession> {
+    const peer = await createYrsSession({ clientId: (clientId += 1) });
+    sessions.push(peer);
+    peer.openDocx(docx(other), false);
+    peer.applyUpdate(session.encodeState());
+    return peer;
+  }
+  for (const [name, other] of [
+    ['one line more', [...lines, t('more')]],
+    ['two lines in another order', [lines[0]!, lines[2]!, lines[1]!, lines[3]!]],
+  ] as const) {
+    it(`does not get a deleted break back: ${name}`, async () => {
+      const session = await opened(lines);
+      removeBreak(session, 2);
+      const [first] = (await saved(await guest(session, other))).split('|');
+      expect(first).toBe('catdog');
+    });
+
+    it(`saves as many breaks as there are after an edit: ${name}`, async () => {
+      const session = await opened(lines);
+      session.insertText({ story: 'body', paraId: id(2), offset: 1 }, 'q');
+      expect((await saved(await guest(session, other))).match(/#/g)).toHaveLength(2);
+    });
+  }
+});
+
+describe('a line that ends a section and takes the break of the line behind it', () => {
+  const SETTINGS = {
+    width: { pageWidth: 15000 }, height: { pageHeight: 15000 }, margins: { margins: { left: 2000 } }, orientation: { orientation: 'landscape' },
+  } as const;
+  const size = '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>';
+  for (const type of ['nextPage', 'continuous', 'evenPage', 'oddPage']) {
+    for (const [setting, patch] of Object.entries(SETTINGS)) {
+      it(`keeps it when the ${setting} of a ${type} section changes`, async () => {
+        const ends = `<w:pPr><w:sectPr><w:type w:val="${type}"/>${size}</w:sectPr></w:pPr>`;
+        const acts = [(session: YrsSession) => session.mergeParagraphs('body', id(1)), (session: YrsSession) => session.setSectionProperties(1, patch)];
+        for (const order of [acts, [...acts].reverse()]) {
+          const session = await opened([ends + t('Intro'), PAGE, t('Next'), t('Last')]);
+          for (const act of order) act(session);
+          expect(await saved(session)).toBe('Intro#|Next|Last|');
+          const { bytes } = await saveYrsDocx(session, { updateModifiedDate: false });
+          const xml = new TextDecoder().decode(unzipContainer(bytes)['word/document.xml']);
+          expect(xml).toContain(setting === 'margins' ? 'w:left="2000"' : setting === 'orientation' ? 'w:orient="landscape"' : '"15000"');
+          expect(xml).toContain(`<w:type w:val="${type}"/>`);
+        }
+      });
+    }
+  }
+});
+
 describe('beside a break of the body, one in a table or a control', () => {
   const body = [t('a'), t('ab') + PAGE + t('cd'), t('e')];
   for (const [name, around] of AROUND) {
