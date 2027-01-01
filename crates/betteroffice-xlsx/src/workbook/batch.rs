@@ -46,7 +46,7 @@ use super::{
 };
 use crate::authority::{SyncOrigin, cell_format_fits};
 use crate::data_validation::FileRules;
-use crate::fill::{FillError, validate_fill_geometry};
+use crate::fill::{FillError, tiled_source, validate_fill_geometry};
 use crate::move_range::{MoveBudget, MoveError, MovedAnswer};
 use crate::sorted_json::tagged_json;
 use crate::{
@@ -58,6 +58,11 @@ const MAX_STEPS: usize = 128;
 /// Most target cells, guards and layout writes per batch.
 const MAX_CELL_VISITS: u64 = 100_000;
 const MAX_MERGE_WRITES: usize = 4096;
+/// Most merge writes of one copy in a shared workbook, and most merge edits its sheet holds with
+/// them: what four people copy apart from each other stays readable once it is joined.
+const MAX_SHARED_COPY_MERGES: usize = 256;
+const MAX_SHARED_SHEET_MERGES: usize = 1024;
+const SOURCE_GUARD_MISPLACED: &str = "only copyRange takes sourceInputs";
 /// Most UTF-16 units of inputs, formulas and guard text one batch may carry.
 const MAX_TEXT_UNITS: u64 = 1_048_576;
 /// Largest encoded authority a batch stages a copy of.
@@ -154,11 +159,27 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(deserializer).map(Some)
 }
 
-/// Row-major guards shaped exactly like the step's target.
+/// Row-major conditions on a step's cells.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StepGuard {
+    /// Shaped exactly like the step's target.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cells: Vec<Vec<CellGuard>>,
+    /// For `copyRange` alone: the inputs its source must still show, shaped exactly like it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_inputs: Option<Vec<Vec<String>>>,
+}
+
+impl StepGuard {
+    /// Whether `cells` counts: a guard without either condition has the wrong shape.
+    fn guards_target(&self) -> bool {
+        self.source_inputs.is_none() || !self.cells.is_empty()
+    }
 }
 
 /// Which formula cells `replaceText` rewrites. Both modes search each cell's entered text;
@@ -275,6 +296,12 @@ edit_operation! {
         target: RangeTarget,
     },
     MoveRange {
+        source: RangeTarget,
+        target: RangeTarget,
+    },
+    /// Copies stored contents, shifting formulas, with formats and contained merges, once for
+    /// each time the source fits into the target. Refuses `history: "none"`.
+    CopyRange {
         source: RangeTarget,
         target: RangeTarget,
     },
@@ -507,6 +534,7 @@ impl EditOperation {
             | Self::ApplyFormat { target, .. }
             | Self::FillRange { target, .. }
             | Self::MoveRange { target, .. }
+            | Self::CopyRange { target, .. }
             | Self::SetColumnWidth { target, .. }
             | Self::SetRowHeight { target, .. }
             | Self::SetColumnsHidden { target, .. }
@@ -768,6 +796,12 @@ impl EditStep {
             expect: None,
         }
     }
+
+    fn guards_source(&self) -> bool {
+        self.expect
+            .as_ref()
+            .is_some_and(|guard| guard.source_inputs.is_some())
+    }
 }
 
 impl Serialize for EditStep {
@@ -963,7 +997,7 @@ pub struct EditReceipt {
     pub step_index: u32,
     pub changed: bool,
     pub target: RangeTarget,
-    /// Row-major.
+    /// Row-major. Empty for layout steps and `copyRange`.
     pub changed_cells: Vec<CellTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replace: Option<ReplaceStats>,
@@ -1244,8 +1278,10 @@ impl Claims {
                 style: style_claims(patch),
                 ..Self::default()
             },
-            EditOperation::ApplyFormat { .. } | EditOperation::FillRange { .. } => Self {
-                content: matches!(operation, EditOperation::FillRange { .. }),
+            EditOperation::ApplyFormat { .. }
+            | EditOperation::FillRange { .. }
+            | EditOperation::CopyRange { .. } => Self {
+                content: !matches!(operation, EditOperation::ApplyFormat { .. }),
                 number_format: true,
                 all_style: true,
                 ..Self::default()
@@ -1298,6 +1334,11 @@ enum Effect {
     Style(Option<StylePatch>),
     ApplyFormat(Option<CapturedFormat>),
     FillRange(Vec<Op>),
+    CopyRange {
+        ops: Vec<Op>,
+        /// The source, when the target repeats it onto its own cells.
+        unmoved: Option<CellRange>,
+    },
     MoveRange {
         ops: Vec<Op>,
         answers: Vec<MovedAnswer>,
@@ -1311,6 +1352,7 @@ struct EditBudget {
     visits: u64,
     format_sources: u64,
     units: u64,
+    single_copy: bool,
 }
 
 struct Planned {
@@ -1322,9 +1364,21 @@ struct Planned {
     replace: Option<ReplaceStats>,
 }
 
+impl Planned {
+    fn merge_writes(&self) -> usize {
+        let (Effect::CopyRange { ops, .. } | Effect::Layout(ops)) = &self.effect else {
+            return 0;
+        };
+        ops.iter()
+            .filter(|op| matches!(op, Op::MergeCells { .. } | Op::UnmergeCells { .. }))
+            .count()
+    }
+}
+
 struct Plan {
     base_version: DocumentVersion,
     source: EditSource,
+    history: EditHistory,
     keys: Vec<String>,
     steps: Vec<Planned>,
     changed: Vec<StepChanges>,
@@ -1338,6 +1392,12 @@ struct StagedEdits {
     changed: Vec<StepChanges>,
     /// `None` when no step changes anything.
     outcome: Option<StagedOutcome>,
+}
+
+struct CopyCalculation {
+    recalculated: (DepGraph, RecalcResult),
+    /// Whether the graph still matches the workbook once the copy is in it.
+    keeps_graph: bool,
 }
 
 type StagedOutcome = (
@@ -2086,6 +2146,12 @@ impl Workbook {
         }
         let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         if let Some(guard) = &step.expect {
+            if guard.source_inputs.is_some() {
+                return refuse(
+                    EditFailureCode::InvalidStep,
+                    SOURCE_GUARD_MISPLACED.to_owned(),
+                );
+            }
             if !matrix_fits(&guard.cells, requested) {
                 return refuse(
                     EditFailureCode::InvalidStep,
@@ -2174,6 +2240,97 @@ impl Workbook {
         }))
     }
 
+    fn copy_merges(
+        &self,
+        source: Resolved,
+        target: Resolved,
+        requested: &RangeTarget,
+        allow_protected: bool,
+        (keys, planned): (&[String], &[Planned]),
+    ) -> std::result::Result<Vec<Op>, EditFailure> {
+        let at = |code, message| failure(code, message, Some(requested.clone()));
+        let limit = || {
+            at(
+                EditFailureCode::LimitExceeded,
+                format!("a step makes at most {MAX_MERGE_WRITES} merge writes"),
+            )
+        };
+        let unmerge = EditOperation::UnmergeCells {
+            target: requested.clone(),
+        };
+        let sheet = target.sheet;
+        let mut ops = layout_ops(
+            &unmerge,
+            target,
+            &self.model.sheets[sheet.0 as usize],
+            MAX_MERGE_WRITES + 1,
+            self.is_collaborative(),
+        )
+        .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
+        if ops.len() > MAX_MERGE_WRITES {
+            return Err(limit());
+        }
+        let mut incoming = BTreeSet::new();
+        for merge in &self.model.sheets[source.sheet.0 as usize].merges {
+            if !source.range.contains(merge.start) || !source.range.contains(merge.end) {
+                continue;
+            }
+            for row in (target.range.start.row..=target.range.end.row).step_by(source.rows()) {
+                for col in (target.range.start.col..=target.range.end.col).step_by(source.cols()) {
+                    let shift = |cell: CellRef| {
+                        (
+                            row + (cell.row - source.range.start.row),
+                            col + (cell.col - source.range.start.col),
+                        )
+                    };
+                    incoming.insert((shift(merge.start), shift(merge.end)));
+                    if incoming.len() > MAX_MERGE_WRITES {
+                        return Err(limit());
+                    }
+                }
+            }
+        }
+        ops.retain(|op| match op {
+            Op::UnmergeCells { range, .. } => !incoming.remove(&(
+                (range.start.row, range.start.col),
+                (range.end.row, range.end.col),
+            )),
+            _ => unreachable!(),
+        });
+        let writes = ops.len() + incoming.len();
+        if writes > MAX_MERGE_WRITES {
+            return Err(limit());
+        }
+        if writes > 0 && self.is_collaborative() {
+            let authority = self
+                .authority()
+                .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
+            let steps = planned.iter().filter(|step| step.resolved.sheet == sheet);
+            let held = authority.merge_edits(&keys[sheet.0 as usize])
+                + steps.map(Planned::merge_writes).sum::<usize>();
+            if writes > MAX_SHARED_COPY_MERGES || held + writes > MAX_SHARED_SHEET_MERGES {
+                return Err(at(
+                    EditFailureCode::LimitExceeded,
+                    format!(
+                        "a copy in a shared workbook makes at most {MAX_SHARED_COPY_MERGES} merge writes, on a sheet with at most {MAX_SHARED_SHEET_MERGES}"
+                    ),
+                ));
+            }
+        }
+        ops.reverse();
+        ops.extend(incoming.into_iter().map(|(start, end)| Op::MergeCells {
+            sheet,
+            range: CellRange::new(CellRef::new(start.0, start.1), CellRef::new(end.0, end.1)),
+        }));
+        if !ops.is_empty()
+            && let Some((code, message)) =
+                self.step_write_refusal(&unmerge, target, allow_protected, None)
+        {
+            return Err(at(code, message));
+        }
+        Ok(ops)
+    }
+
     /// Resolves one step against the current state; `planned` are the steps before it.
     fn plan_step(
         &self,
@@ -2191,6 +2348,7 @@ impl Workbook {
             visits,
             format_sources,
             units,
+            single_copy,
         } = budget;
         let (now_serial, allow_protected) = policy;
         let requested = step.operation.target();
@@ -2201,6 +2359,12 @@ impl Workbook {
         let names = defined.visible_from(Some(resolved.sheet));
         let replaces = matches!(step.operation, EditOperation::ReplaceText { .. });
         let mut claims = Claims::of(&step.operation);
+        if step.guards_source() && !matches!(step.operation, EditOperation::CopyRange { .. }) {
+            return Err(at(
+                EditFailureCode::InvalidStep,
+                SOURCE_GUARD_MISPLACED.to_owned(),
+            ));
+        }
         if let EditOperation::FillRange { source, .. } = &step.operation {
             let source = self.resolve_target(keys, source)?;
             if source.sheet != resolved.sheet {
@@ -2230,7 +2394,7 @@ impl Workbook {
         // large target that holds a handful of cells.
         if !replaces && !layout {
             let mut addressed = resolved.cells();
-            if step.expect.is_some() {
+            if step.expect.as_ref().is_some_and(StepGuard::guards_target) {
                 addressed *= 2;
             }
             *visits = visits.saturating_add(addressed);
@@ -2354,6 +2518,7 @@ impl Workbook {
             ));
         }
         if let Some(guard) = &step.expect
+            && guard.guards_target()
             && !matrix_fits(&guard.cells, resolved)
         {
             return Err(at(
@@ -2399,7 +2564,10 @@ impl Workbook {
         if !replaces
             && !layout
             && claims.fill_source.is_none()
-            && !matches!(step.operation, EditOperation::ApplyFormat { .. })
+            && !matches!(
+                step.operation,
+                EditOperation::ApplyFormat { .. } | EditOperation::CopyRange { .. }
+            )
             && let Some((cell, reason)) = write_lock(sheet, resolved.range)
         {
             return Err(at(
@@ -2444,8 +2612,7 @@ impl Workbook {
         } else {
             None
         };
-        let shift = |source: &str, origin: CellRef, cell: CellRef| {
-            let destination = resolved.range.start;
+        let shift = |source: &str, origin: CellRef, destination: CellRef, cell: CellRef| {
             if cell.row - destination.row >= MAX_ROWS - origin.row
                 || cell.col - destination.col >= MAX_COLS - origin.col
             {
@@ -2464,6 +2631,32 @@ impl Workbook {
                 )
             })
         };
+        let mut format_source = |source: &RangeTarget| {
+            let from = self.resolve_target(keys, source)?;
+            if matches!(step.operation, EditOperation::CopyRange { .. })
+                && (!resolved.rows().is_multiple_of(from.rows())
+                    || !resolved.cols().is_multiple_of(from.cols()))
+            {
+                return Err(at(
+                    EditFailureCode::InvalidStep,
+                    "the target must hold the source a whole number of times".to_owned(),
+                ));
+            }
+            let at_source = |code, message| failure(code, message, Some(source.clone()));
+            *format_sources = format_sources.saturating_add(from.cells());
+            if *format_sources > MAX_CELL_VISITS {
+                return Err(at_source(
+                    EditFailureCode::LimitExceeded,
+                    format!("a batch captures at most {MAX_CELL_VISITS} source cells"),
+                ));
+            }
+            if let Some((EditFailureCode::Unsupported, message)) =
+                self.sheet_write_refusal(from.sheet)
+            {
+                return Err(at_source(EditFailureCode::Unsupported, message));
+            }
+            Ok(from)
+        };
         let mut replace = None;
         let effect = match &step.operation {
             EditOperation::SetCellInputs { inputs, .. }
@@ -2475,7 +2668,7 @@ impl Workbook {
                     let translated = input
                         .strip_prefix('=')
                         .zip(copy_origin)
-                        .map(|(formula, origin)| shift(formula, origin, cell))
+                        .map(|(formula, origin)| shift(formula, origin, resolved.range.start, cell))
                         .transpose()?
                         .map(|formula| format!("={formula}"));
                     let (mut state, format) = edit_cell_state(
@@ -2559,7 +2752,7 @@ impl Workbook {
                 for (cell, source) in resolved.iter().zip(formulas.iter().flatten()) {
                     let current = current_cell_state(&self.model, resolved.sheet, cell);
                     let source = if let Some(origin) = copy_origin {
-                        let source = shift(source, origin, cell)?;
+                        let source = shift(source, origin, resolved.range.start, cell)?;
                         validate_formula(&source, &self.model, resolved.sheet).map_err(
                             |problem| {
                                 at(
@@ -2610,24 +2803,224 @@ impl Workbook {
                 Effect::Style((!claims.style.is_empty()).then(|| patch.clone()))
             }
             EditOperation::ApplyFormat { source, .. } => {
-                let resolved = self.resolve_target(keys, source)?;
+                let resolved = format_source(source)?;
                 let at_source = |code, message| failure(code, message, Some(source.clone()));
-                *format_sources = format_sources.saturating_add(resolved.cells());
-                if *format_sources > MAX_CELL_VISITS {
-                    return Err(at_source(
-                        EditFailureCode::LimitExceeded,
-                        format!("a batch captures at most {MAX_CELL_VISITS} source cells"),
-                    ));
-                }
-                if let Some((EditFailureCode::Unsupported, message)) =
-                    self.sheet_write_refusal(resolved.sheet)
-                {
-                    return Err(at_source(EditFailureCode::Unsupported, message));
-                }
                 let format = self
                     .capture_format(resolved.sheet, resolved.range)
                     .map_err(|error| at_source(EditFailureCode::InvalidStep, error.to_string()))?;
                 Effect::ApplyFormat(Some(format))
+            }
+            EditOperation::CopyRange { source, .. } => {
+                let from = format_source(source)?;
+                let at_source = |code, message| failure(code, message, Some(source.clone()));
+                if let Some(earlier) = planned.iter().find(|earlier| {
+                    earlier.resolved.sheet == from.sheet
+                        && earlier
+                            .claims
+                            .conflicts(&claims, earlier.resolved.range, from.range)
+                }) {
+                    let mut conflict = at_source(
+                        EditFailureCode::OverlappingSteps,
+                        format!(
+                            "step {index} copies cells written by step {}",
+                            earlier.index
+                        ),
+                    );
+                    conflict.conflicting_step_index = Some(earlier.index);
+                    return Err(conflict);
+                }
+                let source_sheet = &self.model.sheets[from.sheet.0 as usize];
+                if *single_copy {
+                    let tiles = resolved.cells() / from.cells();
+                    let mut bytes = 0;
+                    for cell in from.iter().filter_map(|at| source_sheet.cell(at)) {
+                        let text = match (&cell.formula, &cell.value) {
+                            (Some(formula), _) => formula.len(),
+                            (None, CellValue::Text { value }) => value.len(),
+                            _ => 0,
+                        };
+                        bytes += tiles * text as u64;
+                        if bytes > MAX_REQUEST_BYTES as u64 {
+                            return Err(at(
+                                EditFailureCode::LimitExceeded,
+                                format!("a request carries at most {MAX_REQUEST_BYTES} bytes"),
+                            ));
+                        }
+                    }
+                }
+                let expected = step.expect.as_ref();
+                if let Some(rows) = expected.and_then(|guard| guard.source_inputs.as_ref()) {
+                    if !matrix_fits(rows, from) {
+                        return Err(at_source(
+                            EditFailureCode::InvalidStep,
+                            "sourceInputs must have the shape of the source".to_owned(),
+                        ));
+                    }
+                    let source_names = defined.visible_from(Some(from.sheet));
+                    for (cell, input) in from.iter().zip(rows.iter().flatten()) {
+                        let matches = match source_sheet.cell(cell) {
+                            Some(xlsx_model::Cell {
+                                formula: None,
+                                value: CellValue::Number { value },
+                                ..
+                            }) => input
+                                .parse::<f64>()
+                                .is_ok_and(|number| number.to_bits() == value.to_bits()),
+                            _ => {
+                                let (shown, _) = super::shown_input_ref(
+                                    &self.model,
+                                    from.sheet,
+                                    cell,
+                                    source_names,
+                                    None,
+                                );
+                                shown.as_ref() == input
+                            }
+                        };
+                        if !matches {
+                            return Err(at_source(
+                                EditFailureCode::ContentMismatch,
+                                format!("the input of {} has changed", cell.to_a1()),
+                            ));
+                        }
+                    }
+                }
+                for (area, target) in [(from, source), (resolved, requested)] {
+                    let at_area = |code, message| failure(code, message, Some(target.clone()));
+                    if self
+                        .model
+                        .tables
+                        .iter()
+                        .any(|table| table.sheet == area.sheet && table.range.overlaps(&area.range))
+                    {
+                        return Err(at_area(
+                            EditFailureCode::Unsupported,
+                            "a copy cannot overlap an Excel table".to_owned(),
+                        ));
+                    }
+                    if self.model.sheets[area.sheet.0 as usize]
+                        .array_formulas()
+                        .any(|(_, spill)| spill.overlaps(&area.range))
+                    {
+                        return Err(at_area(
+                            EditFailureCode::LockedTarget,
+                            "a copy cannot overlap an array formula".to_owned(),
+                        ));
+                    }
+                }
+                let sheets = (keys, planned);
+                let merges =
+                    self.copy_merges(from, resolved, requested, allow_protected, sheets)?;
+                let mut styles = xlsx_model::workbook::ColumnDefaults::new(source_sheet);
+                let mut destination = xlsx_model::workbook::ColumnDefaults::new(sheet);
+                let check_styles =
+                    self.model.styles.cell_xfs.len() > 1 || self.model.styles.xf_has_extra_xml(0);
+                let mut formatted = false;
+                // A picture in a cell is no part of its value: writing over one always counts.
+                let pictures = self.known_pictures(resolved.sheet);
+                let mut ops = Vec::new();
+                for cell in resolved.iter() {
+                    let origin = tiled_source(
+                        from.range,
+                        cell.row - resolved.range.start.row,
+                        cell.col - resolved.range.start.col,
+                    );
+                    if check_styles && !formatted {
+                        let src = styles.effective_style(origin).unwrap_or(0);
+                        let dst = destination.effective_style(cell).unwrap_or(0);
+                        if src != dst {
+                            let a = self.model.styles.resolved_format(Some(src));
+                            let b = self.model.styles.resolved_format(Some(dst));
+                            formatted = a.font != b.font
+                                || a.fill != b.fill
+                                || a.border != b.border
+                                || a.alignment != b.alignment
+                                || a.number_format != b.number_format;
+                        }
+                    }
+                    let current = current_cell_state(&self.model, resolved.sheet, cell);
+                    let mut state = current_cell_state(&self.model, from.sheet, origin);
+                    if let Some(formula) = state.formula.take() {
+                        state.formula = Some(committed_formula(
+                            shift(&formula, origin, cell, cell)?,
+                            current.formula.as_deref(),
+                            names,
+                        ));
+                        state.value = CellValue::Empty;
+                    }
+                    state.style = super::written_style(
+                        sheet.cell(cell),
+                        || destination.inherited_style(cell),
+                        state.formula.is_none() && state.value == CellValue::Empty,
+                    );
+                    if !*single_copy {
+                        if let Some(formula) = &state.formula {
+                            *units += utf16_units(formula);
+                        } else if let CellValue::Text { value } = &state.value {
+                            *units += utf16_units(value);
+                        }
+                        if *units > MAX_TEXT_UNITS {
+                            return Err(at(
+                                EditFailureCode::LimitExceeded,
+                                format!(
+                                    "a batch carries at most {MAX_TEXT_UNITS} UTF-16 units of text"
+                                ),
+                            ));
+                        }
+                    }
+                    validate_cell_input_state(&state, false)
+                        .map_err(|error| at(EditFailureCode::InvalidStep, error.to_string()))?;
+                    let unmoved = from.sheet == resolved.sheet && origin == cell;
+                    if !cell_states_semantically_equal(&current, &state)
+                        || !unmoved && pictures.contains(&cell)
+                    {
+                        ops.push(Op::SetCell {
+                            sheet: resolved.sheet,
+                            at: cell,
+                            cell: state,
+                        });
+                    }
+                }
+                if formatted {
+                    if !allow_protected {
+                        self.ensure_cells_formattable(resolved.sheet, ProtectedSheets::Refuse)
+                            .map_err(|error| {
+                                at(EditFailureCode::LockedTarget, error.to_string())
+                            })?;
+                    }
+                    let mut format =
+                        self.capture_format(from.sheet, from.range)
+                            .map_err(|error| {
+                                at_source(EditFailureCode::InvalidStep, error.to_string())
+                            })?;
+                    format.kept.resize(
+                        format.formats.len(),
+                        xlsx_ops::KeptFacets {
+                            protection: true,
+                            xf_id: true,
+                            quote_prefix: true,
+                            pivot_button: true,
+                            ..Default::default()
+                        },
+                    );
+                    ops.push(Op::ApplyRangeFormat {
+                        sheet: resolved.sheet,
+                        range: resolved.range,
+                        format,
+                    });
+                }
+                ops.extend(merges);
+                let same = |source: u32, target: u32, size| {
+                    source
+                        .checked_sub(target)
+                        .is_some_and(|offset| (offset as usize).is_multiple_of(size))
+                };
+                let (source, target) = (from.range.start, resolved.range.start);
+                let unmoved = (from.sheet == resolved.sheet
+                    && same(source.row, target.row, from.rows())
+                    && same(source.col, target.col, from.cols()))
+                .then_some(from.range);
+                Effect::CopyRange { ops, unmoved }
             }
             EditOperation::FillRange { .. } => Effect::FillRange(Vec::new()),
             EditOperation::MoveRange { .. } => {
@@ -3187,6 +3580,7 @@ impl Workbook {
         }
         let history_step = request.steps.iter().position(|step| {
             step.operation.is_structure()
+                || matches!(step.operation, EditOperation::CopyRange { .. })
                 || step.operation.is_defined_name()
                 || step.operation.is_conditional_format()
                 || step.operation.is_data_validation()
@@ -3213,6 +3607,11 @@ impl Workbook {
                 "addTable edits must be recorded in history"
             } else if request.steps[index].operation.is_data_validation() {
                 "data-validation edits must be recorded in history"
+            } else if matches!(
+                request.steps[index].operation,
+                EditOperation::CopyRange { .. }
+            ) {
+                "copyRange edits must be recorded in history"
             } else {
                 "conditional-format and defined-name edits must be recorded in history"
             };
@@ -3246,7 +3645,12 @@ impl Workbook {
         let version = self.version();
         let refuse = |failure: EditFailure| Ok(Err(refusal(version.clone(), failure)));
         let keys = self.sheet_keys();
-        let mut budget = EditBudget::default();
+        let single_copy = request.steps.len() == 1
+            && matches!(request.steps[0].operation, EditOperation::CopyRange { .. });
+        let mut budget = EditBudget {
+            single_copy,
+            ..Default::default()
+        };
         let mut steps: Vec<Planned> = Vec::with_capacity(request.steps.len());
         let protection = if allow_protected {
             ProtectedSheets::Allow
@@ -3330,11 +3734,10 @@ impl Workbook {
                     }
                 }
             }
-            if let Effect::FillRange(fill) = &mut planned.effect {
-                let fill = std::mem::take(fill);
-                ops.extend(fill.into_iter().map(|op| (planned.index, op)));
-            }
-            if let Effect::MoveRange { ops: moved, .. } = &mut planned.effect {
+            if let Effect::FillRange(moved)
+            | Effect::CopyRange { ops: moved, .. }
+            | Effect::MoveRange { ops: moved, .. } = &mut planned.effect
+            {
                 ops.extend(
                     std::mem::take(moved)
                         .into_iter()
@@ -3393,6 +3796,7 @@ impl Workbook {
             Ok(Ok(Plan {
                 base_version: version.clone(),
                 source: request.source,
+                history: request.history,
                 changed: vec![StepChanges::default(); steps.len()],
                 keys: keys.clone(),
                 steps,
@@ -3402,17 +3806,22 @@ impl Workbook {
         if ops.is_empty() {
             return unchanged(steps);
         }
-        let baseline = self.authority()?.encode_state_as_update_v1();
-        if baseline.len() > MAX_STAGING_BYTES {
-            return refuse(failure(
-                EditFailureCode::LimitExceeded,
-                format!(
-                    "the workbook is too large to stage a batch: {} bytes",
-                    baseline.len()
-                ),
-                None,
-            ));
-        }
+        let baseline = if single_copy {
+            None
+        } else {
+            let baseline = self.authority()?.encode_state_as_update_v1();
+            if baseline.len() > MAX_STAGING_BYTES {
+                return refuse(failure(
+                    EditFailureCode::LimitExceeded,
+                    format!(
+                        "the workbook is too large to stage a batch: {} bytes",
+                        baseline.len()
+                    ),
+                    None,
+                ));
+            }
+            Some(baseline)
+        };
         let mut preview = self.model.clone();
         let mut changed = vec![StepChanges::default(); steps.len()];
         let mut pending = Vec::with_capacity(ops.len());
@@ -3420,7 +3829,9 @@ impl Workbook {
         for (step, mut op) in ops {
             let planned = &steps[step as usize];
             let change = &mut changed[step as usize];
-            let layout = planned.claims.layout.is_some() || name_table_operation(&op);
+            let layout = planned.claims.layout.is_some()
+                || name_table_operation(&op)
+                || matches!(op, Op::MergeCells { .. } | Op::UnmergeCells { .. });
             let moving = matches!(planned.effect, Effect::MoveRange { .. });
             let formats = preview.styles.cell_xfs.len();
             let staged = (|| -> Result<_> {
@@ -3430,7 +3841,7 @@ impl Workbook {
                         preview.sheets.len(),
                     )?;
                 }
-                if !layout {
+                if !layout || matches!(planned.effect, Effect::CopyRange { .. }) {
                     validate_op(&preview, &op)?;
                 }
                 let (origins, axes) = (&self.preserved.origins, &self.preserved.axes);
@@ -3504,7 +3915,10 @@ impl Workbook {
             if inverse.is_empty()
                 && matches!(
                     planned.effect,
-                    Effect::ApplyFormat(_) | Effect::FillRange(_) | Effect::MoveRange { .. }
+                    Effect::ApplyFormat(_)
+                        | Effect::FillRange(_)
+                        | Effect::CopyRange { .. }
+                        | Effect::MoveRange { .. }
                 )
             {
                 continue;
@@ -3604,7 +4018,7 @@ impl Workbook {
             StagedApply::new(preview, inverse),
             SyncOrigin::User,
             history,
-            Some(&baseline),
+            baseline.as_deref(),
         ) {
             Ok(prepared) => prepared,
             Err(error @ Error::CollaborationDataTooLarge { .. }) => {
@@ -3665,15 +4079,16 @@ impl Workbook {
             }
             return Err(error.into());
         }
-        if !self
-            .authority()?
-            .rehearse_local_update(
-                &baseline,
-                prepared.update().ok_or_else(|| {
-                    Error::CollaborativeState("a staged edit batch has no update".to_owned())
-                })?,
-            )
-            .map_err(authority_error)?
+        if let Some(baseline) = &baseline
+            && !self
+                .authority()?
+                .rehearse_local_update(
+                    baseline,
+                    prepared.update().ok_or_else(|| {
+                        Error::CollaborativeState("a staged edit batch has no update".to_owned())
+                    })?,
+                )
+                .map_err(authority_error)?
         {
             return Err(Error::CollaborativeState(
                 "a staged edit batch does not integrate into this replica".to_owned(),
@@ -3682,6 +4097,7 @@ impl Workbook {
         Ok(Ok(Plan {
             base_version: version,
             source: request.source,
+            history: request.history,
             keys,
             changed,
             steps,
@@ -3777,7 +4193,10 @@ impl Workbook {
                 Effect::MoveRange { destination, .. } => destination,
                 _ => step.resolved.range,
             };
-            let kept = step.claims.fill_source;
+            let kept = match step.effect {
+                Effect::CopyRange { unmoved, .. } => unmoved,
+                _ => step.claims.fill_source,
+            };
             self.end_overwritten_pictures(step.resolved.sheet, range, kept, undoable);
         }
     }
@@ -3797,12 +4216,100 @@ impl Workbook {
         {
             return self.apply_structure(request, step, allow_protected);
         }
+        let plan = match self.plan(request, allow_protected)? {
+            Ok(plan) => plan,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let options = CalculationOptions {
+            now_serial: request.calculation.now_serial,
+        };
+        self.apply_edit_plan(plan, options)
+    }
+
+    fn apply_edit_plan(
+        &mut self,
+        mut plan: Plan,
+        options: CalculationOptions,
+    ) -> Result<EditOutcome> {
+        let Some((copy, unevaluated)) = self.calculate_copy(&mut plan, options)? else {
+            return self.commit_edit_plan(plan, options, None);
+        };
+        let outcome = self.commit_edit_plan(plan, options, Some(copy));
+        if !matches!(outcome, Ok(Ok(_)))
+            && let Some(unevaluated) = unevaluated
+        {
+            self.graph = Some(self.copy_cell_graph(Some(&unevaluated)));
+            self.mark_graph_current();
+        }
+        outcome
+    }
+
+    /// Recalculates a batch of one copy on the workbook's own graph, as typed cells are. Also
+    /// gives what the graph taken for it knew of unevaluated cells. `None` leaves the batch to
+    /// [`Workbook::recalculate_planned_edits`].
+    fn calculate_copy(
+        &mut self,
+        plan: &mut Plan,
+        options: CalculationOptions,
+    ) -> Result<Option<(CopyCalculation, Option<DepGraph>)>> {
+        let ([step], Some(prepared)) = (plan.steps.as_slice(), &mut plan.staged) else {
+            return Ok(None);
+        };
+        if !matches!(step.effect, Effect::CopyRange { .. })
+            || self.needs_cell_alternate_preview(
+                std::iter::once(step.resolved.sheet),
+                prepared.model.styles != self.model.styles,
+            )?
+        {
+            return Ok(None);
+        }
+        let touched = prepared
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::SetCell { sheet, at, cell } => Some((*sheet, *at, cell.formula.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let unevaluated = self.graph.as_ref().map(|graph| {
+            let kept = DepGraph::build(&Default::default());
+            kept.adopt_unevaluated(graph);
+            kept
+        });
+        self.ensure_graph();
+        let keeps_graph = self.keeps_graph_current(&touched);
+        let mut graph = self.graph.take().expect("graph initialized");
+        let result = super::recalculate_changed_cell_inputs(
+            &mut prepared.model,
+            &mut graph,
+            &touched,
+            &edit_seeds(&plan.steps, &plan.changed),
+            options,
+            self.rand_seed,
+        );
+        let calculation = CopyCalculation {
+            recalculated: (graph, result),
+            keeps_graph,
+        };
+        Ok(Some((calculation, unevaluated)))
+    }
+
+    fn commit_edit_plan(
+        &mut self,
+        plan: Plan,
+        options: CalculationOptions,
+        copy: Option<CopyCalculation>,
+    ) -> Result<EditOutcome> {
+        let is_copy = copy.is_some();
+        let undoable = plan.history == EditHistory::Separate;
+        let keeps_graph = copy.as_ref().is_none_or(|copy| copy.keeps_graph);
+        let calculated = copy.map(|copy| copy.recalculated);
         let StagedEdits {
             application,
             steps,
             outcome,
             ..
-        } = match self.stage_edits(request, allow_protected)? {
+        } = match self.stage_plan(plan, options.now_serial, calculated)? {
             Ok(staged) => staged,
             Err(refusal) => return Ok(Err(refusal)),
         };
@@ -3820,7 +4327,12 @@ impl Workbook {
                 ),
             )));
         }
-        let update = match self.commit_prepared(prepared) {
+        let committed = if is_copy {
+            self.commit_prepared_cell_inputs(prepared)
+        } else {
+            self.commit_prepared(prepared)
+        };
+        let update = match committed {
             Ok(update) => update,
             Err(error @ Error::Spreadsheet(xlsx_parse::ParseError::UnsupportedEdit(_))) => {
                 return Ok(Err(refusal(
@@ -3830,10 +4342,7 @@ impl Workbook {
             }
             Err(error) => return Err(error),
         };
-        self.end_pictures_under(&steps, request.history == EditHistory::Separate);
-        let options = CalculationOptions {
-            now_serial: request.calculation.now_serial,
-        };
+        self.end_pictures_under(&steps, undoable);
         match (recalculated, moved_answers) {
             (Some((graph, result)), Some(_)) => {
                 self.adopt_calculated_preview(graph, &result, options);
@@ -3847,7 +4356,9 @@ impl Workbook {
             (Some((graph, result)), None) => {
                 self.dirty_geometry_cells(&result.changed);
                 self.graph = Some(graph);
-                self.mark_graph_current();
+                if keeps_graph {
+                    self.mark_graph_current();
+                }
                 self.last_calculation = calculation_result(&result);
                 self.calculated_now = options.now_serial;
             }
@@ -3867,6 +4378,16 @@ impl Workbook {
             Ok(plan) => plan,
             Err(refusal) => return Ok(Err(refusal)),
         };
+        self.stage_plan(plan, request.calculation.now_serial, None)
+    }
+
+    /// `calculated` is the outcome of a plan already recalculated.
+    fn stage_plan(
+        &self,
+        plan: Plan,
+        now_serial: Option<f64>,
+        calculated: Option<(DepGraph, RecalcResult)>,
+    ) -> Result<std::result::Result<StagedEdits, EditRefusal>> {
         let Plan {
             base_version,
             source,
@@ -3874,6 +4395,7 @@ impl Workbook {
             steps,
             changed,
             staged,
+            ..
         } = plan;
         let receipts = steps
             .iter()
@@ -3882,11 +4404,15 @@ impl Workbook {
                 step_index: planned.index,
                 changed: change.any(),
                 target: planned.target.clone(),
-                changed_cells: change
-                    .cells
-                    .iter()
-                    .map(|&(sheet, row, col)| cell_target(&keys, sheet, CellRef::new(row, col)))
-                    .collect(),
+                changed_cells: if matches!(planned.effect, Effect::CopyRange { .. }) {
+                    Vec::new()
+                } else {
+                    change
+                        .cells
+                        .iter()
+                        .map(|&(sheet, row, col)| cell_target(&keys, sheet, CellRef::new(row, col)))
+                        .collect()
+                },
                 replace: planned.replace.clone(),
             })
             .collect();
@@ -3908,19 +4434,21 @@ impl Workbook {
             }));
         };
         let seeds = edit_seeds(&steps, &changed);
-        let recalculated = self.recalculate_planned_edits(
-            &mut prepared,
-            &seeds,
-            request.calculation.now_serial,
-            needs_full_edit_recalculation(&steps, &changed),
-            move_answers(&steps),
-        );
+        let recalculated = calculated.or_else(|| {
+            self.recalculate_planned_edits(
+                &mut prepared,
+                &seeds,
+                now_serial,
+                needs_full_edit_recalculation(&steps, &changed),
+                move_answers(&steps),
+            )
+        });
         let changed_sheets = steps
             .iter()
             .zip(&changed)
             .filter(|(planned, change)| {
                 change.any()
-                    && (!change.layout || planned.claims.layout.is_some())
+                    && (!change.layout || planned.claims.layout.is_some() || planned.claims.content)
                     && !matches!(planned.effect, Effect::MoveRange { .. })
             })
             .map(|(planned, _)| planned.resolved.sheet)
@@ -4708,6 +5236,75 @@ mod tests {
             workbook.model.value(sheet, b1),
             CellValue::Number { value: 2.0 }
         );
+    }
+
+    #[test]
+    fn a_stale_copy_leaves_later_calculations_as_they_were() {
+        let options = CalculationOptions::default();
+        let sheet = SheetId(0);
+        let run = |stale: bool| {
+            let mut data = Sheet::new("Data");
+            for (col, (value, formula)) in [
+                (1.0, None),
+                (2.0, Some("A1*2")),
+                (42.0, Some("TYPO(1)")),
+                (7.0, Some("3+4")),
+                (43.0, Some("C1+A1")),
+                (2.0, Some("IFERROR(TYPO(1),B1)")),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cell = xlsx_model::Cell {
+                    value: CellValue::Number { value },
+                    formula: formula.map(str::to_owned),
+                    ..Default::default()
+                };
+                data.set_cell(CellRef::new(0, col as u32), cell);
+            }
+            let mut model = xlsx_model::Workbook::default();
+            model.sheets.push(data);
+            let mut workbook = Workbook::from_model(model).unwrap();
+            workbook.recalculate_all(options);
+            let edit = |workbook: &mut Workbook, col: u32, input: &str| {
+                workbook
+                    .edit_cell(sheet, CellRef::new(0, col), input, options)
+                    .unwrap();
+            };
+            edit(&mut workbook, 6, "=IFERROR(TYPO(1),A1)");
+            workbook.recalculate_all(options);
+            let request = serde_json::from_value(json!({
+                "expectVersion": workbook.version(),
+                "steps": [{
+                    "op": "copyRange",
+                    "source": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "D1"}},
+                    "target": {"sheetId": "sheet:0", "range": {"kind": "a1", "a1": "B1:C1"}},
+                }],
+            }))
+            .unwrap();
+            let plan = workbook.plan(&request, false).unwrap().unwrap();
+            edit(&mut workbook, 0, "2");
+            let counts = workbook.graph_reuse_counts();
+            if stale {
+                let refusal = workbook
+                    .apply_edit_plan(plan, options)
+                    .unwrap()
+                    .unwrap_err();
+                assert_eq!(refusal.failure.code, EditFailureCode::StaleVersion);
+                assert!(workbook.graph_current());
+            }
+            edit(&mut workbook, 0, "3");
+            workbook.recalculate_all(options);
+            assert_eq!(workbook.graph_reuse_counts(), (counts.0 + 1, counts.1));
+            (0..7)
+                .map(|col| workbook.model.value(sheet, CellRef::new(0, col)))
+                .collect::<Vec<_>>()
+        };
+        // a stored value that rests on an unknown function stays; a typed one follows its inputs
+        let expected =
+            [3.0, 6.0, 42.0, 7.0, 43.0, 2.0, 3.0].map(|value| CellValue::Number { value });
+        assert_eq!(run(false), expected);
+        assert_eq!(run(true), expected);
     }
 
     #[test]

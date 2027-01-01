@@ -2,6 +2,8 @@ import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/p
 import type { AwarenessCursor } from '../collaboration/types';
 import { DEFAULT_MAX_FRAME_BYTES, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../collaboration/validation';
 import { SessionFailure } from '../../../../shared/office-session/types';
+import { localNowSerial } from './calculationClock';
+import { pasteInput, pastesMergedCell, prepareRangePaste } from '../../../../shared/office-session/xlsxClipboard';
 import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
@@ -29,7 +31,7 @@ function editSheetId(step: XlsxEditStep | undefined): string | undefined {
 }
 
 function hasRangeSource(step: XlsxEditStep | undefined): step is Extract<XlsxEditStep, { source: XlsxRangeTarget }> {
-  return step?.op === 'applyFormat' || step?.op === 'fillRange' || step?.op === 'moveRange';
+  return step?.op === 'applyFormat' || step?.op === 'fillRange' || step?.op === 'moveRange' || step?.op === 'copyRange';
 }
 
 function editSource(step: XlsxEditStep | undefined) {
@@ -877,6 +879,54 @@ export function translateStructureEditResult(result: XlsxEditResult, beforeSheet
 function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, command: WorkbookCommand,
   applyPipe?: (payload: PipeCommandPayload<AwarenessCursor>) => void): CommandStatus {
   validateWorkbookCommandPayload(command, state.pipeFrameBytes);
+  if (command.kind !== 'applyEdits' || !command.payload.fallbackInputs) {
+    return applyValidatedIntent(handle, state, command, applyPipe);
+  }
+  const { args: [request], fallbackInputs: inputs, fallbackKept, selection, calculation } = command.payload;
+  const [step] = request.steps;
+  if (step.op !== 'copyRange' || step.source.range.kind !== 'rowCol' ||
+    step.target.range.kind !== 'rowCol') throw new WorkbookCommandRefusal('invalid-command');
+  const expectVersion = handle.version();
+  const paste = prepareRangePaste(state, handle, state.sheetIds, step, inputs, request.expectVersion, expectVersion);
+  const nowSerial = calculation?.nowSerial ?? state.calculation?.nowSerial ?? localNowSerial(Date.now());
+  for (const attempt of paste.steps) {
+    try {
+      const status = applyValidatedIntent(handle, state, { ...command, payload: {
+        ...command.payload, args: [{ ...request, expectVersion, steps: [attempt], calculation: { nowSerial } }],
+      } });
+      if (status.status !== 'refused') {
+        paste.committed(handle.version());
+        return status;
+      }
+    } catch (error) {
+      if (!(error instanceof WorkbookCommandRefusal) || handle.version() !== expectVersion) throw error;
+    }
+  }
+  const { start } = step.target.range;
+  const end = pastesMergedCell(step, inputs) ? start : step.target.range.end;
+  const origin = step.source.range.start;
+  const kept = new Set(fallbackKept?.map(({ row, col }) => `${row}:${col}`));
+  const edits = [];
+  for (let row = start.row; row <= end.row; row++) {
+    const dr = (row - start.row) % inputs.length;
+    const line = inputs[dr];
+    for (let col = start.col; col <= end.col; col++) {
+      const dc = (col - start.col) % line.length;
+      const input = line[dc];
+      if (kept.size && kept.has(`${row}:${col}`)) continue;
+      edits.push(input.startsWith('=')
+        ? { row, col, input, copyFrom: { row: origin.row + dr, col: origin.col + dc } }
+        : { row, col, input: pasteInput(input) });
+    }
+  }
+  return applyIntent(handle, state, { ...command, kind: 'editCells', payload: {
+    args: [resolveCommandTarget(handle, step.target, state.sheetIds).sheet, edits],
+    target: step.target, selection, calculation,
+  } });
+}
+
+function applyValidatedIntent(handle: WorkbookHandle, state: WorkbookCommandState, command: WorkbookCommand,
+  applyPipe?: (payload: PipeCommandPayload<AwarenessCursor>) => void): CommandStatus {
   if (command.frame && command.frame.sheet >= handle.sheetCount()) throw new WorkbookCommandRefusal('missing-target');
   if (isWorkbookCalculationContextCommand(command.kind) && 'context' in command.payload) {
     const payload = command.payload;
@@ -1059,9 +1109,12 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     } else if (op.method === 'applyEdits') {
       const batch = result as ReturnType<WorkbookHandle['applyEdits']>;
       const { steps } = op.args[0];
+      if (Array.prototype.some.call(steps, (step: XlsxEditStep) => step.op === 'copyRange')) {
+        state.mergesDirty = true;
+      }
       if (layoutBatch && batch.ok) {
         const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0 &&
-          !isRuleOrNameEdit(steps[receipt.stepIndex]));
+          steps[receipt.stepIndex].op !== 'copyRange' && !isRuleOrNameEdit(steps[receipt.stepIndex]));
         if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
       }
       if (Array.prototype.some.call(steps, (step: XlsxEditStep) =>

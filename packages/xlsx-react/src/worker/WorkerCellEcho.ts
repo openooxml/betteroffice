@@ -1,6 +1,6 @@
 import {
   cellRect, paintDisplayList, rangeRect, type CellInputEdit, type DisplayList, type DrawCmd, type PictureSource,
-  type Rect, type TextCmd,
+  type CellPoint, type Rect, type TextCmd,
 } from '@betteroffice/xlsx';
 import type { WorkbookAck } from '@betteroffice/xlsx/worker';
 import type { PeerlessWorkerPaintSource as WorkerPaintSource, WorkerPaintResult } from './PeerlessWorkerPaintSource';
@@ -185,16 +185,25 @@ export class WorkerCellEcho {
   }
 
   clear(seq: number, range: WorkerCellEchoRange): void {
+    this.pasteRange(seq, range, [['']]);
+  }
+
+  /** Shows `inputs`, repeated over `range` but for the cells the paste keeps. */
+  pasteRange(seq: number, range: WorkerCellEchoRange, inputs: string[][], kept: readonly CellPoint[] = []): void {
     const grid = this.frame?.geometry;
     if (!grid || !this.frame || range.sheet !== this.frame.request.sheet) return;
     const { rowOffsets, colOffsets, rowIndices, colIndices, startRow, startCol } = grid;
+    const keeps = new Set(kept.map(({ row, col }) => `${row}:${col}`));
     function* cells(): Iterable<WorkerCellEchoCell> {
       for (let r = 0; r < rowOffsets.length - 1; r++) {
         const row = rowIndices?.[r] ?? startRow + r;
         if (row < range.top || row > range.bottom) continue;
         for (let c = 0; c < colOffsets.length - 1; c++) {
           const col = colIndices?.[c] ?? startCol + c;
-          if (col >= range.left && col <= range.right) yield { sheet: range.sheet, row, col, text: '' };
+          if (col < range.left || col > range.right || keeps.size && keeps.has(`${row}:${col}`)) continue;
+          const line = inputs[(row - range.top) % inputs.length];
+          const input = line[(col - range.left) % line.length];
+          yield { sheet: range.sheet, row, col, text: input.replace(/^'/, '') };
         }
       }
     }
