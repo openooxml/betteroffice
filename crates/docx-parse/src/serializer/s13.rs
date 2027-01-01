@@ -2140,7 +2140,7 @@ fn patched_paragraphs(
                     )
                 })
         };
-        let own = &source[span(patch.ordinal)?];
+        let own = span(patch.ordinal)?;
         let span = span(patch.front.unwrap_or(patch.ordinal))?;
         let mut patch_context = scopes.context(&part.part, span.start);
         patch_context.package_depth = context.package_depth;
@@ -2158,7 +2158,16 @@ fn patched_paragraphs(
         };
         match result {
             Ok(xml) if patch.front.is_some() => {
-                match super::section_patch::with_section_end(&xml, own) {
+                let around = scopes.context(&part.part, own.start).namespaces;
+                let line = super::section_patch::Line {
+                    xml: &xml,
+                    around: &patch_context.namespaces,
+                };
+                let own = super::section_patch::Line {
+                    xml: &source[own],
+                    around: &around,
+                };
+                match super::section_patch::with_section_end(&line, &own) {
                     Some(xml) => {
                         patched.insert(patch.ordinal, xml);
                     }
@@ -2166,7 +2175,7 @@ fn patched_paragraphs(
                         context,
                         &part.part,
                         patch.ordinal,
-                        "section: its end cannot be put into the joined line",
+                        "ambiguous: the section's end cannot be put into the joined line",
                     )?,
                 }
             }
@@ -2209,13 +2218,13 @@ fn count_replace(
 ) -> Result<(), ParseError> {
     let (kind, rest) = detail.split_once(':').unwrap_or_default();
     let reason = match kind {
-        "restyle" | "field" | "tc" | "drawing" | "sdt" | "math" | "hyperlink" | "marker"
-        | "ambiguous" => kind.to_owned(),
+        kind if super::paragraph_patch::REASONS.contains(&kind) => kind.to_owned(),
         "key" | "table" if !rest.is_empty() => {
             let name = rest.split([':', ' ']).next().unwrap_or_default();
             format!("{kind}:{name}")
         }
-        _ => {
+        // A test shall hear of it. A document is saved for any reason.
+        _ if cfg!(debug_assertions) => {
             return Err(paragraph_patch_save_error(
                 part,
                 Some(ordinal),
@@ -2223,6 +2232,7 @@ fn count_replace(
                 "replacement reason has no supported kind prefix",
             ));
         }
+        _ => "ambiguous".to_owned(),
     };
     context.count_paragraph_replace(&reason);
     Ok(())

@@ -87,7 +87,7 @@ pub use s13::{
 pub use sdt::{serialize_block_content, serialize_block_sdt};
 pub use section::serialize_section_properties;
 #[doc(hidden)]
-pub use section_patch::holds_content;
+pub use section_patch::{holds_content, holds_part_of_a_field};
 #[doc(hidden)]
 pub use splice::{holds_break, holds_counted_marks};
 pub use table::{

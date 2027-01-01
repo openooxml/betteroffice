@@ -2514,6 +2514,7 @@ impl EditingDoc {
             .ok_or(OpError::InvalidRange { start, end })?;
         if len > 0 {
             self.mark_provenance_range(&txn, &story, start, end - 1);
+            self.mark_deleted_whole(&txn, &story, start, end);
             story.remove_range(&mut txn, start, len);
         }
         Ok(())

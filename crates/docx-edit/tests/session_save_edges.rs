@@ -5,8 +5,9 @@ use docx_edit::projection::ProjectionFamily;
 use docx_edit::save::session::{SessionSaveError, SessionSaveOptions, Unsupported};
 use docx_edit::session::{EditSessionCore, Host};
 use docx_edit::{
-    EditCtx, EditingDoc, FormatPolicy, ListKind, ParaAttrDelta, ParaSelector, Position, RawOp,
-    SimpleFormat, StoryRange, TabStop, seed_from_docx,
+    EditCtx, EditHistory, EditOperation, EditRequest, EditSource, EditStep, EditingDoc,
+    FormatPolicy, ListKind, ParaAttrDelta, ParaSelector, Position, RawOp, SimpleFormat, StoryRange,
+    TabStop, UndoSession, seed_from_docx,
 };
 use docx_parse::{S13SourceParagraph, S13SourceParagraphs};
 use serde_json::Value;
@@ -726,6 +727,68 @@ fn delete_paragraph_keeps_section_break() {
         doc.save_docx(),
         Err(SessionSaveError::Unsupported(Unsupported::Sections))
     ));
+}
+
+/// A program deletes a line in front of the one that ends a section: that one stays as the file has
+/// it, whatever the other held.
+#[test]
+fn deleting_the_line_in_front_of_a_section_end_leaves_that_line() {
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let begin = format!(
+        r#"{}<w:r><w:instrText xml:space="preserve"> TOC </w:instrText></w:r>{}"#,
+        mark("begin"),
+        mark("separate"),
+    );
+    let whole = format!("{begin}{}{}", run("7"), mark("end"));
+    for line in [
+        String::new(),
+        "<w:r><w:rPr/></w:r>".to_owned(),
+        r#"<w:bookmarkStart w:id="1" w:name="b"/><w:bookmarkEnd w:id="1"/>"#.to_owned(),
+        "<w:proofErr w:type=\"spellStart\"/><w:proofErr w:type=\"spellEnd\"/>".to_owned(),
+        r#"<w14:conflictIns w:id="5"><w:r><w:t>Hidden</w:t></w:r></w14:conflictIns>"#.to_owned(),
+        run("Words"),
+        format!("{}{whole}", run("Words")),
+    ] {
+        for typed in [false, true] {
+            let first = paragraph("10000001", &run("First"));
+            let gone = paragraph("10000002", &line);
+            let end = r#"<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>"#;
+            let last = paragraph("10000003", &format!("{end}{}", run("End")));
+            let rest = paragraph("10000004", &run("Rest"));
+            let body = format!("{first}{gone}{last}{rest}<w:sectPr/>");
+            let source = package(&body, false, &[]);
+            let doc = open(&source);
+            let request = EditRequest {
+                expect_version: doc.version(),
+                source: EditSource::Agent,
+                history: EditHistory::None,
+                steps: vec![EditStep::new(EditOperation::DeleteParagraphs {
+                    story: "body".into(),
+                    first_para_id: "10000002".into(),
+                    last_para_id: "10000002".into(),
+                })],
+            };
+            doc.apply_edits(&request, &UndoSession::new())
+                .unwrap()
+                .unwrap();
+            if typed {
+                let at = Position::new("body", 6);
+                doc.insert_text(&EditCtx::local("", ""), at, "The ", FormatPolicy::Inherit)
+                    .unwrap();
+            }
+            let saved = doc
+                .save_docx()
+                .unwrap_or_else(|error| panic!("{line}: {error:?}"));
+            let expected = document_xml(&source).replace(&gone, "");
+            let expected = if typed {
+                expected.replace("End", "The End")
+            } else {
+                expected
+            };
+            let plain = |xml: String| xml.replace(r#" xml:space="preserve""#, "");
+            assert_eq!(plain(document_xml(&saved.bytes)), plain(expected), "{line}");
+        }
+    }
 }
 
 #[test]

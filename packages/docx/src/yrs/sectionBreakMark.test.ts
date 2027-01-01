@@ -370,6 +370,10 @@ for (const [name, [front, ahead]] of Object.entries(FRONTS)) for (const second o
         else {
           expect(saved.split('</w:p>').filter(text => !xml.includes(text))).toHaveLength(1);
           expect(saved).toContain(end);
+          const joinedLine = saved.split('</w:p>').find(text => text.includes(end))!;
+          expect([...joinedLine.matchAll(/<w:t(?: [^>]*)?>([^<]*)</g)].map(([, value]) => value).join('')).toBe(
+            `${typed ? 'x' : ''}${[...front.matchAll(/<w:t>([^<]*)</g)].map(([, value]) => value).join('')}${second}`);
+          if (front.includes('fldData')) expect(joinedLine).toContain('PEVuZE5vdGU+');
           if (front === SET) expect(saved).toContain('<w:rtl w:val="0"/><w:rFonts w:ascii="Lato" w:eastAsiaTheme="minorHAnsi"/>');
         }
       } finally { session.destroy(); }
@@ -397,6 +401,7 @@ for (const [name, closing] of Object.entries(CLOSINGS)) for (const front of [mar
       expect(line[0]).toContain(section(1300, 'rId7', 3));
       expect(line[0]!.split('w:fldCharType="end"')).toHaveLength(line[0]!.split('w:fldCharType="begin"').length + 1);
       expect(line[0]!.split('<w:bookmark')).toHaveLength(closing.split('<w:bookmark').length);
+      if (front === mark('end')) expect(line[0]!.indexOf('w:fldCharType="end"')).toBeLessThan(line[0]!.indexOf('>Second<'));
     } finally { session.destroy(); }
   }, 30_000);
 }
@@ -422,3 +427,81 @@ for (const [name, front, typed] of [
     expect(line[0]).toContain(typed ? '<a:srcRect l="10000" t="2000"/>' : front);
   } finally { session.destroy(); }
 }, 30_000);
+
+const text = (value: string) => `<w:r><w:t>${value}</w:t></w:r>`;
+const HIDDEN = '<w14:conflictIns w:id="5" w:author="Ada"><w:r><w:t>Kept</w:t></w:r></w14:conflictIns>';
+/** What stands in a line that goes, in front of a section's last line, and what comes before it. */
+const GOING = {
+  'an empty run': ['<w:r><w:rPr/></w:r>', ''],
+  words: [SET, ''],
+  'words and a field': [`${SET}${mark('begin')}<w:r><w:instrText> PAGE </w:instrText></w:r>${mark('separate')}${text('7')}${mark('end')}`, ''],
+  'words and the end of a table of contents': [text('Three') + mark('end'), ENTRY],
+  'the end of a table of contents': [mark('end'), ENTRY],
+  'words in an element the editor does not show': [HIDDEN, ''],
+} as const;
+const size = (session: YrsSession, paraId: string) => session.paragraphSpans('body').find(span => span.paraId === paraId)!.length;
+const GOES: Record<string, Edit> = {
+  'joined with the line in front of it': s => { s.mergeParagraphs('body', '10000007'); },
+  'deleted up to its end from the end of the line in front of it': s => {
+    s.deleteRange({ story: 'body', start: at(size(s, '10000007'), '10000007'), end: at(size(s, '10000005'), '10000005') });
+  },
+  'deleted as a whole': s => {
+    expect(s.applyEdits({ expectVersion: s.version(), steps: [{ op: 'deleteParagraphs', story: 'body', firstParaId: '10000005', lastParaId: '10000005' }] }).ok).toBe(true);
+  },
+};
+const inner = (xml: string) => [...xml.matchAll(/<w:p(?: [^>]*)?>(?:(?!<w:p[ >])[\s\S])*?<\/w:p>/g)].map(([line]) => line);
+
+for (const [name, [going, ahead]] of Object.entries(GOING)) for (const [act, go] of Object.entries(GOES)) for (const typed of [false, true]) for (const one of [true, false]) {
+  (one ? test : shared)(`a line with ${name} ${act} leaves the last line of the section behind it${typed ? ', but for a letter typed there' : ''}, ${one ? 'alone' : 'with others'}`, async () => {
+    const held = `${SET.replace('Front', 'Second')}${HIDDEN.replace('Kept', 'Own')}`;
+    const opened = await JSZip.loadAsync(await source(`${ahead}${line(7, 'Two')}<w:p w14:paraId="10000005">${going}</w:p>`));
+    const xml = (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), held);
+    opened.file('word/document.xml', xml);
+    const closing = inner(xml).find(line => line.includes('10000002'))!;
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      go(session);
+      if (typed) session.insertText(at(6), 'x');
+      const saved = inner(await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string'));
+      expect(saved).toContain(typed ? closing.replace('Second<', 'Secondx<') : closing);
+      expect(saved).toHaveLength(inner(xml).length - 1);
+    } finally { session.destroy(); }
+  }, 30_000);
+}
+
+const W14 = ' xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+const R_NAME = ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+for (const [name, root, front, last] of [
+  ['the last line names', W14, '', W14],
+  ['the line in front names', W14, W14, ''],
+  ['both lines name', W14, W14, W14],
+  ['only the last line names, for the header of the section', R_NAME, '', R_NAME],
+] as const) for (const typed of [false, true]) for (const one of [true, false]) {
+  (one ? test : shared)(`lines joined at a section's end keep it where ${name} a namespace${typed ? ', with a letter typed' : ''}, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source());
+    let xml = (await opened.file('word/document.xml')!.async('string')).replaceAll(/ w14:paraId="\w+"/g, '').replace('<w:smartTag w:uri="urn:x" w:element="place"/>', '');
+    const header = /<w:headerReference[^>]*\/>/.exec(xml)![0];
+    xml = xml.replace(root, '').replace(`<w:p>${text('First')}`, `<w:p${front}>${SET.replace('Front', 'First')}`).replace('<w:p><w:pPr><w:sectPr>', `<w:p${last}><w:pPr><w:sectPr>`);
+    if (root === R_NAME) xml = xml.slice(0, xml.lastIndexOf(header.slice(0, 20))) + xml.slice(xml.lastIndexOf('<w:type w:val="nextPage"/>'));
+    opened.file('word/document.xml', xml);
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      const [first] = session.paragraphs('body');
+      session.mergeParagraphs('body', first!.paraId);
+      if (typed) session.insertText({ story: 'body', paraId: session.paragraphs('body')[0]!.paraId, offset: 0 }, 'x');
+      const bytes = (await saveYrsDocx(session)).bytes;
+      const [joined, ...others] = inner(await (await JSZip.loadAsync(bytes)).file('word/document.xml')!.async('string'));
+      expect(joined!.replaceAll(/<[^>]*>/g, '')).toBe(`${typed ? 'x' : ''}FirstSecond`);
+      for (const part of ['w:left="1300"', '<w:rtl w:val="0"/>', header]) expect(joined).toContain(part);
+      if (root === R_NAME) expect(joined).toContain(R_NAME);
+      expect(others).toHaveLength(2);
+      const again = await createYrsSession();
+      try {
+        again.openDocx(bytes, true);
+        expect(again.listSections()).toHaveLength(2);
+      } finally { again.destroy(); }
+    } finally { session.destroy(); }
+  }, 30_000);
+}

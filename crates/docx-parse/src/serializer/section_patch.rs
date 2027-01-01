@@ -213,38 +213,144 @@ fn property(tags: &[Tag<'_>], properties: usize, name: &str) -> Option<(usize, u
     None
 }
 
-/// Where the properties of the paragraph that `tags` read stand, if it has any. `None` where either
-/// declares a namespace of its own.
+/// Where the properties of the paragraph that `tags` read stand, if it has any.
 fn properties(tags: &[Tag<'_>]) -> Option<Option<usize>> {
-    let plain = |tag: &Tag<'_>| !(tag.attributes.iter()).any(|(name, _)| name.starts_with("xmlns"));
     let line = tags.first().filter(|line| line.name == "w:p")?;
     let held = tags
         .get(1)
         .filter(|tag| !tag.end && tag.name == "w:pPr" && !line.empty);
-    (plain(line) && held.is_none_or(plain)).then_some(held.map(|_| 1))
+    Some(held.map(|_| 1))
 }
 
-/// Whether the paragraph `xml` holds anything besides its properties.
+/// Whether the paragraph `xml` holds anything besides its properties that is not told where the
+/// document shows nothing. Empty runs, bookmarks and the marks of a spelling check are no such thing.
 pub fn holds_content(xml: &str) -> bool {
     let Some(tags) = tags(xml).filter(|tags| !tags.is_empty()) else {
         return true;
     };
     let held = tags.get(1).filter(|tag| !tag.end && tag.name == "w:pPr");
-    let last = if held.is_some() {
+    let properties = if held.is_some() {
         closing(&tags, 1)
     } else {
         Some(0)
     };
-    last.is_none_or(|last| tags.get(last + 1).is_some_and(|tag| !tag.end))
+    let Some(mut at) = properties.map(|last| last + 1) else {
+        return true;
+    };
+    while let Some(tag) = tags.get(at) {
+        let text = || {
+            tags.get(at + 1)
+                .is_none_or(|next| next.range.start > tag.range.end)
+        };
+        match tag.name {
+            _ if tag.end => {}
+            "w:rPr" => match closing(&tags, at) {
+                Some(close) => at = close,
+                None => return true,
+            },
+            "w:r"
+            | "w:proofErr"
+            | "w:lastRenderedPageBreak"
+            | "w:bookmarkStart"
+            | "w:bookmarkEnd" => {}
+            "w:t" if tag.empty || !text() => {}
+            _ => return true,
+        }
+        at += 1;
+    }
+    false
 }
 
-/// `paragraph` with the section's end that `donor` holds, as its source has it. `None` where the
-/// donor holds none, `paragraph` has one, or either declares a namespace of its own.
-pub(super) fn with_section_end(paragraph: &str, donor: &str) -> Option<String> {
-    let held = tags(donor)?;
+/// Whether the paragraph `xml` holds the start or the end of a field without the other.
+pub fn holds_part_of_a_field(xml: &str) -> bool {
+    if !xml.contains("fldChar") {
+        return false;
+    }
+    let Some(tags) = tags(xml) else {
+        return true;
+    };
+    let mut open = 0usize;
+    for tag in tags
+        .iter()
+        .filter(|tag| !tag.end && tag.name == "w:fldChar")
+    {
+        let kind = tag
+            .attributes
+            .iter()
+            .find(|(name, _)| *name == "w:fldCharType");
+        match kind.map(|(_, value)| &xml[value.clone()]) {
+            Some("begin") => open += 1,
+            Some("separate") if open == 0 => return true,
+            Some("end") => match open.checked_sub(1) {
+                Some(left) => open = left,
+                None => return true,
+            },
+            _ => {}
+        }
+    }
+    open > 0
+}
+
+/// A paragraph as its source has it, with the namespaces that are declared around it.
+pub(super) struct Line<'a> {
+    pub(super) xml: &'a str,
+    pub(super) around: &'a BTreeMap<String, String>,
+}
+
+/// The namespace `prefix` names behind the properties' tag of the paragraph that `tags` read.
+fn bound<'a>(line: &'a Line<'_>, tags: &[Tag<'_>], prefix: &str) -> Option<&'a str> {
+    let held = properties(tags)?.into_iter().chain([0]);
+    let mut declared = held.flat_map(|at| &tags[at].attributes);
+    let own = declared.find(|(name, _)| match name.strip_prefix("xmlns") {
+        Some("") => prefix.is_empty(),
+        Some(name) => name.strip_prefix(':') == Some(prefix),
+        None => false,
+    });
+    match own {
+        Some((_, value)) => Some(&line.xml[value.clone()]),
+        None => line.around.get(prefix).map(String::as_str),
+    }
+}
+
+/// `paragraph` with the section's end that `donor` holds, as its source has it, which also declares
+/// a namespace that it uses and that `paragraph` does not have. `None` where the donor holds none or
+/// `paragraph` has one.
+pub(super) fn with_section_end(paragraph: &Line<'_>, donor: &Line<'_>) -> Option<String> {
+    let held = tags(donor.xml)?;
     let (open, close) = property(&held, properties(&held)??, "w:sectPr")?;
-    let end = &donor[held[open].range.start..held[close].range.end];
-    let tags = tags(paragraph)?;
+    let tags = tags(paragraph.xml)?;
+    let mut end = donor.xml[held[open].range.start..held[close].range.end].to_owned();
+    let mut missing = BTreeMap::new();
+    for tag in &held[open..=close] {
+        let names = tag.attributes.iter().map(|(name, _)| (*name, false));
+        for (name, element) in names.chain([(tag.name, true)]) {
+            let prefix = match name.split_once(':') {
+                Some((prefix, _)) => prefix,
+                None if element => "",
+                None => continue,
+            };
+            if prefix == "xmlns" || prefix == "xml" {
+                continue;
+            }
+            let (own, there) = (bound(donor, &held, prefix), bound(paragraph, &tags, prefix));
+            if own != there {
+                missing.extend(own.map(|own| (prefix, own)));
+            }
+        }
+    }
+    let declares = |name: &str| held[open].attributes.iter().any(|(own, _)| *own == name);
+    for (prefix, uri) in missing {
+        let name = if prefix.is_empty() {
+            "xmlns".to_owned()
+        } else {
+            format!("xmlns:{prefix}")
+        };
+        if !declares(&name) {
+            (!uri.contains(['"', '&', '<'])).then_some(())?;
+            end.insert_str(1 + held[open].name.len(), &format!(" {name}=\"{uri}\""));
+        }
+    }
+    let paragraph = paragraph.xml;
     let (range, text) = match properties(&tags)? {
         Some(at) if property(&tags, at, "w:sectPr").is_some() => return None,
         Some(at) if tags[at].empty => (tags[at].range.clone(), format!("<w:pPr>{end}</w:pPr>")),
@@ -831,25 +937,98 @@ mod tests {
             ),
         ] {
             let joined = joined.replace('#', END);
-            assert_eq!(with_section_end(line, &donor), Some(joined), "{line}");
+            assert_eq!(put(line, &donor), Some(joined), "{line}");
         }
         for (line, holds) in [
             ("<w:p/>", false),
             ("<w:p></w:p>", false),
             ("<w:p><w:pPr/></w:p>", false),
             ("<w:p><w:pPr><w:jc/></w:pPr></w:p>", false),
-            ("<w:p><w:r/></w:p>", true),
+            (
+                "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t></w:t></w:r><w:proofErr/></w:p>",
+                false,
+            ),
+            (
+                "<w:p><w:bookmarkStart/><w:r><w:t/></w:r><w:bookmarkEnd/></w:p>",
+                false,
+            ),
+            ("<w:p><w:r><w:t>x</w:t></w:r></w:p>", true),
             ("<w:p><w:pPr><w:jc/></w:pPr><x:y/></w:p>", true),
         ] {
             assert_eq!(holds_content(line), holds, "{line}");
         }
-        assert_eq!(with_section_end(&donor, &donor), None);
-        assert_eq!(
-            with_section_end("<w:p/>", "<w:p><w:pPr><w:jc/></w:pPr></w:p>"),
-            None
-        );
-        assert_eq!(with_section_end("<w:p/>", "<w:p/>"), None);
-        assert_eq!(with_section_end("<w:p xmlns:w='u'/>", &donor), None);
+        for (line, part) in [
+            ("", false),
+            ("be", false),
+            ("bse", false),
+            ("bbsee", false),
+            ("e", true),
+            ("ebe", true),
+            ("bs", true),
+            ("se", true),
+            ("beb", true),
+        ] {
+            let fields: String = line
+                .chars()
+                .map(|kind| {
+                    let kind = match kind {
+                        'b' => "begin",
+                        's' => "separate",
+                        _ => "end",
+                    };
+                    format!("<w:r><w:fldChar w:fldCharType='{kind}'/></w:r>")
+                })
+                .collect();
+            assert_eq!(
+                holds_part_of_a_field(&format!("<w:p>{fields}</w:p>")),
+                part,
+                "{line}"
+            );
+        }
+        assert_eq!(put(&donor, &donor), None);
+        assert_eq!(put("<w:p/>", "<w:p><w:pPr><w:jc/></w:pPr></w:p>"), None);
+        assert_eq!(put("<w:p/>", "<w:p/>"), None);
+    }
+
+    /// `paragraph` with the section's end of `donor`, in a document that declares `w` and `r`.
+    fn put(paragraph: &str, donor: &str) -> Option<String> {
+        let names = [("w", W), ("r", "urn:r")];
+        let around = names.map(|(name, uri)| (name.to_owned(), uri.to_owned()));
+        let around = BTreeMap::from(around);
+        let [paragraph, donor] = [paragraph, donor].map(|xml| Line {
+            xml,
+            around: &around,
+        });
+        with_section_end(&paragraph, &donor)
+    }
+
+    #[test]
+    fn a_section_end_keeps_the_namespaces_it_uses() {
+        let end = r#"<w:sectPr><w:headerReference r:id="rId1"/></w:sectPr>"#;
+        let donor = |names: &str| format!("<w:p{names}><w:pPr>{end}</w:pPr></w:p>");
+        let joined = |line: &str, names: &str| {
+            let end = end.replacen("<w:sectPr", &format!("<w:sectPr{names}"), 1);
+            Some(format!("<w:p{line}><w:pPr>{end}</w:pPr></w:p>"))
+        };
+        let unused = r#" xmlns:w14="urn:w14" w14:paraId="1""#;
+        let same = format!(r#" xmlns:w="{W}""#);
+        let own = r#" xmlns:r="urn:other""#;
+        for (line, from, names) in [
+            (unused, "", ""),
+            ("", unused, ""),
+            (&same, "", ""),
+            ("", &same, ""),
+            ("", own, own),
+            (own, own, ""),
+            (own, "", r#" xmlns:r="urn:r""#),
+        ] {
+            let paragraph = format!("<w:p{line}/>");
+            assert_eq!(
+                put(&paragraph, &donor(from)),
+                joined(line, names),
+                "{line} {from}"
+            );
+        }
     }
 
     #[test]

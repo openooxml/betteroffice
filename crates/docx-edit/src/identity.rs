@@ -5477,6 +5477,33 @@ impl EditingDoc {
             written.then_some(first)
         };
         let (first_units, lasts) = (RefCell::new(HashMap::new()), OnceCell::new());
+        let first_unit = |name: &str, places: &[u32]| -> Option<yrs::ID> {
+            if let Some(first) = first_units.borrow().get(name) {
+                return *first;
+            }
+            let find = || {
+                let units = seeded.get(name)?.units.iter();
+                let kept = units.filter_map(|unit| {
+                    let pilcrow = by_key.get(unit.key.as_deref()?)?;
+                    (pilcrow.story == name).then_some((unit.end, &pilcrow.map))
+                });
+                let last = lasts.get_or_init(|| {
+                    let marks = scan.pilcrows.iter();
+                    marks
+                        .map(|mark| (mark.story.as_str(), &mark.map))
+                        .collect::<HashMap<_, _>>()
+                });
+                let last = last.get(name).map(|mark| (places.last(), *mark));
+                let last = last.and_then(|(end, mark)| Some((*end?, mark)));
+                let marks: Vec<_> = last.into_iter().chain(kept).collect();
+                let positions =
+                    positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn));
+                positions.first_unit(name, places, &marks)
+            };
+            let first = find();
+            first_units.borrow_mut().insert(name.to_owned(), first);
+            first
+        };
         // What this session wrote into a story when it opened the file. It alone keeps that, and
         // nothing else tells it: a guest, a restored state and a copy of the document do without.
         let nested = |branch: &Branch| match branch.id() {
@@ -5648,24 +5675,7 @@ impl EditingDoc {
                     let from = words_start(was, opened, places)?;
                     let positions =
                         positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn));
-                    let first = *first_units.borrow_mut().entry(name).or_insert_with(|| {
-                        let units = seeded.get(name)?.units.iter();
-                        let kept = units.filter_map(|unit| {
-                            let pilcrow = by_key.get(unit.key.as_deref()?)?;
-                            (pilcrow.story == name).then_some((unit.end, &pilcrow.map))
-                        });
-                        let last = lasts.get_or_init(|| {
-                            let marks = scan.pilcrows.iter();
-                            marks
-                                .map(|mark| (mark.story.as_str(), &mark.map))
-                                .collect::<HashMap<_, _>>()
-                        });
-                        let last = last.get(name).map(|mark| (places.last(), *mark));
-                        let last = last.and_then(|(end, mark)| Some((*end?, mark)));
-                        let marks: Vec<_> = last.into_iter().chain(kept).collect();
-                        positions.first_unit(name, places, &marks)
-                    });
-                    let first = first?;
+                    let first = first_unit(name, places)?;
                     let fields = line_fields(opened).map(|place| {
                         let clock = first.clock.checked_add(from.checked_add(place)?)?;
                         positions.stands(name, yrs::ID::new(first.client, clock), undone)
@@ -5811,8 +5821,40 @@ impl EditingDoc {
                             let gone = spliced.removed.binary_search(&ordinal).is_ok();
                             ((of, rank) == (index, 0) && gone).then_some(ordinal)
                         };
-                        let opened = &seeded.get(story)?.units;
-                        JoinedFront::find(opened, was, now, gone, source_paragraph)
+                        let opened = seeded.get(story)?;
+                        let units = &live.get(story)?.units;
+                        let at = units.partition_point(|unit| unit.end < now.end);
+                        let before = at.checked_sub(1).map(|before| units[before].end + 1);
+                        let line = before.unwrap_or(0)..now.end;
+                        let went = |unit: &UnitState, undone: bool| {
+                            if unit
+                                .key
+                                .as_deref()
+                                .is_some_and(|key| self.deleted_whole(key))
+                            {
+                                return Some(Went::Away);
+                            }
+                            let first = first_unit(story, &line_ends(opened))?;
+                            let at = |clock| yrs::ID::new(first.client, clock);
+                            let mark = first.clock.checked_add(unit.end)?;
+                            let positions = positions
+                                .get_or_init(|| crate::provenance::UnitPositions::new(&txn));
+                            if positions.lives(at(mark))
+                                || (undone && positions.stands(story, at(mark), true).is_some())
+                            {
+                                return Some(Went::Ahead);
+                            }
+                            let width = inline_width(unit.segments.as_deref()?);
+                            let start = at(mark.checked_sub(width)?);
+                            let left =
+                                crate::provenance::stayed_units(positions, story, start, width)?;
+                            Some(match left.iter().any(|(.., at)| line.contains(at)) {
+                                true => Went::Behind,
+                                false if left.is_empty() => Went::Untold,
+                                false => Went::Away,
+                            })
+                        };
+                        JoinedFront::find(&opened.units, was, now, gone, went, source_paragraph)
                     };
                     // One that reads as it was opened takes what only the source of the one in front
                     // tells.
@@ -6832,8 +6874,21 @@ fn shaped_table_payload(
     })
 }
 
-/// The removed paragraph a line that closes a section was joined with, and what the line holds now
-/// as that one would: with its identity and without the section's end.
+/// Where a removed paragraph went, as its units in the shared document tell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Went {
+    /// Its mark is there and closes the line in front of it, which holds what is left of it.
+    Ahead,
+    /// What is left of its words stands in the line behind it.
+    Behind,
+    /// What is left of it stands elsewhere, or it was deleted as a whole.
+    Away,
+    /// Its mark and its words are gone.
+    Untold,
+}
+
+/// The removed paragraph that went into a line that closes a section, and what the line holds now as
+/// that one would: with its identity and without the section's end.
 struct JoinedFront<'u> {
     ordinal: u32,
     unit: &'u UnitState,
@@ -6841,20 +6896,22 @@ struct JoinedFront<'u> {
     /// Whether the line is written from the source of this one rather than its own where both can
     /// be: where words of this one are left, or none stood in either, or `held`.
     first: bool,
-    /// Whether the source of this one holds a field, or a part of one, or something where the
-    /// document shows nothing.
+    /// Whether the source of this one holds `field`, or something where the document shows nothing.
     held: bool,
+    /// Whether the source of this one holds a part of a field, which the line lacks without it.
     field: bool,
 }
 
 impl<'u> JoinedFront<'u> {
-    /// Of the units of `opened` that `gone` names and that stood right in front of `was`, which
-    /// closes a section, the one with the most words left in `now`, or the nearest.
+    /// Of the units of `opened` that `gone` names, that stood right in front of `was`, which closes
+    /// a section, and that `went` into `now`, the one with the most words left there, or the
+    /// nearest. Where none are left, the line has its settings, or it held what nothing else tells.
     fn find<'x>(
         opened: &'u [UnitState],
         was: &UnitState,
         now: &UnitState,
         gone: impl Fn(&str) -> Option<u32>,
+        went: impl Fn(&UnitState, bool) -> Option<Went>,
         source: impl Fn(u32) -> Option<&'x str>,
     ) -> Option<Self> {
         fn mark(unit: &UnitState) -> Option<&crate::ParagraphProperties> {
@@ -6862,6 +6919,10 @@ impl<'u> JoinedFront<'u> {
                 crate::SegmentContent::Pilcrow(mark) => Some(mark),
                 _ => None,
             }
+        }
+        fn settings(unit: &UnitState) -> Option<impl Iterator<Item = (&String, &yrs::Any)>> {
+            let values = mark(unit)?.values.iter();
+            Some(values.filter(|(key, _)| !crate::ops::section_or_identity(key)))
         }
         fn words(unit: &UnitState) -> impl Iterator<Item = char> {
             let segments = unit.segments.iter().flatten();
@@ -6876,18 +6937,46 @@ impl<'u> JoinedFront<'u> {
             all.filter(|letter| some.next_if_eq(letter).is_some())
                 .count()
         }
+        let held = |ordinal: u32, unit: &UnitState| {
+            let xml = source(ordinal)?;
+            let field = docx_parse::serializer::holds_part_of_a_field(xml);
+            let held = field || (!unit.inline && docx_parse::serializer::holds_content(xml));
+            Some((held, field))
+        };
         (now.closes_section && !was.has_blocks()).then_some(())?;
         // One that reads as it was opened holds no segments of its own.
         let now = if was.same_projection(now) { was } else { now };
         crate::ops::same_section(&mark(was)?.values, &mark(now)?.values).then_some(())?;
+        let same = |one: &UnitState, other: &UnitState| {
+            settings(one)
+                .zip(settings(other))
+                .is_some_and(|(one, other)| one.eq(other))
+        };
+        // An undo brings words back as new units.
+        let leads = |unit: &UnitState| {
+            let mut all = words(now);
+            words(unit).next().is_some()
+                && words(unit).all(|letter| all.next() == Some(letter))
+                && !words(was).eq(words(now))
+        };
         let at = opened.iter().position(|unit| unit.key == was.key)?;
         let mut front: Option<(usize, u32, &UnitState)> = None;
         for unit in opened[..at].iter().rev() {
             let Some(ordinal) = unit.key.as_deref().and_then(&gone) else {
                 break;
             };
+            let here = match went(unit, false) {
+                Some(Went::Ahead) => break,
+                Some(Went::Behind) => true,
+                Some(Went::Away) => false,
+                _ if leads(unit) || (same(unit, now) && !same(was, now)) => true,
+                None => false,
+                Some(Went::Untold) => {
+                    held(ordinal, unit)?.0 && went(unit, true) == Some(Went::Untold)
+                }
+            };
             let like = left(words(unit), words(now)).max(left(words(now), words(unit)));
-            if front.is_none_or(|(most, ..)| like > most) {
+            if here && front.is_none_or(|(most, ..)| like > most) {
                 front = Some((like, ordinal, unit));
             }
             if unit.has_blocks() {
@@ -6896,9 +6985,7 @@ impl<'u> JoinedFront<'u> {
         }
         let (like, ordinal, unit) = front?;
         let empty = || words(unit).next().is_none() && !was.inline;
-        let xml = source(ordinal)?;
-        let field = xml.contains("fldChar");
-        let held = field || (!unit.inline && docx_parse::serializer::holds_content(xml));
+        let (held, field) = held(ordinal, unit)?;
         let first = like > 0 || held || empty();
         let mut live = now.segments.clone()?;
         let crate::SegmentContent::Pilcrow(end) = &mut live.last_mut()?.content else {

@@ -4349,6 +4349,7 @@ impl EditingDoc {
             if staged.tracks_text_provenance {
                 self.adopt_staged_provenance(&staged.stage);
             }
+            self.adopt_deleted(&staged.stage);
             valued
         };
         history.add_undo_barrier();

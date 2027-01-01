@@ -160,6 +160,9 @@ pub(crate) struct Provenance {
     bytes: usize,
     overflowed: bool,
     outgoing: Option<Outgoing>,
+    /// The paragraphs this session deleted as a whole. One without words reads like one that was
+    /// joined with the next, and nothing in the document tells them apart.
+    deleted: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -1703,9 +1706,31 @@ impl EditingDoc {
         }
     }
 
+    /// Keeps that the paragraphs from `from` to `to` were deleted as a whole.
+    pub(crate) fn mark_deleted_whole(
+        &self,
+        txn: &impl ReadTxn,
+        story: &TextRef,
+        from: u32,
+        to: u32,
+    ) {
+        let ranges = crate::op::para_bounds(story, txn);
+        let whole = ranges
+            .into_iter()
+            .filter(|bounds| bounds.start >= from && bounds.pilcrow < to);
+        let mut proof = lock_provenance(&self.provenance);
+        proof.deleted.extend(whole.map(|bounds| bounds.para_id));
+    }
+
+    pub(crate) fn deleted_whole(&self, key: &str) -> bool {
+        lock_provenance(&self.provenance).deleted.contains(key)
+    }
+
     pub(crate) fn mark_provenance_key(&self, txn: &impl ReadTxn, key: &str) {
         if self.source_metadata().is_some() && generation(txn).is_some() {
-            lock_provenance(&self.provenance).mark(key.to_owned());
+            let mut proof = lock_provenance(&self.provenance);
+            proof.deleted.remove(key);
+            proof.mark(key.to_owned());
         }
     }
 
@@ -1732,6 +1757,12 @@ impl EditingDoc {
         *stage.metadata.lock().unwrap() = Some(source);
         *lock_provenance(&stage.provenance) = self.provenance_snapshot();
         true
+    }
+
+    /// Keeps which paragraphs a batch deleted as a whole.
+    pub(crate) fn adopt_deleted(&self, stage: &Self) {
+        let deleted = lock_provenance(&stage.provenance).deleted.clone();
+        lock_provenance(&self.provenance).deleted.extend(deleted);
     }
 
     pub(crate) fn adopt_staged_provenance(&self, stage: &Self) {
