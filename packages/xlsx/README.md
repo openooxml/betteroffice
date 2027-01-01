@@ -40,6 +40,7 @@ On a protected sheet, `editCell`, `editCells`, `patchRangeStyle`, `setNumberForm
 `applyFormat`, `moveChart` and `resizeChart` throw for locked cells, formats and chart moves and resizes the protection
 forbids, as Excel does. Pass `{ protectedSheets: 'allow' }` as their last argument to write
 through the protection, which stays in the file; a collaborative workbook refuses it.
+`addPicture` inserts PNG or JPEG bytes. Use its `pictureId` or an ID from `pictures(sheet)` with `movePicture`, `resizePicture` or `removePicture`. The same protection rules apply.
 
 ## Entry points
 
