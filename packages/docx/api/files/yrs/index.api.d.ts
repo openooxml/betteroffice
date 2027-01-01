@@ -448,7 +448,8 @@ export interface YrsReplaceReceipt extends YrsRevisionReceipt {
 }
 /**
  * Receipt of {@link YrsSession.splitParagraph}. The first half keeps the
- * original paraId and the second half is re-minted; suggesting
+ * original paraId and the second half is re-minted, or the other way round where
+ * the paragraph closes a section; suggesting
  * mode stamps a `pPrIns` revision on the first half.
  */
 export interface YrsSplitReceipt {
@@ -1202,10 +1203,15 @@ export interface YrsSession extends CollaborationReplica {
     replaceRange(range: YrsStoryRange, text: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
     /**
      * Splits a paragraph by inserting one pilcrow. The FIRST half keeps the
-     * original paraId; the SECOND half is re-minted (`secondParaId`).
+     * original paraId; the SECOND half is re-minted (`secondParaId`). Where the
+     * paragraph closes a section, the SECOND half can keep both: the receipt
+     * names the two.
      */
     splitParagraph(at: YrsLoc, suggesting?: YrsAuthor): YrsSplitReceipt;
-    /** Merges `paraId` with the FOLLOWING paragraph. Errors on the final paragraph. */
+    /**
+     * Merges `paraId` with the FOLLOWING paragraph. Errors on the final paragraph.
+     * The paraId of the one that closes a section stays, else that of the first.
+     */
     mergeParagraphs(story: string, paraId: string, suggesting?: YrsAuthor): YrsRevisionReceipt;
     /**
      * Toggles one run mark across a range: removes it when every unit already
