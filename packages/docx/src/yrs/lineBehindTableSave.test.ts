@@ -125,9 +125,9 @@ async function saved(bytes: Uint8Array, way: Way, edits: Edit[], inHeader = fals
 
 const EMPTY = '<w:p(?: [^>]*)?(?:/>|>(?:<w:pPr/>)?</w:p>)';
 /** `xml` has `before` as it was, an empty line behind it, and then `after`. */
-function expectLineBehind(xml: string, before: string, after: string, line = EMPTY) {
+function expectLineBehind(xml: string, before: string, after: string) {
   const [, behind] = xml.split(before);
-  expect(behind).toMatch(new RegExp(`^${line}${after}`));
+  expect(behind).toMatch(new RegExp(`^${EMPTY}${after}`));
 }
 
 describe('a document that ends with', () => {
@@ -144,10 +144,10 @@ const HEADER = line('Head', '10000005') + table(line('cell', '10000006'));
 describe('with a header', () => {
   for (const [edit, edits] of EDITS)
     for (const way of WAYS)
-      test(`that ends with a table, ${edit} there, ${way}`, async () => {
+      test(`the line ahead of its last table stays as it was after ${edit}, ${way}`, async () => {
         const body = line('Title', '10000001');
         for (const xml of await saved(document(body, HEADER), way, edits, true)) {
-          expectLineBehind(xml.header, HEADER, '</w:hdr>', `(?:${EMPTY})?`);
+          expect(xml.header).toContain(`${HEADER}</w:hdr>`);
           expect(xml.body).toContain(`<w:body>${body}<w:sectPr`);
         }
       });
