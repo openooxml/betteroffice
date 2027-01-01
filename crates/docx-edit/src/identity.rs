@@ -5901,6 +5901,9 @@ impl EditingDoc {
                     spliced.changed.extend(&hold_others);
                     spliced.changed.sort_unstable();
                     spliced.changed.dedup();
+                    // One that ends a section whose settings changed too is more than its section.
+                    let section_only = &mut spliced.section_only;
+                    section_only.retain(|ordinal| !hold_others.contains(ordinal));
                     written_anew = hold_others;
                 }
                 let same_stories = part_stories(seeded, part)
