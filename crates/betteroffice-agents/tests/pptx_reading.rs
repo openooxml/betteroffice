@@ -121,7 +121,7 @@ fn hidden_slide_uses_its_named_layout_and_title_placeholder_before_other_text() 
     let page = deck.outline(&options).unwrap();
     assert_eq!((page.total, page.next_offset), (2, Some(1)));
     assert_eq!(
-        json!(page.items[0]),
+        json!(page.slides[0]),
         json!({
             "index": 1, "id": "slide:0:256", "title": title, "titleTruncated": true,
             "layoutId": "ppt/slideLayouts/slideLayout1.xml", "layoutName": "Agenda",
@@ -129,7 +129,7 @@ fn hidden_slide_uses_its_named_layout_and_title_placeholder_before_other_text() 
         })
     );
     options.offset = 1;
-    assert_eq!(deck.outline(&options).unwrap().items[0].title, "Fallback");
+    assert_eq!(deck.outline(&options).unwrap().slides[0].title, "Fallback");
     options.offset = 3;
     assert_eq!(deck.outline(&options).unwrap_err().code, "INVALID_ARGUMENT");
     options.offset = 0;

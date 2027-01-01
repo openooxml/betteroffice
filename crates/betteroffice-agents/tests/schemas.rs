@@ -88,7 +88,7 @@ fn xlsx_requests() -> Requests {
         ("compare", ask!(CompareOptions).schema()),
         ("outline", ask!(xlsx::OutlineOptions).schema()),
         ("grep", ask!(GrepOptions).schema()),
-        ("read", ask!(ReadOptions).schema()),
+        ("read", ask!(xlsx::ReadOptions).schema()),
         ("readFrom", ask!(xlsx::ReadFrom).schema()),
         ("check", ask!(CheckRequest<xlsx::Anchor>).schema()),
         ("renderAround", ask!(xlsx::RenderAround).schema()),
