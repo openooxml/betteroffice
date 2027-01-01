@@ -1,4 +1,4 @@
-import { BENCHMARKS, BENCHMARKS_SITE, BLOG_PATH, DEMO, DOCS, EVALS_SITE, NPM, OPENOOXML, REPO, SITE } from "../sites";
+import { BENCHMARKS, BENCHMARKS_SITE, BLOG_PATH, DEMO, DOCS, EVALS_SITE, FORMAT_SITES, NPM, OPENOOXML, REPO, SITE } from "../sites";
 import { currentNavLink, footHead, footLink, navLink } from "./classes";
 import { Logo } from "./Logo";
 
@@ -88,6 +88,28 @@ export function SiteFooter({ docs, blogLive, Link = "a" }: SiteProps) {
               </li>
             </ul>
           </div>
+          {!docs && (
+            <div>
+              <h3 className={footHead}>Editors</h3>
+              <ul className="flex list-none flex-col gap-2">
+                <li>
+                  <a href={FORMAT_SITES.docx} className={footLink}>
+                    Word editor
+                  </a>
+                </li>
+                <li>
+                  <a href={FORMAT_SITES.xlsx} className={footLink}>
+                    Excel editor
+                  </a>
+                </li>
+                <li>
+                  <a href={FORMAT_SITES.pptx} className={footLink}>
+                    PowerPoint editor
+                  </a>
+                </li>
+              </ul>
+            </div>
+          )}
           <div>
             <h3 className={footHead}>Source</h3>
             <ul className="flex list-none flex-col gap-2">
