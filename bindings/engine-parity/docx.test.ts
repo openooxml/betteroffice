@@ -13,6 +13,7 @@ import { decodeEncodedSelection } from '../../packages/docx/src/yrs/encodedSelec
 import type { YrsStorySegment } from '../../packages/docx/src/yrs/index';
 import { deobfuscateFont } from '../../packages/docx/src/utils/fontDeobfuscation';
 import { chunkEntries, parseSkeleton } from '../../packages/fonts/src/slices';
+import { docxQueryWasmOnly } from '../native-extras';
 import { FORMATS, parseSurface } from '../../scripts/check-engine-surface';
 import { expectFontFace, fontCases, type FontCase } from '../font-fixtures';
 import {
@@ -3833,6 +3834,7 @@ const oneEngineOnly: OneEngineOnly[] = [
   { name: 'EditSession.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'the wasm build carries no PDF painter; PDF export paints through the native PdfPainter' },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
+  ...Object.keys(docxQueryWasmOnly).map((name): OneEngineOnly => ({ name, side: 'wasm', reason: 'BY_DESIGN', note: docxQueryWasmOnly[name]!.reason })),
   { name: 'compare_docx_native', side: 'wasm', reason: 'PARKED', note: 'standalone WASM diagnostic bridge that returns the native compare result with its saved redline, for the native compare parity test' },
 ];
 
