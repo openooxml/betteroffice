@@ -845,6 +845,7 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+ "unicode-bidi",
  "unicode-segmentation",
 ]
 
