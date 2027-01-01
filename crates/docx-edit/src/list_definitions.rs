@@ -222,6 +222,26 @@ pub(crate) fn source_list_rendering(
     )
 }
 
+/// Whether the list `values` puts a paragraph on defines `level`: a created list defines every
+/// level, a source list the levels its numbering holds. `None` off a list, or on a source list
+/// without `source`.
+pub(crate) fn list_defines_level(
+    values: &BTreeMap<String, Any>,
+    source: Option<&SourceMetadata>,
+    level: u32,
+) -> Option<bool> {
+    let (num_id, _) = numbered_level(values)?;
+    if created_key(values).is_some() {
+        return Some((level as usize) < LEVELS);
+    }
+    source.map(|source| {
+        source
+            .numbering()
+            .get_level(num_id, f64::from(level))
+            .is_some()
+    })
+}
+
 /// The list state over the effective definitions: the numbering of the source package and the
 /// definitions the editor created, as `txn` reads them.
 pub(crate) fn effective_list_state<T: ReadTxn>(

@@ -1516,6 +1516,19 @@ impl EditSession {
             .map_err(JsValue::from)
     }
 
+    /// Whether the list the paragraph is on defines `level`. Undefined for a paragraph on no
+    /// list, or on a source list in a session without a source package.
+    pub fn list_level_defined(
+        &self,
+        story: &str,
+        para_id: &str,
+        level: u32,
+    ) -> Result<Option<bool>, JsValue> {
+        self.core
+            .list_level_defined(story, para_id, level)
+            .map_err(JsValue::from)
+    }
+
     /// The list definitions the editor created, by key, as JSON.
     pub fn created_list_definitions_json(&self) -> String {
         self.core.created_list_definitions_json()

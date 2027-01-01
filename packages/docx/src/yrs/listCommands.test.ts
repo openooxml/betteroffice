@@ -31,7 +31,7 @@ async function openWorker(doc: ListDocument, options?: ListDocumentOptions): Pro
     },
     indent: (direction, at) => {
       select(at);
-      run(command(arm, 'changeIndent', { direction }));
+      expect(execute(arm, command(arm, 'changeIndent', { direction }))).toMatchObject({ status: expect.stringMatching(/^(applied|noop)$/) });
     },
     undo: () => run(command(arm, 'undo', {})),
     redo: () => run(command(arm, 'redo', {})),

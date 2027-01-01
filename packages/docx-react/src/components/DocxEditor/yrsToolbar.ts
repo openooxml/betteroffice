@@ -181,7 +181,8 @@ function changeIndent(
   const numPr = paragraphNumPr(selection.context.paragraphProperties.numPr);
   if (numPr?.numId) {
     const level = numPr.ilvl ?? 0;
-    if (direction === 'indent' && level < 8) {
+    if (direction === 'indent' && level < 8
+      && session.listLevelDefined?.(selection.range.story, selection.context.paraId, level + 1) !== false) {
       session.setParagraphAttrs(startRange, {
         numPr: { ...numPr, ilvl: level + 1 },
         indentLeft: null,

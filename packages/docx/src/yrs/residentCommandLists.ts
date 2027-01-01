@@ -17,7 +17,7 @@ export function planResidentListChanges(
     let attrs: YrsParagraphAttrs;
     if (numPr?.numId) {
       const level = numPr.ilvl ?? 0;
-      if (action.direction === 'increase' && level >= 8) return [];
+      if (action.direction === 'increase' && (level >= 8 || engine.listLevelDefined?.(range.story, paragraph.paraId, level + 1) === false)) return [];
       if (action.direction === 'decrease' && level === 0 && action.preserveNumbering) return [];
       const off = action.direction === 'decrease' && level === 0;
       if (off && !styleNumbers.has(style)) styleNumbers.set(style, engine.paragraphStyleNumbers?.(range.story, paragraph.paraId));
