@@ -8,6 +8,7 @@ use yrs::types::text::YChange;
 use yrs::{Any, Map, MapRef, Out, ReadTxn, Text, Transact};
 
 use crate::batch::EditFailureCode;
+use crate::content_controls::lock_state;
 use crate::ops::ChunkKind;
 use crate::{DEL, EditingDoc, INS, KIND_KEY, OpError, OpResult, map_string};
 
@@ -71,6 +72,78 @@ fn locks_content(lock: Option<&str>) -> bool {
 pub fn control_locks_contents(lock: Option<&str>, item: bool) -> Option<bool> {
     let locked = locks_content(lock);
     (locked || !item).then_some(locked)
+}
+
+/// Whether the embed `map` is a content control locked against deletion, `sdtLocked` or
+/// `sdtContentLocked` (ECMA-376 Part 1, 17.5.2.23), or holds one, however deep.
+pub(crate) fn undeletable<T: ReadTxn>(txn: &T, map: &MapRef) -> bool {
+    let mut held = Vec::new();
+    locked_against_deletion(txn, map, &mut held) || hold_undeletable(txn, held)
+}
+
+/// Whether one of `stories`, or of those that they hold, has a content control locked against
+/// deletion.
+pub(crate) fn hold_undeletable<T: ReadTxn>(txn: &T, mut stories: Vec<String>) -> bool {
+    let mut seen = HashSet::new();
+    while let Some(story) = stories.pop() {
+        let Some(text) = crate::story_text(txn, &story) else {
+            continue;
+        };
+        if !seen.insert(story) {
+            continue;
+        }
+        let locked = text
+            .diff(txn, YChange::identity)
+            .into_iter()
+            .any(|part| match part.insert {
+                Out::YMap(map) => locked_against_deletion(txn, &map, &mut stories),
+                _ => false,
+            });
+        if locked {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the embed `map` is such a control itself. The stories that it holds are added to `held`.
+fn locked_against_deletion<T: ReadTxn>(txn: &T, map: &MapRef, held: &mut Vec<String>) -> bool {
+    let locked = || lock_state(map_string(map, txn, "lock").as_deref()).1;
+    match map_string(map, txn, KIND_KEY).as_deref() {
+        Some("sdt") => {
+            locked()
+                || matches!(map.get(txn, "content"), Some(Out::Any(content)) if holds_locked_control(&content))
+        }
+        Some("blockSdt") => {
+            held.extend(map_string(map, txn, "story"));
+            locked()
+        }
+        Some("table") => {
+            if let Some(Out::Any(Any::Array(rows))) = map.get(txn, "rows") {
+                held.extend(cell_stories(&rows).map(str::to_owned));
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Whether an inline control's frozen content holds a control locked against deletion.
+fn holds_locked_control(content: &Any) -> bool {
+    let Any::Array(items) = content else {
+        return false;
+    };
+    items.iter().any(|item| {
+        let Any::Map(item) = item else {
+            return false;
+        };
+        let Some(Any::Map(payload)) = item.get("payload") else {
+            return false;
+        };
+        item.get("kind") == Some(&Any::from("sdt"))
+            && (matches!(payload.get("lock"), Some(Any::String(lock)) if lock_state(Some(lock)).1)
+                || payload.get("content").is_some_and(holds_locked_control))
+    })
 }
 
 pub(crate) struct Ownership {
