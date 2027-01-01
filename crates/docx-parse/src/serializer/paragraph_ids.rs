@@ -218,12 +218,22 @@ pub struct S13ToldBreaks {
     pub counted: Vec<u32>,
 }
 
+/// A table of a spliced part whose rows, cells or properties changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct S13TablePatch {
+    /// A source paragraph in one of its own cells, not in a table nested in them.
     pub ordinal: u32,
     pub before: Value,
+    /// Null when the table was deleted.
     pub after: Value,
+    /// Whether the part may be written whole where this table cannot be written alone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// Whether whole rows that came or went are all that changed in the part's tables, so that it
+    /// keeps its marks when it is written whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub row_plan: bool,
 }
 
 /// Where a spliced part takes a paragraph its source lacks: right before or right after the

@@ -769,6 +769,8 @@ fn edit_grid(request: &mut S13SaveRequest) {
         ordinal: 2,
         before: state(4000),
         after: state(5000),
+        whole: false,
+        row_plan: false,
     });
 }
 
