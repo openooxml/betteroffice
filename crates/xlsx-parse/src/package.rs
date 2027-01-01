@@ -46,6 +46,8 @@ pub struct PreservedPackage {
     pub(crate) unpatchable_references: Vec<UnpatchableReference>,
     /// Per source sheet, the drawings holding anchors no chart claims; read on first use.
     pub(crate) drawing_anchors: Arc<OnceLock<Vec<Vec<crate::drawing_anchors::SheetDrawing>>>>,
+    /// Per source sheet, the parts whose shapes name cells; read on first use.
+    pub(crate) linked_parts: Arc<OnceLock<Vec<Vec<String>>>>,
     pub(crate) rich_shared_strings: BTreeSet<usize>,
     pub(crate) text_runs: Arc<OnceLock<crate::rich_text::RichTextIndex>>,
     /// The table whose part [`crate::table_names_cells`]; read on first use.
@@ -215,6 +217,7 @@ impl PreservedPackage {
             active_sheet,
             unpatchable_references,
             drawing_anchors: Arc::new(OnceLock::new()),
+            linked_parts: Arc::new(OnceLock::new()),
             rich_shared_strings,
             text_runs: Arc::new(OnceLock::new()),
             cell_formula_table: Arc::new(OnceLock::new()),
@@ -347,16 +350,7 @@ impl PreservedPackage {
                 if edits
                     .changed
                     .contains_key(&format!("{}#{}", drawing.part, picture.anchor_index))
-                    && (crate::drawing_anchors::loses_edited(&picture.anchor, shift)
-                        || self.part_bytes(&drawing.part).is_none_or(|bytes| {
-                            let index = picture.anchor_index;
-                            crate::drawing_anchors::strands_cells(
-                                bytes,
-                                index,
-                                &picture.anchor,
-                                shift,
-                            )
-                        }))
+                    && crate::drawing_anchors::loses_edited(&picture.anchor, shift)
                 {
                     return Err(part);
                 }
@@ -384,6 +378,11 @@ impl PreservedPackage {
             .get(sheet)?
             .first()
             .map(|drawing| drawing.part.as_str())
+    }
+
+    pub(crate) fn linked_parts(&self) -> &[Vec<String>] {
+        self.linked_parts
+            .get_or_init(|| crate::write::cell_links::linked_parts(self))
     }
 
     pub(crate) fn sheet_drawings(&self) -> &[Vec<crate::drawing_anchors::SheetDrawing>] {
