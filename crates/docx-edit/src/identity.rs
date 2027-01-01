@@ -6579,6 +6579,8 @@ impl<'u> JoinedFront<'u> {
                 .count()
         }
         (now.closes_section && !was.has_blocks()).then_some(())?;
+        // One that reads as it was opened holds no segments of its own.
+        let now = if was.same_projection(now) { was } else { now };
         crate::ops::same_section(&mark(was)?.values, &mark(now)?.values).then_some(())?;
         let at = opened.iter().position(|unit| unit.key == was.key)?;
         let mut front: Option<(usize, u32, &UnitState)> = None;
