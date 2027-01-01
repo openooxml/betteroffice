@@ -604,18 +604,21 @@ const ENDS = {
   'a content control': `${text('Second')}<w:sdt><w:sdtPr><w:id w:val="5"/></w:sdtPr><w:sdtContent>${text('held')}</w:sdtContent></w:sdt>`,
   nothing: '',
 } as const;
-for (const [name, [suggested, kept]] of Object.entries(SUGGESTED)) for (const [end, closing] of Object.entries(ENDS)) for (const typed of [false, true]) {
-  shared(`${name} somebody suggests stays when its line is joined with a section's last line that holds ${end}${typed ? ', with a letter typed in front' : ''}`, async () => {
+for (const [name, [suggested, kept]] of Object.entries(SUGGESTED)) for (const [end, closing] of Object.entries(ENDS)) for (const typed of [false, true])
+for (const [entered, where] of [[undefined, ''], [0, ', after Enter in front of it'], [2, ', after Enter in it']] as const) for (const one of entered === undefined ? [false] : [true, false]) {
+  (one ? test : shared)(`${name} somebody suggests stays when its line is joined with a section's last line that holds ${end}${typed ? ', with a letter typed in front' : ''}${where}, ${one ? 'alone' : 'with others'}`, async () => {
     const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005"><w:r><w:t xml:space="preserve">See </w:t></w:r>${INSERTED(suggested)}</w:p>`));
     opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), closing));
-    const session = await createYrsSession();
+    const session = one ? await alone() : await createYrsSession();
     try {
       session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
-      session.mergeParagraphs('body', '10000005');
+      if (entered !== undefined) session.splitParagraph(at(entered, '10000005'));
+      const lines = session.paragraphs('body').map(({ paraId }) => paraId);
+      session.mergeParagraphs('body', lines[lines.indexOf('10000002') - 1]!);
       if (typed) session.insertText(at(0), 'x');
       const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
       const line = saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!;
-      expect(line).toContain(`${typed ? 'x' : ''}See `);
+      expect(line.replaceAll(/<[^>]*>/g, '')).toStartWith(`${typed ? 'x' : ''}${'See '.slice(entered ?? 0)}`);
       expect(line).toContain(kept);
       expect(line).toMatch(/<w:ins [^>]*w:author="Ada"/);
       for (const part of closing.match(/w:anchor="d"|PAGE|<w:sdt>|>Second</g) ?? []) expect(line).toContain(part);

@@ -6298,6 +6298,49 @@ impl EditingDoc {
                                 leaves_out(xml, source.fields_in_changes, passages)
                             })
                     };
+                    // The units of the edited lines that hide such a change, by where they stand now.
+                    let hidden_units = || {
+                        let first = first_unit("body", &line_ends(seeded.get("body")?))?;
+                        let positions =
+                            positions.get_or_init(|| crate::provenance::UnitPositions::new(&txn));
+                        let units = |ordinal: u32| {
+                            let key = part.backed.get(&ordinal)?.first()?.as_str();
+                            let &(story, was) = seeded_units.get(key)?;
+                            (story == "body").then_some(())?;
+                            let width = inline_width(was.segments.as_deref()?);
+                            let start = first.clock.checked_add(was.end)?.checked_sub(width)?;
+                            let start = yrs::ID::new(first.client, start);
+                            crate::provenance::stayed_units(positions, story, start, width)
+                        };
+                        let edited = spliced.changed.iter().chain(&spliced.removed);
+                        let hidden = edited.copied().filter(|&ordinal| hides(ordinal));
+                        let hidden = hidden.flat_map(|ordinal| {
+                            let units = units(ordinal).unwrap_or_default().into_iter();
+                            units.map(move |(.., at)| (at, ordinal))
+                        });
+                        let mut hidden: Vec<(u32, u32)> = hidden.collect();
+                        hidden.sort_unstable();
+                        Some(hidden)
+                    };
+                    // Whether a line that closes its section holds units of one that hides such a
+                    // change, besides itself and `front`: Enter leaves that one its mark, and a join
+                    // brings its words here.
+                    let hidden = OnceCell::new();
+                    let took_hidden = |own: u32, front: Option<u32>| {
+                        let key = part.backed.get(&own)?.first()?.as_str();
+                        let (_, was) = seeded_units.get(key)?;
+                        let (story, now) = live_units.get(key)?;
+                        (*story == "body" && was.closes_section).then_some(())?;
+                        part.holds_change(load_xml).then_some(())?;
+                        let hidden: &Option<Vec<_>> = hidden.get_or_init(hidden_units);
+                        let units = &live.get(*story)?.units;
+                        let at = units.partition_point(|unit| unit.end < now.end);
+                        let from = at.checked_sub(1).map_or(0, |before| units[before].end + 1);
+                        let hidden = hidden.as_ref()?;
+                        let hidden = &hidden[hidden.partition_point(|(at, _)| *at < from)..];
+                        let mut hidden = hidden.iter().take_while(|(at, _)| *at < now.end);
+                        Some(hidden.any(|(_, of)| *of != own && Some(*of) != front))
+                    };
                     // A page break that opens a line is a setting of its mark: where the body holds
                     // no other break, nothing is told.
                     let opens_no_more = |ordinal: u32| {
@@ -6331,6 +6374,7 @@ impl EditingDoc {
                                 !written_anew.contains(&ordinal)
                                     && !holds(front.ordinal)
                                     && (!holds(ordinal) || lost_its_breaks(ordinal))
+                                    && took_hidden(ordinal, Some(front.ordinal)) != Some(true)
                             });
                             let front = front.map(|front| (ordinal, None, Some(front)));
                             let (first, last) = match front {
@@ -6626,9 +6670,11 @@ impl EditingDoc {
                             continue;
                         }
                         // Its own source lacks the field characters of the line in front, and a
-                        // suggestion there which the document does not show.
+                        // suggestion which the document does not show, there or beside words that
+                        // came from another line.
                         let lacks = || {
                             front_of(own).is_some_and(|front| front.field || hides(front.ordinal))
+                                || took_hidden(own, None) == Some(true)
                         };
                         let patch = match patch {
                             Ok(_) if equal.is_none() && lacks() => Err(LegacyParagraphV1 {
