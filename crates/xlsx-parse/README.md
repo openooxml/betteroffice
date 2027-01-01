@@ -22,6 +22,8 @@ unchanged until recalculation.
 
 `serialize_workbook` regenerates modeled package parts.
 
+Builds for 64-bit x86, 64-bit ARM and WebAssembly with SIMD.
+
 Used by [betteroffice-xlsx](https://crates.io/crates/betteroffice-xlsx).
 
 Part of [BetterOffice](https://betteroffice.dev). Apache-2.0.

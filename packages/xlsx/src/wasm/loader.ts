@@ -1775,6 +1775,7 @@ function wrapWorkbookDocument(
     end: () => wasmCall(() => (doc as SnapshotDocument).endPeerSnapshot()),
   });
   formulaMovers.set(handle, (items) => parseJson(() => doc.translateFormulasJson(JSON.stringify(items))));
+  Object.defineProperty(handle, Symbol.for('@betteroffice/xlsx/calculationContextSet'), { get: () => hasCalculationContext });
   return handle;
 }
 

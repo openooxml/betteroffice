@@ -164,7 +164,6 @@
       "cellSelectionRequired": "Спочатку виділіть клітинки.",
       "imageSelectionRequired": "Спочатку виділіть зображення.",
       "unsupportedSelection": "Недоступно, коли вибрано діаграму або зображення.",
-      "imageTooLarge": "Зображення більше за 8 МБ.",
       "imageUnsupported": "Не вдається вставити це зображення.",
       "multipleCellsRequired": "Виділіть кілька клітинок.",
       "multipleColumnsRequired": "Виділіть кілька стовпців.",

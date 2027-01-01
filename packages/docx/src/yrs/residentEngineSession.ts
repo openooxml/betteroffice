@@ -20,6 +20,7 @@ import type {
   YrsStoryRange,
   YrsTextMatch,
   YrsLoc,
+  YrsCellLoc,
   YrsInlineFormatDelta,
   YrsTableLoc,
   YrsTableReceipt,
@@ -188,6 +189,14 @@ export type ResidentEngineSession = Pick<
   | 'storiesChangedSince'
   | 'yrsBlocksForStory'
 > & {
+  /** Whether the table style keeps the text of a cell from wrapping. The cell's own setting comes first. */
+  styleNoWrap(at: YrsCellLoc): boolean;
+  /** Whether a table formats its first row as a header, by its own look or else that of its style. */
+  tableHasHeaderRow(table: YrsTableLoc): boolean;
+  /** The rows of a table that a bookmark, comment, field or permission with an end in one of them covers beyond that row. */
+  tableRowsSharingRanges(table: YrsTableLoc): number[];
+  /** Puts the rows of a table in `order`, their current indexes in the new order. */
+  reorderTableRows(table: YrsTableLoc, order: readonly number[]): YrsTableReceipt;
   /**
    * The heights that paint rows `first` to `last` of a table as high as the tallest of them, each
    * with the exact height in twips that does the same.
@@ -303,6 +312,10 @@ export type ResidentEngineSession = Pick<
   revisionIdsAt(at: YrsLoc): string[];
   /** @internal */
   paragraphIdentities(): DocxParagraphIdentitySnapshot;
+  /** @internal Marks Word paragraph ids as saved, as a save does. */
+  recordSavedParagraphIds(saved: readonly (readonly [owner: string, paraId: string])[]): void;
+  /** @internal How many steps can be undone, one after the other. */
+  undoSteps(): number;
   /** @internal */
   exportStructuredWithPagesJson(options: DocxPageExportOptions, currentRequest: string): string;
   /** The region layout of only as much of the body as fills `pages` pages. */
@@ -1035,6 +1048,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
       return receipt;
     }),
+    styleNoWrap: (at) => session.style_no_wrap(JSON.stringify(at)),
     setCellBorders: (range, borders) => applyCommandMutation(range.anchor.story, () => {
       const receipt = JSON.parse(session.set_cell_borders(JSON.stringify(range), JSON.stringify(borders)));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
@@ -1043,6 +1057,13 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     setTableProperties: (table, patch) => applyCommandMutation(table.story, () => {
       const receipt = JSON.parse(session.set_table_properties(JSON.stringify(table), JSON.stringify(patch)));
       markProjectionStories([...receipt.changedStoryIds, ...receipt.createdStoryIds, ...receipt.deletedStoryIds]);
+      return receipt;
+    }),
+    tableHasHeaderRow: table => session.table_has_header_row(JSON.stringify(table)),
+    tableRowsSharingRanges: table => Array.from(session.table_rows_sharing_ranges(JSON.stringify(table))),
+    reorderTableRows: (table, order) => applyCommandMutation(table.story, () => {
+      const receipt = JSON.parse(session.reorder_rows(JSON.stringify(table), Uint32Array.from(order)));
+      markProjectionStories(receipt.changedStoryIds);
       return receipt;
     }),
     setCellTextFormat: (range, patch) => applyCommandMutation(range.anchor.story, () => {
@@ -1130,6 +1151,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
       return changed;
     },
     canUndo: () => session.can_undo(),
+    undoSteps: () => session.undo_steps(),
     canRedo: () => session.can_redo(),
     insertText: (at, text, author) => applyCommandMutation(at.story, () => JSON.parse(author
       ? session.insert_text(at.story, at.paraId, at.offset, text, author.name, author.date)
@@ -1231,6 +1253,7 @@ function residentEngineSession(clientId: number): ResidentEngineSession {
     },
     paragraphIdentities: () =>
       JSON.parse(session.paragraph_identities()) as DocxParagraphIdentitySnapshot,
+    recordSavedParagraphIds: (saved) => { session.record_saved_paragraph_ids(JSON.stringify(saved)); },
     readStories: (request) =>
       JSON.parse(session.read_stories_json(JSON.stringify(request))) as DocxReadStoriesResult,
     listStories: () => JSON.parse(session.list_stories_json()) as DocxListStoriesResult,

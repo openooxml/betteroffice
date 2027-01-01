@@ -55,6 +55,7 @@ const RUNTIME_ALLOWED = new Set([
   "/app/packages/pptx/tsconfig.json",
   "/app/packages/xlsx/src",
   "/app/packages/xlsx/tsconfig.json",
+  "/app/shared/cameraTag.ts",
   "/app/shared/clipboard-picture/imageHeader.ts",
   "/app/shared/collaboration-errors.ts",
   "/app/shared/collaboration-limits.ts",

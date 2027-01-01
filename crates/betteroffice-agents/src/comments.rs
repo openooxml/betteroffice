@@ -40,7 +40,7 @@ impl CommentBy {
     /// Refuses what no file can hold as a comment.
     pub(crate) fn check(&self, text: &str) -> Result<()> {
         let control = |c: char| c < ' ' && !matches!(c, '\n' | '\t');
-        if self.author.trim().is_empty() || self.author.chars().any(|c| c < ' ') {
+        if self.author.trim().is_empty() || self.author.chars().any(char::is_control) {
             return Err(invalid("author must be a name on one line."));
         }
         if text.trim().is_empty() || text.chars().any(control) {

@@ -173,6 +173,7 @@ impl PackageSlot {
                     || holds(bytes, b"comments")
                     || holds(bytes, b"threadedComment")
                     || holds(bytes, b"vmlDrawing")
+                    || name.ends_with(".rels") && holds(bytes, b"ctrlProp")
                     || name.to_ascii_lowercase().contains("drawing")
                         && xlsx_parse::names_cells(bytes)
             })

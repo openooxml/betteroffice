@@ -1,9 +1,11 @@
 import { fromTsv, toTsv } from '@betteroffice/xlsx';
-import type { CellInputEdit, CellRange } from '@betteroffice/xlsx';
+import { pasteInput } from '../../../shared/office-session/xlsxClipboard';
+import type { CellInputEdit, CellPoint, CellRange, XlsxEditStep, XlsxRangeTarget } from '@betteroffice/xlsx';
 import { WorkerInputRefusal } from './commands/workerInputErrors';
+import { XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from './sheetLimits';
 
 const MAX_CLIPBOARD_CELLS = 100_000;
-const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
+export const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
 
 type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean; isPicture?: boolean }[][];
 
@@ -11,20 +13,75 @@ type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: bool
 export function holdsPicture(cells: readonly (readonly { isPicture?: boolean }[])[]): boolean {
   return cells.some((row) => row.some((cell) => cell.isPicture));
 }
-type Capture = { owner: object; sheet: number; range: CellRange; cells: ClipboardCells; cut: boolean; cleared?: boolean };
+type Capture = { owner: object; sheet: number; sheetId?: string; sheetKey?: number; version?: string; range: CellRange; block?: CellRange; cells: ClipboardCells; cut: boolean; cleared?: boolean };
 type Token = { revision: number; cancellation: number; escapes: number; marker: string };
 export type CellCapture = Capture & { text: string; marker: string };
-export type CellPaste = Capture & { edits: CellInputEdit[]; bottom: number; right: number };
+export type CellPaste = Capture & { edits: CellInputEdit[]; top: number; left: number; bottom: number; right: number };
+
+/** The block a copied merged cell covers once it is pasted on one cell, if it fits there. */
+export function pastedBlock({ block, top, left, bottom, right }: CellPaste): CellRange | undefined {
+  if (!block || bottom !== top || right !== left) return;
+  const whole = { top, left, bottom: top + block.bottom - block.top, right: left + block.right - block.left };
+  return whole.bottom < XLSX_MAX_ROWS && whole.right < XLSX_MAX_COLUMNS &&
+    (whole.bottom - top + 1) * (whole.right - left + 1) <= MAX_CLIPBOARD_CELLS ? whole : undefined;
+}
+
+/** The blank cells a merged cell over `block` hides. */
+function* hiddenCells({ top, left, bottom, right }: CellRange): Iterable<CellInputEdit> {
+  for (let row = top; row <= bottom; row++) {
+    for (let col = left; col <= right; col++) if (row !== top || col !== left) yield { row, col, input: '' };
+  }
+}
+
+/** The cells of a paste that it leaves as they are, a picture pasted onto itself. */
+function keptCells({ cells, edits, top, left, bottom, right }: CellPaste): CellPoint[] {
+  if (!holdsPicture(cells) || edits.length === (bottom - top + 1) * (right - left + 1)) return [];
+  const written = new Set(edits.map(({ row, col }) => `${row}:${col}`));
+  const kept: CellPoint[] = [];
+  for (let row = top; row <= bottom; row++) {
+    for (let col = left; col <= right; col++) if (!written.has(`${row}:${col}`)) kept.push({ row, col });
+  }
+  return kept;
+}
+
+/**
+ * The step that pastes `paste` with its formats and merged cells, or undefined where only the inputs
+ * can be written. `unasked` are the cells whose input the paste leaves, `formatsEditable` whether plugins
+ * let their formats and merged cells change, and `pastesBlock` whether a merged cell can be pasted whole.
+ */
+export function copyRangeStep(
+  paste: CellPaste, written: CellInputEdit[], sourceId: string | undefined, targetId: string,
+  unasked: readonly CellInputEdit[], formatsEditable: (cells: Iterable<CellInputEdit>) => boolean,
+  pastesBlock: (step: Extract<XlsxEditStep, { op: 'copyRange' }>) => boolean = () => true
+): { step: Extract<XlsxEditStep, { op: 'copyRange' }>; inputs: string[][]; kept: CellPoint[] } | undefined {
+  if (paste.cut || paste.cleared || !sourceId || !written.length) return;
+  const { range, block, top, left, bottom, right } = paste;
+  const rows = range.bottom - range.top + 1;
+  const cols = range.right - range.left + 1;
+  const width = right - left + 1;
+  if (bottom >= XLSX_MAX_ROWS || right >= XLSX_MAX_COLUMNS) return;
+  if ((bottom - top + 1) % rows || width % cols) return;
+  if (written.length !== paste.edits.length || written.some((edit, i) =>
+    edit.input !== paste.edits[i].input || !!edit.copyFrom !== !!paste.edits[i].copyFrom)) return;
+  if (paste.cells.some((row) => row.some((cell) => cell.isFormula !== cell.input.startsWith('=')))) return;
+  const inputs = paste.cells.map((row) => row.map((cell) => cell.input));
+  const target = (sheetId: string, area: CellRange): XlsxRangeTarget => ({
+    sheetId, range: { kind: 'rowCol', start: { row: area.top, col: area.left }, end: { row: area.bottom, col: area.right } },
+  });
+  const copy = (from: CellRange, to: CellRange) => ({
+    inputs, kept: keptCells(paste), step: { op: 'copyRange' as const, source: target(sourceId, from), target: target(targetId, to) },
+  });
+  if (!formatsEditable(unasked)) return;
+  const whole = pastedBlock(paste);
+  const pasted = block && whole && copy(block, whole);
+  if (whole && pasted && pastesBlock(pasted.step) && formatsEditable(hiddenCells(whole))) return pasted;
+  return copy(range, { top, left, bottom, right });
+}
 
 // Firefox returns CRLF and CR as LF, WebKit returns no-break spaces as spaces,
 // and all browsers drop a leading byte order mark.
 function normalizeClipboardText(text: string): string {
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\u00A0/g, ' ');
-}
-
-function pasteInput(cell: ClipboardCells[number][number] | undefined, input: string): string {
-  return cell && !cell.isFormula && /^-\d+(\.\d+)?$/.test(cell.input) && Number.isFinite(Number(cell.input))
-    ? cell.input : input;
 }
 
 export class CellClipboard {
@@ -93,9 +150,9 @@ export class CellClipboard {
       inputs.forEach((row, dr) => {
         right = Math.max(right, target.left + row.length - 1);
         row.forEach((input, dc) => edits.push({ row: target.top + dr, col: target.left + dc,
-          input: pasteInput(source.cells[dr]?.[dc], input) }));
+          input: pasteInput(source.cells[dr]?.[dc]?.input, input) }));
       });
-      return { ...source, edits, bottom: target.top + Math.max(0, inputs.length - 1), right };
+      return { ...source, edits, top: target.top, left: target.left, bottom: target.top + Math.max(0, inputs.length - 1), right };
     }
     if (source.cut && sheet !== undefined && source.sheet !== sheet) {
       this.cancelCut();
@@ -120,7 +177,7 @@ export class CellClipboard {
         // The text of a picture written over the picture itself would end it.
         if (inPlace && cell?.isPicture && target.top + dr === source.range.top + row &&
           target.left + dc === source.range.left + col) continue;
-        const input = pasteInput(cell, inputs[row]?.[col] ?? '');
+        const input = pasteInput(cell?.input, inputs[row]?.[col] ?? '');
         edits.push({ row: target.top + dr, col: target.left + dc, input,
           ...(cell?.isFormula ? {
             copyFrom: { row: source.range.top + row, col: source.range.left + col },
@@ -128,7 +185,7 @@ export class CellClipboard {
         });
       }
     }
-    return { ...source, edits, bottom: target.top + height - 1, right: target.left + width - 1 };
+    return { ...source, edits, top: target.top, left: target.left, bottom: target.top + height - 1, right: target.left + width - 1 };
   }
 
   consume(paste: CellPaste, applied: boolean): void {

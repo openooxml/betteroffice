@@ -1082,6 +1082,42 @@ fn undo_brings_back_the_picture_a_cell_had() {
     assert_eq!(shown_and_saved(&workbook), [1, 1]);
 }
 
+/// A copy over a picture ends it, also where both cells hold one; undo brings it back. Cells that a
+/// copy repeats onto themselves keep theirs.
+#[test]
+fn a_copy_ends_the_pictures_it_covers_and_no_other() {
+    let options = CalculationOptions::default();
+    let copy = |workbook: &mut Workbook, source: &str, target: &str| {
+        let step =
+            serde_json::json!({ "op": "copyRange", "source": on(source), "target": on(target) });
+        steps(workbook, serde_json::json!([step]));
+    };
+    for (source, target, left) in [
+        ("B2", "B3", 1),
+        ("B2:B3", "B2:B3", 2),
+        ("B2:B3", "B2:B5", 2),
+        ("D8:D9", "B2:B3", 0),
+        ("B2:B3", "D2:D3", 2),
+    ] {
+        let mut workbook = Workbook::open(&cell_pictures()).unwrap();
+        copy(&mut workbook, source, target);
+        assert_eq!(
+            shown_and_saved(&workbook),
+            [left, left],
+            "{source} {target}"
+        );
+        if workbook.undo(options).unwrap().applied {
+            assert_eq!(shown_and_saved(&workbook), [2, 2], "{source} {target}");
+            assert!(workbook.redo(options).unwrap().applied);
+            assert_eq!(
+                shown_and_saved(&workbook),
+                [left, left],
+                "{source} {target}"
+            );
+        }
+    }
+}
+
 /// A picture filled over others leaves every value as it was, and is a step all the same.
 #[test]
 fn a_fill_over_pictures_alone_is_taken_back() {

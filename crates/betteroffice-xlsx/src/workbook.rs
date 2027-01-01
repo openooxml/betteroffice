@@ -8780,11 +8780,22 @@ fn written_cell_style(
     clears: bool,
 ) -> Option<u32> {
     let sheet = workbook.sheet(sheet);
-    let inherited = sheet.and_then(|sheet| sheet.inherited_style(cell));
-    match sheet.and_then(|sheet| sheet.cell(cell)) {
+    written_style(
+        sheet.and_then(|sheet| sheet.cell(cell)),
+        || sheet.and_then(|sheet| sheet.inherited_style(cell)),
+        clears,
+    )
+}
+
+fn written_style(
+    existing: Option<&xlsx_model::Cell>,
+    inherited: impl FnOnce() -> Option<u32>,
+    clears: bool,
+) -> Option<u32> {
+    match existing {
         None if clears => None,
-        None => inherited,
-        Some(existing) if clears && existing.style.is_none() => inherited
+        None => inherited(),
+        Some(existing) if clears && existing.style.is_none() => inherited()
             .is_some_and(|inherited| inherited != 0)
             .then_some(0),
         Some(existing) => existing.style,
@@ -9299,6 +9310,17 @@ fn shown_input_with_separators(
     names: FormulaNames<'_>,
     conventions: Option<&FormatConventions>,
 ) -> (String, bool) {
+    let (input, formula) = shown_input_ref(model, sheet, cell, names, conventions);
+    (input.into_owned(), formula)
+}
+
+fn shown_input_ref<'a>(
+    model: &'a WorkbookModel,
+    sheet: SheetId,
+    cell: CellRef,
+    names: FormulaNames<'_>,
+    conventions: Option<&FormatConventions>,
+) -> (Cow<'a, str>, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
             Some(formula) => {
@@ -9306,24 +9328,24 @@ fn shown_input_with_separators(
                     Some(locale) => localized_input(formula, locale, names),
                     None => format!("={}", display_formula(formula, names)),
                 };
-                (shown, true)
+                (shown.into(), true)
             }
             None => (
                 value_to_input(model, sheet, cell, &stored.value, conventions),
                 false,
             ),
         },
-        None => (String::new(), false),
+        None => (Cow::Borrowed(""), false),
     }
 }
 
-fn value_to_input(
+fn value_to_input<'a>(
     workbook: &WorkbookModel,
     sheet: SheetId,
     cell: CellRef,
-    value: &CellValue,
+    value: &'a CellValue,
     conventions: Option<&FormatConventions>,
-) -> String {
+) -> Cow<'a, str> {
     let number_format = || {
         let style = workbook
             .sheet(sheet)
@@ -9331,20 +9353,24 @@ fn value_to_input(
         workbook.styles.format_code_for(style.unwrap_or(0))
     };
     match value {
-        CellValue::Empty => String::new(),
-        CellValue::Number { value } => match conventions {
+        CellValue::Empty => Cow::Borrowed(""),
+        CellValue::Number { value } => Cow::Owned(match conventions {
             Some(conventions) => {
                 xlsx_ops::date_input(*value, number_format(), workbook.date_system, conventions)
                     .unwrap_or_else(|| conventions.separators.decimal_text(value.to_string()))
             }
             None => value.to_string(),
-        },
-        CellValue::Bool { value } => if *value { "TRUE" } else { "FALSE" }.to_string(),
+        }),
+        CellValue::Bool { value } => Cow::Borrowed(if *value { "TRUE" } else { "FALSE" }),
         CellValue::Text { value } => {
             let default = FormatConventions::default();
             let conventions = conventions.unwrap_or(&default);
-            let stays_text = [number_format(), xlsx_model::FormatCode::Builtin(0)]
+            let general = xlsx_model::FormatCode::Builtin(0);
+            let format = number_format();
+            let stays_text = (format != general)
+                .then_some(format)
                 .into_iter()
+                .chain([general])
                 .all(|format| {
                     [None, Some(LEAP_YEAR_SERIAL)].into_iter().all(|now| {
                         matches!(
@@ -9360,12 +9386,12 @@ fn value_to_input(
                     })
                 });
             if stays_text && typed_error(value).is_none() {
-                value.clone()
+                Cow::Borrowed(value)
             } else {
-                format!("'{value}")
+                Cow::Owned(format!("'{value}"))
             }
         }
-        CellValue::Error { value } => value.as_str().to_string(),
+        CellValue::Error { value } => Cow::Borrowed(value.as_str()),
     }
 }
 
@@ -9383,7 +9409,7 @@ fn entered_text(
     let input = value_to_input(workbook, sheet, cell, &stored.value, None);
     match input.strip_prefix('\'') {
         Some(text) if matches!(stored.value, CellValue::Text { .. }) => ("'", text.to_owned()),
-        _ => ("", input),
+        _ => ("", input.into_owned()),
     }
 }
 

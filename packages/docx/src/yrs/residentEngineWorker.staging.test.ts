@@ -102,8 +102,11 @@ async function stageRequestedPages(requested: number[], damaged: number[] = [], 
       getContext() { return { drawImage() {} }; }
       transferToImageBitmap() { return this.width === 1 ? bitmap : background; }
     },
-    fetch: async (source: string) => { fetches.push(source); return fetch(source); },
-    createImageBitmap: async (blob: Blob) => { decoded.push(blob); return image; },
+    fetchStoredBitmap: async (url: string) => {
+      fetches.push(url);
+      decoded.push(await (await fetch(url)).blob());
+      return image;
+    },
     rasterizePage: async (_buffer: unknown, page: RetainedFrame['displayList']['pages'][number], options: { resolveImage(source: string): Promise<unknown> },
       _pixelRatio?: number, _zoom?: number, clip?: unknown) => {
       rasters.push(page.pageIndex);

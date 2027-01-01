@@ -175,6 +175,9 @@ test('a crashed worker respawns once with the viewport re-sent and a second cras
   expect(onError).toHaveBeenCalledWith(second, true);
   expect(view.result.current.error).toBe(second);
   expect(phases).toEqual(['recovering', 'recovered', 'recovering', 'failed']);
+  const alert = render(<ParseError message={second.message} recoveryFailed />).getByRole('alert').textContent;
+  expect(alert).toContain('The editor stopped and could not restore your recent changes. The file itself is not damaged.');
+  expect(alert).not.toContain('The file may be damaged');
 });
 
 for (const [kind, status, reason] of [
@@ -183,30 +186,29 @@ for (const [kind, status, reason] of [
   ['replacePasteFragment', 'refused', 'stale-anchor'], ['replacePasteFragment', 'refused', 'paste-changed'],
   ['replacePasteFragment', 'refused', 'nothing-to-undo'], ['replacePasteFragment', 'noop', undefined],
 ] as const) {
-  test(`recovery fails when a replayed ${kind} is ${status} with ${reason}`, async () => {
+  test(`recovery leaves out and tells a replayed ${kind} that is ${status} with ${reason}`, async () => {
     const first = resident();
     first.connection.client.call.edit = async command => ({ ...first.connection.initial, frame: undefined,
       version: 1, throughSeq: command.seq, outcomes: [{ seq: command.seq, status: 'applied' }] });
-    const next = resident(2);
-    next.connection.client.call.edit = async command => ({ ...next.connection.initial, frame: undefined,
-      throughSeq: command.seq, outcomes: [{ seq: command.seq, status, reason }] });
+    const reopen = async ({ incarnation }: { incarnation: number }) => {
+      const next = resident(incarnation);
+      next.connection.client.call.edit = async command => ({ ...next.connection.initial, frame: undefined,
+        throughSeq: command.seq, outcomes: [{ seq: command.seq, status, reason }] });
+      return next.connection;
+    };
     const phases: string[] = [];
     const onError = mock((_error: Error) => {});
-    const view = renderHook(() => usePeerlessEditSession({ ...first.options, onError,
-      recovery: { reopen: async () => next.connection, onRecovery: event => { phases.push(event.phase); } } }));
+    const onLeftOut = mock((_typed: string, _more: boolean) => {});
+    const view = renderHook(() => usePeerlessEditSession({ ...first.options, onError, onLeftOut,
+      recovery: { reopen, onRecovery: event => { phases.push(event.phase); } } }));
     await waitFor(() => expect(view.result.current.status).toBe('ready'));
     const payload = kind === 'insertText' ? { text: 'kept' } : { fragment: { paragraphs: [{ text: 'kept' }] } };
     await act(async () => { await view.result.current.binding!.session.submit(kind, payload).ack; });
     act(() => first.crash(new SessionFailure('crash', 'Worker stopped')));
-    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
-    expect(onError.mock.calls[0]![0]).toBeInstanceOf(SessionFailure);
-    expect(onError.mock.calls[0]![0].message).toContain(reason ?? status);
-    expect(phases).not.toContain('recovered');
-    const result = view.result.current;
-    if (result.status !== 'failed') throw new Error('Expected replay to fail');
-    const page = render(<ParseError message={result.error.message} recoveryFailed={result.recoveryFailed} />);
-    expect(page.getByRole('alert').textContent).toContain('The editor stopped and could not restore your recent changes. The file itself is not damaged.');
-    expect(page.getByRole('alert').textContent).not.toContain('The file may be damaged');
+    await waitFor(() => expect(phases.at(-1)).toBe('recovered'));
+    await waitFor(() => expect(onLeftOut.mock.calls).toEqual([kind === 'insertText' ? ['kept', false] : ['', true]]), { timeout: 3_000 });
+    expect(onError).not.toHaveBeenCalled();
+    expect(view.result.current.status).toBe('ready');
   });
 }
 

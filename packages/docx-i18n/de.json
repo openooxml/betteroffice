@@ -340,6 +340,8 @@
       "widthType": "Breitentyp",
       "widthLabel": "Breite",
       "alignmentLabel": "Ausrichtung",
+      "cellMargins": "Zellenbegrenzungen",
+      "cellMarginRange": "Geben Sie Zellenbegrenzungen von 0 bis {max} Twips ein.",
       "widthTypes": {
         "auto": "Automatisch",
         "fixed": "Fest (Twips)",
@@ -354,6 +356,12 @@
         "center": "Zentriert",
         "right": "Rechts"
       },
+      "indentFromLeft": "Einzug von links",
+      "indentRange": "Geben Sie einen Einzug von {min} bis {max} Twips ein.",
+      "altText": {
+        "title": "Titel",
+        "description": "Beschreibung"
+      },
       "rowHeight": "Zeilenhöhe",
       "heightRules": {
         "atLeast": "Mindestens",
@@ -361,6 +369,25 @@
       },
       "allowRowBreak": "Zeilenwechsel auf Seiten zulassen",
       "columnWidth": "Spaltenbreite"
+    },
+    "tableSort": {
+      "title": "Tabelle sortieren",
+      "sortBy": "Sortieren nach",
+      "thenBy": "Dann nach",
+      "none": "(keine)",
+      "column": "Spalte {number}",
+      "type": "Typ",
+      "types": {
+        "automatic": "Automatisch",
+        "text": "Text",
+        "number": "Zahl",
+        "date": "Datum"
+      },
+      "order": "Reihenfolge",
+      "ascending": "Aufsteigend",
+      "descending": "Absteigend",
+      "headerRow": "Die erste Zeile ist eine Überschrift",
+      "selectedRows": "Nur die ausgewählten Zeilen"
     },
     "footnoteProperties": {
       "title": "Fuß- und Endnoteneinstellungen",
@@ -606,6 +633,7 @@
     "failedToLoad": "Dokument konnte nicht geladen werden",
     "failedToLoadDescription": "Die Datei ist möglicherweise beschädigt oder verwendet etwas, das dieser Editor noch nicht lesen kann.",
     "recoveryFailedDescription": "Der Editor wurde beendet und konnte Ihre letzten Änderungen nicht wiederherstellen. Die Datei selbst ist unbeschädigt.",
+    "changesNotRestored": "Der Editor wurde neu gestartet. Einige Ihrer letzten Änderungen konnten nicht wiederhergestellt werden.",
     "failedToLoadDamaged": "Die Datei ist beschädigt oder kein vollständiges Word-Dokument.",
     "failedToLoadUnsupported": "Dieses Dokument enthält etwas, das dieser Editor noch nicht lesen kann.",
     "editorUnavailable": "Der Editor konnte nicht geladen werden",
@@ -647,6 +675,11 @@
     "selectTable": "Ganze Tabelle auswählen",
     "mergeCells": "Zellen zusammenführen",
     "splitCell": "Zelle teilen",
+    "sort": {
+      "ascending": "Aufsteigend sortieren",
+      "descending": "Absteigend sortieren",
+      "more": "Sortieren..."
+    },
     "editingTools": "Tabellenbearbeitungswerkzeuge",
     "label": "Tabelle:",
     "cellFillColor": "Zellenfüllfarbe",
@@ -886,6 +919,14 @@
       "cannotSplitCell": "Diese Zelle kann nicht geteilt werden.",
       "lastRow": "Eine Tabelle benötigt mindestens eine Zeile.",
       "lastColumn": "Eine Tabelle benötigt mindestens eine Spalte.",
+      "mergedCells": "Die Tabelle enthält verbundene Zellen. Teilen Sie sie zuerst.",
+      "pendingRevisions": "Die Tabelle enthält nachverfolgte Änderungen. Nehmen Sie sie zuerst an oder lehnen Sie sie ab.",
+      "tooFewRows": "Zum Sortieren sind außer der Überschrift mindestens zwei Zeilen nötig.",
+      "rangeAcrossRows": "Eine Textmarke, ein Kommentar, ein Feld oder eine Bearbeitungsberechtigung erstreckt sich über mehrere Zeilen.",
+      "notANumber": "Einige Werte können nicht als Zahlen gelesen werden.",
+      "ambiguousNumber": "Einige Zahlen, z. B. 1,250, können Tausender oder Dezimalzahlen sein. Schreiben Sie Tausender ohne Trennzeichen.",
+      "notADate": "Einige Werte können nicht als Datum gelesen werden.",
+      "mixedUnits": "Die Werte haben unterschiedliche Einheiten oder Währungen.",
       "revisionRequired": "Platzieren Sie den Cursor in einer nachverfolgten Änderung.",
       "revisionNotFound": "Diese nachverfolgte Änderung ist nicht mehr vorhanden.",
       "noRevisions": "Das Dokument enthält keine nachverfolgten Änderungen.",

@@ -1,88 +1,28 @@
 /* tslint:disable */
 /* eslint-disable */
 
-/**
- * wasm wrapper over [`session::close_display_list`]: drop a handle so its
- * parsed display list is freed. Idempotent.
- */
 export function close_display_list(handle: number): void;
 
-/**
- * wasm wrapper over [`session::hit_test_regions_by_handle`]: region-aware hit
- * test against a stored display list. `Err` on an unknown/closed handle so the
- * caller can fall back to [`hit_test_regions_json`].
- */
-export function hit_test_regions_by_handle(handle: number, page_index: number, x: number, y: number): string;
+export function hit_test_regions_message(handle: number, page_index: number, x: number, y: number): Uint8Array;
 
 /**
- * wasm wrapper over [`hit::hit_test_regions_json`]: region-aware hit test —
- * `{"region":"body"|"header"|"footer"|"footnote"|"endnote","rId"?,"noteId"?,`
- * `"pos":n|null,"target":"text"|"image"|"none"}` (or `"null"` for an
- * out-of-range page). The plain `hit_test_json` export stays body-only.
+ * Stores the pages of a message and returns the handle the queries take. A list stored `apart`
+ * evicts no other; its caller closes it.
  */
-export function hit_test_regions_json(display_list: string, page_index: number, x: number, y: number): string;
+export function open_display_list_message(pages: Uint8Array, apart: boolean): number;
+
+export function range_rects_message(handle: number, from: number, to: number): Uint8Array;
+
+export function range_rects_on_pages_message(handle: number, from: number, to: number, first_page: number, last_page: number): Uint8Array;
+
+export function range_rects_region_message(handle: number, region: string, part_id: string, from: number, to: number): Uint8Array;
 
 /**
- * wasm wrapper over [`session::open_display_list`]: parse a display list once
- * and return a handle the by-handle query exports reuse (no per-query
- * re-parse). The caller frees it with [`close_display_list`]. `Err` on
- * malformed JSON — the caller then stays on the JSON-arg path.
+ * Applies the next pages to a stored list. `Err` closes the handle first.
  */
-export function open_display_list(display_list: string): number;
+export function update_display_list_message(handle: number, update: Uint8Array): void;
 
-/**
- * wasm wrapper over [`session::range_rects_by_handle`]: range rects against a
- * stored display list. `Err` on an unknown/closed handle so the caller can
- * fall back to [`range_rects_json`].
- */
-export function range_rects_by_handle(handle: number, from: number, to: number): string;
-
-/**
- * wasm wrapper over [`hit::range_rects_json`]: display-list JSON + document range
- * in, JSON array of page-local rects out.
- */
-export function range_rects_json(display_list: string, from: number, to: number): string;
-
-/**
- * @internal
- */
-export function range_rects_on_pages_by_handle(handle: number, from: number, to: number, first_page: number, last_page: number): string;
-
-/**
- * @internal
- */
-export function range_rects_on_pages_json(display_list: string, from: number, to: number, first_page: number, last_page: number): string;
-
-/**
- * wasm wrapper over [`session::range_rects_region_by_handle`]: region-aware
- * range rects against a stored display list. `region` is
- * `"body" | "header" | "footer" | "footnote" | "endnote"`; `part_id` scopes
- * header/footer to one HF part and names the note id for a note region.
- * `Err` on an unknown/closed handle so the caller can fall back to
- * [`range_rects_region_json`].
- */
-export function range_rects_region_by_handle(handle: number, region: string, part_id: string, from: number, to: number): string;
-
-/**
- * wasm wrapper over [`hit::range_rects_region_json`]: region-aware range rects.
- * `region` is `"body" | "header" | "footer" | "footnote" | "endnote"`;
- * `part_id` scopes a header/footer to one HF part (empty for body / match-any)
- * and names the note id for a note region. The `from`/`to` refer to that
- * region's doc. The plain `range_rects_json` export stays body-only.
- */
-export function range_rects_region_json(display_list: string, region: string, part_id: string, from: number, to: number): string;
-
-/**
- * wasm wrapper over [`session::update_display_list`]: apply a page-delta
- * update to a stored display list so an incremental rebuild re-parses only
- * its changed pages. `Err` closes the handle first, so the caller's fallback
- * (a fresh [`open_display_list`]) can never race a half-updated list.
- */
-export function update_display_list(handle: number, update: string): void;
-
-export function vertical_move_by_handle(handle: number, position: number, direction: string, goal_x: number): string;
-
-export function vertical_move_json(display_list: string, position: number, direction: string, goal_x: number): string;
+export function vertical_move_message(handle: number, position: number, direction: string, goal_x: number): Uint8Array;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -94,19 +34,14 @@ export interface InitOutput {
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_start: () => void;
     readonly close_display_list: (a: number) => void;
-    readonly hit_test_regions_by_handle: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly hit_test_regions_json: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly hit_test_regions_message: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly memory: WebAssembly.Memory;
-    readonly open_display_list: (a: number, b: number) => [number, number, number];
-    readonly range_rects_by_handle: (a: number, b: number, c: number) => [number, number, number, number];
-    readonly range_rects_json: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly range_rects_on_pages_by_handle: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly range_rects_on_pages_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
-    readonly range_rects_region_by_handle: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
-    readonly range_rects_region_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
-    readonly update_display_list: (a: number, b: number, c: number) => [number, number];
-    readonly vertical_move_by_handle: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
-    readonly vertical_move_json: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly open_display_list_message: (a: number, b: number, c: number) => [number, number, number];
+    readonly range_rects_message: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly range_rects_on_pages_message: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly range_rects_region_message: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
+    readonly update_display_list_message: (a: number, b: number, c: number) => [number, number];
+    readonly vertical_move_message: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 }
 
 export type SyncInitInput = BufferSource | WebAssembly.Module;

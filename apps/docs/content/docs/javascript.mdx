@@ -1031,6 +1031,9 @@ chain, and the first refusal leaves the cells unchanged, keeps an in-cell draft
 open and refuses pending work with `host-refused`. A clear or cut asks once per
 cell that holds content, a paste once per cell whose input it changes, with a
 copied formula already moved to that cell; a replaced input is written as given.
+Cells copied in the same workbook bring formats and merged cells: such a paste then
+asks about the other cells of its target too, each with the input it holds, and
+where one is refused or replaced it writes the inputs alone.
 Each is refused as a whole, a refused cut before the clipboard is written, and
 one that would ask about more than 50,000 cells is refused outright. Until every
 plugin that defines either hook has loaded the workbook or failed, these edits
@@ -1314,7 +1317,7 @@ if (!result.ok) console.warn(result.failure.code);
 ```
 
 Cell steps are `setCellInputs`, `setCellValues`, `setFormulas`, `setNumberFormat`,
-`patchStyle`, `applyFormat`, `fillRange`, `moveRange` and `replaceText`. Inputs are
+`patchStyle`, `applyFormat`, `fillRange`, `copyRange`, `moveRange` and `replaceText`. Inputs are
 parsed against each cell's current number format, and formulas are stored as formulas regardless of format.
 `setCellInputs` and `setFormulas` accept an optional `copyFrom` cell address
 (`sheetId`, `row`, `col` and `a1`) for the matrix's top-left entry.
@@ -1331,6 +1334,14 @@ source cells untouched. A fill reads its source as it existed before any step in
 the request. Like the synchronous `fillRange`,
 the edit step refuses fills that intersect merged cells, tables or array formulas
 with `unsupported`.
+`copyRange` copies a `source` range to `target`, on the same sheet or another: values,
+formulas with their relative references shifted, formats, and each merged cell that lies
+wholly in the source. A target that is larger holds the source a whole number of times.
+In a shared workbook one copy merges or splits at most 256 ranges, on a sheet that has at
+most 1,024 such changes with them; more return `limit-exceeded`.
+`expect: { sourceInputs }` applies the copy only while the source still shows those inputs,
+one text per source cell as a user would type it; otherwise the step returns
+`content-mismatch`. It requires `history: "separate"` (the default).
 `moveRange` must be the only step in its request and requires `history: "separate"` (the default).
 Range targets name a sheet id from the current catalog and an
 A1 range or zero-based corners; value matrices and guards match the target
@@ -1356,13 +1367,13 @@ live workbook, history and proposal unchanged; an unknown ID throws.
 
 ### XLSX layout edits
 
-Layout steps use the same version and history rules, report the changed sheet
-and return an empty `changedCells` list, except for the header cells `addTable`
-rewrites. All take a `target`. An `expect` guard returns `invalid-step`. A stale
-version, missing sheet, read-only editor, two steps writing the same layout
-property, or an engine limit can also refuse the batch. Dimension and visibility
-edits to the same row or column conflict. Merges and unmerges also conflict with
-content edits to the same cells.
+Layout steps use the same version and history rules and report the changed sheet.
+Layout steps and `copyRange` return an empty `changedCells` list, except for the
+header cells `addTable` rewrites. All layout steps take a `target`. An `expect` guard
+returns `invalid-step`. A stale version, missing sheet, read-only editor, two steps
+writing the same layout property, or an engine limit can also refuse the batch.
+Dimension and visibility edits to the same row or column conflict. Merges and
+unmerges also conflict with content edits to the same cells.
 
 - `setColumnWidth` applies `width` in character units to every target column. Pass `null` to reset. Values outside 0–255 or non-finite values return `invalid-step`. Protected sheets require permission to format columns.
 - `setRowHeight` applies `height` in points to every target row. Pass `null` to reset. Values outside 0–409.5 or non-finite values return `invalid-step`. Protected sheets require permission to format rows.

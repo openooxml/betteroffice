@@ -16,6 +16,7 @@ import type {
   TextBoxPrimitive,
 } from '../types';
 import type { ProposalShapeChange, ProposalTextChange } from '../proposals';
+import { drawStored, keepQuarterTurn, quarterTurnOf } from '@betteroffice/shared/cameraTag';
 import { rasterSurfaceSize } from '@betteroffice/shared/office-session/render/pptxSlideRaster';
 import { imageDecodeScale, setImageDecodeScale } from './browserImage';
 import { fontMark } from './fontMark';
@@ -461,22 +462,14 @@ function drawCropped(
   const width = sourceWidth(source);
   const height = sourceHeight(source);
   const decodeScale = imageDecodeScale(source);
-  const destination = image.destination ?? image;
-  if (width > 0 && height > 0 && decodeScale.x > 0 && decodeScale.y > 0) {
-    ctx.drawImage(
-      source,
-      left * width,
-      top * height,
-      keptX * width,
-      keptY * height,
-      destination.x,
-      destination.y,
-      destination.w,
-      destination.h
-    );
-  } else {
-    ctx.drawImage(source, destination.x, destination.y, destination.w, destination.h);
-  }
+  const sized = width > 0 && height > 0 && decodeScale.x > 0 && decodeScale.y > 0;
+  drawStored(ctx, sized ? quarterTurnOf(source) : undefined, image.destination ?? image,
+    { left, top, right: clampCrop(crop?.right), bottom: clampCrop(crop?.bottom) },
+    ({ x, y, w, h }, kept = {}) => {
+      if (!sized) return ctx.drawImage(source, x, y, w, h);
+      const { left = 0, top = 0, right = 0, bottom = 0 } = kept;
+      ctx.drawImage(source, left * width, top * height, (1 - left - right) * width, (1 - top - bottom) * height, x, y, w, h);
+    });
   if (masked) ctx.restore();
 }
 
@@ -680,7 +673,10 @@ async function paintImage(
   let source: CanvasImageSource | undefined;
   if (image.assetId && resolver) {
     const resolved = await resolveSource(resolver, image.assetId);
-    if (resolved) source = image.effects?.length ? recolourImage(resolved, image.effects) : resolved;
+    if (resolved) {
+      source = image.effects?.length
+        ? keepQuarterTurn(recolourImage(resolved, image.effects), quarterTurnOf(resolved)) : resolved;
+    }
   }
   if (image.shadow && (source || image.stroke || image.shadow.paths?.some((part) => part.stroke))) {
     const parts = image.shadow.paths?.length

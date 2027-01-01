@@ -406,20 +406,9 @@ fn big_endian_exif(orientation: u8) -> [u8; 26] {
 }
 
 #[test]
-fn jpeg_exif_orientations_fill_the_placed_box() {
+fn a_jpeg_is_placed_as_its_pixels_are_stored() {
     let jpeg = baseline_jpeg();
-    let orientations = [
-        "",
-        "-1 0 0 1 1 0 cm\n",
-        "-1 0 0 -1 1 1 cm\n",
-        "1 0 0 -1 0 1 cm\n",
-        "0 -1 -1 0 1 1 cm\n",
-        "0 -1 1 0 0 1 cm\n",
-        "0 1 1 0 0 0 cm\n",
-        "0 1 -1 0 1 0 cm\n",
-    ];
-    for (i, transform) in orientations.into_iter().enumerate() {
-        let orientation = (i + 1) as u8;
+    for orientation in 1..=8 {
         let mut little_endian =
             *b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0";
         little_endian[18] = orientation;
@@ -431,21 +420,12 @@ fn jpeg_exif_orientations_fill_the_placed_box() {
             assert!(images[0].dict.contains("/Width 3"));
             assert!(images[0].dict.contains("/Height 2"));
             let content = page_content(&output.bytes);
-            let expected = format!("1 0 0 -1 0 80 cm\nq\n40 0 0 -20 7 31 cm\n{transform}/Im");
-            assert!(content.contains(&expected), "{content}");
+            assert!(
+                content.contains("1 0 0 -1 0 80 cm\nq\n40 0 0 -20 7 31 cm\n/Im"),
+                "{content}"
+            );
         }
     }
-}
-
-#[test]
-fn jpeg_exif_ifd_offset_outside_app1_is_ignored() {
-    let mut header = big_endian_exif(6);
-    header[4..8].copy_from_slice(&u32::MAX.to_be_bytes());
-    let mut exif = b"Exif\0\0".to_vec();
-    exif.extend(header);
-    let jpeg = with_segments(&baseline_jpeg(), &[(0xe1, &exif)]);
-    let output = assert_jpeg(&jpeg, "/DeviceRGB");
-    assert!(page_content(&output.bytes).contains("40 0 0 -20 7 31 cm\n/Im"));
 }
 
 #[test]
@@ -697,6 +677,59 @@ fn png_opaque_and_translucent_use_rgb_and_optional_soft_mask() {
             mask,
         );
     }
+}
+
+#[test]
+fn png_without_its_closing_chunk_is_drawn_and_one_cut_inside_a_chunk_is_not() {
+    let whole = png(1, 1, 8, 6, &[], &[0, 24, 80, 160, 255]);
+    let closing = 12;
+    let unclosed = &whole[..whole.len() - closing];
+    assert_rgb(&encoded(unclosed.to_vec()), &[24, 80, 160], None);
+    assert_placeholder(&encoded(unclosed[..unclosed.len() - 1].to_vec()));
+}
+
+#[test]
+fn png_without_its_closing_chunk_never_fails_an_export_for_memory() {
+    let row = [&[0], [24, 80, 160, 255].repeat(256).as_slice()].concat();
+    let solid = png(256, 256, 8, 6, &[], &row.repeat(256));
+    let mut noise = 1u32;
+    let mut raw = Vec::new();
+    for pixel in 0..128 * 128 * 2 {
+        if pixel % 256 == 0 {
+            raw.push(0);
+        }
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        raw.extend(noise.to_le_bytes());
+    }
+    let noise = png(128, 128, 16, 6, &[], &raw);
+    let text = png(
+        1,
+        1,
+        8,
+        6,
+        &[(b"tEXt", &[b'a'; 16 * 1024])],
+        &[0, 1, 2, 3, 255],
+    );
+    for (name, closed) in [("solid", solid), ("noise", noise), ("text", text)] {
+        let unclosed = encoded(closed[..closed.len() - 12].to_vec());
+        let mut drawn = 0;
+        for limit in (8..2048).step_by(8).map(|kib| kib * 1024) {
+            let options = WriteOptions::default().max_memory(limit);
+            let output = write(&unclosed, &options).unwrap_or_else(|error| {
+                panic!("{name} under {limit} bytes: {error}");
+            });
+            drawn += usize::from(output.warnings.is_empty());
+        }
+        assert!(drawn > 0, "{name}");
+    }
+
+    let mut damaged = png_header(1, 1, 8, 6);
+    *damaged.last_mut().unwrap() ^= 1;
+    png_chunk(&mut damaged, b"tEXt", &[b'a'; 16 * 1024]);
+    let options = WriteOptions::default().max_memory(8192);
+    assert_placeholder_with_options(&encoded(damaged), &options);
 }
 
 #[test]
@@ -957,7 +990,7 @@ fn tiff_uses_first_page() {
 }
 
 #[test]
-fn png_and_tiff_orientation_matches_rasterizers() {
+fn a_png_and_a_tiff_are_placed_as_their_pixels_are_stored() {
     let exif = big_endian_exif(6);
     let png = png(2, 1, 8, 2, &[(b"eXIf", &exif)], &[0, 1, 2, 3, 4, 5, 6]);
     let mut tiff = b"II\x2a\0\x08\0\0\0".to_vec();
@@ -966,7 +999,7 @@ fn png_and_tiff_orientation_matches_rasterizers() {
         let output = render(&encoded(bytes));
         assert!(output.warnings.is_empty());
         let content = page_content(&output.bytes);
-        assert!(content.contains("40 0 0 -20 7 31 cm\n0 -1 1 0 0 1 cm\n/Im"));
+        assert!(content.contains("40 0 0 -20 7 31 cm\n/Im"));
     }
 }
 

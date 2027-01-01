@@ -136,6 +136,11 @@ export function mergeAnchorCell(cell: CellAddr, merges: SelectionMerges): CellAd
   return merged && (merged.top !== cell.row || merged.left !== cell.col) ? { row: merged.top, col: merged.left } : cell;
 }
 
+/** The merged block that a single selected cell stands for; `merge` is the engine's answer for that cell. */
+export function selectedBlock({ top, left, bottom, right }: CellRange, merge: SelectionData['merge']): CellRange | undefined {
+  return merge && top === bottom && left === right && merge.top === top && merge.left === left ? merge : undefined;
+}
+
 type MergeWorkbook = Pick<WorkbookHandle, 'version' | 'mergedRanges'>;
 const workbookMergeCache = new WeakMap<MergeWorkbook, { version: string; sheets: Map<number, SelectionMerges> }>();
 

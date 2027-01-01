@@ -3760,7 +3760,7 @@ fn absent_kerning_threshold_measures_unkerned() {
 //   "שלום" = (1495+1085+532+1389)/128 = 35.1640625
 //   "אבג"  = (1286+1225+866)/128     = 26.3828125
 // Arabic uses the packaged Noto Naskh Arabic face so the test covers the same
-// rustybuzz joining path the canvas GlyphRun renderer uses.
+// joining path the canvas GlyphRun renderer uses.
 
 const W_SHALOM: f64 = 4501.0 / 128.0;
 const W_ABG: f64 = 3377.0 / 128.0;

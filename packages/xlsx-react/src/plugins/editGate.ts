@@ -27,6 +27,26 @@ export function cellEditable(gate: XlsxPluginHost, workbook: GateWorkbook, sheet
 }
 
 /**
+ * Whether plugins let a paste change the formats and merged cells of the cells whose input it leaves:
+ * each is asked with the input it holds, and `asked` cells were already. Without their word a paste
+ * writes inputs alone.
+ */
+export function formatsGate(gate: XlsxPluginHost, sheetId: string, asked: number): (cells: Iterable<CellInputEdit>) => boolean {
+  return (cells) => {
+    if (!gate.gatesEdits()) return true;
+    if (gate.editGateStarting()) return false;
+    const more = [...cells];
+    asked += more.length;
+    if (asked > GATE_CELL_LIMIT) return false;
+    const pass = gate.openGate();
+    return more.every(({ row, col }) => pass.cellEditable({ sheetId, row, col })) && more.every(({ row, col, input }) => {
+      const outcome = pass.beforeCellCommit({ sheetId, row, col, input, source: 'paste' });
+      return outcome.ok && outcome.input === input;
+    });
+  };
+}
+
+/**
  * Runs typed writes through the plugins: the inputs to write, or the refusal, whose message is
  * the plugin's or `fallback`, or `starting` while a gating plugin has not loaded yet.
  */
@@ -168,22 +188,33 @@ export function withGatedInputs(
   });
 }
 
+/** What a paste writes, and with the input written there the cells whose input it leaves. */
+export type GatedPaste = { edits: CellInputEdit[]; unasked: CellInputEdit[] };
+
+export function gatedPaste(
+  edits: readonly CellInputEdit[], written: readonly string[], changed: readonly CellInputEdit[], gated: readonly CellInputEdit[]
+): GatedPaste {
+  const asked = new Set(changed.map(({ row, col }) => `${row}:${col}`));
+  return { edits: withGatedInputs(edits, changed, gated), unasked: edits.flatMap(({ row, col }, at) =>
+    asked.has(`${row}:${col}`) ? [] : [{ row, col, input: written[at] }]) };
+}
+
 /**
- * A paste through the plugins: each cell it changes is asked once, with the input written there,
- * and any refusal refuses the whole paste.
+ * A paste through the plugins: each cell whose input it changes is asked once, with the input
+ * written there, and any refusal refuses the whole paste.
  */
 export function gatePaste(
   gate: XlsxPluginHost, workbook: WorkbookHandle, sheet: number,
   edits: readonly CellInputEdit[], fallback: string, starting: string, tooMany: string
-): CellInputEdit[] | XlsxHostRefusalError {
-  if (edits.length === 0 || !gate.gatesEdits()) return [...edits];
+): GatedPaste | XlsxHostRefusalError {
+  if (edits.length === 0 || !gate.gatesEdits()) return { edits: [...edits], unasked: [] };
   const moves = formulaMoves(edits);
   const written = writtenInputs(edits, moves, moves.items.length ? translateFormulasOn(workbook, moves.items) : []);
   const ranges = inputRanges(edits);
   const changed = changedEdits(edits, written, ranges, ranges.map((range) => workbook.rangeCells(sheet, rangeA1(range))));
   if (changed.length > GATE_CELL_LIMIT) return new XlsxHostRefusalError(tooMany);
   const gated = gateWrites(gate, workbook, sheet, changed, 'paste', fallback, starting);
-  return Array.isArray(gated) ? withGatedInputs(edits, changed, gated) : gated;
+  return Array.isArray(gated) ? gatedPaste(edits, written, changed, gated) : gated;
 }
 
 /** Rectangles covering exactly the cells of `edits`: one when they fill their bounds. */

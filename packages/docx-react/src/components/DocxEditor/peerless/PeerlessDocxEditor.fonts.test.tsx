@@ -79,7 +79,7 @@ async function openFontConnection(hold = false, fontKeys: readonly string[] = ['
   const dependencies = {
     workerCollaboration: { begin() {}, openOptions: undefined },
     active: { current: null },
-    releaseResident: { current: null },
+    releaseResident: { current: null }, openedAs: { current: { generation: '' } },
     takePreloadedResidentEngineWorker: () => null,
     controller: { fontChoices() {} }, fontSource: { current: null }, fontAbort: { current: null }, fontJob: { current: null },
     refreshFonts: { current() {} },

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use ooxml_raster::{CachedGlyph, GlyphCache};
-use ooxml_text::{FontId, FontStore, ShapedGlyph};
+use ooxml_text::{FontId, FontStore, ShapeDirection, ShapedGlyph};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
 use skrifa::raw::tables::os2::SelectionFlags;
@@ -341,6 +341,14 @@ pub(crate) trait TextTarget {
 
     #[cfg(feature = "fonts")]
     fn fill_limit_exceeded(&mut self) {}
+
+    /// A line of a cell, or a piece of it in its own style, begins.
+    #[cfg(feature = "fonts")]
+    fn line_begins(&mut self) {}
+
+    /// Where in its line's text the glyphs that follow begin.
+    #[cfg(feature = "fonts")]
+    fn text_starts_at(&mut self, _: usize) {}
 
     /// Whether a number uses its cell's padding before it turns into `####`.
     #[cfg(feature = "fonts")]
@@ -784,7 +792,17 @@ pub fn paint_stacked_text(pixmap: &mut Pixmap, run: &TextRun, cell: &DlRect, val
 /// `text` shaped at the face's units per em, so advances and offsets come
 /// back as exact font units.
 pub(crate) fn shape(face: RunFace<'_>, text: &str) -> Vec<ShapedGlyph> {
-    ooxml_text::shape(face.store, face.id, text, face.units_per_em() as f32, &[])
+    shape_towards(face, text, ShapeDirection::Auto)
+}
+
+/// [`shape`] for a piece of a line whose writing direction is known.
+pub(crate) fn shape_towards(
+    face: RunFace<'_>,
+    text: &str,
+    direction: ShapeDirection,
+) -> Vec<ShapedGlyph> {
+    let size = face.units_per_em() as f32;
+    ooxml_text::shape_with_direction(face.store, face.id, text, size, &[], direction)
         .unwrap_or_default()
 }
 

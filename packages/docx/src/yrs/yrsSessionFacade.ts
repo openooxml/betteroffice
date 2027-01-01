@@ -1254,6 +1254,10 @@ export function wrapSession(
       );
     },
     setTableProperties: (table, patch) => {
+      for (const [key, value] of Object.entries(patch)) {
+        // JSON has no such number and would write null, which removes the property.
+        if (typeof value === 'number' && !Number.isFinite(value)) throw new RangeError(`invalid table property ${key}`);
+      }
       ensureUndo(table.story);
       return mutate(
         () =>

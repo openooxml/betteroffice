@@ -13,6 +13,7 @@ import { decodeEncodedSelection } from '../../packages/docx/src/yrs/encodedSelec
 import type { YrsStorySegment } from '../../packages/docx/src/yrs/index';
 import { deobfuscateFont } from '../../packages/docx/src/utils/fontDeobfuscation';
 import { chunkEntries, parseSkeleton } from '../../packages/fonts/src/slices';
+import { docxQueryWasmOnly } from '../native-extras';
 import { FORMATS, parseSurface } from '../../scripts/check-engine-surface';
 import { expectFontFace, fontCases, type FontCase } from '../font-fixtures';
 import {
@@ -131,6 +132,7 @@ let pageTotalFixture: Uint8Array;
 let rawMarkFixture: Uint8Array;
 let rowStyleFixture: Uint8Array;
 let contentsFixture: Uint8Array;
+let noWrapFixture: Uint8Array;
 
 const SECOND_RUN = '<w:r><w:t xml:space="preserve">Second body paragraph, alpha again.</w:t></w:r>';
 
@@ -222,6 +224,13 @@ function embeddedFontParts(): Record<string, string | Uint8Array> {
   };
 }
 
+/** A default table style that keeps the text of the first row on one line. */
+function noWrapParts(): Record<string, string> {
+  return { 'word/styles.xml': patched('word/styles.xml', '</w:styles>', '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/>' +
+    '<w:tblStylePr w:type="firstRow"><w:tcPr><w:noWrap/></w:tcPr></w:tblStylePr></w:style></w:styles>'),
+  'word/document.xml': patched('word/document.xml', '<w:tblW w:w="0" w:type="auto"/>', '<w:tblW w:w="0" w:type="auto"/><w:tblLook w:firstRow="1"/>') };
+}
+
 // The fixture table in a style that keeps every row but the first on one page.
 function rowStyleParts(): Record<string, string> {
   return {
@@ -246,6 +255,7 @@ beforeAll(async () => {
   rawMarkFixture = await buildFixture(rawMarkParts());
   rowStyleFixture = await buildFixture(rowStyleParts());
   contentsFixture = await buildFixture(contentsParts());
+  noWrapFixture = await buildFixture(noWrapParts());
 });
 
 // version() is "{nonce:016x}-{epoch}"; mint_nonce in crates/docx-edit/src/batch.rs mixes host entropy and the clock.
@@ -1450,6 +1460,19 @@ const rows: Row<Docx>[] = [
       return { result, after: s.undo() };
     },
   },
+  {
+    method: 'EditSession.undo_steps',
+    mutates: true,
+    call: ({ session: s }) => {
+      undoableEdit(s);
+      const result = s.undo_steps();
+      s.add_undo_boundary();
+      s.insert_text('body', paraId(s, 'Final'), 0, 'Later ');
+      const later = s.undo_steps();
+      s.undo();
+      return { result, after: [later, s.undo_steps()] };
+    },
+  },
   { method: 'EditSession.undo_capture_mode', call: ({ session: s }) => s.undo_capture_mode() },
   {
     method: 'EditSession.set_undo_capture_mode',
@@ -1481,6 +1504,19 @@ const rows: Row<Docx>[] = [
     mutates: true,
     call: ({ session: s }) => s.set_cell_text_format(cellRange([0, 0], [1, 1]), JSON.stringify({ margins: { left: 240, right: 108 } })),
   },
+  defineRow({
+    method: 'EditSession.style_no_wrap',
+    setup: ({ fresh }: Docx) => {
+      const f = fresh();
+      f.open_docx(noWrapFixture, true, GENERATION);
+      return f;
+    },
+    call: (_, f) => {
+      const found = [f.style_no_wrap(cellLoc(0, 0)), f.style_no_wrap(cellLoc(1, 0))];
+      if (found.join() !== 'true,false') throw new Error(`no-wrap was found in ${found.join()}`);
+      return found;
+    },
+  }),
   {
     method: 'EditSession.set_cell_borders',
     mutates: true,
@@ -1489,6 +1525,9 @@ const rows: Row<Docx>[] = [
   { method: 'EditSession.set_column_width', mutates: true, call: ({ session: s }) => s.set_column_width(cellLoc(0, 1), 3000) },
   { method: 'EditSession.set_row_height', mutates: true, call: ({ session: s }) => s.set_row_height(cellLoc(1, 0), 400, 'atLeast') },
   { method: 'EditSession.set_table_header_rows', mutates: true, call: ({ session: s }) => s.set_table_header_rows(TABLE_LOC, 1) },
+  { method: 'EditSession.table_has_header_row', call: ({ session: s }) => s.table_has_header_row(TABLE_LOC) },
+  { method: 'EditSession.table_rows_sharing_ranges', call: ({ session: s }) => s.table_rows_sharing_ranges(TABLE_LOC) },
+  { method: 'EditSession.reorder_rows', mutates: true, call: ({ session: s }) => s.reorder_rows(TABLE_LOC, Uint32Array.of(1, 0)) },
   { method: 'EditSession.set_table_width', mutates: true, call: ({ session: s }) => s.set_table_width(TABLE_LOC, 5000) },
   { method: 'EditSession.set_column_widths', mutates: true, call: ({ session: s }) => s.set_column_widths(TABLE_LOC, '[3000,1500]') },
   { method: 'EditSession.set_row_formats', mutates: true, call: ({ session: s }) => s.set_row_formats(TABLE_LOC, JSON.stringify([[0, 1, { height: { exact: 400 }, cantSplit: true }]])) },
@@ -3817,6 +3856,7 @@ const oneEngineOnly: OneEngineOnly[] = [
   { name: 'EditSession.exportPdf', side: 'native', reason: 'BY_DESIGN', note: 'the wasm build carries no PDF painter; PDF export paints through the native PdfPainter' },
   { name: 'EditSession.renderPngTargetReport', side: 'native', reason: 'BY_DESIGN', note: NO_RASTERIZER },
   { name: '__napiBindingTarget', side: 'native', reason: 'BUILD_METADATA', note: 'napi-rs build target marker' },
+  ...Object.keys(docxQueryWasmOnly).map((name): OneEngineOnly => ({ name, side: 'wasm', reason: 'BY_DESIGN', note: docxQueryWasmOnly[name]!.reason })),
   { name: 'compare_docx_native', side: 'wasm', reason: 'PARKED', note: 'standalone WASM diagnostic bridge that returns the native compare result with its saved redline, for the native compare parity test' },
 ];
 

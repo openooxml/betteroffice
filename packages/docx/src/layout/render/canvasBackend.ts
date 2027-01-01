@@ -18,6 +18,7 @@ import type {
   DisplayBorderStyle,
   DisplayPaintClip,
 } from './displayList';
+import { drawStored, quarterTurnOf } from '@betteroffice/shared/cameraTag';
 import type { GlyphCache } from '@betteroffice/shared/glyphCache';
 import { glyphRunRect, textRunRect, type GeoRect } from './displayListGeometry';
 
@@ -1570,10 +1571,10 @@ async function drawImagePrimitive(
     ctx.save();
     traceImageEllipse(ctx, frame);
     ctx.clip();
-    drawCroppedImage(ctx, source, frame, image.crop);
+    drawPicture(ctx, source, frame, image);
     ctx.restore();
   } else {
-    drawCroppedImage(ctx, source, frame, image.crop);
+    drawPicture(ctx, source, frame, image);
   }
   drawImageBorder(ctx, image, frame);
   const revision = image.revision;
@@ -1610,6 +1611,11 @@ function imageContentFrame(image: ImagePrimitive): GeoRect {
     w: Math.max(0, finiteOr(image.contentFrame?.w, image.w)),
     h: Math.max(0, finiteOr(image.contentFrame?.h, image.h)),
   };
+}
+
+function drawPicture(ctx: CanvasRenderingContext2D, source: CanvasImageSource, frame: GeoRect, image: ImagePrimitive): void {
+  drawStored(ctx, quarterTurnOf(source), frame, image.crop,
+    (box, crop) => drawCroppedImage(ctx, source, box, crop as ImagePrimitive['crop']));
 }
 
 function drawCroppedImage(

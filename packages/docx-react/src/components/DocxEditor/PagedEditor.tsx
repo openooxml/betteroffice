@@ -149,7 +149,6 @@ import {
   currentYrsTableTarget,
   currentYrsSelectionRange,
   setYrsCellTextDirection,
-  setYrsTableProperty,
   setYrsSelectionInCell,
   toggledHeaderRows,
   yrsEmbedIdForProjectedNode,
@@ -1445,16 +1444,12 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
           } else if (command.type === 'tableProperties') {
             const target = currentYrsTableTarget(session);
             if (!target) return false;
-            if (
-              !setYrsTableProperty(
-                session,
-                { story: target.focused.story, tableIndex: target.focused.tableIndex },
-                'tblPr',
-                command.properties
-              )
-            ) {
-              return false;
-            }
+            const { width, ...properties } = command.properties;
+            // The dialog takes any number, a file only whole ones.
+            session.setTableProperties(
+              { story: target.focused.story, tableIndex: target.focused.tableIndex },
+              { ...properties, ...(width === undefined ? {} : { width: width && Math.max(0, Math.round(width)) }) }
+            );
           } else if (command.type === 'tableRowHeight') {
             const table = positionProjection.tableAtStart(command.pmStart);
             if (!table || command.deltaTwips === 0) return false;
@@ -1487,10 +1482,8 @@ const PagedEditorComponent = forwardRef<PagedEditorRef, PagedEditorProps>(
             for (const target of targets) {
               session.setColumnWidth(target.at, target.widthTwips);
             }
-            setYrsTableProperty(
-              session,
+            session.setTableProperties(
               { story: targets[0].at.story, tableIndex: targets[0].at.tableIndex },
-              'tblPr',
               { tableLayout: 'fixed' }
             );
           } else {

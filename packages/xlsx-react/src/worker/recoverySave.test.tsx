@@ -506,6 +506,40 @@ test('public recovery saves edits before the first checkpoint', async () => {
   } finally { opener.mockRestore(); await run.dispose(); }
 });
 
+for (const checkpointed of [false, true]) {
+  test(`public recovery keeps a program's steps between typed values${checkpointed ? ' after a checkpoint' : ''}`, async () => {
+    const host = crashableHost();
+    const opener = recoveryWorker();
+    const session = await createTestWorkbookSession(await initialPaintBook(), host.wrap, { includeEditState: true, calculation });
+    const { run, api } = recoveryEditor(session);
+    let seq = 0;
+    const type = (row: number, text: string) => run.session.submit(recoveryCommand(session, ++seq, row, text));
+    const submit = async (kind: string, payload: Record<string, unknown>, status = 'applied') => {
+      expect(await run.session.submit({ ...session.commandIdentity, seq: ++seq, basis: session.confirmedBasis, kind, payload } as never)).toMatchObject({ status });
+    };
+    const program = (steps: unknown[]) => submit('applyEdits', { args: [{ expectVersion: session.confirmedBasis.version, steps }] });
+    const at = (a1: string, sheet = 0) => ({ sheetId: session.state.sheets[sheet]!.id, range: { kind: 'a1', a1 } });
+    try {
+      await type(9, 'opened');
+      if (checkpointed) expect(await workbookSessionRecovery.get(session)!.capture(() => true)).toBe(true);
+      await type(10, 'before');
+      await program([{ op: 'setCellInputs', target: at('B11'), inputs: [['step one']] }]);
+      await type(11, 'between');
+      await program([{ op: 'addSheet', name: 'Added' }]);
+      await program([{ op: 'insertRows', target: at('A14'), position: 'below' }]);
+      await program([{ op: 'setCellInputs', target: at('A1', session.state.sheets.length - 1), inputs: [['on the new sheet']] }]);
+      await type(12, 'after');
+      await submit('setActiveSheet', { args: [0], expectVersion: session.confirmedBasis.version }, 'noop');
+      const expected = await session.save();
+      await crashAndWait(session, host);
+      const saved = await api.recoverySave();
+      expect(saved).toEqual({ bytes: expected, recovery: true });
+      expect(await recoveredInputs(saved.bytes, 'A10:A13')).toEqual(['opened', 'before', 'between', 'after']);
+      expect(await recoveredInputs(saved.bytes, 'B11')).toEqual(['step one']);
+    } finally { opener.mockRestore(); await run.dispose(); }
+  });
+}
+
 test.each(['undo', 'redo'] as const)('public recovery preserves %s after checkpoint 64', async (kind) => {
   const host = crashableHost();
   const opener = recoveryWorker();
