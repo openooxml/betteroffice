@@ -3,7 +3,7 @@ use betteroffice_agents::xlsx::{
 };
 use betteroffice_agents::{GrepOptions, XlsxAgentWorkbook, attach_xlsx, open_xlsx};
 use betteroffice_xlsx::{
-    Cell, CellRange, CellRef, CellValue, DefinedName, NumberFormatMutation, Sheet, SheetId,
+    Cell, CellRange, CellRef, CellValue, DefinedName, NumberFormatMutation, Op, Sheet, SheetId,
     Workbook, WorkbookModel,
 };
 use serde_json::json;
@@ -125,6 +125,30 @@ fn outline_pages_include_chart_and_empty_sheets_without_cell_anchors() {
         .unwrap();
     assert_eq!(page.text, "[Data]\nA2: cat cat\tC2: 42\n");
     assert_eq!(page.parts.len(), 1);
+}
+
+#[test]
+fn a_sheet_keeps_its_id_in_the_list_when_another_goes() {
+    let model = WorkbookModel {
+        sheets: vec![Sheet::new("First"), Sheet::new("Second")],
+        ..Default::default()
+    };
+    let mut book = attach_xlsx(Workbook::from_model(model).unwrap());
+    let sheets = |book: &XlsxAgentWorkbook| {
+        let list = book.list(&Default::default()).unwrap();
+        let sheets = list.items.into_iter().map(|one| (one.name, one.sheet_id));
+        sheets.collect::<Vec<_>>()
+    };
+    let second = ("Second".to_owned(), "sheet:1".to_owned());
+    assert_eq!(
+        sheets(&book),
+        [("First".to_owned(), "sheet:0".to_owned()), second.clone()]
+    );
+    let remove = Op::RemoveSheet { index: 0 };
+    book.workbook_mut()
+        .apply_ops(vec![remove], Default::default())
+        .unwrap();
+    assert_eq!(sheets(&book), [second]);
 }
 
 #[test]

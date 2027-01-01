@@ -1,0 +1,894 @@
+{
+  "file": "crates/pptx-edit/tests/fixtures/modern-comments.pptx",
+  "calls": [
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "comments"
+        }
+      ],
+      "answer": {
+        "version": "…1",
+        "flavor": "modern",
+        "items": [
+          {
+            "id": "…2",
+            "ref": "comment:0:{62A8A96D-E5A8-4BFC-B993-A6EAE3907CAD}",
+            "story": "comments",
+            "author": "Mary Smith",
+            "initials": "MS",
+            "date": "2024-12-30T20:26:06.503Z",
+            "parentId": null,
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.9720472440944882,
+              "y": -0.5345669291338583
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "Needs a source.\nEmoji 😀\nSecond paragraph.",
+            "start": 0,
+            "end": 42,
+            "length": 42,
+            "nextStart": null
+          },
+          {
+            "id": "…3",
+            "ref": "comment:2:{0A1B2C3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}",
+            "story": "comments",
+            "author": "Mary Smith",
+            "initials": "MS",
+            "date": "2024-12-30T20:29:00.000",
+            "parentId": "comment:0:{62A8A96D-E5A8-4BFC-B993-A6EAE3907CAD}",
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.9720472440944882,
+              "y": -0.5345669291338583
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "Second reply, earlier timestamp.",
+            "start": 0,
+            "end": 32,
+            "length": 32,
+            "nextStart": null
+          },
+          {
+            "id": "…4",
+            "ref": "comment:1:{9F5B1E2C-4A7D-4E93-9B1A-2C3D4E5F6A7B}",
+            "story": "comments",
+            "author": "José Ñandú",
+            "initials": "JÑ",
+            "date": "2024-12-30T20:31:12.117",
+            "parentId": "comment:0:{62A8A96D-E5A8-4BFC-B993-A6EAE3907CAD}",
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.9720472440944882,
+              "y": -0.5345669291338583
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "First reply 😀",
+            "start": 0,
+            "end": 14,
+            "length": 14,
+            "nextStart": null
+          },
+          {
+            "id": "…5",
+            "ref": "comment:3:{11111111-2222-4333-8444-555555555555}",
+            "story": "comments",
+            "author": "José Ñandú",
+            "initials": "JÑ",
+            "date": "2025-01-15T09:00:00.000",
+            "parentId": null,
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.007874015748031496,
+              "y": 0.015748031496062992
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "Anchored to the title — café & <b>",
+            "start": 0,
+            "end": 34,
+            "length": 34,
+            "nextStart": null
+          },
+          {
+            "id": "…6",
+            "ref": "comment:4:{66666666-7777-4888-8999-AAAAAAAAAAAA}",
+            "story": "comments",
+            "author": "Mary Smith",
+            "initials": "MS",
+            "date": "2025-02-01T00:00:00.000",
+            "parentId": null,
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.003937007874015748,
+              "y": 0.004724409448818898
+            },
+            "slideId": "slide:1:257",
+            "slide": 2,
+            "editable": false,
+            "text": "Slide two comment.",
+            "start": 0,
+            "end": 18,
+            "length": 18,
+            "nextStart": null
+          }
+        ],
+        "total": 5,
+        "nextOffset": null
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "story": "comments",
+          "offset": 1,
+          "limit": 1
+        }
+      ],
+      "answer": {
+        "version": "…1",
+        "flavor": "modern",
+        "items": [
+          {
+            "id": "…3",
+            "ref": "comment:2:{0A1B2C3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}",
+            "story": "comments",
+            "author": "Mary Smith",
+            "initials": "MS",
+            "date": "2024-12-30T20:29:00.000",
+            "parentId": "comment:0:{62A8A96D-E5A8-4BFC-B993-A6EAE3907CAD}",
+            "resolved": false,
+            "status": "active",
+            "position": {
+              "x": 0.9720472440944882,
+              "y": -0.5345669291338583
+            },
+            "slideId": "slide:0:256",
+            "slide": 1,
+            "editable": false,
+            "text": "Second reply, earlier timestamp.",
+            "start": 0,
+            "end": 32,
+            "length": 32,
+            "nextStart": null
+          }
+        ],
+        "total": 5,
+        "nextOffset": 2
+      }
+    },
+    {
+      "method": "overview",
+      "with": [],
+      "answer": {
+        "name": "presentation.pptx",
+        "format": "pptx",
+        "version": "…1",
+        "slides": 3,
+        "paragraphs": 68,
+        "capabilities": {
+          "outline": true,
+          "readSlide": true,
+          "atomicEdits": true,
+          "render": true,
+          "export": true,
+          "attachment": "PresentationHandle",
+          "proposals": "paragraph-local text replacements and slide structure; shape edits and whole-story paragraph rewrites with bullets, alignment and styled runs; slide layout and background proposals with @ref targets; table row and column insertion and deletion proposals",
+          "prototype": false
+        },
+        "workflow": "Use pptx_outline for slide/shape/layout IDs, pptx_read_slide for paragraphs, runs and notes, office_outline with story comments for discussion IDs and office_read for full comment text, pptx_edit with the current version for atomic edits including add_comment/reply_comment/resolve_comment, pptx_preview to verify visually, then office_export. Coordinates for edits are points. Attached handles remain owned by the editor."
+      }
+    },
+    {
+      "method": "list",
+      "with": [
+        {
+          "limit": 100
+        }
+      ],
+      "answer": {
+        "version": "…1",
+        "items": [
+          {
+            "ref": "p1",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:1",
+            "story": "story:slide:0:256:shape:1:0",
+            "text": "BETTEROFFICE  /  OPEN OOXML",
+            "length": 27,
+            "editable": true
+          },
+          {
+            "ref": "p2",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:2",
+            "story": "story:slide:0:256:shape:2:0",
+            "text": "Office files,",
+            "length": 13,
+            "editable": true
+          },
+          {
+            "ref": "p3",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:2",
+            "story": "story:slide:0:256:shape:2:0",
+            "text": "without the office.",
+            "length": 19,
+            "editable": true
+          },
+          {
+            "ref": "p4",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:3",
+            "story": "story:slide:0:256:shape:3:0",
+            "text": "A Rust-native editing engine for DOCX, XLSX, and PPTX. Local-first, collaborative, and entirely yours.",
+            "length": 102,
+            "editable": true
+          },
+          {
+            "ref": "p5",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:4",
+            "story": "story:slide:0:256:shape:4:0",
+            "text": "WASM",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p6",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:5",
+            "story": "story:slide:0:256:shape:5:0",
+            "text": "CRDT",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p7",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:6",
+            "story": "story:slide:0:256:shape:6:0",
+            "text": "NO UPLOADS",
+            "length": 10,
+            "editable": true
+          },
+          {
+            "ref": "p8",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:7",
+            "story": "story:slide:0:256:shape:7:0",
+            "text": "Parse. Edit. Collaborate. Render. All in one resident model.",
+            "length": 60,
+            "editable": true
+          },
+          {
+            "ref": "p9",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.6",
+            "story": "story:slide:0:256:shape:8.6:0",
+            "text": "betteroffice.dev / deck.pptx",
+            "length": 28,
+            "editable": true
+          },
+          {
+            "ref": "p10",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.7",
+            "story": "story:slide:0:256:shape:8.7:0",
+            "text": "Ship ideas,",
+            "length": 11,
+            "editable": true
+          },
+          {
+            "ref": "p11",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.7",
+            "story": "story:slide:0:256:shape:8.7:0",
+            "text": "not attachments.",
+            "length": 16,
+            "editable": true
+          },
+          {
+            "ref": "p12",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.10",
+            "story": "story:slide:0:256:shape:8.10:0",
+            "text": "LOCAL-FIRST",
+            "length": 11,
+            "editable": true
+          },
+          {
+            "ref": "p13",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.11",
+            "story": "story:slide:0:256:shape:8.11:0",
+            "text": "DOCX",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p14",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.12",
+            "story": "story:slide:0:256:shape:8.12:0",
+            "text": "XLSX",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p15",
+            "slide": 1,
+            "slideId": "slide:0:256",
+            "shapeId": "slide:0:256:shape:8.13",
+            "story": "story:slide:0:256:shape:8.13:0",
+            "text": "PPTX",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p16",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:1",
+            "story": "story:slide:1:257:shape:1:0",
+            "text": "ONE NATIVE STACK",
+            "length": 16,
+            "editable": true
+          },
+          {
+            "ref": "p17",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:2",
+            "story": "story:slide:1:257:shape:2:0",
+            "text": "Three formats. One resident engine.",
+            "length": 35,
+            "editable": true
+          },
+          {
+            "ref": "p18",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:3",
+            "story": "story:slide:1:257:shape:3:0",
+            "text": "No conversions. No round-trips. Every edit stays inside the file model.",
+            "length": 71,
+            "editable": true
+          },
+          {
+            "ref": "p19",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:5",
+            "story": "story:slide:1:257:shape:5:0",
+            "text": "DOCX",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p20",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:5",
+            "story": "story:slide:1:257:shape:5:0",
+            "text": "flow layout",
+            "length": 11,
+            "editable": true
+          },
+          {
+            "ref": "p21",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:6",
+            "story": "story:slide:1:257:shape:6:0",
+            "text": "XLSX",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p22",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:6",
+            "story": "story:slide:1:257:shape:6:0",
+            "text": "calculation grid",
+            "length": 16,
+            "editable": true
+          },
+          {
+            "ref": "p23",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:7",
+            "story": "story:slide:1:257:shape:7:0",
+            "text": "PPTX",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p24",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:7",
+            "story": "story:slide:1:257:shape:7:0",
+            "text": "slide canvas",
+            "length": 12,
+            "editable": true
+          },
+          {
+            "ref": "p25",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:9",
+            "story": "story:slide:1:257:shape:9:0",
+            "text": "RUST CORE  /  ONE MODEL",
+            "length": 23,
+            "editable": true
+          },
+          {
+            "ref": "p26",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:10",
+            "story": "story:slide:1:257:shape:10:0",
+            "text": "PARSE",
+            "length": 5,
+            "editable": true
+          },
+          {
+            "ref": "p27",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:10",
+            "story": "story:slide:1:257:shape:10:0",
+            "text": "guarded OPC parts",
+            "length": 17,
+            "editable": true
+          },
+          {
+            "ref": "p28",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:11",
+            "story": "story:slide:1:257:shape:11:0",
+            "text": "MODEL",
+            "length": 5,
+            "editable": true
+          },
+          {
+            "ref": "p29",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:11",
+            "story": "story:slide:1:257:shape:11:0",
+            "text": "local CRDT state",
+            "length": 16,
+            "editable": true
+          },
+          {
+            "ref": "p30",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:12",
+            "story": "story:slide:1:257:shape:12:0",
+            "text": "LAYOUT",
+            "length": 6,
+            "editable": true
+          },
+          {
+            "ref": "p31",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:12",
+            "story": "story:slide:1:257:shape:12:0",
+            "text": "shaped text + pixels",
+            "length": 20,
+            "editable": true
+          },
+          {
+            "ref": "p32",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:13",
+            "story": "story:slide:1:257:shape:13:0",
+            "text": "EMIT",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p33",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:13",
+            "story": "story:slide:1:257:shape:13:0",
+            "text": "OOXML bytes retained",
+            "length": 20,
+            "editable": true
+          },
+          {
+            "ref": "p34",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:0:0",
+            "text": "Layer",
+            "length": 5,
+            "editable": true
+          },
+          {
+            "ref": "p35",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:0:1",
+            "text": "Rust owner",
+            "length": 10,
+            "editable": true
+          },
+          {
+            "ref": "p36",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:0:2",
+            "text": "Contract",
+            "length": 8,
+            "editable": true
+          },
+          {
+            "ref": "p37",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:0:3",
+            "text": "Result",
+            "length": 6,
+            "editable": true
+          },
+          {
+            "ref": "p38",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:1:0",
+            "text": "Boundary",
+            "length": 8,
+            "editable": true
+          },
+          {
+            "ref": "p39",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:1:1",
+            "text": "OPC",
+            "length": 3,
+            "editable": true
+          },
+          {
+            "ref": "p40",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:1:2",
+            "text": "Guarded parts",
+            "length": 13,
+            "editable": true
+          },
+          {
+            "ref": "p41",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:1:3",
+            "text": "No external fetch",
+            "length": 17,
+            "editable": true
+          },
+          {
+            "ref": "p42",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:2:0",
+            "text": "Model",
+            "length": 5,
+            "editable": true
+          },
+          {
+            "ref": "p43",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:2:1",
+            "text": "PresentationML",
+            "length": 14,
+            "editable": true
+          },
+          {
+            "ref": "p44",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:2:2",
+            "text": "Typed slide tree",
+            "length": 16,
+            "editable": true
+          },
+          {
+            "ref": "p45",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:2:3",
+            "text": "Untouched bytes retained",
+            "length": 24,
+            "editable": true
+          },
+          {
+            "ref": "p46",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:3:0",
+            "text": "Editing",
+            "length": 7,
+            "editable": true
+          },
+          {
+            "ref": "p47",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:3:1",
+            "text": "CRDT deck",
+            "length": 9,
+            "editable": true
+          },
+          {
+            "ref": "p48",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:3:2",
+            "text": "Local-origin undo",
+            "length": 17,
+            "editable": true
+          },
+          {
+            "ref": "p49",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:3:3",
+            "text": "Raw update exchange",
+            "length": 19,
+            "editable": true
+          },
+          {
+            "ref": "p50",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:4:0",
+            "text": "Output",
+            "length": 6,
+            "editable": true
+          },
+          {
+            "ref": "p51",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:4:1",
+            "text": "Slide layout",
+            "length": 12,
+            "editable": true
+          },
+          {
+            "ref": "p52",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:4:2",
+            "text": "Shaped text",
+            "length": 11,
+            "editable": true
+          },
+          {
+            "ref": "p53",
+            "slide": 2,
+            "slideId": "slide:1:257",
+            "shapeId": "slide:1:257:shape:17",
+            "story": "story:slide:1:257:shape:17:table:4:3",
+            "text": "Canvas display list",
+            "length": 19,
+            "editable": true
+          },
+          {
+            "ref": "p54",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:1",
+            "story": "story:slide:2:258:shape:1:0",
+            "text": "LIVE COLLABORATION",
+            "length": 18,
+            "editable": true
+          },
+          {
+            "ref": "p55",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:2",
+            "story": "story:slide:2:258:shape:2:0",
+            "text": "Multiplayer,",
+            "length": 12,
+            "editable": true
+          },
+          {
+            "ref": "p56",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:2",
+            "story": "story:slide:2:258:shape:2:0",
+            "text": "minus the server tax.",
+            "length": 21,
+            "editable": true
+          },
+          {
+            "ref": "p57",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:3",
+            "story": "story:slide:2:258:shape:3:0",
+            "text": "Every keystroke lands locally first. Peers exchange only updates, then converge on the same file.",
+            "length": 97,
+            "editable": true
+          },
+          {
+            "ref": "p58",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:4",
+            "story": "story:slide:2:258:shape:4:0",
+            "text": "01   Edit locally",
+            "length": 17,
+            "editable": true
+          },
+          {
+            "ref": "p59",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:4",
+            "story": "story:slide:2:258:shape:4:0",
+            "text": "Resident model. Instant feedback.",
+            "length": 33,
+            "editable": true
+          },
+          {
+            "ref": "p60",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:5",
+            "story": "story:slide:2:258:shape:5:0",
+            "text": "02   Exchange updates",
+            "length": 21,
+            "editable": true
+          },
+          {
+            "ref": "p61",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:5",
+            "story": "story:slide:2:258:shape:5:0",
+            "text": "Compact binary deltas. Nothing else.",
+            "length": 36,
+            "editable": true
+          },
+          {
+            "ref": "p62",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:6",
+            "story": "story:slide:2:258:shape:6:0",
+            "text": "03   Converge everywhere",
+            "length": 24,
+            "editable": true
+          },
+          {
+            "ref": "p63",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:6",
+            "story": "story:slide:2:258:shape:6:0",
+            "text": "One state across every peer.",
+            "length": 28,
+            "editable": true
+          },
+          {
+            "ref": "p64",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:8",
+            "story": "story:slide:2:258:shape:8:0",
+            "text": "Q3 launch deck",
+            "length": 14,
+            "editable": true
+          },
+          {
+            "ref": "p65",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:13",
+            "story": "story:slide:2:258:shape:13:0",
+            "text": "Launch narrative",
+            "length": 16,
+            "editable": true
+          },
+          {
+            "ref": "p66",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:18",
+            "story": "story:slide:2:258:shape:18:0",
+            "text": "YOU",
+            "length": 3,
+            "editable": true
+          },
+          {
+            "ref": "p67",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:20",
+            "story": "story:slide:2:258:shape:20:0",
+            "text": "MAYA",
+            "length": 4,
+            "editable": true
+          },
+          {
+            "ref": "p68",
+            "slide": 3,
+            "slideId": "slide:2:258",
+            "shapeId": "slide:2:258:shape:22",
+            "story": "story:slide:2:258:shape:22:0",
+            "text": "3 peers  ·  synced  ·  local-first",
+            "length": 34,
+            "editable": true
+          }
+        ],
+        "total": 68,
+        "nextOffset": null
+      }
+    }
+  ]
+}

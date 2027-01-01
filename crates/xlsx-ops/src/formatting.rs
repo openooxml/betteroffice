@@ -1,4 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
+use xlsx_model::old_text::{OldText, ReadOldText, Record, TextReader};
+use xlsx_model::old_text_fields;
 use xlsx_model::{
     Alignment, Border, BorderEdge, BorderStyle, CellFormat, CellRange, Color, Fill, Font, HAlign,
     NumberFormat, Protection, RunUnderline, VAlign,
@@ -162,6 +164,53 @@ impl PreservedCellFormat {
             source_xf,
             derived_from,
         }
+    }
+}
+
+/// The cell format's own fields, and where it comes from behind them.
+impl OldText for PreservedCellFormat {
+    fn write_text(&self, out: &mut String) {
+        let Self {
+            format:
+                CellFormat {
+                    font,
+                    fill,
+                    border,
+                    number_format,
+                    alignment,
+                    protection,
+                    xf_id,
+                    quote_prefix,
+                    pivot_button,
+                },
+            source_xf,
+            derived_from,
+        } = self;
+        let mut record = Record::new(out);
+        record.field("font", font);
+        record.field("fill", fill);
+        record.field("border", border);
+        record.field("numberFormat", number_format);
+        record.field("alignment", alignment);
+        record.field_unless_default("protection", protection);
+        record.field_unless_default("xfId", xf_id);
+        record.field_unless_default("quotePrefix", quote_prefix);
+        record.field_unless_default("pivotButton", pivot_button);
+        record.field_unless_default("source_xf", source_xf);
+        record.field_unless_default("derived_from", derived_from);
+        record.end();
+    }
+}
+
+impl ReadOldText for PreservedCellFormat {
+    fn read(r: &mut TextReader<'_>) -> Result<Self, String> {
+        let wire = old_text_fields!(r => PreservedCellFormatWire {
+            font "font", fill "fill", border "border", number_format "numberFormat",
+            alignment "alignment", protection "protection", xf_id "xfId",
+            quote_prefix "quotePrefix" default, pivot_button "pivotButton" default,
+            source_xf "source_xf", derived_from "derived_from",
+        });
+        Ok(wire.into())
     }
 }
 

@@ -1722,7 +1722,7 @@ dependencies = [
 [[package]]
 name = "yrs"
 version = "0.27.3"
-source = "git+https://github.com/openooxml/y-crdt.git?rev=98179f6230f7e887dbd574611cf9de2826caa1e3#98179f6230f7e887dbd574611cf9de2826caa1e3"
+source = "git+https://github.com/openooxml/y-crdt.git?rev=1bef88b99037fdd05488d788fe68bf79d8845246#1bef88b99037fdd05488d788fe68bf79d8845246"
 dependencies = [
  "arc-swap",
  "async-lock",
