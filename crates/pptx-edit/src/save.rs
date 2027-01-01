@@ -17,7 +17,9 @@ use pptx_parse::{
 };
 use yrs::Transact;
 
-use crate::comments::{comment_copy_origins, copied_comment_id, derived_guid, seeded_comment_id};
+use crate::comments::{
+    comment_copy_origins, copied_comment_id, derived_guid, file_comment_id, seeded_comment_id,
+};
 use crate::deck::{is_connector_geometry, snapshots_to_save};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
 use crate::links::{self, ParagraphLinks, SlideLinks};
@@ -654,13 +656,72 @@ fn notes_write(current: &DeckSnapshot, baseline: &DeckSnapshot) -> Option<NotesW
     (!per_slide.is_empty()).then_some(NotesWrite { per_slide })
 }
 
+/// A comment of the opened file and its place among those of its part.
+#[derive(Clone, Copy)]
+struct SourceComment<'a> {
+    comment: &'a pptx_parse::Comment,
+    place: usize,
+    /// An earlier comment of the same slide has the same ID.
+    repeated: bool,
+}
+
+impl SourceComment<'_> {
+    fn origin(&self) -> Option<(String, usize)> {
+        Some((self.comment.slide_part_path.clone(), self.place))
+    }
+}
+
+struct SourceComments<'a> {
+    by_id: HashMap<String, SourceComment<'a>>,
+    copies: HashMap<String, SourceComment<'a>>,
+    /// Every ID of the opened file.
+    ids: HashSet<&'a str>,
+}
+
+fn source_comments(
+    package: &PptxPackage,
+    flavor: CommentFlavor,
+) -> HashMap<String, SourceComment<'_>> {
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    let mut ids = HashSet::new();
+    package
+        .comments
+        .iter()
+        .enumerate()
+        .filter(|(_, comment)| comment.flavor == flavor)
+        .map(|(index, comment)| {
+            let slide = comment.slide_part_path.as_str();
+            let next = places.entry(slide).or_default();
+            let place = *next;
+            *next += 1;
+            let source = SourceComment {
+                comment,
+                place,
+                repeated: flavor == CommentFlavor::Modern
+                    && !ids.insert((slide, comment.id.as_str())),
+            };
+            (seeded_comment_id(index, &comment.id), source)
+        })
+        .collect()
+}
+
 fn comments_write(
     current: &DeckSnapshot,
     baseline: &DeckSnapshot,
     package: &PptxPackage,
     copy_origins: &HashMap<String, String>,
 ) -> Option<CommentsWrite> {
-    if current.comments == baseline.comments && current.comment_flavor == baseline.comment_flavor {
+    let flavor = current.comment_flavor;
+    let source = source_comments(package, flavor);
+    let repeated: HashSet<&str> = source
+        .values()
+        .filter(|source| source.repeated)
+        .map(|source| source.comment.slide_part_path.as_str())
+        .collect();
+    if repeated.is_empty()
+        && current.comments == baseline.comments
+        && flavor == baseline.comment_flavor
+    {
         return None;
     }
     let baseline_live: Vec<&CommentSnapshot> = baseline
@@ -673,14 +734,14 @@ fn comments_write(
                 .any(|slide| slide.id == comment.slide_id)
         })
         .collect();
-    if !current.comments.is_empty()
+    if repeated.is_empty()
+        && !current.comments.is_empty()
         && current.comments.len() < baseline.comments.len()
         && current.comment_flavor == baseline.comment_flavor
         && current.comments.iter().eq(baseline_live)
     {
         return None;
     }
-    let flavor = current.comment_flavor;
     let live: Vec<&CommentSnapshot> = current
         .comments
         .iter()
@@ -692,13 +753,6 @@ fn comments_write(
         })
         .collect();
 
-    let source: HashMap<_, _> = package
-        .comments
-        .iter()
-        .enumerate()
-        .filter(|(_, comment)| comment.flavor == flavor)
-        .map(|(index, comment)| (seeded_comment_id(index, &comment.id), comment))
-        .collect();
     let mut copied_sources = source.clone();
     for comment in &live {
         if copied_sources.contains_key(&comment.id) {
@@ -745,7 +799,16 @@ fn comments_write(
         }
         copied_sources.extend(recovered);
     }
-    let mut authors: Vec<CommentAuthorWrite> = if live.is_empty() || source.is_empty() {
+    let sources = SourceComments {
+        by_id: source,
+        copies: copied_sources,
+        ids: package
+            .comments
+            .iter()
+            .map(|comment| comment.id.as_str())
+            .collect(),
+    };
+    let mut authors: Vec<CommentAuthorWrite> = if live.is_empty() || sources.by_id.is_empty() {
         Vec::new()
     } else {
         package
@@ -787,18 +850,14 @@ fn comments_write(
         else {
             continue;
         };
-        let mut write = preserved_comment(&mut authors, flavor, comment, &source, &copied_sources);
+        let mut write = preserved_comment(&mut authors, flavor, comment, &sources);
         for reply in live
             .iter()
             .filter(|reply| reply.parent_id.as_deref() == Some(comment.id.as_str()))
         {
-            write.replies.push(preserved_comment(
-                &mut authors,
-                flavor,
-                reply,
-                &source,
-                &copied_sources,
-            ));
+            write
+                .replies
+                .push(preserved_comment(&mut authors, flavor, reply, &sources));
         }
         if let Some((_, slide_comments)) = per_slide.get_mut(index) {
             slide_comments.push(write);
@@ -814,6 +873,8 @@ fn comments_write(
             .filter_map(|(index, entry)| {
                 let slide_id = &current.slides[index].id;
                 let unchanged = flavor == baseline.comment_flavor
+                    && (entry.1.is_empty()
+                        || !matches!(&entry.0, CommentSlide::Existing(part) if repeated.contains(part.as_str())))
                     && current
                         .comments
                         .iter()
@@ -832,33 +893,38 @@ fn preserved_comment(
     authors: &mut Vec<CommentAuthorWrite>,
     flavor: CommentFlavor,
     comment: &CommentSnapshot,
-    source: &HashMap<String, &pptx_parse::Comment>,
-    copied_sources: &HashMap<String, &pptx_parse::Comment>,
+    sources: &SourceComments<'_>,
 ) -> CommentWrite {
-    let Some(original) = source.get(&comment.id) else {
+    let Some(source) = sources.by_id.get(&comment.id) else {
         for author in authors.iter_mut() {
-            author.last_index = source
+            author.last_index = sources
+                .by_id
                 .values()
+                .map(|source| source.comment)
                 .filter(|item| item.author_id == author.id)
                 .filter_map(|item| item.id.rsplit_once(':')?.1.parse::<u32>().ok())
                 .fold(author.last_index, u32::max);
         }
-        let mut write = charge_author(authors, flavor, comment);
-        if let Some(original) = copied_sources.get(&comment.id) {
-            write.source = Some((original.slide_part_path.clone(), original.id.clone()));
-            if !comment.resolved && original.status.as_deref() == Some("resolved") {
+        let mut write = charge_author(authors, flavor, comment, &sources.ids);
+        if let Some(original) = sources.copies.get(&comment.id) {
+            write.source = original.origin();
+            if !comment.resolved && original.comment.status.as_deref() == Some("resolved") {
                 write.status = Some("active".to_owned());
             }
         }
         return write;
     };
+    let original = source.comment;
     let index = original
         .id
         .rsplit_once(':')
         .and_then(|(_, index)| index.parse().ok())
         .unwrap_or(0);
-    let mut write = comment_write(comment, original.author_id.clone(), index);
-    write.id = original.id.clone();
+    let mut write = comment_write(comment, original.author_id.clone(), index, &sources.ids);
+    write.source = source.origin();
+    if !source.repeated {
+        write.id = original.id.clone();
+    }
     if comment.resolved == (original.status.as_deref() == Some("resolved")) {
         write.status = original.status.clone();
     } else if !comment.resolved {
@@ -871,6 +937,7 @@ fn charge_author(
     authors: &mut Vec<CommentAuthorWrite>,
     flavor: CommentFlavor,
     comment: &CommentSnapshot,
+    opened: &HashSet<&str>,
 ) -> CommentWrite {
     let slot = match authors
         .iter()
@@ -903,12 +970,22 @@ fn charge_author(
         }
     };
     authors[slot].last_index += 1;
-    comment_write(comment, authors[slot].id.clone(), authors[slot].last_index)
+    comment_write(
+        comment,
+        authors[slot].id.clone(),
+        authors[slot].last_index,
+        opened,
+    )
 }
 
-fn comment_write(comment: &CommentSnapshot, author_id: String, index: u32) -> CommentWrite {
+fn comment_write(
+    comment: &CommentSnapshot,
+    author_id: String,
+    index: u32,
+    opened: &HashSet<&str>,
+) -> CommentWrite {
     CommentWrite {
-        id: derived_guid(&comment.id),
+        id: file_comment_id(&comment.id, opened),
         author_id,
         index,
         text: comment.text.clone(),

@@ -94,7 +94,8 @@ The Visio editor keeps unsaved changes and reports an error instead of switching
 Pass the same `initialUpdate` object on every render. A new copy of it opens a Word
 or Excel file again.
 
-`clientId` must be unique per open peer. `initialUpdate` must represent the
+`clientId` must be unique per open peer: draw a new one each time a document is
+opened, or leave it out for Excel and PowerPoint. `initialUpdate` must represent the
 shared starting state for that document. The demo generates these states with
 [`build-collaboration-seeds.ts`](https://github.com/openooxml/betteroffice/blob/main/apps/demo/scripts/build-collaboration-seeds.ts).
 
