@@ -26,7 +26,7 @@ test('literal text as a match ID explains that match takes an ID from office_gre
     const literal = failure(() => doc.propose({ author: 'test', edits: [{ match: 'using the equations of (Eugster, 1988)', newText: 'x' }] }));
     expect(literal.code).toBe('UNKNOWN_MATCH');
     expect(literal.message).toContain('office_grep');
-    expect(literal.message).toContain('such as m1');
+    expect(literal.message).toMatch(/such as \S+:match1\)/u);
     expect(literal.message).toContain('not the text to replace');
     expect(literal.message).toContain('copy the match field');
     const expired = failure(() => doc.propose({ author: 'test', edits: [{ match: 'm999', newText: 'x' }] }));
@@ -34,7 +34,7 @@ test('literal text as a match ID explains that match takes an ID from office_gre
     expect(expired.message).toContain('Match expired or belongs to another document');
     const formatted = await asyncFailure(() => doc.edit({ version: doc.list().version, edits: [{ op: 'format_text', match: 'the text itself', bold: true }] }));
     expect(formatted.code).toBe('UNKNOWN_MATCH');
-    expect(formatted.message).toContain('such as m1');
+    expect(formatted.message).toMatch(/such as \S+:match1\)/u);
     expect(formatted.message).toContain('not the text to replace');
     const commented = await asyncFailure(() => doc.edit({ version: doc.list().version, edits: [{ op: 'add_comment', match: 'the text itself', author: 'test', text: 'Note' }] }));
     expect(commented.code).toBe('UNKNOWN_MATCH');

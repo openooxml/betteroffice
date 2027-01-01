@@ -72,6 +72,8 @@ export declare class DocxAgentDocument {
     private readonly cursors;
     private readonly unsubscribe;
     private readonly unsubscribeProposals;
+    private readonly prefix;
+    /** For the ids that are stored in the document, which others may hold too. */
     private readonly proposalPrefix;
     private nextRef;
     private nextProposal;
