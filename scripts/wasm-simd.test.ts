@@ -20,6 +20,7 @@ const ENGINES = [
   'packages/pptx/src/wasm/generated/preflight/pptx_preflight_bg.wasm',
   'packages/pptx/src/wasm/generated/metafile_svg_wasm_bg.wasm',
   'packages/vsdx/src/wasm/generated/vsdx_wasm_bg.wasm',
+  'packages/fonts/dist/decoder/fontpack.wasm',
 ];
 
 /** The features a module says it uses. */
@@ -39,7 +40,7 @@ function features(path: string): string[] {
   return names;
 }
 
-describe('SIMD in the shipped engines', () => {
+describe('SIMD in the shipped modules', () => {
   for (const engine of ENGINES) {
     test.skipIf(!REQUIRED && !existsSync(resolve(ROOT, engine)))(`${engine} has SIMD that every supported browser runs`, () => {
       expect(features(engine)).toContain('simd128');
