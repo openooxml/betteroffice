@@ -3877,7 +3877,7 @@ impl EditingDoc {
         order: &[u32],
     ) -> OpResult<TableReceipt> {
         let mut txn = self.transact_for(ctx);
-        let (_, table, _) = table_at(&txn, locator)?;
+        let (_, table, _) = self.table_to_change(&txn, locator)?;
         let mut data = read_table(&table, &txn)?;
         let columns = data.rows.first().map_or(0, |row| row.cells.len());
         let headers = (data.rows.iter())
@@ -6237,7 +6237,7 @@ mod tests {
         TableRange::cell(first(held))
     }
 
-    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 18] = [
+    const EVERY_TABLE_COMMAND: [(&str, TableCommand); 19] = [
         ("insert_row", |doc, ctx, held| {
             doc.insert_row(ctx, &first(held), true)
         }),
@@ -6287,6 +6287,9 @@ mod tests {
         }),
         ("set_table_header_rows", |doc, ctx, held| {
             doc.set_table_header_rows(ctx, held, 1)
+        }),
+        ("reorder_rows", |doc, ctx, held| {
+            doc.reorder_rows(ctx, held, &[1, 0])
         }),
         ("set_table_width", |doc, ctx, held| {
             doc.set_table_width(ctx, held, 3210.0)
