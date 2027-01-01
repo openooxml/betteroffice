@@ -28,7 +28,6 @@ export interface ResidentControlSnapshot {
     rects: { pageId: string; pageIndex: number; x: number; y: number; width: number; height: number }[];
   }[];
 }
-interface ControlHandle { position: ResidentControlPosition }
 type ControlRect = ResidentControlSnapshot['controls'][number]['rects'][number];
 interface ControlEmbed { kind: string; payload: Record<string, unknown>; paraId: string; offset: number; valid: boolean }
 /** Control embeds and block control positions of one document version. */
@@ -40,11 +39,11 @@ interface ControlLayout {
 
 const NESTING_LIMIT = 256;
 const SIZE_LIMIT = 1_000_000;
-const handles = new WeakMap<ResidentEngineSession, Map<string, ControlHandle>>();
 const positionIndexes = new WeakMap<ResidentEngineSession, DisplayPositionIndex>();
 const layouts = new WeakMap<ResidentEngineSession, ControlLayout>();
 
-function identity(position: ResidentControlPosition): string { return JSON.stringify([position.story, Array.from(position.encoded)]); }
+/** The handle of a control says where it is, so a worker that takes over from a lost one reads the handles that one gave out. */
+function controlHandle(position: ResidentControlPosition): string { return JSON.stringify([position.story, ...position.encoded]); }
 
 /** Display positions with each inline control spanning its content, as the layout counts them. */
 function controlPositionIndex(engine: ResidentEngineSession): DisplayPositionIndex {
@@ -178,8 +177,6 @@ function rangeRects(frame: RetainedFrame, queries: DisplayListQueries, root: str
  * the layout's `sdt@` group, else the painted content of an inline control the layout groups no widget for.
  */
 export function readControlHandles(engine: ResidentEngineSession, frame?: RetainedFrame, layoutRevision = 0, queries?: () => DisplayListQueries): ResidentControlSnapshot {
-  let registry = handles.get(engine);
-  if (!registry) { registry = new Map(); handles.set(engine, registry); }
   const index = controlPositionIndex(engine);
   const version = engine.geometryReader.version();
   let layout = layouts.get(engine);
@@ -187,10 +184,6 @@ export function readControlHandles(engine: ResidentEngineSession, frame?: Retain
   const { embeds, blocks } = layout;
   let rects: Map<string, Map<string, ControlRect[]>> | undefined;
   const controls = engine.controlTargets().map(({ at, control }) => {
-    const position = at;
-    const known = [...registry!].find(([, entry]) => identity(entry.position) === identity(position));
-    const handle = known?.[0] ?? crypto.randomUUID();
-    if (!known) registry!.set(handle, { position });
     let storyEmbedsAt = embeds.get(at.story);
     if (!storyEmbedsAt) { storyEmbedsAt = storyEmbeds(engine.geometryReader.storySegments(at.story)); embeds.set(at.story, storyEmbedsAt); }
     const embed = storyEmbedsAt.get(at.index);
@@ -212,7 +205,7 @@ export function readControlHandles(engine: ResidentEngineSession, frame?: Retain
     const grouped = frame && display !== null && widget ? (rects ??= controlGroupRects(engine, frame)).get(rootStory)?.get(`sdt@${display}`) : undefined;
     const painted = grouped ?? (frame && queries && display !== null && widget && embed?.kind === 'sdt'
       ? rangeRects(frame, queries(), rootStory, display + 1, display + inlineControlSize(embed.payload).size - 1) : undefined);
-    return { handle, control, location, widget, rects: painted ? [...painted] : [] };
+    return { handle: controlHandle(at), control, location, widget, rects: painted ? [...painted] : [] };
   });
   return { version: engine.proposalEngine.version(), frameEpoch: frame?.frameEpoch ?? null, layoutRevision, controls };
 }
@@ -265,9 +258,7 @@ function controlWidget(control: DocxContentControl, payload: Record<string, unkn
 }
 
 export function resolveControlHandle(engine: ResidentEngineSession, handle: string): ResidentControlTarget | null {
-  const entry = handles.get(engine)?.get(handle);
-  if (!entry) return null;
-  return engine.controlTargets().find(target => identity(target.at) === identity(entry.position)) ?? null;
+  return engine.controlTargets().find(target => controlHandle(target.at) === handle) ?? null;
 }
 
 export function validControlValue(value: unknown): value is YrsContentControlValue {

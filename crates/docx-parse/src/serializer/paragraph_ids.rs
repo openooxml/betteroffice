@@ -72,6 +72,16 @@ pub struct S13StayedUnits {
     pub went: bool,
 }
 
+impl S13StayedUnits {
+    /// Whether nothing of the paragraph went to another one and none was joined to it.
+    pub(crate) fn alone(&self) -> bool {
+        let own = S13WrittenParagraph::Source(self.ordinal);
+        !self.joined_ahead
+            && !self.joined_behind
+            && self.runs.iter().all(|run| run.paragraph == own)
+    }
+}
+
 /// The units `from..to` of a source paragraph, side by side at `at` in a paragraph this save
 /// writes, which holds `width` units.
 #[doc(hidden)]

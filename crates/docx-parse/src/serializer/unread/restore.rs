@@ -24,6 +24,8 @@ struct Element<'t, 'a> {
 pub(in crate::serializer) struct Paragraph<'t, 'a> {
     xml: &'a str,
     elements: Vec<Element<'t, 'a>>,
+    /// The markers of passages only some may edit.
+    permissions: Vec<usize>,
 }
 
 /// One character or object of a line.
@@ -218,7 +220,7 @@ fn put_back(
     edits: &mut HashMap<S13WrittenParagraph, Edits>,
 ) -> Option<()> {
     let source_tags = tags(source)?;
-    let left_out = Paragraph::new(source, &source_tags)?.left_out()?;
+    let left_out = Paragraph::new(source, &source_tags)?.left_out(false, stayed.alone())?;
     let spans: Vec<_> = left_out.iter().map(|gone| gone.span.clone()).collect();
     let line = Line::new(source, &source_tags, &spans)?;
     let counted = |run: &crate::serializer::paragraph_ids::S13StayedRun| {
@@ -415,11 +417,16 @@ impl Lines<'_, '_, '_> {
             if self.stayed.joined_behind || !around.is_empty() {
                 return None;
             }
-            let paragraph = &self.written.get(&own)?.paragraph;
-            let put = Put {
-                at: paragraph.elements[0].span.end - "</w:p>".len(),
-                xml: source.xml[gone.clone()].to_owned(),
-                space: None,
+            let line = self.written.get(&own)?;
+            let xml = &source.xml[gone.clone()];
+            let end = line.paragraph.elements[0].span.end - "</w:p>".len();
+            let put = match self.beside_marker(gone, own, end) {
+                Some((at, marker)) => line.put(Cut::whole(at), marker, &[], own, xml)?,
+                None => Put {
+                    at: end,
+                    xml: xml.to_owned(),
+                    space: None,
+                },
             };
             return Some((own, put));
         }
@@ -441,9 +448,52 @@ impl Lines<'_, '_, '_> {
         }
         let line = &self.written[&live.at];
         let cut = line.cut(live.piece, behind);
-        let anchor = line.pieces[live.piece].anchor();
+        let (cut, anchor) = match self.beside_marker(gone, live.at, cut.at) {
+            Some((at, marker)) => (Cut::whole(at), marker),
+            None => (cut, line.pieces[live.piece].anchor()),
+        };
         let put = line.put(cut, anchor, &hosts, live.at, &source.xml[gone.clone()])?;
         Some((live.at, put))
+    }
+
+    /// The permission marker of the written paragraph `own` that `gone` would stand on the other side
+    /// of at `at` than in the source, and the place beside it where it does not. `None` too where a
+    /// character that is left stands between the two, and in a line that was split or joined.
+    fn beside_marker(
+        &self,
+        gone: &Range<usize>,
+        own: S13WrittenParagraph,
+        at: usize,
+    ) -> Option<(usize, usize)> {
+        self.stayed.alone().then_some(())?;
+        let source = &self.source.paragraph;
+        let written = self.written.get(&own)?;
+        let line = &written.paragraph;
+        let (mut ahead, mut behind) = (None, None);
+        for (element, marker) in line.permissions() {
+            let mut same = source.permissions().filter(|(_, other)| *other == marker);
+            let (Some((was, _)), None) = (same.next(), same.next()) else {
+                continue;
+            };
+            let span = &line.elements[element].span;
+            if source.elements[was].span.start < gone.start {
+                ahead = Some((span.end, element));
+            } else if behind.is_none() {
+                behind = Some((span.start, element));
+            }
+        }
+        let ahead = ahead.filter(|(end, _)| at < *end);
+        let beside = ahead.or(behind.filter(|(start, _)| *start < at))?;
+        let between = at.min(beside.0)..at.max(beside.0);
+        let left = |unit: u32| {
+            let mut runs = self.stayed.runs.iter().filter(|run| run.paragraph == own);
+            runs.any(|run| (run.at..run.at + run.to - run.from).contains(&unit))
+        };
+        let mut pieces = written.pieces.iter().zip(&written.starts);
+        let crossed = pieces.any(|(piece, unit)| {
+            piece.width > 0 && between.contains(&piece.span.start) && left(*unit)
+        });
+        (!crossed).then_some(beside)
     }
 
     /// Whether the source's piece at `at` is shown inside the change or link `host`.
@@ -546,6 +596,14 @@ impl<'t, 'a> Line<'t, 'a> {
         (from..self.pieces.len())
             .take_while(|&at| self.starts[at] == unit)
             .find(|&at| self.pieces[at].width > 0)
+    }
+
+    /// The characters and objects of `units` as the paragraph writes them.
+    pub(in crate::serializer) fn shown(&self, units: Range<u32>) -> impl Iterator<Item = &'a str> {
+        let pieces = self.pieces.iter().zip(&self.starts);
+        pieces
+            .filter(move |(piece, start)| piece.width > 0 && units.contains(start))
+            .map(|(piece, _)| &self.paragraph.xml[piece.span.clone()])
     }
 
     /// The place behind everything the paragraph holds.
@@ -706,6 +764,7 @@ impl<'t, 'a> Line<'t, 'a> {
 impl<'t, 'a> Paragraph<'t, 'a> {
     pub(in crate::serializer) fn new(xml: &'a str, tags: &'t [Tag<'a>]) -> Option<Self> {
         let mut elements: Vec<Element<'t, 'a>> = Vec::new();
+        let mut permissions = Vec::new();
         let mut open = Vec::new();
         for tag in tags {
             if tag.end {
@@ -714,6 +773,9 @@ impl<'t, 'a> Paragraph<'t, 'a> {
                 continue;
             }
             let parent = open.last().copied().unwrap_or(0);
+            if matches!(tag.name, "w:permStart" | "w:permEnd") {
+                permissions.push(elements.len());
+            }
             if !tag.empty {
                 open.push(elements.len());
             }
@@ -723,7 +785,11 @@ impl<'t, 'a> Paragraph<'t, 'a> {
                 parent,
             });
         }
-        (open.is_empty() && !elements.is_empty()).then_some(Self { xml, elements })
+        (open.is_empty() && !elements.is_empty()).then_some(Self {
+            xml,
+            elements,
+            permissions,
+        })
     }
 
     fn name(&self, at: usize) -> &'a str {
@@ -733,6 +799,15 @@ impl<'t, 'a> Paragraph<'t, 'a> {
     /// The start tag of the element `at`.
     fn open(&self, at: usize) -> &'a str {
         &self.xml[self.elements[at].tag.range.clone()]
+    }
+
+    /// The markers of passages only some may edit, each with its name and ID.
+    fn permissions(&self) -> impl Iterator<Item = (usize, (&'a str, Option<&'a str>))> {
+        self.permissions.iter().map(|&at| {
+            let tag = self.elements[at].tag;
+            let id = attribute(tag, "w:id").map(|range| &self.xml[range]);
+            (at, (tag.name, id))
+        })
     }
 
     /// The elements around `at`, from the paragraph's own children inwards.
@@ -750,7 +825,17 @@ impl<'t, 'a> Paragraph<'t, 'a> {
 
     /// The changes and links around `at`; `None` inside anything else, such as a control.
     fn hosts(&self, at: usize) -> Option<Vec<usize>> {
-        let hosts = self.around(at);
+        self.known(self.around(at))
+    }
+
+    /// [`Self::hosts`], through the tags around them that the model does not read.
+    fn read_hosts(&self, at: usize) -> Option<Vec<usize>> {
+        let mut hosts = self.around(at);
+        hosts.retain(|&at| !matches!(self.name(at), "w:smartTag" | "w:dir" | "w:bdo"));
+        self.known(hosts)
+    }
+
+    fn known(&self, hosts: Vec<usize>) -> Option<Vec<usize>> {
         let known =
             |&at: &usize| CHANGES.contains(&self.name(at)) || self.name(at) == "w:hyperlink";
         hosts.iter().all(known).then_some(hosts)
@@ -841,8 +926,10 @@ impl<'t, 'a> Paragraph<'t, 'a> {
         Some(())
     }
 
-    pub(in crate::serializer) fn left_out_spans(&self) -> Option<Vec<Range<usize>>> {
-        let left_out = self.left_out()?;
+    /// Where the parts lie that the model leaves out, which reads the fields inside changes when
+    /// `fields` says so.
+    pub(in crate::serializer) fn left_out_spans(&self, fields: bool) -> Option<Vec<Range<usize>>> {
+        let left_out = self.left_out(fields, true)?;
         Some(left_out.into_iter().map(|gone| gone.span).collect())
     }
 
@@ -850,7 +937,14 @@ impl<'t, 'a> Paragraph<'t, 'a> {
     /// formula or a change inside a change, and a change inside a link, each with the changes and
     /// links that hold nothing else. Of a field whose beginning stands in a change, each run of
     /// marks or code. `None` where a mark that stands in no change has no field in this paragraph.
-    fn left_out(&self) -> Option<Vec<Gone>> {
+    /// A document one person has open reads `fields` that lie in one change whole, a change inside a
+    /// link that stands in none, and the formulas of a link. What lies in `tags` the model does not
+    /// read, such as smart tags, is told only when asked for.
+    fn left_out(&self, fields: bool, tags: bool) -> Option<Vec<Gone>> {
+        let hosts = |at: usize| match tags {
+            true => self.read_hosts(at),
+            false => self.hosts(at),
+        };
         let mut found: Vec<Gone> = Vec::new();
         // How many fields are open that the model does not read, and where the last part or a field
         // it reads ends.
@@ -859,12 +953,16 @@ impl<'t, 'a> Paragraph<'t, 'a> {
             if element.span.start < passed {
                 continue;
             }
-            let hosts = self.hosts(at);
+            let hosts = hosts(at);
             let host = hosts.as_ref().and_then(|hosts| hosts.last());
             let in_change = host.is_some_and(|&host| CHANGES.contains(&self.name(host)));
+            let within = |names: &[&str]| {
+                let mut around = hosts.iter().flatten();
+                around.any(|&host| names.contains(&self.name(host)))
+            };
             let gone = match element.tag.name {
                 "w:r" => match self.marks(at).next() {
-                    Some("begin") if !in_change => {
+                    Some("begin") if !in_change || fields => {
                         passed = self.field_end(at)??;
                         // One that ends in a change is not read as the file has it.
                         self.xml[..passed].ends_with("</w:r>").then_some(())?;
@@ -872,16 +970,22 @@ impl<'t, 'a> Paragraph<'t, 'a> {
                     }
                     // The model drops code outside a field.
                     Some(_) if open == 0 && !self.holds_field_mark(at) => continue,
-                    Some(_) if in_change || open > 0 && hosts.is_some() => self.field_part(at)?,
+                    Some(_) if !fields && (in_change || open > 0 && hosts.is_some()) => {
+                        self.field_part(at)?
+                    }
                     Some(_) => return None,
                     None => continue,
                 },
-                "w:fldSimple" if in_change => self.gone(element.span.clone())?,
+                "w:fldSimple" if in_change && !fields => self.gone(element.span.clone())?,
                 name if in_change && name.starts_with("m:oMath") => {
+                    if fields && within(&["w:hyperlink"]) {
+                        continue;
+                    }
                     self.gone(element.span.clone())?
                 }
                 name if host.is_some() && CHANGES.contains(&name) => {
-                    if in_change && self.xml[element.span.clone()].contains("<w:sdt") {
+                    let read = fields && !within(&CHANGES);
+                    if read || in_change && self.xml[element.span.clone()].contains("<w:sdt") {
                         continue;
                     }
                     self.gone(element.span.clone())?
@@ -895,7 +999,7 @@ impl<'t, 'a> Paragraph<'t, 'a> {
         let spans: Vec<_> = found.iter().map(|gone| gone.span.clone()).collect();
         let pieces = self.pieces(&spans)?;
         for (at, element) in self.elements.iter().enumerate().skip(1) {
-            let host = self.hosts(at).is_some()
+            let host = hosts(at).is_some()
                 && (CHANGES.contains(&element.tag.name) || element.tag.name == "w:hyperlink");
             let inside = |gone: &Gone| element.span.contains(&gone.span.start);
             let holds = found.iter().any(inside);

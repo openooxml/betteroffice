@@ -606,6 +606,7 @@
     "failedToLoad": "Échec du chargement du document",
     "failedToLoadDescription": "Le fichier est peut-être endommagé ou utilise un élément que cet éditeur ne peut pas encore lire.",
     "recoveryFailedDescription": "L’éditeur s’est arrêté et n’a pas pu restaurer vos dernières modifications. Le fichier lui-même est intact.",
+    "changesNotRestored": "L’éditeur a redémarré. Certaines de vos dernières modifications n’ont pas pu être restaurées.",
     "failedToLoadDamaged": "Le fichier est endommagé ou n'est pas un document Word complet.",
     "failedToLoadUnsupported": "Ce document utilise un élément que cet éditeur ne sait pas encore lire.",
     "editorUnavailable": "L’éditeur n’a pas pu se charger",

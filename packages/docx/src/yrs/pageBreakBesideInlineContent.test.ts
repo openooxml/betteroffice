@@ -534,10 +534,9 @@ describe('a page break is put back only where its place is certain', () => {
       name: "a hyperlink of repeated letters 'aaa'",
       content: `<w:r><w:t>A</w:t></w:r>${REPEATED_LINK}${BREAK_WITH_Z}`,
       edit: typeInLink(forced),
-      outcome: forced ? MAINS : RIGHT,
+      outcome: RIGHT,
       check: (xml) => {
-        if (forced) expectAtMainsPlace(xml, /^A\{aaaa\}Z$/);
-        else expectInPlace(xml, 'A{aaaa}[PB]Z');
+        expectInPlace(xml, 'A{aaaa}[PB]Z');
         expect(hyperlinks(xml)).toBe(1);
       },
     })),
@@ -545,9 +544,9 @@ describe('a page break is put back only where its place is certain', () => {
       name: 'two identical REF fields',
       content: `<w:r><w:t>A</w:t></w:r>${COMPLEX_FIELD.xml}${BREAK_RUN}${COMPLEX_FIELD.xml}<w:r><w:t>Z</w:t></w:r>`,
       edit: DELETE_FIRST_FIELD,
-      outcome: MAINS,
+      outcome: RIGHT,
       check: (xml) => {
-        expectAtMainsPlace(xml, /^A«Res»Z$/);
+        expectInPlace(xml, 'A[PB]«Res»Z');
         expect(fieldBegins(xml)).toBe(1);
       },
     },
@@ -578,24 +577,19 @@ describe('a page break is put back only where its place is certain', () => {
 
   const REPLACE_QA: Edit = { name: "'QA' replaced with 'QAB'", forced: false, target: { id: BREAK_ID, needle: 'Q', at: 0 }, replace: 2, text: 'QAB' };
   const shapes = [
-    '<w:hyperlink w:anchor="_Ref1"><w:r><w:t>A</w:t></w:r></w:hyperlink>',
-    '<w:r><w:t>A</w:t></w:r>',
-  ];
+    ['<w:hyperlink w:anchor="_Ref1"><w:r><w:t>A</w:t></w:r></w:hyperlink>', 'QAB[PB]BZ'],
+    ['<w:r><w:t>A</w:t></w:r>', 'QA[PB]BBZ'],
+  ] as const;
 
   for (const route of ROUTES) {
-    it(`${route} route: text inserted exactly at a break's place is written after it, beside a link as in plain runs`, async () => {
-      const places: number[] = [];
-      for (const a of shapes) {
+    it(`${route} route: text that replaces that in front of a break stays there beside a link, where its units tell so, and is placed by its letters in plain runs`, async () => {
+      for (const [a, exact] of shapes) {
         const bytes = built(`<w:r><w:t>Q</w:t></w:r>${a}${BREAK_RUN}<w:r><w:t>BZ</w:t></w:r>`, REPLACE_QA.forced);
         const xml = savedBody(await save(route, bytes, REPLACE_QA));
         expect(xml.match(PAGE_BREAK) ?? []).toHaveLength(1);
-        const text = savedParagraph(xml, BREAK_ID).text;
-        expect(text).toBe('QA[PB]BBZ');
+        expect(savedParagraph(xml, BREAK_ID).text).toBe(exact);
         expect(savedParagraph(xml, NEXT_ID).text).not.toContain('[PB]');
-        places.push(text.indexOf('[PB]'));
       }
-      expect(places).toHaveLength(2);
-      expect(places[0]).toBe(places[1]!);
     }, TIMEOUT);
   }
 
