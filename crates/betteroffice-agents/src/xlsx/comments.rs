@@ -310,12 +310,12 @@ impl XlsxAgentWorkbook {
     /// Replies in the thread of the comment `id`, in the files [`Self::export`] writes, and gives
     /// the ID of the reply. It goes where its thread goes. A thread that
     /// [`Self::accept_attributed`] starts takes answers once the exported file is opened.
-    pub fn reply_to_comment(&mut self, id: &str, text: &str, by: &CommentBy) -> Result<String> {
+    pub fn reply_comment(&mut self, id: &str, text: &str, by: &CommentBy) -> Result<String> {
         by.check(text)?;
         self.answer(id, Says::Reply, text, by)
     }
 
-    /// Resolves the thread of the comment `id` or opens it again, as [`Self::reply_to_comment`]
+    /// Resolves the thread of the comment `id` or opens it again, as [`Self::reply_comment`]
     /// replies. Excel does not say who did it.
     pub fn resolve_comment(&mut self, id: &str, resolved: bool, by: &CommentBy) -> Result<()> {
         by.check("resolved")?;

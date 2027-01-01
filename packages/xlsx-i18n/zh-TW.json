@@ -164,7 +164,6 @@
       "cellSelectionRequired": "請先選取儲存格。",
       "imageSelectionRequired": "請先選取圖片。",
       "unsupportedSelection": "選取圖表或圖片時無法使用。",
-      "imageTooLarge": "圖片大於 8 MB。",
       "imageUnsupported": "無法插入此圖片。",
       "multipleCellsRequired": "請選取多個儲存格。",
       "multipleColumnsRequired": "請選取多欄。",
