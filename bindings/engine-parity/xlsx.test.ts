@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import JSZip from 'jszip';
@@ -419,6 +419,11 @@ const CHECKPOINT_SEQ = 3;
 const recoveredClientShape = (client: number) => ({ type: typeof client, safeInteger: Number.isSafeInteger(client), sourceClient: client === CLIENT });
 // workbook/recovery.rs:716-740 writes the 8 byte magic and the codec byte, then a digest over everything after it.
 const RECOVERY_DIGEST = { name: 'digest', offset: 9, length: 32 };
+/** A checkpoint holds the clock of the last calculation, so those that are compared are opened at one time. */
+const atOneTime = <T>(open: () => T): T => {
+  const clock = spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 2, 12));
+  try { return open(); } finally { clock.mockRestore(); }
+};
 const recoveryRandomRanges = (bytes: Uint8Array, nonce: string) => {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const offset = buffer.indexOf(nonce);
@@ -488,7 +493,7 @@ const rows: Row<Xlsx>[] = [
   },
   {
     method: 'XlsxDocument.recoveryCheckpoint',
-    call: ({ engine }) => scoped(collab(engine), (d) => {
+    call: ({ engine }) => scoped(atOneTime(() => collab(engine)), (d) => {
       const bytes = d.recoveryCheckpoint(CHECKPOINT_SEQ);
       return maskedBytes(bytes, recoveryRandomRanges(bytes, versionNonce(d)));
     }),
@@ -1025,7 +1030,7 @@ describe('xlsx native and wasm parity table', () => {
   test('the recovery checkpoint differs between two openings only in its digest and version nonce on each engine', () => {
     const layouts = Object.fromEntries(ENGINES.map(([side, engine]) => {
       const [first, second] = [0, 1].map(() =>
-        scoped(collab(engine), (d) => ({ bytes: Uint8Array.from(d.recoveryCheckpoint(CHECKPOINT_SEQ)), nonce: versionNonce(d) })));
+        scoped(atOneTime(() => collab(engine)), (d) => ({ bytes: Uint8Array.from(d.recoveryCheckpoint(CHECKPOINT_SEQ)), nonce: versionNonce(d) })));
       expect(second!.bytes.length).toBe(first!.bytes.length);
       const ranges = differingRanges(first!.bytes, second!.bytes);
       for (const { offset, length } of ranges) console.log(`RECOVERY-CHECKPOINT-PROBE ${side} offset=${offset} length=${length}`);
