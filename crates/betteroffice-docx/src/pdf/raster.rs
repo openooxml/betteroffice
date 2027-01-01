@@ -40,7 +40,8 @@ mod tests {
         assert!(raster.render_raster_picture().is_some());
 
         let raster_ref: &mut dyn PictureRaster = &mut raster;
-        let mut painter = docx_layout::pdf::PdfPainter::new(None, None, Some(raster_ref));
+        let mut painter =
+            docx_layout::pdf::PdfPainter::new(None, None, Some(raster_ref)).untagged();
         painter.set_next_picture_spent(docx_layout::pdf::MAX_PAGE_IMAGE_PIXELS - 1, 0, 0);
         painter
             .paint_page(

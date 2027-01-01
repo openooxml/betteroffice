@@ -4,6 +4,7 @@ mod geometry;
 mod navigation;
 mod pictures;
 mod shapes;
+mod tags;
 mod text;
 
 #[cfg(test)]
@@ -94,12 +95,14 @@ pub enum PdfWarningKind {
     OpUnsupported,
     /// Text of a run could not be mapped.
     TextUnmapped,
+    /// A picture has no alternative text; reported once for each picture.
+    AltTextMissing,
     /// Another recoverable issue was reported.
     Other,
 }
 
 #[doc(hidden)]
-pub const PDF_WARNING_KIND_NAMES: [&str; 14] = [
+pub const PDF_WARNING_KIND_NAMES: [&str; 15] = [
     "text_shadow_dropped",
     "effect_dropped",
     "picture_rasterized",
@@ -113,6 +116,7 @@ pub const PDF_WARNING_KIND_NAMES: [&str; 14] = [
     "vertical_text_unsupported",
     "op_unsupported",
     "text_unmapped",
+    "alt_text_missing",
     "other",
 ];
 
@@ -132,6 +136,7 @@ pub fn pdf_warning_kind_name(kind: &PdfWarningKind) -> &'static str {
         PdfWarningKind::VerticalTextUnsupported => "vertical_text_unsupported",
         PdfWarningKind::OpUnsupported => "op_unsupported",
         PdfWarningKind::TextUnmapped => "text_unmapped",
+        PdfWarningKind::AltTextMissing => "alt_text_missing",
         PdfWarningKind::Other => "other",
     }
 }
@@ -196,6 +201,12 @@ impl<'a> PdfPainter<'a> {
         }
     }
 
+    /// Leaves the structure of the document out.
+    pub fn untagged(mut self) -> Self {
+        self.resources.tree = None;
+        self
+    }
+
     pub fn paint_page(
         &mut self,
         page: &DisplayPage,
@@ -225,9 +236,10 @@ impl<'a> PdfPainter<'a> {
 
     pub fn finish(self) -> (ooxml_pdf::Document, Vec<PdfWarning>) {
         let mut resources = self.resources;
-        resources
+        let links = resources
             .navigation
             .finish(&mut resources.document, &mut resources.warnings);
+        resources.document.structure = resources.tree.map(|tree| tree.finish(&links));
         (resources.document, resources.warnings)
     }
 

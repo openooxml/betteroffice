@@ -34,6 +34,7 @@ pub(crate) mod splice;
 pub mod table;
 mod table_splice;
 mod text_box;
+mod tracked_equation;
 mod unread;
 pub mod watermark;
 pub mod xml_writer;
