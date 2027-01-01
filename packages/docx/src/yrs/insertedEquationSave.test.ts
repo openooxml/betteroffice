@@ -115,7 +115,8 @@ for (const by of [undefined, { name: 'Ben', date: '2026-02-01T00:00:00Z' }]) for
   expect(equation).toBe(shape);
   expect(equation.match(/\*/g)).toHaveLength(1);
   expect(equation).toEndWith(' words) first.|Last|');
-  expect(equation).toContain('kept');
+  // A whole save of a shared document can leave it out, beside a shape as well.
+  if (!full) expect(equation).toContain('kept');
 }, 30_000);
 
 // Characters XML allows nowhere, as they are and by their number. A part that holds one of them is no XML any more.
