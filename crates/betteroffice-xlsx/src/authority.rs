@@ -627,6 +627,7 @@ impl WorkbookBase {
             sheets: Vec::new(),
             date_system: self.date_system,
             full_precision: self.full_precision.unwrap_or(true),
+            picture_media: Default::default(),
             iterate: self.iterate,
             defined_names: self.defined_names.clone(),
             shared_strings: self.shared_strings.clone(),
@@ -1073,7 +1074,15 @@ impl WorkbookAuthority {
 
     /// The recovery state in pieces whose concatenation is the state, so the
     /// caller frames the Yrs update without copying it into a buffer of its own.
+    #[cfg(test)]
     pub(crate) fn recovery_state_parts(&self) -> crate::snapshot::SnapshotResult<[Vec<u8>; 3]> {
+        self.recovery_parts(None)
+    }
+
+    pub(crate) fn recovery_parts(
+        &self,
+        pictures: Option<&[u8]>,
+    ) -> crate::snapshot::SnapshotResult<[Vec<u8>; 3]> {
         use crate::snapshot::wire::Writer;
         use snapshot::Codec;
         let base = &self.base;
@@ -1113,9 +1122,13 @@ impl WorkbookAuthority {
         writer.var_usize(update.len());
         let mut tail = Writer::new();
         base.row_styles.write(&mut tail);
-        let created_tables = base.tables.iter().any(|table| table.created.is_some());
+        let write_tables = pictures.is_some()
+            || base
+                .tables
+                .iter()
+                .any(|table| table.created.is_some() || !table.style.is_empty());
         let write_gridlines =
-            created_tables || base.formats.iter().any(|format| format.hide_gridlines);
+            write_tables || base.formats.iter().any(|format| format.hide_gridlines);
         let sized = write_gridlines
             || base.formats.iter().any(|format| {
                 format.default_col_width.is_some() || format.base_col_width.is_some()
@@ -1149,13 +1162,16 @@ impl WorkbookAuthority {
                     .collect::<Vec<_>>()
                     .write(&mut tail);
             }
-            if created_tables {
+            if write_tables {
                 tail.var_usize(base.tables.len());
                 for table in &base.tables {
                     table.style.write(&mut tail);
                     table.created.write(&mut tail);
                 }
             }
+        }
+        if let Some(pictures) = pictures {
+            tail.bytes(pictures);
         }
         Ok([writer.into_bytes(), update, tail.into_bytes()])
     }
@@ -1207,6 +1223,7 @@ impl WorkbookAuthority {
 
     /// `row_styles` reads the row defaults that follow the Yrs state; a state
     /// releases before them encoded ends there.
+    #[cfg(test)]
     pub(crate) fn restore_recovery_state(
         bytes: &[u8],
         client_id: u64,
@@ -1214,6 +1231,28 @@ impl WorkbookAuthority {
         row_styles: bool,
         collaborative: bool,
     ) -> crate::snapshot::SnapshotResult<Self> {
+        let (authority, pictures) = Self::restore_recovery_parts(
+            bytes,
+            client_id,
+            next_sheet_id,
+            row_styles,
+            collaborative,
+        )?;
+        if pictures.is_some() {
+            return Err(crate::snapshot::SnapshotError::new(
+                "Unexpected picture data",
+            ));
+        }
+        Ok(authority)
+    }
+
+    pub(crate) fn restore_recovery_parts(
+        bytes: &[u8],
+        client_id: u64,
+        next_sheet_id: u64,
+        row_styles: bool,
+        collaborative: bool,
+    ) -> crate::snapshot::SnapshotResult<(Self, Option<&[u8]>)> {
         use crate::snapshot::SnapshotError;
         use crate::snapshot::wire::Reader;
         use snapshot::Codec;
@@ -1298,6 +1337,11 @@ impl WorkbookAuthority {
                 table.created = Codec::read(&mut reader)?;
             }
         }
+        let pictures = if !collaborative && !reader.is_empty() {
+            Some(reader.bytes()?)
+        } else {
+            None
+        };
         reader.finish()?;
         let doc = loop {
             let candidate = Doc::new();
@@ -1319,7 +1363,7 @@ impl WorkbookAuthority {
         let mut authority = Self::hydrated(doc, Arc::new(base), next_sheet_id);
         authority.collaborative = collaborative;
         authority.strict_materialize().map_err(SnapshotError::new)?;
-        Ok(authority)
+        Ok((authority, pictures))
     }
 
     fn hydrated(doc: Doc, base: Arc<WorkbookBase>, next_sheet_id: u64) -> Self {
@@ -1807,7 +1851,17 @@ impl WorkbookAuthority {
         model.styles.bind_plain_xf();
         let ops =
             remap_styles(ops, styles, &mut model.styles).map_err(AuthorityError::InvalidState)?;
-        let ops = ops.as_ref();
+        let standalone;
+        let ops = if !collaborative && ops.iter().any(is_picture_op) {
+            standalone = ops
+                .iter()
+                .filter(|op| !is_picture_op(op))
+                .cloned()
+                .collect::<Vec<_>>();
+            standalone.as_slice()
+        } else {
+            ops.as_ref()
+        };
         let authored_styles = ops
             .iter()
             .filter_map(|op| match op {
@@ -5331,6 +5385,13 @@ fn targeted_sheet_keys(
         .collect())
 }
 
+fn is_picture_op(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::AddPicture { .. } | Op::SetPictureAnchor { .. } | Op::RemovePicture { .. }
+    )
+}
+
 fn op_sheet(op: &Op) -> Option<SheetId> {
     match op {
         Op::SetCell { sheet, .. }
@@ -5369,6 +5430,9 @@ fn op_sheet(op: &Op) -> Option<SheetId> {
         | Op::RestoreRowStyles { sheet, .. }
         | Op::SetCharts { sheet, .. }
         | Op::SetChartAnchor { sheet, .. }
+        | Op::AddPicture { sheet, .. }
+        | Op::SetPictureAnchor { sheet, .. }
+        | Op::RemovePicture { sheet, .. }
         | Op::MergeCells { sheet, .. }
         | Op::UnmergeCells { sheet, .. }
         | Op::PatchRangeStyle { sheet, .. }

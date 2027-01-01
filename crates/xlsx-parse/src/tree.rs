@@ -485,7 +485,19 @@ impl Part {
         value: &str,
     ) -> Result<String, ParseError> {
         let mut markup = self.element_markup(element)?;
-        let tag = &self.text[self.element_range(element)?.start..element.content.start];
+        self.set_markup_attribute(element, &mut markup, name, value)?;
+        Ok(markup)
+    }
+
+    pub(crate) fn set_markup_attribute(
+        &self,
+        element: &Element,
+        markup: &mut String,
+        name: &str,
+        value: &str,
+    ) -> Result<(), ParseError> {
+        let suffix = self.element_range(element)?.end - element.content.start;
+        let tag = &markup[..markup.len() - suffix];
         let bytes = tag.as_bytes();
         let mut cursor = element.name.len() + 1;
         while cursor < bytes.len() {
@@ -523,7 +535,7 @@ impl Part {
                         .replace('"', "&quot;")
                         .replace('\'', "&apos;"),
                 );
-                return Ok(markup);
+                return Ok(());
             }
             cursor += 1;
         }
@@ -532,7 +544,7 @@ impl Part {
             end,
             &format!(" {name}=\"{}\"", escape_text(value)?.replace('"', "&quot;")),
         );
-        Ok(markup)
+        Ok(())
     }
 
     pub(crate) fn element_markup(&self, element: &Element) -> Result<String, ParseError> {

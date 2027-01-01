@@ -3140,6 +3140,76 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_in_a_part_with_a_byte_order_mark_moves_no_other_byte() {
+        const MARK: &[u8] = b"\xEF\xBB\xBF";
+        let parts = unzip_parts(include_bytes!("../tests/fixtures/foundation.vsdx")).unwrap();
+        let edited = |parts: &[(String, Vec<u8>)], act: usize| {
+            let package = parse_vsdx(&rezip_parts(parts).unwrap()).unwrap();
+            let page_id = package.page_part_ids[&package.page_part_paths[0]];
+            let locator = |name: &str| CellLocator {
+                sheet: CellSheet::Page(page_id),
+                shape_id: Some(1),
+                section: None,
+                section_index: None,
+                row: None,
+                cell_name: name.to_owned(),
+            };
+            let saved = match act {
+                0 => save_semantic_cell_edits(
+                    &package,
+                    &[SemanticCellEdit {
+                        locator: locator("Width"),
+                        gesture: MutationGesture::CellEdit,
+                        row_type: None,
+                        formula: Some("4".to_owned()),
+                        value: Some("4".to_owned()),
+                    }],
+                ),
+                1 => save_semantic_text_edits(
+                    &package,
+                    &[SemanticTextEdit {
+                        locator: locator("Text"),
+                        text: "New".to_owned(),
+                    }],
+                ),
+                2 => save_structural_edits(
+                    &package,
+                    &[StructuralEdit::AddShape {
+                        page_id,
+                        shape_xml: b"<Shape Type='Shape'/>".to_vec(),
+                    }],
+                ),
+                _ => save_structural_edits(
+                    &package,
+                    &[StructuralEdit::DeleteShape {
+                        page_id,
+                        shape_id: 1,
+                    }],
+                ),
+            };
+            unzip_parts(&saved.unwrap()).unwrap()
+        };
+        for act in 0..4 {
+            let plain = edited(&parts, act);
+            assert_ne!(plain, parts, "{act}");
+            for marked in 0..parts.len() {
+                let mut parts = parts.clone();
+                parts[marked].1.splice(0..0, MARK.iter().copied());
+                let saved = edited(&parts, act);
+                assert_eq!(saved.len(), plain.len());
+                for ((path, saved), (_, plain)) in saved.iter().zip(&plain) {
+                    assert_eq!(
+                        saved.strip_prefix(MARK).unwrap_or(saved),
+                        plain,
+                        "{act}, {}: {path}",
+                        parts[marked].0
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn add_connect_appends_glue_without_touching_existing_spans() {
         let source = b"<PageContents><Shapes><Shape ID='1'/><Shape ID='2'/></Shapes><Connects><Connect FromSheet='1' FromCell='BeginX' ToSheet='1' ToCell='PinX'/></Connects></PageContents>";
         let (package, path) = package_with_page_xml(source);

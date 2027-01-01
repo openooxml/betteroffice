@@ -79,6 +79,8 @@ export const XLSX_COMMAND_DESCRIPTORS: DescriptorTable = Object.freeze({
   deleteSheet: descriptor('deleteSheet', 'commands.deleteSheet', true),
   renameSheet: descriptor('renameSheet', 'commands.renameSheet', true),
   moveSheet: descriptor('moveSheet', 'commands.moveSheetLeft', true),
+  insertImage: descriptor('insertImage', 'toolbar.insertImage', true),
+  removeImage: descriptor('removeImage', 'toolbar.removeImage', true),
 });
 
 /** Keys the grid handles itself, shown next to their commands in menus but never remappable. */

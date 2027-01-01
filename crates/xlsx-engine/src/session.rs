@@ -220,6 +220,35 @@ struct ResizeChartArgs {
     protected_sheets: Option<serde_json::Value>,
 }
 
+/// The arguments of every picture method, in one type to keep the engine small.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PictureArgs {
+    sheet: u32,
+    picture: String,
+    at: Option<String>,
+    content_type: Option<String>,
+    width: Option<f32>,
+    height: Option<f32>,
+    alt_text: Option<String>,
+    dx: Option<f32>,
+    dy: Option<f32>,
+    #[serde(default)]
+    left: f32,
+    #[serde(default)]
+    top: f32,
+    #[serde(default)]
+    right: f32,
+    #[serde(default)]
+    bottom: f32,
+    #[serde(default, deserialize_with = "supplied")]
+    protected_sheets: Option<serde_json::Value>,
+}
+
+fn picture_args(args: &str) -> Result<PictureArgs, String> {
+    serde_json::from_str(args).map_err(|error| format!("bad picture args: {error}"))
+}
+
 #[derive(Deserialize)]
 struct StyleArgs {
     sheet: u32,
@@ -802,6 +831,129 @@ impl Session {
         options: &crate::PdfOptions,
     ) -> betteroffice_xlsx::Result<betteroffice_xlsx::PdfExport> {
         self.workbook.export_pdf(options)
+    }
+
+    pub fn pictures_json(&self, sheet: u32) -> Result<String, String> {
+        let pictures = self
+            .workbook
+            .pictures(SheetId(sheet))
+            .map_err(|error| error.to_string())?;
+        let result: Vec<_> = pictures
+            .into_iter()
+            .map(|(id, alt_text, anchor_range, editable)| {
+                serde_json::json!({
+                    "id": id, "altText": alt_text, "anchorRange": anchor_range, "editable": editable
+                })
+            })
+            .collect();
+        serde_json::to_string(&result).map_err(|error| error.to_string())
+    }
+
+    pub fn add_picture_json(
+        &mut self,
+        args: &str,
+        bytes: &[u8],
+        now_serial: Option<f64>,
+    ) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct Added {
+            #[serde(flatten)]
+            result: EditResult,
+            #[serde(rename = "pictureId")]
+            picture_id: String,
+        }
+
+        let args = picture_args(args)?;
+        let (Some(at), Some(content_type)) = (args.at, args.content_type) else {
+            return Err("bad picture args: missing at or contentType".into());
+        };
+        let at = CellRef::parse_a1(&at.to_ascii_uppercase())
+            .map_err(|error| format!("bad picture at: {error}"))?;
+        let result = self
+            .workbook
+            .add_picture(
+                SheetId(args.sheet),
+                &args.picture,
+                at,
+                &content_type,
+                bytes.into(),
+                args.width,
+                args.height,
+                args.alt_text,
+                self.calculation_options(now_serial),
+                protected_sheets(args.protected_sheets.as_ref())?,
+            )
+            .map_err(|error| error.to_string())?;
+        serde_json::to_string(&Added {
+            result: self.edit_payload(result)?,
+            picture_id: args.picture,
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn move_picture_json(
+        &mut self,
+        args: &str,
+        now_serial: Option<f64>,
+    ) -> Result<String, String> {
+        let args = picture_args(args)?;
+        let (Some(dx), Some(dy)) = (args.dx, args.dy) else {
+            return Err("bad picture args: missing dx or dy".into());
+        };
+        let result = self
+            .workbook
+            .move_picture(
+                SheetId(args.sheet),
+                &args.picture,
+                dx,
+                dy,
+                self.calculation_options(now_serial),
+                protected_sheets(args.protected_sheets.as_ref())?,
+            )
+            .map_err(|error| error.to_string())?;
+        self.edit_result(result)
+    }
+
+    pub fn resize_picture_json(
+        &mut self,
+        args: &str,
+        now_serial: Option<f64>,
+    ) -> Result<String, String> {
+        let args = picture_args(args)?;
+        let result = self
+            .workbook
+            .resize_picture(
+                SheetId(args.sheet),
+                &args.picture,
+                betteroffice_xlsx::ChartResize {
+                    left: args.left,
+                    top: args.top,
+                    right: args.right,
+                    bottom: args.bottom,
+                },
+                self.calculation_options(now_serial),
+                protected_sheets(args.protected_sheets.as_ref())?,
+            )
+            .map_err(|error| error.to_string())?;
+        self.edit_result(result)
+    }
+
+    pub fn remove_picture_json(
+        &mut self,
+        args: &str,
+        now_serial: Option<f64>,
+    ) -> Result<String, String> {
+        let args = picture_args(args)?;
+        let result = self
+            .workbook
+            .remove_picture(
+                SheetId(args.sheet),
+                &args.picture,
+                self.calculation_options(now_serial),
+                protected_sheets(args.protected_sheets.as_ref())?,
+            )
+            .map_err(|error| error.to_string())?;
+        self.edit_result(result)
     }
 
     #[cfg(feature = "raster")]
@@ -1712,6 +1864,40 @@ mod tests {
 
     use super::*;
     use xlsx_model::{Cell, CellValue, Sheet, Workbook as WorkbookModel};
+
+    #[test]
+    fn picture_commands_on_a_new_workbook_survive_history_and_save() {
+        let mut model = WorkbookModel::default();
+        model.sheets.push(Sheet::new("Empty"));
+        let mut session = Session {
+            workbook: Workbook::from_model(model).unwrap(),
+            calculation_context: None,
+            snapshot: None,
+        };
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\
+                    \0\0\0\x0bIDATx\xdacd\xf8\x0f\0\x01\x05\x01\x01\x27\x18\xe3f\0\0\0\0IEND\xaeB\x60\x82";
+        let args = r#"{"sheet":0,"picture":"logo","at":"B2","contentType":"image/png","width":48}"#;
+        let added = session.add_picture_json(args, png, None).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&added).unwrap()["pictureId"],
+            "logo"
+        );
+        session
+            .move_picture_json(r#"{"sheet":0,"picture":"logo","dx":50,"dy":30}"#, None)
+            .unwrap();
+        session
+            .resize_picture_json(r#"{"sheet":0,"picture":"logo","right":20}"#, None)
+            .unwrap();
+        session
+            .remove_picture_json(r#"{"sheet":0,"picture":"logo"}"#, None)
+            .unwrap();
+        assert_eq!(session.pictures_json(0).unwrap(), "[]");
+        session.undo_json(None).unwrap();
+        let reopened = Session::open(&session.save().unwrap(), None).unwrap();
+        assert_ne!(reopened.pictures_json(0).unwrap(), "[]");
+        session.redo_json(None).unwrap();
+        assert_eq!(session.pictures_json(0).unwrap(), "[]");
+    }
 
     #[test]
     fn protected_sheets_supplied_values_other_than_refuse_or_allow_are_invalid_requests() {

@@ -7,7 +7,7 @@ import { storeAriaShortcut, storeShortcutLabel } from '../commands/shortcuts';
 import type { XlsxCommandArgs, XlsxCommandId, XlsxCommandStore } from '../commands/types';
 
 /** What a context menu opened on. */
-export type XlsxContextMenuTarget = 'cell' | 'columnHeader' | 'rowHeader' | 'sheetTab';
+export type XlsxContextMenuTarget = 'cell' | 'columnHeader' | 'rowHeader' | 'sheetTab' | 'picture';
 
 /** A named group of a built-in menu, so later additions can join one by name. */
 export interface XlsxContextMenuSection {
@@ -113,6 +113,7 @@ export function xlsxContextMenuSections(
       ] },
     ];
   }
+  if (target === 'picture') return [{ id: 'picture', entries: [item(store, t, 'removeImage', null)] }];
   if (target === 'columnHeader' || target === 'rowHeader') {
     const columns = target === 'columnHeader';
     const sections: XlsxContextMenuSection[] = [

@@ -765,6 +765,13 @@ fn write_package(
 
     let mut context = SerializerContext::new(&request.determinism)?;
     context.package_depth = depth;
+    for (path, xml) in &paragraph_ids.opened_fields {
+        let source = || std::str::from_utf8(package.original_bytes(path)?).ok();
+        let xml = xml.as_deref().or_else(source);
+        if let Some(opened) = xml.and_then(super::field_data::OpenedFields::new) {
+            context.opened_fields.insert(path.clone(), opened);
+        }
+    }
     context.set_document_source(
         package
             .original_bytes(&package.document_path)
@@ -1161,9 +1168,9 @@ fn restore_field_data<'a>(
     lost
 }
 
-/// Gives a copied group or canvas, as an added item of a repeating section brings along, a
-/// `wp:docPr` id no drawing of the document has. A group is put back from its source by that id,
-/// so two that share one are lost at the next save. An id the source part held twice stays.
+/// Gives a copied group, canvas or text box, as an added item of a repeating section brings along,
+/// a `wp:docPr` id no drawing of the document has. Each is put back from its source by that id, so
+/// two that share one are lost at the next save. An id the source part held twice stays.
 fn number_copied_groups(package: &mut Package) {
     fn text(bytes: &[u8]) -> Option<&str> {
         std::str::from_utf8(bytes).ok()
@@ -1180,13 +1187,18 @@ fn number_copied_groups(package: &mut Package) {
             continue;
         };
         let mut seen = HashSet::new();
-        let mut copies = group_ids(xml);
+        let mut copies = drawing_ids(xml, |uri| {
+            is_group(uri) || uri.ends_with("/wordprocessingShape")
+        });
         copies.retain(|(id, _)| !seen.insert(id.clone()));
         if copies.is_empty() {
             continue;
         }
-        let held = group_ids(source);
-        copies.retain(|(id, _)| held.iter().filter(|(held, _)| held == id).count() == 1);
+        let held = drawing_ids(source, is_group);
+        let (_, boxes) = drawings_in_part(source);
+        copies.retain(|(id, _)| {
+            boxes.contains_key(id) || held.iter().filter(|(held, _)| held == id).count() == 1
+        });
         if copies.is_empty() {
             continue;
         }
@@ -1219,12 +1231,8 @@ fn number_copied_groups(package: &mut Package) {
     }
 }
 
-fn group_ids(xml: &str) -> Vec<(String, std::ops::Range<usize>)> {
-    let kinds = ["/wordprocessingGroup", "/wordprocessingCanvas"];
-    if !kinds.iter().any(|kind| xml.contains(kind)) {
-        return Vec::new();
-    }
-    drawing_ids(xml, |uri| kinds.iter().any(|kind| uri.ends_with(kind)))
+fn is_group(uri: &str) -> bool {
+    uri.ends_with("/wordprocessingGroup") || uri.ends_with("/wordprocessingCanvas")
 }
 
 /// The `wp:docPr` ids of the drawings in `xml` whose graphic `kind` accepts, and where they stand.
@@ -1257,7 +1265,9 @@ fn drawing_ids(xml: &str, kind: impl Fn(&str) -> bool) -> Vec<(String, std::ops:
 
 fn set_story_drawings(context: &mut SerializerContext, xml: &str) {
     context.set_chart_drawings(chart_drawings_in_part(xml));
-    context.set_group_drawings(group_drawings_in_part(xml));
+    let (groups, text_boxes) = drawings_in_part(xml);
+    context.set_group_drawings(groups);
+    context.set_text_box_wrappers(text_boxes);
     context.svg_blips = svg_blips_in_part(xml);
 }
 
@@ -1319,22 +1329,28 @@ fn svg_blips_in_part(xml: &str) -> HashMap<String, String> {
     blips
 }
 
-/// The part's `w:drawing` elements whose graphic is a group or canvas, keyed by `wp:docPr` id.
-fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
-    let mut drawings = HashMap::new();
-    if !xml.contains("/wordprocessingGroup") && !xml.contains("/wordprocessingCanvas") {
-        return drawings;
+/// The part's source drawings by `wp:docPr` id, without ids used twice: each `w:drawing` whose
+/// graphic is a group or canvas, and each `mc:AlternateContent` whose first drawing is a text box.
+fn drawings_in_part(
+    xml: &str,
+) -> (
+    HashMap<String, String>,
+    HashMap<String, super::context::TextBoxSource>,
+) {
+    use crate::paragraph_identity::{Tag, attribute, tags, unescaped};
+    use crate::xml::local_name;
+
+    let mut groups = HashMap::new();
+    let mut text_boxes = HashMap::new();
+    let grouped = xml.contains("/wordprocessingGroup") || xml.contains("/wordprocessingCanvas");
+    let wrapped = xml.contains("AlternateContent") && xml.contains("txbxContent");
+    if !grouped && !wrapped {
+        return (groups, text_boxes);
     }
-    let mut repeated = HashSet::new();
-    let Some(tags) = crate::paragraph_identity::tags(xml) else {
-        return drawings;
+    let Some(tags) = tags(xml) else {
+        return (groups, text_boxes);
     };
-    let local = |name: &str| {
-        name.rsplit_once(':')
-            .map_or(name, |(_, local)| local)
-            .to_owned()
-    };
-    let declarations = |tag: &crate::paragraph_identity::Tag<'_>| -> Vec<(String, String)> {
+    let declarations = |tag: &Tag<'_>| -> Vec<(String, String)> {
         tag.attributes
             .iter()
             .filter_map(|(name, range)| {
@@ -1343,85 +1359,171 @@ fn group_drawings_in_part(xml: &str) -> HashMap<String, String> {
             })
             .collect()
     };
+    let mut repeated = [HashSet::new(), HashSet::new()];
     let mut depth = 0usize;
     let mut scopes: Vec<Vec<(String, String)>> = Vec::new();
-    let mut open: Vec<(usize, usize, usize)> = Vec::new();
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut parents: Vec<usize> = Vec::new();
     for (index, tag) in tags.iter().enumerate() {
+        let name = local_name(tag.name);
+        let holds_drawing = matches!(name, "drawing" | "AlternateContent");
         if tag.end {
             depth = depth.saturating_sub(1);
             scopes.pop();
-            if local(tag.name) == "drawing"
-                && let Some(&(at, start, first)) = open.last()
-                && at == depth
-            {
-                open.pop();
-                let inner = &tags[first..index];
-                let group = inner
+            parents.pop();
+            if !holds_drawing || open.last().is_none_or(|(at, _)| *at != depth) {
+                continue;
+            }
+            let Some((_, first)) = open.pop() else {
+                continue;
+            };
+            let inner = &tags[first + 1..index];
+            let find = |name: &str| {
+                inner
                     .iter()
-                    .find(|tag| !tag.end && local(tag.name) == "graphicData")
-                    .and_then(|tag| {
-                        tag.attributes
-                            .iter()
-                            .find(|(name, _)| *name == "uri")
-                            .map(|(_, range)| &xml[range.clone()])
-                    })
-                    .is_some_and(|uri| {
+                    .find(|tag| !tag.end && local_name(tag.name) == name)
+            };
+            let wrapper = name == "AlternateContent";
+            let kept = find("graphicData")
+                .and_then(|tag| attribute(tag, "uri"))
+                .map(|range| &xml[range])
+                .is_some_and(|uri| {
+                    if wrapper {
+                        uri.ends_with("/wordprocessingShape")
+                            && find("txbxContent").is_some()
+                            && inner.iter().all(|tag| tag.name.contains(':'))
+                    } else {
                         uri.ends_with("/wordprocessingGroup")
                             || uri.ends_with("/wordprocessingCanvas")
-                    });
-                let id = inner
-                    .iter()
-                    .find(|tag| !tag.end && local(tag.name) == "docPr")
-                    .and_then(|tag| {
-                        tag.attributes
-                            .iter()
-                            .find(|(name, _)| *name == "id")
-                            .and_then(|(_, range)| {
-                                crate::paragraph_identity::unescaped(xml, range.clone())
-                            })
-                    });
-                if group && let Some(id) = id {
-                    let mut span = xml[start..tag.range.end].to_owned();
-                    let Some(required) = required_prefixes(&span) else {
-                        continue;
-                    };
-                    let required: Vec<String> = required.into_iter().map(str::to_owned).collect();
-                    let mut bindings = String::new();
-                    for prefix in required {
-                        if prefix == "xml" || prefix == "xmlns" {
-                            continue;
-                        }
-                        if let Some((_, uri)) = scopes
-                            .iter()
-                            .skip(1)
-                            .rev()
-                            .flat_map(|scope| scope.iter().rev())
-                            .find(|(bound, _)| *bound == prefix)
-                        {
-                            bindings.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
-                        }
                     }
-                    if !bindings.is_empty() {
-                        let name_end = tags[first - 1].name.len() + 1;
-                        span.insert_str(name_end, &bindings);
-                    }
-                    if drawings.insert(id.clone(), span).is_some() {
-                        repeated.insert(id);
-                    }
+                });
+            let id = find("docPr")
+                .and_then(|tag| attribute(tag, "id"))
+                .and_then(|range| unescaped(xml, range));
+            let Some(id) = id.filter(|_| kept) else {
+                continue;
+            };
+            if !wrapper {
+                let span = &xml[tags[first].range.start..tag.range.end];
+                let bound = with_inherited_bindings(span, tags[first].name, Vec::new(), &scopes);
+                if let Some(bound) = bound
+                    && groups.insert(id.clone(), bound).is_some()
+                {
+                    repeated[0].insert(id);
                 }
+                continue;
+            }
+            let own = |first: usize, last: usize, scopes: &[Vec<(String, String)>]| {
+                let span = &xml[tags[first].range.start..tags[last].range.end];
+                let own = declarations(&tags[first]);
+                let mut listed = listed_prefixes(xml, &tags[first..last]);
+                listed.retain(|prefix| own.iter().all(|(name, _)| name != prefix));
+                keeps_meaning(span, &listed, scopes)
+                    .then(|| with_inherited_bindings(span, tags[first].name, listed, scopes))
+                    .flatten()
+            };
+            let Some(source) = own(first, index, &scopes) else {
+                continue;
+            };
+            // The run around it, if there is nothing but its properties in front and nothing behind.
+            let run = parents.last().copied().filter(|&run| {
+                let front = &tags[run + 1..first];
+                let closes = |tag: &Tag<'_>| tag.end || tag.empty;
+                local_name(tags[run].name) == "r"
+                    && tags.get(index + 1).is_some_and(|tag| tag.end)
+                    && (front.is_empty()
+                        || local_name(front[0].name) == "rPr"
+                            && local_name(front[front.len() - 1].name) == "rPr"
+                            && closes(&front[front.len() - 1])
+                            && front
+                                .iter()
+                                .filter(|tag| local_name(tag.name) == "rPr")
+                                .count()
+                                == if front[0].empty { 1 } else { 2 })
+            });
+            let run = run.and_then(|run| own(run, index + 1, &scopes[..scopes.len() - 1]));
+            let source = super::context::TextBoxSource {
+                wrapper: source,
+                run,
+            };
+            if text_boxes.insert(id.clone(), source).is_some() {
+                repeated[1].insert(id);
             }
             continue;
         }
-        if local(tag.name) == "drawing" && !tag.empty {
-            open.push((depth, tag.range.start, index + 1));
+        if tag.empty {
+            continue;
         }
-        if !tag.empty {
-            depth += 1;
-            scopes.push(declarations(tag));
+        if holds_drawing {
+            open.push((depth, index));
+        }
+        depth += 1;
+        scopes.push(declarations(tag));
+        parents.push(index);
+    }
+    groups.retain(|id, _| !repeated[0].contains(id));
+    text_boxes.retain(|id, _| !repeated[1].contains(id));
+    (groups, text_boxes)
+}
+
+/// The namespace prefixes that attribute values of `tags` name, as `Requires` does.
+fn listed_prefixes<'a>(xml: &'a str, tags: &[crate::paragraph_identity::Tag<'_>]) -> Vec<&'a str> {
+    tags.iter()
+        .filter(|tag| !tag.end)
+        .flat_map(|tag| &tag.attributes)
+        .filter(|(name, _)| crate::xml::lists_prefixes(crate::xml::local_name(name)))
+        .flat_map(|(_, range)| xml[range.clone()].split_whitespace())
+        .map(|token| token.split_once(':').map_or(token, |(prefix, _)| prefix))
+        .collect()
+}
+
+/// Whether each prefix `span` takes from an enclosing element means the same in a written part,
+/// whose root binds the standard prefixes itself and keeps the source root's other bindings.
+fn keeps_meaning(span: &str, listed: &[&str], scopes: &[Vec<(String, String)>]) -> bool {
+    super::splice::required_prefixes(span).is_some_and(|required| {
+        required
+            .into_iter()
+            .chain(listed.iter().copied())
+            .all(|prefix| {
+                let bound = scopes
+                    .iter()
+                    .rev()
+                    .flat_map(|scope| scope.iter().rev())
+                    .find(|(name, _)| *name == prefix)
+                    .map(|(_, uri)| uri.as_str());
+                crate::xml::canonical_namespace(prefix)
+                    .is_none_or(|standard| bound.is_none_or(|uri| uri == standard))
+            })
+    })
+}
+
+/// `span` with the bindings its prefixes take from the elements between it and the root.
+fn with_inherited_bindings(
+    span: &str,
+    name: &str,
+    listed: Vec<&str>,
+    scopes: &[Vec<(String, String)>],
+) -> Option<String> {
+    let mut required = super::splice::required_prefixes(span)?;
+    required.extend(listed);
+    let mut bindings = String::new();
+    for prefix in required {
+        if prefix == "xml" || prefix == "xmlns" {
+            continue;
+        }
+        if let Some((_, uri)) = scopes
+            .iter()
+            .skip(1)
+            .rev()
+            .flat_map(|scope| scope.iter().rev())
+            .find(|(bound, _)| *bound == prefix)
+        {
+            bindings.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
         }
     }
-    drawings.retain(|id, _| !repeated.contains(id));
-    drawings
+    let mut output = span.to_owned();
+    output.insert_str(name.len() + 1, &bindings);
+    Some(output)
 }
 
 /// Authored chart placements in one story part, keyed by relationship id.
@@ -2424,6 +2526,90 @@ impl StoryParts<'_> {
         });
     }
 
+    /// Whether every short way to write `part` is refused.
+    fn is_written_whole(
+        &self,
+        source: &str,
+        serialized: &str,
+        written: &super::context::RecordedParagraphs,
+        part: &S13SplicedPart,
+        assignments: &BTreeMap<u32, String>,
+        patched: &BTreeMap<u32, String>,
+    ) -> bool {
+        use super::splice::{
+            replace_story_part, splice_modeled_story_part, splice_source_direct, splice_story_part,
+        };
+        let comments = self.comments;
+        let mut no = Vec::new();
+        if splice_story_part(
+            source,
+            serialized,
+            written,
+            part,
+            assignments,
+            patched,
+            &mut no,
+            comments,
+        )
+        .is_some()
+            || splice_source_direct(
+                source,
+                serialized,
+                written,
+                part,
+                assignments,
+                patched,
+                &mut no,
+            )
+            .is_some()
+        {
+            return false;
+        }
+        if !part.table_patches.is_empty() || !part.replaced.is_empty() {
+            return true;
+        }
+        let edited = !part.paragraph_patches.is_empty() || !part.legacy_paragraphs.is_empty();
+        if edited
+            && replace_story_part(
+                source,
+                serialized,
+                written,
+                part,
+                assignments,
+                patched,
+                &mut no,
+                comments,
+            )
+            .is_some()
+        {
+            return false;
+        }
+        let refused = |kind: &str| {
+            let mut refused = part.legacy_paragraphs.iter();
+            refused.any(|legacy| legacy.detail.starts_with(kind))
+        };
+        if self.is_written_again(source) || (!refused("tc:") && part.removed.is_empty()) {
+            return true;
+        }
+        let mut modeled = part.clone();
+        modeled.paragraph_patches.clear();
+        modeled
+            .legacy_paragraphs
+            .retain(|legacy| legacy.detail.starts_with("tc:"));
+        let mut reasons = Vec::new();
+        let short = splice_modeled_story_part(
+            source,
+            serialized,
+            written,
+            &modeled,
+            assignments,
+            &mut reasons,
+            comments,
+            refused("key:pageBreak") || refused("key:columnBreak"),
+        );
+        short.filter(|_| reasons.is_empty()).is_none()
+    }
+
     /// Whether a part that is written whole is written once more, by each paragraph's own marks.
     fn is_written_again(&self, source: &str) -> bool {
         self.comments.complete_changes() && source.contains("<w:comment")
@@ -2552,7 +2738,7 @@ impl StoryParts<'_> {
                 modeled: false,
             });
         };
-        super::permissions::keep(source, part, &mut written, &mut serialized);
+        super::permissions::keep(source, part, &mut written, &mut serialized, &mut patched);
         super::paragraph_settings::keep(source, &mut written, &mut serialized);
         super::unread::keep(source, part, &mut written, &mut serialized);
         if context.keeps_picture {
@@ -2594,6 +2780,22 @@ impl StoryParts<'_> {
         if strict && written.conflict {
             return Err(save_error("section splice conflict"));
         }
+        // A line that took over a like field is no reason to copy the others: where the part would
+        // be written whole without it, it is.
+        let plain = untold(part).filter(|plain| {
+            !strict
+                && !written.conflict
+                && !model_only
+                && self.is_written_whole(
+                    source,
+                    &serialized,
+                    &written,
+                    plain,
+                    assignments,
+                    &patched,
+                )
+        });
+        let part = plain.as_ref().unwrap_or(part);
         let empty = BTreeMap::new();
         let original = part;
         let mut model_part;
@@ -2770,15 +2972,14 @@ impl StoryParts<'_> {
         }
         // Everything is written from the model below. A paragraph whose changes were decided, and
         // one that went with them, holds whole fields, which are no reason to write the paragraphs
-        // around it too. Not where a break may have moved, nor where this would leave an edit out.
+        // around it too. Not where this would leave an edit out. Where a break has moved, the
+        // result holds it elsewhere than the whole write does and is not taken.
         let refused = |kind: &str| {
             let mut refused = part.legacy_paragraphs.iter();
             refused.any(|legacy| legacy.detail.starts_with(kind))
         };
         if !written.conflict
             && !self.is_written_again(source)
-            && !refused("key:pageBreak")
-            && !refused("key:columnBreak")
             && (refused("tc:") || !part.removed.is_empty())
         {
             let mut modeled = part.clone();
@@ -2795,6 +2996,7 @@ impl StoryParts<'_> {
                 assignments,
                 &mut reasons,
                 self.comments,
+                refused("key:pageBreak") || refused("key:columnBreak"),
             );
             if let Some(xml) = short.filter(|_| reasons.is_empty()) {
                 return Ok(StoryWrite {
@@ -2811,7 +3013,8 @@ impl StoryParts<'_> {
             let (whole, written) = record(context)?;
             serialized = whole;
             if let Some(mut written) = written {
-                super::permissions::keep(source, part, &mut written, &mut serialized);
+                let mut unused = BTreeMap::new();
+                super::permissions::keep(source, part, &mut written, &mut serialized, &mut unused);
                 super::paragraph_settings::keep(source, &mut written, &mut serialized);
                 super::unread::keep(source, part, &mut written, &mut serialized);
             }
@@ -2857,6 +3060,24 @@ fn without_spans(xml: &str, mut spans: Vec<std::ops::Range<usize>>) -> String {
     }
     kept.push_str(&xml[at..]);
     kept
+}
+
+/// The detail of a line that is written from the model only for a like field it took over.
+pub const TAKEN_OVER: &str = "field: the words of another paragraph";
+
+/// `part` as it is without the lines that are written only for a like field they took over.
+fn untold(part: &S13SplicedPart) -> Option<S13SplicedPart> {
+    let told = part.legacy_paragraphs.iter();
+    let told = told.filter(|legacy| legacy.detail == TAKEN_OVER);
+    let told: HashSet<u32> = told.map(|legacy| legacy.ordinal).collect();
+    (!told.is_empty()).then(|| {
+        let mut plain = part.clone();
+        plain
+            .legacy_paragraphs
+            .retain(|legacy| legacy.detail != TAKEN_OVER);
+        plain.changed.retain(|ordinal| !told.contains(ordinal));
+        plain
+    })
 }
 
 /// The names in `dropped` and those of the elements a whole write of a part would lose outside

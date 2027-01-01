@@ -131,6 +131,8 @@ export declare class EditSession {
   find_content_controls_json(query: string, options: string): string
   find_text_json(request: string): string
   finish_compared_docx_json(bytes: Uint8Array): string
+  fit_table_columns(tableJson: string, widths: Float64Array): string
+  fitted_column_widths(tableJson: string): Float64Array | undefined
   format_range(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, deltaJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   format_text_target_json(targetJson: string, deltaJson: string): string
   geometry_position_outline_json(root: string): string
@@ -138,6 +140,7 @@ export declare class EditSession {
   has_live_comment_anchor(commentId: string): boolean
   has_pending_update(): boolean
   has_story(story: string): boolean
+  content_locked(story: string): boolean
   header_footer_aliases_json(): string
   headings_json(story: string): string
   history_stories(): string[]

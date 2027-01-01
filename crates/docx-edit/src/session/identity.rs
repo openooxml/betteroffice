@@ -203,6 +203,7 @@ impl EditSessionCore {
                 &mut provenance_net,
                 Some(&mut page_numbers),
                 false,
+                true,
             );
             let mut wire = json!({
                 "assignments": plan
@@ -250,6 +251,7 @@ impl EditSessionCore {
                         entry
                     })
                     .collect::<Vec<_>>(),
+                "fieldOrigins": plan.field_origins,
                 "touchedParts": plan.touched_parts.iter().map(|(part, touched)| {
                     let mut entry = json!({ "part": part, "touched": touched });
                     if let Some((_, lines)) =

@@ -304,7 +304,7 @@ fn snapshot_restores_initial_runs_and_refuses_content_edit_history() {
                     }
                 );
             }
-            assert!(workbook.cell_text_runs(SheetId(0), at).is_none());
+            assert_eq!(workbook.cell_text_runs(SheetId(0), at).is_some(), undo);
             let failure = WorkbookSnapshotEncoder::new(&workbook, None, budget)
                 .err()
                 .unwrap();

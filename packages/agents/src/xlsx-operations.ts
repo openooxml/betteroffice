@@ -508,7 +508,8 @@ export function sortXlsx(book: XlsxAgentWorkbook, options: { version: string; sh
   if (book.handle.mergedRanges(sheet.index, options.range).length) throw new DocumentToolError('MERGED_SORT', 'Sort a range without merged cells.');
   const target = { sheetId: sheet.nativeId, range: { kind: 'a1' as const, a1: options.range } };
   const rows = unwrap(book.handle.readCells({ ranges: [target] })).ranges[0].cells;
-  const inputs = book.handle.rangeCells(sheet.index, options.range).map(row => row.map(cell => cell.input));
+  const cells = book.handle.rangeCells(sheet.index, options.range);
+  const inputs = cells.map(row => row.map(cell => cell.input));
   const contentStep: XlsxEditStep = { op: 'setCellInputs', target, inputs };
   const validation = book.handle.validateEdits({ ...protection, expectVersion: book.handle.version(), source: 'agent', steps: [contentStep] });
   if (!validation.ok && validation.failure.code === 'locked-target' && validation.failure.message.endsWith(' is filled by an array formula')) throw new DocumentToolError('INVALID_SORT', `${validation.failure.message}. Choose a sort range outside the array formula.`);
@@ -525,6 +526,7 @@ export function sortXlsx(book: XlsxAgentWorkbook, options: { version: string; sh
     return a - b;
   });
   const sourceRow = (dest: number) => dest < start ? dest : order[dest - start];
+  if (order.some((source, index) => source !== index + start && cells[source].some(cell => cell.isPicture))) throw new DocumentToolError('INVALID_SORT', 'Cells with pictures stay where they are.');
   const moves: { formula: string; from: CellPoint; to: CellPoint }[] = [];
   const sortedCells = rows.map((_, dest) => {
     const source = sourceRow(dest);
@@ -560,6 +562,7 @@ export function sortXlsx(book: XlsxAgentWorkbook, options: { version: string; sh
   const captured = book.handle.captureFormat(sheet.index, options.range);
   const ops: unknown[] = [];
   for (let dest = start; dest < rows.length; dest++) {
+    if (sourceRow(dest) === dest) continue;
     for (let col = 0; col < bounds.columns; col++) {
       ops.push({ type: 'setCell', sheet: sheet.index, at: { row: bounds.start.row + dest, col: bounds.start.col + col }, cell: sortedCells[dest][col] });
     }

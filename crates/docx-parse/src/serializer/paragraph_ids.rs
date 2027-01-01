@@ -45,6 +45,11 @@ pub struct S13ParagraphIds {
     /// the file of an earlier one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub opened_watermarks: Vec<(String, Option<crate::vml::Watermark>)>,
+    /// The parts that the [`super::FieldOrigins`] of the paragraphs name, as they were opened, for a
+    /// save over the file of an earlier one. Without its text a part is the one of the source.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_fields: Vec<(String, Option<String>)>,
 }
 
 /// Which units of a source paragraph the story still holds, and where they stand now.
@@ -165,8 +170,8 @@ pub struct S13SplicedPart {
     /// when its written XML would drop structure the source holds.
     #[serde(default)]
     pub format_only: Vec<u32>,
-    /// The changed and removed paragraphs that hold a tracked change, where the shared document
-    /// says which of their units are left.
+    /// The changed and removed paragraphs that hold a tracked change, or all of a part with a
+    /// passage only some may edit, where the shared document says which of their units are left.
     #[doc(hidden)]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stayed: Vec<S13StayedUnits>,

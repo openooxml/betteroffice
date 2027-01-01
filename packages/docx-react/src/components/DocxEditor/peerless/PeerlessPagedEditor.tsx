@@ -1,4 +1,5 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useDocumentLayoutEffect } from '../../../../../../shared/documentEffect';
 import type { DocxEchoRect } from '@betteroffice/docx/worker';
 import type { DocxCommandPageIdentity } from '@betteroffice/docx/worker';
 import { displayPageNoteAnchorRevision, displayPageRevision, loadedRustDisplayListQueryEngine, loadRustDisplayListQueryEngine } from '@betteroffice/docx/layout/render';
@@ -1266,7 +1267,7 @@ export function PeerlessPagedEditor({ sessionOptions, zoom = 1, fitToWidth, clas
     const geometry = session.binding.viewStore.getSnapshot().geometry;
     if (geometry) evictCanvases(geometry);
   }, [session, pageWindow, evictCanvases]);
-  useLayoutEffect(() => () => {
+  useDocumentLayoutEffect(() => () => {
     for (const canvas of canvases.current.values()) {
       canvas.remove();
       canvas.width = 0;

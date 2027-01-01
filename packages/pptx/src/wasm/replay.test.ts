@@ -132,6 +132,7 @@ test('all_supported_ops_match_across_handles', async () => {
   apply({ method: 'setSlideNotes', args: [slide, 'Replay notes'] });
   apply({ method: 'setSlideSize', args: [9_144_000, 6_858_000] });
   apply({ method: 'setSlideHidden', args: [slide, true] });
+  apply({ method: 'setSlideTransition', args: [[slide], { effect: { type: 'fade' }, durationMs: 700 }] });
   const rect = { x: 100000, y: 100000, width: 2000000, height: 900000 };
   apply({ method: 'addTextBox', args: [slide, { name: 'Replay text', rect, text: 'Hello', style: {} }] });
   const textbox = peer.snapshot().slides[0].shapes.find((shape) => shape.name === 'Replay text')!;
@@ -144,6 +145,7 @@ test('all_supported_ops_match_across_handles', async () => {
   apply({ method: 'deleteText', args: [story, 0, 1] });
   apply({ method: 'insertParagraphBreak', args: [story, 2] });
   apply({ method: 'setParagraphAlignment', args: [story, 0, 2, 'ctr'] });
+  apply({ method: 'setParagraphBullet', args: [story, 0, 2, { type: 'autoNumber', scheme: 'arabicPeriod', startAt: 3 }] });
   apply({ method: 'addShape', args: [slide, { name: 'Replay shape', geometry: 'roundRect', rect, fill: '#123456' }] });
   apply({ method: 'addLine', args: [slide, { name: 'Replay line', from: { x: 100000, y: 100000 }, to: { x: 900000, y: 500000 }, stroke: { color: '#334155', widthPt: 1.5, dash: 'dash', tailEnd: { type: 'triangle' } } }] });
   const shape = peer.snapshot().slides[0].shapes.find((shape) => shape.name === 'Replay shape')!.id;
@@ -205,9 +207,9 @@ test('all_supported_ops_match_across_handles', async () => {
   expect(peer.snapshot()).toEqual(finalSnapshot);
   expect(peer.save()).toEqual(finalBytes);
   expect([...seen].sort()).toEqual([
-    'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
-    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable',
-    'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+    'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment', 'setParagraphBullet',
+    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideTransition', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'groupShapes', 'ungroupShapes',
+    'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
     'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits',
@@ -426,9 +428,9 @@ test('ordinary_mutations_are_refused_on_retained_handles_at_every_stage', async 
   const { worker, identity } = await baseline(fonts());
   const peer = keep(openPresentationPeerDeck(source, identity, fonts()));
   const methods = [
-    'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment',
-    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable',
-    'groupShapes', 'ungroupShapes', 'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
+    'insertText', 'deleteText', 'formatText', 'setStoryParagraphs', 'insertParagraphBreak', 'setParagraphAlignment', 'setParagraphBullet',
+    'insertSlide', 'duplicateSlide', 'deleteSlide', 'moveSlide', 'setSlideNotes', 'setSlideSize', 'setSlideHidden', 'setSlideTransition', 'addTextBox', 'addShape', 'addLine', 'addPicture', 'addTable', 'groupShapes', 'ungroupShapes',
+    'removeShape', 'moveShape', 'resizeShape', 'setShapeRect', 'setShapeFill', 'setShapeStroke',
     'setShapeAdjust', 'setShapeRotation', 'bringShapeToFront', 'sendShapeToBack', 'bringShapeForward', 'sendShapeBackward',
     'addComment', 'replyToComment', 'setCommentStatus', 'setCommentPosition', 'removeComment',
     'setCommentFlavor', 'propose', 'acceptProposal', 'rejectProposal', 'applyEdits', 'addUndoBoundary',

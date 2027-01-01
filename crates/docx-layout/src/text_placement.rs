@@ -967,6 +967,199 @@ mod tests {
         u32::from(fonts.glyph_id(id, ch).unwrap().unwrap())
     }
 
+    fn mono_fonts() -> (FontStore, FontId, FontChains) {
+        let mut fonts = FontStore::new();
+        let bytes = include_bytes!("../../../packages/fonts/assets/LiberationMono-Regular.ttf");
+        let id = fonts.register_slice(bytes).unwrap();
+        let chains = FontChains::from([("liberation mono|0|0".to_string(), vec![id])]);
+        (fonts, id, chains)
+    }
+
+    #[test]
+    fn undirected_text_paints_in_canvas_order() {
+        let (fonts, id, chains) = mono_fonts();
+        let kern = |value| {
+            Some(Box::new(vec![ShapeFeature {
+                tag: *b"kern",
+                value,
+            }]))
+        };
+        for features in [None, kern(1), kern(0)] {
+            let mut caps = text_run("aאבz");
+            caps.all_caps = true;
+            let mut small = text_run("aאבz");
+            small.small_caps = true;
+            let mut ltr = text_run("אב");
+            ltr.rtl = Some(false);
+            for (mut run, painted) in [
+                (text_run("AאבZ"), "AבאZ"),
+                (text_run("אב 12"), "12 בא"),
+                (text_run("a א ב z"), "a ב א z"),
+                (text_run("\u{202d}אב\u{202c}"), "אב"),
+                (text_run("\u{202e}AZ\u{202c}"), "ZA"),
+                (text_run("AV 12"), "AV 12"),
+                (text_run("a (אב) b"), "a (בא) b"),
+                (caps, "AבאZ"),
+                (small, "AבאZ"),
+                (ltr, "אב"),
+            ] {
+                run.font = "16px Liberation Mono".to_string();
+                run.attrs.font_features = features.clone();
+                let painted: Vec<_> = painted.chars().map(|ch| id_of(&fonts, id, ch)).collect();
+                let placed = glyphs(&run, &fonts, &chains);
+                let mut pen = 2.25;
+                for glyph in &placed {
+                    assert!((glyph.x - pen).abs() < 0.01, "{:?}", run.text);
+                    pen += glyph.advance;
+                }
+                let drawn: Vec<_> = placed
+                    .iter()
+                    .filter(|glyph| glyph.advance > 0.0)
+                    .map(|glyph| glyph.id)
+                    .collect();
+                assert_eq!(drawn, painted, "{run:?}");
+            }
+        }
+    }
+
+    fn paragraph_runs(text: &str, attrs: serde_json::Value) -> Vec<TextRunPrimitive> {
+        use crate::display_list::{Primitive, build_display_list};
+
+        let len = text.encode_utf16().count();
+        let input = serde_json::from_value(json!({
+            "measured": [{
+                "block": {"kind": "paragraph", "id": 0, "attrs": attrs, "runs": [{
+                    "kind": "text", "text": text, "fontFamily": "Liberation Sans",
+                    "fontSize": 12, "smallCaps": true, "kerningMinPt": 8,
+                    "pmStart": 1, "pmEnd": len + 1
+                }]},
+                "measure": {"kind": "paragraph", "totalHeight": 20, "lines": [{
+                    "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": len,
+                    "width": 80, "ascent": 16, "descent": 4, "lineHeight": 20
+                }]}
+            }],
+            "options": {},
+            "layout": {"pages": [{"size": {"w": 300, "h": 200}, "fragments": [{
+                "kind": "paragraph", "blockId": 0, "width": 300, "height": 20, "toLine": 1
+            }]}]}
+        }))
+        .unwrap();
+        build_display_list(&input, &FontStore::new())
+            .pages
+            .remove(0)
+            .primitives
+            .into_iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Text(run) => Some(run),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn small_caps_keep_the_paragraph_direction_override() {
+        let (fonts, id, chains) = fonts();
+        let runs = paragraph_runs("\u{202d}אב\u{202c}", json!({}));
+        let hebrew = runs.iter().find(|run| run.text.contains("אב")).unwrap();
+        assert_eq!(hebrew.rtl, Some(false));
+        let drawn: Vec<_> = glyphs(hebrew, &fonts, &chains)
+            .into_iter()
+            .filter(|glyph| glyph.advance > 0.0)
+            .map(|glyph| glyph.id)
+            .collect();
+        assert_eq!(drawn, ['א', 'ב'].map(|ch| id_of(&fonts, id, ch)));
+
+        for text in ["Latin", "١٢", "a\u{5b0}"] {
+            let runs = paragraph_runs(text, json!({}));
+            assert!(!runs.is_empty());
+            assert!(runs.iter().all(|run| run.rtl.is_none()), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_hebrew_equation_chart_title_and_watermark_paint_right_to_left() {
+        use crate::display_list::{Primitive, build_display_list};
+
+        let input = serde_json::from_value(json!({
+            "measured": [{
+                "block": {"kind": "paragraph", "id": 0, "runs": [{
+                    "kind": "image", "src": "", "width": 30, "height": 16, "pmStart": 1, "pmEnd": 2,
+                    "inlineMath": {"width": 30, "ascent": 12, "depth": 4, "items": [{
+                        "kind": "glyph", "text": "אב1", "x": 0, "y": 0, "size": 16, "width": 30,
+                        "italic": false, "bold": false
+                    }]}
+                }]},
+                "measure": {"kind": "paragraph", "totalHeight": 20, "lines": [{
+                    "headRun": 0, "headChar": 0, "tailRun": 0, "tailChar": 1,
+                    "width": 30, "ascent": 16, "descent": 4, "lineHeight": 20
+                }]}
+            }, {
+                "block": {
+                    "kind": "chart", "id": 1, "width": 260, "height": 180,
+                    "chart": {
+                        "type": "chart", "chartType": "column", "title": "גד2",
+                        "series": [{"name": "A", "categories": ["B"], "values": [1]}]
+                    }
+                },
+                "measure": {"kind": "chart", "width": 260, "height": 180}
+            }],
+            "options": {},
+            "headersFooters": {"variants": [], "watermark": {
+                "kind": "text", "text": "הו3", "font": "Calibri", "color": "#C0C0C0",
+                "semitransparent": true, "layout": "diagonal"
+            }},
+            "layout": {"pages": [{"number": 1, "size": {"w": 400, "h": 500}, "margins": {},
+                "fragments": [
+                    {"kind": "paragraph", "blockId": 0, "width": 300, "height": 20, "toLine": 1},
+                    {"kind": "chart", "blockId": 1, "y": 40, "width": 260, "height": 180}
+                ]
+            }]}
+        }))
+        .unwrap();
+        let mut page = build_display_list(&input, &FontStore::new())
+            .pages
+            .remove(0);
+        let (fonts, id, chains) = mono_fonts();
+        for (text, painted) in [
+            ("אב1", ['1', 'ב', 'א']),
+            ("גד2", ['2', 'ד', 'ג']),
+            ("הו3", ['3', 'ו', 'ה']),
+        ] {
+            let run = page
+                .primitives
+                .iter_mut()
+                .find_map(|primitive| match primitive {
+                    Primitive::Text(run) if run.text == text => Some(run),
+                    _ => None,
+                });
+            let run = run.unwrap_or_else(|| panic!("no {text}"));
+            run.font = "16px Liberation Mono".to_string();
+            let drawn: Vec<_> = glyphs(run, &fonts, &chains).iter().map(|g| g.id).collect();
+            assert_eq!(drawn, painted.map(|ch| id_of(&fonts, id, ch)), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unmarked_hanging_label_paints_right_to_left() {
+        let (fonts, id, chains) = mono_fonts();
+        let attrs = json!({
+            "listMarker": "אבג", "listMarkerFontFamily": "Liberation Mono",
+            "listMarkerFontSize": 12, "indent": {"left": 72, "hanging": 72}
+        });
+        let runs = paragraph_runs("Item", attrs);
+        let label = runs
+            .iter()
+            .find(|run| run.attrs.list_marker == Some(true))
+            .unwrap();
+        assert_eq!(label.text, "אבג");
+        assert!(label.paint_text.is_none());
+        let drawn: Vec<_> = glyphs(label, &fonts, &chains)
+            .iter()
+            .map(|g| g.id)
+            .collect();
+        assert_eq!(drawn, ['ג', 'ב', 'א'].map(|ch| id_of(&fonts, id, ch)));
+    }
+
     #[test]
     fn text_order_and_spacing_follow_the_paint_pen() {
         let (fonts, id, chains) = fonts();

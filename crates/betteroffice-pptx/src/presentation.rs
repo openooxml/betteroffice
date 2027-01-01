@@ -18,10 +18,10 @@ use pptx_edit::{
     ReadOutcome, ReadRequest, ShapeAdjustReceipt, ShapeDraft, ShapeFill, ShapeFillReceipt,
     ShapeReceipt, ShapeRect, ShapeRotationReceipt, ShapeStroke, ShapeStrokeReceipt,
     ShapeZOrderReceipt, SlideBackgroundReceipt, SlideHiddenReceipt, SlideReceipt, SlideScope,
-    SlideSize, SlideSizeReceipt, StorySnapshot, TableColumnWidth, TableDraft, TableEdit,
-    TableInsertPosition, TableReceipt, TextParagraphDraft, TextReceipt, TextSearchMatch, TextStyle,
-    TextStylePatch, TransformReceipt, UndoCaptureMode, UngroupReceipt, UpdateEvent,
-    UpdateSubscription, ValidationOutcome,
+    SlideSize, SlideSizeReceipt, SlideTransition, SlideTransitionReceipt, StorySnapshot,
+    TableColumnWidth, TableDraft, TableEdit, TableInsertPosition, TableReceipt, TextParagraphDraft,
+    TextReceipt, TextSearchMatch, TextStyle, TextStylePatch, TransformReceipt, UndoCaptureMode,
+    UngroupReceipt, UpdateEvent, UpdateSubscription, ValidationOutcome,
 };
 use pptx_parse::{
     MediaPart, ParseLimits, PptxPackage, Presentation as PresentationModel, Slide, SlideLayout,
@@ -667,6 +667,18 @@ impl Presentation {
             .set_slide_background(context, slide_id, background)?)
     }
 
+    /// Gives every listed slide the same transition, as one undo step; `None` removes it.
+    pub fn set_slide_transition<S: AsRef<str>>(
+        &self,
+        context: &EditCtx,
+        slide_ids: &[S],
+        transition: Option<&SlideTransition>,
+    ) -> Result<SlideTransitionReceipt> {
+        Ok(self
+            .session
+            .set_slide_transition(context, slide_ids, transition)?)
+    }
+
     pub fn add_text_box(
         &self,
         context: &EditCtx,
@@ -930,6 +942,21 @@ impl Presentation {
             .set_paragraph_alignment(context, story_id, start, end, alignment)?)
     }
 
+    /// Gives every paragraph the range touches a numbered or character bullet, or none.
+    /// `None` restores the inherited bullet.
+    pub fn set_paragraph_bullet(
+        &self,
+        context: &EditCtx,
+        story_id: &str,
+        start: u32,
+        end: u32,
+        bullet: Option<&pptx_parse::Bullet>,
+    ) -> Result<TextReceipt> {
+        Ok(self
+            .session
+            .set_paragraph_bullet(context, story_id, start, end, bullet)?)
+    }
+
     /// Inserts a row before or after an existing table row.
     #[allow(clippy::too_many_arguments)]
     pub fn insert_table_row(
@@ -1102,6 +1129,13 @@ impl Presentation {
         flavor: CommentFlavor,
     ) -> Result<CommentFlavor> {
         Ok(self.session.set_comment_flavor(context, flavor)?)
+    }
+
+    /// The comment that each copied one was made from, by their IDs. For betteroffice-agents, no
+    /// promise.
+    #[doc(hidden)]
+    pub fn comment_origins(&self) -> Result<std::collections::HashMap<String, String>> {
+        Ok(self.session.comment_origins()?)
     }
 
     pub fn comments(&self) -> Result<Vec<CommentSnapshot>> {
