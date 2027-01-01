@@ -1488,6 +1488,32 @@ fn formulatext_reads_the_formula_a_cell_holds() {
     put(&mut sheet, "A2", n(7.0));
     workbook.sheets.push(sheet);
     assert_eq!(values("_xlfn.FORMULATEXT(A1)", &workbook), vec![t("=1+2")]);
+    for (stored, shown) in [
+        (
+            "_xlfn.LET(_xlpm.f,_xlfn._xlws.FILTER(B3:B9,F3:F9=\"x\"),SUM(_xlfn.TAKE(_xlpm.f,1)))",
+            "=LET(f,FILTER(B3:B9,F3:F9=\"x\"),SUM(TAKE(f,1)))",
+        ),
+        ("_xlfn.BYROW(A1:B2,_xleta.SUM)", "=BYROW(A1:B2,SUM)"),
+        (
+            "_xlfn.CONCAT(\"_xlfn.A \"\"_xlpm.b\",'_xlfn.s'!A1,T[_xlfn.c])",
+            "=CONCAT(\"_xlfn.A \"\"_xlpm.b\",'_xlfn.s'!A1,T[_xlfn.c])",
+        ),
+        ("my_xlfn.IFNA+1", "=my_xlfn.IFNA+1"),
+        ("T[a']_xlfn.c]+_xlfn.DAYS(1,0)", "=T[a']_xlfn.c]+DAYS(1,0)"),
+        ("T[a'[b]+_xlfn.DAYS(1,0)", "=T[a'[b]+DAYS(1,0)"),
+        ("_xlfn.LET(_xlpm._a,1,_xlpm._a)", "=LET(_a,1,_a)"),
+        ("_xlfn.LET(_xlpm.\\a,1,_xlpm.\\a)", "=LET(\\a,1,\\a)"),
+        ("_xlfn.", "=_xlfn."),
+        ("\"é_xlfn.", "=\"é_xlfn."),
+    ] {
+        let formula = Some(stored.into());
+        let cell = Cell {
+            formula,
+            ..Cell::default()
+        };
+        workbook.sheets[0].set_cell(a1("A3"), cell);
+        assert_eq!(values("_xlfn.FORMULATEXT(A3)", &workbook), vec![t(shown)]);
+    }
     assert_eq!(
         values("_xlfn.FORMULATEXT(A2)", &workbook),
         vec![CellValue::Error {

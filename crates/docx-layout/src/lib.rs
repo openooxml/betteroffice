@@ -70,6 +70,8 @@ pub mod canonical;
 mod extent_key;
 mod fmath;
 pub mod hooks;
+#[doc(hidden)]
+pub mod label_mark;
 mod line_fit;
 mod mark_style;
 pub mod page_flow;
@@ -82,7 +84,6 @@ pub mod progress;
 pub mod regions;
 pub mod resolve_lines;
 mod revision_colors;
-mod transcode;
 pub mod types;
 mod utf16_index;
 mod whole_number;
@@ -115,6 +116,7 @@ mod typed_measure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod work_counters;
 
+pub(crate) use ooxml_drawingml::transcode;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 #[cfg(target_arch = "wasm32")]

@@ -146,6 +146,12 @@ test('a slide button of the review strip names the change it shows', () => {
   cleanup();
 });
 
+test('a proposed transition shows its own label', () => {
+  const change = { slideId: 'slide', shapeId: null } as import('@betteroffice/pptx').ProposalChange;
+  const proposal = { edits: [{ type: 'setSlideTransition', slideId: 'slide', transition: { effect: { type: 'fade' } } }] } as unknown as import('@betteroffice/pptx').Proposal;
+  expect(proposalSlideLabels(change, proposal, createT(en))).toEqual(['Transition changed']);
+});
+
 test('slide review labels resolve created slide refs and keep both property changes', () => {
   const change: import('@betteroffice/pptx').ProposalChange = {
     slideId: 'created-slide', shapeId: null, kind: 'content', before: null, after: null, oldText: '', newText: '',

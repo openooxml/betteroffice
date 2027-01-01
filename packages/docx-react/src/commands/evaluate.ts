@@ -205,7 +205,11 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
   { wrap: 'inFront', labelKey: 'imageWrap.inFrontOfText' },
 ];
 
+/** Available only where the shell names them in `tableActions`. */
+const TABLE_SIZE_ACTIONS: readonly string[] = ['rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents'];
+
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
+  ...TABLE_SIZE_ACTIONS,
   'cellFillColor',
   'borderColor',
   'borderWidth',
@@ -214,12 +218,14 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'openTableProperties',
   'applyTableStyle',
   'toggleHeaderRow',
+  'cellTextDirection',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',
@@ -410,8 +416,19 @@ function validTableAction(value: unknown): boolean {
         finite(value.size) &&
         hex(value.color)
       );
+    case 'cellTextDirection':
+      return value.direction === null || value.direction === 'btLr' || value.direction === 'tbRl';
     case 'tableProperties':
       return isRecord(value.props);
+    case 'rowHeight':
+      return (
+        (value.height === null || (finite(value.height) && value.height > 0)) &&
+        (value.rule === undefined || ['auto', 'atLeast', 'exact'].includes(String(value.rule)))
+      );
+    case 'rowCantSplit':
+      return typeof value.cantSplit === 'boolean';
+    case 'columnWidth':
+      return finite(value.width) && value.width > 0;
     case 'applyTableStyle':
       return nonEmpty(value.styleId);
     default:
@@ -431,7 +448,7 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
   const table = env.table;
   if (!table?.isInTable) return 'table-required';
   if (key === null) return null;
-  if (env.tableActions && !env.tableActions.has(key)) return 'unsupported-command';
+  if (env.tableActions ? !env.tableActions.has(key) : TABLE_SIZE_ACTIONS.includes(key)) return 'unsupported-command';
   if (typeof action === 'object' && !SUPPORTED_TABLE_OBJECT_ACTIONS.has(key)) {
     return 'unsupported-command';
   }
@@ -667,7 +684,11 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  ...(table.rowHeight === undefined ? {} : { rowHeight: table.rowHeight }),
+                  ...(table.rowCantSplit === undefined ? {} : { rowCantSplit: table.rowCantSplit }),
+                  ...(table.columnWidth === undefined ? {} : { columnWidth: table.columnWidth }),
                   ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
+                  ...(table.cellTextDirection === undefined ? {} : { cellTextDirection: table.cellTextDirection }),
                 }
               : null
             : undefined,

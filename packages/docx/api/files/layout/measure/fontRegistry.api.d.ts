@@ -61,6 +61,8 @@ export type FontScript = 'cjk-sc' | 'cjk-tc' | 'cjk-jp' | 'cjk-kr' | 'arabic' | 
 export interface BundledFontProvider {
     /** @internal */
     resolveBaseLatin?(bold: boolean, italic: boolean): BundledFontLoader | undefined;
+    /** @internal Whether nothing but the lack of the family leads to its last-resort face. Without an answer no other family draws it. */
+    isGeneralFallback?(family: string, bold: boolean, italic: boolean): boolean;
     /** Resolve a Word family to bundled metric-compatible face byte loaders, or undefined. */
     resolve(family: string, bold: boolean, italic: boolean): BundledFontLoader | undefined;
     /** Like {@link BundledFontProvider.resolve}, but also accepts bundled family names such as `"Gelasio"`, and leaves missing styles for browser synthesis. */
@@ -115,6 +117,8 @@ export interface EmbeddedFaceInput {
     /** Whether the source face was subsetted (`w:subsetted`). */
     subsetted: boolean;
 }
+/** An alternate uses only its own face. A supplied face must come from the document or app. */
+type AlternateFace = 'own' | 'supplied';
 /** A provider or async factory; `undefined` means no bundled bytes. @public */
 export type BundledFontProviderSource = BundledFontProvider | (() => Promise<BundledFontProvider | undefined>);
 export declare class TextMeasureFontRegistry {
@@ -198,11 +202,13 @@ export declare class TextMeasureFontRegistry {
      * Lazily resolves and registers a font chain. Concurrent calls share work;
      * failed registrations remain retryable.
      */
-    getFontIdChain(family: string, bold: boolean, italic: boolean): Promise<number[]>;
+    getFontIdChain(family: string, bold: boolean, italic: boolean, alternate?: AlternateFace): Promise<number[]>;
     /** Synchronous settled view; retryable results are evicted after one read. */
-    getCachedFontIdChain(family: string, bold: boolean, italic: boolean, consumeRetryable?: boolean): readonly number[] | undefined;
+    getCachedFontIdChain(family: string, bold: boolean, italic: boolean, consumeRetryable?: boolean, alternate?: AlternateFace): readonly number[] | undefined;
     /** The settled head of a family's chain when it is the family's own face: an embedded or app face, or the face the provider resolves it to; never a last-resort or glyph fallback face. */
     getCachedFamilyFace(family: string, bold: boolean, italic: boolean): number | undefined;
+    /** @internal Whether the settled chain has nothing but a general fallback: no style of the family is there, and its name leads the provider to no other face. */
+    fallsBack(family: string, bold: boolean, italic: boolean): boolean;
     coverageOf(id: number): FontCoverage | undefined;
     /** Characters the base Latin tier settled for `key`, without those whose face failed to load. */
     settledBaseLatinCharacters(key: string): Set<string>;
@@ -259,3 +265,4 @@ export declare class TextMeasureFontRegistry {
     private registerLastResort;
     private resolveScript;
 }
+export {};

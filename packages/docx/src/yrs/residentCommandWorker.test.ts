@@ -1,4 +1,4 @@
-import { beforeAll, expect, setSystemTime, spyOn, test } from 'bun:test';
+import { beforeAll, describe, expect, setSystemTime, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseDocx } from '../docx/parser';
@@ -11,7 +11,7 @@ import { DEFAULT_COMPATIBILITY_FLAGS } from '../docx/settingsParser';
 import { preloadEditWasm } from './wasm/index';
 import { EditSession as EngineEditSession } from '../wasm/engineEdit';
 import { preloadOpcWasm, unzipContainer } from '../wasm/opc';
-import { createResidentEngineSession } from './residentEngineSession';
+import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import * as projectionModule from './yrsToDocument';
 import * as facadeModule from './yrsSessionFacade';
 import { residentWorkerFactory } from './__fixtures__/residentWorker';
@@ -3384,6 +3384,164 @@ function pictureFlags(ack: { frame?: DocxCommandAck['frame'] }): Array<[string, 
   return ack.frame!.payload.geometry!.objects.filter(object => object.kind === 'image').map(object => [object.handle, object.selected]);
 }
 
+const positionPicture = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', width: 24, height: 12 };
+
+type PositionReader = ResidentEngineSession & { positionSegments: ResidentEngineSession['paragraphSegments'] };
+
+const PLACED: Array<[string, Record<string, unknown>, object]> = [
+  ['wrapType', { wrapType: 'behind' }, { floating: true, behindText: true }],
+  ['wrap', { wrap: 'behind' }, { floating: true, behindText: true }],
+  ['displayMode', { displayMode: 'float' }, { floating: true, behindText: false }],
+  ['position', { position: { behindDoc: true } }, { floating: true, behindText: true }],
+  ['transform', { transform: 'rotate(15deg)' }, { floating: false, rotation: 15 }],
+  ['noChangeAspect', { noChangeAspect: true }, { floating: false, noChangeAspect: true }],
+];
+test.each(PLACED)('a position read keeps %s, the one field that places a picture', async (_, field, placed) => {
+  const { imagePlacement } = await import('./residentObjectGeometry');
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: { ...positionPicture, ...field } }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  try {
+    const payload = (read: ResidentEngineSession['paragraphSegments']) => read('body', [0])[0]!
+      .flatMap(segment => segment.kind === 'embed' && segment.embedKind === 'image' ? [segment.payload] : [])[0]!;
+    const position = payload((engine as PositionReader).positionSegments);
+    expect(position).toEqual(field);
+    expect(imagePlacement(position)).toEqual(placed as ReturnType<typeof imagePlacement>);
+    expect(imagePlacement(position)).toEqual(imagePlacement(payload(engine.paragraphSegments)));
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
+test.each([1, 10])('typing beside %i copies of a picture reads positions without its data URL', async count => {
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', Array.from({ length: count }, (_, index) => ({
+      op: 'insertEmbed' as const, index: index + 1, kind: 'image', payload: positionPicture,
+    })));
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  const full = spyOn(EngineEditSession.prototype, 'story_segment_units');
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json');
+  try {
+    const typed = await editWithFrame(client, intent(1, 0, 'insertText', { text: 'x' }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    expect(pictureFlags(typed)).toHaveLength(count);
+    const reads = [...full.mock.results, ...geometry.mock.results].map(result => String(result.value));
+    for (const json of reads) expect(json).not.toContain(positionPicture.src);
+    expect(reads.some(json => json.split('"embedKind":"image"').length === count + 1)).toBe(true);
+    expect(JSON.stringify(engine.paragraphSegments('body', [0])).split(positionPicture.src)).toHaveLength(count + 1);
+  } finally { full.mockRestore(); geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test.each([
+  ['answers with rectangles', (read: () => string) => read()],
+  ['refuses', (): string => { throw new Error('unsupported geometry projection'); }],
+])('an older engine that %s to a position read is asked for the full paragraphs', async (_, older) => {
+  const { positionSegments } = await import('./residentPositionSegments');
+  const { client, engine } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+  } });
+  const read = EngineEditSession.prototype.resident_geometry_json;
+  const asked: number[][] = [];
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json')
+    .mockImplementation(function (this: EngineEditSession, story: string, request: string) {
+      const { positionUnits, ...known } = JSON.parse(request) as { positionUnits?: number[] };
+      const answer = () => read.call(this, story, JSON.stringify(known));
+      if (!positionUnits) return answer();
+      asked.push(positionUnits);
+      return older(answer);
+    });
+  try {
+    expect(positionSegments(engine, 'body', [0])).toEqual(engine.paragraphSegments('body', [0]));
+    const typed = await editWithFrame(client, intent(1, 0, 'insertText', { text: 'x' }));
+    expect(typed.outcomes[0]?.status).toBe('applied');
+    expect(pictureFlags(typed)).toHaveLength(1);
+    expect(asked.length).toBeGreaterThan(1);
+  } finally { geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test('a position read that ends the engine asks it for nothing more', async () => {
+  const { positionSegments } = await import('./residentPositionSegments');
+  const trap = new WebAssembly.RuntimeError('unreachable');
+  const engine = {
+    positionSegments: () => { throw trap; },
+    paragraphSegments: () => { throw new Error('asked again'); },
+  };
+  expect(() => positionSegments(engine, 'body', [0])).toThrow(trap);
+});
+
+test('picture positions match full segments in the body, a cell, a header and a text box', async () => {
+  const { readResidentFrameGeometry } = await import('./residentObjectGeometry');
+  const shapeJson = JSON.stringify({ shapeType: 'textBox', size: { width: 914400, height: 457200 },
+    textBody: { content: [{ type: 'paragraph', content: [{ type: 'run', content: [{ type: 'drawing',
+      image: { src: positionPicture.src, size: { width: 228600, height: 114300 } },
+    }] }] }] } });
+  const { client, engine, initial, point } = await openWorker({ headersFooters: true,
+    bodyXml: '<w:p><w:r><w:t>Seed</w:t></w:r></w:p>' + OUTER_TABLE, prepare: engine => {
+      engine.applyRawOps('body', [
+        { op: 'insertEmbed', index: 1, kind: 'image', payload: { ...positionPicture, noChangeAspect: true, transform: 'rotate(15deg)' } },
+        { op: 'insertEmbed', index: 2, kind: 'image', payload: { ...positionPicture, displayMode: 'float', wrapType: 'behind',
+          position: { behindDoc: true, horizontal: { relativeTo: 'margin', posOffset: 0 }, vertical: { relativeTo: 'margin', posOffset: 0 } } } },
+        { op: 'insertEmbed', index: 3, kind: 'image', payload: { ...positionPicture, cropLeft: 12000 } },
+        { op: 'insertEmbed', index: 4, kind: 'image', payload: { ...positionPicture, hlinkHref: 'https://example.com/picture' } },
+        { op: 'insertEmbed', index: 5, kind: 'shape', payload: { shapeJson } },
+      ]);
+      for (const story of ['body:t0:r0c0', 'hf:rIdHeader']) {
+        engine.applyRawOps(story, [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+      }
+      return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 1 };
+    } });
+  const geometry = spyOn(EngineEditSession.prototype, 'resident_geometry_json');
+  try {
+    const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
+    const selection = { anchor: point, focus: { ...point, offset: 2 } };
+    const projected = await readResidentFrameGeometry(engine, frame, selection, 1);
+    const reads = geometry.mock.results.map(result => String(result.value));
+    expect(reads.some(json => json.includes('"embedKind":"shape"'))).toBe(true);
+    for (const json of reads) expect(json).not.toContain(positionPicture.src);
+    expect(frame.displayList.pages.flatMap(page => page.primitives.filter(primitive => primitive.kind === 'image'))).toHaveLength(6);
+    const images = projected.objects.filter(object => object.kind === 'image');
+    expect(images.filter(object => object.story === 'body')).toHaveLength(4);
+    expect(images.some(object => object.story === 'body:t0:r0c0' && object.nested)).toBe(true);
+    expect(images.some(object => object.story === 'hf:rIdHeader')).toBe(true);
+    Object.assign(engine, { positionSegments: engine.paragraphSegments });
+    expect(projected).toEqual(await readResidentFrameGeometry(engine, frame, selection, 1));
+  } finally { geometry.mockRestore(); client.destroy(); }
+}, TIMEOUT);
+
+test('picture selection, copy, replacement, history and peer updates retain full sources', async () => {
+  const { client, engine, initial } = await openWorker({ prepare: engine => {
+    engine.applyRawOps('body', [{ op: 'insertEmbed', index: 1, kind: 'image', payload: positionPicture }]);
+    return { story: 'body', paraId: engine.geometryReader.paragraphSpans('body')[0]!.paraId, offset: 0 };
+  } });
+  const remote = await createYrsSession({ clientId: 8322 });
+  try {
+    const handle = pictureFlags(initial)[0]![0];
+    const selected = await editWithFrame(client, intent(1, 0, 'select', { object: {
+      handle, expectVersion: initial.frame.payload.documentVersion!,
+    } }));
+    expect(pictureFlags(selected)).toEqual([[handle, true]]);
+    const selection = selected.selection!;
+    const properties = await client.documentRead({ kind: 'properties', target: { kind: 'objectSelection', selection } });
+    expect(properties.value).toMatchObject({ kind: 'object', properties: positionPicture });
+    const copied = await client.documentRead({ kind: 'clipboardSlice', selection });
+    expect(copied.value.fragment?.paragraphs[0]?.inlines).toMatchObject([{ image: positionPicture }]);
+    const sources = () => engine.paragraphSegments('body', [0])[0]!.flatMap(segment =>
+      segment.kind === 'embed' && segment.embedKind === 'image' ? [segment.payload.src] : []);
+    const replacement = { ...positionPicture, src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==' };
+    const replaced = await client.edit(intent(2, selected.version, 'insertImage', { image: replacement }));
+    expect(sources()).toEqual([replacement.src]);
+    const undone = await client.edit(intent(3, replaced.version, 'undo', {}));
+    expect(sources()).toEqual([positionPicture.src]);
+    await client.edit(intent(4, undone.version, 'redo', {}));
+    expect(sources()).toEqual([replacement.src]);
+    remote.loadState(engine.encodeState());
+    remote.applyRawOps('body', [{ op: 'setEmbedAttr', index: 1, key: 'src', value: positionPicture.src }]);
+    await client.applyRemoteUpdate(remote.encodeStateAsUpdate(engine.encodeStateVector()));
+    expect(sources()).toEqual([positionPicture.src]);
+  } finally { remote.destroy(); client.destroy(); }
+}, TIMEOUT);
+
 test('a click on a picture reads fresh frame geometry that flags it under its stable handle', async () => {
   const { client, initial, point } = await openWorker({ objects: true });
   try {
@@ -4039,6 +4197,27 @@ test('a cell holding only a block control has a working object handle', async ()
   } finally { client.destroy(); }
 }, TIMEOUT);
 
+test('worker refuses to drag the borders of a table in a locked content control and takes the next command', async () => {
+  const bodyXml = THREE_COLUMNS.replace('<w:tbl>', '<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="contentLocked"/></w:sdtPr><w:sdtContent><w:tbl>') +
+    '<w:p><w:r><w:t>Held</w:t></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t>After</w:t></w:r></w:p>';
+  const { client, engine, initial } = await openWorker({ bodyXml });
+  try {
+    const cell = initial.frame.payload.geometry!.objects.find(object => object.kind === 'cell')!;
+    const held = JSON.stringify(engine.tablePayload('body:sdt0', 0));
+    for (const [index, drag] of [{ columnEdge: 1, deltaTwips: 600 }, { paintedRowTwips: 300, rowDeltaTwips: 450 }].entries()) {
+      const refused = await client.edit(intent(index + 1, 0, 'resizeObject', {
+        handle: cell.handle, expectVersion: initial.frame.payload.documentVersion!, ...drag,
+      }));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'locked-target' });
+    }
+    expect(JSON.stringify(engine.tablePayload('body:sdt0', 0))).toBe(held);
+    const at = { story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 };
+    expect((await client.edit(intent(3, 0, 'select', { selection: { anchor: at, focus: at } }))).outcomes[0]?.status).toBe('noop');
+    expect((await client.edit(intent(4, 0, 'insertText', { text: 'x' }))).outcomes[0]?.status).toBe('applied');
+    expect(engine.paragraphs('body')[0]?.text).toBe('xSeed');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('worker row border drags set an at-least height in one undo step and never start below the stored height', async () => {
   const { client, engine, initial } = await openWorker({ bodyXml: THREE_COLUMNS });
   try {
@@ -4276,6 +4455,25 @@ const OUTER_TABLE = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblG
 const syntheticParagraphs = (count: number) => Array.from({ length: count }, (_, index) =>
   '<w:p w14:paraId="' + (index + 1).toString(16).padStart(8, '0') + '"><w:r><w:t>Seed paragraph ' + index + '</w:t></w:r></w:p>').join('');
 
+test('equal rows use the layout after typed text and repeat as a noop', async () => {
+  const row = (index: number, properties: string) => `<w:tr>${properties}<w:tc><w:p><w:r><w:t>Row ${index}</w:t></w:r></w:p></w:tc></w:tr>`;
+  const bodyXml = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1440"/></w:tblGrid>${Array.from({ length: 80 }, (_, index) =>
+    row(index, index === 79 ? '<w:trPr><w:trHeight w:val="600" w:hRule="atLeast"/></w:trPr>' : '')).join('')}</w:tbl><w:p/>`;
+  const { client, engine } = await openWorker({ bodyXml, prepare(engine) {
+    const story = 'body:t0:r0c0';
+    return { story, paraId: engine.geometryReader.paragraphSpans(story)[0]!.paraId, offset: 5 };
+  } });
+  const heights = () => (engine.tablePayload('body', 0) as unknown as { rows: { trPr?: { height?: number } }[] }).rows.map(({ trPr }) => trPr?.height);
+  try {
+    const typed = await client.edit(intent(1, 0, 'insertText', { text: '!' }));
+    const equal = await client.edit(intent(2, typed.version, 'setTableProperties', { op: 'equalRows' }));
+    expect(equal.outcomes[0]?.status).toBe('applied');
+    expect(heights()).toEqual(new Array(80).fill(600));
+    const again = await client.edit(intent(3, equal.version, 'setTableProperties', { op: 'equalRows' }));
+    expect(again.outcomes[0]?.status).toBe('noop');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('round two page release retains a matching review preview frame', async () => {
   const { client } = await openWorker({ bodyXml: syntheticParagraphs(120), displayWindow: [0, 2] });
   try {
@@ -4437,11 +4635,11 @@ test('round two object geometry reads only paragraphs on resident pages', async 
   const { client, engine, initial } = await openWorker({ bodyXml: syntheticParagraphs(1000), displayWindow: [0, 1] });
   try {
     const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
-    const read = spyOn(engine, 'paragraphSegments');
+    const read = spyOn(engine, 'paragraphSegments'), positions = spyOn(engine as PositionReader, 'positionSegments');
     try {
       await readResidentFrameGeometry(engine, frame, initial.selection ?? null, 1);
-      expect(read.mock.calls.reduce((total, [, indices]) => total + indices.length, 0)).toBeLessThan(100);
-    } finally { read.mockRestore(); }
+      expect([...read.mock.calls, ...positions.mock.calls].reduce((total, [, indices]) => total + indices.length, 0)).toBeLessThan(100);
+    } finally { read.mockRestore(); positions.mockRestore(); }
   } finally { client.destroy(); }
 }, TIMEOUT);
 
@@ -4452,13 +4650,14 @@ test('frame geometry reads the resident layout without a second display list or 
   try {
     const frame = applyFrameDeltaOwned(null, decodeFrameDelta(initial.frame.payload.frame));
     const opened = spyOn(await loadRustDisplayListQueryEngine(), 'openDisplayList');
-    const segments = spyOn(engine, 'paragraphSegments');
+    const segments = spyOn(engine, 'paragraphSegments'), positions = spyOn(engine as PositionReader, 'positionSegments');
     try {
       const geometry = await readResidentFrameGeometry(engine, frame, initial.selection ?? null, 1);
       expect(geometry.objects.filter(object => object.kind === 'text').length).toBeGreaterThan(10);
       expect(opened.mock.calls).toHaveLength(0);
       expect(segments.mock.calls).toHaveLength(0);
-    } finally { opened.mockRestore(); segments.mockRestore(); }
+      expect(positions.mock.calls).toHaveLength(0);
+    } finally { opened.mockRestore(); segments.mockRestore(); positions.mockRestore(); }
   } finally { client.destroy(); }
 }, TIMEOUT);
 
@@ -5890,6 +6089,28 @@ function cellObjects(response: { frame?: DocxCommandFrame | null }) {
   return response.frame!.payload.geometry!.objects.filter((object) => object.kind === 'cell');
 }
 
+const PICTURE = { src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', width: 10, height: 10 };
+for (const [name, kind, payload, left] of [
+  ['a picture is put', 'insertImage', { image: PICTURE }, { deleteBackward: ['A', 0], deleteForward: ['', 1] }],
+  ['text is pasted', 'pasteFragment', { fragment: { paragraphs: [{ text: 'xy' }] } }, { deleteBackward: ['xA', 0], deleteForward: ['xy', 0] }],
+] as const) for (const key of ['deleteBackward', 'deleteForward'] as const) test(`${key} after ${name} into two selected cells acts at the caret`, async () => {
+  const { client, engine } = await openWorker({ bodyXml: TABLE_BODY });
+  try {
+    const { story, selection } = cellPoint(engine, 'A');
+    await client.edit(intent(1, 0, 'select', { selection }));
+    const at = (column: number) => ({ story: 'body', tableIndex: 0, row: 0, column });
+    engine.setCellSelection({ anchor: at(0), head: at(1) });
+    expect((await client.edit(intent(2, 0, kind, payload as never))).outcomes[0]?.status).toBe('applied');
+    expect((await client.edit(intent(3, 1, key, {}))).outcomes[0]?.status).toBe('applied');
+    const segments = engine.storySegments(story);
+    expect([
+      segments.flatMap(segment => segment.kind === 'text' ? [segment.text] : []).join(''),
+      segments.filter(segment => segment.kind === 'embed').length,
+    ]).toEqual([...left[key]]);
+    for (const text of ['B', 'C', 'D']) expect(cellPoint(engine, text).story).toContain(':t0');
+  } finally { client.destroy(); }
+}, TIMEOUT);
+
 test('merging cells across a block control keeps the control through save and reopen', async () => {
   const text = (value: string) => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`;
   const bodyXml = '<w:p/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
@@ -6024,6 +6245,178 @@ test('worker_table_formatting_saves_and_reopens', async () => {
     expect(JSON.stringify(tables[0]!.formatting)).toContain('2500');
   } finally { client.destroy(); }
 }, TIMEOUT);
+
+describe('autoFitTable', () => {
+  const BORDERS = '<w:tblBorders><w:left w:val="single" w:sz="4" w:color="000000"/><w:insideV w:val="single" w:sz="4" w:color="000000"/></w:tblBorders>';
+  const table = (cells: string[], layout = '<w:tblLayout w:type="fixed"/>') =>
+    `<w:tbl><w:tblPr><w:tblW w:w="2880" w:type="dxa"/>${BORDERS}${layout}</w:tblPr><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid><w:tr>${
+      cells.map((content) => `<w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr>${content}</w:tc>`).join('')}</w:tr></w:tbl>`;
+  const text = (value: string) => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`;
+  const body = (content: string) => `<w:p w14:paraId="00000001"><w:r><w:t>Seed</w:t></w:r></w:p>${content}<w:p w14:paraId="00000002"/>`;
+  type Client = Awaited<ReturnType<typeof openWorker>>['client'];
+  const savedXml = async (client: Client) => {
+    const { bytes } = await client.save({ comments: [] });
+    return { bytes, xml: new TextDecoder().decode(unzipContainer(new Uint8Array(bytes))['word/document.xml']!) };
+  };
+  const grid = (xml: string) => [...xml.matchAll(/<w:gridCol w:w="(\d+)"/g)].map((match) => Number(match[1]));
+  const cellWidths = (xml: string) => [...xml.matchAll(/<w:tcW [^>]*>/g)].map(([tag]) => tag);
+  const AUTO_CELL = '<w:tcW w:w="0" w:type="auto"/>';
+
+  test('fits the columns, saves automatic widths and undoes in one step', async () => {
+    const bodyXml = body(table([text('A'), text('Word')]));
+    const { client, engine } = await openWorker({ bodyXml });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      const fitted = await client.edit(intent(2, 0, 'autoFitTable', {}));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const { bytes, xml } = await savedXml(client);
+      expect(xml).toContain('<w:tblW w:w="0" w:type="auto"/>');
+      expect(xml).toContain('<w:tblLayout w:type="autofit"/>');
+      expect(cellWidths(xml)).toEqual([AUTO_CELL, AUTO_CELL]);
+      const [narrow, wide] = grid(xml);
+      expect(narrow!).toBeLessThan(wide!);
+      expect(wide!).toBeLessThan(1440);
+
+      const again = await client.edit(intent(3, fitted.version, 'autoFitTable', {}));
+      expect(again.outcomes[0]?.status).toBe('noop');
+      expect(again.version).toBe(fitted.version);
+
+      const undone = await client.edit(intent(4, fitted.version, 'undo', {}));
+      const restored = (await savedXml(client)).xml;
+      expect(grid(restored)).toEqual([1440, 1440]);
+      expect(restored).toContain('<w:tblW w:w="2880" w:type="dxa"/>');
+      expect(restored).toContain('<w:tblLayout w:type="fixed"/>');
+      expect(undone.editState?.canUndo).toBe(false);
+      await client.edit(intent(5, undone.version, 'redo', {}));
+      expect(grid((await savedXml(client)).xml)).toEqual([narrow!, wide!]);
+
+      const reopened = await parseDocx(bytes, { preloadFonts: false });
+      const saved = reopened.package.document.content.find((block) => block.type === 'table');
+      expect(saved?.type === 'table' && saved.columnWidths).toEqual([narrow!, wide!]);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  const hanging = '<w:p><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>';
+  const nested = table([text('Alpha beta gamma delta'), text('Beta')], '<w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>')
+    .replace('w:w="2880" w:type="dxa"', 'w:w="0" w:type="auto"').replaceAll('w:w="1440" w:type="dxa"', 'w:w="0" w:type="auto"');
+  test.each([['a hanging indent', hanging], ['a nested table', `${nested}<w:p/>`]])('a second click changes nothing beside %s', async (_name, content) => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([content, text('Word')])) });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'Word').selection }));
+      const fitted = await client.edit(intent(2, 0, 'autoFitTable', {}));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const once = grid((await savedXml(client)).xml);
+      const again = await client.edit(intent(3, fitted.version, 'autoFitTable', {}));
+      expect(again.outcomes[0]?.status).toBe('noop');
+      expect(again.version).toBe(fitted.version);
+      expect(grid((await savedXml(client)).xml)).toEqual(once);
+      expect((await client.edit(intent(4, fitted.version, 'undo', {}))).editState?.canUndo).toBe(false);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('saves the fitted widths of skipped columns and leaves a table without room alone', async () => {
+    const skipping = `<w:tr><w:trPr><w:gridBefore w:val="1"/><w:wBefore w:w="1440" w:type="dxa"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="1440" w:type="dxa"/></w:tcPr>${text('Low')}</w:tc></w:tr></w:tbl>`;
+    const { client, engine } = await openWorker({ bodyXml: body(`${table([text('A'), text('Word')]).replace('</w:tbl>', skipping)}<w:p/>${
+      table([text('Far'), text('Off')], '<w:tblInd w:w="20000" w:type="dxa"/>')}`) });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      const fitted = await client.edit(intent(2, 0, 'autoFitTable', {}));
+      expect(fitted.outcomes[0]?.status).toBe('applied');
+      const { xml } = await savedXml(client);
+      expect(xml).toContain(`<w:wBefore w:w="${grid(xml)[0]}" w:type="dxa"/>`);
+      await client.edit(intent(3, fitted.version, 'select', { selection: cellPoint(engine, 'Far').selection }));
+      const kept = await client.edit(intent(4, fitted.version, 'autoFitTable', {}));
+      expect(kept.outcomes[0]?.status).toBe('noop');
+      expect(kept.version).toBe(fitted.version);
+      expect(grid((await savedXml(client)).xml).slice(2)).toEqual([1440, 1440]);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('fits only the innermost table holding the caret', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([`${table([text('A'), text('B')])}<w:p/>`, text('Out')])) });
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      expect((await client.edit(intent(2, 0, 'autoFitTable', {}))).outcomes[0]?.status).toBe('applied');
+      const { xml } = await savedXml(client);
+      const [outerFirst, outerSecond, ...inner] = grid(xml);
+      expect([outerFirst, outerSecond]).toEqual([1440, 1440]);
+      expect(inner.every((width) => width < 1440)).toBe(true);
+      expect(cellWidths(xml).filter((tag) => tag === AUTO_CELL)).toHaveLength(2);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('widths read for one table are not given to another that took its place', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('Word')])) });
+    try {
+      const at = { story: 'body', tableIndex: 0 };
+      const widths = engine.fittedColumnWidths(at)!;
+      expect(widths).toHaveLength(2);
+      engine.insertTable({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 }, 1, 2);
+      expect(() => engine.fitTableColumns(at, widths)).toThrow('another table took this place');
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('a read that gave no widths does not keep another table from being fitted', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('Word')])) });
+    try {
+      const at = { story: 'body', tableIndex: 0 };
+      const widths = engine.fittedColumnWidths(at)!;
+      engine.fitTableColumns(at, widths);
+      expect(engine.fittedColumnWidths(at)).toBeNull();
+      engine.insertTable({ story: 'body', paraId: engine.paragraphs('body')[0]!.paraId, offset: 0 }, 1, 2);
+      expect(() => engine.fitTableColumns(at, widths)).not.toThrow();
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('fits the same table when a colleague puts another one before it at that moment', async () => {
+    const { client, engine } = await openWorker({ collaboration: true, bodyXml: body(table([text('A'), text('Word')])) });
+    const colleague = await createResidentEngineSession(undefined, 8302);
+    try {
+      await client.edit(intent(1, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      colleague.applyUpdate(engine.encodeStateAsUpdate(colleague.encodeStateVector()));
+      colleague.insertTable({ story: 'body', paraId: colleague.paragraphs('body')[0]!.paraId, offset: 0 }, 1, 2);
+      const update = colleague.encodeStateAsUpdate(engine.encodeStateVector()).slice().buffer;
+      const [merged, fitted] = await Promise.all([
+        client.edit(intent(2, 0, 'applyRemoteUpdate', { update })), client.edit(intent(3, 0, 'autoFitTable', {})),
+      ]);
+      expect([merged.outcomes[0]?.status, fitted.outcomes[0]?.status]).toEqual(['applied', 'applied']);
+      const [first, second] = (await savedXml(client)).xml.split('</w:tbl>');
+      expect(cellWidths(first!)).not.toContain(AUTO_CELL);
+      expect(cellWidths(second!)).toEqual([AUTO_CELL, AUTO_CELL]);
+      expect((await client.edit(intent(4, fitted.version, 'insertText', { text: 'x' }))).outcomes[0]?.status).toBe('applied');
+    } finally { colleague.destroy(); client.destroy(); }
+  }, TIMEOUT);
+
+  test('a fit asked for in a deleted table changes no other table', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(['A', 'B', 'C'].map((name) => `${table([text(name), text('Word')])}<w:p/>`).join('')) });
+    try {
+      const [a, b] = ['A', 'B'].map((name) => cellPoint(engine, name).selection);
+      await client.edit(intent(1, 0, 'select', { selection: a! }));
+      const deleted = await client.edit(intent(2, 0, 'deleteTable', {}));
+      expect(deleted.outcomes[0]?.status).toBe('applied');
+      await client.edit(intent(3, deleted.version, 'select', { selection: b! }));
+      expect((await client.edit(intent(4, deleted.version, 'autoFitTable', { selection: a! }))).outcomes[0]?.status).toBe('refused');
+      expect(grid((await savedXml(client)).xml)).toEqual([1440, 1440, 1440, 1440]);
+
+      expect((await client.edit(intent(5, deleted.version, 'autoFitTable', { selection: b! }))).outcomes[0]?.status).toBe('applied');
+      const widths = grid((await savedXml(client)).xml);
+      expect(widths[0]!).toBeLessThan(1440);
+      expect(widths.slice(2)).toEqual([1440, 1440]);
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+
+  test('is refused outside a table and in suggesting mode', async () => {
+    const { client, engine } = await openWorker({ bodyXml: body(table([text('A'), text('B')])) });
+    try {
+      const refused = await client.edit(intent(1, 0, 'autoFitTable', {}));
+      expect(refused.outcomes[0]).toMatchObject({ status: 'refused', reason: 'invalid-cell-target' });
+      expect(refused.version).toBe(0);
+      await client.edit(intent(2, 0, 'select', { selection: cellPoint(engine, 'A').selection }));
+      const suggested = await client.edit(intent(3, 0, 'autoFitTable', { suggesting: { name: 'W', date: '2026-01-01' } }));
+      expect(suggested.outcomes[0]).toMatchObject({ status: 'refused', reason: 'unsupported-suggesting' });
+    } finally { client.destroy(); }
+  }, TIMEOUT);
+});
 
 test('worker refuses table structure commands in header stories', async () => {
   const { client, engine } = await openWorker({ headersFooters: true });

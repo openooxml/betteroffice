@@ -98,6 +98,7 @@ impl FloatBitsWalk for pptx_edit::SlideSnapshot {
             notes,
             background,
             background_edited,
+            transition: _,
             shapes,
         } = self;
         header_footer.float_bits(out);
@@ -133,6 +134,7 @@ impl FloatBitsWalk for pptx_edit::ShapeSnapshot {
             rotation_deg,
             flip_h,
             flip_v,
+            child_frame,
             inherited,
             hidden,
             text_box,
@@ -169,6 +171,7 @@ impl FloatBitsWalk for pptx_edit::ShapeSnapshot {
         rotation_deg.float_bits(out);
         flip_h.float_bits(out);
         flip_v.float_bits(out);
+        child_frame.float_bits(out);
         inherited.float_bits(out);
         hidden.float_bits(out);
         text_box.float_bits(out);
@@ -216,6 +219,10 @@ impl FloatBitsWalk for pptx_edit::TextInsets {
     }
 }
 
+impl FloatBitsWalk for pptx_edit::ShapeRect {
+    fn float_bits(&self, _out: &mut Vec<u64>) {}
+}
+
 impl FloatBitsWalk for pptx_edit::InheritedGeometry {
     fn float_bits(&self, out: &mut Vec<u64>) {
         let Self {
@@ -259,6 +266,8 @@ impl FloatBitsWalk for pptx_edit::ParagraphSnapshot {
             alignment,
             level,
             bullet_json,
+            margin_left,
+            indent,
             runs,
         } = self;
         id.float_bits(out);
@@ -267,6 +276,8 @@ impl FloatBitsWalk for pptx_edit::ParagraphSnapshot {
         alignment.float_bits(out);
         level.float_bits(out);
         bullet_json.float_bits(out);
+        margin_left.float_bits(out);
+        indent.float_bits(out);
         runs.float_bits(out);
     }
 }

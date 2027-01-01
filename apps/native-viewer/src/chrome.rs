@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use rustybuzz::{Face, UnicodeBuffer};
+use harfrust::{Buffer, Font, ShapeOptions, ShaperFont};
 use vello::kurbo::{Affine, Line, Point, Rect, Stroke};
 use vello::peniko::{Blob, Color, Fill, FontData};
 use vello::{Glyph, Scene};
@@ -15,10 +15,10 @@ static BOLD_FONT_BYTES: &[u8] = base_latin::BOLD;
 const FONT_SIZE: f32 = 13.0;
 const ICON_SIZE: f32 = 16.0;
 
-static FACE: LazyLock<Face<'static>> =
-    LazyLock::new(|| Face::from_slice(FONT_BYTES, 0).expect("embedded font is valid"));
-static BOLD_FACE: LazyLock<Face<'static>> =
-    LazyLock::new(|| Face::from_slice(BOLD_FONT_BYTES, 0).expect("embedded font is valid"));
+static FACE: LazyLock<Font> =
+    LazyLock::new(|| Font::new(FONT_BYTES, 0).expect("embedded font is valid"));
+static BOLD_FACE: LazyLock<Font> =
+    LazyLock::new(|| Font::new(BOLD_FONT_BYTES, 0).expect("embedded font is valid"));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ToggleState {
@@ -549,14 +549,17 @@ impl PreparedText {
     fn new(text: &str, size: f32, bold: bool) -> Self {
         let face = if bold { &*BOLD_FACE } else { &*FACE };
         let scale = size / face.units_per_em() as f32;
-        let mut buffer = UnicodeBuffer::new();
+        let shaper = ShaperFont::new(face);
+        let mut buffer = Buffer::new();
         buffer.push_str(text);
-        let shaped = rustybuzz::shape(face, &[], buffer);
+        buffer.guess_segment_properties();
+        harfrust::shape(&shaper, &mut buffer, ShapeOptions::new())
+            .expect("the embedded font shapes");
         let mut pen = 0.0;
-        let glyphs = shaped
+        let glyphs = buffer
             .glyph_infos()
             .iter()
-            .zip(shaped.glyph_positions())
+            .zip(buffer.glyph_positions())
             .map(|(info, position)| {
                 let glyph = Glyph {
                     id: info.glyph_id,

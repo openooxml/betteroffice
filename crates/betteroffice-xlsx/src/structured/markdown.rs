@@ -268,7 +268,7 @@ pub(super) fn render(
         sheet
             .cells
             .iter()
-            .any(|cell| cell.display_text.chars().any(breaks_line))
+            .any(|cell| cell_lines(&cell.display_text).any(|line| line.chars().any(breaks_line)))
     }) {
         writer.note_line_breaks();
     }
@@ -456,7 +456,7 @@ impl Writer {
         self.notes.line_breaks = true;
         self.lossy(
             None,
-            "Line breaks and control characters inside cell text are shown as spaces.",
+            "Control characters in cells and line breaks in formulas are shown as spaces.",
         );
     }
 
@@ -621,7 +621,7 @@ fn render_items(writer: &mut Writer, sheet: &XlsxExportSheet) {
         let columns = table
             .columns
             .iter()
-            .map(|column| inline(column))
+            .map(|column| cell_text(column, inline))
             .collect::<Vec<_>>()
             .join(", ");
         let clipped = if table.clipped { ", clipped" } else { "" };
@@ -865,16 +865,27 @@ impl GridNotes {
     fn pipe_cell(&mut self, cell: &XlsxExportCell) -> String {
         match self.formula_text(cell) {
             Some(text) => pipe_formula(text),
-            None => inline(&cell.display_text),
+            None => cell_text(&cell.display_text, inline),
         }
     }
 
     fn html_cell(&mut self, cell: &XlsxExportCell) -> String {
         match self.formula_text(cell) {
             Some(text) => format!("<code>={}</code>", html(text)),
-            None => html(&cell.display_text),
+            None => cell_text(&cell.display_text, html),
         }
     }
+}
+
+/// The lines of a cell without breaks at its end, which show nothing.
+fn cell_lines(text: &str) -> std::str::Lines<'_> {
+    text.trim_end_matches(['\r', '\n']).lines()
+}
+
+/// The text of a cell on one line, its line breaks as `<br>`.
+fn cell_text(text: &str, escape: fn(&str) -> String) -> String {
+    let lines: Vec<_> = cell_lines(text).map(escape).collect();
+    lines.join("<br>")
 }
 
 fn pipe_formula(text: &str) -> String {

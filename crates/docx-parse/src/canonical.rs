@@ -150,7 +150,7 @@ fn encode_object(
     let mut sorted: Vec<_> = entries.iter().collect();
     // Rust string ordering is UTF-8 lexicographic, which has the same order as
     // Unicode scalar values for valid UTF-8 strings.
-    sorted.sort_by(|left, right| left.0.cmp(&right.0));
+    crate::sort::sort_by(&mut sorted, &|left, right| left.0.cmp(&right.0));
 
     output.push(b'{');
     for (index, (key, value)) in sorted.into_iter().enumerate() {

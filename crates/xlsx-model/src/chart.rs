@@ -189,6 +189,11 @@ pub enum PictureContent {
     Image {
         media: String,
         crop: PictureCrop,
+        alt_text: Option<String>,
+        /// rotated or flipped.
+        turned: bool,
+        /// inside `mc:AlternateContent`, so the anchor number is that of the next direct object.
+        wrapped: bool,
     },
     /// An image that is a cell's value, `size` pixels wide and high.
     CellImage {
@@ -250,6 +255,15 @@ pub struct SheetPicture {
     /// counts them, are stacked beneath this one.
     pub anchor_index: usize,
     pub anchor: ChartAnchor,
+    /// how an edit names the picture; `None` for what none can.
+    pub handle: Option<PictureHandle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureHandle {
+    pub id: String,
+    pub movable: bool,
+    pub resizable: bool,
 }
 
 impl SheetPicture {

@@ -319,7 +319,7 @@ impl Workbook {
         if !collaborative && recorded {
             self.undo.record(inverse);
         }
-        self.apply_preserved_state_ops(&names_before, &ops);
+        let written = self.apply_preserved_state_ops(&names_before, &ops);
         self.rebase_answers(&names_before, &ops);
         if let Some((before, own_values)) = preserved_before {
             self.preserved_undo.push(PreservedStateHistory {
@@ -331,6 +331,7 @@ impl Workbook {
                 active_sheet: None,
                 closed: false,
                 refused_before,
+                written,
             });
             self.preserved_redo.clear();
         }

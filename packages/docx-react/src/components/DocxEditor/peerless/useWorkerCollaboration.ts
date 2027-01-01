@@ -1,10 +1,11 @@
-import { createElement, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createElement, useCallback, useMemo, useRef, useState } from 'react';
 import type { AsyncReplicaAdapter } from '@betteroffice/docx/collaboration';
 import type { ResidentEngineWorkerClient } from '@betteroffice/docx/yrs';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import type { DocxEditorCollaborationOptions } from '../types';
 import { createPeerlessCollaborationReplica } from './peerlessCollaboration';
 import { PeerlessRemotePresence } from './PeerlessRemotePresence';
+import { useDocumentLayoutEffect } from '../../../../../../shared/documentEffect';
 
 type Connection = { client: ResidentEngineWorkerClient; binding: PeerlessEditSessionBinding;
   replica: ReturnType<typeof createPeerlessCollaborationReplica>; stop: () => void };
@@ -29,8 +30,8 @@ export function useWorkerCollaboration(options: DocxEditorCollaborationOptions |
     published?.handler(null);
     setConnection(null);
   }, []);
-  useLayoutEffect(() => retire, [reopenKey, retire]);
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => retire, [reopenKey, retire]);
+  useDocumentLayoutEffect(() => {
     if (!connection || connection !== current.current || !options?.onReplica) return;
     const published = { replica: connection.replica, handler: options.onReplica };
     publication.current = published; published.handler(published.replica);

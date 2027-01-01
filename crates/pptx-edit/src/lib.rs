@@ -18,6 +18,7 @@ mod broken_shapes;
 mod comments;
 mod deck;
 mod effects;
+mod group;
 mod inherit;
 #[doc(hidden)]
 pub mod links;
@@ -125,6 +126,13 @@ pub struct DeckSession {
     table_edits: RefCell<std::collections::HashMap<String, Vec<String>>>,
     discarded_tables: RefCell<Vec<String>>,
     collaborative: std::cell::Cell<bool>,
+    /// Set once shapes were grouped or ungrouped here, which undo must not repeat once shared; in
+    /// a stage with what that did.
+    regrouped: RefCell<Option<undo::Regrouped>>,
+    /// Whether an edit was made here that the previous release would not save.
+    newer: std::cell::Cell<bool>,
+    /// Whether this is a private replica whose changes another session adopts.
+    staged: bool,
     proposals: RefCell<proposals::ProposalStore>,
     /// Bumped on every committed transaction via `_epoch_observer`, so a value
     /// uniquely identifies the doc's state for memoized computations.
@@ -138,6 +146,10 @@ pub struct DeckSession {
     remote_deletions: remote_cleanup::RemoteDeletions,
     metafile_svgs: RefCell<MetafileSvgCache>,
     added_parts: RefCell<Vec<u8>>,
+    /// The number of the last save and the slides it found as in the file, each with its part. One
+    /// that nothing has touched since is not read again.
+    #[cfg(any(feature = "engine", test))]
+    kept_slides: RefCell<(u64, std::collections::HashMap<String, String>)>,
     story_owners: story_owners::StoryOwners,
     broken_shapes: broken_shapes::BrokenShapes,
 }
@@ -263,6 +275,9 @@ impl DeckSession {
             table_edits: Default::default(),
             discarded_tables: Default::default(),
             collaborative: Default::default(),
+            regrouped: Default::default(),
+            newer: Default::default(),
+            staged: false,
             proposals: Default::default(),
             epoch,
             version_nonce: AtomicU64::new(version_nonce),
@@ -273,6 +288,8 @@ impl DeckSession {
             remote_deletions: Default::default(),
             metafile_svgs: Default::default(),
             added_parts: Default::default(),
+            #[cfg(any(feature = "engine", test))]
+            kept_slides: Default::default(),
             story_owners: Default::default(),
             broken_shapes: Default::default(),
         })
@@ -351,6 +368,8 @@ impl DeckSession {
         Ok(Self {
             package: Arc::new(package),
             baseline_epoch: self.epoch(),
+            #[cfg(any(feature = "engine", test))]
+            kept_slides: Default::default(),
             ..self
         })
     }
@@ -558,8 +577,12 @@ impl DeckSession {
         self.undo.borrow_mut().clear();
     }
 
-    /// Marks this session as part of a shared session: hiding slides and structural table
-    /// operations are refused from now on, and their local undo and redo items are dropped.
+    /// Marks this session as part of a shared session: adding tables, hiding slides, grouping,
+    /// ungrouping, changing the slide size or a transition, numbering or bulleting paragraphs and
+    /// structural table operations are refused from now on. The local undo and redo items of hiding
+    /// and of tables are dropped, or the whole local history where shapes were grouped or
+    /// ungrouped, a table was added, a paragraph was numbered or bulleted or the slide size or a
+    /// transition was changed.
     pub fn set_collaborative(&self) -> EditResult<()> {
         self.collaborative.set(true);
         self.proposals.borrow_mut().previews.clear();
@@ -568,7 +591,15 @@ impl DeckSession {
         for id in &tables {
             undo.drop_table(&self.doc, id)?;
         }
+        if self.regrouped.take().is_some() {
+            undo.clear();
+        }
         Ok(())
+    }
+
+    /// The local history holds what a shared deck refuses, so sharing the deck drops it whole.
+    pub(crate) fn drop_history_when_shared(&self) {
+        self.regrouped.borrow_mut().get_or_insert_default();
     }
 
     pub fn is_collaborative(&self) -> bool {

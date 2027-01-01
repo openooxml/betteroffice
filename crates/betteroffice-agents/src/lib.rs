@@ -1,11 +1,13 @@
 //! Agent-facing document tools, the Rust counterpart of `@betteroffice/agents`.
 //! Not published yet: names and shapes may still change.
 
+mod attribution;
 #[cfg(feature = "raster")]
 mod canvas;
 #[cfg(feature = "raster")]
 mod check;
 mod checkpoint;
+mod comments;
 mod compare;
 #[cfg(feature = "raster")]
 mod crop;
@@ -23,12 +25,14 @@ mod reading;
 mod render;
 #[cfg(feature = "raster")]
 mod render_change;
+mod schema;
 mod verify;
 pub mod xlsx;
 
 #[cfg(feature = "raster")]
 pub use check::*;
 pub use checkpoint::*;
+pub use comments::*;
 pub use compare::*;
 pub use docx::{DocxAgentDocument, attach_docx, open_docx};
 pub use dry_run::*;
@@ -42,5 +46,6 @@ pub use reading::*;
 pub use render::{Margin, RenderAround, RenderedArea};
 #[cfg(feature = "raster")]
 pub use render_change::*;
+pub use schema::*;
 pub use verify::*;
 pub use xlsx::{XlsxAgentWorkbook, attach_xlsx, open_xlsx};

@@ -279,6 +279,17 @@ test('a prepared bundled provider supplies a script fallback for an app family',
   expect(provider.resolveScriptFallback('thai', false, false, 'App Sans')).toBeFunction();
 });
 
+test('a selected pack counts only families without any face as general fallbacks', async () => {
+  const { prepareFontSource } = await import('./preparedFontSource');
+  const { provider } = await prepareFontSource({ kind: 'bundled', packs: ['cjk'], profile: 'full' }, 'on-demand', [
+    { family: 'App Sans', key: 'app sans|false|false', bold: false, italic: false, weight: 400, style: 'normal', src: appUrl },
+  ]);
+  for (const bold of [false, true]) {
+    for (const family of ['Noto Sans SC', 'Montserrat Light', 'App Sans']) expect(provider.isGeneralFallback!(family, bold, false), family).toBe(false);
+    expect(provider.isGeneralFallback!('Garden', bold, false)).toBe(true);
+  }
+});
+
 test('preload completes the selected pack before paint and shares one preparation across refresh and 50 rerenders', async () => {
   const baseUrl = 'https://preload.example/fonts/';
   const urls = watchFonts(baseUrl);

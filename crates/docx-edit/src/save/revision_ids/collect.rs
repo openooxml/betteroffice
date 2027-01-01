@@ -449,6 +449,8 @@ impl Scalar for usize {}
 impl<T: Scalar> Scalar for Option<T> {}
 impl<T: Scalar> Scalar for Vec<T> {}
 impl Scalar for docx_parse::serializer::S13PageNumbers {}
+impl Scalar for docx_parse::serializer::S13StayedUnits {}
+impl Scalar for docx_parse::serializer::S13EditedLines {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1485,7 +1487,7 @@ record!(ooxml_drawingml::chart::ChartSeries {
     marker,
     data_labels => "dataLabels",
     line,
-} skip { values, index, order, smooth, x_values, bubble_sizes });
+} skip { values, index, order, smooth, x_values, bubble_sizes, not_available_indices, error_indices });
 
 record!(ooxml_drawingml::chart::ChartTextProperties {
     font, color,
@@ -1844,11 +1846,12 @@ record!(docx_parse::serializer::S13SplicedPart {
     paragraph_patches => "paragraphPatches",
     legacy_paragraphs => "legacyParagraphs",
     table_patches => "tablePatches",
-} skip { paragraphs, changed, removed, format_only });
+} skip { paragraphs, changed, removed, format_only, stayed });
 
 record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,
-} skip { touched });
+    unedited,
+} skip { touched, lines });
 
 record!(docx_parse::serializer::paragraph_ids::S13WholePart {
     part, sha256,

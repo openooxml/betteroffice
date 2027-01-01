@@ -11,6 +11,7 @@ mod changes;
 #[cfg(feature = "raster")]
 mod check;
 mod checkpoint;
+mod comments;
 mod compare;
 mod dry_run;
 #[cfg(feature = "raster")]
@@ -23,6 +24,7 @@ mod render_around;
 mod render_change;
 
 pub use anchor::Anchor;
+pub use comments::CommentPlace;
 pub use compare::Comparison;
 pub use dry_run::DryRun;
 #[cfg(feature = "raster")]
@@ -32,18 +34,25 @@ pub use reading::*;
 
 pub struct PptxAgentPresentation {
     checkpoints: Checkpoints<checkpoint::State>,
+    marks: Mutex<comments::Marks>,
     presentation: Presentation,
     proposals: crate::proposals::Store<ProposalChange>,
     reading: Mutex<reading::Cache>,
 }
 
 pub fn open_pptx(bytes: &[u8]) -> Result<PptxAgentPresentation> {
-    Ok(attach_pptx(Presentation::open(bytes)?))
+    let opened = attach_pptx(Presentation::open(bytes)?);
+    let marks = comments::Marks::read(opened.presentation.package(), bytes);
+    Ok(PptxAgentPresentation {
+        marks: Mutex::new(marks),
+        ..opened
+    })
 }
 
 pub fn attach_pptx(presentation: Presentation) -> PptxAgentPresentation {
     PptxAgentPresentation {
         checkpoints: Default::default(),
+        marks: Default::default(),
         presentation,
         proposals: Default::default(),
         reading: Default::default(),

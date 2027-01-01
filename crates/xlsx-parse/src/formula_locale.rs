@@ -8,7 +8,7 @@ use xlsx_calc::parser::is_formula_source;
 use xlsx_calc::{FormulaLocale, TokKind, Token, lex, lex_localized};
 
 use crate::formula::MAX_FORMULA_BYTES;
-use crate::future_functions::{FormulaNames, function_names};
+use crate::future_functions::{FormulaNames, formula_with_own_names, function_names};
 
 /// English `formula`, as [`display_formula`](crate::display_formula) shows it,
 /// written in `locale`. A formula that would not read back as the same one,
@@ -45,7 +45,7 @@ pub fn formula_from_locale<'a>(
             .iter()
             .filter(|(span, name)| !text[span.clone()].eq_ignore_ascii_case(name))
             .map(|(span, name)| (span.clone(), Cow::Borrowed(*name)));
-        Some(splice(text, edits)).filter(|english| is_formula_source(english))
+        Some(splice(text, edits)).filter(|english| reads(english))
     };
     let functions = function_names(text, names, Some(locale), true);
     let english = || rename(text, &functions);
@@ -70,6 +70,10 @@ pub fn formula_from_locale<'a>(
         local(false).or_else(english).or_else(|| local(true))
     };
     read.map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+fn reads(formula: &str) -> bool {
+    is_formula_source(formula) || formula_with_own_names(formula, FormulaNames::default()).is_some()
 }
 
 fn localize(formula: &str, locale: &FormulaLocale, names: FormulaNames<'_>) -> Option<String> {

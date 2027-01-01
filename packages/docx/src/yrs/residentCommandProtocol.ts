@@ -68,6 +68,30 @@ export interface DocxStoredMarks {
   delta: YrsInlineFormatDelta;
 }
 
+/** A row height in twips, or `auto` for the height its content needs. */
+export type DocxRowHeight = 'auto' | { atLeast: number } | { exact: number };
+
+export interface DocxTablePatch {
+  width?: number | null;
+  widthType?: string | null;
+  justification?: 'left' | 'center' | 'right' | null;
+}
+
+/** @internal Rows `first` to `last` of a table and what to set on them. */
+export type DocxRowFormat = readonly [first: number, last: number, format: DocxTableRowPatch];
+
+/** A row property left out keeps its value. */
+export interface DocxTableRowPatch { height?: DocxRowHeight; cantSplit?: boolean }
+
+/** The other columns keep the widths they are laid out at, which autofit can move away from the stored grid. */
+export interface DocxTableColumnPatch { width: number | 'equal' }
+
+/** A cell property left out keeps its value. */
+export interface DocxTableCellPatch {
+  /** Turns the text to read upwards (`btLr`), downwards (`tbRl`) or horizontally (`null`). */
+  textDirection?: 'btLr' | 'tbRl' | null;
+}
+
 export interface DocxCommandTableContext {
   story: string;
   tableIndex: number;
@@ -86,8 +110,16 @@ export interface DocxCommandTableContext {
   rowSpan?: number;
   columnSpan?: number;
   justification?: string;
+  /** Height of the selected rows; left out when it differs among them. */
+  rowHeight?: DocxRowHeight;
+  /** Whether the selected rows stay on one page; left out when it differs among them. */
+  rowCantSplit?: boolean;
+  /** Stored width in twips of the selected columns; left out when it differs among them. */
+  columnWidth?: number;
   cellBorderColor?: ColorValue;
   cellBackgroundColor?: string;
+  /** The cell's `w:textDirection`, when it has one. */
+  cellTextDirection?: string;
   /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
   cellDiagonals?: { down: boolean; up: boolean };
 }
@@ -386,13 +418,25 @@ export interface DocxCommandPayloads {
   deleteTableRow: DocxSelectionIntent;
   deleteTableColumn: DocxSelectionIntent;
   deleteTable: DocxSelectionIntent;
+  /** Fits the columns of the table to their content; refused as `layout-pending` until the current document is laid out. */
+  autoFitTable: DocxSelectionIntent;
   mergeTableCells: DocxSelectionIntent;
   splitTableCell: DocxSelectionIntent & { rows: number; columns: number };
   setTableCellShading: DocxSelectionIntent & { color: string | null };
   setTableBorders: DocxSelectionIntent & { borders: YrsCellBorders };
   /** Repeats the first `count` rows of the selected table on every page. */
   setTableHeaderRows: DocxSelectionIntent & { count: number };
-  setTableProperties: DocxSelectionIntent & { op: 'patch'; patch: { width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null }; expectVersion?: string };
+  /**
+   * `patch` changes the table. `format` changes the table and the selected rows, columns and cells
+   * as one undo step. `equalRows` and the column width `equal` even out the selected rows or columns,
+   * or all of them when only one is selected. `equalRows` and `columns` need the layout of the
+   * current document and are refused as `layout-pending` without it.
+   */
+  setTableProperties: DocxSelectionIntent & { expectVersion?: string } & (
+    | { op: 'patch'; patch: DocxTablePatch }
+    | { op: 'equalRows'; patch?: undefined }
+    | { op: 'format'; patch: { table?: DocxTablePatch; rows?: DocxTableRowPatch; columns?: DocxTableColumnPatch; cells?: DocxTableCellPatch } }
+  );
   pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };
   insertPageBreak: DocxSelectionIntent;
@@ -419,7 +463,8 @@ export interface DocxCommandPayloads {
   setProposalStates: DocxProposalStateRequest & DocxHostProposalGrant;
   withdrawProposals: DocxProposalWithdrawRequest & DocxHostProposalGrant;
   navigateCell: DocxSelectionIntent & { direction: 'forward' | 'backward'; extend: boolean; createLastRow: boolean };
-  selectTableCells: DocxSelectionIntent & { target: 'table' | 'row' | 'column' };
+  /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
+  selectTableCells: DocxSelectionIntent & { target: 'table' | 'row' | 'column'; cells?: { anchor: string; head: string } };
   /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
   select: { selection: DocxCommandSelection; object?: undefined } | { selection?: undefined; object: { handle: string; expectVersion: string } };
   navigate: DocxNavigationIntent;

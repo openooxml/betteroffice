@@ -40,6 +40,7 @@ ooxml-fidelity = { package = "betteroffice-ooxml-fidelity", path = "../ooxml-fid
 ooxml-opc.workspace = true
 pptx-edit.workspace = true
 pptx-parse.workspace = true
+xlsx-calc.workspace = true
 xlsx-model.workspace = true
 xlsx-parse.workspace = true
 xlsx-render.workspace = true
@@ -49,6 +50,7 @@ serde_json = "1"
 unicode-segmentation = "1.12"
 
 [dev-dependencies]
+ooxml-drawingml.workspace = true
 ooxml-raster.workspace = true
 tiny-skia = "0.12"
 xlsx-render = { workspace = true, features = ["test-counters"] }

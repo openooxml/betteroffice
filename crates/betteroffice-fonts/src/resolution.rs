@@ -320,6 +320,17 @@ pub fn resolve_last_resort_face(
     resolve_last_resort_choice(family, bold, italic, office).face
 }
 
+/// Whether the name itself leads to the last-resort face of `family`: a lighter or heavier member
+/// of a bundled family, or a stand-in with the widths of the requested one.
+pub(crate) fn draws_family(family: &str, bold: bool, italic: bool) -> bool {
+    [false, true]
+        .into_iter()
+        .any(|heavy| variant(family, bold, italic, heavy).is_some())
+        || catalog()
+            .width_matched_substitutes
+            .contains_key(&key(family))
+}
+
 /// Whether Calibri's face draws `family` by its widths. Word's Arial then stands behind it for arrows and box lines.
 pub(crate) fn calibri_stands_in(family: &str) -> bool {
     catalog()

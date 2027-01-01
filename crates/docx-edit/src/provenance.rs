@@ -1,5 +1,5 @@
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -637,6 +637,10 @@ pub(crate) struct ProvenEdit {
     pub(crate) donor: Option<DonorV1>,
 }
 
+/// The most starts of a story that its pilcrows may tell before nothing is known of it.
+const TOLD_STARTS: usize = 1024;
+/// The most lines that are looked for at the places such a start gives them.
+const TOLD_PLACES: usize = 8;
 /// Lookups in one story before an index of its units is cheaper than walking to each.
 const STORY_WALKS: u32 = 64;
 
@@ -687,6 +691,12 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
         }
     }
 
+    /// Whether the unit `id` was not deleted.
+    pub(crate) fn holds(&self, id: ID) -> bool {
+        let end = id.clock.checked_add(1);
+        end.is_some_and(|end| self.deleted(id.client, id.clock, end).is_empty())
+    }
+
     fn deleted(&self, client: ClientID, from: u32, to: u32) -> Vec<(u32, u32)> {
         let ranges = self.deleted.get(&client).map_or(&[][..], Vec::as_slice);
         ranges[ranges.partition_point(|(_, end)| *end <= from)..]
@@ -694,6 +704,82 @@ impl<'a, T: ReadTxn> UnitPositions<'a, T> {
             .take_while(|(start, _)| *start < to)
             .copied()
             .collect()
+    }
+
+    /// Where the unit `id` stands in the story, if nobody deleted it. With `undone`, also where an
+    /// undo of this session brought it back, which takes a walk through the story.
+    pub(crate) fn stands(&self, name: &str, id: ID, undone: bool) -> Option<u32> {
+        let story = crate::story_text(self.txn, name)?;
+        if self
+            .deleted(id.client, id.clock, id.clock.checked_add(1)?)
+            .is_empty()
+        {
+            return self.offset(name, &story, id);
+        }
+        // Only a unit that is there has a place before and one behind it.
+        let place = |side| {
+            let place = StickyIndex::from_id(id, side).get_offset(self.txn)?;
+            (place.branch.id() == AsRef::<Branch>::as_ref(&story).id()).then_some(place.index)
+        };
+        let before = undone.then(|| place(Assoc::After)).flatten()?;
+        (before.checked_add(1) == place(Assoc::Before)).then_some(before)
+    }
+
+    /// The first unit of a story as it was opened, whose pilcrows stood at `places`, in order. Each
+    /// of the `marks` that are left tells it, by the place given with it or, as a deletion moves
+    /// the key of a line to the mark of another, by the place of any line. A fill writes a story in
+    /// one go, so what was written right before that unit and right behind the last pilcrow is no
+    /// part of the story, and what stood between is. Text written later can look the same, so the
+    /// earliest is taken. Deleted units count, as the document knows which story they were in.
+    pub(crate) fn first_unit(
+        &self,
+        name: &str,
+        places: &[u32],
+        marks: &[(u32, &MapRef)],
+    ) -> Option<ID> {
+        let story = crate::story_text(self.txn, name)?;
+        let BranchID::Nested(origin) = AsRef::<Branch>::as_ref(&story).id() else {
+            return None;
+        };
+        let id = |clock| ID::new(origin.client, clock);
+        let written = |clock| {
+            let unit = StickyIndex::from_id(id(clock), Assoc::After).get_offset(self.txn);
+            unit.is_some_and(|unit| unit.branch.id() == BranchID::Nested(origin))
+        };
+        let end = *places.last()?;
+        let begins = |first: u32| {
+            let behind = first.checked_add(end).and_then(|last| last.checked_add(1));
+            let outside = [first.checked_sub(1), behind];
+            let mut inside = places.iter().take(TOLD_PLACES).chain([&0, &end]);
+            (outside.iter()).all(|clock| clock.is_some_and(|clock| !written(clock)))
+                && inside.all(|place| written(first + place))
+        };
+        let clocks: Vec<_> = marks
+            .iter()
+            .filter_map(|(place, mark)| match AsRef::<Branch>::as_ref(*mark).id() {
+                BranchID::Nested(mark) if mark.client == origin.client => {
+                    Some((*place, mark.clock))
+                }
+                _ => None,
+            })
+            .collect();
+        let earliest = |told: &mut dyn Iterator<Item = u32>| {
+            let mut starts = BTreeSet::new();
+            for first in told.filter(|first| *first > origin.clock) {
+                if starts.insert(first) && starts.len() == TOLD_STARTS {
+                    break;
+                }
+            }
+            starts.into_iter().find(|first| begins(*first))
+        };
+        let own = |(place, clock): &(u32, u32)| clock.checked_sub(*place);
+        let any = clocks.iter().flat_map(|(_, clock)| {
+            let places = places.iter();
+            places.filter_map(move |place| clock.checked_sub(*place))
+        });
+        earliest(&mut clocks.iter().filter_map(own))
+            .or_else(|| earliest(&mut any.into_iter()))
+            .map(id)
     }
 
     fn offset(&self, name: &str, story: &TextRef, id: ID) -> Option<u32> {
@@ -801,6 +887,7 @@ fn padding(known: &StateVector) -> Vec<u8> {
 /// A pilcrow added or brought back later comes after the whole fill and tells nothing; one that
 /// does not fit for another reason gives `None`. The last one may itself be an added one, and an
 /// added one fits only by chance, so the unit is known where more fit than the `made` paragraphs.
+/// `ends` are the places of all pilcrows the source gave the story.
 /// It comes with the last pilcrow, for the caller to ask whether that one [`ends_its_story`].
 pub(crate) fn story_fill<'a, T: ReadTxn>(
     txn: &T,
@@ -808,6 +895,7 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
     (end, last): (u32, Option<&MapRef>),
     made: usize,
     kept: impl Iterator<Item = (u32, &'a str, &'a MapRef)>,
+    ends: &HashSet<u32>,
 ) -> Option<Option<(ID, ID)>> {
     let id = |branch: &Branch| match branch.id() {
         BranchID::Nested(id) => Some(id),
@@ -832,7 +920,11 @@ pub(crate) fn story_fill<'a, T: ReadTxn>(
         if first.clock.checked_add(at) == Some(mark.clock) {
             fitting += usize::from(mark != last);
         } else if mark.clock <= last.clock {
-            return None;
+            // Two paragraphs joined keep the name of the first and the pilcrow of the second.
+            let place = mark.clock.checked_sub(first.clock);
+            if !place.is_some_and(|place| ends.contains(&place)) {
+                return None;
+            }
         }
     }
     Some(fill.filter(|_| fitting > made))
@@ -855,6 +947,50 @@ pub(crate) fn ends_its_story<T: ReadTxn>(txn: &T, id: ID) -> bool {
             .is_some_and(|flags| flags & HAS_RIGHT_ORIGIN == 0)
 }
 
+/// The stretches of a seeded paragraph's units its story still holds side by side: the first unit
+/// and the one behind the last, counted from the paragraph's start, and where the first stands in
+/// the story. `first` is the unit the fill wrote the paragraph's start as.
+pub(crate) fn stayed_units<T: ReadTxn>(
+    positions: &UnitPositions<'_, T>,
+    story_id: &str,
+    first: ID,
+    width: u32,
+) -> Option<Vec<(u32, u32, u32)>> {
+    let story = &crate::story_text(positions.txn, story_id)?;
+    let offset = |clock| positions.offset(story_id, story, ID::new(first.client, clock));
+    let end = first.clock.checked_add(width)?;
+    let mut deleted = positions.deleted(first.client, first.clock, end);
+    deleted.push((end, end));
+    let mut stayed = Vec::new();
+    let mut at = first.clock;
+    for (from, to) in deleted {
+        while at < from {
+            if stayed.len() > POSITIONED_EDITS {
+                return None;
+            }
+            let start = offset(at)?;
+            // Text typed between two units only moves them apart, so the search can halve.
+            let adjoins = |clock: u32| offset(clock) == start.checked_add(clock - at);
+            let (mut last, mut end) = (at, from);
+            if adjoins(end - 1) {
+                last = end - 1;
+            }
+            while end - last > 1 {
+                let middle = last + (end - last) / 2;
+                if adjoins(middle) {
+                    last = middle;
+                } else {
+                    end = middle;
+                }
+            }
+            stayed.push((at - first.clock, last + 1 - first.clock, start));
+            at = last + 1;
+        }
+        at = at.max(to);
+    }
+    Some(stayed)
+}
+
 /// The edits of a seeded paragraph, read from which of its seeded units are left and where. `mark`
 /// is the unit the fill wrote its pilcrow as.
 pub(crate) fn positioned_edits<T: ReadTxn>(
@@ -871,9 +1007,7 @@ pub(crate) fn positioned_edits<T: ReadTxn>(
     let first = mark.clock.checked_sub(seed_width)?;
     let offset = |clock| positions.offset(story_id, story, ID::new(mark.client, clock));
     let start = offset(mark.clock)?.checked_sub(live_width)?;
-    let live_offset = |clock| offset(clock)?.checked_sub(start);
-    let mut deleted = positions.deleted(mark.client, first, mark.clock);
-    deleted.push((mark.clock, mark.clock));
+    let stayed = stayed_units(positions, story_id, ID::new(mark.client, first), seed_width)?;
     let mut edits = Vec::new();
     let mut previous = (0, 0);
     let mut edit = |previous: (u32, u32), from: u32, live_from: u32| {
@@ -894,29 +1028,10 @@ pub(crate) fn positioned_edits<T: ReadTxn>(
         }
         Some(())
     };
-    let mut at = first;
-    for (from, to) in deleted {
-        while at < from {
-            let live = live_offset(at)?;
-            // Text typed between two units only moves them apart, so the search can halve.
-            let adjoins = |clock: u32| live_offset(clock) == live.checked_add(clock - at);
-            let (mut last, mut end) = (at, from);
-            if adjoins(end - 1) {
-                last = end - 1;
-            }
-            while end - last > 1 {
-                let middle = last + (end - last) / 2;
-                if adjoins(middle) {
-                    last = middle;
-                } else {
-                    end = middle;
-                }
-            }
-            edit(previous, at - first, live)?;
-            previous = (last + 1 - first, live + (last + 1 - at));
-            at = last + 1;
-        }
-        at = at.max(to);
+    for (from, to, offset) in stayed {
+        let live = offset.checked_sub(start)?;
+        edit(previous, from, live)?;
+        previous = (to, live + (to - from));
     }
     edit(previous, seed_width, live_width)?;
     Some(Proof {
@@ -1892,6 +2007,139 @@ mod tests {
     }
 
     #[test]
+    fn a_story_is_told_by_a_mark_behind_many_lines() {
+        let editing = EditingDoc::build(7, true);
+        let doc = &editing.doc;
+        let stories = doc.get_or_insert_map(STORIES);
+        let mut txn = doc.transact_mut();
+        let story = stories.insert(&mut txn, "body", TextPrelim::new(""));
+        stories.insert(&mut txn, "before", TextPrelim::new("x"));
+        let places: Vec<u32> = (0..40).map(|line| 2 * line + 1).collect();
+        let mut line = |end: &u32| {
+            story.insert(&mut txn, end - 1, "a");
+            story.insert_embed(&mut txn, *end, MapPrelim::default())
+        };
+        let marks: Vec<MapRef> = places.iter().map(&mut line).collect();
+        stories.insert(&mut txn, "behind", TextPrelim::new("y"));
+        drop(txn);
+        let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&marks[38]).id() else {
+            unreachable!()
+        };
+        // The key of the first line has moved to that mark, so only the place of any line tells.
+        let txn = doc.transact();
+        let first = UnitPositions::new(&txn).first_unit("body", &places, &[(1, &marks[38])]);
+        assert_eq!(
+            first.map(|first| first.clock),
+            Some(mark.clock - places[38])
+        );
+    }
+
+    #[test]
+    fn a_story_begins_where_nothing_else_was_written_into_it() {
+        for keeps_deleted in [true, false] {
+            begins_where_it_was_filled(keeps_deleted);
+        }
+    }
+
+    fn begins_where_it_was_filled(keeps_deleted: bool) {
+        // Two lines written at once, between two other stories.
+        let opened = || {
+            let editing = EditingDoc::build(7, keeps_deleted);
+            let doc = &editing.doc;
+            let stories = doc.get_or_insert_map(STORIES);
+            let mut txn = doc.transact_mut();
+            let story = stories.insert(&mut txn, "body", TextPrelim::new(""));
+            stories.insert(&mut txn, "before", TextPrelim::new("x"));
+            let line = |txn: &mut _, at: u32, text: &str| {
+                story.insert(txn, at, text);
+                let end = at + u32::try_from(text.len()).unwrap();
+                story.insert_embed(txn, end, MapPrelim::default())
+            };
+            let marks = [line(&mut txn, 0, "ab"), line(&mut txn, 3, "cd")];
+            stories.insert(&mut txn, "behind", TextPrelim::new("y"));
+            drop(txn);
+            (editing, story, marks)
+        };
+        let clock = |mark: &MapRef| match AsRef::<Branch>::as_ref(mark).id() {
+            BranchID::Nested(id) => id.clock,
+            BranchID::Root(_) => unreachable!(),
+        };
+        let begins = |doc: &Doc, marks: &[(u32, &MapRef)]| {
+            let txn = doc.transact();
+            let first = UnitPositions::new(&txn).first_unit("body", &[2, 5], marks);
+            first.map(|first| first.clock)
+        };
+        let (editing, story, [first, last]) = opened();
+        let start = Some(clock(&first) - 2);
+        assert_eq!(begins(&editing.doc, &[(2, &first), (5, &last)]), start);
+        assert_eq!(begins(&editing.doc, &[(5, &last)]), start);
+        // A deletion between the two leaves the key of the first on the mark of the last.
+        story.remove_range(&mut editing.doc.transact_mut(), 0, 3);
+        assert_eq!(begins(&editing.doc, &[(2, &last)]), start);
+        // The last line is gone, and the first one's mark is the last.
+        let (editing, story, [first, _]) = opened();
+        story.remove_range(&mut editing.doc.transact_mut(), 3, 3);
+        assert_eq!(begins(&editing.doc, &[(5, &first)]), start);
+        // A line was added at the end, right after the fill or later.
+        for later in [true, false] {
+            let (editing, story, [first, last]) = opened();
+            let other = editing.doc.get_or_insert_map("other");
+            let added = {
+                let mut txn = editing.doc.transact_mut();
+                if later {
+                    other.insert(&mut txn, "a", 1);
+                }
+                story.insert(&mut txn, 6, "ef");
+                story.insert_embed(&mut txn, 8, MapPrelim::default())
+            };
+            assert_eq!(begins(&editing.doc, &[(5, &added)]), None);
+            assert_eq!(begins(&editing.doc, &[(5, &added), (2, &first)]), start);
+            story.remove_range(&mut editing.doc.transact_mut(), 2, 3);
+            assert_eq!(begins(&editing.doc, &[(2, &last), (5, &added)]), start);
+        }
+        // Two lines as wide as those of the fill, written in one go.
+        let (editing, story, [first, _]) = opened();
+        editing
+            .doc
+            .get_or_insert_map("other")
+            .insert(&mut editing.doc.transact_mut(), "a", 1);
+        let same = {
+            let mut txn = editing.doc.transact_mut();
+            story.insert(&mut txn, 6, "ef");
+            story.insert_embed(&mut txn, 8, MapPrelim::default());
+            story.insert(&mut txn, 9, "gh");
+            story.insert_embed(&mut txn, 11, MapPrelim::default())
+        };
+        assert_eq!(begins(&editing.doc, &[(5, &same), (2, &first)]), start);
+    }
+
+    #[test]
+    fn a_unit_stands_where_an_undo_brought_it_back() {
+        let editing = EditingDoc::build(7, true);
+        let doc = &editing.doc;
+        let edit = || doc.transact_mut_with(editing.client_id);
+        let stories = doc.get_or_insert_map(STORIES);
+        let story = stories.insert(&mut edit(), "body", TextPrelim::new("abc"));
+        let id = {
+            let txn = doc.transact();
+            let second = story.sticky_index(&txn, 1, Assoc::After).unwrap();
+            *second.id().unwrap()
+        };
+        let stands = || {
+            let txn = doc.transact();
+            let positions = UnitPositions::new(&txn);
+            [false, true].map(|undone| positions.stands("body", id, undone))
+        };
+        assert_eq!(stands(), [Some(1); 2]);
+        let mut undo = editing.undo_manager();
+        story.remove_range(&mut edit(), 1, 1);
+        assert_eq!(stands(), [None; 2]);
+        assert!(undo.undo());
+        story.insert(&mut edit(), 0, "x");
+        assert_eq!(stands(), [None, Some(2)]);
+    }
+
+    #[test]
     fn a_fill_is_known_by_more_marks_than_were_made_since() {
         let doc = EditingDoc::build(7, true).doc;
         let stories = doc.get_or_insert_map(STORIES);
@@ -1906,7 +2154,7 @@ mod tests {
         let (later, latest) = (line(0, "ab"), line(3, "cde"));
         let fill = |end: &MapRef, marks: &[(u32, &MapRef)], made| {
             let kept = marks.iter().map(|(at, mark)| (*at, "body", *mark));
-            story_fill(&txn, "body", (6, Some(end)), made, kept)
+            story_fill(&txn, "body", (6, Some(end)), made, kept, &HashSet::new())
                 .map(|fill| fill.map(|(first, _)| first))
         };
         let BranchID::Nested(mark) = AsRef::<Branch>::as_ref(&first).id() else {

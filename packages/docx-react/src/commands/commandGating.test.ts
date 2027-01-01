@@ -60,6 +60,9 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
   { type: 'cellTextDirection', direction: 'btLr' },
   { type: 'toggleNoWrap' },
   { type: 'rowHeight', height: 400, rule: 'exact' },
+  { type: 'rowCantSplit', cantSplit: true },
+  { type: 'distributeRows' },
+  { type: 'columnWidth', width: 1500 },
   { type: 'toggleHeaderRow' },
   { type: 'distributeColumns' },
   { type: 'autoFitContents' },
@@ -68,9 +71,11 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
 const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'cellVerticalAlign',
   'cellMargins',
-  'cellTextDirection',
   'toggleNoWrap',
   'rowHeight',
+  'rowCantSplit',
+  'distributeRows',
+  'columnWidth',
   'distributeColumns',
   'autoFitContents',
 ]);
@@ -79,6 +84,7 @@ const SUGGESTING_TABLE_ACTIONS = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',
@@ -199,6 +205,9 @@ describe('command gate', () => {
     const base = testEnvironment({ table });
     expect(codeOf('tableAction', base, 'selectTable')).toBeNull();
     expect(codeOf('tableAction', base, 'deleteRow')).toBeNull();
+    const fitting = testEnvironment({ table, tableActions: new Set(['autoFitContents']) });
+    expect(codeOf('tableAction', fitting, { type: 'autoFitContents' })).toBeNull();
+    expect(codeOf('tableAction', { ...fitting, mode: 'suggesting' }, { type: 'autoFitContents' })).toBe('suggesting-unsupported');
     const limited = testEnvironment({ table, tableActions: new Set(['selectTable', 'selectRow', 'selectColumn']) });
     expect(codeOf('tableAction', limited)).toBeNull();
     expect(codeOf('tableAction', limited, 'selectTable')).toBeNull();

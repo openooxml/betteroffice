@@ -637,6 +637,30 @@ export interface ChartRegion {
     movable: boolean;
     /** whether the anchor can be resized. A two-cell anchor writes both corners back, so it can. */
     resizable: boolean;
+    /**
+     * Where the chart lies among the frame's charts and pictures, the topmost highest; only in a
+     * frame with {@link DisplayList.pictures}.
+     */
+    order?: number;
+}
+/**
+ * An image on the sheet that an edit can name, placed like a {@link ChartRegion}.
+ *
+ * Hand-mirrored from crates/xlsx-render/src/display_list.rs — keep in sync.
+ */
+export interface PictureRegion {
+    id: string;
+    /** The alternative text, empty when there is none. */
+    label: string;
+    rect: Rect;
+    /** `rect` intersected with the pane band it paints in: the hit area. */
+    clip: Rect;
+    /** Whether an edit can move it. */
+    movable: boolean;
+    /** Whether an edit can resize it. */
+    resizable: boolean;
+    /** Where it lies among the frame's charts and pictures, the topmost highest. */
+    order?: number;
 }
 /** Former name of {@link ChartRegion}, when it carried the label alone. */
 export type ChartA11yAttrs = ChartRegion;
@@ -653,6 +677,8 @@ export interface DisplayList {
     grid?: GridMeta;
     hyperlinks?: HyperlinkRegion[];
     charts?: ChartRegion[];
+    /** The images on the sheet that an edit can name. */
+    pictures?: PictureRegion[];
     /** The cell budget omitted the bottom of this viewport. */
     truncated?: boolean;
     /** Visible cells whose conditional formats this frame left undecided; until a later frame of the same view decides them, each paints its result from before the last direct edit of one cell or recalculation, or no conditional format. */
@@ -1408,7 +1434,7 @@ export * from './workerSession';
 export { WorkbookPeerHydrationError } from './session/peerHydrationError';
 /** @experimental */
 export { WorkbookEditPeerFailedError } from './session/editPeer';
-export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, TextWrap, TextRun, ImageCmd, ImageCrop, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, } from './display-list/types';
+export type { Rect, TextAlign, FillRectCmd, PatternFillCmd, PatternType, LineCmd, GeometryPathCommand, PathStroke, PathCmd, TextCmd, TextWrap, TextRun, ImageCmd, ImageCrop, DrawCmd, DisplayList, GridMeta, HyperlinkRegion, ChartRegion, ChartA11yAttrs, PictureRegion, } from './display-list/types';
 export type { TrackOffsets, ViewportState, VisibleRange, VisibleCells } from './viewport/index';
 export { trackCount, totalExtent, visibleRange, visibleCells, clampScroll, uniformOffsets, } from './viewport/index';
 export type { CellAddr, Selection, CellRange, Direction, SelectionLimits, SelectionData, SelectionHidden, SelectionMerges, MoveOpts, KeyInput, SelectionAction, } from './selection/index';
@@ -4499,7 +4525,7 @@ export interface DataValidationRule {
     operator?: 'between' | 'notBetween' | 'equal' | 'notEqual' | 'greaterThan' | 'lessThan' | 'greaterThanOrEqual' | 'lessThanOrEqual';
     /** Typed list entries, at most 255 characters together; otherwise a list reads `formula1`. */
     values?: string[];
-    /** A bound, a list's range or a custom formula; relative references are read from the first cell. */
+    /** A bound, a list's range or a custom formula; relative references are read from the top left corner of its cells. */
     formula1?: string;
     /** The second bound of `between` and `notBetween`. */
     formula2?: string;
@@ -4576,6 +4602,8 @@ export interface CellEdit {
     input: string;
     isFormula: boolean;
     isArrayFormula?: boolean;
+    /** The cell's value is a picture placed in the cell; a picture floating over it does not count. */
+    isPicture?: boolean;
 }
 /**
  * Options for a direct cell or format write. `protectedSheets: 'allow'` writes locked cells,
@@ -4818,6 +4846,19 @@ export interface WorkbookHandle extends CollaborationReplica {
      * `@betteroffice/xlsx-native`.
      */
     renderPng(target: XlsxPngTarget, options?: XlsxPngOptions): Promise<Uint8Array>;
+    /** @internal */
+    exportPdf?(optionsJson: string): Promise<{
+        bytes: Uint8Array;
+        warnings: Array<{
+            page: number | null;
+            kind: 'image_undecodable' | 'font_substituted' | 'font_collection_index_ignored' | 'font_variation_ignored' | 'font_embedded_whole' | 'link_scheme_rejected' | 'destination_missing' | 'vertical_text_unsupported' | 'op_unsupported' | 'cell_comments_unsupported' | 'print_errors_unsupported' | 'other';
+            name: string | null;
+        }>;
+        pageSources: Array<{
+            sheet: number;
+            page: number;
+        }>;
+    }>;
     /**
      * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
      * @internal

@@ -7,6 +7,7 @@ import type {
   DocxWorkerCommandEngine,
 } from './residentCommandProtocol';
 import type { DocxCommandSelectionLayout } from './residentCommandSelection';
+import { positionSegments } from './residentPositionSegments';
 import type { DisplayPrimitive, GlyphRunPrimitive } from '../layout/render/displayList';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import { displayPrimitiveRect } from '../layout/render/displayListGeometry';
@@ -72,7 +73,7 @@ export function readEchoParagraph(
   if (engine.geometryReader.paragraphIdCount(story, paraId) !== 1) return undefined;
   const unit = engine.paragraphUnit(story, paraId);
   if (unit < 0) return undefined;
-  const units = engine.paragraphSegments(story, unit > 0 ? [unit - 1, unit] : [unit]);
+  const units = positionSegments(engine, story, unit > 0 ? [unit - 1, unit] : [unit]);
   const own = units.at(-1);
   if (!own || units.length !== (unit > 0 ? 2 : 1)) return undefined;
   if (unit > 0) {
@@ -114,7 +115,7 @@ function leadingBlockUnits(
 ): number | undefined {
   if (typeof engine.paragraphUnit !== 'function' || typeof engine.paragraphSegments !== 'function') return 0;
   const unit = engine.paragraphUnit(story, paraId);
-  const own = unit < 0 ? undefined : engine.paragraphSegments(story, [unit])[0];
+  const own = unit < 0 ? undefined : positionSegments(engine, story, [unit])[0];
   if (!own) return undefined;
   let lead = 0;
   for (const segment of own) {
@@ -135,6 +136,8 @@ export function projectCommandEchoContext(
   const snapshot = engine.residentCaretSnapshot();
   const caret = snapshot.caretRect;
   if (!caret || snapshot.frameEpoch !== layout.frame.frameEpoch) return undefined;
+  // The echo paints upright text only; a caret with a width lies across turned text.
+  if ((caret as { width?: number }).width) return undefined;
   const activePage = layout.frame.pages[caret.pageIndex];
   if (!activePage || activePage.pageId.toString() !== caret.pageId || activePage.page.unbuilt) return undefined;
   let length: number;

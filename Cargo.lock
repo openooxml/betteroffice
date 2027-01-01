@@ -98,6 +98,7 @@ dependencies = [
  "betteroffice-docx-edit",
  "betteroffice-docx-layout",
  "betteroffice-docx-parse",
+ "betteroffice-drawingml",
  "betteroffice-ooxml-fidelity",
  "betteroffice-ooxml-raster",
  "betteroffice-opc",
@@ -105,6 +106,7 @@ dependencies = [
  "betteroffice-pptx-edit",
  "betteroffice-pptx-parse",
  "betteroffice-xlsx",
+ "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
  "betteroffice-xlsx-render",
@@ -119,7 +121,7 @@ dependencies = [
 name = "betteroffice-base-latin"
 version = "0.8.1"
 dependencies = [
- "skrifa 0.44.0",
+ "skrifa 0.50.0",
 ]
 
 [[package]]
@@ -256,6 +258,7 @@ dependencies = [
  "png",
  "proptest",
  "serde",
+ "serde_json",
  "tiff",
  "weezl",
 ]
@@ -412,10 +415,11 @@ dependencies = [
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "i_overlay",
+ "read-fonts 0.47.0",
  "rustybuzz",
  "serde",
  "serde_json",
- "skrifa 0.45.0",
+ "skrifa 0.50.0",
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-script",
@@ -665,8 +669,8 @@ dependencies = [
  "betteroffice-vsdx-render",
  "image",
  "png",
- "rustybuzz",
  "serde_json",
+ "skrifa 0.50.0",
  "tiny-skia",
 ]
 
@@ -680,12 +684,13 @@ dependencies = [
  "betteroffice-vsdx-eval",
  "betteroffice-vsdx-parse",
  "betteroffice-vsdx-resolve",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "thiserror",
  "unicode-bidi",
  "unicode-properties",
+ "unicode-script",
 ]
 
 [[package]]
@@ -727,9 +732,11 @@ dependencies = [
 name = "betteroffice-xlsx"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-drawingml",
  "betteroffice-fonts",
  "betteroffice-ooxml-fidelity",
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-text",
  "betteroffice-opc",
  "betteroffice-xlsx-calc",
@@ -738,6 +745,7 @@ dependencies = [
  "betteroffice-xlsx-parse",
  "betteroffice-xlsx-raster",
  "betteroffice-xlsx-render",
+ "flate2",
  "png",
  "proptest",
  "serde",
@@ -783,12 +791,14 @@ dependencies = [
 name = "betteroffice-xlsx-ops"
 version = "0.8.1"
 dependencies = [
+ "base64 0.22.1",
  "betteroffice-xlsx-calc",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-parse",
  "quick-xml",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -808,15 +818,16 @@ dependencies = [
 name = "betteroffice-xlsx-raster"
 version = "0.8.1"
 dependencies = [
+ "betteroffice-ooxml-pdf",
  "betteroffice-ooxml-raster",
  "betteroffice-ooxml-text",
  "betteroffice-xlsx-model",
  "betteroffice-xlsx-render",
  "image",
  "libm",
- "rustybuzz",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "tiny-skia",
  "unicode-segmentation",
 ]
@@ -1878,13 +1889,16 @@ dependencies = [
 
 [[package]]
 name = "read-fonts"
-version = "0.42.1"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c69341f5f744623061a258e9d06a0213783a89ec23b6efb88a1c0c4ed285559"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
 dependencies = [
  "bytemuck",
+ "foldhash",
  "font-types",
  "once_cell",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -2171,12 +2185,15 @@ dependencies = [
 
 [[package]]
 name = "skrifa"
-version = "0.45.0"
+version = "0.50.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "59c8f89e824f1cff425e9452ae023727e6608266cc247ea1bd44c4d752b392b1"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
 dependencies = [
  "bytemuck",
- "read-fonts 0.42.1",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
 ]
 
 [[package]]
@@ -2217,6 +2234,12 @@ checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
  "lock_api",
 ]
+
+[[package]]
+name = "stable_deref_trait"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stacker"
@@ -2276,6 +2299,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "synstructure"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -2880,6 +2914,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
+name = "yoke"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "417ef3fcf6c300b7dbd25c85531a746931c02ad536f3cf4786ed1e88223340b3"
+dependencies = [
+ "stable_deref_trait",
+ "yoke-derive",
+ "zerofrom",
+]
+
+[[package]]
+name = "yoke-derive"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+ "synstructure",
+]
+
+[[package]]
 name = "yrs"
 version = "0.27.3"
 source = "git+https://github.com/openooxml/y-crdt.git?rev=98179f6230f7e887dbd574611cf9de2826caa1e3#98179f6230f7e887dbd574611cf9de2826caa1e3"
@@ -2914,6 +2971,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "zerofrom"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272"
+dependencies = [
+ "zerofrom-derive",
+]
+
+[[package]]
+name = "zerofrom-derive"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+ "synstructure",
 ]
 
 [[package]]

@@ -13,6 +13,7 @@ mod inventory;
 mod model;
 mod notes;
 mod package;
+mod regroup;
 mod relationships;
 mod slide_splice;
 mod table_style;
@@ -21,6 +22,7 @@ mod table_style;
 pub mod test_counters;
 mod theme;
 mod timing;
+mod transition;
 mod write;
 mod xml;
 
@@ -41,16 +43,22 @@ pub use package::{
     effective_color_map, master_for_layout, parse_pptx, parse_pptx_with_limits,
     parse_pptx_without_connectors, slide_theme, write_pptx,
 };
+pub use regroup::{GroupingLimits, GroupingReader};
 pub use relationships::{Relationship, TargetMode, relationship_types};
+pub use transition::{
+    SlideTransition, TransitionDirection, TransitionEffect, TransitionMotion,
+    TransitionOrientation, TransitionSpeed,
+};
 pub use write::{
-    BackgroundWrite, DeckWrite, InheritedTransform, NotesWrite, ParagraphWrite, PictureAdd,
-    RunWrite, ShapeAdd, ShapePatch, ShapeWrite, SlideWrite, TableRowSource, TableStructure,
-    TextTarget, TextWrite, is_supported_image_content_type, text_paragraph_xml,
-    write_pptx_with_edits,
+    BackgroundWrite, DeckWrite, GroupAdd, InheritedTransform, NotesWrite, ParagraphWrite,
+    PictureAdd, RunWrite, ShapeAdd, ShapePatch, ShapeWrite, SlideWrite, TableAdd, TableRowAdd,
+    TableRowSource, TableStructure, TextTarget, TextWrite, TransitionWrite,
+    is_supported_image_content_type, text_paragraph_xml, write_pptx_with_edits,
 };
 pub use xml::ParseLimits;
 
 #[doc(hidden)]
 pub use write::{
-    FileLines, Letters, LinkTextColor, paragraph_properties_template, write_pptx_with_edits_reusing,
+    FileLines, Letters, LinkTextColor, SLIDE_SIDE, paragraph_properties_template,
+    write_pptx_with_edits_reusing,
 };

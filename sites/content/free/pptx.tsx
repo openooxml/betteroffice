@@ -28,8 +28,7 @@ export const pieces: Piece[] = [
       <>
         <p>Run a scripted agent to change the star’s color. Compare the two versions on the slide, then accept or reject the change.</p>
         <p>
-          This editor has no tracked changes for PowerPoint files. A proposal stays on the page until you decide.
-          Only accepted edits go into the file.
+          A proposal stays on the page until you decide. Only accepted edits go into the file.
         </p>
       </>
     ),
@@ -48,13 +47,12 @@ export const pieces: Piece[] = [
       <>
         <p>
           Both editors open the farm delivery deck and connect inside this page. Other people can see which slide
-          you’re on and which shape you selected. They can’t see your text cursor.
+          you’re on and which shape you selected.
         </p>
         <p>
           You provide the connection and sign-in. The repository includes two relays,{" "}
           <a href={`${REPO}/tree/main/apps/relay`}>apps/relay</a> and{" "}
           <a href={`${REPO}/tree/main/examples/node-relay`}>examples/node-relay</a>.
-          During collaboration the editor refuses to insert or delete table rows and columns.
         </p>
       </>
     ),
@@ -67,8 +65,7 @@ export const pieces: Piece[] = [
     title: "Slide comments",
     text: (
       <p>
-        The React editor has no comment controls. This JavaScript example adds a comment to slide 3,
-        replies to it and reads the thread back from the deck.
+        This JavaScript example adds a comment to slide 3, replies to it and reads the thread back from the deck.
       </p>
     ),
     docs: { href: `${DOCS}/docs/javascript#pptx-structured-export`, label: "Read slide content with comments" },

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use yrs::{Map, Transact};
 
 use crate::{
-    DeckSession, EditCtx, ShapeRect, ShapeSnapshot, TableInsertPosition, TextStyle,
+    DeckSession, EditCtx, ShapeRect, ShapeSnapshot, SlideSize, TableInsertPosition, TextStyle,
     UndoCaptureMode, UpdateOrigin,
 };
 
@@ -850,5 +850,137 @@ fn a_turn_beside_an_undo_stays() {
         let shape = room.shape_of(&room.people[0]);
         assert_eq!(shape.rotation_deg, 30.0, "person {turned} turned it");
         room.all_hold(&shape, "the turn stays");
+    }
+}
+
+const WIDE: SlideSize = SlideSize {
+    width: 9_144_000,
+    height: 5_143_500,
+};
+const TALL: SlideSize = SlideSize {
+    width: 6_858_000,
+    height: 9_906_000,
+};
+
+/// Both people, somebody who joins from the relay and the saved files have slides of one size.
+fn size_everybody_has(room: &Room, label: &str) -> SlideSize {
+    let size = room.people[0].slide_size().unwrap();
+    for person in [&room.people[0], &room.people[1], &room.joined(13)] {
+        assert_eq!(person.slide_size().unwrap(), size, "{label}");
+        let snapshot = person.snapshot().unwrap();
+        assert_eq!(snapshot.width_emu, size.width, "{label}");
+        assert_eq!(snapshot.height_emu, size.height, "{label}");
+        let saved = DeckSession::open(&person.save().unwrap(), 14).unwrap();
+        assert_eq!(saved.slide_size().unwrap(), size, "{label}: saved");
+    }
+    size
+}
+
+#[test]
+fn undoing_a_slide_size_that_won_leaves_everybody_with_a_size() {
+    for [first, second] in [[WIDE, TALL], [TALL, WIDE]] {
+        for order in [[0, 1], [1, 0]] {
+            let mut room = Room::new();
+            for (person, size) in [first, second].into_iter().enumerate() {
+                room.people[person].set_slide_size(&ctx(), size).unwrap();
+            }
+            room.meet();
+            assert_eq!(size_everybody_has(&room, "at once"), second);
+            for person in order {
+                for step in ["undo", "redo", "undo"] {
+                    if step == "undo" {
+                        room.people[person].undo();
+                    } else {
+                        room.people[person].redo();
+                    }
+                    room.meet();
+                    size_everybody_has(&room, &format!("{step} by {person}"));
+                }
+            }
+            room.people[0].set_slide_size(&ctx(), first).unwrap();
+            room.meet();
+            assert_eq!(size_everybody_has(&room, "set again"), first);
+        }
+    }
+}
+
+#[test]
+fn redoing_a_slide_size_against_another_one_leaves_everybody_with_a_size() {
+    for redoes in [0, 1] {
+        let mut room = Room::new();
+        room.people[redoes].set_slide_size(&ctx(), WIDE).unwrap();
+        room.meet();
+        room.people[redoes].undo();
+        room.people[1 - redoes]
+            .set_slide_size(&ctx(), TALL)
+            .unwrap();
+        room.meet();
+        size_everybody_has(&room, "undone against another");
+        for step in 0..3 {
+            if step == 1 {
+                room.people[redoes].undo();
+            } else {
+                room.people[redoes].redo();
+            }
+            room.meet();
+            size_everybody_has(&room, "after a step");
+        }
+    }
+}
+
+#[test]
+fn undoing_a_slide_size_that_won_does_not_count_as_a_step() {
+    let mut room = Room::new();
+    room.people[0].set_slide_size(&ctx(), WIDE).unwrap();
+    room.people[1].set_slide_size(&ctx(), TALL).unwrap();
+    room.meet();
+    assert!(!room.people[1].undo());
+    assert_eq!(room.people[1].slide_size().unwrap(), TALL);
+}
+
+#[test]
+fn a_step_that_undoes_a_slide_size_and_a_place_that_won_leaves_both() {
+    let mut room = Room::new();
+    room.people[0].set_slide_size(&ctx(), WIDE).unwrap();
+    CHANGES[0].1(&room, 0, 700_000);
+    room.people[1].set_undo_capture_mode(UndoCaptureMode::Manual);
+    room.people[1].set_slide_size(&ctx(), TALL).unwrap();
+    CHANGES[0].1(&room, 1, 900_000);
+    room.meet();
+    assert!(!room.people[1].undo());
+    assert_eq!(room.sent[1].borrow().len(), 1);
+    room.meet();
+    assert_eq!(size_everybody_has(&room, "one step"), TALL);
+    let shape = room.shape_of(&room.people[1]);
+    assert_eq!((shape.x, shape.y), (900_000, 900_000));
+    room.all_hold(&shape, "one step");
+}
+
+#[test]
+fn a_deck_that_lost_its_slide_size_has_that_of_its_file() {
+    let file = DeckSession::open(DECK, 1).unwrap().slide_size().unwrap();
+    let both = ["widthEmu", "heightEmu"];
+    for lost in [&both[..1], &both[1..], &both[..]] {
+        let broken = DeckSession::open(DECK, 1).unwrap();
+        let seed = broken.encode_state_as_update_v1();
+        let reader = DeckSession::open_from_update_with_source(&seed, DECK, 2).unwrap();
+        broken.set_slide_size(&ctx(), WIDE).unwrap();
+        {
+            let meta = crate::deck::required_map(&broken.doc.transact(), crate::META).unwrap();
+            let mut txn = broken.doc.transact_mut();
+            for key in lost {
+                meta.remove(&mut txn, key);
+            }
+        }
+        let state = broken.encode_state_as_update_v1();
+        reader.apply_update_v1(&state).unwrap();
+        let opened = DeckSession::open_from_update_with_source(&state, DECK, 3).unwrap();
+        for deck in [&broken, &reader, &opened] {
+            assert_eq!(deck.slide_size().unwrap(), file, "{lost:?}");
+            assert_eq!(deck.snapshot().unwrap().width_emu, file.width);
+            deck.save().unwrap();
+            deck.set_slide_size(&ctx(), TALL).unwrap();
+            assert_eq!(deck.slide_size().unwrap(), TALL, "{lost:?}");
+        }
     }
 }

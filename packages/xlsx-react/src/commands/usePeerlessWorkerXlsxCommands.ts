@@ -489,7 +489,8 @@ export function createPeerlessWorkerXlsxCommandBinding(
         return fail(error.code);
       }
       if (error instanceof XlsxCommandAdmissionError) {
-        return error.code === 'host-refused' ? { ok: false, failure: { code: error.code, message: error.message } } : fail(error.code);
+        return error.code === 'host-refused' || error.code === 'edit-unsupported'
+          ? { ok: false, failure: { code: error.code, message: error.message } } : fail(error.code);
       }
       if (id === 'save') {
         if (current.coordinator.error) return fail('command-failed');

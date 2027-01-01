@@ -15,6 +15,7 @@ use crate::batch::{
     ByteBudget, DocumentVersion, EditFailure, EditFailureCode, EditRefusal, EditTarget,
     MAX_REQUEST_BYTES, SlideTarget, failure, quoted, refusal, request_limit,
 };
+use crate::deck::source_slide;
 use crate::inherit::{SlideContext, layout_transform};
 use crate::paragraph::{
     ListCounters, OwnParagraphs, ParagraphCascade, SlideParents, effective_list, field_spans,
@@ -24,7 +25,8 @@ use crate::search::Needle;
 use crate::story::selects_paragraph;
 use crate::{
     DeckSession, DeckSnapshot, EditResult, ShapeKind, ShapeSnapshot, SlideDateText,
-    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideSnapshot, StorySnapshot,
+    SlideHeaderFooter, SlideHeaderFooterText, SlideLayoutSnapshot, SlideSize, SlideSnapshot,
+    SlideTransition, StorySnapshot,
 };
 
 /// Deepest shape nesting a target may address.
@@ -234,6 +236,7 @@ pub(crate) struct ParagraphView {
     pub start: u32,
     pub end: u32,
     pub alignment: Option<String>,
+    pub bullet_json: Option<String>,
     pub line_breaks: Vec<u32>,
     pub fields: Vec<TextField>,
     pub editable: bool,
@@ -279,6 +282,7 @@ impl<'a> StoryView<'a> {
                 start,
                 end,
                 alignment: paragraph.alignment.clone(),
+                bullet_json: paragraph.bullet_json.clone(),
                 line_breaks,
                 fields,
                 editable,
@@ -717,6 +721,27 @@ pub(crate) struct Deck<'a> {
 impl<'a> Deck<'a> {
     pub fn new(snapshot: &'a DeckSnapshot, package: &'a PptxPackage) -> Self {
         Self { snapshot, package }
+    }
+
+    pub fn slide_size(&self) -> SlideSize {
+        SlideSize {
+            width: self.snapshot.width_emu,
+            height: self.snapshot.height_emu,
+        }
+    }
+
+    pub fn package(&self) -> &'a PptxPackage {
+        self.package
+    }
+
+    /// Whether the slide's source part has exactly this transition.
+    pub fn declares_transition(
+        &self,
+        slide: &SlideSnapshot,
+        transition: Option<&SlideTransition>,
+    ) -> bool {
+        let source = source_slide(self.package, slide.source_part_path.as_deref());
+        source.and_then(|source| source.transition.as_deref()) == transition
     }
 
     pub fn inherited_strikes(&self, view: &StoryView<'_>) -> Vec<bool> {

@@ -195,6 +195,7 @@
     "backgroundChanged": "Sfondo modificato",
     "slideHidden": "Diapositiva nascosta",
     "slideShown": "Diapositiva mostrata",
+    "transitionChanged": "Transizione modificata",
     "rowInserted": "Riga inserita",
     "rowDeleted": "Riga eliminata",
     "columnInserted": "Colonna inserita",

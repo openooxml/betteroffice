@@ -13,8 +13,8 @@ use crate::structured::{PptxExportOptions, export_outcome_json};
 use crate::{
     CaretAnchor, CommentFlavor, DeckSession, DeckSnapshot, EditCtx, EditRequest, FindRequest,
     LineDraft, MAX_REQUEST_BYTES, PictureDraft, PresetShapeDraft, ReadRequest, ShapeDraft,
-    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TextReceipt, TextStyle, TextStylePatch,
-    TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
+    ShapeReceipt, ShapeRect, ShapeStroke, SlideReceipt, TableDraft, TextReceipt, TextStyle,
+    TextStylePatch, TransformReceipt, UpdateEvent, UpdateOrigin, outcome_json, oversized_request,
 };
 
 pub fn parse_pptx_json(data: &[u8]) -> Result<String, EngineError> {
@@ -237,6 +237,16 @@ struct FormatTextArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetParagraphBulletArgs {
+    story_id: String,
+    start: u32,
+    end: u32,
+    #[serde(default)]
+    bullet: Option<pptx_parse::Bullet>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetParagraphAlignmentArgs {
     story_id: String,
     start: u32,
@@ -336,6 +346,14 @@ struct SetSlideHiddenArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetSlideTransitionArgs {
+    slide_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::batch::nullable")]
+    transition: Option<crate::SlideTransition>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetSlideLayoutArgs {
     slide_id: String,
     layout_part_path: String,
@@ -376,6 +394,20 @@ struct AddShapeArgs {
 struct AddLineArgs {
     slide_id: String,
     draft: LineDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddTableArgs {
+    slide_id: String,
+    draft: TableDraft,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GroupShapesArgs {
+    slide_id: String,
+    shape_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -978,6 +1010,21 @@ impl Document {
         )
     }
 
+    pub fn set_paragraph_bullet_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetParagraphBulletArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_paragraph_bullet(
+                    &local_context(),
+                    &args.story_id,
+                    args.start,
+                    args.end,
+                    args.bullet.as_ref(),
+                )
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn set_paragraph_alignment_json(&self, args: &str) -> Result<String, EngineError> {
         let args: SetParagraphAlignmentArgs = parse_args(args)?;
         json(
@@ -1059,6 +1106,15 @@ impl Document {
         json(
             self.session
                 .set_comment_flavor(&local_context(), args.flavor)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn set_slide_size_json(&self, args: &str) -> Result<String, EngineError> {
+        let size: crate::SlideSize = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_size(&local_context(), size)
                 .map_err(message_error)?,
         )
     }
@@ -1219,6 +1275,15 @@ impl Document {
         )
     }
 
+    pub fn set_slide_transition_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: SetSlideTransitionArgs = parse_args(args)?;
+        json(
+            self.session
+                .set_slide_transition(&local_context(), &args.slide_ids, args.transition.as_ref())
+                .map_err(message_error)?,
+        )
+    }
+
     pub fn move_slide_json(&self, args: &str) -> Result<String, EngineError> {
         let args: MoveSlideArgs = parse_args(args)?;
         json(
@@ -1269,6 +1334,33 @@ impl Document {
         json(
             self.session
                 .add_picture(&local_context(), &args.slide_id, &draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn add_table_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: AddTableArgs = parse_args(args)?;
+        json(
+            self.session
+                .add_table(&local_context(), &args.slide_id, &args.draft)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn group_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: GroupShapesArgs = parse_args(args)?;
+        json(
+            self.session
+                .group_shapes(&local_context(), &args.slide_id, &args.shape_ids)
+                .map_err(message_error)?,
+        )
+    }
+
+    pub fn ungroup_shapes_json(&self, args: &str) -> Result<String, EngineError> {
+        let args: ShapeArgs = parse_args(args)?;
+        json(
+            self.session
+                .ungroup_shapes(&local_context(), &args.slide_id, &args.shape_id)
                 .map_err(message_error)?,
         )
     }
