@@ -383,6 +383,29 @@ fn caret_run_formatting<T: ReadTxn>(
 }
 
 impl EditingDoc {
+    /// The paragraphs of `selector` for a change: those that no content control locks, and a
+    /// refusal when it locks them all.
+    fn paragraphs_to_change<T: ReadTxn>(
+        &self,
+        txn: &T,
+        selector: &ParaSelector,
+    ) -> OpResult<Vec<TargetPara>> {
+        let mut targets = resolve_selector(txn, selector)?;
+        let stories: BTreeSet<&str> = targets.iter().map(|target| &*target.story_id).collect();
+        let locked: BTreeSet<String> = stories
+            .into_iter()
+            .filter(|story| self.refuse_locked(txn, story).is_err())
+            .map(str::to_owned)
+            .collect();
+        if !locked.is_empty() {
+            targets.retain(|target| !locked.contains(&*target.story_id));
+            if targets.is_empty() {
+                return Err(OpError::LockedSdt);
+            }
+        }
+        Ok(targets)
+    }
+
     /// Splits a paragraph by inserting exactly ONE pilcrow at `at`.
     ///
     /// The new pilcrow terminates the FIRST half, carrying the source
@@ -411,6 +434,7 @@ impl EditingDoc {
         at: Position,
         next_style: Option<&ResolvedStyleProjection>,
     ) -> OpResult<SplitReceipt> {
+        self.refuse_content_write(&at.story)?;
         let mut txn = self.transact_for(ctx);
         self.split_paragraph_in_transaction(ctx, &mut txn, at, next_style, None)
     }
@@ -451,12 +475,14 @@ impl EditingDoc {
         let (first_para_id, mut props) = capture_pilcrow(&orig_map, txn);
         self.mark_provenance_key(txn, &first_para_id);
         self.mark_provenance_key(txn, &second_para_id);
-        // A mark kept before a pending block carries that block's revision; the new mark does not.
+        // A mark kept before a pending block carries that block's revision; the new mark does not,
+        // and a suggested one carries no change but its own. What it does not take, the mark keeps.
         let block_revisions = snapshot_range(&story, txn, orig_index + 1, orig_index + 2)
             .first()
             .and_then(|chunk| chunk.block_revisions(txn))
             .unwrap_or_default();
         props.retain(|(key, value)| match key.as_str() {
+            PPR_INS | PPR_DEL if ctx.is_suggesting() => false,
             PPR_INS => block_revisions[0].as_ref() != Some(value),
             PPR_DEL => block_revisions[1].as_ref() != Some(value),
             _ => true,
@@ -573,6 +599,7 @@ impl EditingDoc {
             }
         };
         let boundary = &targets[boundary_index];
+        self.refuse_locked(&txn, &boundary.story_id)?;
         let survivor = &targets[boundary_index + 1];
         let story = boundary.story.clone();
         let pilcrow_index = boundary.bounds.pilcrow;
@@ -769,7 +796,7 @@ impl EditingDoc {
             }
         }
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         let mut snapshots = HashMap::new();
         if restyle.is_some() || ctx.is_suggesting() {
             let mut ranges: HashMap<&str, (&TextRef, Vec<(u32, u32)>)> = HashMap::new();
@@ -881,7 +908,7 @@ impl EditingDoc {
         stop: &TabStop,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
@@ -906,7 +933,7 @@ impl EditingDoc {
         pos: f64,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let previous = paragraph_formatting(&target.map, &txn);
             let mut stops = read_tab_stops(&target.map, &txn);
@@ -984,7 +1011,7 @@ impl EditingDoc {
     ) -> OpResult<Receipt> {
         let step = step.unwrap_or(INDENT_STEP_TWIPS);
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let current = number_prop(&target.map, &txn, INDENT_LEFT).unwrap_or(0.0);
             target
@@ -1007,7 +1034,7 @@ impl EditingDoc {
     ) -> OpResult<Receipt> {
         let step = step.unwrap_or(INDENT_STEP_TWIPS);
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             let current = number_prop(&target.map, &txn, INDENT_LEFT).unwrap_or(0.0);
             let next = (current - step).max(0.0);
@@ -1035,7 +1062,7 @@ impl EditingDoc {
         formatting: Option<&BTreeMap<String, Any>>,
     ) -> OpResult<Receipt> {
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             match formatting {
                 Some(map) if !map.is_empty() => {
@@ -1078,7 +1105,7 @@ impl EditingDoc {
             }
         }
         let mut txn = self.transact_for(ctx);
-        let targets = resolve_selector(&txn, selector)?;
+        let targets = self.paragraphs_to_change(&txn, selector)?;
         for target in &targets {
             target
                 .map

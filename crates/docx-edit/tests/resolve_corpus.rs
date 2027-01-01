@@ -959,6 +959,80 @@ fn splitting_a_retained_mark_leaves_the_block_revision_on_that_mark() {
 }
 
 #[test]
+fn a_suggested_split_leaves_the_change_of_the_mark_on_that_mark() {
+    let marks = |doc: &EditingDoc| -> Vec<Vec<String>> {
+        let read = |paragraph: &docx_edit::ParagraphSnapshot, key: &str| {
+            let change = paragraph.properties.get(key)?;
+            let Any::Map(change) = change else {
+                return None;
+            };
+            let Some(Any::String(author)) = change.get("author") else {
+                return None;
+            };
+            Some(format!("{key} {author}"))
+        };
+        let paragraphs = doc.paragraphs("body").unwrap();
+        let keys = ["pPrIns", "pPrDel"];
+        let marks = |line| keys.iter().filter_map(|key| read(line, key)).collect();
+        paragraphs.iter().map(marks).collect()
+    };
+    for (key, own) in [("pPrIns", "pPrIns Bob"), ("pPrDel", "pPrDel Bob")] {
+        for author in ["Cy", "Bob"] {
+            for last in [false, true] {
+                for at in [0, 2, 4] {
+                    let ends = |line: Vec<Vec<String>>| {
+                        let mut line = line;
+                        if !last {
+                            assert_eq!(line.pop(), Some(Vec::new()));
+                        }
+                        line
+                    };
+                    let opened = || {
+                        let doc = EditingDoc::new(339);
+                        doc.create_story("body", "Four", "Normal", "left").unwrap();
+                        if !last {
+                            let at = Position::new("body", 4);
+                            doc.split_paragraph(&local(), at, None).unwrap();
+                        }
+                        let first = doc.paragraphs("body").unwrap()[0].para_id.clone();
+                        let change =
+                            r#"{"revisionId":"7:7","author":"Bob","date":"2026-01-01T00:00:00Z"}"#;
+                        doc.set_paragraph_attr(&first, key, Any::from_json(change).unwrap())
+                            .unwrap();
+                        let split = doc
+                            .split_paragraph(&suggesting(author), Position::new("body", at), None)
+                            .unwrap();
+                        (doc, first, split.revision_ids[0].clone())
+                    };
+                    let one = vec![vec![own.to_owned()]];
+                    let (doc, first, revision) = opened();
+                    let new = format!("pPrIns {author}");
+                    assert_eq!(ends(marks(&doc)), [vec![new], vec![own.to_owned()]]);
+                    doc.merge_paragraphs(&suggesting(author), &first, MergeDirection::Forward)
+                        .unwrap();
+                    assert_eq!(ends(marks(&doc)), one, "taken back at {at}");
+                    if revision == "7:7" {
+                        continue;
+                    }
+                    let (doc, _, revision) = opened();
+                    let target = ChangeTarget::Revision(revision);
+                    doc.reject_change(&local(), &target).unwrap();
+                    assert_eq!(ends(marks(&doc)), one, "rejected at {at}");
+                    let (doc, _, revision) = opened();
+                    let target = ChangeTarget::Revision(revision);
+                    doc.accept_change(&local(), &target).unwrap();
+                    assert_eq!(
+                        ends(marks(&doc)),
+                        [vec![], vec![own.to_owned()]],
+                        "accepted at {at}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn splitting_a_retained_mark_keeps_distinct_row_revisions_on_that_mark() {
     for accept in [false, true] {
         for suggest in [false, true] {

@@ -82,7 +82,8 @@ export function withSessionRevisionIds<T>(tree: object, write: () => T): T {
     } else if (typeof record.type === 'string' && ANNOTATIONS.has(record.type)) {
       note(record.id, !COMMENT_MARKERS.has(record.type));
     }
-    for (const child of Object.keys(record)) visit(record[child], record, child);
+    // The opened parts that a save looks something up in take no id: they are not written.
+    for (const child of Object.keys(record)) if (child !== 'openedFields') visit(record[child], record, child);
   };
   visit(tree, {}, '');
   if (sites.length === 0) return write();

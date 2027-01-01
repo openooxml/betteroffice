@@ -128,6 +128,53 @@ impl ImageCrop {
     }
 }
 
+/// a picture mirrored, then turned clockwise by `rotation_deg`, about the middle of its rect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageTurn {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation_deg: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_h: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_v: bool,
+}
+
+impl ImageTurn {
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `[a, b, c, d]` of `x' = a x + c y`, `y' = b x + d y`, exact for quarter turns.
+    pub fn matrix(&self) -> [f32; 4] {
+        let degrees = self.rotation_deg.rem_euclid(360.0);
+        let (sin, cos) = if degrees == 90.0 {
+            (1.0, 0.0)
+        } else if degrees == 180.0 {
+            (0.0, -1.0)
+        } else if degrees == 270.0 {
+            (-1.0, 0.0)
+        } else {
+            degrees.to_radians().sin_cos()
+        };
+        let side = |flip| if flip { -1.0 } else { 1.0 };
+        let (x, y) = (side(self.flip_h), side(self.flip_v));
+        [cos * x, sin * x, -sin * y, cos * y]
+    }
+
+    /// The upright box around a picture of `rect` once it is turned.
+    pub fn bounds(&self, rect: Rect) -> Rect {
+        let [a, b, c, d] = self.matrix().map(f32::abs);
+        let (w, h) = (a * rect.w + c * rect.h, b * rect.w + d * rect.h);
+        Rect {
+            x: rect.x + (rect.w - w) / 2.0,
+            y: rect.y + (rect.h - h) / 2.0,
+            w,
+            h,
+        }
+    }
+}
+
 /// a single primitive. `op` tags the variant with a stable string discriminant;
 /// style fields skip-serialize at their defaults for backward compatibility.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -233,7 +280,8 @@ pub enum DrawCmd {
         runs: Vec<TextRun>,
     },
     /// a picture: the image part `asset_id` names, its `crop` discarded and the
-    /// rest stretched over the rect. The host supplies the encoded bytes.
+    /// rest stretched over the rect, then turned. The host supplies the encoded
+    /// bytes.
     Image {
         x: f32,
         y: f32,
@@ -242,6 +290,8 @@ pub enum DrawCmd {
         asset_id: Arc<str>,
         #[serde(default, skip_serializing_if = "ImageCrop::is_whole")]
         crop: ImageCrop,
+        #[serde(default, skip_serializing_if = "ImageTurn::is_none")]
+        turn: ImageTurn,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clip: Option<Rect>,
     },
@@ -335,6 +385,30 @@ pub struct ChartRegion {
     /// whether the anchor can be resized. A two-cell anchor writes both
     /// corners back, so it can; a one-cell extent never is.
     pub resizable: bool,
+    /// Where the chart lies among the frame's charts and pictures, the topmost
+    /// highest; only in a frame with [`PictureRegion`]s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+}
+
+/// An image on the sheet that an edit can name, placed like a [`ChartRegion`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureRegion {
+    pub id: String,
+    /// The alternative text, empty when there is none.
+    pub label: String,
+    pub rect: Rect,
+    /// `rect` intersected with the pane band it paints in: the hit area.
+    pub clip: Rect,
+    pub movable: bool,
+    pub resizable: bool,
+    /// The corners of a turned picture in order around it, where they are not those of `rect`, which
+    /// then lies around them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<[[f32; 2]; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
 }
 
 /// former name of [`ChartRegion`], when it carried the label alone.
@@ -352,6 +426,8 @@ pub struct DisplayList {
     pub hyperlinks: Vec<HyperlinkRegion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub charts: Vec<ChartRegion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<PictureRegion>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub truncated: bool,
 }
@@ -512,6 +588,7 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 h,
                 asset_id,
                 crop,
+                turn,
                 clip,
             } => DrawCmd::Image {
                 x: x * factor,
@@ -520,6 +597,7 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 h: h * factor,
                 asset_id,
                 crop,
+                turn,
                 clip: clip.map(|clip| scale_rect(clip, factor)),
             },
         })
@@ -568,6 +646,19 @@ pub fn scaled(dl: DisplayList, factor: f32) -> DisplayList {
                 clip: scale_rect(chart.clip, factor),
                 movable: chart.movable,
                 resizable: chart.resizable,
+                order: chart.order,
+            })
+            .collect(),
+        pictures: dl
+            .pictures
+            .into_iter()
+            .map(|picture| PictureRegion {
+                rect: scale_rect(picture.rect, factor),
+                clip: scale_rect(picture.clip, factor),
+                corners: picture
+                    .corners
+                    .map(|corners| corners.map(|corner| corner.map(|at| at * factor))),
+                ..picture
             })
             .collect(),
     }
@@ -728,6 +819,10 @@ mod tests {
                         left: 0.25,
                         ..ImageCrop::default()
                     },
+                    turn: ImageTurn {
+                        rotation_deg: 30.0,
+                        ..ImageTurn::default()
+                    },
                     clip: Some(Rect {
                         x: 5.0,
                         y: 6.0,
@@ -771,8 +866,40 @@ mod tests {
                 },
                 movable: true,
                 resizable: true,
+                order: None,
             }],
+            pictures: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_image_without_a_turn_says_nothing_of_one() {
+        let image = |turn| DrawCmd::Image {
+            x: 1.0,
+            y: 2.0,
+            w: 3.0,
+            h: 4.0,
+            asset_id: "a".into(),
+            crop: ImageCrop::default(),
+            turn,
+            clip: None,
+        };
+        let plain = serde_json::to_string(&image(ImageTurn::default())).unwrap();
+        assert_eq!(
+            plain,
+            r#"{"op":"image","x":1.0,"y":2.0,"w":3.0,"h":4.0,"assetId":"a"}"#
+        );
+        let turned = image(ImageTurn {
+            rotation_deg: 90.0,
+            flip_h: true,
+            flip_v: false,
+        });
+        let json = serde_json::to_string(&turned).unwrap();
+        assert!(
+            json.contains(r#""turn":{"rotationDeg":90.0,"flipH":true}"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<DrawCmd>(&json).unwrap(), turned);
     }
 
     #[test]
@@ -850,9 +977,15 @@ mod tests {
         }
         match &dl.commands[4] {
             DrawCmd::Image {
-                x, w, crop, clip, ..
+                x,
+                w,
+                crop,
+                turn,
+                clip,
+                ..
             } => {
                 assert_eq!((*x, *w, crop.left), (10.0, 14.0, 0.25));
+                assert_eq!(turn.rotation_deg, 30.0);
                 assert_eq!(clip.map(|clip| clip.w), Some(6.0));
             }
             _ => panic!("expected image"),

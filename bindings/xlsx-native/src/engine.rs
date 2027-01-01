@@ -396,6 +396,19 @@ pub struct PdfExportReport {
     pub page_sources: Vec<PdfPageReport>,
 }
 
+/// A PNG and the pictures it leaves out.
+#[napi(object)]
+pub struct PngTargetReport {
+    pub png: Uint8Array,
+    pub pictures: Vec<PngPictureReport>,
+}
+
+#[napi(object)]
+pub struct PngPictureReport {
+    pub id: String,
+    pub reason: String,
+}
+
 /// A face one PNG export paints with.
 #[napi(object)]
 pub struct PngFontFace {
@@ -729,6 +742,47 @@ impl XlsxDocument {
     }
 
     #[napi(catch_unwind)]
+    pub fn pictures_json(&self, env: Env, sheet: u32) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document(env)?
+            .pictures_json(sheet)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn add_picture_json(&self, env: Env, args: String, bytes: Uint8Array) -> Result<String> {
+        let bytes = bytes.to_vec();
+        let _call = EngineCall::new(env);
+        self.document_mut(env)?
+            .add_picture_json(&args, &bytes)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn move_picture_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document_mut(env)?
+            .move_picture_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn resize_picture_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document_mut(env)?
+            .resize_picture_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
+    pub fn remove_picture_json(&self, env: Env, args: String) -> Result<String> {
+        let _call = EngineCall::new(env);
+        self.document_mut(env)?
+            .remove_picture_json(&args)
+            .map_err(|error| map_error(env, error))
+    }
+
+    #[napi(catch_unwind)]
     pub fn move_chart_json(&self, env: Env, args: String) -> Result<String> {
         let _call = EngineCall::new(env);
         self.document_mut(env)?
@@ -788,6 +842,19 @@ impl XlsxDocument {
         options_json: String,
         fonts: Option<Vec<PngFontFace>>,
     ) -> Result<Uint8Array> {
+        self.render_png_target_report(env, target_json, options_json, fonts)
+            .map(|report| report.png)
+    }
+
+    /// `renderPngTarget`, with the pictures it leaves out.
+    #[napi(catch_unwind)]
+    pub fn render_png_target_report(
+        &self,
+        env: Env,
+        target_json: String,
+        options_json: String,
+        fonts: Option<Vec<PngFontFace>>,
+    ) -> Result<PngTargetReport> {
         let _call = EngineCall::new(env);
         let decoded = fonts.as_deref().map(decode_png_faces);
         let faces: Option<Vec<_>> = fonts
@@ -806,9 +873,21 @@ impl XlsxDocument {
                     .collect()
             });
         self.document(env)?
-            .render_png_target_with_faces(&target_json, &options_json, faces.as_deref())
+            .render_png_target_report(&target_json, &options_json, faces.as_deref())
             .map_err(|error| map_error(env, error))
-            .and_then(|bytes| byte_result(env, bytes))
+            .and_then(|rendered| {
+                Ok(PngTargetReport {
+                    png: byte_result(env, rendered.bytes)?,
+                    pictures: rendered
+                        .skipped_pictures
+                        .into_iter()
+                        .map(|(id, reason)| PngPictureReport {
+                            id,
+                            reason: reason.to_owned(),
+                        })
+                        .collect(),
+                })
+            })
     }
 
     #[napi(catch_unwind)]

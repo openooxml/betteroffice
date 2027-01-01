@@ -3,7 +3,7 @@ import { createPeerlessShellController, DocxEditorNotReadyError, LEGACY_SYNC_API
 import { createPeerlessViewStore, type PeerlessViewSnapshot } from './viewStore';
 import type { PeerlessEditSessionBinding } from '../hooks/usePeerlessEditSession';
 import { PLAIN_CONTEXT } from '../../../commands/testing';
-import type { DocxCommandResult } from '../../../commands/types';
+import type { DocxCommandResult, DocxTableAction } from '../../../commands/types';
 import { admitIntent, createInputAdmission } from './inputAdmission';
 import type { DocxWorkerEditSession } from '@betteroffice/docx/worker';
 import type { PeerlessEchoIntent, PeerlessEchoPainter } from './echoPainter';
@@ -114,6 +114,38 @@ test('shell snapshots retain paint-only frames while full subscribers see every 
   refresh.mockRestore();
 });
 
+test('the caret a click shows before its answer reaches the page and leaves the shell and its commands alone', () => {
+  const { controller, present } = shellFixture();
+  const shell = controller.getShellSnapshot();
+  const shellListener = mock(() => {});
+  const removeShell = controller.subscribeShell(shellListener);
+  const refresh = spyOn(controller.commands, 'refresh');
+  const caret = { source: 'click' as const, throughSeq: 1, pageIndex: 0, rect: { x: 1, y: 2, width: 1, height: 12 } };
+  for (const provisionalCaret of [caret, { ...caret, throughSeq: 2 }, null]) {
+    present({ ...controller.getSnapshot().view!, provisionalCaret });
+    expect(controller.getSnapshot().view!.provisionalCaret).toBe(provisionalCaret);
+  }
+  expect(controller.getShellSnapshot()).toBe(shell);
+  expect(shellListener).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+  present({ ...controller.getSnapshot().view!, throughSeq: 1 });
+  expect(shellListener).toHaveBeenCalledTimes(1);
+  removeShell();
+  refresh.mockRestore();
+});
+
+test('a click that its worker never answers leaves the commands evaluated anew by the worker that follows', () => {
+  const { controller, present } = shellFixture();
+  const refresh = spyOn(controller.commands, 'refresh');
+  const view = controller.getSnapshot().view!;
+  present({ ...view, provisionalCaret: { source: 'click', throughSeq: 1, pageIndex: 0, rect: { x: 1, y: 2, width: 1, height: 12 } } });
+  expect(refresh).not.toHaveBeenCalled();
+  present({ ...view, provisionalCaret: null, identity: { ...view.identity, incarnation: view.identity.incarnation + 1 } });
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(controller.getShellSnapshot().view!.identity.incarnation).toBe(view.identity.incarnation + 1);
+  refresh.mockRestore();
+});
+
 const shellChanges: [string, (view: PeerlessViewSnapshot) => void][] = [
   ['identity session', view => { view.identity.session = 'replacement'; }],
   ['identity incarnation', view => { view.identity.incarnation++; }],
@@ -125,7 +157,6 @@ const shellChanges: [string, (view: PeerlessViewSnapshot) => void][] = [
   ['workerSelection', view => { view.workerSelection = { anchor: { story: 'body', paraId: 'p', offset: 0 }, focus: { story: 'body', paraId: 'p', offset: 1 } }; }],
   ['anchors', view => { view.anchors = { anchor: Uint8Array.of(1), focus: Uint8Array.of(2) }; }],
   ['editState', view => { view.editState!.canUndo = false; }],
-  ['provisionalCaret', view => { view.provisionalCaret = { source: 'click', throughSeq: 1, pageIndex: 0, rect: { x: 1, y: 2, width: 1, height: 12 } }; }],
   ['geometry', view => { view.geometry = null; }],
   ['documentVersion', view => { view.geometry!.documentVersion = '1'; }],
   ['geometry identity', view => { view.geometry!.identity = { ...view.identity, epoch: 2 }; }],
@@ -599,6 +630,17 @@ test.each(['readRevisions', 'readReview'] as const)('%s flushes input and groups
   expect(read).toHaveBeenCalledWith({ kind });
 });
 
+test('readShape reads the shape with an id, or the selected one, with its version', async () => {
+  const { controller, binding, read } = fixture();
+  const shape = { id: '4', preset: 'rect', width: 9525 };
+  read.mockImplementation((async () => ({ status: 'ok', version: 'read-version', value: shape })) as never);
+  controller.attach(binding);
+  expect(await controller.ref.readShape({ id: '4' })).toEqual({ version: 'read-version', shape } as never);
+  expect(read).toHaveBeenLastCalledWith({ kind: 'shape', id: '4' });
+  await controller.ref.readShape();
+  expect(read).toHaveBeenLastCalledWith({ kind: 'shape', selection: null });
+});
+
 test('readReview reports a controlled comment list with the ranges the document holds', async () => {
   const { controller, binding, read } = fixture();
   const range = { story: 'body', start: { paraId: 'p', offset: 0 }, end: { paraId: 'p', offset: 3 } };
@@ -861,12 +903,12 @@ test('table selection dispatches selectTableCells as fenced selection input', as
   binding.commands = { submit } as never;
   controller.attach(binding);
   expect(controller.environment().supportedCommands?.has('tableAction')).toBe(true);
-  expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
+  expect(controller.environment().tableActions).toEqual(new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
-    'cellTextDirection']));
+    'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
+    'cellTextDirection', 'sortTable', 'openTableSort']));
   expect(await controller.commands.store.execute('tableAction', 'selectTable')).toMatchObject({ ok: true, status: 'noop' });
   expect(await controller.commands.store.execute('tableAction', 'selectRow')).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', 'selectColumn')).toMatchObject({ ok: true });
@@ -904,12 +946,12 @@ function tableFixture(tableContext: Record<string, unknown> = {}) {
 
 test('table structure actions submit the worker table commands without a selection', async () => {
   const { controller, submit } = tableFixture();
-  expect(controller.environment().tableActions).toEqual(new Set(['selectTable', 'selectRow', 'selectColumn',
+  expect(controller.environment().tableActions).toEqual(new Set(['autoFitContents', 'selectTable', 'selectRow', 'selectColumn',
     'addRowAbove', 'addRowBelow', 'addColumnLeft', 'addColumnRight', 'deleteRow', 'deleteColumn', 'deleteTable',
     'mergeCells', 'splitCell', 'cellFillColor', 'borderAll', 'borderOutside', 'borderInside', 'borderNone',
     'borderTop', 'borderBottom', 'borderLeft', 'borderRight', 'borderDiagonalDown', 'borderDiagonalUp', 'borderColor', 'borderWidth', 'cellBorder', 'applyTableStyle',
-    'tableProperties', 'openTableProperties', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
-    'cellTextDirection']));
+    'tableProperties', 'openTableProperties', 'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'toggleHeaderRow',
+    'cellTextDirection', 'sortTable', 'openTableSort']));
   const cases: Array<[unknown, unknown]> = [
     ['addRowAbove', { kind: 'insertTableRow', payload: { side: 'above' } }],
     ['addRowBelow', { kind: 'insertTableRow', payload: { side: 'below' } }],
@@ -931,6 +973,29 @@ test('table structure actions submit the worker table commands without a selecti
     .toEqual(cases.map(([, intent]) => ({ intent, options: { fence: true } })));
   submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason: 'invalid-cell-target' }) } }));
   expect(await controller.commands.store.execute('tableAction', 'deleteRow')).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+});
+
+test('cell settings submit one worker command for the selected cells', async () => {
+  const { controller, submit, viewStore } = tableFixture();
+  const run = async (action: unknown, patch: unknown) => {
+    expect(await controller.commands.store.execute('tableAction', action as never)).toMatchObject({ ok: true, status: 'executed' });
+    expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableProperties', payload: { op: 'format', patch: { cells: patch } } });
+  };
+  await run({ type: 'cellMargins', margins: { top: 56.7, left: 0, right: undefined } }, { margins: { top: 57, left: 0 } });
+  await run({ type: 'cellVerticalAlign', align: 'bottom' }, { verticalAlign: 'bottom' });
+  await run({ type: 'toggleNoWrap' }, { noWrap: true });
+  const current = viewStore.getSnapshot();
+  viewStore.acceptWorkerState(current.identity, { ...current, epoch: 1, selection: null, editState: { ...current.editState!,
+    tableContext: { ...current.editState!.tableContext!, cellMargins: { left: 300 }, cellNoWrap: true, cellVerticalAlign: 'center' } } });
+  expect(controller.commands.store.getState('tableAction').value)
+    .toMatchObject({ cellMargins: { left: 300 }, cellNoWrap: true, cellVerticalAlign: 'center' });
+  await run({ type: 'toggleNoWrap' }, { noWrap: false });
+  submit.mockClear();
+  for (const action of [{ type: 'cellMargins', margins: {} }, { type: 'cellMargins', margins: { top: -1 } },
+    { type: 'cellMargins', margins: { start: 5 } }, { type: 'cellVerticalAlign', align: 'both' }]) {
+    expect(await controller.commands.store.execute('tableAction', action as never)).toMatchObject({ ok: false });
+  }
+  expect(submit).not.toHaveBeenCalled();
 });
 
 test('the header row toggle covers the selected rows', async () => {
@@ -1017,14 +1082,35 @@ test('table border actions submit hybrid presets and pen state', async () => {
     payload: { borders: { top: { style: 'single', size: 12, color: { rgb: 'FF0000' } } } } });
 });
 
-test('worker route refuses the hybrid-unsupported table actions', async () => {
-  const { controller, submit } = tableFixture();
-  const actions = [
-    { type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
-    { type: 'toggleNoWrap' },
-    { type: 'autoFitContents' },
-  ] as const;
+test('sorting submits the rows and columns with the language of the editor', async () => {
+  const { controller, submit, read } = tableFixture({ columnIndex: 2, headerRow: false, cells: { anchor: { row: 2 }, head: { row: 1 } } });
+  expect(controller.commands.store.getState('tableAction').value)
+    .toMatchObject({ columnIndex: 2, columnCount: 3, selectedRowCount: 2, headerRow: false });
+  const sort = { keys: [{ column: 2, direction: 'descending', type: 'number' }], header: true, rows: 'all' } as const;
+  for (const [i18n, language] of [[undefined, 'en'], [{ _lang: 'pl' }, 'pl']] as const) {
+    controller.update({ read: read as never, focus() {}, zoom: 1, i18n } as never);
+    expect(await controller.commands.store.execute('tableAction', { type: 'sortTable', ...sort, keys: [...sort.keys] })).toMatchObject({ ok: true });
+    expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableProperties', payload: { op: 'sort', patch: { ...sort, language } } });
+  }
+  submit.mockClear();
+  for (const wrong of [{ keys: [] }, { keys: [{ column: -1, direction: 'ascending' }] }, { keys: [{ column: 0, direction: 'up' }] }, { rows: 'some' }]) {
+    expect(await controller.commands.store.execute('tableAction', { type: 'sortTable', ...sort, ...wrong } as never)).toMatchObject({ ok: false, failure: { code: 'invalid-arguments' } });
+  }
+  const openTableSort = mock(() => {});
+  controller.update({ read: read as never, focus() {}, zoom: 1, openTableSort } as never);
+  expect(await controller.commands.store.execute('tableAction', { type: 'openTableSort' })).toMatchObject({ ok: true, status: 'opened' });
+  expect(openTableSort).toHaveBeenCalledTimes(1);
+  controller.update({ read: read as never, focus() {}, zoom: 1, mode: 'suggesting' } as never);
+  const actions: DocxTableAction[] = [{ type: 'openTableSort' }, { type: 'sortTable', ...sort, keys: [...sort.keys] }];
   for (const action of actions) {
+    expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: false, disabledReason: { code: 'suggesting-unsupported' } });
+  }
+  expect(submit).not.toHaveBeenCalled();
+});
+
+test('worker route refuses a table action it does not know', async () => {
+  const { controller, submit } = tableFixture();
+  for (const action of [{ type: 'unknownTableAction' }]) {
     expect(controller.commands.store.getState('tableAction', action as never))
       .toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
     expect(await controller.commands.store.execute('tableAction', action as never)).toMatchObject({ ok: false });
@@ -1053,13 +1139,14 @@ test('row and column size actions submit the table size commands', async () => {
   expect(submit).not.toHaveBeenCalled();
 });
 
-test('making rows or columns equal waits until the current document is laid out', async () => {
+test('making rows or columns equal and fitting a table wait until the current document is laid out', async () => {
   const { controller, binding, submit, viewStore, show } = tableFixture({ rowCount: 2, columnCount: 2 });
   const sent = () => (submit.mock.calls as unknown as unknown[][]).map(([intent]) => intent);
   const equalColumns = { kind: 'setTableProperties', payload: { op: 'format', patch: { columns: { width: 'equal' } } } };
   expect(await controller.commands.store.execute('tableAction', { type: 'distributeRows' })).toMatchObject({ ok: true });
   expect(await controller.commands.store.execute('tableAction', { type: 'distributeColumns' })).toMatchObject({ ok: true });
-  expect(sent()).toEqual([{ kind: 'setTableProperties', payload: { op: 'equalRows' } }, equalColumns]);
+  expect(await controller.commands.store.execute('tableAction', { type: 'autoFitContents' })).toMatchObject({ ok: true });
+  expect(sent()).toEqual([{ kind: 'setTableProperties', payload: { op: 'equalRows' } }, equalColumns, { kind: 'autoFitTable', payload: {} }]);
 
   submit.mockClear();
   const edited = viewStore.getSnapshot();
@@ -1129,7 +1216,7 @@ test('a size command waiting for the layout keeps its table and stops when anoth
     if (typed) seq += 1;
     viewStore.acceptWorkerState(view.identity, { ...view, epoch: 1, selection, version: view.version + (typed ? 1 : 0), throughSeq: seq });
   };
-  for (const [type, op] of [['distributeRows', 'equalRows'], ['distributeColumns', 'format']] as const) {
+  for (const [type, payload] of [['distributeRows', { op: 'equalRows' }], ['distributeColumns', { op: 'format' }], ['autoFitContents', {}]] as const) {
     for (const [next, ok] of [[at('body:t0:r0c0', 3), true], [at('body:t1:r0c0'), false]] as const) {
       submit.mockClear();
       edit(at('body:t0:r0c0'));
@@ -1139,7 +1226,7 @@ test('a size command waiting for the layout keeps its table and stops when anoth
       show(`layout ${type} ${ok}`, seq);
       if (ok) {
         expect(await waiting).toMatchObject({ ok: true });
-        expect((submit.mock.calls as unknown as unknown[][])[0]![0]).toMatchObject({ payload: { op, selection: next } });
+        expect((submit.mock.calls as unknown as unknown[][])[0]![0]).toMatchObject({ payload: { ...payload, selection: next } });
       } else {
         expect(await waiting).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
         expect(submit).not.toHaveBeenCalled();
@@ -1189,14 +1276,14 @@ test('table properties apply sizes together with the table settings', async () =
   expect(onTableChangeRefused).not.toHaveBeenCalled();
 
   submit.mockImplementation(() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason: 'layout-pending' }) } }));
-  for (const action of [{ type: 'distributeRows' }, { type: 'columnWidth', width: 1500 }, { type: 'distributeColumns' }] as const) {
+  for (const action of [{ type: 'distributeRows' }, { type: 'columnWidth', width: 1500 }, { type: 'distributeColumns' }, { type: 'autoFitContents' }] as const) {
     expect(await controller.commands.store.execute('tableAction', action))
       .toMatchObject({ ok: false, failure: { message: 'The table is not laid out yet.' } });
   }
-  expect(onTableChangeRefused).toHaveBeenCalledTimes(3);
+  expect(onTableChangeRefused).toHaveBeenCalledTimes(4);
   await controller.commands.store.execute('tableAction', { type: 'openTableProperties' });
   expect(await openTableProperties.mock.calls[1]![1]({}, { columns: { width: 1500 } })).toMatchObject({ ok: false });
-  expect(onTableChangeRefused).toHaveBeenCalledTimes(4);
+  expect(onTableChangeRefused).toHaveBeenCalledTimes(5);
 
   show('changed while opening');
   readAt.mockImplementation(async () => ({ status: 'ok', version: 'native', value: { kind: 'table', properties: { justification: 'center' } } }) as never);
@@ -1288,8 +1375,8 @@ test('table properties open waits for admitted input', async () => {
   admitIntent(binding.admission, { kind: 'insertText', payload: { text: 'x' } });
   const composition = binding.admission.reserveComposition();
   admitIntent(binding.admission, { kind: 'insertText', payload: { text: 'y' } });
-  let captured: { initial: unknown; apply(props: unknown): Promise<unknown> } | undefined;
-  const openTableProperties = mock((initial: unknown, apply: (props: unknown) => Promise<unknown>) => {
+  let captured: { initial: unknown; apply(props: unknown, change?: unknown): Promise<unknown> } | undefined;
+  const openTableProperties = mock((initial: unknown, apply: (props: unknown, change?: unknown) => Promise<unknown>) => {
     captured = { initial, apply };
   });
   read.mockImplementation(async () => { order.push('read'); return { status: 'ok', version: 'native', value: { version: 'native', paragraphs: [] } }; });
@@ -1314,7 +1401,44 @@ test('table properties open waits for admitted input', async () => {
     intent: { kind: 'setTableProperties', payload: { op: 'patch', patch: { width: null, widthType: 'auto', justification: 'left' }, expectVersion: 'native', selection: { anchor: { story: 'body', paraId: 'p1', offset: 0 }, focus: { story: 'body', paraId: 'p1', offset: 0 } } } },
     options: { fence: true },
   }]);
+  submit.mockClear();
+  const at = { anchor: { story: 'body', paraId: 'p1', offset: 0 }, focus: { story: 'body', paraId: 'p1', offset: 0 } };
+  for (const [table, change] of [
+    [{}, { cells: { margins: { left: 90 } } }],
+    [{ justification: 'left' }, { cells: { margins: { top: 5 } }, rows: { cantSplit: true } }],
+  ]) {
+    expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
+    expect(await captured!.apply(table, change)).toMatchObject({ ok: true });
+    expect((submit.mock.calls.at(-1) as unknown[])[0])
+      .toEqual({ kind: 'setTableProperties', payload: { op: 'format', patch: { table, ...change }, expectVersion: 'native', selection: at } });
+  }
+  expect(submit).toHaveBeenCalledTimes(2);
   binding.admission.dispose();
+});
+
+test('table properties show the cell margins, and show and change the indent, title and description', async () => {
+  const { controller, submit, read, viewStore } = tableFixture();
+  const at = { anchor: { story: 'body', paraId: 'p1', offset: 0 }, focus: { story: 'body', paraId: 'p1', offset: 0 } };
+  const current = viewStore.getSnapshot();
+  const table = { tableIndent: -200, tableCaption: 'Orders', tableDescription: '', cellMargins: { top: 0, left: 108 } };
+  viewStore.acceptWorkerState(current.identity, { ...current, epoch: 1, selection: at,
+    editState: { ...current.editState!, tableContext: { ...current.editState!.tableContext!, ...table } } });
+  expect(controller.commands.store.getState('tableAction').value).toMatchObject(table);
+  read.mockImplementation(async () => ({ status: 'ok', version: 'native', value: { version: 'native', paragraphs: [] } }));
+  const readAt = mock(async () => ({ status: 'ok', version: 'native',
+    value: { kind: 'table', properties: { width: null, widthType: 'auto', justification: 'left' } } }));
+  let captured: { initial: unknown; apply(props: unknown): Promise<unknown>; sizes: unknown } | undefined;
+  controller.update({ read: read as never, readAt: readAt as never, focus() {}, zoom: 1,
+    openTableProperties: (initial: unknown, apply: (props: unknown) => Promise<unknown>, sizes: unknown) => { captured = { initial, apply, sizes }; } } as never);
+  expect(await controller.commands.store.execute('tableAction', { type: 'openTableProperties' })).toMatchObject({ ok: true });
+  expect(captured!.initial).toEqual({ width: null, widthType: 'auto', justification: 'left', indent: -200, caption: 'Orders', description: '' });
+  expect(captured!.sizes).toMatchObject({ cellMargins: { top: 0, left: 108 } });
+  const props = { indent: 300, caption: null, description: 'By month' };
+  expect(await captured!.apply(props)).toMatchObject({ ok: true });
+  expect((submit.mock.calls.at(-1) as unknown[])[0])
+    .toEqual({ kind: 'setTableProperties', payload: { op: 'patch', patch: props, expectVersion: 'native', selection: at } });
+  expect(await controller.commands.store.execute('tableAction', { type: 'tableProperties', props })).toMatchObject({ ok: true });
+  expect((submit.mock.calls.at(-1) as unknown[])[0]).toEqual({ kind: 'setTableProperties', payload: { op: 'patch', patch: props } });
 });
 
 test('table properties apply rejects changed origin', async () => {

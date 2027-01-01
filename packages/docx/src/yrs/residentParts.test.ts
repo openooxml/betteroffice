@@ -59,7 +59,7 @@ for (const kind of ['header', 'footer'] as const) {
       retainedLayoutJson: () => JSON.stringify({ layout: { pages: [{ number: 1 }] } }),
       partStory: (id: string) => `hf:${id}`,
       inheritedReferences: (section: string) => { asked.push(section); return {}; },
-      geometryReader: { hasStory: () => false },
+      geometryReader: { hasStory: () => false }, clientId: 1, encodeStateVector: () => new Uint8Array([0]),
     } as unknown as ResidentEngineSession;
     const target = (section: string) => ({ kind, section, page: 0, expectVersion: '' });
     expect(resolvePart(engine, target('final'))).toBeNull();

@@ -79,6 +79,8 @@ test('select_table_cells_covers_table_row_and_column_without_version_change', as
   expect(arm.engine.canUndo()).toBe(false);
   expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 1 } });
   expect(tabled.selection).toMatchObject({ anchor: { offset: 0 }, focus: { offset: 0 } });
+  // Selected cells leave a caret in the text: only the table context tells them apart.
+  expect(tabled.editState?.toolbar?.hasSelection).toBe(false);
   expect(tabled.editState?.tableContext).toMatchObject({
     rowIndex: 1, columnIndex: 1, rowCount: 2, columnCount: 2, hasMultiCellSelection: true, rowSpan: 1, columnSpan: 1,
   });
@@ -471,12 +473,12 @@ test('paragraph_formatting_of_selected_cells_keeps_the_stored_marks_of_the_caret
   expect(arm.state.storedMarks).toMatchObject({ delta: { italic: true } });
 }, TIMEOUT);
 
-test('paragraph_formatting_stays_in_the_caret_cell_inside_a_content_locked_control', async () => {
+test('paragraph_formatting_changes_no_selected_cell_inside_a_content_locked_control', async () => {
   const locked = (lock: string) => `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>${table([cell('A') + cell('B')])}</w:sdtContent></w:sdt>`;
-  for (const [lock, centered] of [['contentLocked', ['A']], ['sdtContentLocked', ['A']], ['sdtLocked', ['A', 'B']]] as const) {
+  for (const [lock, centered] of [['contentLocked', []], ['sdtContentLocked', []], ['sdtLocked', ['A', 'B']]] as const) {
     const arm = await inCell(paragraph('Before') + locked(lock) + paragraph('After'));
     expect(execute(arm, command(arm, 'selectTableCells', { target: 'row' })).status).toBe('noop');
-    expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe('applied');
+    expect(execute(arm, command(arm, 'setParagraphAttrs', { attrs: { alignment: 'center' } })).status).toBe(centered.length > 0 ? 'applied' : 'refused');
     expect(arm.engine.geometryReader.storyIds().flatMap((story) => arm.engine.paragraphs(story))
       .filter(({ properties }) => properties.alignment === 'center').map(({ text }) => text).sort()).toEqual([...centered]);
   }

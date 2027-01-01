@@ -5,7 +5,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { NATIVE_FORMATS } from './native-bindings.mjs';
 import { workspaceEntries } from './published-packages.mjs';
-import { explicitWorkspaceRanges, restoreWorkspaceRanges } from './workspace-ranges.mjs';
+import { explicitWorkspaceRanges, restoreWorkspaceRanges, workspacePackages } from './workspace-ranges.mjs';
 
 const roots: string[] = [];
 const dependency = { manifest: 'packages/b/package.json', section: 'dependencies', name: 'a', range: '^0' };
@@ -47,6 +47,45 @@ test('records only explicit semver workspace ranges', () => {
   const { root } = workspace();
   expect(explicitWorkspaceRanges(root)).toEqual([dependency, peer]);
 });
+
+test('reads every workspace of this repository', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const lock = Bun.JSONC.parse(readFileSync(join(root, 'bun.lock'), 'utf8')) as { workspaces: Record<string, unknown> };
+  const named = Object.keys(lock.workspaces).filter(Boolean).map((directory) => `${directory}/package.json`);
+
+  expect(workspacePackages(root).map(({ manifest }) => manifest).sort()).toEqual(named.sort());
+  expect(() => explicitWorkspaceRanges(root)).not.toThrow();
+});
+
+test('reads a workspace named by its path and none beside it', () => {
+  const { root } = workspace();
+  writeManifest(root, 'package.json', { workspaces: ['apps/one', 'apps/deep/er', 'apps/group/*', 'packages/*'] });
+  const named = ['apps/one', 'apps/deep/er', 'apps/group/two'].map((directory) => ({
+    ...dependency,
+    manifest: `${directory}/package.json`
+  }));
+  for (const manifest of [...named.map((entry) => entry.manifest), 'apps/beside/package.json']) {
+    writeManifest(root, manifest, { name: manifest, version: '1.0.0', dependencies: { a: 'workspace:^0' } });
+  }
+
+  const recorded = explicitWorkspaceRanges(root);
+  expect(recorded).toEqual([...named, dependency, peer]);
+
+  const app = join(root, 'apps/one/package.json');
+  const before = readFileSync(app, 'utf8');
+  writeFileSync(app, before.replace('"workspace:^0"', '"workspace:^0.4.2"'));
+  expect(restoreWorkspaceRanges(recorded, root)).toEqual([named[0]!]);
+  expect(readFileSync(app, 'utf8')).toBe(before);
+});
+
+test.each(['..', '../apps', 'apps/../packages', './apps', '/apps/one', 'apps/one/', 'apps//one', '**', '*', 'apps/**', 'apps/*/one', '!apps/one', ''])(
+  'refuses the workspace pattern %p',
+  (pattern) => {
+    const { root } = workspace();
+    writeManifest(root, 'package.json', { workspaces: ['packages/*', pattern] });
+    expect(() => explicitWorkspaceRanges(root)).toThrow(`Unsupported workspace pattern: ${JSON.stringify(pattern)}.`);
+  }
+);
 
 test('restores the in-range dependency value and leaves unchanged manifests untouched', () => {
   const { root, a, b, c } = workspace();

@@ -1,3 +1,4 @@
+import type { DocxShapeChange, DocxShapeProperties, DocxShapeTarget, ShapeDraft } from './shapeDraft';
 import type { SectionInfo, SectionPropertyPatch, SectionStartKind } from './sections';
 export { DocxSectionError } from './sections';
 export { SuggestedFormattingOverContainerError } from './formattingError';
@@ -133,7 +134,18 @@ export * from './cellSelectionFormatting';
 export { tableBoundaryDeleteTarget } from './tableBoundaryDelete';
 export { applyListToggle, LIST_OFF_ATTRS, listOffAttrs } from './listCommands';
 export { isCellHasNoStoryRefusal } from './cellRefusal';
-export { storyInsideLockedBlockControl } from './lockedControls';
+export { isLockedContentRefusal } from './lockedControls';
+export { selectedShape, shapeRefusal } from './shapeDraft';
+export type {
+  DocxShapeChange,
+  DocxShapeOutlineChange,
+  DocxShapeProperties,
+  DocxShapeTarget,
+  ShapeDraft,
+  ShapeDraftArrow,
+  ShapeDraftOutline,
+  ShapeDraftPosition,
+} from './shapeDraft';
 export * from './clipboardFragment';
 export * from './stories';
 export type { DocxResolvedPointPosition } from './pointPosition';
@@ -740,7 +752,7 @@ export interface YrsCommentInfo {
 export type YrsChangeTarget = { revisionId: string } | YrsStoryRange;
 
 /**
- * Why formatting through a table or a block content control kept a paragraph unchanged: saving it
+ * Why formatting kept a paragraph unchanged: a content control locks it (`locked`), or saving it
  * rewritten would drop content of its source, such as a text box, a page break or a nested field.
  */
 export type YrsKeptReason =
@@ -749,11 +761,12 @@ export type YrsKeptReason =
   | 'contentControl'
   | 'field'
   | 'hyperlinkMarker'
+  | 'locked'
   | 'unreadable';
 
 /** Receipt of {@link YrsSession.toggleMark}, {@link YrsSession.formatRange} and {@link YrsSession.clearFormatting}. */
 export interface YrsFormatReceipt {
-  /** The table-cell and content-control paragraphs left unchanged, counted by reason; empty when none were. */
+  /** The paragraphs left unchanged, counted by reason; empty when none were. */
   keptUnchanged: Partial<Record<YrsKeptReason, number>>;
 }
 
@@ -1054,6 +1067,11 @@ export interface YrsTablePropertiesPatch {
   widthType?: string | null;
   justification?: 'left' | 'center' | 'right' | null;
   tableLayout?: 'fixed' | 'autofit' | null;
+  /** Whole twips from the left margin; negative to the left of it. */
+  indent?: number | null;
+  /** Title and description for screen readers. */
+  caption?: string | null;
+  description?: string | null;
 }
 
 /** Undo grouping for tracked local transactions. */
@@ -1439,7 +1457,8 @@ export interface YrsSession extends CollaborationReplica {
   setCellShading(range: YrsTableRange, color: string | null): YrsTableReceipt;
   /**
    * Merges an OOXML-shaped patch into selected cells' `tcPr`. JSON `null`
-   * clears a property; merge/split-owned span keys are rejected.
+   * clears a property; merge/split-owned span keys are rejected. The sides of
+   * `margins` merge into each cell's own, and a `null` side is removed.
    */
   setCellTextFormat(
     range: YrsTableRange,
@@ -1462,6 +1481,11 @@ export interface YrsSession extends CollaborationReplica {
   /** Inserts paragraph-break-free text. Suggesting mode mints a revision. */
   insertText(at: YrsLoc, text: string, suggesting?: YrsAuthor): YrsReplaceReceipt;
   insertLineBreak(at: YrsLoc, suggesting?: YrsAuthor): YrsReplaceReceipt;
+  /**
+   * Puts a shape in place of a range. A shape that is not valid, or a range in a footnote or
+   * endnote, throws before anything changes.
+   */
+  insertShape(range: YrsStoryRange, shape: ShapeDraft, suggesting?: YrsAuthor): YrsReplaceReceipt;
   /**
    * Deletes a range (plain) or marks it as a suggested deletion (suggesting).
    * A range spanning paragraphs also merges them (pilcrow-as-character).
@@ -1514,6 +1538,14 @@ export interface YrsSession extends CollaborationReplica {
   setImageGeometry(embedId: string, geometry: YrsImageGeometry): void;
   /** Commits image geometry at a paragraph-keyed position; reaches images that share an id. */
   setImageGeometryAt(at: YrsLoc, geometry: YrsImageGeometry): void;
+  /**
+   * Changes a shape's size, place, wrapping, fill or outline in one step. Like image geometry it is
+   * never a suggestion. A change that is not valid, or that could not be saved without losing part
+   * of the shape, throws before anything changes.
+   */
+  setShape(target: DocxShapeTarget, change: DocxShapeChange): void;
+  /** The current values of what {@link setShape} changes; throws when the target is no shape. */
+  shapeProperties(target: DocxShapeTarget): DocxShapeProperties;
   /**
    * Inserts a native page-break embed at a paragraph-keyed location, past the
    * paragraph's leading blocks; inside a paragraph it splits the paragraph
@@ -1582,6 +1614,13 @@ export interface YrsSession extends CollaborationReplica {
   storyIds(): string[];
   /** Whether the document has a story with this id, without listing them all. */
   hasStory(story: string): boolean;
+  /** Whether the nearest content control around the contents of `story` locks them. @internal */
+  contentLocked(story: string): boolean;
+  /**
+   * The parts of `range` that no content control locks: `range` itself, or where one locks it the open controls that it covers.
+   * @internal
+   */
+  openParts(range: YrsStoryRange): YrsStoryRange[];
   /** Story length in UTF-16 units (every embed, pilcrows included, counts 1). */
   storyLength(story: string): number;
   /** Returns the story's canonical-stream checksum. */

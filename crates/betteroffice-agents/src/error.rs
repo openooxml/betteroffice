@@ -13,6 +13,50 @@ pub struct DocumentToolError {
     pub details: Option<Value>,
 }
 
+/// The story and the paragraphs that a target names.
+fn named(target: &docx_edit::EditTarget) -> Option<(&str, [&str; 2])> {
+    use docx_edit::{EditTarget, SearchScope};
+    let (story, first, last) = match target {
+        EditTarget::Paragraph(target)
+        | EditTarget::Search {
+            within: SearchScope::Paragraph(target),
+            ..
+        } => (&target.story, &target.para_id, &target.para_id),
+        EditTarget::Range(range) => (&range.story, &range.start.para_id, &range.end.para_id),
+        EditTarget::Paragraphs {
+            story,
+            first_para_id,
+            last_para_id,
+        } => (story, first_para_id, last_para_id),
+        _ => return None,
+    };
+    Some((story, [first, last]))
+}
+
+/// Whether `target` names paragraphs of a header, a footer or a note that are all there, by an ID
+/// that no edit finds since it stands in another part too.
+fn unreachable(
+    document: &betteroffice_docx::Document,
+    target: &docx_edit::EditTarget,
+) -> Result<bool> {
+    use docx_edit::StoryInfoKind::{Endnote, Footer, Footnote, Header};
+    let Some((story, asked)) = named(target) else {
+        return Ok(false);
+    };
+    document.with_session(|doc, ids| {
+        let stories = doc.list_stories().stories;
+        let find = |id: &str| stories.iter().find(|one| one.story == id);
+        let root = find(story).and_then(|one| find(&one.root));
+        if !root.is_some_and(|one| matches!(one.kind, Header | Footer | Footnote | Endnote)) {
+            return Ok(false);
+        }
+        let lines = doc.paragraphs(story).unwrap_or_default();
+        let found = |id: &str| lines.iter().any(|line| line.para_id == id);
+        let there = |id: &str| lines.iter().any(|line| ids(story, &line.para_id) == id);
+        Ok(asked.iter().all(|id| there(id)) && !asked.iter().all(|id| found(id)))
+    })
+}
+
 impl DocumentToolError {
     pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
         Self {
@@ -20,6 +64,37 @@ impl DocumentToolError {
             message: message.into(),
             details: None,
         }
+    }
+
+    /// The refusal of a step, for a request that holds the steps as `edits`.
+    pub(crate) fn placed(self) -> Self {
+        let step = self
+            .details
+            .as_ref()
+            .and_then(|details| details.get("stepIndex"));
+        match step.and_then(Value::as_u64) {
+            Some(step) => self.at(format!("/edits/{step}")),
+            None => self,
+        }
+    }
+
+    /// The refusal of the field at `pointer`, a JSON Pointer into the request.
+    pub(crate) fn at(mut self, pointer: String) -> Self {
+        let details = self.details.get_or_insert_with(|| json!({}));
+        if let Some(details) = details.as_object_mut() {
+            details.insert("pointer".to_owned(), json!(pointer));
+        }
+        self
+    }
+
+    /// The refusal of a part of a request, which stands there at `above`.
+    pub(crate) fn under(self, above: &str) -> Self {
+        let pointer = self
+            .details
+            .as_ref()
+            .and_then(|held| held["pointer"].as_str());
+        let pointer = format!("{above}{}", pointer.unwrap_or_default());
+        self.at(pointer)
     }
 
     pub(crate) fn engine(error: impl fmt::Display) -> Self {
@@ -33,10 +108,22 @@ impl DocumentToolError {
         use betteroffice_docx::Error;
         use docx_edit::{ChangeKind, EditFailureCode, EditTarget, FindTextRequest, SearchScope};
 
+        let target = refusal.failure.target.as_deref();
+        if refusal.failure.code == EditFailureCode::MissingTarget
+            && let Some(target) = target
+            && unreachable(document, target)?
+        {
+            let message = "Headers, footers and notes cannot be changed here. Change the body.";
+            let mut error = Self::new("UNSUPPORTED", message);
+            error.details = Self::from(refusal).details;
+            if let Some(details) = error.details.as_mut().and_then(Value::as_object_mut) {
+                details.retain(|name, _| !["code", "message"].contains(&name.as_str()));
+            }
+            return Ok(error);
+        }
         if refusal.failure.code != EditFailureCode::TrackedRevisionConflict {
             return Ok(refusal.into());
         }
-        let target = refusal.failure.target.as_deref();
         // A target's offsets are in its own view, so every change in its paragraphs is named.
         let conflicts = document.with_session(|doc, ids| -> Result<Vec<Value>> {
             let (story, targets) = match target {
@@ -240,7 +327,7 @@ impl From<betteroffice_pptx::Error> for DocumentToolError {
             Error::Proposal(ProposalError::NotFound(_)) => return crate::proposals::closed(),
             Error::Proposal(ProposalError::Stale(refs)) => return crate::proposals::stale(refs),
             Error::Proposal(ProposalError::Invalid(_)) => "INVALID_ARGUMENT",
-            Error::Proposal(ProposalError::PictureMediaTooLarge { .. }) => "LIMIT_EXCEEDED",
+            Error::Proposal(ProposalError::PictureMediaTooLarge { .. }) => "EDIT_LIMIT",
             Error::Edit(edit) | Error::Proposal(ProposalError::Edit(edit)) => match edit {
                 EditError::SlideNotFound(_) => "UNKNOWN_SLIDE",
                 EditError::ShapeNotFound(_) => "UNKNOWN_SHAPE",
@@ -303,8 +390,8 @@ impl From<betteroffice_xlsx::Error> for DocumentToolError {
             Error::FontUnavailable { .. } => "FONT_UNAVAILABLE",
             Error::InvalidViewport | Error::InvalidRequest(_) => "INVALID_ARGUMENT",
             Error::RenderTooLarge { .. } | Error::RenderAreaTooLarge { .. } => "PREVIEW_LIMIT",
-            Error::RangeTooLarge { .. }
-            | Error::DisplayTooLarge { .. }
+            Error::RangeTooLarge { .. } => "RANGE_LIMIT",
+            Error::DisplayTooLarge { .. }
             | Error::CollaborationDataTooLarge { .. }
             | Error::CollaborationPendingUpdatesTooMany { .. }
             | Error::RecoveryCheckpointTooLarge { .. }
@@ -363,5 +450,17 @@ mod tests {
             max: 16_384,
         });
         assert_eq!(error.code, "PREVIEW_LIMIT");
+        let error = DocumentToolError::from(betteroffice_xlsx::Error::RangeTooLarge {
+            rows: 2,
+            cols: 2,
+            max: 3,
+        });
+        assert_eq!(error.code, "RANGE_LIMIT");
+        let pictures = betteroffice_pptx::ProposalError::PictureMediaTooLarge {
+            total_bytes: 2,
+            limit_bytes: 1,
+        };
+        let error = DocumentToolError::from(betteroffice_pptx::Error::Proposal(pictures));
+        assert_eq!(error.code, "EDIT_LIMIT");
     }
 }

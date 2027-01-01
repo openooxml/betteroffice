@@ -38,7 +38,9 @@ import type {
 export interface XlsxEditorView {
   sheet: number;
   selection: Selection | null;
+  /** A chart or picture is selected instead of cells. */
   chartSelected: boolean;
+  pictureSelected?: boolean;
   zoom: number;
   capturedFormat: CapturedFormat | null;
   borderStyle: BorderStyle | undefined;
@@ -102,7 +104,7 @@ const IMMEDIATE: ReadonlySet<XlsxCommandId> = new Set<XlsxCommandId>([
   'proposalsPanel',
 ]);
 
-const UNSUPPORTED_COMMANDS = new Set<XlsxCommandId>(['cut', 'copy', 'paste', 'pastePlainText', 'clearContents']);
+const UNSUPPORTED_COMMANDS = new Set<XlsxCommandId>(['cut', 'copy', 'paste', 'pastePlainText', 'clearContents', 'insertImage', 'removeImage']);
 const TRACK_COMMANDS = new Set<XlsxCommandId>(['insertRows', 'deleteRows', 'insertColumns', 'deleteColumns']);
 const SHEET_COMMANDS = new Set<XlsxCommandId>(['insertSheet', 'deleteSheet', 'renameSheet', 'moveSheet']);
 const STRUCTURE_STEP_REFUSALS = [

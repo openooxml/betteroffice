@@ -2,6 +2,7 @@ import type { Document, SectionProperties, HeaderFooterType, HeaderFooter, Footn
 import type { ResidentEngineSession } from './residentEngineSession';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import { withWatermarkPaint, withoutWatermarkPaint } from '../docx/layoutWatermarks';
+import { stateVectorClock } from '../collaboration/protocol';
 import { resolvedFinalSectionProperties, updateFinalSectionProperties } from '../editor/finalSection';
 
 export interface DocxPartTarget {
@@ -157,6 +158,11 @@ export function resolvePart(engine: ResidentEngineSession, input: DocxPartTarget
   return null;
 }
 
+/** An id no other replica takes, and the same one again when a lost worker's commands are played again. */
+function freePartId(engine: ResidentEngineSession): string {
+  return `rIdPart${engine.clientId}x${stateVectorClock(engine.encodeStateVector(), engine.clientId)}`;
+}
+
 /**
  * Whether adding a new first page header or footer to `section` also sets that page apart. Beside other people it does so at the end of the text only:
  * the settings of an earlier section are a single value, and there a change a colleague makes at the same time goes first.
@@ -183,7 +189,7 @@ export function ensurePartDocument(engine: ResidentEngineSession, input: DocxPar
     const relationships = new Map(document.package.relationships);
     const type = `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${key}`;
     if (![...relationships.values()].some(relationship => relationship.type === type)) {
-      const id = `rIdPart${crypto.randomUUID().replaceAll('-', '')}`;
+      const id = freePartId(engine);
       relationships.set(id, { id, type, target: `${key}.xml` });
     }
     return { ...document, package: { ...document.package, relationships,
@@ -191,7 +197,7 @@ export function ensurePartDocument(engine: ResidentEngineSession, input: DocxPar
   }
   const variant = partVariant(engine, target, props);
   if (!variant) return null;
-  const id = `rIdPart${crypto.randomUUID().replaceAll('-', '')}`;
+  const id = freePartId(engine);
   const name = target.kind === 'header' ? 'headers' : 'footers';
   const refKey = target.kind === 'header' ? 'headerReferences' : 'footerReferences';
   const parts = new Map(document.package[name]);

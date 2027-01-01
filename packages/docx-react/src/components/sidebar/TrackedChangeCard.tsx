@@ -89,7 +89,7 @@ export const TrackedChangeCard = memo(function TrackedChangeCard({
             onClick={event => { event.stopPropagation(); reject(); }}><ReviewXIcon /></button>
         </span>
       </div>
-      {ambiguous && <ReviewChange change={change} />}
+      {(ambiguous || UNSEEN.has(change.type)) && <ReviewChange change={change} />}
       {isActive && <div className="docx-review-nav">
         <button type="button" className="docx-review-nav-prev" aria-label={t('trackedChanges.previousChange')} onClick={event => { event.stopPropagation(); previous(); }}>‹</button>
         <span className="docx-review-nav__count">{index + 1}/{total}</span>
@@ -109,6 +109,10 @@ const structuralKeys = {
   rowPropertiesChanged: 'revisions.rowPropertiesChanged', cellPropertiesChanged: 'revisions.cellPropertiesChanged',
   tablePropertiesChanged: 'revisions.tablePropertiesChanged', tableInserted: 'revisions.tableInserted', tableDeleted: 'revisions.tableDeleted',
 } as const;
+
+/** The changes that the page does not show by itself, so that their card always names them. */
+const UNSEEN: ReadonlySet<TrackedChangeEntry['type']> = new Set<TrackedChangeEntry['type']>(['paragraphMarkInsertion', 'paragraphMarkDeletion',
+  'runPropertiesChanged', 'paragraphPropertiesChanged', 'rowPropertiesChanged', 'cellPropertiesChanged', 'tablePropertiesChanged']);
 
 function ReviewChange({ change }: { change: TrackedChangeEntry }) {
   const { t } = useTranslation();

@@ -18,12 +18,13 @@ import { hitEditable } from '../../../../shared/pptxEditableHit';
 import { setFontCdnConfiguration, type FontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
 import { fontCdnCacheKey } from '../../../../shared/office-session/fontCdnRuntime';
 import { slicedFacesSupported } from '../../../../shared/office-session/render/pptxSlicedFonts';
+import { letterUnder, staysAtLetter } from '../../../../shared/pptxLineLetters';
 import { extendTextRange, graphemeBoundaries, textRangeAt } from '../../../../shared/textSelection';
 import { SessionFailure, type MethodHandlers, type MethodPolicies, type SessionScheduler } from '../../../../shared/office-session/types';
 import type { PptxEditRequest, PptxEditResult, PptxStoryTarget, PptxStoryText, PptxTextField } from '../edits';
 import { StaleProposalError, type ProposalDiffSlide } from '../proposals';
 import { DEFAULT_EDITOR_TEXT_STYLE, insertionEchoRun, insertionStyle, typingStyle } from '../textFormatting';
-import type { DeckSnapshot, ParagraphAlignment, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
+import type { DeckSnapshot, ParagraphAlignment, ParagraphBullet, PptxCaretAnchor, SlideDisplayList, SlidePrimitive, ShapeRect, ShapeDraft, PresetShapeDraft, PictureDraft, ShapeReceipt, ShapeSnapshot, StorySnapshot, TextStyle, TextStyleSnapshot } from '../types';
 import {
   canMoveShape, canResizeShape, effectiveShapeRect, findDrawnShape, findShape, findTopLevelShape, hasValidShapeSize,
   isConnectorGeometry, MIN_SHAPE_SIZE_EMU, resizedShapeRect,
@@ -170,6 +171,7 @@ export function registerPresentationCommandHandlers(
     | { kind: 'noop' }
     | { kind: 'format'; selection: PresentationCommandSelection; patch: TextStyle }
     | { kind: 'alignment'; selection: PresentationCommandSelection; alignment: ParagraphAlignment | null }
+    | { kind: 'bullet'; selection: PresentationCommandSelection; bullet: ParagraphBullet | null }
     | { kind: 'text'; selection: PresentationCommandSelection; start: number; end: number;
       text: string; style?: TextStyle };
   type Mutation = { seq: number; story: string; start: number; deleted: number; inserted: number;
@@ -1327,6 +1329,8 @@ export function registerPresentationCommandHandlers(
     }
     let pointBasis: number | undefined;
     let point: PresentationCommandSelection | undefined;
+    // How far behind the start of the letter it is on the point's position lies.
+    let intoLetter = 0;
     if (command.kind === 'selectAtPoint') {
       if (!reference && command.payload.extend) return 'invalid-payload';
       const { frame: tag, x, y } = command.payload;
@@ -1344,6 +1348,7 @@ export function registerPresentationCommandHandlers(
       if (hit?.kind !== 'text') return { kind: 'noop' };
       point = { slideId: tag.slideId, shapeId: hit.shapeId, storyId: hit.storyId,
         anchor: hit.position, focus: hit.position, affinity: hit.affinity ?? 'downstream' };
+      intoLetter = hit.position - (letterUnder.get(hit) ?? hit.position);
       pointBasis = retained ? tag.coversThroughSeq : throughSeq;
     }
     if (command.kind === 'setReadOnly') {
@@ -1423,7 +1428,7 @@ export function registerPresentationCommandHandlers(
       at.anchor = at.focus;
       const granularity = command.payload.granularity ?? 'character';
       if (granularity !== 'character') {
-        const range = textRangeAt(story.text, at.focus, granularity);
+        const range = textRangeAt(story.text, at.focus - intoLetter, granularity);
         if (command.payload.drag) {
           const initial = pointerRange?.group === command.payload.undoGroup ? resolve(pointerRange.selection) : null;
           if (!initial || storyKey(initial) !== storyKey(at)) return 'bad-target';
@@ -1458,7 +1463,7 @@ export function registerPresentationCommandHandlers(
       const moved = navigateGeometry(geometry, at, motion, extend, story.text);
       return moved ? { kind: 'selection', selection: withinText(geometry, target(moved) ?? story, at, moved, motion, extend) } : 'bad-target';
     }
-    if (command.kind === 'formatText' || command.kind === 'setParagraphAlignment') {
+    if (command.kind === 'formatText' || command.kind === 'setParagraphAlignment' || command.kind === 'setParagraphBullet') {
       const start = Math.min(at.anchor, at.focus);
       const end = Math.max(at.anchor, at.focus);
       if (story.paragraphs.some((paragraph) => start <= paragraph.end && end >= paragraph.start &&
@@ -1469,6 +1474,11 @@ export function registerPresentationCommandHandlers(
         const alignment = command.payload.alignment;
         return alignment === null || ['l', 'ctr', 'r', 'just'].includes(alignment)
           ? { kind: 'alignment', selection: { ...at }, alignment } : 'invalid-payload';
+      }
+      if (command.kind === 'setParagraphBullet') {
+        const bullet = command.payload.bullet;
+        return bullet === null || validBullet(bullet)
+          ? { kind: 'bullet', selection: { ...at }, bullet } : 'invalid-payload';
       }
       const { patch, toggle, fontSizeStep } = command.payload;
       if (patch === undefined || !validStyle(patch) || toggle !== undefined &&
@@ -1857,7 +1867,7 @@ export function registerPresentationCommandHandlers(
       composition = { id: admitted.id, selection: { ...selection }, committed: false };
       return false;
     }
-    if (admitted.kind === 'format' || admitted.kind === 'alignment') {
+    if (admitted.kind === 'format' || admitted.kind === 'alignment' || admitted.kind === 'bullet') {
       const at = admitted.selection;
       if (at.kind !== 'shape' || !objectSelection || storyKey(at) !== storyKey(objectSelection)) objectSelection = null;
       if (marksAt(at) !== storedMarks) clearMarks();
@@ -1871,6 +1881,7 @@ export function registerPresentationCommandHandlers(
       }
       opened.addUndoBoundary();
       if (admitted.kind === 'format') opened.formatText(at.storyId, start, end, admitted.patch);
+      else if (admitted.kind === 'bullet') opened.setParagraphBullet(at.storyId, start, end, admitted.bullet);
       else opened.setParagraphAlignment(at.storyId, start, end, admitted.alignment);
       opened.addUndoBoundary();
       return true;
@@ -1906,7 +1917,11 @@ export function registerPresentationCommandHandlers(
       if (grouped) typing = { target: storyKey(at), group, time, kind: command.kind, position: start + text.length };
       else { opened.addUndoBoundary(); typing = undefined; }
     }
-    selection = { ...at, anchor: start + text.length, focus: start + text.length, affinity: 'downstream' };
+    // Between two writing directions the caret stays at the letter just written.
+    const beside = stories.get(storyKey(at))!.text;
+    const paragraph = beside.paragraphs.find((value) => start >= value.start && start <= value.end);
+    selection = { ...at, anchor: start + text.length, focus: start + text.length,
+      affinity: staysAtLetter(text, beside.text.slice(paragraph?.start, paragraph?.end)) ? 'upstream' : 'downstream' };
     delete selection.goalX;
     activeSlideId = at.slideId;
     if (command.kind === 'compositionCommit') composition!.committed = true;
@@ -1984,7 +1999,7 @@ export function registerPresentationCommandHandlers(
         : admitted.kind === 'remote' || admitted.kind === 'invoke' || admitted.kind === 'insertSlide'
           ? admitted.receipt?.changedSlideIds : undefined;
       if (committed && admitted.kind === 'text') refreshStory(admitted.selection, admitted.start, admitted.end);
-      if (committed && (admitted.kind === 'format' || admitted.kind === 'alignment')) {
+      if (committed && (admitted.kind === 'format' || admitted.kind === 'alignment' || admitted.kind === 'bullet')) {
         const cached = stories.get(storyKey(admitted.selection))!;
         cached.snapshot = presentation().story(admitted.selection.storyId);
         cached.formatting = undefined;
@@ -1999,7 +2014,7 @@ export function registerPresentationCommandHandlers(
         ? { seq: command.seq, status: 'noop', reason: 'stale-basis', committed } : { seq: command.seq,
         status: command.kind === 'compositionCommit' && command.payload.text === '' ? 'cancelled'
           : committed || admitted.kind === 'invoke' && admitted.method === 'propose' ||
-          admitted.kind === 'format' || admitted.kind === 'alignment' ||
+          admitted.kind === 'format' || admitted.kind === 'alignment' || admitted.kind === 'bullet' ||
           admitted.kind === 'font' || admitted.kind === 'activation' || admitted.kind === 'selection' || admitted.kind === 'object' || command.kind === 'setReadOnly' ||
           command.kind === 'compositionStart' || command.kind === 'compositionEnd' ? 'applied' : 'noop',
         committed };
@@ -2553,6 +2568,18 @@ function validText(value: unknown): value is string {
       (point >= 0xe000 && point <= 0xfffd) || point >= 0x10000)) return false;
   }
   return true;
+}
+
+function validBullet(value: unknown): value is ParagraphBullet {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const bullet = value as Record<string, unknown>;
+  switch (bullet.type) {
+    case 'none': return true;
+    case 'character': return typeof bullet.value === 'string' && bullet.value.trim() !== '' && [...bullet.value].length <= 8;
+    case 'autoNumber': return /^(?:(?:alpha|roman)(?:Lc|Uc)(?:ParenBoth|ParenR|Period)|arabic(?:ParenBoth|ParenR|Period|Plain))$/.test(String(bullet.scheme)) &&
+      (bullet.startAt === undefined || Number.isInteger(bullet.startAt) && Number(bullet.startAt) >= 1 && Number(bullet.startAt) <= 32_767);
+    default: return false;
+  }
 }
 
 function validStyle(value: unknown): value is TextStyle | undefined {

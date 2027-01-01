@@ -247,6 +247,10 @@ function DefaultToolbarItems({ file = false }: { file?: boolean }) {
         <ToolbarCommand id="verticalAlignment" />
         <ToolbarCommand id="textWrapping" />
       </ToolbarGroup>
+      <ToolbarGroup label={t('toolbar.insertImage')}>
+        <ToolbarCommand id="insertImage" />
+        <ToolbarCommand id="removeImage" />
+      </ToolbarGroup>
       <XlsxPluginToolbar />
     </>
   );

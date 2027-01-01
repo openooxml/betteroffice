@@ -24,6 +24,7 @@ import {
   type DocxImageInsert,
 } from './useDocxCommands';
 import { useFindReplaceBridge } from './useFindReplaceBridge';
+import { useTableDialogs } from './useTableDialogs';
 import type { DocxPrintJob } from './useFileIO';
 import { usePagedEditorCommandBridge, type PagedEditorCommandBridge } from './usePagedEditorRefApi';
 
@@ -264,6 +265,23 @@ describe('editor command binding', () => {
       if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
       else Reflect.deleteProperty(navigator, 'clipboard');
     }
+  });
+
+  test('fitting a table to its contents is refused where no table command does it', async () => {
+    const { session } = await newSession();
+    const apply = mock(() => true);
+    const tables = renderHook(() => useTableDialogs({ pagedEditorRef: { current: null },
+      borderSpecRef: { current: { style: 'single', size: 4, color: { rgb: '000000' } } }, apply, complete: () => {} }));
+    const editor = mount(session, { tableAction: (action) => tables.result.current.handleTableAction(action) });
+    const read = editor.bridge.toolbarSelection;
+    spyOn(editor.bridge, 'toolbarSelection').mockImplementation((map) => ({
+      ...read(map)!, tableContext: { isInTable: true, rowCount: 2, columnCount: 2 },
+    }));
+    expect(await editor.store.execute('tableAction', 'addRowBelow')).toEqual({ ok: true, status: 'executed' });
+    expect(editor.store.getState('tableAction', { type: 'autoFitContents' }))
+      .toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
+    expect(code(await editor.store.execute('tableAction', { type: 'autoFitContents' }))).toBe('unsupported-command');
+    expect(apply).toHaveBeenCalledTimes(1);
   });
 
   test('paragraph spacing dialog refuses completion after the target changes', async () => {
@@ -647,6 +665,21 @@ describe('editor command binding', () => {
     expect(inserted).toHaveLength(2);
   });
 
+  test('a shape reports what the engine refuses', async () => {
+    const { session } = await newSession();
+    const editor = mount(session);
+    const commands: unknown[] = [];
+    editor.bridge.command = (command: unknown) => commands.push(command) > 0;
+    const shape = { preset: 'rect', width: 914400, height: 457200 } as const;
+    expect(code(await editor.store.execute('insertShape', shape))).toBe('executed');
+    expect(code(await editor.store.execute('setShape', { id: '4', width: 9525 }))).toBe('executed');
+    expect(commands).toEqual([{ type: 'insertShape', shape }, { type: 'setShape', id: '4', change: { width: 9525 } }]);
+    const message = 'invalid shape: wrap needs a position';
+    editor.bridge.command = () => { throw message; };
+    expect(await editor.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+    expect(await editor.store.execute('setShape', { wrap: 'square' })).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+  });
+
   test('replace finds its target again after preceding input and refuses a moved one', async () => {
     const { session, paraId } = await newSession('foo bar foo');
     const editor = mount(session);
@@ -833,6 +866,19 @@ describe('editor command binding', () => {
     expect(session.paragraphs('hf:rId8')[0].text).toBe('Footer');
     const gone = await editor.store.execute('reviewAccept', { revisionId: inHeader.revisionId });
     expect(code(gone)).toBe('revision-not-found');
+  });
+
+  test('accepting everything by id goes on with a change of the file that is listed once the one around it is accepted', async () => {
+    const { session } = await newSession();
+    const revision = (revisionId: string) => ({ revisionId, kind: 'pPrDel', story: 'body' }) as unknown as ReturnType<YrsSession['listRevisions']>[number];
+    let listed = [revision('7')];
+    spyOn(session, 'listRevisions').mockImplementation(() => listed);
+    const accept = spyOn(session, 'acceptChange').mockImplementation(((target: { revisionId: string }) => {
+      listed = (target.revisionId === '7' ? ['8', '77:1'] : ['77:1']).map(revision);
+      return { revisionIds: [target.revisionId] };
+    }) as never);
+    await mount(session).hook.result.current.commands.acceptReviewChanges([7]);
+    expect(accept.mock.calls.map(([target]) => target)).toEqual([{ revisionId: '7' }, { revisionId: '8' }]);
   });
 });
 

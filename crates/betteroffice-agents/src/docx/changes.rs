@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use betteroffice_docx::Error as DocxError;
 use docx_edit::{
@@ -20,6 +20,10 @@ pub(super) struct Story {
     texts: BTreeMap<String, (usize, String, bool)>,
     /// The first and last place of a paragraph's group, where a tracked join reads as one.
     pub(super) joined: BTreeMap<String, (usize, usize)>,
+    /// By place in `order`: the ID of the session, which stands once, and the sum.
+    lines: Vec<(String, u128)>,
+    /// The last place of each paragraph as it reads.
+    ends: Vec<usize>,
 }
 
 impl Story {
@@ -39,11 +43,33 @@ impl Story {
         for unit in units {
             if let Some(SegmentContent::Pilcrow(mark)) = unit.last().map(|s| &s.content) {
                 let id = ids(story, &mark.para_id);
-                state.sums.insert(id.clone(), segments_digest(&unit));
+                let sum = segments_digest(&unit);
+                state.lines.push((mark.para_id.clone(), sum));
+                state.sums.insert(id.clone(), sum);
                 state.order.push(id);
             }
         }
         Ok(state)
+    }
+
+    /// The sum of each paragraph, where a tracked join reads as one of all its parts. An ID that
+    /// stands more than once has one of all its paragraphs.
+    pub(super) fn sums_as_read(&self) -> HashMap<String, u128> {
+        let mut sums = HashMap::new();
+        let mut first = 0;
+        let read = self.ends.last().map_or(0, |last| last + 1);
+        for last in self.ends.iter().copied().chain(read..self.order.len()) {
+            let parts = self.lines[first..=last].iter();
+            let sum = parts.fold(0, |sum: u128, (_, part)| {
+                sum.wrapping_mul(31).wrapping_add(*part)
+            });
+            for id in &self.order[first..=last] {
+                let held: &mut u128 = sums.entry(id.clone()).or_default();
+                *held = held.wrapping_mul(31).wrapping_add(sum);
+            }
+            first = last + 1;
+        }
+        sums
     }
 
     pub(super) fn span(&self, first: &str, last: &str) -> &[String] {
@@ -72,7 +98,7 @@ impl Story {
         self.project_text(read.paragraphs, ids, story, other)
     }
 
-    fn project_text(
+    pub(super) fn project_text(
         &mut self,
         paragraphs: Vec<ParagraphText>,
         ids: &ModelId<'_>,
@@ -82,10 +108,12 @@ impl Story {
         let mut first = 0;
         for (index, paragraph) in paragraphs.into_iter().enumerate() {
             let id = ids(story, &paragraph.para_id);
-            let Some(offset) = self.order[first..].iter().position(|key| key == &id) else {
+            let mut lines = self.lines[first..].iter();
+            let Some(offset) = lines.position(|(line, _)| *line == paragraph.para_id) else {
                 return Err(Error::engine("Paragraph projection is out of order."));
             };
             let last = first + offset;
+            self.ends.push(last);
             let group = &self.order[first..=last];
             if group.len() > 1 {
                 for key in group {
@@ -253,6 +281,7 @@ fn change(
         .sum();
     ProposalChange {
         reference: id.to_owned(),
+        revision: None,
         kind,
         story: story.to_owned(),
         paragraph,
@@ -277,4 +306,35 @@ fn newly_inserted_tracked_cells_are_named_as_skipped() {
     let ids = |_: &str, id: &str| id.to_owned();
     let (_, skipped) = document_changes((&old, &ids), (&new, &ids)).unwrap();
     assert_eq!(skipped, table.created_story_ids);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_lines_do_not_cancel_each_other_in_the_sum() {
+        let sum = |same: bool, part: u128, last: u128| {
+            let id = |at: usize| {
+                if same {
+                    "a".to_owned()
+                } else {
+                    format!("a{at}")
+                }
+            };
+            let story = Story {
+                order: (0..256).map(id).collect(),
+                lines: (0..256)
+                    .map(|at| (at.to_string(), if at == 255 { last } else { part }))
+                    .collect(),
+                ends: vec![255],
+                ..Default::default()
+            };
+            story.sums_as_read()[&id(0)]
+        };
+        for same in [false, true] {
+            assert_ne!(sum(same, 7, 7), sum(same, 8, 8));
+            assert_ne!(sum(same, 7, 7), sum(same, 7, 8));
+        }
+    }
 }

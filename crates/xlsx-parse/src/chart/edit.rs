@@ -583,7 +583,7 @@ fn clean_reference(
 
 fn cache_markup(
     reference: &str,
-    numeric: bool,
+    (numeric, drawn): (bool, bool),
     p: &str,
     workbook: &xlsx_model::Workbook,
     owner: &str,
@@ -592,6 +592,7 @@ fn cache_markup(
     let local = if numeric { "numCache" } else { "strCache" };
     let cache = CacheSite {
         numeric,
+        drawn,
         local: local.into(),
         prefix: p.into(),
         span: None,
@@ -705,7 +706,8 @@ fn set_series(
             let rp = container.map(prefix).unwrap_or_else(|| p.clone());
             let existing = container
                 .and_then(|item| child(item, if numeric { "numCache" } else { "strCache" }));
-            let cache = cache_markup(&reference, numeric, &rp, workbook, owner, existing)?;
+            let kind = (numeric, field == "values");
+            let cache = cache_markup(&reference, kind, &rp, workbook, owner, existing)?;
             let mut content = format!("<{rp}f>{}</{rp}f>{cache}", escape_text(&reference)?);
             if let Some(container) = container {
                 for item in container.child_elements().filter(|item| {

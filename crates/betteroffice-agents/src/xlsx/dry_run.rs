@@ -8,7 +8,7 @@ use betteroffice_xlsx::{
 use serde::{Deserialize, Serialize};
 
 use super::{SheetCatalog, XlsxAgentWorkbook};
-use crate::Result;
+use crate::{DocumentToolError as Error, Result};
 
 /// A cell that is written or, by an edit batch, formatted. A format alone leaves input and value the
 /// same.
@@ -102,7 +102,8 @@ impl XlsxAgentWorkbook {
             history: Default::default(),
             calculation: Default::default(),
             steps: edits,
-        })??;
+        })?;
+        let preview = preview.map_err(|refusal| Error::from(refusal).placed())?;
         let mut catalog = self
             .catalog
             .lock()

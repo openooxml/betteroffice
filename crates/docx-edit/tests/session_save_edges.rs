@@ -14,6 +14,10 @@ use sha2::{Digest, Sha256};
 use yrs::types::text::YChange;
 use yrs::{Any, Assoc, Map, Out, ReadTxn, Text, TextRef, Transact};
 
+#[path = "session_save_edges/locked_contents.rs"]
+mod locked_contents;
+#[path = "session_save_edges/open_fields.rs"]
+mod open_fields;
 #[path = "session_save_edges/xml_text.rs"]
 mod xml_text;
 

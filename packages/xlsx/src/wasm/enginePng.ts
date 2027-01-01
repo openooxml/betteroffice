@@ -27,10 +27,11 @@ let defaultFaces: typeof import('./enginePngFonts') | undefined;
 export async function renderPng(engine: XlsxPngEngine, target: ResolvedPngTarget, options: XlsxPngOptions): Promise<Uint8Array> {
   if (!canvasPngAvailable()) throw canvasUnavailable();
   const { list, ...size } = pngDisplayList(engine, target, options);
-  if (options.fonts !== undefined) return displayListToPng(list, { ...size, signal: options.signal, fonts: options.fonts }, engine.mediaBytes);
+  const { signal, onDiagnostic } = options;
+  if (options.fonts !== undefined) return displayListToPng(list, { ...size, signal, onDiagnostic, fonts: options.fonts }, engine.mediaBytes);
   defaultFaces ??= await import('./enginePngFonts');
-  const { faces, fallbacks } = await defaultFaces.defaultSheetFaces(sheetFontRequests(list), options.signal, engine.reportedFontCdnErrors);
-  return displayListToPng(list, { ...size, signal: options.signal, fonts: faces, fallbacks }, engine.mediaBytes);
+  const { faces, fallbacks } = await defaultFaces.defaultSheetFaces(sheetFontRequests(list), signal, engine.reportedFontCdnErrors);
+  return displayListToPng(list, { ...size, signal, onDiagnostic, fonts: faces, fallbacks }, engine.mediaBytes);
 }
 
 export default renderPng;

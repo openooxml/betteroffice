@@ -201,8 +201,8 @@ export type ApplyContext = {
 
 /** @internal Format apply result; noop, refusal, cancellation, and applied with committed: false must preserve the version. */
 export type ApplyResult<S, E> =
-  | { status: 'applied'; committed?: false; selection?: S; editState?: E }
-  | { status: 'noop'; selection?: S; editState?: E }
+  | { status: 'applied'; committed?: false; reason?: string; selection?: S; editState?: E }
+  | { status: 'noop'; reason?: string; selection?: S; editState?: E }
   | { status: 'cancelled'; reason?: string; selection?: S; editState?: E }
   | {
     status: 'refused';
@@ -350,9 +350,12 @@ export type RecoveryHooks<O, P, S, E, F> = {
     epoch: number;
     refusedSeqs: readonly number[];
     replayAppliedSeqs: readonly number[];
+    /** Commands the lost worker accepted without a change. */
+    replayNoopSeqs: readonly number[];
   }): Promise<CommandConnection<P, S, E, F>>;
   checkpoint?(connection: CommandConnection<P, S, E, F>): Promise<Checkpoint>;
-  onRecovery?(event: RecoveryEvent): void;
+  /** `cancelUnsent` cancels, as left out, the commands of the given kinds that are not sent yet, and what hangs on them. */
+  onRecovery?(event: RecoveryEvent, cancelUnsent?: (which: (kind: string) => boolean) => void): void;
 };
 
 /** @internal Worker-backed session limits, recovery, reconciliation, and injected scheduling. */

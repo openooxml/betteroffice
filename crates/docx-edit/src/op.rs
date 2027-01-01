@@ -11,6 +11,9 @@ use crate::{
 
 pub type OpResult<T> = Result<T, OpError>;
 
+/// The refusal text of an operation inside a content control that locks its contents.
+pub(crate) const LOCKED_CONTENT: &str = "the target is inside a locked content control";
+
 /// Typed operation error.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OpError {
@@ -109,7 +112,7 @@ impl fmt::Display for OpError {
                 "suggested character formatting cannot include fields or inline content controls"
             ),
             Self::NotTopLevel => write!(f, "the target is not top-level content of its story"),
-            Self::LockedSdt => write!(f, "the target is inside a locked content control"),
+            Self::LockedSdt => f.write_str(LOCKED_CONTENT),
             Self::TextContainsBreak => {
                 write!(f, "inserted text may not contain paragraph or line breaks")
             }
@@ -152,6 +155,7 @@ impl From<EditError> for OpError {
             EditError::InvalidStateVector(message) => Self::InvalidUpdate(message),
             EditError::InvalidUpdate(message) => Self::InvalidUpdate(message),
             EditError::ReservedParagraphKey(key) => Self::ReservedKey(key),
+            EditError::LockedSdt => Self::LockedSdt,
         }
     }
 }

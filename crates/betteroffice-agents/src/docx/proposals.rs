@@ -1,10 +1,12 @@
+use std::collections::HashSet;
+
 use betteroffice_docx::{Document, EditApplication, EditHistory, EditRequest, EditSource};
 use docx_edit::{EditStep, EditSuggestion};
-use serde::ser::{Error as _, SerializeSeq};
-use serde::{Deserialize, Serialize, Serializer};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use super::DocxAgentDocument;
+use super::{DocxAgentDocument, Edit};
+use crate::reading::utf16;
 use crate::{DocumentToolError as Error, Result};
 
 mod baseline;
@@ -21,37 +23,7 @@ pub struct ProposeRequest {
     pub author: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    #[serde(serialize_with = "serialize_steps")]
-    pub edits: Vec<EditStep>,
-}
-
-fn serialize_steps<S: Serializer>(
-    steps: &[EditStep],
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    let mut seq = serializer.serialize_seq(Some(steps.len()))?;
-    for step in steps {
-        let mut op = serde_json::to_value(&step.operation).map_err(S::Error::custom)?;
-        let omit_text = |value: &mut Value| {
-            if let Some(fields) = value.as_object_mut()
-                && fields.contains_key("runs")
-            {
-                fields.remove("text");
-            }
-        };
-        omit_text(&mut op);
-        if let Some(paragraphs) = op.get_mut("paragraphs").and_then(Value::as_array_mut) {
-            paragraphs.iter_mut().for_each(omit_text);
-        }
-        if let Some(expect) = &step.expect {
-            op["expect"] = json!(expect);
-        }
-        if let Some(suggest) = &step.suggest {
-            op["suggest"] = json!(suggest);
-        }
-        seq.serialize_element(&op)?;
-    }
-    seq.end()
+    pub edits: Vec<Edit>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +42,9 @@ pub enum ProposalChangeKind {
 pub struct ProposalChange {
     #[serde(rename = "ref")]
     pub reference: String,
+    /// Of a paragraph that a proposal changes, when it was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u32>,
     pub kind: ProposalChangeKind,
     pub story: String,
     /// Counted from 1 in the current document; an inserted paragraph's in the proposed one.
@@ -158,6 +133,13 @@ fn apply(document: &mut Document, steps: Vec<EditStep>) -> Result<EditApplicatio
     Ok(application)
 }
 
+fn touch(one: &ProposalChange, other: &ProposalChange) -> bool {
+    let end = |change: &ProposalChange| change.start + utf16(&change.old_text);
+    (&one.story, &one.reference) == (&other.story, &other.reference)
+        && one.start <= end(other)
+        && other.start <= end(one)
+}
+
 impl DocxAgentDocument {
     pub fn propose(&mut self, request: ProposeRequest) -> Result<Proposal> {
         let ProposeRequest {
@@ -166,18 +148,61 @@ impl DocxAgentDocument {
             edits,
         } = request;
         crate::proposals::validate(&author, note.as_deref(), edits.len())?;
-        if edits.iter().any(|step| step.suggest.is_some()) {
+        let suggests = |edit: &Edit| matches!(edit, Edit::Step(step) if step.suggest.is_some());
+        if edits.iter().any(suggests) {
             return Err(Error::new(
                 "INVALID_ARGUMENT",
                 "Accept with `tracked` instead of proposing suggestions.",
             ));
         }
         let slot = self.proposals.slot(|_| true)?;
+        let stories = edits.iter().filter_map(|edit| match edit {
+            Edit::Match(edit) => Some(self.matches.get(&edit.found)?.story),
+            _ => None,
+        });
+        let stories: HashSet<_> = stories.collect();
+        if stories.len() > 1 {
+            let stories: Vec<_> = stories.iter().map(String::as_str).collect();
+            // A story that is gone is refused by the edit that names it.
+            let _ = self.reading().index_of(&self.document, Some(&stories));
+            self.read_revisions(stories)?;
+        }
+        let (mut steps, mut told, mut units) = (Vec::new(), Vec::new(), 0);
+        for (index, edit) in edits.into_iter().enumerate() {
+            let at = format!("/edits/{index}");
+            let (step, change) = self
+                .step(edit, &mut units)
+                .map_err(|error| error.under(&at))?;
+            let mut others = told.iter().flatten();
+            if change
+                .as_ref()
+                .is_some_and(|own| others.any(|one| touch(one, own)))
+            {
+                let message = "The edits must have places of their own that do not touch.";
+                return Err(Error::new("OVERLAPPING_EDITS", message).at(at));
+            }
+            steps.push(step);
+            told.push(change);
+        }
         let mut fork = self.document.fork();
-        let application = apply(&mut fork, edits.clone())?;
-        let (baseline, changes) = baseline::stage(&self.document, fork, &edits, &application)?;
-        let pending = Pending { edits, baseline };
-        Ok(self.proposals.insert(slot, author, note, changes, pending))
+        let application = apply(&mut fork, steps.clone()).map_err(Error::placed)?;
+        let (baseline, mut changes) = baseline::stage(&self.document, fork, &steps, &application)?;
+        if let Some(told) = told.into_iter().collect() {
+            changes = told;
+        }
+        for change in &mut changes {
+            if change.kind != ProposalChangeKind::Inserted && change.revision.is_none() {
+                change.revision = Some(self.revision(&change.story, &change.reference)?);
+            }
+        }
+        let pending = Pending {
+            edits: steps,
+            baseline,
+        };
+        let version = self.document.version().to_string();
+        Ok(self
+            .proposals
+            .insert(slot, author, note, version, changes, pending))
     }
 
     pub fn list_proposals(&self) -> Result<Vec<ProposalSummary>> {
@@ -191,6 +216,7 @@ impl DocxAgentDocument {
                 let mut current = baseline::Current::new(doc, ids);
                 for (held, summary) in held.iter().zip(&mut summaries) {
                     summary.stale_refs = held.data.baseline.stale(&mut current)?;
+                    summary.stale = !summary.stale_refs.is_empty();
                 }
                 Ok(())
             })?;
@@ -200,8 +226,10 @@ impl DocxAgentDocument {
 
     pub fn review(&self, id: &str) -> Result<Proposal> {
         let held = self.proposals.get(id)?;
+        let stale_refs = held.stale_refs(&self.document)?;
         Ok(Proposal {
-            stale_refs: held.stale_refs(&self.document)?,
+            stale: !stale_refs.is_empty(),
+            stale_refs,
             ..held.value.clone()
         })
     }

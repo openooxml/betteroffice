@@ -13,11 +13,13 @@ use pptx_parse::{
     CommentsWrite, DeckWrite, FileLines, GraphicFrameData, GroupAdd, InheritedTransform, Letters,
     LinkTextColor, NotesWrite, ParagraphWrite, PictureAdd, PptxPackage, RunProperties, RunWrite,
     ShapeAdd, ShapeNode, ShapePatch, ShapeWrite, SlideWrite, Table, TableAdd, TableRowAdd,
-    TextAutofit, TextTarget, TextWrite,
+    TextAutofit, TextTarget, TextWrite, TransitionWrite,
 };
 use yrs::Transact;
 
-use crate::comments::{comment_copy_origins, copied_comment_id, derived_guid, seeded_comment_id};
+use crate::comments::{
+    comment_copy_origins, copied_comment_id, derived_guid, file_comment_id, seeded_comment_id,
+};
 use crate::deck::{is_connector_geometry, snapshots_to_save};
 use crate::inherit::{SlideContext, layout_geometry, layout_transform};
 use crate::links::{self, ParagraphLinks, SlideLinks};
@@ -509,6 +511,7 @@ fn deck_write(
                             run_data,
                         )?,
                         background: background_write(slide, &base),
+                        transition: transition_write(slide, &base),
                         layout_part_path: changed_layout(slide, &base),
                         hidden: slide.hidden_edit,
                     }
@@ -539,6 +542,7 @@ fn deck_write(
                         run_data,
                     )?,
                     background: background_write(slide, &base),
+                    transition: transition_write(slide, &base),
                     layout_part_path: changed_layout(slide, &base),
                     hidden: slide.hidden_edit,
                 }
@@ -558,6 +562,7 @@ fn deck_write(
                 )?,
                 background: slide.background.clone().map(Box::new),
                 hidden: slide.hidden_edit == Some(true),
+                transition: slide.transition.clone(),
             },
         };
         slides.push(write);
@@ -607,6 +612,13 @@ fn background_write(current: &SlideSnapshot, baseline: &SlideSnapshot) -> Option
     }
 }
 
+fn transition_write(current: &SlideSnapshot, baseline: &SlideSnapshot) -> Option<TransitionWrite> {
+    (current.transition != baseline.transition).then(|| match &current.transition {
+        Some(transition) => TransitionWrite::Set(transition.clone()),
+        None => TransitionWrite::Clear,
+    })
+}
+
 fn notes_write(current: &DeckSnapshot, baseline: &DeckSnapshot) -> Option<NotesWrite> {
     let baseline_notes: HashMap<&str, &str> = baseline
         .slides
@@ -644,13 +656,72 @@ fn notes_write(current: &DeckSnapshot, baseline: &DeckSnapshot) -> Option<NotesW
     (!per_slide.is_empty()).then_some(NotesWrite { per_slide })
 }
 
+/// A comment of the opened file and its place among those of its part.
+#[derive(Clone, Copy)]
+struct SourceComment<'a> {
+    comment: &'a pptx_parse::Comment,
+    place: usize,
+    /// An earlier comment of the same slide has the same ID.
+    repeated: bool,
+}
+
+impl SourceComment<'_> {
+    fn origin(&self) -> Option<(String, usize)> {
+        Some((self.comment.slide_part_path.clone(), self.place))
+    }
+}
+
+struct SourceComments<'a> {
+    by_id: HashMap<String, SourceComment<'a>>,
+    copies: HashMap<String, SourceComment<'a>>,
+    /// Every ID of the opened file.
+    ids: HashSet<&'a str>,
+}
+
+fn source_comments(
+    package: &PptxPackage,
+    flavor: CommentFlavor,
+) -> HashMap<String, SourceComment<'_>> {
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    let mut ids = HashSet::new();
+    package
+        .comments
+        .iter()
+        .enumerate()
+        .filter(|(_, comment)| comment.flavor == flavor)
+        .map(|(index, comment)| {
+            let slide = comment.slide_part_path.as_str();
+            let next = places.entry(slide).or_default();
+            let place = *next;
+            *next += 1;
+            let source = SourceComment {
+                comment,
+                place,
+                repeated: flavor == CommentFlavor::Modern
+                    && !ids.insert((slide, comment.id.as_str())),
+            };
+            (seeded_comment_id(index, &comment.id), source)
+        })
+        .collect()
+}
+
 fn comments_write(
     current: &DeckSnapshot,
     baseline: &DeckSnapshot,
     package: &PptxPackage,
     copy_origins: &HashMap<String, String>,
 ) -> Option<CommentsWrite> {
-    if current.comments == baseline.comments && current.comment_flavor == baseline.comment_flavor {
+    let flavor = current.comment_flavor;
+    let source = source_comments(package, flavor);
+    let repeated: HashSet<&str> = source
+        .values()
+        .filter(|source| source.repeated)
+        .map(|source| source.comment.slide_part_path.as_str())
+        .collect();
+    if repeated.is_empty()
+        && current.comments == baseline.comments
+        && flavor == baseline.comment_flavor
+    {
         return None;
     }
     let baseline_live: Vec<&CommentSnapshot> = baseline
@@ -663,14 +734,14 @@ fn comments_write(
                 .any(|slide| slide.id == comment.slide_id)
         })
         .collect();
-    if !current.comments.is_empty()
+    if repeated.is_empty()
+        && !current.comments.is_empty()
         && current.comments.len() < baseline.comments.len()
         && current.comment_flavor == baseline.comment_flavor
         && current.comments.iter().eq(baseline_live)
     {
         return None;
     }
-    let flavor = current.comment_flavor;
     let live: Vec<&CommentSnapshot> = current
         .comments
         .iter()
@@ -682,13 +753,6 @@ fn comments_write(
         })
         .collect();
 
-    let source: HashMap<_, _> = package
-        .comments
-        .iter()
-        .enumerate()
-        .filter(|(_, comment)| comment.flavor == flavor)
-        .map(|(index, comment)| (seeded_comment_id(index, &comment.id), comment))
-        .collect();
     let mut copied_sources = source.clone();
     for comment in &live {
         if copied_sources.contains_key(&comment.id) {
@@ -735,7 +799,16 @@ fn comments_write(
         }
         copied_sources.extend(recovered);
     }
-    let mut authors: Vec<CommentAuthorWrite> = if live.is_empty() || source.is_empty() {
+    let sources = SourceComments {
+        by_id: source,
+        copies: copied_sources,
+        ids: package
+            .comments
+            .iter()
+            .map(|comment| comment.id.as_str())
+            .collect(),
+    };
+    let mut authors: Vec<CommentAuthorWrite> = if live.is_empty() || sources.by_id.is_empty() {
         Vec::new()
     } else {
         package
@@ -777,18 +850,14 @@ fn comments_write(
         else {
             continue;
         };
-        let mut write = preserved_comment(&mut authors, flavor, comment, &source, &copied_sources);
+        let mut write = preserved_comment(&mut authors, flavor, comment, &sources);
         for reply in live
             .iter()
             .filter(|reply| reply.parent_id.as_deref() == Some(comment.id.as_str()))
         {
-            write.replies.push(preserved_comment(
-                &mut authors,
-                flavor,
-                reply,
-                &source,
-                &copied_sources,
-            ));
+            write
+                .replies
+                .push(preserved_comment(&mut authors, flavor, reply, &sources));
         }
         if let Some((_, slide_comments)) = per_slide.get_mut(index) {
             slide_comments.push(write);
@@ -804,6 +873,8 @@ fn comments_write(
             .filter_map(|(index, entry)| {
                 let slide_id = &current.slides[index].id;
                 let unchanged = flavor == baseline.comment_flavor
+                    && (entry.1.is_empty()
+                        || !matches!(&entry.0, CommentSlide::Existing(part) if repeated.contains(part.as_str())))
                     && current
                         .comments
                         .iter()
@@ -822,33 +893,38 @@ fn preserved_comment(
     authors: &mut Vec<CommentAuthorWrite>,
     flavor: CommentFlavor,
     comment: &CommentSnapshot,
-    source: &HashMap<String, &pptx_parse::Comment>,
-    copied_sources: &HashMap<String, &pptx_parse::Comment>,
+    sources: &SourceComments<'_>,
 ) -> CommentWrite {
-    let Some(original) = source.get(&comment.id) else {
+    let Some(source) = sources.by_id.get(&comment.id) else {
         for author in authors.iter_mut() {
-            author.last_index = source
+            author.last_index = sources
+                .by_id
                 .values()
+                .map(|source| source.comment)
                 .filter(|item| item.author_id == author.id)
                 .filter_map(|item| item.id.rsplit_once(':')?.1.parse::<u32>().ok())
                 .fold(author.last_index, u32::max);
         }
-        let mut write = charge_author(authors, flavor, comment);
-        if let Some(original) = copied_sources.get(&comment.id) {
-            write.source = Some((original.slide_part_path.clone(), original.id.clone()));
-            if !comment.resolved && original.status.as_deref() == Some("resolved") {
+        let mut write = charge_author(authors, flavor, comment, &sources.ids);
+        if let Some(original) = sources.copies.get(&comment.id) {
+            write.source = original.origin();
+            if !comment.resolved && original.comment.status.as_deref() == Some("resolved") {
                 write.status = Some("active".to_owned());
             }
         }
         return write;
     };
+    let original = source.comment;
     let index = original
         .id
         .rsplit_once(':')
         .and_then(|(_, index)| index.parse().ok())
         .unwrap_or(0);
-    let mut write = comment_write(comment, original.author_id.clone(), index);
-    write.id = original.id.clone();
+    let mut write = comment_write(comment, original.author_id.clone(), index, &sources.ids);
+    write.source = source.origin();
+    if !source.repeated {
+        write.id = original.id.clone();
+    }
     if comment.resolved == (original.status.as_deref() == Some("resolved")) {
         write.status = original.status.clone();
     } else if !comment.resolved {
@@ -861,6 +937,7 @@ fn charge_author(
     authors: &mut Vec<CommentAuthorWrite>,
     flavor: CommentFlavor,
     comment: &CommentSnapshot,
+    opened: &HashSet<&str>,
 ) -> CommentWrite {
     let slot = match authors
         .iter()
@@ -893,12 +970,22 @@ fn charge_author(
         }
     };
     authors[slot].last_index += 1;
-    comment_write(comment, authors[slot].id.clone(), authors[slot].last_index)
+    comment_write(
+        comment,
+        authors[slot].id.clone(),
+        authors[slot].last_index,
+        opened,
+    )
 }
 
-fn comment_write(comment: &CommentSnapshot, author_id: String, index: u32) -> CommentWrite {
+fn comment_write(
+    comment: &CommentSnapshot,
+    author_id: String,
+    index: u32,
+    opened: &HashSet<&str>,
+) -> CommentWrite {
     CommentWrite {
-        id: derived_guid(&comment.id),
+        id: file_comment_id(&comment.id, opened),
         author_id,
         index,
         text: comment.text.clone(),
@@ -1345,6 +1432,8 @@ fn paragraph_writes(
                 alignment: None,
                 level: 0,
                 bullet: None,
+                margin_left: None,
+                indent: None,
                 runs: Vec::new(),
             });
             continue;
@@ -1354,6 +1443,8 @@ fn paragraph_writes(
                 base.alignment != paragraph.alignment
                     || base.level != paragraph.level
                     || base.bullet_json != paragraph.bullet_json
+                    || base.margin_left != paragraph.margin_left
+                    || base.indent != paragraph.indent
             }
             None => true,
         };
@@ -1379,6 +1470,8 @@ fn paragraph_writes(
             alignment: paragraph.alignment.clone(),
             level: paragraph.level,
             bullet,
+            margin_left: paragraph.margin_left,
+            indent: paragraph.indent,
             runs: paragraph
                 .runs
                 .iter()
@@ -2019,6 +2112,32 @@ mod tests {
         }
     }
 
+    fn dash() -> Bullet {
+        Bullet::Character {
+            value: "-".to_owned(),
+        }
+    }
+
+    fn third() -> Bullet {
+        Bullet::AutoNumber {
+            scheme: "arabicPeriod".to_owned(),
+            start_at: 3,
+            restart: false,
+        }
+    }
+
+    fn fade() -> crate::SlideTransition {
+        crate::SlideTransition {
+            effect: crate::TransitionEffect::Fade {
+                through_black: true,
+            },
+            speed: None,
+            duration_ms: Some(700),
+            advance_on_click: true,
+            advance_after_ms: None,
+        }
+    }
+
     /// One edit out of many, a step of its own for undo; those a deck refuses change nothing.
     fn any_edit(session: &DeckSession, peer: &DeckSession, choice: u32) {
         let context = EditCtx::local("test");
@@ -2029,7 +2148,7 @@ mod tests {
         let stories = stories(session);
         let story = (!stories.is_empty()).then(|| &stories[choice as usize / 16 % stories.len()]);
         let typed = TextStyle::default();
-        match choice % 27 {
+        match choice % 29 {
             0..=3 => {
                 drop(story.map(|(id, _)| session.insert_text(&context, id, 0, "Typed ", &typed)))
             }
@@ -2080,6 +2199,15 @@ mod tests {
                 let width = [9_144_000, 9_906_000, 12_192_000][choice as usize / 27 % 3];
                 let height = 6_858_000;
                 drop(session.set_slide_size(&context, crate::SlideSize { width, height }));
+            }
+            27 => {
+                let transition = (!(choice / 28).is_multiple_of(3)).then(fade);
+                drop(session.set_slide_transition(&context, &[slide], transition.as_ref()));
+            }
+            28 => {
+                let bullet = [None, Some(Bullet::None), Some(dash()), Some(third())];
+                let bullet = bullet[choice as usize / 29 % 4].as_ref();
+                drop(story.map(|(id, _)| session.set_paragraph_bullet(&context, id, 0, 0, bullet)));
             }
             _ => {}
         }
@@ -2353,6 +2481,79 @@ mod tests {
         saved(source.width);
         assert!(session.redo());
         saved(9_144_000);
+    }
+
+    #[test]
+    fn a_list_marker_set_between_two_saves_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let (story, _) = stories(&session)[0].clone();
+        let place = |deck: &DeckSession| {
+            let line = deck.story(&story).unwrap().paragraphs[0].clone();
+            line.bullet_json
+                .map(|json| serde_json::from_str::<Bullet>(&json).unwrap())
+        };
+        let source = place(&session);
+        session.save().unwrap();
+        let saved = |marker: Option<Bullet>| {
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            assert_eq!(place(&DeckSession::open(&file, 503).unwrap()), marker);
+        };
+        let third = Bullet::AutoNumber {
+            scheme: "arabicPeriod".to_owned(),
+            start_at: 3,
+            restart: true,
+        };
+        for marker in [dash(), third.clone()] {
+            session.add_undo_barrier();
+            session
+                .set_paragraph_bullet(&context, &story, 0, 0, Some(&marker))
+                .unwrap();
+            saved(Some(marker));
+        }
+        assert!(session.undo());
+        saved(Some(dash()));
+        assert!(session.undo());
+        saved(source);
+        assert!(session.redo() && session.redo());
+        saved(Some(third));
+    }
+
+    #[test]
+    fn a_transition_set_between_two_saves_is_in_the_next_file() {
+        let deck = include_bytes!("../../../apps/demo/public/betteroffice-demo.pptx");
+        let context = EditCtx::local("test");
+        let session = DeckSession::open(deck, 501).unwrap();
+        let slides = session.slide_ids().unwrap();
+        session.save().unwrap();
+        let saved = |fades: [bool; 3]| {
+            let file = session.save().unwrap();
+            assert!(file == whole_save(&session));
+            let opened = DeckSession::open(&file, 503).unwrap().snapshot().unwrap();
+            let effects = opened.slides.iter().map(|slide| {
+                let transition = slide.transition.as_ref();
+                transition.is_some_and(|transition| transition.effect == fade().effect)
+            });
+            assert_eq!(effects.collect::<Vec<_>>(), fades);
+        };
+        let set = |at: usize, transition: Option<&crate::SlideTransition>| {
+            session
+                .set_slide_transition(&context, &[&slides[at]], transition)
+                .unwrap()
+        };
+        set(1, Some(&fade()));
+        saved([false, true, false]);
+        set(2, Some(&fade()));
+        set(1, None);
+        saved([false, false, true]);
+        assert!(session.undo());
+        saved([false, true, true]);
+        assert!(session.undo());
+        saved([false, true, false]);
+        assert!(session.undo());
+        saved([false; 3]);
     }
 
     #[test]

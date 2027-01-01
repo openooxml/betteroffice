@@ -192,6 +192,14 @@ impl EditSessionCore {
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
 
+    pub fn style_no_wrap(&self, at_json: &str) -> EngineResult<bool> {
+        let at: CellLoc = serde_json::from_str(at_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .style_no_wrap(&at)
+            .map_err(EngineError::message)
+    }
+
     pub fn set_cell_borders(&self, range_json: &str, borders_json: &str) -> EngineResult<String> {
         let range: TableRange = serde_json::from_str(range_json).map_err(EngineError::message)?;
         let borders = parse_any_object(borders_json, "cell borders")?;
@@ -224,6 +232,32 @@ impl EditSessionCore {
             .engine
             .doc()
             .set_row_height(&EditCtx::local("", ""), &at, height_twips, rule)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn table_has_header_row(&self, table_json: &str) -> EngineResult<bool> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .table_has_header_row(&table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn table_rows_sharing_ranges(&self, table_json: &str) -> EngineResult<Vec<u32>> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        self.engine
+            .doc()
+            .table_rows_sharing_ranges(&table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn reorder_rows(&self, table_json: &str, order: &[u32]) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let receipt = self
+            .engine
+            .doc()
+            .reorder_rows(&EditCtx::local("", ""), &table, order)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }
@@ -302,6 +336,48 @@ impl EditSessionCore {
             .engine
             .doc()
             .set_table_width(&EditCtx::local("", ""), &table, width_twips)
+            .map_err(EngineError::message)?;
+        serde_json::to_string(&receipt).map_err(EngineError::message)
+    }
+
+    pub fn fitted_column_widths(&self, table_json: &str) -> EngineResult<Option<Vec<f64>>> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        let _fonts = self.fonts.enter();
+        let widths = self
+            .engine
+            .fitted_column_widths(&table)
+            .map_err(EngineError::message)?;
+        *self.fitted_table.borrow_mut() = match widths.as_deref() {
+            None | Some([]) => None,
+            Some(_) => {
+                let story = self.table_story(&table)?;
+                Some((table, story))
+            }
+        };
+        Ok(widths)
+    }
+
+    fn table_story(&self, table: &TableLocator) -> EngineResult<Option<String>> {
+        self.engine
+            .doc()
+            .first_cell_story(table)
+            .map_err(EngineError::message)
+    }
+
+    pub fn fit_table_columns(&self, table_json: &str, widths: &[f64]) -> EngineResult<String> {
+        let table: TableLocator = serde_json::from_str(table_json).map_err(EngineError::message)?;
+        if let Some((read, story)) = self.fitted_table.take()
+            && read == table
+            && story != self.table_story(&table)?
+        {
+            return Err(EngineError::message(
+                "another table took this place since its fitted widths were read",
+            ));
+        }
+        let receipt = self
+            .engine
+            .doc()
+            .fit_table_columns(&EditCtx::local("", ""), &table, widths)
             .map_err(EngineError::message)?;
         serde_json::to_string(&receipt).map_err(EngineError::message)
     }

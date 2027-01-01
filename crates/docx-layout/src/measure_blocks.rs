@@ -12,9 +12,9 @@ use crate::display_list::{ShapeStrokeIn, shape_text_insets};
 use crate::floating_objects::{MIN_WRAP_SEGMENT_WIDTH, table_wrap_gaps};
 use crate::paragraph_spacing::contextual_spacing_suppression;
 use crate::table_grid::{
-    ResolvedGridCell, content_sized_columns, count_table_columns, fits_columns_to_words,
-    grow_content_sized_columns, has_unknown_content_widths, legacy_preferred_width_px,
-    preferred_width_px, resolve_cell_grid,
+    ResolvedGridCell, content_only_column_widths, content_sized_columns, count_table_columns,
+    fits_columns_to_words, grow_content_sized_columns, has_unknown_content_widths,
+    legacy_preferred_width_px, preferred_width_px, resolve_cell_grid,
     resolve_content_fitted_column_widths_with_percentage_basis, table_percentage_basis,
     widen_columns_to_minimums,
 };
@@ -252,6 +252,14 @@ pub struct FontRequirement {
     /// Text runs that draw with this family and style.
     #[serde(skip_serializing_if = "is_zero_runs")]
     pub runs: u32,
+    /// Families the host draws this one with, in order of preference, when it
+    /// has no face of the family's own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<String>,
+    /// Whether only a face that really is the alternate may be used, not one
+    /// that stands in for it: the usual stand-in already has the right widths.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact_alternates: bool,
 }
 
 fn is_zero_runs(runs: &u32) -> bool {
@@ -601,12 +609,32 @@ impl FontRequirementCollector {
     /// The requirements measurement can reach, keyed as
     /// [`collect_font_requirements`] keys them, and the family a compound or
     /// quoted name paints under, which only the rasterizer looks up.
-    pub fn finish(mut self) -> BTreeMap<String, FontRequirement> {
+    pub fn finish(self) -> BTreeMap<String, FontRequirement> {
+        self.finish_with(|_, _| {})
+    }
+
+    /// [`Self::finish`], and names the families that may draw each requirement whose own face is
+    /// missing: those the document gives in `alternates`, by lowercase family.
+    #[doc(hidden)]
+    pub fn finish_with_alternates(
+        self,
+        alternates: Option<&BTreeMap<String, Vec<String>>>,
+    ) -> BTreeMap<String, FontRequirement> {
+        self.finish_with(|requirements, painted| {
+            name_font_alternates(requirements, alternates, painted);
+        })
+    }
+
+    fn finish_with(
+        mut self,
+        name: impl FnOnce(&mut BTreeMap<String, FontRequirement>, &BTreeSet<String>),
+    ) -> BTreeMap<String, FontRequirement> {
         let preferred = self.preferred_cjk;
         let runs = std::mem::take(&mut self.runs);
         let mut requirements = BTreeMap::new();
         self.merge_into(&mut requirements);
-        add_painted_aliases(&mut requirements);
+        let painted = add_painted_aliases(&mut requirements);
+        name(&mut requirements, &painted);
         prefer_cjk_script(&mut requirements, preferred);
         count_runs(&mut requirements, &runs);
         requirements
@@ -858,6 +886,15 @@ fn count_runs(requirements: &mut BTreeMap<String, FontRequirement>, runs: &HashM
     }
 }
 
+fn font_requirement_key(family: &str, bold: bool, italic: bool) -> String {
+    format!(
+        "{}|{}|{}",
+        family.to_lowercase(),
+        u8::from(bold),
+        u8::from(italic)
+    )
+}
+
 fn add_font_requirement(
     family: &str,
     bold: bool,
@@ -865,12 +902,7 @@ fn add_font_requirement(
     scripts: &[String],
     requirements: &mut BTreeMap<String, FontRequirement>,
 ) -> String {
-    let key = format!(
-        "{}|{}|{}",
-        family.to_lowercase(),
-        u8::from(bold),
-        u8::from(italic)
-    );
+    let key = font_requirement_key(family, bold, italic);
     let requirement = requirements
         .entry(key.clone())
         .or_insert_with(|| FontRequirement {
@@ -881,6 +913,8 @@ fn add_font_requirement(
             scripts: Vec::new(),
             characters: FontCharacters::default(),
             runs: 0,
+            alternates: Vec::new(),
+            exact_alternates: false,
         });
     for script in scripts {
         if !requirement.scripts.contains(script) {
@@ -1147,9 +1181,33 @@ fn collect_paragraph_font_requirements(
     }
 }
 
+/// Names the families that may draw each requirement whose own face is missing:
+/// those the document gives in `alternates`, by lowercase family. A compound
+/// name and the one it is painted under, whose key is in `painted`, have none:
+/// measured and painted by their own names, they could take different faces.
+fn name_font_alternates(
+    requirements: &mut BTreeMap<String, FontRequirement>,
+    alternates: Option<&BTreeMap<String, Vec<String>>>,
+    painted: &BTreeSet<String>,
+) {
+    for (key, requirement) in requirements {
+        if painted.contains(key) || css_primary_family(&requirement.family) != requirement.family {
+            continue;
+        }
+        let family = requirement.family.trim().to_lowercase();
+        if family == "aptos narrow" {
+            requirement.alternates = vec!["Calibri".to_owned()];
+            requirement.exact_alternates = true;
+        } else if let Some(names) = alternates.and_then(|known| known.get(&family)) {
+            requirement.alternates.clone_from(names);
+        }
+    }
+}
+
 /// Adds the family each compound or quoted name paints under, which only the
-/// rasterizer looks up.
-fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) {
+/// rasterizer looks up. Returns the keys of those families.
+fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
     let painted: Vec<FontRequirement> = requirements
         .values()
         .filter(|requirement| {
@@ -1171,7 +1229,9 @@ fn add_painted_aliases(requirements: &mut BTreeMap<String, FontRequirement>) {
             .unwrap()
             .characters
             .extend(&requirement.characters);
+        keys.insert(key);
     }
+    keys
 }
 
 fn prefer_cjk_script(
@@ -4171,7 +4231,8 @@ fn paragraph_content_width(
 }
 
 /// Per-column widest unwrapped content, for `columns` only; every other entry
-/// stays zero so [`grow_content_sized_columns`] leaves it alone.
+/// stays zero so [`grow_content_sized_columns`] leaves it alone. The lines of a
+/// rotated cell count with their heights.
 fn column_content_maximums(
     table: &TableBlock,
     columns: &[usize],
@@ -4198,11 +4259,21 @@ fn column_content_maximums(
             .padding
             .as_ref()
             .map_or(DEFAULT_CELL_PADDING_X, |padding| padding.right);
-        let budget = (content_width - left - right).max(1.0);
+        let turned = is_rotated(cell);
+        let budget =
+            cell_blocks_width(table, entry.row_index, cell, content_width, content_width).max(1.0);
         let mut widest = 0.0_f64;
         for block in &cell.blocks {
             if let LayoutBlock::Paragraph(paragraph) = block {
-                widest = widest.max(paragraph_content_width(paragraph, budget, config)?);
+                if turned {
+                    let context = ParagraphMeasureContext::TABLE_CELL;
+                    let mut block = block.clone();
+                    widest += extent_height(&measure_block_with_context(
+                        &mut block, budget, config, context,
+                    )?);
+                } else {
+                    widest = widest.max(paragraph_content_width(paragraph, budget, config)?);
+                }
             }
         }
         if widest > 0.0
@@ -4530,6 +4601,148 @@ fn nested_words_width(table: &TableBlock, content_width: f64, config: &Measureme
     }
     let trailing: f64 = stored.iter().take(columns).skip(lines.len() - 1).sum();
     lines.into_iter().fold(0.0, f64::max) + trailing
+}
+
+/// The narrowest and the widest width of a nested table that keeps its own widths. Neither depends
+/// on the column it is in now, so fitting that column twice gives the same width.
+fn nested_table_widths(
+    table: &TableBlock,
+    content_width: f64,
+    config: &MeasurementConfig,
+) -> Result<(f64, f64), String> {
+    if table.width_type.as_deref() == Some("pct")
+        && let Some(columns) = content_fitted_column_widths(table, content_width, config)?
+    {
+        let width: f64 = columns.iter().sum();
+        // It fills this share of the cell, which is as much wider than the content where there is room.
+        let share = crate::table_grid::resolve_table_width_px(table.width, Some("pct"), 1.0)
+            .map_or(1.0, |share| share.min(1.0));
+        let widest = (width / share).min(content_width).max(width);
+        // Its lines may break where another column needs the room, its words may not.
+        let narrowest = match is_autofit(table) {
+            true => measure_table(&mut table.clone(), 1.0, config)?.total_width / share,
+            false => width,
+        };
+        return Ok((narrowest.min(widest), widest));
+    }
+    let mut table = table.clone();
+    let widest = measure_table(&mut table, content_width, config)?.total_width;
+    let narrowest = measure_table(&mut table, 1.0, config)?.total_width;
+    Ok((narrowest.min(widest), widest))
+}
+
+/// The width the blocks of a cell get in a table measured at `content_width`. The lines of a
+/// rotated cell run along the stated height of its rows.
+pub fn cell_blocks_width(
+    table: &TableBlock,
+    row_index: usize,
+    cell: &crate::types::TableCell,
+    cell_width: f64,
+    content_width: f64,
+) -> f64 {
+    if !is_rotated(cell) {
+        return cell_width - cell_horizontal_padding(cell);
+    }
+    let rows = &table.rows[row_index..];
+    let height = rows[0].height.map(|_| {
+        rows.iter()
+            .take(cell.row_span.unwrap_or(1.0).max(1.0) as usize)
+            .filter_map(|row| row.height)
+            .sum::<f64>()
+    });
+    let margins = cell
+        .padding
+        .as_ref()
+        .map_or(0.0, |padding| padding.top + padding.bottom);
+    height.unwrap_or(content_width) - margins
+}
+
+/// The narrowest and the widest useful width of a cell whose content intrinsic sizing can't tell.
+/// `room` is what [`cell_blocks_width`] gives a cell as wide as the text area.
+fn measured_cell_widths(
+    cell: &crate::types::TableCell,
+    room: f64,
+    config: &MeasurementConfig,
+) -> Result<(f64, f64), String> {
+    let padding = cell_horizontal_padding(cell);
+    if is_rotated(cell) {
+        let mut lines = 0.0;
+        for block in &mut cell.blocks.clone() {
+            let context = ParagraphMeasureContext::TABLE_CELL;
+            lines += extent_height(&measure_block_with_context(block, room, config, context)?);
+        }
+        return Ok((lines + padding, lines + padding));
+    }
+    let mut minimum = 0.0_f64;
+    let mut maximum = 0.0_f64;
+    for block in &cell.blocks {
+        let (narrowest, widest) = match block {
+            LayoutBlock::Paragraph(paragraph) => {
+                let text = paragraph_content_width(paragraph, room, config)?;
+                let word = crate::typed_measure::min_content_width(paragraph, room, config);
+                let floating = paragraph
+                    .runs
+                    .iter()
+                    .filter_map(|run| match run {
+                        Run::Image(image) if floating_image_run(image) => Some(image.width),
+                        _ => None,
+                    })
+                    .fold(0.0, f64::max);
+                (word.unwrap_or(text).max(floating), text.max(floating))
+            }
+            LayoutBlock::Table(table) => {
+                let (narrowest, widest) = nested_table_widths(table, room, config)?;
+                let indent = table.indent.unwrap_or(0.0).max(0.0);
+                (narrowest + indent, widest + indent)
+            }
+            LayoutBlock::Image(image) => (image.width, image.width),
+            LayoutBlock::Shape(shape) if !anchored_shape(shape) => (shape.width, shape.width),
+            LayoutBlock::Chart(chart) => (chart.width, chart.width),
+            LayoutBlock::TextBox(text_box) => (text_box.width, text_box.width),
+            _ => continue,
+        };
+        minimum = minimum.max(narrowest);
+        maximum = maximum.max(widest);
+    }
+    Ok((minimum + padding, maximum + padding))
+}
+
+/// The widths that fit the columns of a table to their content within `content_width`, whatever
+/// widths the table, its cells and its grid state. `None` when its indent leaves them no room.
+pub fn content_fitted_column_widths(
+    table: &TableBlock,
+    content_width: f64,
+    config: &MeasurementConfig,
+) -> Result<Option<Vec<f64>>, String> {
+    let mut fitted = table.clone();
+    fitted.width = None;
+    fitted.width_type = None;
+    fitted.preferred_width = None;
+    for (row_index, row) in fitted.rows.iter_mut().enumerate() {
+        for (index, cell) in row.cells.iter_mut().enumerate() {
+            let (minimum, maximum) = match cell_content_widths(cell, content_width, config) {
+                Some((minimum, maximum, _)) => (minimum, maximum),
+                None => {
+                    let room =
+                        cell_blocks_width(table, row_index, cell, content_width, content_width);
+                    measured_cell_widths(cell, room.max(1.0), config)?
+                }
+            };
+            // An empty cell without margins has no width, so its column gets the empty one.
+            let inset = if maximum > 0.0 && (index == 0 || table.bidi == Some(true)) {
+                left_border_inset(cell)
+            } else {
+                0.0
+            };
+            cell.min_content_width = Some(minimum + inset);
+            cell.max_content_width = Some(maximum + inset);
+            cell.width = None;
+            cell.width_value = None;
+            cell.width_type = None;
+            cell.preferred_width = None;
+        }
+    }
+    Ok(content_only_column_widths(fitted, content_width))
 }
 
 /// Whether painting and intrinsic sizing agree for the paragraph's indents.
@@ -5853,6 +6066,32 @@ mod tests {
             defaults: json!({"fontFamily": "Liberation Sans", "fontSize": 12}),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_marked_label_without_fonts_leaves_its_line_the_room_it_had() {
+        let lines = |label: &str| {
+            let mut paragraph: ParagraphBlock = serde_json::from_value(json!({
+                "id": "label",
+                "runs": [{"kind": "text", "text": "ab", "fontSize": 12}],
+                "attrs": {
+                    "listMarker": label, "listMarkerFontSize": 12,
+                    "listMarkerSuffix": "nothing", "defaultFontSize": 12
+                }
+            }))
+            .unwrap();
+            crate::label_mark::mark_label(&mut paragraph);
+            let marked = paragraph
+                .attrs
+                .as_ref()
+                .unwrap()
+                .list_marker_drawn
+                .is_some();
+            let extent = wrapped_synthetic_paragraph_extent(&paragraph, 72.0);
+            (marked, extent.lines.len())
+        };
+        assert_eq!(lines("א1"), (true, 1));
+        assert_eq!(lines("א1."), (true, 2));
     }
 
     #[test]
@@ -10675,6 +10914,49 @@ mod tests {
         let mut preview = BTreeMap::new();
         collect_preview_font_requirements_into([&block], "Calibri", &mut preview);
         assert!(preview.contains_key("book|0|0"));
+    }
+
+    #[test]
+    fn a_compound_name_and_the_one_it_is_painted_under_have_no_alternates() {
+        let alternates = |families: &[&str], table: &[(&str, &str)]| {
+            let runs: Vec<_> = families
+                .iter()
+                .map(|family| json!({"kind": "text", "text": "Silver", "fontFamily": family}))
+                .collect();
+            let block: LayoutBlock =
+                serde_json::from_value(json!({"kind": "paragraph", "id": "p", "runs": runs}))
+                    .unwrap();
+            let table: BTreeMap<String, Vec<String>> = table
+                .iter()
+                .map(|(family, names)| (family.to_lowercase(), vec![(*names).to_owned()]))
+                .collect();
+            let mut collector = FontRequirementCollector::default();
+            collector.collect([&block], "Calibri");
+            collector
+                .finish_with_alternates(Some(&table))
+                .into_iter()
+                .filter(|(_, requirement)| !requirement.alternates.is_empty())
+                .map(|(key, requirement)| format!("{key} {}", requirement.alternates.join(",")))
+                .collect::<Vec<_>>()
+        };
+        let none: [&str; 0] = [];
+        let table = [
+            ("Garden,Bold", "Orchard"),
+            ("Garden", "Willow"),
+            ("ABCDEE+Garden", "Orchard"),
+        ];
+        assert_eq!(alternates(&["Garden,Bold"], &table), none);
+        assert_eq!(alternates(&["Garden,Bold", "Garden,Italic"], &table), none);
+        assert_eq!(alternates(&["Garden,Bold", "Garden"], &table), none);
+        assert_eq!(alternates(&["\"Garden\"", "Garden"], &table), none);
+        assert_eq!(
+            alternates(&["Aptos Narrow,Bold", "Aptos Narrow"], &table),
+            none
+        );
+        assert_eq!(
+            alternates(&["ABCDEE+Garden,Bold", "Garden", "Aptos Narrow"], &table),
+            ["aptos narrow|0|0 Calibri", "garden|0|0 Willow"]
+        );
     }
 
     #[test]

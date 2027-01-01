@@ -457,3 +457,20 @@ test('edit state reads the caret paragraph alone, not every paragraph or revisio
     spans.mockRestore(); revisions.mockRestore();
   }
 }, TIMEOUT);
+
+test('a caret after a field reads the font of its paragraph', async () => {
+  const themed = '<w:p w14:paraId="00000002"><w:pPr><w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria" w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/></w:rPr></w:pPr></w:p>';
+  const bodyXml = '<w:p w14:paraId="00000001"><w:pPr><w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/></w:rPr></w:pPr>' +
+    '<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t xml:space="preserve">Number </w:t></w:r>' +
+    '<w:fldSimple w:instr=" MERGEFIELD NUMBER "><w:r><w:t>«NUMBER»</w:t></w:r></w:fldSimple></w:p>' + themed;
+  const arm = await openCommandEngine([], { editState: true, bodyXml });
+  const fontAt = (from: number, to = from, paragraph = arm.engine.paragraphs('body')[0]!) => {
+    expect(execute(arm, command(arm, 'select', { selection: selection(paragraph.paraId, from, to) })).status).toBe('noop');
+    const state = projectDocxEditState(arm.engine, arm.state);
+    return [state.toolbar?.fontFamily, state.effectiveFormatting?.fontFamily];
+  };
+  expect(fontAt(3)).toEqual(['Arial', 'Arial']);
+  expect(fontAt(8)).toEqual([null, 'Cambria']);
+  expect(fontAt(7, 8)).toEqual([null, null]);
+  expect(fontAt(0, 0, arm.engine.paragraphs('body')[1]!)[1]).toBeNull();
+}, TIMEOUT);

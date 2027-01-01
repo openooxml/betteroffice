@@ -519,7 +519,7 @@ impl Document {
     /// | lies beside a hyperlink or bookmark in a document with a permission range, or in a paragraph with a tracked change | `Unsupported::Paragraph` |
     /// | holds a field or content control | `EditFailureCode::Unsupported`, which names it |
     /// | overlaps the tracked change of another author | `EditFailureCode::TrackedRevisionConflict` |
-    /// | lies in a paragraph with a comment | `Unsupported::Comments` |
+    /// | lies in a document with a comment on some text | `Unsupported::Comments` |
     pub fn apply_edits(
         &mut self,
         request: &EditRequest,
@@ -995,7 +995,7 @@ impl Document {
             self.session_checkpoint = Some(Arc::new((checkpoint, replica.base)));
             self.session_edits = Vec::new();
             self.dirty = Dirty::Session;
-            self.generation += 1;
+            self.changed();
             Ok(outcome)
         })
     }
@@ -1005,8 +1005,25 @@ impl Document {
         session: &EditingDoc,
         read_back: Option<u32>,
     ) -> Result<Option<PreparedSave>> {
+        match self.prepare_session_save_by(session, read_back, true) {
+            // A line written for a like citation can stand in the way of another edit.
+            Err(Error::SessionSave(SessionSaveError::Unsupported(_)))
+                if session.tells_like_fields() =>
+            {
+                self.prepare_session_save_by(session, read_back, false)
+            }
+            prepared => prepared,
+        }
+    }
+
+    fn prepare_session_save_by(
+        &self,
+        session: &EditingDoc,
+        read_back: Option<u32>,
+        like_fields: bool,
+    ) -> Result<Option<PreparedSave>> {
         let Some((mut request, kept)) = session
-            .save_docx_request_with_kept_markup(&SessionSaveOptions::default())
+            .save_docx_request_with_kept_markup(&SessionSaveOptions::default(), like_fields)
             .map_err(Error::SessionSave)?
         else {
             return Ok(None);

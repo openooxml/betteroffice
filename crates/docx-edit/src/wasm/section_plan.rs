@@ -122,7 +122,7 @@ mod transport {
 
     pub(super) mod snapshot {
         use docx_parse::serializer::{
-            S13ParagraphId, S13PatchedPart, S13SpliceAnchor, S13TablePatch,
+            S13ParagraphId, S13PatchedPart, S13SpliceAnchor, S13TablePatch, S13ToldBreaks,
         };
         use serde::Deserialize;
         use serde_json::Value;
@@ -278,6 +278,7 @@ mod transport {
             removed: Vec<u32>,
             #[serde(default)]
             table_patches: Vec<S13TablePatch>,
+            breaks: Option<S13ToldBreaks>,
         }
 
         impl From<Splice> for SplicedPart {
@@ -296,6 +297,7 @@ mod transport {
                         .collect(),
                     removed: splice.removed,
                     table_patches: splice.table_patches,
+                    breaks: splice.breaks,
                     ..Self::default()
                 }
             }

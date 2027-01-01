@@ -27,6 +27,9 @@ const build = spawnSync(
     '--',
     '-C',
     'link-arg=--max-memory=1073741824',
+    // Stripping symbols drops this section too; wasm-simd.test.ts reads it.
+    '-C',
+    'link-arg=--keep-section=target_features',
   ],
   { cwd: root, stdio: 'inherit' },
 );
@@ -46,6 +49,7 @@ const features = [
   '--enable-mutable-globals',
   '--enable-reference-types',
   '--enable-multivalue',
+  '--enable-simd',
 ];
 const optimize = spawnSync('wasm-opt', ['-Oz', ...features, artifact, '-o', optimized], {
   cwd: root,

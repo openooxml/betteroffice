@@ -189,6 +189,22 @@ describe('command store execution', () => {
     });
   }
 
+  test('a prepared command asks its refusal after the input accepted before it', async () => {
+    const { controller, harness } = setup({});
+    const before = Promise.withResolvers<void>();
+    harness.state.admission = () => before.promise;
+    const refused = { ok: false, failure: { code: 'target-changed', message: 'Changed.' } } as const;
+    const refuse = mock(() => refused);
+    const result = controller.prepare('bold', 'selection').execute(null, refuse);
+    await Promise.resolve();
+    expect(refuse).not.toHaveBeenCalled();
+    before.resolve();
+    expect(await result).toEqual(refused);
+    expect(harness.calls).toEqual([]);
+    expect(await controller.prepare('bold', 'selection').execute(null, () => null)).toMatchObject({ ok: true });
+    expect(harness.calls).toHaveLength(1);
+  });
+
   test('viewer mutations keep the origin and scope refusals ahead of the mode gate', async () => {
     const { controller, harness } = setup({ readOnly: true, mode: 'viewing' });
     harness.binding.isViewer = () => true;

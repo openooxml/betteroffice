@@ -65,9 +65,17 @@ pub fn serialize_paragraph(
     context.direction = enclosing;
     context.in_spanning_result = spanning;
     context.leave_paragraph();
-    result.map(|xml| match context.record_paragraph(paragraph, &xml) {
-        Some(token) => token + &xml,
-        None => xml,
+    result.map(|xml| {
+        let origins = paragraph.field_origins.as_ref();
+        let held = origins.and_then(|origins| {
+            let opened = context.opened_fields.get(&origins.part)?;
+            opened.put_back(&xml, origins)
+        });
+        let xml = held.unwrap_or(xml);
+        match context.record_paragraph(paragraph, &xml) {
+            Some(token) => token + &xml,
+            None => xml,
+        }
     })
 }
 
@@ -227,7 +235,7 @@ fn needs_comment_reference(paragraph: &Paragraph, content: &ParagraphContent) ->
 }
 
 /// The range and annotation marks a direction scope may hold, each one empty `w:` element.
-const MARKS_WITHOUT_WIDTH: [&str; 19] = [
+pub(super) const MARKS_WITHOUT_WIDTH: [&str; 19] = [
     "bookmarkStart",
     "bookmarkEnd",
     "commentRangeStart",
@@ -299,6 +307,9 @@ pub(super) struct Within {
     control: bool,
     revision: bool,
     spanning_result: bool,
+    /// In a part with passages only some may edit, where a formula in a link is not written: the
+    /// markers of a passage beside it have their places without it.
+    passages: bool,
 }
 
 impl Within {
@@ -306,7 +317,7 @@ impl Within {
         Self {
             control,
             revision,
-            spanning_result: false,
+            ..Self::default()
         }
     }
 
@@ -315,7 +326,14 @@ impl Within {
             control: context.in_control,
             revision: context.in_revision,
             spanning_result: context.in_spanning_result,
+            passages: context.holds_passages,
         }
+    }
+
+    /// Whether `child` is a formula a link writes, under the prefix the writer takes one with.
+    fn writes_formula(self, child: &InlineNode) -> bool {
+        !self.passages
+            && matches!(child, InlineNode::Math(math) if math.omml_xml.starts_with("<m:oMath"))
     }
 
     fn writes_structured_children(self, children: &[InlineNode]) -> bool {
@@ -323,6 +341,7 @@ impl Within {
             || (self.control && self.revision)
             || children.iter().any(|child| {
                 matches!(child, InlineNode::SimpleField(_))
+                    || self.writes_formula(child)
                     || child.has_tracked_control(false, self.revision)
             })
     }
@@ -345,7 +364,7 @@ pub(super) fn link_writes(child: &InlineNode, within: Within) -> bool {
         | InlineNode::BookmarkEnd(_)
         | InlineNode::RawXml(_) => true,
         InlineNode::InlineSdt(_) => child.has_tracked_control(false, within.revision),
-        _ => false,
+        _ => within.writes_formula(child),
     }
 }
 
@@ -1996,6 +2015,7 @@ mod tests {
             repeated_para_id: None,
             para_id_attribute: None,
             source_ordinal: None,
+            field_origins: None,
             text_id: None,
             extra_attributes: Vec::new(),
             formatting: Some(ParagraphFormatting {
@@ -2037,6 +2057,7 @@ mod tests {
                 repeated_para_id: None,
                 para_id_attribute: None,
                 source_ordinal: None,
+                field_origins: None,
                 text_id: None,
                 extra_attributes: Vec::new(),
                 formatting: None,
@@ -2469,7 +2490,7 @@ mod tests {
     }
 
     #[test]
-    fn hyperlink_keeps_its_text_and_drops_ruby() {
+    fn hyperlink_keeps_its_text_and_leaves_ruby_for_the_save_to_put_back() {
         let saved = written(&format!(
             r#"<w:hyperlink w:anchor="target"><w:r>{RUBY}</w:r>{}</w:hyperlink>"#,
             text_run("Link"),

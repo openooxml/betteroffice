@@ -44,6 +44,8 @@ export interface UsePptxPluginHostOptions extends PptxEditorPluginProps {
   reviewing: boolean;
   selection: PptxPluginSelection;
   textSelection: PptxTextSelection | null;
+  /** Whether the caret is drawn behind the letter before it, where the writing direction changes. */
+  caretAtLetter?: boolean;
   /** Hit-tests client coordinates while `frame` is the editor's current frame. */
   pointAt(frame: SlideDisplayList, clientX: number, clientY: number): PptxPointPosition | null;
   t: TFunction;
@@ -126,8 +128,9 @@ export function usePptxPluginHost(options: UsePptxPluginHostOptions): PptxPlugin
   const activations = useSyncExternalStore(host.subscribe, host.activations, () => NO_ACTIVATIONS);
 
   useEffect(() => {
-    if (managed) host.selectionChanged(options.selection, { focusLine: options.textSelection?.focusLine });
-  }, [host, managed, options.selection, options.textSelection?.focusLine]);
+    if (managed) host.selectionChanged(options.selection, { focusLine: options.textSelection?.focusLine,
+      ...(options.caretAtLetter ? { affinity: 'upstream' } : {}) });
+  }, [host, managed, options.selection, options.textSelection?.focusLine, options.caretAtLetter]);
 
   const presentedRef = useRef<PresentedCanvas | null>(null);
   const [presented, setPresented] = useState<PresentedCanvas | null>(null);

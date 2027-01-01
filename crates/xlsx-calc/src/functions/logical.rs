@@ -5,8 +5,12 @@ use std::borrow::Cow;
 
 use xlsx_model::{CellValue, ErrorValue};
 
-use crate::eval::{EvalContext, as_area, boolean, cmp_values, err, evaluate, to_bool};
-use crate::parser::Expr;
+use crate::array::evaluate_array;
+use crate::eval::{
+    EvalContext, apply_binary, as_area, boolean, cmp_values, err, evaluate, to_bool,
+};
+use crate::functions::{Func, lookups::one_value};
+use crate::parser::{BinaryOp, Expr};
 
 /// IF(condition, then, [else]); omitted else yields FALSE.
 pub(crate) fn if_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
@@ -131,6 +135,81 @@ pub(crate) fn not(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// one value compared with a list written in braces, as in `A1={"x","y"}`: the value
+/// is calculated once and compared with each of the list. `None` for anything else.
+fn compared_with_a_list(arg: &Expr, ctx: &EvalContext<'_>) -> Option<Vec<CellValue>> {
+    let Expr::Binary { op, lhs, rhs } = arg else {
+        return None;
+    };
+    let compares = matches!(
+        op,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+    );
+    let values = |list: &Expr| evaluate_array(list, ctx).into_array().into_values();
+    match (&**lhs, &**rhs) {
+        (value, list @ Expr::ArrayLiteral { .. }) if compares && one_value(value) => {
+            let value = evaluate(value, ctx);
+            if matches!(value, CellValue::Error { .. }) {
+                return Some(vec![value]);
+            }
+            let answer = |other| apply_binary(*op, &value, &other, ctx);
+            Some(values(list).into_iter().map(answer).collect())
+        }
+        (list @ Expr::ArrayLiteral { .. }, value) if compares && one_value(value) => {
+            let mut values = values(list);
+            // an error at the left ends the comparison before its right side is read
+            if matches!(values[0], CellValue::Error { .. }) {
+                values.truncate(1);
+                return Some(values);
+            }
+            let value = evaluate(value, ctx);
+            let answer = |other| apply_binary(*op, &other, &value, ctx);
+            Some(values.into_iter().map(answer).collect())
+        }
+        _ => None,
+    }
+}
+
+/// each text of a list looked for in one cell, as in
+/// `ISNUMBER(SEARCH({"north","south"},A1))`. `None` for anything else.
+fn found_in_a_cell(arg: &Expr, ctx: &EvalContext<'_>) -> Option<Vec<CellValue>> {
+    let Expr::FuncCall {
+        func: func @ Some(Func::IsNumber),
+        name,
+        args,
+    } = arg
+    else {
+        return None;
+    };
+    let [
+        Expr::FuncCall {
+            func: search @ Some(Func::Search | Func::Find),
+            name: searches,
+            args: sought,
+        },
+    ] = &**args
+    else {
+        return None;
+    };
+    let [Expr::ArrayLiteral { values, .. }, cell @ Expr::Ref { .. }] = &**sought else {
+        return None;
+    };
+    let found = |text: &Expr| {
+        let search = Expr::FuncCall {
+            func: *search,
+            name: searches.clone(),
+            args: vec![text.clone(), cell.clone()],
+        };
+        let asked = Expr::FuncCall {
+            func: *func,
+            name: name.clone(),
+            args: vec![search],
+        };
+        evaluate(&asked, ctx)
+    };
+    Some(values.iter().map(found).collect())
+}
+
 /// fold booleans across arguments and ranges; blanks/text are ignored, errors
 /// propagate, and at least one logical value is required.
 fn fold_bools(
@@ -147,7 +226,10 @@ fn fold_bools(
                 Ok(v) => v,
                 Err(e) => return err(e),
             },
-            None => vec![Cow::Owned(evaluate(arg, ctx))],
+            None => match compared_with_a_list(arg, ctx).or_else(|| found_in_a_cell(arg, ctx)) {
+                Some(answers) => answers.into_iter().map(Cow::Owned).collect(),
+                None => vec![Cow::Owned(evaluate(arg, ctx))],
+            },
         };
         for v in values {
             match v.as_ref() {

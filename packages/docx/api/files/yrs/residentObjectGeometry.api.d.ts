@@ -84,7 +84,8 @@ interface ObjectTarget {
     paraId: string;
     story: string;
 }
-export declare function resetResidentObjectHandles(engine: ResidentEngineSession): void;
+/** The handle of an object says where it is, so a worker that takes over from a lost one reads the handles that one gave out. */
+export declare function objectHandle(engine: ResidentEngineSession, kind: ObjectTarget['kind'], at: YrsLoc, identityAt?: YrsLoc): string;
 export declare function resolveResidentObject(engine: ResidentEngineSession, handle: string): (YrsLoc & {
     kind: ObjectTarget['kind'];
     cell?: YrsCellLoc;

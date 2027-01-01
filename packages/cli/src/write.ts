@@ -89,8 +89,7 @@ function decide(document: OfficeDocument, command: 'accept' | 'reject', id?: str
   if (id !== undefined && !pending.has(id)) throw new CliError('UNKNOWN_REVISION', 'Choose a tracked change ID from review.');
   const chosen = id === undefined ? [...pending] : [id];
   const resolved = new Set<string>();
-  for (const revisionId of chosen) {
-    if (resolved.has(revisionId)) continue;
+  const decideOne = (revisionId: string) => {
     try {
       const result = command === 'accept' ? session.acceptChange({ revisionId }) : session.rejectChange({ revisionId });
       for (const changed of result.revisionIds) resolved.add(changed);
@@ -101,11 +100,22 @@ function decide(document: OfficeDocument, command: 'accept' | 'reject', id?: str
       if (left.has(revisionId) || !/^tracked change ".*" was not found$/.test(message)) throw error;
       for (const gone of pending) if (!left.has(gone)) resolved.add(gone);
     }
+  };
+  for (const revisionId of chosen) {
+    if (!resolved.has(revisionId)) decideOne(revisionId);
+    if (id !== undefined || revisionId !== chosen.at(-1)) continue;
+    // What somebody else wrote in a new fraction of an equation is listed once that one is decided.
+    for (const next of listed()) {
+      if (pending.has(next)) continue;
+      pending.add(next);
+      chosen.push(next);
+    }
   }
   const left = listed();
   const undecided = chosen.filter(revisionId => left.has(revisionId)).length;
   if (undecided) throw new CliError('FAILED', `${undecided} of ${chosen.length} tracked changes could not be ${command}ed.`);
-  return `${command === 'accept' ? 'Accepted' : 'Rejected'} ${resolved.size} tracked change${resolved.size === 1 ? '' : 's'}.`;
+  const more = [...left].filter(revisionId => !pending.has(revisionId)).length;
+  return `${command === 'accept' ? 'Accepted' : 'Rejected'} ${resolved.size} tracked change${resolved.size === 1 ? '' : 's'}.${more ? ` ${more} more ${more === 1 ? 'is' : 'are'} listed now.` : ''}`;
 }
 
 async function render(document: OfficeDocument, args: DocumentArgs, values: Values) {

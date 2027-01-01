@@ -223,7 +223,7 @@ test.describe('xlsx worker PNG pictures', () => {
   test('keeps the proportions of a large photo that carries an orientation tag', async ({ page }) => {
     const [small, large] = await served(page, {}, () => page.evaluate(async () => {
       const { createSheetPictures } = await import(`${location.origin}/__xlsx/worker.js`);
-      // An Exif block with orientation 6: the browser turns the stored picture by 90 degrees.
+      // An Exif block with orientation 6, which a file never shows: its picture stays as stored.
       const orientation = [0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8,
         0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0];
       const load = async (width: number, height: number) => {
@@ -245,8 +245,8 @@ test.describe('xlsx worker PNG pictures', () => {
       };
       return [await load(500, 400), await load(5000, 4000)];
     }));
-    expect(small).toEqual({ width: 400, height: 500, dark: [false, true, false, false] });
-    expect(large).toEqual({ width: 2930, height: 3662, dark: small.dark });
+    expect(small).toEqual({ width: 500, height: 400, dark: [true, false, false, false] });
+    expect(large).toEqual({ width: 3662, height: 2930, dark: small.dark });
   });
 
   for (const [name, picture] of [

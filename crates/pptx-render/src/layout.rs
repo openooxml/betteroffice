@@ -18,9 +18,10 @@ use ooxml_text::family_metrics::{
     family_metrics, runs_at_own_widths,
 };
 use ooxml_text::{
-    CompatFlags, FontId, FontStore, ShapeFeature, ShapedGlyph, WORD_SMALL_CAPS_ADVANCE_SCALE,
-    han_script_for_language, paragraph_scripts_with_languages, presentation_break_opportunities,
-    shape, single_line_box, uppercase_for_language,
+    BaseDirection, BidiRun, CompatFlags, FontId, FontStore, ShapeDirection, ShapeFeature,
+    ShapedGlyph, WORD_SMALL_CAPS_ADVANCE_SCALE, bidi_paragraphs, han_script_for_language,
+    level_is_rtl, paragraph_scripts_with_languages, presentation_break_opportunities,
+    shape_with_direction, single_line_box, uppercase_for_language, visual_order_for_levels,
 };
 use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
@@ -1368,14 +1369,12 @@ impl RenderedSlide {
                     inside_frame || (text.overflow && region.hit_rect.contains(text_x, text_y));
                 if inside_text
                     && let Some(line) = nearest_line(&text.lines, text_x, text_y)
-                    && let Some(caret) = line.caret_stops.iter().min_by(|left, right| {
-                        (left.x - text_x).abs().total_cmp(&(right.x - text_x).abs())
-                    })
+                    && let Some(position) = position_at(line, text_x)
                 {
                     return Some(HitTestResult::Text {
                         shape_id: region.shape_id.clone(),
                         story_id: text.story_id.clone(),
-                        position: caret.position,
+                        position,
                     });
                 }
                 inside_text
@@ -1508,6 +1507,14 @@ fn line_range(line: &PositionedTextLine, past: u32, start: u32, end: u32) -> Opt
     if start >= past || end <= line.start {
         return None;
     }
+    if let Some(letters) = mixed_letters(line) {
+        let inside = letters
+            .iter()
+            .filter(|letter| letter.start < end && letter.end > start)
+            .map(|letter| (letter.left, letter.right))
+            .reduce(|(left, right), (from, to)| (left.min(from), right.max(to)));
+        return Some(inside.unwrap_or_else(|| caret(start.max(line.start))));
+    }
     let spans = line.runs.iter().filter_map(|run| {
         let from = start.max(run.start);
         let to = end.min(run.end);
@@ -1536,6 +1543,100 @@ fn line_range(line: &PositionedTextLine, past: u32, start: u32, end: u32) -> Opt
             .reduce(|(left, right), (from, to)| (left.min(from), right.max(to)))
             .unwrap_or_else(|| caret(start.max(line.start))),
     )
+}
+
+/// A cluster between its two edges.
+struct LineLetter {
+    start: u32,
+    end: u32,
+    left: f32,
+    right: f32,
+    rtl: bool,
+}
+
+/// The clusters of a line that mixes writing directions, where a stretch of text has no single left
+/// and right edge. `shared/pptxLineLetters.ts` reads a line the same way.
+fn mixed_letters(line: &PositionedTextLine) -> Option<Vec<LineLetter>> {
+    let stops = &line.caret_stops;
+    let follow = |in_order: fn(&f32, &f32) -> bool| {
+        stops
+            .windows(2)
+            .all(|pair| in_order(&pair[0].x, &pair[1].x))
+    };
+    // Where the direction changes two caret places fall together or back.
+    if follow(f32::lt) {
+        return None;
+    }
+    let at = |position| {
+        stops
+            .iter()
+            .find(|stop| stop.position == position)
+            .map_or(0.0, |stop| stop.x)
+    };
+    let written_rtl = |run: &PositionedTextRun| run.text.chars().any(reads_right_to_left);
+    let reads_rtl = |run: &PositionedTextRun| {
+        let first = run.glyphs.iter().min_by_key(|glyph| glyph.cluster);
+        let last = run.glyphs.iter().max_by_key(|glyph| glyph.cluster);
+        match (first, last) {
+            (Some(first), Some(last)) if first.cluster != last.cluster => last.x < first.x,
+            _ => match bidi_paragraphs(&run.text, BaseDirection::Ltr)[..] {
+                [ref text] if text.runs[0].level > 0 => text.runs[0].is_rtl(),
+                _ if run.text.contains(char::is_alphanumeric) => false,
+                _ => at(run.end) < at(run.start),
+            },
+        }
+    };
+    let runs = line.runs.iter().filter(|run| run.start < run.end);
+    let one_way = if follow(f32::le) {
+        !runs.clone().any(written_rtl)
+    } else {
+        follow(f32::ge) && runs.clone().all(reads_rtl)
+    };
+    if one_way {
+        return None;
+    }
+    let mut letters = Vec::new();
+    for run in runs {
+        let rtl = reads_rtl(run);
+        let edges = [run.x, run.x + run.width];
+        let mut from = (run.start, edges[usize::from(rtl)]);
+        let inner = stops
+            .iter()
+            .filter(|stop| stop.position > run.start && stop.position < run.end)
+            .map(|stop| (stop.position, stop.x));
+        for to in inner.chain([(run.end, edges[usize::from(!rtl)])]) {
+            letters.push(LineLetter {
+                start: from.0,
+                end: to.0,
+                left: from.1.min(to.1),
+                right: from.1.max(to.1),
+                rtl,
+            });
+            from = to;
+        }
+    }
+    Some(letters)
+}
+
+/// The text position a point of a line means: before or behind the letter it is on, by its half.
+fn position_at(line: &PositionedTextLine, x: f32) -> Option<u32> {
+    let Some(letters) = mixed_letters(line) else {
+        return line
+            .caret_stops
+            .iter()
+            .min_by(|left, right| (left.x - x).abs().total_cmp(&(right.x - x).abs()))
+            .map(|stop| stop.position);
+    };
+    let away = |letter: &LineLetter| (letter.left - x).max(x - letter.right).max(0.0);
+    let letter = letters
+        .iter()
+        .min_by(|left, right| away(left).total_cmp(&away(right)))?;
+    let left_half = x < (letter.left + letter.right) / 2.0;
+    Some(if left_half == letter.rtl {
+        letter.end
+    } else {
+        letter.start
+    })
 }
 
 /// The axis-aligned extent of `rect` turned by `transform` about its center.
@@ -3858,6 +3959,27 @@ impl<'a> LayoutBuilder<'a> {
             rows.push(bottom);
         }
         let start = self.primitives.len();
+        // `a:tblBg` lies under every cell; cell fills, banding and borders paint
+        // over it.
+        if let Some(reference) = table_style.style.and_then(|style| style.table_bg.as_ref()) {
+            let fill = style_fill(self.format_scheme, reference, self.theme);
+            if let Some(fill) = paint(&fill, self.theme) {
+                let left = columns.first().copied().unwrap_or(rect.x);
+                let right = columns.last().copied().unwrap_or(rect.x + rect.w);
+                let top = rows.first().copied().unwrap_or(rect.y);
+                let foot = rows.last().copied().unwrap_or(rect.y + rect.h);
+                self.primitives.push(cell_fill(
+                    object_id,
+                    PxRect {
+                        x: left,
+                        y: top,
+                        w: right - left,
+                        h: foot - top,
+                    },
+                    Some(fill),
+                ));
+            }
+        }
         for plan in &plans {
             let cell = plan.rect(&columns, &rows);
             let paint = plan
@@ -4801,6 +4923,8 @@ struct ContentParagraph {
     alignment: Option<String>,
     level: u32,
     bullet: Option<Bullet>,
+    margin_left: Option<i64>,
+    indent: Option<i64>,
     runs: Vec<ContentRun>,
     /// `a:endParaRPr/@lang` of the source paragraph.
     end_language: Option<String>,
@@ -5284,7 +5408,7 @@ impl ContentRun {
         // Splitting runs can reorder RTL text or move punctuation when the line is mirrored.
         if !self.paints.is_empty()
             && (matches!(self.paints.as_slice(), [(0, Some(_))])
-                || (!rtl && !self.text.chars().any(|ch| char_direction(ch) == Some(true))))
+                || (!rtl && !self.text.chars().any(reads_right_to_left)))
         {
             let link_color = format!("#{}", get_theme_color(Some(theme), "hlink"));
             let own_color = style.color.clone();
@@ -5519,6 +5643,8 @@ fn content_from_story(
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str(json).ok()),
+                        margin_left: paragraph.margin_left,
+                        indent: paragraph.indent,
                         runs,
                         end_language: source_para
                             .and_then(|source| source.end_properties.as_ref())
@@ -5704,6 +5830,8 @@ fn content_from_body(
                 alignment: paragraph.properties.alignment.clone(),
                 level: paragraph.properties.level,
                 bullet: paragraph.properties.bullet.clone(),
+                margin_left: None,
+                indent: None,
                 runs: paragraph
                     .runs
                     .iter()
@@ -5751,6 +5879,8 @@ struct ResolvedParagraph {
     default_tab_px: f32,
     marker: Option<String>,
     bullet_style: Option<ResolvedStyle>,
+    /// The faces that draw the marker where its own lacks a character, as byte starts in it.
+    marker_faces: Vec<(usize, Option<FontFace>)>,
     /// `a:pPr/@rtl`: margins, indent, bullet and run order mirror.
     rtl: bool,
     /// A break stays the last place of its line: where a slide number shifts the
@@ -5831,10 +5961,12 @@ fn paragraph_sources<'a>(
         .enumerate()
         .map(move |(index, paragraph)| {
             let (level, bullet) = (paragraph.level, paragraph.bullet.as_ref());
-            let properties = match &paragraph.own {
+            let mut properties = match &paragraph.own {
                 Some(own) => paragraphs.story_properties(index, level, bullet, own),
                 None => cascade.paragraph_properties(index, level, bullet),
             };
+            properties.margin_left = paragraph.margin_left.or(properties.margin_left);
+            properties.indent = paragraph.indent.or(properties.indent);
             let end_properties = match &paragraph.own {
                 _ if !paragraph.runs.is_empty() => None,
                 Some(own) => paragraphs.story_end_properties(index, own),
@@ -5920,13 +6052,6 @@ fn resolve_content(
                 );
                 story_offset = story_offset.saturating_add(utf16_len(text));
             });
-            if properties.rtl == Some(true) {
-                let mut directed = Vec::new();
-                for run in cased {
-                    split_by_direction(run, &mut directed);
-                }
-                cased = directed;
-            }
             for run in cased {
                 renderer.split_by_coverage(run, &mut runs);
             }
@@ -5981,6 +6106,13 @@ fn resolve_content(
                 Ok::<_, RenderError>(style)
             })
             .transpose()?;
+        let marker_faces = bullet_style
+            .as_ref()
+            .zip(marker.as_deref())
+            .filter(|(style, _)| style.color != TRANSPARENT)
+            .map_or_else(Vec::new, |(style, marker)| {
+                renderer.coverage_pieces(&style.face, marker, style.bold, style.italic)
+            });
         paragraphs.push(ResolvedParagraph {
             links: paragraph.links.clone(),
             languages: resolved_languages(
@@ -6005,6 +6137,7 @@ fn resolve_content(
             ),
             default_tab_px: resolve_default_tab(properties.default_tab_size),
             bullet_style,
+            marker_faces,
             marker,
             rtl: properties.rtl.unwrap_or(false),
             keeps_breaks: content.renumbered || properties.rtl == Some(true),
@@ -6386,14 +6519,31 @@ fn chart_text_primitive(
     } else {
         renderer.coverage_pieces(&face, text.text, bold, italic)
     };
+    let levels = ReadingLevels::of(text.text, false);
+    let mut pieces: Vec<_> = pieces
+        .into_iter()
+        .map(|(start, face)| (start, face, levels.at(start)))
+        .collect();
+    for run in &levels.0 {
+        let after = pieces.partition_point(|(start, ..)| *start < run.start);
+        match pieces.get_mut(after) {
+            Some((start, _, level)) if *start == run.start => *level = Some(run.level),
+            _ => {
+                let face = after
+                    .checked_sub(1)
+                    .and_then(|index| pieces[index].1.clone());
+                pieces.insert(after, (run.start, face, Some(run.level)));
+            }
+        }
+    }
     let mut shaped_pieces = Vec::with_capacity(pieces.len());
     let mut cursor = 0.0_f32;
     let mut cluster_advance = 0.0_f32;
     let mut started = false;
-    for (index, (start, piece_face)) in pieces.iter().enumerate() {
+    for (index, (start, piece_face, level)) in pieces.iter().enumerate() {
         let end = pieces
             .get(index + 1)
-            .map_or(text.text.len(), |(next, _)| *next);
+            .map_or(text.text.len(), |(next, ..)| *next);
         let piece_face = piece_face.clone().unwrap_or_else(|| face.clone());
         let shaped = shape_face(
             &renderer.fonts,
@@ -6401,6 +6551,7 @@ fn chart_text_primitive(
             &text.text[*start..end],
             size_px,
             ligature_features(tracking != 0.0),
+            shape_direction(*level),
         )
         .map_err(|error| RenderError::Font(error.to_string()))?;
         let piece_x = cursor;
@@ -6421,6 +6572,21 @@ fn chart_text_primitive(
         shaped_pieces.push((*start, end, piece_face, shaped, offsets, piece_x, cursor));
     }
     let advance = cursor;
+    if !levels.0.is_empty() {
+        let levels: Vec<u8> = pieces
+            .iter()
+            .map(|(.., level)| level.unwrap_or(0))
+            .collect();
+        let mut x = 0.0;
+        for index in visual_order_for_levels(&levels) {
+            let (.., offsets, piece_x, piece_end) = &mut shaped_pieces[index];
+            let shift = x - *piece_x;
+            offsets.iter_mut().for_each(|offset| *offset += shift);
+            *piece_x += shift;
+            *piece_end += shift;
+            x = *piece_end + tracking.max(*piece_x - *piece_end);
+        }
+    }
     let mut utf16_offsets = vec![0; text.text.len() + 1];
     let mut utf16_end = 0;
     for (index, character) in text.text.char_indices() {
@@ -6452,7 +6618,7 @@ fn chart_text_primitive(
                         x: x + offset,
                         advance: glyph.x_advance,
                         x_offset: glyph.x_offset,
-                        y_offset: baseline + glyph.y_offset,
+                        y_offset: baseline - glyph.y_offset,
                     })
                     .collect();
                 PositionedTextRun {
@@ -6651,6 +6817,7 @@ fn text_layout_key(
             default_tab_px,
             marker,
             bullet_style,
+            marker_faces,
             rtl,
             keeps_breaks,
             runs,
@@ -6686,6 +6853,13 @@ fn text_layout_key(
                 key_style(&mut key, style);
             }
             None => key.push(0),
+        }
+        for (start, face) in marker_faces {
+            key_u32(&mut key, *start as u32);
+            key_u32(
+                &mut key,
+                face.as_ref().map_or(u32::MAX, |face| face.id.to_u32()),
+            );
         }
         key_u32(&mut key, runs.len() as u32);
         for ResolvedRun { text, start, style } in runs {
@@ -6981,7 +7155,7 @@ fn layout_paragraph(
     stacked: bool,
     wraps: bool,
 ) -> Result<Vec<PositionedTextLine>, RenderError> {
-    let mut clusters = shape_runs(fonts, &paragraph.runs, scale)?;
+    let mut clusters = shape_runs(fonts, &paragraph.runs, paragraph.rtl, scale)?;
     if clusters.is_empty() {
         let style = &paragraph.runs[0].style;
         let line_box = spaced_line_box(
@@ -7098,25 +7272,33 @@ fn layout_paragraph(
         let opened = broken.filter(|_| line_index + 1 == line_count);
         let start = opened.map_or(slice[0].start, |cluster| cluster.end);
         let held = slice.len() - usize::from(broken.is_some());
+        // The blanks that end a right-to-left line hang out at its left.
+        let line_x = if paragraph.rtl {
+            let seen = aligned_slice(slice);
+            let seen_width = advances[..seen.len()].iter().sum::<f32>() - trailing_tracking(seen);
+            line_x + seen_width - line_width
+        } else {
+            line_x
+        };
+        let order = line_order(slice, &advances, paragraph.rtl, line_x, line_width);
         let mut caret_stops = vec![CaretStop {
             position: start,
-            x: line_x,
+            x: if held == 0 { line_x } else { order.leading(0) },
         }];
-        let mut cursor_x = line_x;
-        for (cluster, advance) in slice[..held].iter().zip(&advances) {
-            cursor_x += advance;
+        for (index, cluster) in slice[..held].iter().enumerate() {
             caret_stops.push(CaretStop {
                 position: cluster.end,
-                x: cursor_x,
+                x: if index + 1 < held {
+                    order.leading(index + 1)
+                } else {
+                    order.trailing(index)
+                },
             });
         }
         caret_stops.dedup_by(|left, right| {
             left.position == right.position && left.x.to_bits() == right.x.to_bits()
         });
-        let mut runs = positioned_runs(slice, &advances, line_x, line_y + line_box.ascent, scale);
-        if paragraph.rtl {
-            mirror_line(&mut runs, &mut caret_stops, line_x, line_width);
-        }
+        let runs = positioned_runs(slice, &order, line_y + line_box.ascent, scale);
         output.push(PositionedTextLine {
             column_offset: 0.0,
             x: line_x,
@@ -7146,122 +7328,119 @@ fn layout_paragraph(
     Ok(output)
 }
 
-/// Lays a right-to-left line out from its right edge, in bidi visual order:
-/// the runs reverse, except that a stretch of consecutive left-to-right runs
-/// keeps its own order. A run of spaces or punctuation reads the way its
-/// strong neighbours agree on, else right to left. A right-to-left run mirrors
-/// glyph by glyph so it paints in reading order; a left-to-right run keeps its
-/// glyphs and moves as a block. Each caret stop sits at the leading edge of
-/// the character after it, or at the trailing edge of the line's last run.
-fn mirror_line(
-    runs: &mut [PositionedTextRun],
-    caret_stops: &mut [CaretStop],
+/// The reading levels of a paragraph's bytes; none where all of it reads from left to right.
+struct ReadingLevels(Vec<BidiRun>);
+
+impl ReadingLevels {
+    fn of(text: &str, rtl: bool) -> Self {
+        if !rtl && !text.chars().any(reads_right_to_left) {
+            return Self(Vec::new());
+        }
+        let base = if rtl {
+            BaseDirection::Rtl
+        } else {
+            BaseDirection::Ltr
+        };
+        let paragraphs = bidi_paragraphs(text, base).into_iter();
+        Self(paragraphs.flat_map(|paragraph| paragraph.runs).collect())
+    }
+
+    fn at(&self, byte: usize) -> Option<u8> {
+        let index = self.0.partition_point(|run| run.end <= byte);
+        self.0.get(index).map(|run| run.level)
+    }
+}
+
+fn shape_direction(level: Option<u8>) -> ShapeDirection {
+    match level {
+        None => ShapeDirection::Auto,
+        Some(level) if level_is_rtl(level) => ShapeDirection::Rtl,
+        Some(_) => ShapeDirection::Ltr,
+    }
+}
+
+/// Where the clusters of a line stand. They stay in the order of the text; a cluster moves as a
+/// whole, so a mark stays on its letter.
+struct LineOrder {
+    rtl: bool,
+    levels: Vec<u8>,
+    lefts: Vec<f32>,
+    advances: Vec<f32>,
+}
+
+impl LineOrder {
+    fn is_rtl(&self, index: usize) -> bool {
+        level_is_rtl(self.levels[index])
+    }
+
+    fn right(&self, index: usize) -> f32 {
+        self.lefts[index] + self.advances[index]
+    }
+
+    /// The edge of a cluster that is read first.
+    fn leading(&self, index: usize) -> f32 {
+        if self.is_rtl(index) {
+            self.right(index)
+        } else {
+            self.lefts[index]
+        }
+    }
+
+    fn trailing(&self, index: usize) -> f32 {
+        if self.is_rtl(index) {
+            self.lefts[index]
+        } else {
+            self.right(index)
+        }
+    }
+}
+
+/// Places a line's clusters in reading order, rules L1 and L2 of the Unicode bidirectional
+/// algorithm. A right-to-left line ends at the right edge of `line_width`.
+fn line_order(
+    clusters: &[ShapedCluster],
+    advances: &[f32],
+    rtl: bool,
     line_x: f32,
     line_width: f32,
-) {
-    let mirror = 2.0 * line_x + line_width;
-    let strong: Vec<Option<bool>> = runs.iter().map(|run| direction(&run.text)).collect();
-    let ltr: Vec<bool> = (0..runs.len())
-        .map(|position| match strong[position] {
-            Some(rtl) => !rtl,
-            None => {
-                let before = strong[..position].iter().rev().find_map(|value| *value);
-                let after = strong[position + 1..].iter().find_map(|value| *value);
-                before == Some(false) && after == Some(false)
-            }
-        })
-        .collect();
-    let old: Vec<f32> = runs.iter().map(|run| run.x).collect();
-    let mut placed: Vec<f32> = runs.iter().map(|run| mirror - run.width - run.x).collect();
-    let mut index = 0;
-    while index < runs.len() {
-        if !ltr[index] {
-            index += 1;
-            continue;
+) -> LineOrder {
+    let mut levels: Vec<u8> = clusters.iter().map(|cluster| cluster.level).collect();
+    let mut blank = true;
+    for (level, cluster) in levels.iter_mut().zip(clusters).rev() {
+        blank = cluster.tab || cluster.text == "\n" || (blank && cluster_is_blank(cluster));
+        if blank {
+            *level = u8::from(rtl);
         }
-        let end = (index..runs.len())
-            .find(|position| !ltr[*position])
-            .unwrap_or(runs.len());
-        let mut x = placed[index..end].iter().copied().fold(f32::MAX, f32::min);
-        for position in index..end {
-            placed[position] = x;
-            x += runs[position].width;
-        }
-        index = end;
     }
-    let last = runs.len().checked_sub(1);
-    for stop in caret_stops.iter_mut() {
-        let home = (0..runs.len()).find(|&position| {
-            let run = &runs[position];
-            (run.start..run.end).contains(&stop.position)
-                || Some(position) == last && stop.position == run.end
-        });
-        stop.x = match home {
-            Some(position) if ltr[position] => placed[position] + (stop.x - old[position]),
-            _ => mirror - stop.x,
-        };
-    }
-    for (position, run) in runs.iter_mut().enumerate() {
-        if ltr[position] {
-            for glyph in &mut run.glyphs {
-                glyph.x += placed[position] - old[position];
-            }
-        } else {
-            for glyph in &mut run.glyphs {
-                glyph.x = mirror - glyph.x - glyph.advance;
-            }
+    let mut lefts = vec![0.0; clusters.len()];
+    let mut x = line_x;
+    if levels.iter().all(|level| *level == 0) {
+        for (left, advance) in lefts.iter_mut().zip(advances) {
+            *left = x;
+            x += advance;
         }
-        run.x = placed[position];
+    } else {
+        if rtl {
+            x += line_width - advances.iter().sum::<f32>();
+        }
+        for index in visual_order_for_levels(&levels) {
+            lefts[index] = x;
+            x += advances[index];
+        }
+    }
+    LineOrder {
+        rtl,
+        levels,
+        lefts,
+        advances: advances.to_vec(),
     }
 }
 
-/// The strong direction of `text`: `Some(true)` for right-to-left script,
-/// `Some(false)` for letters and digits of any other, `None` for neither.
-fn direction(text: &str) -> Option<bool> {
-    text.chars().find_map(char_direction)
-}
-
-fn char_direction(character: char) -> Option<bool> {
-    if matches!(
+fn reads_right_to_left(character: char) -> bool {
+    matches!(
         character as u32,
         0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF
-    ) {
-        Some(true)
-    } else if character.is_alphanumeric() {
-        Some(false)
-    } else {
-        None
-    }
-}
-
-/// Splits a right-to-left paragraph's run where its strong direction turns, so
-/// each part reads one way. Spaces and punctuation stay with the text before.
-fn split_by_direction(run: ResolvedRun, out: &mut Vec<ResolvedRun>) {
-    let mut cuts = vec![0];
-    let mut current = None;
-    for (index, character) in run.text.char_indices() {
-        if let Some(next) = char_direction(character) {
-            if current.is_some_and(|current| current != next) {
-                cuts.push(index);
-            }
-            current = Some(next);
-        }
-    }
-    if cuts.len() == 1 {
-        out.push(run);
-        return;
-    }
-    let mut offset = run.start;
-    for (position, start) in cuts.iter().enumerate() {
-        let end = cuts.get(position + 1).copied().unwrap_or(run.text.len());
-        let text = &run.text[*start..end];
-        out.push(ResolvedRun {
-            text: text.to_owned(),
-            start: offset,
-            style: run.style.clone(),
-        });
-        offset += utf16_len(text);
-    }
+    )
 }
 
 fn shape_bullet(
@@ -7280,7 +7459,13 @@ fn shape_bullet(
         start: paragraph.runs[0].start,
         style: style.clone(),
     };
-    shape_runs(fonts, &[marker], scale)
+    let mut pieces = Vec::new();
+    if paragraph.marker_faces.is_empty() {
+        pieces.push(marker);
+    } else {
+        split_coverage_pieces(marker, paragraph.marker_faces.clone(), &mut pieces);
+    }
+    shape_runs(fonts, &pieces, false, scale)
 }
 
 /// Prepends a marker outside the story's character space.
@@ -7290,7 +7475,9 @@ fn prepend_bullet(
     bullet_x: f32,
     scale: f32,
 ) {
-    let mut runs = positioned_runs(clusters, &[], bullet_x, first.baseline, scale);
+    let advances: Vec<f32> = clusters.iter().map(|cluster| cluster.width).collect();
+    let order = line_order(clusters, &advances, false, bullet_x, 0.0);
+    let mut runs = positioned_runs(clusters, &order, first.baseline, scale);
     for run in &mut runs {
         run.start = first.start;
         run.end = run.start;
@@ -7317,6 +7504,8 @@ struct ShapedCluster {
     mandatory: bool,
     /// A `U+0009` cluster, whose width the tab stops decide per line.
     tab: bool,
+    /// The level it is read at: odd from right to left.
+    level: u8,
 }
 
 struct ClusterGlyph {
@@ -7331,6 +7520,7 @@ struct ClusterGlyph {
 fn shape_runs(
     fonts: &FontStore,
     runs: &[ResolvedRun],
+    rtl: bool,
     scale: f32,
 ) -> Result<Vec<ShapedCluster>, RenderError> {
     let full_text = runs.iter().map(|run| run.text.as_str()).collect::<String>();
@@ -7338,13 +7528,17 @@ fn shape_runs(
         .into_iter()
         .map(|value| (value.byte_index, value.mandatory))
         .collect::<HashMap<_, _>>();
+    let levels = ReadingLevels::of(&full_text, rtl);
     let mut clusters = Vec::new();
     let mut global_byte = 0_usize;
     for (run_index, run) in runs.iter().enumerate() {
         let mut segment_start = 0_usize;
         let mut source_start = run.start;
+        let mut level = levels.at(global_byte);
         for (byte_index, character) in run.text.char_indices() {
-            if character != '\n' && character != '\t' {
+            let next_level = levels.at(global_byte + byte_index);
+            let control = matches!(character, '\n' | '\t');
+            if !control && next_level == level {
                 continue;
             }
             add_shaped_segment(
@@ -7358,10 +7552,17 @@ fn shape_runs(
                     global_run_byte: global_byte,
                     scale,
                     breaks: &breaks,
+                    level,
                 },
                 &mut clusters,
             )?;
             let start = source_start + utf16_len(&run.text[segment_start..byte_index]);
+            level = next_level;
+            if !control {
+                segment_start = byte_index;
+                source_start = start;
+                continue;
+            }
             let hard = character == '\n';
             clusters.push(ShapedCluster {
                 text: character.to_string(),
@@ -7375,6 +7576,7 @@ fn shape_runs(
                 break_after: true,
                 mandatory: hard,
                 tab: !hard,
+                level: level.unwrap_or(0),
             });
             segment_start = byte_index + character.len_utf8();
             source_start = start + 1;
@@ -7390,6 +7592,7 @@ fn shape_runs(
                 global_run_byte: global_byte,
                 scale,
                 breaks: &breaks,
+                level,
             },
             &mut clusters,
         )?;
@@ -7408,6 +7611,7 @@ struct SegmentShape<'a> {
     global_run_byte: usize,
     scale: f32,
     breaks: &'a HashMap<usize, bool>,
+    level: Option<u8>,
 }
 
 /// The em advance of a character the browser draws for a family without a
@@ -7432,9 +7636,10 @@ fn shape_face(
     text: &str,
     size_px: f32,
     features: &[ShapeFeature],
+    direction: ShapeDirection,
 ) -> Result<Vec<ShapedGlyph>, ooxml_text::FontError> {
     if face.id.to_u32() != BROWSER_FONT_ID {
-        return shape(fonts, face.id, text, size_px, features);
+        return shape_with_direction(fonts, face.id, text, size_px, features, direction);
     }
     let mut glyphs = Vec::new();
     let mut characters = text.char_indices().peekable();
@@ -7486,6 +7691,7 @@ fn add_shaped_segment(
         global_run_byte,
         scale,
         breaks,
+        level,
     } = request;
     if text.is_empty() {
         return Ok(());
@@ -7502,6 +7708,7 @@ fn add_shaped_segment(
             tracking != 0.0 || run.style.face.widths.is_some(),
             kerned(run.style.kern_pt, size_pt),
         ),
+        shape_direction(level),
     )
     .map_err(|error| RenderError::Font(error.to_string()))?;
     let mut glyphs_by_cluster: HashMap<usize, Vec<ShapedGlyph>> = HashMap::new();
@@ -7556,6 +7763,7 @@ fn add_shaped_segment(
             break_after: breaks.contains_key(&global_end),
             mandatory: breaks.get(&global_end).copied().unwrap_or(false),
             tab: false,
+            level: level.unwrap_or(0),
         });
         source_start = source_end;
     }
@@ -7668,27 +7876,31 @@ fn wrap_clusters(
     ranges
 }
 
+/// The runs of a line, in the order of the text. Each reads in one direction, so the browser draws
+/// its text as one piece.
 fn positioned_runs(
     clusters: &[ShapedCluster],
-    advances: &[f32],
-    line_x: f32,
+    order: &LineOrder,
     baseline: f32,
     scale: f32,
 ) -> Vec<PositionedTextRun> {
     let mut output: Vec<PositionedTextRun> = Vec::new();
-    let mut cursor_x = line_x;
     let mut trailing_tracking = 0.0_f32;
-    let mut run_direction = None;
+    let mut run_level = 0;
+    // The gap after a letter stands on the side the line reads to, in every run.
+    let end_run = |run: &mut PositionedTextRun, tracking: f32| {
+        run.width -= tracking;
+        if order.rtl {
+            run.x += tracking;
+        }
+    };
     for (index, cluster) in clusters.iter().enumerate() {
         if cluster.text == "\n" {
             continue;
         }
         let baseline_offset_px = cluster.style.baseline_shift_px * scale;
-        let turns = matches!(
-            (run_direction, direction(&cluster.text)),
-            (Some(current), Some(next)) if current != next
-        );
-        let append = !turns
+        let level = order.levels[index];
+        let append = run_level == level
             && output.last().is_some_and(|run| {
                 run.end == cluster.start
                     && run.font_id == cluster.style.face.id.to_u32()
@@ -7708,16 +7920,17 @@ fn positioned_runs(
                             autofit_size_pt(cluster.style.font_size_pt, scale),
                         )
             });
+        let left = order.lefts[index];
         if !append {
-            run_direction = None;
             if let Some(previous) = output.last_mut() {
-                previous.width -= trailing_tracking;
+                end_run(previous, trailing_tracking);
             }
+            run_level = level;
             output.push(PositionedTextRun {
                 text: String::new(),
                 start: cluster.start,
                 end: cluster.start,
-                x: cursor_x,
+                x: left,
                 width: 0.0,
                 font_id: cluster.style.face.id.to_u32(),
                 font_family: cluster.style.family.clone(),
@@ -7736,29 +7949,34 @@ fn positioned_runs(
                 glyphs: Vec::new(),
             });
         }
-        run_direction = run_direction.or_else(|| direction(&cluster.text));
         let Some(run) = output.last_mut() else {
             continue;
         };
         run.text.push_str(&cluster.text);
         run.end = cluster.end;
+        run.x = run.x.min(left);
+        let advance = order.advances[index];
+        let glyphs_x = if order.rtl {
+            let glyphs = cluster.glyphs.iter().map(|glyph| glyph.advance);
+            left + (advance - glyphs.sum::<f32>())
+        } else {
+            left
+        };
         for glyph in &cluster.glyphs {
             run.glyphs.push(PositionedGlyph {
                 glyph_id: glyph.glyph_id,
                 cluster: glyph.cluster,
-                x: cursor_x + glyph.x,
+                x: glyphs_x + glyph.x,
                 advance: glyph.advance,
                 x_offset: glyph.x_offset,
-                y_offset: baseline - baseline_offset_px + glyph.y_offset,
+                y_offset: baseline - baseline_offset_px - glyph.y_offset,
             });
         }
-        let advance = advances.get(index).copied().unwrap_or(cluster.width);
         run.width += advance;
-        cursor_x += advance;
         trailing_tracking = cluster.tracking;
     }
     if let Some(last) = output.last_mut() {
-        last.width -= trailing_tracking;
+        end_run(last, trailing_tracking);
     }
     output
 }
@@ -11281,6 +11499,55 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_label_stands_in_reading_order() {
+        for (label, expected) in [
+            ("Say שלום now", "Say םולש now"),
+            ("שנת 2027", "2027 תנש"),
+            ("Sales 2027", "Sales 2027"),
+        ] {
+            let primitive = chart_text_primitive(
+                &renderer(),
+                &Theme::default(),
+                "chart:1",
+                ChartText {
+                    object_id: 1,
+                    text: label,
+                    x: 10.0,
+                    baseline_y: 40.0,
+                    width: 200.0,
+                    font: ooxml_drawingml::chart::PlotFont {
+                        weight: 400,
+                        size_px: 14.0,
+                        family: "Arial".to_owned(),
+                        italic: false,
+                        letter_spacing_px: 1.0,
+                    },
+                    color: "#000000",
+                    align: PlotTextAlign::Start,
+                    rotation_deg: 0.0,
+                },
+                &mut SubstitutionLog::default(),
+            )
+            .unwrap();
+            let Primitive::TextBox { lines, .. } = primitive else {
+                panic!("a text box");
+            };
+            let text: Vec<u16> = label.encode_utf16().collect();
+            let mut glyphs: Vec<_> = lines[0].runs.iter().flat_map(|run| &run.glyphs).collect();
+            glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let seen: Vec<u16> = glyphs
+                .iter()
+                .map(|glyph| text[glyph.cluster as usize])
+                .collect();
+            assert_eq!(String::from_utf16(&seen).unwrap(), expected);
+            assert_eq!(glyphs[0].x, 10.0);
+            for pair in glyphs.windows(2) {
+                assert!((pair[1].x - pair[0].x - pair[0].advance - 1.0).abs() < 0.01);
+            }
+        }
+    }
+
+    #[test]
     fn a_chart_label_draws_what_its_face_lacks_in_a_fallback() {
         let arabic: &[u8] =
             include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf");
@@ -11789,6 +12056,7 @@ mod tests {
             default_tab_px: resolve_default_tab(None),
             marker: None,
             bullet_style: None,
+            marker_faces: Vec::new(),
             rtl: false,
             keeps_breaks: false,
             runs: vec![ResolvedRun {
@@ -11878,7 +12146,7 @@ mod tests {
         let renderer = renderer();
         let text = "alpha beta    gamma delta";
         let justified = paragraph(&renderer, "just", text);
-        let clusters = shape_runs(&renderer.fonts, &justified.runs, 1.0).unwrap();
+        let clusters = shape_runs(&renderer.fonts, &justified.runs, false, 1.0).unwrap();
         let second_break = clusters
             .iter()
             .enumerate()
@@ -12085,6 +12353,7 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
                 keeps_breaks: false,
                 runs: [style.clone(), changed.clone(), style.clone()]
@@ -12173,6 +12442,7 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
                 keeps_breaks: false,
                 runs: parts
@@ -12255,6 +12525,7 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
                 keeps_breaks: false,
                 runs: vec![ResolvedRun {
@@ -15354,10 +15625,10 @@ mod tests {
             )
             .unwrap();
         let mut paragraph = paragraph(&renderer, "l", "fi a\u{301}");
-        let plain = shape_runs(&renderer.fonts, &paragraph.runs, 1.0).unwrap();
+        let plain = shape_runs(&renderer.fonts, &paragraph.runs, false, 1.0).unwrap();
         assert!(plain.iter().any(|cluster| cluster.text == "fi"));
         paragraph.runs[0].style.spacing_pt = 3.0;
-        let tracked = shape_runs(&renderer.fonts, &paragraph.runs, 1.0).unwrap();
+        let tracked = shape_runs(&renderer.fonts, &paragraph.runs, false, 1.0).unwrap();
         assert_eq!(
             tracked
                 .iter()
@@ -17890,7 +18161,15 @@ mod tests {
                     "{family} {decomposed}"
                 );
                 assert!(!lines[0].caret_stops.iter().any(|stop| stop.position == 1));
-                let glyphs = shape_face(&renderer.fonts, &face, decomposed, 16.0, &[]).unwrap();
+                let glyphs = shape_face(
+                    &renderer.fonts,
+                    &face,
+                    decomposed,
+                    16.0,
+                    &[],
+                    ShapeDirection::Auto,
+                )
+                .unwrap();
                 assert_eq!(glyphs.len(), 2);
                 assert!(glyphs.iter().all(|glyph| glyph.cluster == 0));
                 assert!((glyphs[0].x_advance - expected).abs() < 1e-3);
@@ -17926,7 +18205,15 @@ mod tests {
                 .unwrap();
                 assert_eq!(lines.len(), 1);
                 assert_eq!(lines[0].width, 16.0, "{family} {text}");
-                let glyphs = shape_face(&renderer.fonts, &face, text, 16.0, &[]).unwrap();
+                let glyphs = shape_face(
+                    &renderer.fonts,
+                    &face,
+                    text,
+                    16.0,
+                    &[],
+                    ShapeDirection::Auto,
+                )
+                .unwrap();
                 assert_eq!(glyphs.len(), 2);
                 assert_eq!(glyphs[0].cluster, 0);
                 assert_eq!(glyphs[1].cluster, 3);
@@ -17964,7 +18251,15 @@ mod tests {
                 "あ\u{309b}",
                 "あ\u{309c}",
             ] {
-                let glyphs = shape_face(&renderer.fonts, &face, text, 16.0, &[]).unwrap();
+                let glyphs = shape_face(
+                    &renderer.fonts,
+                    &face,
+                    text,
+                    16.0,
+                    &[],
+                    ShapeDirection::Auto,
+                )
+                .unwrap();
                 assert_eq!(glyphs.len(), text.chars().count(), "{family} {text}");
                 for (glyph, (index, character)) in glyphs.iter().zip(text.char_indices()) {
                     let expected = face
@@ -18716,6 +19011,7 @@ mod tests {
             break_after,
             mandatory: false,
             tab: false,
+            level: 0,
         };
 
         let mut within_epsilon = vec![

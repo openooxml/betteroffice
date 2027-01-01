@@ -17,6 +17,7 @@ mod graph_reuse_tests;
 pub(crate) mod hidden_sizes;
 mod merge_overlap;
 mod own_values;
+mod pictures;
 mod preserved_fragments;
 #[cfg(feature = "pdf")]
 #[path = "print.rs"]
@@ -379,6 +380,12 @@ impl PreservedSheetState {
     }
 }
 
+/// Why cells that hold a picture are not moved.
+const PICTURES_STAY: &str = "Cells with pictures stay where they are.";
+
+/// A cell of the opened file: its sheet, row and column there.
+type SourceCell = (usize, u32, u32);
+
 /// Undo-issued identity token: the preserved sheet state on both sides of one
 /// committed transaction. Only replaying history restores a sheet's package
 /// identity; a fresh add never inherits one.
@@ -394,6 +401,8 @@ struct PreservedStateHistory {
     /// The step has a row or column edit that this workbook used to refuse.
     refused_before: bool,
     own_values: Option<own_values::OwnValues>,
+    /// The source cells this step was the first to write.
+    written: Vec<SourceCell>,
 }
 
 #[derive(Clone, Copy)]
@@ -589,7 +598,7 @@ pub struct Workbook {
     /// Source bytes for verbatim member passthrough on save.
     source_container: Option<ooxml_opc::SourceContainer>,
     preserved: PreservedSheetState,
-    invalidated_text_sources: Option<BTreeSet<(usize, u32, u32)>>,
+    invalidated_text_sources: Option<BTreeSet<SourceCell>>,
     preserved_undo: Vec<PreservedStateHistory>,
     preserved_redo: Vec<PreservedStateHistory>,
     edited_since_open: bool,
@@ -803,10 +812,14 @@ struct ChartCache {
     pictures: HashMap<usize, Arc<Vec<SheetPicture>>>,
     /// the pictures each sheet shows now.
     shown: HashMap<usize, ShownPictures>,
+    /// whether the drawing of a source sheet can be edited, after whether the whole file was read
+    /// to say so.
+    edits_drawing: HashMap<usize, (bool, bool)>,
 }
 
 struct ShownPictures {
     epoch: u64,
+    editable: bool,
     pictures: Arc<Vec<SheetPicture>>,
     /// where in `pictures` the box plots are whose cells are not read yet.
     unread: Vec<usize>,
@@ -1206,6 +1219,9 @@ impl Workbook {
         model.styles.read_declared_number_formats();
         validate_model(&model)?;
         validate_chart_source(&model, source_package.is_some())?;
+        if client_id.is_some() && model.sheets.iter().any(|sheet| !sheet.pictures.is_empty()) {
+            return Err(Error::CollaborativeStructureOperation);
+        }
         let active_sheet = if (active_sheet.0 as usize) < model.sheets.len() {
             active_sheet
         } else {
@@ -1251,9 +1267,11 @@ impl Workbook {
             }
             retain_array_formulas(&model, &mut projected);
             if client_id.is_none() {
-                for (source, target) in model.sheets.iter().zip(&mut projected.sheets) {
-                    target.hidden_col_widths = source.hidden_col_widths.clone();
-                    target.hidden_row_heights = source.hidden_row_heights.clone();
+                projected.picture_media = model.picture_media;
+                for (source, target) in model.sheets.into_iter().zip(&mut projected.sheets) {
+                    target.pictures = source.pictures;
+                    target.hidden_col_widths = source.hidden_col_widths;
+                    target.hidden_row_heights = source.hidden_row_heights;
                 }
             } else {
                 derive_source_hidden_sizes(&mut projected, &structure.sheet_keys, Some(&model));
@@ -2086,6 +2104,7 @@ impl Workbook {
                         .filter(|_| !self.is_collaborative()),
                     self.active_sheet,
                     false,
+                    &self.picture_plan(&self.model),
                 )?;
                 if parts
                     .iter()
@@ -2100,6 +2119,7 @@ impl Workbook {
             None => self.rezip(&xlsx_parse::serialize_workbook_with_active_sheet(
                 &self.model,
                 self.active_sheet,
+                &self.picture_plan(&self.model),
             )?),
         }
     }
@@ -2410,13 +2430,14 @@ impl Workbook {
             return Vec::new();
         }
         let limit = limit.unwrap_or(DEFAULT_TEXT_SEARCH_LIMIT);
-        let folded_query = (!case_sensitive).then(|| query.to_lowercase());
+        let folded_query: Option<String> =
+            (!case_sensitive).then(|| query.chars().flat_map(caseless).collect());
         let mut matches = Vec::new();
         for (sheet_index, sheet) in self.model.sheets.iter().enumerate() {
             for (cell_ref, cell) in sheet.iter_cells() {
                 let text = display_text(&self.model.styles, self.model.date_system, cell);
                 let found = match &folded_query {
-                    Some(needle) => contains_lowercased(&text, needle),
+                    Some(needle) => contains_caseless(&text, needle),
                     None => text.contains(query),
                 };
                 if !found {
@@ -3096,7 +3117,7 @@ impl Workbook {
             let (mutation, update) =
                 self.commit_precalculated_cells(prepared, &touched, options, true)?;
             for cell in rewritten {
-                self.end_overwritten_pictures(sheet, cell, None);
+                self.end_overwritten_pictures(sheet, cell, None, true);
             }
             self.publish(update);
             return Ok(mutation);
@@ -3107,7 +3128,7 @@ impl Workbook {
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared_cell_inputs(prepared)?;
         for cell in rewritten {
-            self.end_overwritten_pictures(sheet, cell, None);
+            self.end_overwritten_pictures(sheet, cell, None, true);
         }
         let seeds: Vec<_> = touched
             .iter()
@@ -3144,8 +3165,8 @@ impl Workbook {
     ) -> Result<MutationResult> {
         let ops = self.plan_fill_range(sheet, source, destination, ProtectedSheets::Refuse)?;
         let result = self.apply_carried_ops(ops, options)?;
-        if self.end_overwritten_pictures(sheet, destination, Some(source)) && !result.applied {
-            self.bump_model_epoch();
+        if result.applied {
+            self.end_overwritten_pictures(sheet, destination, Some(source), true);
         }
         Ok(result)
     }
@@ -3164,7 +3185,7 @@ impl Workbook {
             cells_in(destination).filter(|at| !source.contains(*at)),
             protection,
         )?;
-        let ops = crate::fill::fill_range_ops(&self.model, sheet, source, destination)?;
+        let mut ops = crate::fill::fill_range_ops(&self.model, sheet, source, destination)?;
         if let Some(package) = self.source_package.as_ref()
             && let Some(error) =
                 crate::fill::preserved_fill_refusal(package.materialize()?, &self.preserved, sheet)
@@ -3180,6 +3201,15 @@ impl Workbook {
         });
         if restyled {
             self.ensure_cells_formattable(sheet, protection)?;
+        }
+        // Over a picture a fill is an edit also where it leaves the value the cell has.
+        let covered = self.known_pictures(sheet).into_iter();
+        for at in covered.filter(|&at| destination.contains(at) && !source.contains(at)) {
+            let writes = |op: &Op| matches!(op, Op::SetCell { at: cell, .. } if *cell == at);
+            if !ops.iter().any(writes) {
+                let cell = current_cell_state(&self.model, sheet, at);
+                ops.push(Op::SetCell { sheet, at, cell });
+            }
         }
         Ok(ops)
     }
@@ -3212,10 +3242,11 @@ impl Workbook {
             options,
             FormulaEntry::Carried,
             &moved_answers,
+            false,
             &mut |_| {},
         )?;
         if result.applied {
-            self.end_overwritten_pictures(sheet, target, None);
+            self.end_overwritten_pictures(sheet, target, None, true);
         }
         Ok(result)
     }
@@ -3252,6 +3283,11 @@ impl Workbook {
         self.ensure_cells_writable(sheet, cells_in(source).chain(cells_in(target)), protection)?;
         if source.start.row == target.start.row && source.start.col == target.start.col {
             return Ok(Vec::new());
+        }
+        let pictures = self.picture_cells(sheet);
+        if pictures.iter().any(|at| source.contains(*at)) {
+            let stay = Error::InvalidOperation(PICTURES_STAY.to_owned());
+            return Err(MoveError::Unsupported(stay));
         }
         xlsx_ops::ensure_conditional_formats_allow_move(&self.model, sheet, source, target)
             .map_err(|error| {
@@ -3352,7 +3388,14 @@ impl Workbook {
         ops: Vec<Op>,
         options: CalculationOptions,
     ) -> Result<MutationResult> {
-        self.apply_ops_marked(ops, options, FormulaEntry::Introduced, &[], &mut |_| {})
+        self.apply_ops_marked(
+            ops,
+            options,
+            FormulaEntry::Introduced,
+            &[],
+            false,
+            &mut |_| {},
+        )
     }
 
     /// [`Workbook::apply_ops`] with its stages timed by `now`.
@@ -3363,7 +3406,7 @@ impl Workbook {
         now: &mut impl FnMut() -> f64,
     ) -> Result<(MutationResult, EditProfile)> {
         profiled(now, |mark| {
-            self.apply_ops_marked(ops, options, FormulaEntry::Introduced, &[], mark)
+            self.apply_ops_marked(ops, options, FormulaEntry::Introduced, &[], false, mark)
         })
     }
 
@@ -3374,7 +3417,7 @@ impl Workbook {
         ops: Vec<Op>,
         options: CalculationOptions,
     ) -> Result<MutationResult> {
-        self.apply_ops_marked(ops, options, FormulaEntry::Carried, &[], &mut |_| {})
+        self.apply_ops_marked(ops, options, FormulaEntry::Carried, &[], false, &mut |_| {})
     }
 
     fn apply_ops_marked(
@@ -3383,6 +3426,7 @@ impl Workbook {
         options: CalculationOptions,
         entry: FormulaEntry,
         moved_answers: &[MovedAnswer],
+        allow_protected: bool,
         mark: &mut dyn FnMut(EditStage),
     ) -> Result<MutationResult> {
         if ops.is_empty() {
@@ -3395,10 +3439,13 @@ impl Workbook {
             origins,
             axes,
             auxiliary_changed,
-        } = self.stage_ops(&mut ops, entry, preview, false)?;
+        } = self.stage_ops(&mut ops, entry, preview, allow_protected)?;
         let mut staged = apply;
         let model = &mut staged.model;
-        if !auxiliary_changed && self.with_staged_model(|baseline| *baseline == *model) {
+        if !auxiliary_changed
+            && self.with_staged_model(|baseline| *baseline == *model)
+            && !(entry == FormulaEntry::Carried && self.writes_pictures(&ops))
+        {
             if axes != self.preserved.axes || origins != self.preserved.origins {
                 self.validate_alternate_projection(&self.model, &origins, &axes)?;
             }
@@ -3491,11 +3538,12 @@ impl Workbook {
             refuse_created_table_shift(staged, op)?;
             self.ensure_table_formulas_stay(staged, op)?;
             self.ensure_data_tables_stay(staged, op)?;
-            drawings_move |= self.ensure_drawings_follow(&origins, &axes, op)?;
+            drawings_move |= self.ensure_drawings_follow(staged, &origins, &axes, op)?;
 
             self.ensure_move_keeps_inline_text(&origins, op)?;
             self.ensure_table_header_write(staged, &origins, op)?;
             validate_op(staged, op)?;
+            self.validate_picture_target(staged, &origins, &axes, op)?;
             validate_insert_capacity(staged, op)?;
             // a row or column edit writes no formula, so the answer to the one before it still holds
             let tracks = edited_tracks_sheet(op).filter(|_| !taken);
@@ -3598,6 +3646,7 @@ impl Workbook {
         for (index, cells) in filled.into_iter().rev() {
             ops.splice(index..index, cells);
         }
+        self.settle_pictures(&mut preview, &origins, &axes);
         validate_model_sheets(&preview)?;
         validate_shared_drawings(&preview)?;
         self.ensure_charts_follow(&preview, &inverse)?;
@@ -3974,6 +4023,7 @@ impl Workbook {
                 history.proposals_before = Some(self.proposals.list().to_vec());
             }
             self.preserved = history.before.clone();
+            self.forget_written(&history.written);
             if let Some(active) = &mut history.active_sheet {
                 active.after = self.active_sheet;
                 let fallback = active.recorded.map(|pair| pair.0).or(active_sheet);
@@ -3997,6 +4047,7 @@ impl Workbook {
             }
             None => self.recalculate_scope(scope, &rewritten, options),
         };
+        self.settle_restored_pictures();
         self.publish(update);
         Ok(MutationResult {
             applied: true,
@@ -4102,6 +4153,7 @@ impl Workbook {
                 history.proposals_after = Some(self.proposals.list().to_vec());
             }
             self.preserved = history.after.clone();
+            self.remember_written(&mut history.written);
             if let Some(active) = &mut history.active_sheet {
                 active.before = self.active_sheet;
                 let choice = active_sheet.unwrap_or(active.after);
@@ -4126,6 +4178,7 @@ impl Workbook {
             }
             None => self.recalculate_scope(scope, &rewritten, options),
         };
+        self.settle_restored_pictures();
         self.publish(update);
         Ok(MutationResult {
             applied: true,
@@ -4378,7 +4431,7 @@ impl Workbook {
             let (mutation, update) =
                 self.commit_precalculated_cells(prepared, &touched, options, false)?;
             for (sheet, cell) in rewritten {
-                self.end_overwritten_pictures(sheet, cell, None);
+                self.end_overwritten_pictures(sheet, cell, None, true);
             }
             self.proposals.remove(id);
             self.publish(update);
@@ -4393,7 +4446,7 @@ impl Workbook {
             prepared.table_references_rewritten() || self.model.tables != prepared.model.tables;
         let update = self.commit_prepared(prepared)?;
         for (sheet, cell) in rewritten {
-            self.end_overwritten_pictures(sheet, cell, None);
+            self.end_overwritten_pictures(sheet, cell, None, true);
         }
         let seeds: Vec<_> = touched
             .iter()
@@ -5018,11 +5071,11 @@ impl Workbook {
             .map(|(asset_id, bytes)| (*asset_id, bytes.as_slice()))
             .collect();
         #[cfg(feature = "fonts")]
-        let (bytes, substitutions) = match faces {
+        let (rendered, substitutions) = match faces {
             Some(faces) => {
                 let report = crate::font::supplied_report(display_list, faces, policy)?;
                 (
-                    xlsx_raster::render_png_with_fonts_and_images(
+                    xlsx_raster::render_png_report(
                         display_list,
                         &crate::font::supplied_fonts(display_list, faces)?,
                         &images,
@@ -5033,34 +5086,36 @@ impl Workbook {
             None => {
                 let fonts = self.raster_fonts_with(display_list, policy)?;
                 (
-                    xlsx_raster::render_png_with_fonts_and_images(
-                        display_list,
-                        fonts.fonts(),
-                        &images,
-                    ),
+                    xlsx_raster::render_png_report(display_list, fonts.fonts(), &images),
                     fonts.substitutions(),
                 )
             }
         };
         #[cfg(feature = "fonts")]
-        let bytes = bytes.map_err(Error::Raster)?;
+        let rendered = rendered.map_err(Error::Raster)?;
         #[cfg(not(feature = "fonts"))]
         let substitutions =
             crate::embedded_report::embedded_report(display_list, policy, |_, _, _, _| false)?;
         #[cfg(not(feature = "fonts"))]
-        let bytes = {
+        let rendered = {
             if let Some(face) = faces.and_then(<[_]>::first) {
                 return Err(Error::FontUnavailable {
                     family: face.family.to_owned(),
                 });
             }
-            xlsx_raster::render_png_with_images(display_list, &images).map_err(Error::Raster)?
+            xlsx_raster::render_png_report(display_list, &images).map_err(Error::Raster)?
         };
         Ok(RenderedPng {
-            bytes,
+            bytes: rendered.bytes,
             width,
             height,
             substitutions,
+            skipped_images: rendered.skipped_pictures.len(),
+            skipped_pictures: rendered
+                .skipped_pictures
+                .into_iter()
+                .map(|picture| (picture.id, picture.reason.as_str()))
+                .collect(),
         })
     }
 
@@ -5225,7 +5280,8 @@ impl Workbook {
             validate_range(range)?;
         }
         let geometry = self.sheet_geometry(sheet)?;
-        let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options)?;
+        let pictures = self.sheet_pictures(sheet);
+        let (viewport, width, height) = png_viewport(sheet_ref, &geometry, options, &pictures)?;
         let owner = sheet_ref.name.clone();
         let display_list = build_display_list_with_geometry_and_formats(
             &self.model,
@@ -5234,7 +5290,7 @@ impl Workbook {
             &[],
             &geometry,
             None,
-            &self.sheet_pictures(sheet),
+            &pictures,
             self.text_runs_lookup(&|at: CellRef| self.painted_text_runs(sheet, at)),
             |chart| self.resolve_chart_space(&owner, chart),
             |rows, cols| {
@@ -5393,6 +5449,7 @@ impl Workbook {
     /// share, through a copied sheet, cannot move for one of them alone.
     fn ensure_drawings_follow(
         &self,
+        model: &WorkbookModel,
         origins: &[Option<usize>],
         axes: &[Option<xlsx_parse::SheetAxes>],
         op: &Op,
@@ -5430,7 +5487,13 @@ impl Workbook {
                 "{part} references cells this edit would move, and it cannot be rewritten"
             ))
         };
-        match package.drawings_after_shift(*origin, sheet_axes, shift) {
+        let edits = &require_sheet(model, sheet)?.pictures;
+        let pictures = if edits.is_empty() {
+            Vec::new()
+        } else {
+            self.effective_pictures(model, origins, axes, sheet)
+        };
+        match package.drawings_after_shift(*origin, sheet_axes, shift, edits, &pictures) {
             Err(part) => Err(refused(part)),
             Ok(true) if copied => Err(refused(package.drawing_part(*origin).unwrap_or_default())),
             Ok(moves) => Ok(moves),
@@ -6228,7 +6291,7 @@ impl Workbook {
             self.update_sheet_info_cache(ops, &prior_styles);
             update
         };
-        self.apply_preserved_state_ops(&names_before, ops);
+        let written = self.apply_preserved_state_ops(&names_before, ops);
         if let Some((before, own_values)) = preserved_before {
             self.preserved_undo.push(PreservedStateHistory {
                 before,
@@ -6239,6 +6302,7 @@ impl Workbook {
                 active_sheet: None,
                 closed: false,
                 refused_before: false,
+                written,
             });
             self.preserved_redo.clear();
         }
@@ -6449,6 +6513,9 @@ impl Workbook {
                 }
                 Op::SetCharts { .. }
                 | Op::SetChartAnchor { .. }
+                | Op::AddPicture { .. }
+                | Op::SetPictureAnchor { .. }
+                | Op::RemovePicture { .. }
                 | Op::SetDefinedNames { .. }
                 | Op::SetTables { .. }
                 | Op::RestoreTable { .. }
@@ -6828,8 +6895,9 @@ impl Workbook {
 
     /// `before` are the sheet names as they stood when `ops` were applied, so
     /// each op is read against the names it actually named rather than the ones
-    /// the batch left behind.
-    fn apply_preserved_state_ops(&mut self, before: &[String], ops: &[Op]) {
+    /// the batch left behind. Returns the source cells written for the first time.
+    fn apply_preserved_state_ops(&mut self, before: &[String], ops: &[Op]) -> Vec<SourceCell> {
+        let mut written = Vec::new();
         let mut names = before.to_vec();
         for op in ops {
             self.moved_references_since_open |= self.moves_referenced_cells(&names, op);
@@ -6840,7 +6908,9 @@ impl Workbook {
                 // the text an emptied cell gets back by undo is the source's own
                 Op::SetCell { ref cell, .. }
                     if cell.value == CellValue::Empty && cell.formula.is_none() => {}
-                Op::SetCell { sheet, at, .. } => self.invalidate_text_source(sheet, at),
+                Op::SetCell { sheet, at, .. } => {
+                    written.extend(self.invalidate_text_source(sheet, at));
+                }
                 Op::AddSheet { index, .. } => self.preserved.insert(index),
                 Op::RemoveSheet { index } => self.preserved.remove(index),
                 Op::MoveSheet { from, to } => self.preserved.move_sheet(from, to),
@@ -6856,6 +6926,7 @@ impl Workbook {
                 _ => {}
             }
         }
+        written
     }
 
     /// A sheet leaving or joining the appended tail shifts the ones after it,
@@ -7318,6 +7389,9 @@ fn refuse_created_table_shift(model: &WorkbookModel, op: &Op) -> Result<()> {
 fn refuse_collaborative_structure(ops: &[Op], mut sheets: usize) -> Result<()> {
     for op in ops {
         match op {
+            Op::AddPicture { .. } | Op::SetPictureAnchor { .. } | Op::RemovePicture { .. } => {
+                return Err(Error::CollaborativeStructureOperation);
+            }
             Op::AddSheet { index, .. } if *index == sheets => sheets += 1,
             Op::AddSheet { .. } => return Err(Error::CollaborativeSheetPosition),
             Op::SetDefinedName { name, .. } | Op::DeleteDefinedName { name, .. }
@@ -7677,6 +7751,9 @@ fn worksheet_edit_target(op: &Op) -> Option<SheetId> {
         | Op::RestoreRowStyles { sheet, .. }
         | Op::SetCharts { sheet, .. }
         | Op::SetChartAnchor { sheet, .. }
+        | Op::AddPicture { sheet, .. }
+        | Op::SetPictureAnchor { sheet, .. }
+        | Op::RemovePicture { sheet, .. }
         | Op::MergeCells { sheet, .. }
         | Op::UnmergeCells { sheet, .. }
         | Op::PatchRangeStyle { sheet, .. }
@@ -7957,6 +8034,9 @@ fn validate_op(model: &WorkbookModel, op: &Op) -> Result<()> {
                 ));
             }
         }
+        Op::AddPicture { .. } | Op::SetPictureAnchor { .. } | Op::RemovePicture { .. } => {
+            pictures::validate(model, op)?;
+        }
         Op::SetChartAnchor {
             sheet,
             frame,
@@ -8099,6 +8179,17 @@ fn validate_insert_capacity(model: &WorkbookModel, op: &Op) -> Result<()> {
 /// An insertion that would push a marker a chart must move off the grid is
 /// refused: clamping it would resize an object whose `editAs` forbids resizing.
 fn refuse_off_grid_chart_anchors(sheet: &Sheet, op: &Op, axis: &str) -> Result<()> {
+    let fits = |anchor| insertion_keeps_chart_anchor_on_grid(anchor, op);
+    if !sheet.pictures.is_empty()
+        && (sheet.pictures.added.iter().any(|p| !fits(p.anchor))
+            || sheet
+                .pictures
+                .changed
+                .values()
+                .any(|p| !p.removed && !fits(p.anchor)))
+    {
+        return Err(Error::InvalidOperation(pictures::BOUNDS.into()));
+    }
     if sheet
         .charts
         .iter()
@@ -8160,6 +8251,14 @@ fn cells_in(range: CellRange) -> impl Iterator<Item = CellRef> {
 /// this crate cannot create one. A chart-bearing model with no source package
 /// would save as a workbook that lost every chart, so it is refused instead.
 fn validate_chart_source(model: &WorkbookModel, has_source_package: bool) -> Result<()> {
+    if !has_source_package
+        && model
+            .sheets
+            .iter()
+            .any(|sheet| !sheet.pictures.changed.is_empty())
+    {
+        return Err(Error::InvalidOperation(pictures::STALE.into()));
+    }
     if has_source_package || model.sheets.iter().all(|sheet| sheet.charts.is_empty()) {
         return Ok(());
     }
@@ -8684,11 +8783,22 @@ fn written_cell_style(
     clears: bool,
 ) -> Option<u32> {
     let sheet = workbook.sheet(sheet);
-    let inherited = sheet.and_then(|sheet| sheet.inherited_style(cell));
-    match sheet.and_then(|sheet| sheet.cell(cell)) {
+    written_style(
+        sheet.and_then(|sheet| sheet.cell(cell)),
+        || sheet.and_then(|sheet| sheet.inherited_style(cell)),
+        clears,
+    )
+}
+
+fn written_style(
+    existing: Option<&xlsx_model::Cell>,
+    inherited: impl FnOnce() -> Option<u32>,
+    clears: bool,
+) -> Option<u32> {
+    match existing {
         None if clears => None,
-        None => inherited,
-        Some(existing) if clears && existing.style.is_none() => inherited
+        None => inherited(),
+        Some(existing) if clears && existing.style.is_none() => inherited()
             .is_some_and(|inherited| inherited != 0)
             .then_some(0),
         Some(existing) => existing.style,
@@ -9011,9 +9121,16 @@ fn display_text_at(workbook: &WorkbookModel, sheet: SheetId, cell: CellRef) -> R
     })
 }
 
-/// `text.to_lowercase().contains(needle)` without allocating.
-/// `needle` must already be lowercase.
-fn contains_lowercased(text: &str, needle: &str) -> bool {
+/// a character in small letters, wherever in a word it stands: a word written in small
+/// letters ends in `ς`, where its capitals and its middle have the same sigma.
+fn caseless(character: char) -> impl Iterator<Item = char> + Clone {
+    let lower = character.to_lowercase();
+    lower.map(|lower| if lower == 'ς' { 'σ' } else { lower })
+}
+
+/// Whether `needle` occurs in `text` without regard to case, without allocating.
+/// `needle` must already be [`caseless`].
+fn contains_caseless(text: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
@@ -9024,22 +9141,11 @@ fn contains_lowercased(text: &str, needle: &str) -> bool {
                 .windows(needle.len())
                 .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()));
     }
-    // 'Σ' is the only char whose lowercase is context-sensitive (final sigma);
-    // that rule needs std internals, so keep the allocating path for it.
-    if text.contains('Σ') {
-        return text.to_lowercase().contains(needle);
-    }
-    lowered_contains(text, needle)
-}
-
-/// Whether `needle` occurs in `text.chars().flat_map(char::to_lowercase)`.
-/// Matches `text.to_lowercase().contains(needle)` when `text` has no 'Σ'.
-fn lowered_contains(text: &str, needle: &str) -> bool {
     let mut needle_chars = needle.chars();
     let Some(first) = needle_chars.next() else {
         return true;
     };
-    let mut stream = text.chars().flat_map(char::to_lowercase);
+    let mut stream = text.chars().flat_map(caseless);
     while let Some(c) = stream.next() {
         if c != first {
             continue;
@@ -9203,6 +9309,17 @@ fn shown_input_with_separators(
     names: FormulaNames<'_>,
     conventions: Option<&FormatConventions>,
 ) -> (String, bool) {
+    let (input, formula) = shown_input_ref(model, sheet, cell, names, conventions);
+    (input.into_owned(), formula)
+}
+
+fn shown_input_ref<'a>(
+    model: &'a WorkbookModel,
+    sheet: SheetId,
+    cell: CellRef,
+    names: FormulaNames<'_>,
+    conventions: Option<&FormatConventions>,
+) -> (Cow<'a, str>, bool) {
     match model.sheet(sheet).and_then(|sheet| sheet.cell(cell)) {
         Some(stored) => match &stored.formula {
             Some(formula) => {
@@ -9210,24 +9327,24 @@ fn shown_input_with_separators(
                     Some(locale) => localized_input(formula, locale, names),
                     None => format!("={}", display_formula(formula, names)),
                 };
-                (shown, true)
+                (shown.into(), true)
             }
             None => (
                 value_to_input(model, sheet, cell, &stored.value, conventions),
                 false,
             ),
         },
-        None => (String::new(), false),
+        None => (Cow::Borrowed(""), false),
     }
 }
 
-fn value_to_input(
+fn value_to_input<'a>(
     workbook: &WorkbookModel,
     sheet: SheetId,
     cell: CellRef,
-    value: &CellValue,
+    value: &'a CellValue,
     conventions: Option<&FormatConventions>,
-) -> String {
+) -> Cow<'a, str> {
     let number_format = || {
         let style = workbook
             .sheet(sheet)
@@ -9235,20 +9352,24 @@ fn value_to_input(
         workbook.styles.format_code_for(style.unwrap_or(0))
     };
     match value {
-        CellValue::Empty => String::new(),
-        CellValue::Number { value } => match conventions {
+        CellValue::Empty => Cow::Borrowed(""),
+        CellValue::Number { value } => Cow::Owned(match conventions {
             Some(conventions) => {
                 xlsx_ops::date_input(*value, number_format(), workbook.date_system, conventions)
                     .unwrap_or_else(|| conventions.separators.decimal_text(value.to_string()))
             }
             None => value.to_string(),
-        },
-        CellValue::Bool { value } => if *value { "TRUE" } else { "FALSE" }.to_string(),
+        }),
+        CellValue::Bool { value } => Cow::Borrowed(if *value { "TRUE" } else { "FALSE" }),
         CellValue::Text { value } => {
             let default = FormatConventions::default();
             let conventions = conventions.unwrap_or(&default);
-            let stays_text = [number_format(), xlsx_model::FormatCode::Builtin(0)]
+            let general = xlsx_model::FormatCode::Builtin(0);
+            let format = number_format();
+            let stays_text = (format != general)
+                .then_some(format)
                 .into_iter()
+                .chain([general])
                 .all(|format| {
                     [None, Some(LEAP_YEAR_SERIAL)].into_iter().all(|now| {
                         matches!(
@@ -9264,12 +9385,12 @@ fn value_to_input(
                     })
                 });
             if stays_text && typed_error(value).is_none() {
-                value.clone()
+                Cow::Borrowed(value)
             } else {
-                format!("'{value}")
+                Cow::Owned(format!("'{value}"))
             }
         }
-        CellValue::Error { value } => value.as_str().to_string(),
+        CellValue::Error { value } => Cow::Borrowed(value.as_str()),
     }
 }
 
@@ -9287,7 +9408,7 @@ fn entered_text(
     let input = value_to_input(workbook, sheet, cell, &stored.value, None);
     match input.strip_prefix('\'') {
         Some(text) if matches!(stored.value, CellValue::Text { .. }) => ("'", text.to_owned()),
-        _ => ("", input),
+        _ => ("", input.into_owned()),
     }
 }
 
@@ -9566,22 +9687,27 @@ impl Workbook {
         view: Option<(&GridGeometry, &Viewport)>,
     ) -> Arc<Vec<SheetPicture>> {
         let index = sheet.0 as usize;
-        let (Some(origin), Some(package), Some(model)) = (
-            self.preserved.origins.get(index).copied().flatten(),
-            self.source_package.as_ref(),
-            self.model.sheets.get(index),
-        ) else {
+        let Some(model) = self.model.sheets.get(index) else {
             return Arc::default();
         };
-        let authored = self.source_pictures(package, origin);
-        if authored.is_empty() {
+        let origin = self.preserved.origins.get(index).copied().flatten();
+        let (origin, authored) = match (origin, self.source_package.as_ref()) {
+            (Some(origin), Some(package)) => (origin, self.source_pictures(package, origin)),
+            _ => Default::default(),
+        };
+        if authored.is_empty() && model.pictures.added.is_empty() {
             return authored;
         }
+        let editable = self.edits_pictures(sheet, &authored);
         let mut cache = self.chart_cache.lock().unwrap_or_else(|e| e.into_inner());
         let shown = match cache.shown.entry(index) {
-            Entry::Occupied(entry) if entry.get().epoch == self.model_epoch => entry.into_mut(),
+            Entry::Occupied(entry)
+                if (entry.get().epoch, entry.get().editable) == (self.model_epoch, editable) =>
+            {
+                entry.into_mut()
+            }
             entry => entry
-                .insert_entry(self.shown_pictures(sheet, origin, &authored))
+                .insert_entry(self.shown_pictures((sheet, model), origin, &authored, editable))
                 .into_mut(),
         };
         let due: Vec<usize> = shown
@@ -9611,20 +9737,74 @@ impl Workbook {
         Arc::clone(&shown.pictures)
     }
 
+    /// The cells of `sheet` whose value is a picture placed in them. In a shared workbook, which
+    /// shows none, those that still have the value of one.
+    pub(super) fn picture_cells(&self, sheet: SheetId) -> Vec<CellRef> {
+        let index = sheet.0 as usize;
+        let origin = self.preserved.origins.get(index).copied().flatten();
+        let axes = self.preserved.axes.get(index).and_then(Option::as_ref);
+        let (Some(origin), Some(axes)) = (origin, axes) else {
+            return Vec::new();
+        };
+        let Some(package) = self.source_package.as_ref() else {
+            return Vec::new();
+        };
+        let held = |picture: &SheetPicture| {
+            let PictureContent::CellImage { .. } = &picture.content else {
+                return None;
+            };
+            let ChartAnchor::TwoCell { from, .. } = &picture.anchor else {
+                return None;
+            };
+            let source = CellRef::new(from.row, from.col);
+            let row = axes.rows.current(source.row)?;
+            let at = CellRef::new(row, axes.cols.current(source.col)?);
+            let mut picture = picture.clone();
+            picture.anchor = xlsx_parse::followed_anchor(&picture.anchor, axes)?;
+            self.current_picture(sheet, picture)?;
+            (self.is_collaborative() || self.keeps_source_content(origin, source)).then_some(at)
+        };
+        let authored = self.source_pictures(package, origin);
+        authored.iter().filter_map(held).collect()
+    }
+
+    /// [`Self::picture_cells`], none in a shared workbook, whose writes are not all known.
+    pub(super) fn known_pictures(&self, sheet: SheetId) -> Vec<CellRef> {
+        match self.is_collaborative() {
+            true => Vec::new(),
+            false => self.picture_cells(sheet),
+        }
+    }
+
+    fn writes_pictures(&self, ops: &[Op]) -> bool {
+        let mut on: Option<(SheetId, Vec<CellRef>)> = None;
+        ops.iter().any(|op| {
+            let Op::SetCell { sheet, at, .. } = op else {
+                return false;
+            };
+            if on.as_ref().is_none_or(|(held, _)| held != sheet) {
+                on = Some((*sheet, self.known_pictures(*sheet)));
+            }
+            on.as_ref()
+                .is_some_and(|(_, pictures)| pictures.contains(at))
+        })
+    }
+
     /// The `authored` pictures of source sheet `origin` as `sheet` shows them now, without the
     /// cells its box plots name.
     fn shown_pictures(
         &self,
-        sheet: SheetId,
+        (sheet, model): (SheetId, &Sheet),
         origin: usize,
         authored: &[SheetPicture],
+        editable: bool,
     ) -> ShownPictures {
         let axes = self
             .preserved
             .axes
             .get(sheet.0 as usize)
             .and_then(Option::as_ref);
-        let pictures: Vec<SheetPicture> = authored
+        let mut pictures: Vec<SheetPicture> = authored
             .iter()
             .filter_map(|picture| {
                 let mut picture = picture.clone();
@@ -9640,14 +9820,15 @@ impl Workbook {
                         return None;
                     }
                 }
-                if let Some(axes) = axes {
-                    picture.anchor = xlsx_parse::followed_anchor(&picture.anchor, axes)?;
-                }
+                picture.anchor = pictures::source_anchor(model, &picture, axes)?;
                 self.current_picture(sheet, picture)
             })
             .collect();
+        pictures.extend(pictures::added_pictures(model));
+        pictures::name(model, &mut pictures, editable);
         ShownPictures {
             epoch: self.model_epoch,
+            editable,
             unread: (0..pictures.len())
                 .filter(|&at| matches!(pictures[at].content, PictureContent::BoxPlot(_)))
                 .collect(),
@@ -9776,6 +9957,9 @@ impl Workbook {
     /// The encoded bytes of the image an `image` draw command names by `asset_id`.
     pub fn media_bytes(&self, asset_id: &str) -> Result<Vec<u8>> {
         let missing = || Error::InvalidOperation(format!("no picture draws {asset_id}"));
+        if let Some(data) = self.model.picture_media.get(asset_id) {
+            return Ok(data.to_vec());
+        }
         let package = self.source_package.as_ref().ok_or_else(missing)?;
         let holds = |pictures: &[SheetPicture]| {
             pictures.iter().any(|picture| {
@@ -9861,6 +10045,7 @@ fn png_viewport(
     sheet: &Sheet,
     geometry: &GridGeometry,
     options: &RenderOptions,
+    pictures: &[SheetPicture],
 ) -> Result<(Viewport, u32, u32)> {
     let mut viewport = match options.range {
         Some(range) => viewport_for_range_with_geometry(geometry, range),
@@ -9868,6 +10053,9 @@ fn png_viewport(
             renderable(sheet, geometry, grown, options.scale)
         }),
     };
+    if options.range.is_none() {
+        pictures::grow_viewport(&mut viewport, sheet, geometry, pictures, options.scale);
+    }
     viewport.width = capped_extent(viewport.width, options.max_width, options.scale);
     viewport.height = capped_extent(viewport.height, options.max_height, options.scale);
     validate_viewport(&viewport)?;
@@ -9994,7 +10182,10 @@ impl CalculationScope {
             | Op::RestoreColStyles { .. }
             | Op::RestoreRowStyles { .. }
             | Op::SetCharts { .. }
-            | Op::SetChartAnchor { .. } => Self::Kept,
+            | Op::SetChartAnchor { .. }
+            | Op::AddPicture { .. }
+            | Op::SetPictureAnchor { .. }
+            | Op::RemovePicture { .. } => Self::Kept,
             Op::SetCell { sheet, at, cell } => {
                 let style = model
                     .sheet(*sheet)
@@ -11087,7 +11278,7 @@ mod tests {
     }
 
     #[test]
-    fn contains_lowercased_matches_std_lowercase_semantics() {
+    fn contains_caseless_matches_folded_texts() {
         let texts = [
             "Hello World",
             "ALPHA",
@@ -11154,23 +11345,24 @@ mod tests {
         ];
         for text in texts {
             for query in queries {
-                let needle = query.to_lowercase();
-                let expected = text.to_lowercase().contains(&needle);
-                let actual = contains_lowercased(text, &needle);
+                let folded = |text: &str| text.to_lowercase().replace('ς', "σ");
+                let needle = folded(query);
+                let expected = folded(text).contains(&needle);
+                let actual = contains_caseless(text, &needle);
                 assert_eq!(actual, expected, "text={text:?} query={query:?}");
             }
         }
     }
 
     #[test]
-    fn contains_lowercased_handles_edge_cases() {
+    fn contains_caseless_handles_edge_cases() {
         // ASCII haystack vs non-ASCII needle can never match.
-        assert!(!contains_lowercased("Hello World", "wörld"));
+        assert!(!contains_caseless("Hello World", "wörld"));
         // Kelvin sign 'K' (U+212A) lowercases to ASCII 'k'.
-        assert!(contains_lowercased("10\u{212a} run", "10k"));
-        // Word-final 'Σ' lowercases to 'ς' (U+03C2), not 'σ' (U+03C3).
-        assert!(contains_lowercased("ΟΔΟΣ", "ο\u{3c2}"));
-        assert!(!contains_lowercased("ΟΔΟΣ", "ο\u{3c3}"));
+        assert!(contains_caseless("10\u{212a} run", "10k"));
+        // A sigma is found at the end of a word as inside it.
+        assert!(contains_caseless("ΟΔΟΣ", "ο\u{3c3}"));
+        assert!(contains_caseless("οδο\u{3c2}", "ο\u{3c3}"));
     }
 }
 

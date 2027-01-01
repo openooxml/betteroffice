@@ -340,6 +340,8 @@
       "widthType": "Tipo de ancho",
       "widthLabel": "Ancho",
       "alignmentLabel": "Alineación",
+      "cellMargins": "Márgenes de celda",
+      "cellMarginRange": "Introduzca márgenes de celda de 0 a {max} twips.",
       "widthTypes": {
         "auto": "Automático",
         "fixed": "Fijo (twips)",
@@ -354,6 +356,12 @@
         "center": "Centro",
         "right": "Derecha"
       },
+      "indentFromLeft": "Sangría a la izquierda",
+      "indentRange": "Introduzca una sangría de {min} a {max} twips.",
+      "altText": {
+        "title": "Título",
+        "description": "Descripción"
+      },
       "rowHeight": "Alto de fila",
       "heightRules": {
         "atLeast": "Mínimo",
@@ -361,6 +369,25 @@
       },
       "allowRowBreak": "Permitir dividir la fila entre páginas",
       "columnWidth": "Ancho de columna"
+    },
+    "tableSort": {
+      "title": "Ordenar tabla",
+      "sortBy": "Ordenar por",
+      "thenBy": "Luego por",
+      "none": "(ninguna)",
+      "column": "Columna {number}",
+      "type": "Tipo",
+      "types": {
+        "automatic": "Automático",
+        "text": "Texto",
+        "number": "Número",
+        "date": "Fecha"
+      },
+      "order": "Orden",
+      "ascending": "Ascendente",
+      "descending": "Descendente",
+      "headerRow": "La primera fila es un encabezado",
+      "selectedRows": "Solo las filas seleccionadas"
     },
     "footnoteProperties": {
       "title": "Propiedades de notas al pie y notas al final",
@@ -606,10 +633,12 @@
     "failedToLoad": "No se pudo abrir este documento",
     "failedToLoadDescription": "Es posible que el archivo esté dañado o que use algo que este editor aún no puede leer.",
     "recoveryFailedDescription": "El editor se detuvo y no pudo recuperar los últimos cambios. El archivo no está dañado.",
+    "changesNotRestored": "El editor se ha reiniciado. No se han podido recuperar algunos de los últimos cambios.",
     "failedToLoadDamaged": "El archivo está dañado o no es un documento de Word completo.",
     "failedToLoadUnsupported": "Este documento usa algo que este editor aún no puede leer.",
     "editorUnavailable": "No se pudo cargar el editor",
     "editorUnavailableDescription": "Compruebe la conexión y vuelva a cargar la página.",
+    "browserTooOld": "Este navegador es demasiado antiguo para el editor.",
     "reloadPage": "Volver a cargar la página",
     "unableToParse": "No se puede analizar el documento",
     "somethingWentWrong": "Algo salió mal",
@@ -646,6 +675,11 @@
     "selectTable": "Seleccionar toda la tabla",
     "mergeCells": "Combinar celdas",
     "splitCell": "Dividir celdas",
+    "sort": {
+      "ascending": "Ordenar de forma ascendente",
+      "descending": "Ordenar de forma descendente",
+      "more": "Ordenar..."
+    },
     "editingTools": "Herramientas de edición de tablas",
     "label": "Tabla:",
     "cellFillColor": "Color de relleno de celda",
@@ -854,6 +888,8 @@
     "deleteFootnote": "Quitar nota al pie",
     "paragraphStyle": "Estilo de párrafo",
     "fontFamily": "Fuente",
+    "insertShape": "Insertar forma",
+    "setShape": "Cambiar forma",
     "imageWrap": "Ajuste de texto",
     "editingMode": "Modo de edición",
     "review": "Revisar",
@@ -871,6 +907,7 @@
       "documentLoading": "El documento aún se está cargando.",
       "noDocument": "No hay ningún documento abierto.",
       "readOnly": "Este documento es de solo lectura.",
+      "lockedContent": "Esta parte del documento está bloqueada.",
       "viewingMode": "Cambie a Edición o Sugerencias para hacer cambios.",
       "suggestingUnsupported": "Este cambio no se puede registrar como sugerencia.",
       "selectionRequired": "Coloque primero el cursor en el documento.",
@@ -885,6 +922,14 @@
       "cannotSplitCell": "Esta celda no se puede dividir.",
       "lastRow": "Una tabla necesita al menos una fila.",
       "lastColumn": "Una tabla necesita al menos una columna.",
+      "mergedCells": "La tabla tiene celdas combinadas. Divídalas primero.",
+      "pendingRevisions": "La tabla tiene cambios con seguimiento. Acéptelos o rechácelos primero.",
+      "tooFewRows": "Para ordenar se necesitan al menos dos filas además del encabezado.",
+      "rangeAcrossRows": "Un marcador, un comentario, un campo o un permiso de edición abarca varias filas.",
+      "notANumber": "Algunos valores no se pueden leer como números.",
+      "ambiguousNumber": "Algunos números, como 1,250, podrían ser millares o decimales. Escriba los millares sin separador.",
+      "notADate": "Algunos valores no se pueden leer como fechas.",
+      "mixedUnits": "Los valores tienen unidades o monedas distintas.",
       "revisionRequired": "Coloque el cursor en un cambio con seguimiento.",
       "revisionNotFound": "Ese cambio con seguimiento ya no existe.",
       "noRevisions": "El documento no tiene cambios con seguimiento.",
