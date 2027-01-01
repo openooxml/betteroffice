@@ -505,3 +505,20 @@ for (const [name, root, front, last] of [
     } finally { session.destroy(); }
   }, 30_000);
 }
+
+for (const kind of ['page', 'column']) for (const [name, front] of [['an empty line', ''], ['a line with words', SET], ['a line with a link', `<w:hyperlink w:anchor="b">${text('Link')}</w:hyperlink>${text('tail')}`]] as const)
+for (const [place, closing] of [['behind', text('Second') + `<w:r><w:br w:type="${kind}"/></w:r>`], ['in front of', `<w:r><w:br w:type="${kind}"/></w:r>${text('Second')}`]] as const) for (const one of [true, false]) {
+  (one ? test : shared)(`a ${kind} break ${place} the words of a section's last line stays when ${name} is joined with it, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), closing));
+    const session = one ? await alone() : await createYrsSession();
+    try {
+      session.openDocx(await opened.generateAsync({ type: 'uint8array' }), true);
+      session.mergeParagraphs('body', '10000005');
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      expect(saved.split(`w:type="${kind}"`)).toHaveLength(2);
+      expect(saved).toContain(section(1300, 'rId7', 3));
+      expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front.replaceAll(/<[^>]*>/g, '')}SecondThirdFourth`);
+    } finally { session.destroy(); }
+  }, 30_000);
+}

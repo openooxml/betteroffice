@@ -5929,7 +5929,10 @@ impl EditingDoc {
                         .changed
                         .iter()
                         .flat_map(|&ordinal| {
-                            let front = front_of(ordinal);
+                            // The document holds a break behind the words of a line in front of the
+                            // next one, so only the line's own source tells it.
+                            let front = front_of(ordinal)
+                                .filter(|_| !source_paragraph(ordinal).is_none_or(holds_break));
                             let front = front.map(|front| (ordinal, None, Some(front)));
                             let (first, last) = match front {
                                 Some((.., Some(JoinedFront { first: true, .. }))) => (front, None),
