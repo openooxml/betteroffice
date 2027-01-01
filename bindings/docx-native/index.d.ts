@@ -288,6 +288,7 @@ export declare class EditSession {
   toggle_mark(story: string, startPara: string, startOffset: number, endPara: string, endOffset: number, markJson: string, authorName?: string | undefined | null, authorDate?: string | undefined | null): string
   track_undo(): void
   undo_capture_mode(): string
+  undo_steps(): number
   undo(): boolean
   update_comment_metadata_json(commentId: string, patchJson: string): void
   validate_edits_json(request: string): string

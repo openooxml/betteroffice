@@ -53,7 +53,7 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
     throughSeq,
     retainedOutcomes: options.retainedOutcomes,
     refusedSeqs: init.refusedSeqs,
-    replayAppliedSeqs: init.replayAppliedSeqs,
+    replayAppliedSeqs: [...init.replayAppliedSeqs ?? [], ...init.replayNoopSeqs ?? []],
     getVersion: () => version,
     async apply(command, context) {
       const applyContext: DocxCommandApplyContext = {
@@ -104,6 +104,7 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
 
   function packState(reply: DocxCommandReply, includeState: boolean): DocxCommandReply {
     const ack: DocxCommandAck = { ...(isTransferResult(reply) ? reply.value : reply) };
+    if (hooks.end) ack.end = hooks.end();
     const nextSelection = hooks.selection();
     const nextEditState = hooks.editState();
     if (includeState || !sameCommandState(selection, nextSelection)) {
@@ -132,6 +133,7 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
       session: init.session, incarnation: init.incarnation, epoch: init.epoch,
       version, throughSeq, outcomes: [], frame,
       selection: structuredClone(hooks.selection()), editState: structuredClone(hooks.editState()),
+      ...(hooks.end ? { end: hooks.end() } : {}),
     };
     selection = structuredClone(ack.selection);
     editState = structuredClone(ack.editState);

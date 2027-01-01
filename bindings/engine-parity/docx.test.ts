@@ -1449,6 +1449,19 @@ const rows: Row<Docx>[] = [
       return { result, after: s.undo() };
     },
   },
+  {
+    method: 'EditSession.undo_steps',
+    mutates: true,
+    call: ({ session: s }) => {
+      undoableEdit(s);
+      const result = s.undo_steps();
+      s.add_undo_boundary();
+      s.insert_text('body', paraId(s, 'Final'), 0, 'Later ');
+      const later = s.undo_steps();
+      s.undo();
+      return { result, after: [later, s.undo_steps()] };
+    },
+  },
   { method: 'EditSession.undo_capture_mode', call: ({ session: s }) => s.undo_capture_mode() },
   {
     method: 'EditSession.set_undo_capture_mode',

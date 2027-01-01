@@ -25,6 +25,11 @@ export type DocxSourceOpenRequest = (
   collaboration?: { clientId: number; initialUpdate?: Uint8Array; clientClock?: number };
   /** Yrs state restored over the unseeded package of `bytes`, such as a command checkpoint. */
   state?: Uint8Array;
+  /**
+   * The client id of a lost worker whose commands this one plays again, so that everything they make is named as it was.
+   * Only for a document no other replica holds.
+   */
+  clientId?: number;
 };
 
 export function validateResidentSource(source: DocxSourceOpenRequest): void {
@@ -44,6 +49,9 @@ export function validateResidentSource(source: DocxSourceOpenRequest): void {
   if (source.state !== undefined && (!(source.state instanceof Uint8Array) || source.bytes === undefined ||
     source.cut !== undefined || source.preview)) {
     throw new TypeError('Invalid DOCX source state');
+  }
+  if (source.clientId !== undefined && (!Number.isSafeInteger(source.clientId) || source.clientId < 0 || source.collaboration !== undefined)) {
+    throw new TypeError('Invalid DOCX source client id');
   }
   if (source.preview !== undefined && typeof source.preview !== 'boolean') {
     if (!source.preview || typeof source.preview !== 'object') throw new TypeError('Invalid DOCX preview options');

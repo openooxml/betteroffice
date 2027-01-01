@@ -34,6 +34,11 @@ export type DocxSourceOpenRequest = ({
     };
     /** Yrs state restored over the unseeded package of `bytes`, such as a command checkpoint. */
     state?: Uint8Array;
+    /**
+     * The client id of a lost worker whose commands this one plays again, so that everything they make is named as it was.
+     * Only for a document no other replica holds.
+     */
+    clientId?: number;
 };
 export declare function validateResidentSource(source: DocxSourceOpenRequest): void;
 export declare function residentSourceMetadata(document: Document): Document;
