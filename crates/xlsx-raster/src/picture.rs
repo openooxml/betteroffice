@@ -1,7 +1,11 @@
-use std::collections::HashMap;
+#[cfg(feature = "pdf")]
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use ooxml_drawingml::camera::QuarterTurn;
+#[cfg(not(target_arch = "wasm32"))]
+use ooxml_raster::downscale;
 use tiny_skia::{
     FilterQuality, IntRect, IntSize, Paint, Pattern, Pixmap, Rect, SpreadMode, Transform,
 };
@@ -20,6 +24,38 @@ pub const MAX_FRAME_IMAGE_PIXELS: u64 = 67_108_864;
 const MAX_IMAGE_BYTES: u64 = 268_435_456;
 /// The same, summed across one frame.
 const MAX_FRAME_IMAGE_BYTES: u64 = 536_870_912;
+/// The pixels one frame reads of pictures past [`MAX_IMAGE_PIXELS`], beside those of the others.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_FRAME_REDUCED_PIXELS: u64 = 8 * MAX_IMAGE_PIXELS;
+
+/// Why a picture is left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureReason {
+    Missing,
+    DecodeFailed,
+    TooLarge,
+    Budget,
+}
+
+impl PictureReason {
+    /// The stable report name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::DecodeFailed => "decode-failed",
+            Self::TooLarge => "too-large",
+            Self::Budget => "budget",
+        }
+    }
+}
+
+/// A picture that a frame leaves out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkippedPicture {
+    /// The `asset_id` of its image command.
+    pub id: String,
+    pub reason: PictureReason,
+}
 
 /// The rect to paint a picture of `rect` in and the transform that turns it; an unturned one stays
 /// where it is.
@@ -43,10 +79,13 @@ pub(crate) fn turned(turn: ImageTurn, rect: xlsx_render::Rect) -> (xlsx_render::
 /// The images one frame paints, each decoded once within the frame's budget.
 pub(crate) struct Pictures<'a> {
     images: &'a ImageMap<'a>,
-    decoded: HashMap<&'a str, Option<Pixmap>>,
+    decoded: HashMap<&'a str, Result<Pixmap, PictureReason>>,
     crops: HashMap<(&'a str, [i32; 4]), Option<Pixmap>>,
+    skipped: Vec<SkippedPicture>,
+    skipped_places: HashSet<(String, [u32; 4])>,
     pixels: u64,
     bytes: u64,
+    reduced_pixels: u64,
 }
 
 impl<'a> Pictures<'a> {
@@ -55,12 +94,30 @@ impl<'a> Pictures<'a> {
             images,
             decoded: HashMap::new(),
             crops: HashMap::new(),
+            skipped: Vec::new(),
+            skipped_places: HashSet::new(),
             pixels: 0,
             bytes: 0,
+            reduced_pixels: 0,
         }
     }
 
-    /// Paints an image command; one without bytes, or that will not decode, paints nothing.
+    /// The pictures left out, each place once, in the order of their commands.
+    pub(crate) fn into_skipped(self) -> Vec<SkippedPicture> {
+        self.skipped
+    }
+
+    fn skip(&mut self, id: &str, place: [f32; 4], reason: PictureReason) {
+        if self
+            .skipped_places
+            .insert((id.to_owned(), place.map(f32::to_bits)))
+        {
+            let id = id.to_owned();
+            self.skipped.push(SkippedPicture { id, reason });
+        }
+    }
+
+    /// Paints an image command; one without bytes, or that will not decode, is left out and noted.
     pub(crate) fn paint(
         &mut self,
         target: &mut Pixmap,
@@ -80,15 +137,22 @@ impl<'a> Pictures<'a> {
         else {
             return Ok(());
         };
+        let place = [*x, *y, *w, *h];
         let Some((&key, &bytes)) = self.images.get_key_value(&**asset_id) else {
+            self.skip(asset_id, place, PictureReason::Missing);
             return Ok(());
         };
         if !self.decoded.contains_key(key) {
             let decoded = self.decode(bytes);
             self.decoded.insert(key, decoded);
         }
-        let Some(Some(image)) = self.decoded.get(key) else {
-            return Ok(());
+        let image = match &self.decoded[key] {
+            Ok(image) => image,
+            Err(reason) => {
+                let reason = *reason;
+                self.skip(asset_id, place, reason);
+                return Ok(());
+            }
         };
         let around = xlsx_render::Rect {
             x: *x,
@@ -130,6 +194,7 @@ impl<'a> Pictures<'a> {
                 Some(pixels)
             });
             let Some(cropped) = cropped else {
+                self.skip(asset_id, place, PictureReason::Budget);
                 return Ok(());
             };
             cropped.as_ref()
@@ -169,46 +234,60 @@ impl<'a> Pictures<'a> {
         }
     }
 
-    /// Premultiplied pixels, or `None` past the image or frame budget.
-    fn decode(&mut self, bytes: &[u8]) -> Option<Pixmap> {
-        let decoded = decode_rgba(bytes, &mut self.pixels, &mut self.bytes, u32::MAX).ok()?;
-        let size = IntSize::from_wh(decoded.width(), decoded.height())?;
+    /// Premultiplied pixels, within the image and frame budgets.
+    fn decode(&mut self, bytes: &[u8]) -> Result<Pixmap, PictureReason> {
+        let decoded = decode_rgba(
+            bytes,
+            &mut self.pixels,
+            &mut self.bytes,
+            &mut self.reduced_pixels,
+            u32::MAX,
+        )?;
+        let size = IntSize::from_wh(decoded.width(), decoded.height());
         let mut data = decoded.into_raw();
         ooxml_raster::premultiply_rgba(&mut data);
-        Pixmap::from_vec(data, size)
+        size.and_then(|size| Pixmap::from_vec(data, size))
+            .ok_or(PictureReason::DecodeFailed)
     }
 }
 
+/// The pixels of a picture; a JPEG or PNG past [`MAX_IMAGE_PIXELS`] is decoded at a reduced size.
 pub(crate) fn decode_rgba(
     bytes: &[u8],
     pixels_used: &mut u64,
     bytes_used: &mut u64,
+    reduced_pixels: &mut u64,
     max_dimension: u32,
-) -> image::ImageResult<image::RgbaImage> {
+) -> Result<image::RgbaImage, PictureReason> {
     use image::ImageDecoder as _;
-    use image::error::{LimitError, LimitErrorKind};
 
+    let refused = |error| match error {
+        image::ImageError::Limits(_) => PictureReason::TooLarge,
+        _ => PictureReason::DecodeFailed,
+    };
     let bytes = ooxml_raster::png_with_end(bytes);
-    let mut reader = image::ImageReader::new(Cursor::new(bytes.as_ref())).with_guessed_format()?;
+    let mut reader = image::ImageReader::new(Cursor::new(bytes.as_ref()))
+        .with_guessed_format()
+        .map_err(|_| PictureReason::DecodeFailed)?;
     let mut header_limits = image::Limits::default();
     header_limits.max_alloc =
         Some(MAX_IMAGE_BYTES.min(MAX_FRAME_IMAGE_BYTES.saturating_sub(*bytes_used)));
     reader.limits(header_limits);
-    let mut decoder = reader.into_decoder()?;
+    let mut decoder = reader.into_decoder().map_err(refused)?;
     let (width, height) = decoder.dimensions();
     let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_IMAGE_PIXELS {
+        return decode_reduced(&bytes, width, height, bytes_used, reduced_pixels);
+    }
     let cost = decoder
         .total_bytes()
         .saturating_add(pixels.saturating_mul(4));
-    if width.max(height) > max_dimension
-        || pixels > MAX_IMAGE_PIXELS
-        || cost > MAX_IMAGE_BYTES
-        || *pixels_used + pixels > MAX_FRAME_IMAGE_PIXELS
-        || *bytes_used + cost > MAX_FRAME_IMAGE_BYTES
+    if width.max(height) > max_dimension || cost > MAX_IMAGE_BYTES {
+        return Err(PictureReason::TooLarge);
+    }
+    if *pixels_used + pixels > MAX_FRAME_IMAGE_PIXELS || *bytes_used + cost > MAX_FRAME_IMAGE_BYTES
     {
-        return Err(image::ImageError::Limits(LimitError::from_kind(
-            LimitErrorKind::InsufficientMemory,
-        )));
+        return Err(PictureReason::Budget);
     }
     *pixels_used += pixels;
     *bytes_used += cost;
@@ -216,12 +295,70 @@ pub(crate) fn decode_rgba(
     limits.max_image_width = Some(width);
     limits.max_image_height = Some(height);
     limits.max_alloc = Some(cost);
-    decoder.set_limits(limits)?;
-    Ok(image::DynamicImage::from_decoder(decoder)?.into_rgba8())
+    decoder.set_limits(limits).map_err(refused)?;
+    image::DynamicImage::from_decoder(decoder)
+        .map(image::DynamicImage::into_rgba8)
+        .map_err(refused)
+}
+
+/// What the PDF writer is given of a JPEG or PNG: its bytes, or those of a smaller one where it is
+/// past [`MAX_IMAGE_PIXELS`]. The reducer is native only.
+#[cfg(feature = "pdf")]
+pub(crate) fn for_writer(bytes: &[u8]) -> Cow<'_, [u8]> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        downscale::within_pixels(bytes, MAX_IMAGE_PIXELS, MAX_IMAGE_BYTES)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Cow::Borrowed(bytes)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn decode_reduced(
+    _bytes: &[u8],
+    _width: u32,
+    _height: u32,
+    _bytes_used: &mut u64,
+    _reduced_pixels: &mut u64,
+) -> Result<image::RgbaImage, PictureReason> {
+    Err(PictureReason::TooLarge)
+}
+
+/// A JPEG or PNG past [`MAX_IMAGE_PIXELS`], which charges the frame the bytes it keeps, so that
+/// it takes no pixels from the other pictures.
+#[cfg(not(target_arch = "wasm32"))]
+fn decode_reduced(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    bytes_used: &mut u64,
+    reduced_pixels: &mut u64,
+) -> Result<image::RgbaImage, PictureReason> {
+    let size = downscale::reduced_size(width, height, MAX_IMAGE_PIXELS);
+    let cost = downscale::reduced_cost(bytes, width, height, MAX_IMAGE_PIXELS);
+    let (Some((kept_width, kept_height)), Some((read, cost))) = (size, cost) else {
+        return Err(PictureReason::TooLarge);
+    };
+    if cost > MAX_IMAGE_BYTES {
+        return Err(PictureReason::TooLarge);
+    }
+    let kept = u64::from(kept_width) * u64::from(kept_height) * 4;
+    if *reduced_pixels + read > MAX_FRAME_REDUCED_PIXELS
+        || *bytes_used + kept > MAX_FRAME_IMAGE_BYTES
+    {
+        return Err(PictureReason::Budget);
+    }
+    *reduced_pixels += read;
+    *bytes_used += kept;
+    downscale::decode_reduced(bytes, MAX_IMAGE_PIXELS)
+        .and_then(|(data, width, height)| image::RgbaImage::from_raw(width, height, data))
+        .ok_or(PictureReason::DecodeFailed)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use xlsx_render::{DisplayList, ImageCrop};
 
@@ -553,6 +690,119 @@ mod tests {
             .paint(&mut target, &mut clip_surface, &left_half)
             .unwrap();
         assert_eq!(rgb(&target, 2), (0, 0, 0));
+        assert_eq!(
+            pictures.into_skipped(),
+            [skipped("xl/media/image1.png", PictureReason::Budget)]
+        );
+    }
+
+    fn skipped(id: &str, reason: PictureReason) -> SkippedPicture {
+        let id = id.to_owned();
+        SkippedPicture { id, reason }
+    }
+
+    /// A picture past the pixel cap, black on its left half and gray on its right.
+    pub(crate) fn large_picture(format: image::ImageFormat) -> Vec<u8> {
+        let (width, height) = (8200, 4100);
+        let mut row = vec![0; width / 2];
+        row.resize(width, 128);
+        let picture = image::GrayImage::from_raw(width as u32, height as u32, row.repeat(height));
+        let mut bytes = Vec::new();
+        picture
+            .unwrap()
+            .write_to(&mut Cursor::new(&mut bytes), format)
+            .unwrap();
+        bytes
+    }
+
+    /// The header of an interlaced PNG past the pixel cap, which no reduction reads.
+    pub(crate) fn large_interlaced_png() -> Vec<u8> {
+        let mut png = red_then_blue_png();
+        png[16..20].copy_from_slice(&8200u32.to_be_bytes());
+        png[20..24].copy_from_slice(&4100u32.to_be_bytes());
+        png[28] = 1;
+        let crc = crc32(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        png
+    }
+
+    #[test]
+    fn a_picture_past_the_pixel_cap_is_drawn_smaller() {
+        for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+            let bytes = large_picture(format);
+            let images = ImageMap::from([("xl/media/image1.png", bytes.as_slice())]);
+            let pixmap = paint(ImageCrop::default(), None, &images);
+            let (left, right) = (rgb(&pixmap, 2).0, rgb(&pixmap, 37).0);
+            assert!(
+                left < 8 && right.abs_diff(128) < 8,
+                "{format:?}: {left} {right}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_picture_past_the_pixel_cap_has_a_budget_beside_the_others() {
+        let bytes = large_picture(image::ImageFormat::Png);
+        let images = ImageMap::from([("xl/media/image1.png", bytes.as_slice())]);
+        let paint = |pixels, reduced_pixels| {
+            let mut pictures = Pictures::new(&images);
+            (pictures.pixels, pictures.reduced_pixels) = (pixels, reduced_pixels);
+            let mut target = Pixmap::new(40, 20).unwrap();
+            let command = image_command(ImageCrop::default());
+            pictures
+                .paint(&mut target, &mut ClipSurface::default(), &command)
+                .unwrap();
+            assert_eq!(pictures.pixels, pixels);
+            pictures.into_skipped()
+        };
+        assert_eq!(paint(MAX_FRAME_IMAGE_PIXELS, 0), []);
+        assert_eq!(
+            paint(0, MAX_FRAME_REDUCED_PIXELS - MAX_IMAGE_PIXELS),
+            [skipped("xl/media/image1.png", PictureReason::Budget)]
+        );
+    }
+
+    #[test]
+    fn a_picture_left_out_is_named_once_for_each_of_its_places() {
+        let (png, interlaced) = (red_then_blue_png(), large_interlaced_png());
+        let images = ImageMap::from([
+            ("drawn.png", png.as_slice()),
+            ("interlaced.png", interlaced.as_slice()),
+            ("broken.png", b"not an image".as_slice()),
+        ]);
+        let mut pictures = Pictures::new(&images);
+        let mut target = Pixmap::new(40, 20).unwrap();
+        for (id, left) in [
+            ("drawn.png", 0.0),
+            ("broken.png", 0.0),
+            ("broken.png", 0.0),
+            ("gone.png", 0.0),
+            ("interlaced.png", 0.0),
+            ("broken.png", 20.0),
+        ] {
+            let command = DrawCmd::Image {
+                x: left,
+                y: 0.0,
+                w: 20.0,
+                h: 20.0,
+                asset_id: id.into(),
+                crop: ImageCrop::default(),
+                turn: ImageTurn::default(),
+                clip: None,
+            };
+            pictures
+                .paint(&mut target, &mut ClipSurface::default(), &command)
+                .unwrap();
+        }
+        assert_eq!(
+            pictures.into_skipped(),
+            [
+                skipped("broken.png", PictureReason::DecodeFailed),
+                skipped("gone.png", PictureReason::Missing),
+                skipped("interlaced.png", PictureReason::DecodeFailed),
+                skipped("broken.png", PictureReason::DecodeFailed),
+            ]
+        );
     }
 
     #[test]

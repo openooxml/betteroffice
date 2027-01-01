@@ -70,6 +70,32 @@ mod pictures {
     }
 
     #[test]
+    fn a_picture_past_the_pixel_cap_is_drawn_smaller() {
+        let (width, height) = (8200, 4100);
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Grayscale);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&vec![90; (width * height) as usize])
+            .unwrap();
+        drop(writer);
+        let (doc, warnings) = document(json!([image()]), &bytes, 2);
+        assert!(warnings.is_empty());
+        assert_eq!(doc.images.len(), 1);
+        let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
+        assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+        assert!(contains(&output.bytes, b"/Width 4096"));
+        assert!(contains(&output.bytes, b"/Height 2048"));
+
+        let cut = &bytes[..bytes.len() / 2];
+        let (doc, _) = document(json!([image()]), cut, 1);
+        let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
+        assert_eq!(output.warnings.len(), 1);
+        assert!(!contains(&output.bytes, b"/Subtype /Image"));
+    }
+
+    #[test]
     fn duotone_pixels_match_png_and_are_shared_across_slides() {
         let deck = open(BLIPS);
         let list = deck.render_slide(0).unwrap().display_list;

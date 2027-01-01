@@ -46,6 +46,7 @@ export interface XlsxNativeExtras {
     XlsxDocument: {
       exportPdf(optionsJson: string): XlsxPdfResult;
       renderPngTarget(targetJson: string, optionsJson: string, fonts?: ReadonlyArray<XlsxFontFace>): Uint8Array;
+      renderPngTargetReport(targetJson: string, optionsJson: string, fonts?: ReadonlyArray<XlsxFontFace>): { png: Uint8Array; pictures: PngUnavailablePicture[] };
     };
   };
 }
