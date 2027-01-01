@@ -37,14 +37,14 @@ const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw
 const PICTURE = { text: '', inlines: [{ image: { src: PIXEL, width: 20, height: 20 } }] };
 const TABLE = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${line(5, words('Cell'))}</w:tc></w:tr></w:tbl>`;
 
-/** Three lines, the second ending a section with `closing`; the first holds `box`, the last `after`. */
-async function openPage(closing: string, { box = BOX, before = '', after = '', alone = false } = {}) {
+/** Three lines, the second ending a section with `closing`; the first holds `box`, the last `after`. `named`: it names a namespace. */
+async function openPage(closing: string, { box = BOX, before = '', after = '', alone = false, named = false } = {}) {
   const section = '<w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:left="1300"/></w:sectPr></w:pPr>';
   const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml';
   const bytes = new Uint8Array(rezipPartsToArrayBuffer(new Map([
     ['[Content_Types].xml', toBytes(`<Types xmlns="${PACKAGE}/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="${type}.document.main+xml"/></Types>`)],
     ['_rels/.rels', toBytes(`<Relationships xmlns="${PACKAGE}/relationships"><Relationship Id="r1" Type="${REL}/officeDocument" Target="word/document.xml"/></Relationships>`)],
-    ['word/document.xml', toBytes(`<w:document ${NAMES}><w:body>${line(1, words('First') + box)}${before}${line(2, closing, section)}${line(3, words('Last') + after)}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`)],
+    ['word/document.xml', toBytes(`<w:document ${NAMES}><w:body>${line(1, words('First') + box)}${before}${named ? line(2, closing, section).replace('<w:p ', '<w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" ') : line(2, closing, section)}${line(3, words('Last') + after)}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`)],
   ])));
   const worker = start(9701), client = new DocxSourceWorkerClient(worker);
   await client.openSource({ bytes: bytes.slice(), ...(alone ? { fieldsInChanges: true } : { collaboration: { clientId: 9701 } }) });
@@ -61,6 +61,10 @@ async function openPage(closing: string, { box = BOX, before = '', after = '', a
       const [, first, last] = engine.geometryReader.paragraphSpans('body');
       arm.state.selection = { anchor: { story: 'body', paraId: first!.paraId, offset: from }, focus: { story: 'body', paraId: last!.paraId, offset: to } };
       return execute(arm, command(arm, 'paragraphBreak', {}));
+    },
+    back(index: number) {
+      arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[index]!.paraId, 0);
+      return execute(arm, command(arm, 'deleteBackward', {}));
     },
     put(at: number) {
       arm.state.selection = selection(engine.geometryReader.paragraphSpans('body')[1]!.paraId, at);
@@ -269,3 +273,42 @@ for (const [name, inner] of Object.entries({ ...HELD, 'a text box with a content
     } finally { page.client.destroy(); }
   }
 }, TIMEOUT);
+
+const BREAK = run('<w:br w:type="page"/>');
+const CONTENTS = line(4, character('begin') + run('<w:instrText xml:space="preserve"> TOC </w:instrText>') + character('separate') + words('One')) + line(6, words('Two'));
+for (const alone of [true, false]) {
+  const who = alone ? 'alone' : 'with others';
+  test(`Backspace at the start of the line in front of a section's last line leaves the last line, ${who}`, async () => {
+    for (const [going, ahead] of [[words('Three') + character('end'), CONTENTS], [character('end'), CONTENTS], ['<w:r><w:rPr/></w:r>', line(6, words('Two'))], [words('Three'), line(6, words('Two'))]] as const) {
+      const page = await openPage(words('Closing'), { box: '', before: ahead + line(7, going), alone });
+      try {
+        const last = (await page.saved()).split('</w:p>').find((text) => text.includes('Closing'))!;
+        expect(page.back(ahead === CONTENTS ? 3 : 2)).toMatchObject({ status: 'applied' });
+        const lines = (await page.saved()).split('</w:p>');
+        expect(lines.find((text) => text.includes('Closing'))).toBe(last);
+        if (ahead === CONTENTS) expect(lines.find((text) => text.includes('>Two'))).toContain('w:fldCharType="end"');
+      } finally { page.client.destroy(); }
+    }
+  }, TIMEOUT);
+
+  test(`Backspace at the start of a section's last line with a page break behind its words keeps the section and the break, ${who}`, async () => {
+    for (const front of ['', words('Front')]) {
+      const page = await openPage(words('Closing') + BREAK, { box: '', before: line(4, front), alone });
+      try {
+        expect(page.back(2)).toMatchObject({ status: 'applied' });
+        const saved = await page.saved();
+        expect(saved).toContain('w:left="1300"');
+        expect(saved.split('w:type="page"')).toHaveLength(2);
+        expect(saved.replaceAll(/<[^>]*>/g, '')).toBe(`First${front && 'Front'}ClosingLast`);
+      } finally { page.client.destroy(); }
+    }
+  }, TIMEOUT);
+
+  test(`Backspace at the start of a section's last line that names a namespace leaves a document that saves, ${who}`, async () => {
+    const page = await openPage(words('Closing'), { box: '', before: line(4, words('Front')), alone, named: true });
+    try {
+      expect(page.back(2)).toMatchObject({ status: 'applied' });
+      for (let save = 0; save < 2; save += 1) expect((await page.saved()).split('</w:p>').find((text) => text.includes('w:left="1300"'))?.replaceAll(/<[^>]*>/g, '')).toBe('FrontClosing');
+    } finally { page.client.destroy(); }
+  }, TIMEOUT);
+}

@@ -1728,8 +1728,9 @@ impl EditingDoc {
 
     /// Whether this session deleted the paragraph that the pilcrow `mark` closed as a whole.
     pub(crate) fn deleted_whole(&self, mark: ID) -> bool {
-        let deleted = &lock_provenance(&self.provenance).deleted;
-        deleted.contains_key(&(mark.client.into(), mark.clock))
+        let UnitId(client, clock) = mark.into();
+        let proof = lock_provenance(&self.provenance);
+        proof.deleted.contains_key(&(client, clock))
     }
 
     pub(crate) fn mark_provenance_key(&self, txn: &impl ReadTxn, key: &str) {
