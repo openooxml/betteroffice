@@ -11,6 +11,8 @@ The substitutes share the advance widths of Calibri, Cambria, Arial, Times New R
 New, so line breaks and pagination match Word. Across 813 real-world documents, configuring this
 package raised exact page-count agreement with Word from 46.5% to 61.9%.
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 ## Install
 
 ```bash

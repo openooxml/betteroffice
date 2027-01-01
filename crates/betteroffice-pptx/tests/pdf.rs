@@ -113,6 +113,23 @@ mod pictures {
     }
 
     #[test]
+    fn a_png_without_its_closing_chunk_is_drawn() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[24, 80, 160]).unwrap();
+        drop(writer);
+        assert!(png.ends_with(b"IEND\xaeB`\x82"));
+        png.truncate(png.len() - 12);
+        let (doc, warnings) = document(json!([image()]), &png, 1);
+        assert!(warnings.is_empty());
+        let output = ooxml_pdf::write(&doc, &Default::default()).unwrap();
+        assert!(output.warnings.is_empty(), "{:?}", output.warnings);
+        assert!(contains(&output.bytes, b"/Subtype /Image"));
+    }
+
+    #[test]
     fn svg_and_its_cropped_tile_have_distinct_pixels() {
         let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="2" height="4" fill="#ff0000"/></svg>"##;
         let mut tile = image();

@@ -4016,6 +4016,19 @@ impl WorkbookAuthority {
             .collect()
     }
 
+    /// How many merge edits the sheet `key` holds. No replica reads more than
+    /// [`merges::MAX_MERGE_EDITS_PER_SHEET`] of them, whoever wrote them.
+    pub(crate) fn merge_edits(&self, key: &str) -> usize {
+        let txn = self.doc.transact();
+        txn.get_map(SHEETS)
+            .and_then(|sheets| sheets.get(&txn, key))
+            .and_then(|sheet| sheet.cast::<MapRef>().ok())
+            .map_or(0, |sheet| {
+                let edits = sheet.keys(&txn);
+                edits.filter(|key| key.starts_with(MERGE_PREFIX)).count()
+            })
+    }
+
     fn current_sheet_keys(&self) -> Result<Vec<String>, String> {
         let txn = self.doc.transact();
         let order = txn

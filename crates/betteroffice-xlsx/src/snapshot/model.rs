@@ -14,7 +14,7 @@ use super::wire::{ChunkKind, Reader, Writer, frame, frame_records, packed_record
 use super::{SnapshotBudget, SnapshotError, SnapshotProgress, SnapshotResult};
 use crate::authority::snapshot::{
     CalculationSettings, Codec, ConditionalFormatSnapshot, LegacyConditionalFormatSnapshot,
-    Released, released, released_conditional_formats, sets_italic,
+    Released, StoredBytes, released, released_conditional_formats, sets_italic,
     write_released_conditional_formats,
 };
 use crate::data_validation::{decode_edit, encode_edit};
@@ -77,7 +77,7 @@ const HAS_AUTO_FILTERS: u8 = 1 << 1;
 const HAS_DATA_VALIDATIONS: u8 = 1 << 2;
 
 /// Each sheet's data validation edits in their stored form.
-type DataValidationSnapshot = Vec<Vec<String>>;
+type DataValidationSnapshot = Vec<Vec<StoredBytes>>;
 
 /// A `STYLED_TABLE` record: the `TABLE` layout, then the style.
 type StyledTableRecord = (
@@ -404,7 +404,7 @@ impl MetadataCursor {
                     for sheet in &model.sheets {
                         w.var_usize(sheet.data_validation_edits.len());
                         for edit in &sheet.data_validation_edits {
-                            w.str(&encode_edit(edit));
+                            w.bytes(&encode_edit(edit));
                         }
                     }
                     return Ok(true);
@@ -1325,7 +1325,7 @@ impl ModelSnapshotBuilder {
         }
         self.data_validations = sheets
             .iter()
-            .map(|edits| edits.iter().map(|edit| decode_edit(edit)).collect())
+            .map(|edits| edits.iter().map(|edit| decode_edit(&edit.0)).collect())
             .collect::<Result<Vec<_>, String>>()
             .map_err(SnapshotError::new)?
             .into_iter();
@@ -2759,10 +2759,13 @@ mod tests {
     /// the header it had, so what it wrote before still opens and matches.
     #[test]
     fn data_validation_edits_ride_their_own_header() {
-        let edit = |rule: Option<xlsx_model::DataValidationRule>| xlsx_model::DataValidationEdit {
-            range: xlsx_model::CellRange::parse_a1("B2:C5").unwrap(),
-            rule,
-            source: Some(1),
+        let edit = |rule: Option<xlsx_model::DataValidationRule>| {
+            let range = if rule.is_some() { "B2:C5" } else { "A1" };
+            xlsx_model::DataValidationEdit {
+                range: xlsx_model::CellRange::parse_a1(range).unwrap(),
+                rule,
+                source: Some(1),
+            }
         };
         let list = xlsx_model::DataValidationRule {
             values: vec!["Yes".into(), "No".into()],
@@ -2775,8 +2778,9 @@ mod tests {
             filter_columns: Vec::new(),
             has_sort_state: false,
         };
+        let edits = vec![edit(Some(list.clone())), edit(None)];
         for filtered in [false, true] {
-            for edits in [Vec::new(), vec![edit(Some(list.clone())), edit(None)]] {
+            for edits in [Vec::new(), edits.clone()] {
                 let mut sheet = Sheet::new("Second");
                 sheet.auto_filter = filtered.then(|| filter.clone());
                 sheet.data_validation_edits = edits.clone();
@@ -2808,6 +2812,40 @@ mod tests {
                     assert_eq!(advance_all(&chunks, budget).unwrap(), model);
                 }
             }
+        }
+        // edits that are longer than one step are read in several, none above its budget
+        let mut sheet = Sheet::new("Long");
+        sheet.data_validation_edits = [20_000, 300, 9_001]
+            .map(|length| {
+                edit(Some(xlsx_model::DataValidationRule {
+                    error: Some("\u{5d0}".repeat(length)),
+                    ..list.clone()
+                }))
+            })
+            .to_vec();
+        let model = Workbook {
+            sheets: vec![sheet],
+            ..Workbook::default()
+        };
+        let chunks = encode(&model, SnapshotBudget::new(1, 1 << 17).unwrap());
+        for (records, bytes) in [(1, 1024), (64, 1024), (64, 16384)] {
+            let budget = SnapshotBudget::new(records, bytes).unwrap();
+            let mut builder = ModelSnapshotBuilder::new();
+            let mut read = 0;
+            for chunk in &chunks {
+                loop {
+                    crate::snapshot::step::reset();
+                    let ready = builder.advance_bounded(chunk, budget).unwrap().is_ready();
+                    let work = crate::snapshot::step::current();
+                    assert!(work.allocated_bytes <= bytes, "{work:?} of {bytes}");
+                    read += work.allocated_bytes;
+                    if ready {
+                        break;
+                    }
+                }
+            }
+            assert!(read > 2 * (20_000 + 300 + 9_001), "{read}");
+            assert_eq!(builder.finish().unwrap(), model);
         }
         for features in [8u8, 0x80] {
             let mut r = Reader::new(std::slice::from_ref(&features));

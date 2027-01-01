@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { docxWasmOnly } from "../bindings/native-extras";
+import { docxQueryWasmOnly, docxWasmOnly } from "../bindings/native-extras";
 
 export interface ParamInfo {
   type: string;
@@ -54,7 +54,7 @@ export const FORMATS: Record<string, FormatConfig> = {
   "docx-query": {
     wasm: "packages/docx/src/wasm/generated/query/docx_query.d.ts",
     native: "bindings/docx-native/index.d.ts",
-    pending: [],
+    pending: Object.keys(docxQueryWasmOnly).map((name) => `function ${name}`),
   },
   "docx-opc": {
     wasm: "packages/docx/src/wasm/generated/opc/ooxml_opc.d.ts",

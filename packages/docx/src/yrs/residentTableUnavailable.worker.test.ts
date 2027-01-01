@@ -227,6 +227,7 @@ const CARET_TABLE_COMMANDS = [
   ['deleteTableColumn', {}], ['mergeTableCells', {}], ['splitTableCell', { rows: 1, columns: 2 }],
   ['setTableCellShading', { color: 'FF0000' }], ['setTableBorders', { borders: { top: border } }],
   ['setTableProperties', { op: 'patch', patch: { justification: 'center' } }], ['setTableHeaderRows', { count: 1 }],
+  ['setTableProperties', { op: 'sort', patch: { keys: [{ column: 0, direction: 'descending' }], header: false, rows: 'all' } }],
   ['setTableProperties', { op: 'format', patch: { cells: { textDirection: 'btLr' } } }],
   ['autoFitTable', {}], ['deleteTable', {}],
 ] as const;

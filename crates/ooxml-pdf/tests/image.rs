@@ -700,6 +700,59 @@ fn png_opaque_and_translucent_use_rgb_and_optional_soft_mask() {
 }
 
 #[test]
+fn png_without_its_closing_chunk_is_drawn_and_one_cut_inside_a_chunk_is_not() {
+    let whole = png(1, 1, 8, 6, &[], &[0, 24, 80, 160, 255]);
+    let closing = 12;
+    let unclosed = &whole[..whole.len() - closing];
+    assert_rgb(&encoded(unclosed.to_vec()), &[24, 80, 160], None);
+    assert_placeholder(&encoded(unclosed[..unclosed.len() - 1].to_vec()));
+}
+
+#[test]
+fn png_without_its_closing_chunk_never_fails_an_export_for_memory() {
+    let row = [&[0], [24, 80, 160, 255].repeat(256).as_slice()].concat();
+    let solid = png(256, 256, 8, 6, &[], &row.repeat(256));
+    let mut noise = 1u32;
+    let mut raw = Vec::new();
+    for pixel in 0..128 * 128 * 2 {
+        if pixel % 256 == 0 {
+            raw.push(0);
+        }
+        noise ^= noise << 13;
+        noise ^= noise >> 17;
+        noise ^= noise << 5;
+        raw.extend(noise.to_le_bytes());
+    }
+    let noise = png(128, 128, 16, 6, &[], &raw);
+    let text = png(
+        1,
+        1,
+        8,
+        6,
+        &[(b"tEXt", &[b'a'; 16 * 1024])],
+        &[0, 1, 2, 3, 255],
+    );
+    for (name, closed) in [("solid", solid), ("noise", noise), ("text", text)] {
+        let unclosed = encoded(closed[..closed.len() - 12].to_vec());
+        let mut drawn = 0;
+        for limit in (8..2048).step_by(8).map(|kib| kib * 1024) {
+            let options = WriteOptions::default().max_memory(limit);
+            let output = write(&unclosed, &options).unwrap_or_else(|error| {
+                panic!("{name} under {limit} bytes: {error}");
+            });
+            drawn += usize::from(output.warnings.is_empty());
+        }
+        assert!(drawn > 0, "{name}");
+    }
+
+    let mut damaged = png_header(1, 1, 8, 6);
+    *damaged.last_mut().unwrap() ^= 1;
+    png_chunk(&mut damaged, b"tEXt", &[b'a'; 16 * 1024]);
+    let options = WriteOptions::default().max_memory(8192);
+    assert_placeholder_with_options(&encoded(damaged), &options);
+}
+
+#[test]
 fn png_16_bit_samples_are_reduced_to_eight_bits() {
     let samples = [0, 0x20, 0x20, 0x80, 0x80, 0xff, 0xff, 0x42, 0x42];
     assert_rgb(

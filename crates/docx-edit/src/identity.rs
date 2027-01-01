@@ -506,9 +506,10 @@ fn holds_permission(xml: &str) -> bool {
 }
 
 impl SourcePart {
-    /// Whether the part holds a tracked change; `xml` reads the part where that is not known.
+    /// Whether the part holds a tracked change or something else a save may have to put back; `xml`
+    /// reads the part where that is not known.
     fn holds_change<'x>(&self, xml: impl FnOnce() -> Option<&'x str>) -> bool {
-        let holds = || xml().is_none_or(docx_parse::serializer::holds_change);
+        let holds = || xml().is_none_or(docx_parse::serializer::may_hold_unwritten);
         *self.holds_change.get_or_init(holds)
     }
 
@@ -1075,7 +1076,7 @@ impl SourceIndex {
                 backed: HashMap::new(),
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
-                holds_change: docx_parse::serializer::holds_change(&input.xml).into(),
+                holds_change: docx_parse::serializer::may_hold_unwritten(&input.xml).into(),
                 field_data: input.xml.contains(FIELD_DATA).into(),
                 holds_permission: holds_permission(&input.xml).into(),
             };
@@ -1402,6 +1403,15 @@ struct StoryState {
     /// Where each comment anchored in the story starts and ends, carets and
     /// ranges over embeds included: the projection's comment markers.
     comments: BTreeMap<String, Vec<(u32, u32)>>,
+}
+
+impl StoryState {
+    fn ordinals<'a>(&'a self, source: &'a SourceIndex) -> impl Iterator<Item = u32> + 'a {
+        (self.units.iter()).filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
+            ((_, ordinal), 0) => Some(ordinal),
+            _ => None,
+        })
+    }
 }
 
 impl StoryState {
@@ -5334,16 +5344,45 @@ impl EditingDoc {
         source
             .seed_states()
             .get(story)
-            .map_or_else(BTreeSet::new, |state| {
-                state
-                    .units
-                    .iter()
-                    .filter_map(|unit| match source.view_of(unit.key.as_deref()?)? {
-                        ((_, ordinal), 0) => Some(ordinal),
-                        _ => None,
-                    })
-                    .collect()
-            })
+            .map_or_else(BTreeSet::new, |state| state.ordinals(&source).collect())
+    }
+
+    /// [`Self::seeded_ordinals`] of every story.
+    pub(crate) fn seeded_ordinals_by_story(&self) -> HashMap<String, BTreeSet<u32>> {
+        let Some(source) = self.source_index() else {
+            return HashMap::new();
+        };
+        (source.seed_states().iter())
+            .map(|(story, state)| (story.clone(), state.ordinals(&source).collect()))
+            .collect()
+    }
+
+    /// Source ordinals of the paragraphs of `part` that stand in the cells of each of `rows` rows
+    /// now, at any depth. `cells` names the row of each cell's story.
+    pub(crate) fn ordinals_in_rows<T: ReadTxn>(
+        &self,
+        txn: &T,
+        part: &str,
+        cells: &HashMap<&str, usize>,
+        rows: usize,
+    ) -> Vec<BTreeSet<u32>> {
+        let mut held = vec![BTreeSet::new(); rows];
+        let Some(source) = self.source_index() else {
+            return held;
+        };
+        let scan = Scan::new(txn);
+        for pilcrow in &scan.pilcrows {
+            let mut around = std::iter::successors(Some(&pilcrow.story), |story| {
+                scan.parents.get(story.as_str())
+            });
+            if let Some(((index, ordinal), 0)) = source.view_of(&pilcrow.key)
+                && source.parts[index].path() == part
+                && let Some(row) = around.find_map(|story| cells.get(story.as_str()))
+            {
+                held[*row].insert(ordinal);
+            }
+        }
+        held
     }
 
     pub(crate) fn first_unseeded_story(&self) -> Option<String> {
@@ -5677,7 +5716,7 @@ impl EditingDoc {
                 (every || part.holds_change(load_xml)).then_some(())?;
                 let start = part.occurrence(ordinal)?.tag.start;
                 let xml = load_source()?.paragraph_xml(start)?;
-                (every || docx_parse::serializer::holds_change(xml)).then_some(())?;
+                (every || docx_parse::serializer::holds_unwritten(xml)).then_some(())?;
                 let [key] = part.backed.get(&ordinal)?.as_slice() else {
                     return None;
                 };
@@ -6028,12 +6067,12 @@ impl EditingDoc {
                         };
                         source_paragraph(ordinal).is_none_or(holds_break) && next() == Some(true)
                     };
-                    // Whether a line holds a change that the document may leave out.
+                    // Whether a line holds a change that the document leaves out.
                     let hides = |ordinal: u32| {
-                        !source.fields_in_changes
-                            && part.holds_change(load_xml)
+                        let leaves_out = docx_parse::serializer::leaves_out;
+                        part.holds_change(load_xml)
                             && source_paragraph(ordinal)
-                                .is_some_and(docx_parse::serializer::holds_change)
+                                .is_some_and(|xml| leaves_out(xml, source.fields_in_changes))
                     };
                     // Why each such line cannot be written from the source of the one in front.
                     let mut refused = HashMap::new();
@@ -6396,14 +6435,12 @@ impl EditingDoc {
                         }
                     }
                     let every = part.holds_permission(load_xml);
-                    if every || !source.fields_in_changes {
-                        let name = |units: &[UnitState], at: usize| {
-                            written_as(&source, index, &spliced, &by_key, units, at)
-                        };
-                        let edited = spliced.changed.iter().chain(&spliced.removed);
-                        let stayed = edited.filter_map(|&ordinal| stayed_in(ordinal, &name, every));
-                        spliced.stayed = stayed.collect::<Vec<_>>();
-                    }
+                    let name = |units: &[UnitState], at: usize| {
+                        written_as(&source, index, &spliced, &by_key, units, at)
+                    };
+                    let edited = spliced.changed.iter().chain(&spliced.removed);
+                    let stayed = edited.filter_map(|&ordinal| stayed_in(ordinal, &name, every));
+                    spliced.stayed = stayed.collect::<Vec<_>>();
                     let rewritten: Vec<u32> = spliced
                         .legacy_paragraphs
                         .iter()
@@ -6525,7 +6562,7 @@ impl EditingDoc {
                 let holds_change = |ordinal: u32| {
                     let start = part.occurrence(ordinal)?.tag.start;
                     let xml = load_source()?.paragraph_xml(start)?;
-                    docx_parse::serializer::holds_change(xml).then_some(())
+                    docx_parse::serializer::holds_unwritten(xml).then_some(())
                 };
                 let holds = part.holds_change(load_xml);
                 let backed = part.backed.iter().filter(|_| holds);
@@ -6545,44 +6582,44 @@ impl EditingDoc {
                 if !unedited.is_empty() {
                     plan.unedited_parts.push((part.path().to_owned(), unedited));
                 }
-                if !source.fields_in_changes {
-                    let lines = RefCell::new(S13EditedLines::default());
-                    let name = |units: &[UnitState], at: usize| {
-                        let key = units.get(at)?.key.as_deref()?;
-                        let (id, _) = by_key.get(key)?.saved_id(Some(&source))?;
-                        let mut lines = lines.borrow_mut();
-                        if let Some(((part, ordinal), _)) = source.view_of(key) {
-                            (part == index).then_some(())?;
-                            if !lines.edited.iter().any(|(known, _)| *known == ordinal) {
-                                lines.edited.push((ordinal, id));
-                            }
-                            return Some(S13WrittenParagraph::Source(ordinal));
+                let lines = RefCell::new(S13EditedLines::default());
+                let name = |units: &[UnitState], at: usize| {
+                    let key = units.get(at)?.key.as_deref()?;
+                    let (id, _) = by_key.get(key)?.saved_id(Some(&source))?;
+                    let mut lines = lines.borrow_mut();
+                    if let Some(((part, ordinal), _)) = source.view_of(key) {
+                        (part == index).then_some(())?;
+                        if !lines.edited.iter().any(|(known, _)| *known == ordinal) {
+                            lines.edited.push((ordinal, id));
                         }
-                        let known = lines.made.iter().position(|made| *made == id);
-                        let place = known.unwrap_or_else(|| {
-                            lines.made.push(id);
-                            lines.made.len() - 1
-                        });
-                        Some(S13WrittenParagraph::Inserted(u32::try_from(place).ok()?))
+                        return Some(S13WrittenParagraph::Source(ordinal));
+                    }
+                    let known = lines.made.iter().position(|made| *made == id);
+                    let place = known.unwrap_or_else(|| {
+                        lines.made.push(id);
+                        lines.made.len() - 1
+                    });
+                    Some(S13WrittenParagraph::Inserted(u32::try_from(place).ok()?))
+                };
+                let mut stayed: Vec<S13StayedUnits> = Vec::new();
+                // A line with a passage says which others stand in a paragraph with it.
+                let every = holds && part.holds_permission(load_xml);
+                for &ordinal in &touched {
+                    let Some(units) = stayed_in(ordinal, &name, every) else {
+                        continue;
                     };
-                    let mut stayed: Vec<S13StayedUnits> = Vec::new();
-                    for &ordinal in &touched {
-                        let Some(units) = stayed_in(ordinal, &name, false) else {
-                            continue;
-                        };
-                        // Its own paragraph takes what stood in it alone.
-                        let own = part.backed.get(&ordinal).and_then(|keys| keys.first());
-                        let own = own.and_then(|key| live_units.get(key.as_str()));
-                        if let Some((_, unit)) = own {
-                            name(std::slice::from_ref(*unit), 0);
-                        }
-                        stayed.push(units);
+                    // Its own paragraph takes what stood in it alone.
+                    let own = part.backed.get(&ordinal).and_then(|keys| keys.first());
+                    let own = own.and_then(|key| live_units.get(key.as_str()));
+                    if let Some((_, unit)) = own {
+                        name(std::slice::from_ref(*unit), 0);
                     }
-                    if !stayed.is_empty() {
-                        let mut lines = lines.into_inner();
-                        lines.stayed = stayed;
-                        plan.edited_parts.push((part.path().to_owned(), lines));
-                    }
+                    stayed.push(units);
+                }
+                if !stayed.is_empty() {
+                    let mut lines = lines.into_inner();
+                    lines.stayed = stayed;
+                    plan.edited_parts.push((part.path().to_owned(), lines));
                 }
                 plan.touched_parts.push((part.path().to_owned(), touched));
                 continue;

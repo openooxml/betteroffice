@@ -49,6 +49,7 @@ import type { DocxProposalRegistry, DocxProposalRegistryState, DocxProposalReque
 import type { DocxCommentPatch } from './residentReview';
 import type { DocxCellNavigationPlan } from './residentCommandCells';
 import type { DocxTableCommandTarget } from './residentCommandTables';
+import type { DocxTableSortKey } from './tableSort';
 import type { DocxPartTarget, ResidentPartTarget, ResidentPartGeometry } from './residentParts';
 import type { SectionProperties, Watermark, FootnoteProperties, EndnoteProperties } from '../types/document';
 import type { DocxSectionMargins } from './residentSections';
@@ -68,13 +69,25 @@ export interface DocxStoredMarks {
   delta: YrsInlineFormatDelta;
 }
 
+/** Orders the rows of a table by up to three columns, the first being the most important. */
+export interface DocxTableSortPatch {
+  keys: DocxTableSortKey[];
+  /** The first of the sorted rows stays where it is. Rows that repeat on every page always do. */
+  header: boolean;
+  rows: 'all' | 'selected';
+  /** Language tag that numbers, dates and letters are read in; English when omitted. */
+  language?: string;
+}
+
 /** A row height in twips, or `auto` for the height its content needs. */
 export type DocxRowHeight = 'auto' | { atLeast: number } | { exact: number };
 
 export interface DocxTablePatch {
-  width?: number | null;
-  widthType?: string | null;
-  justification?: 'left' | 'center' | 'right' | null;
+  width?: number | null; widthType?: string | null; justification?: 'left' | 'center' | 'right' | null;
+  /** Whole twips from the left margin (the right one in a right-to-left table); negative reaches into the margin. */
+  indent?: number | null;
+  /** Title and description for screen readers. */
+  caption?: string | null; description?: string | null;
 }
 
 /** @internal Rows `first` to `last` of a table and what to set on them. */
@@ -110,6 +123,13 @@ export interface DocxCommandTableContext {
   rowSpan?: number;
   columnSpan?: number;
   justification?: string;
+  /** Distance in twips of the table from the left margin (the right one in a right-to-left table). */
+  tableIndent?: number;
+  /** Title and description of the table for screen readers. */
+  tableCaption?: string;
+  tableDescription?: string;
+  /** Whether the table formats its first row as a header. */
+  headerRow?: boolean;
   /** Height of the selected rows; left out when it differs among them. */
   rowHeight?: DocxRowHeight;
   /** Whether the selected rows stay on one page; left out when it differs among them. */
@@ -436,6 +456,7 @@ export interface DocxCommandPayloads {
     | { op: 'patch'; patch: DocxTablePatch }
     | { op: 'equalRows'; patch?: undefined }
     | { op: 'format'; patch: { table?: DocxTablePatch; rows?: DocxTableRowPatch; columns?: DocxTableColumnPatch; cells?: DocxTableCellPatch } }
+    | { op: 'sort'; patch: DocxTableSortPatch }
   );
   pasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; merge?: true };
   replacePasteFragment: DocxSelectionIntent & { fragment: DocxClipboardFragment; plain?: true; merge?: true };

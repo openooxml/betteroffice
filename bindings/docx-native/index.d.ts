@@ -257,6 +257,9 @@ export declare class EditSession {
   set_selection(story: string, anchorPara: string, anchorOffset: number, headPara: string, headOffset: number): void
   set_table_properties(tableJson: string, patchJson: string): string
   set_table_header_rows(tableJson: string, count: number): string
+  table_has_header_row(tableJson: string): boolean
+  table_rows_sharing_ranges(tableJson: string): Uint32Array
+  reorder_rows(tableJson: string, order: Uint32Array): string
   set_table_width(tableJson: string, widthTwips: number): string
   set_undo_capture_mode(mode: string): void
   set_undo_input_time(first: number, last: number): void

@@ -2,7 +2,7 @@ import path from "node:path";
 import type { NextConfig } from "next";
 import { SITES } from "./lib/sites";
 
-const root = path.resolve(import.meta.dirname, "..");
+const root = path.resolve(import.meta.dirname, "../..");
 const installed = (file: string) => `./node_modules/${file}`;
 
 /** `bun run export` writes plain files; hosts are then told apart by folder, not by rewrite. */

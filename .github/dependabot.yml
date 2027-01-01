@@ -21,14 +21,14 @@ updates:
           - "patch"
 
   - package-ecosystem: "bun"
-    directory: "/sites"
+    directory: "/apps/sites"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
     ignore:
-      # These move with sites/engine.json and a new measurement.
+      # These move with apps/sites/engine.json and a new measurement.
       - dependency-name: "@betteroffice/*"
     groups:
       sites-minor-patch:

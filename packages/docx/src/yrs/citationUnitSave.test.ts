@@ -394,6 +394,61 @@ describe.each([['Unix', '\n'], ['Windows', '\r\n']])('a citation keeps its own d
     session.applyUpdate(other.encodeStateAsUpdate());
     expect(await saved(session)).toEqual({ cited: ['(1)=a+a', '(1)=b+b'], named: false });
   });
+  const page = text('First') + mark('begin') + code('PAGEREF _Toc1 \\h') + mark('separate') + text('1') + mark('end');
+  describe.each([
+    ['words', text('First')],
+    ['a page number', page],
+    ['a link with a page number, as Word writes it', `<w:hyperlink w:anchor="_Toc1" w:history="1">${page}</w:hyperlink>`],
+  ])('beside a table of contents, which begins in one line and ends in another, its entry %s', (_, entry) => {
+    const contents = [mark('begin') + code('TOC') + mark('separate') + entry, text('Second'), text('Third'), mark('end')];
+    const behind = [text('Intro'), cite('[1]'), ...contents, text('Last')], before = [text('Intro'), contents[0]!, cite('[1]'), ...contents.slice(1), text('Last')];
+    const one = [text('Intro'), cite('[1]') + contents[0], ...contents.slice(1), text('Last')];
+    test.each([
+      ['it is joined to its line, which moves down, and the margins are new', behind, ['join', 'Enter', 'margins']],
+      ['its line is joined to the first one of it', before, ['join']],
+      ['it was opened in that line, with a letter there', one, ['letter']],
+      ['it was opened in that line, with a letter there and new margins', one, ['letter', 'margins']],
+    ] as const)('keeps its data when %s', async (_, of, steps) => {
+      const session = await open(undefined, sourceOf(false, [...of]));
+      const line = session.paragraphs('body')[1]!.paraId;
+      for (const step of steps) {
+        if (step === 'join') session.mergeParagraphs('body', line);
+        else if (step === 'Enter') session.splitParagraph({ story: 'body', paraId: line, offset: 0 });
+        else if (step === 'letter') session.insertText({ story: 'body', paraId: line, offset: 0 }, 'X');
+        else margin(session);
+      }
+      expect(await saved(session)).toEqual({ cited: [ONE], named: false });
+    });
+    test.each([false, true])('opened in that line and moved out of it, it keeps its data: new margins %s', async (whole) => {
+      const session = await open(undefined, sourceOf(false, [...one]));
+      session.splitParagraph({ story: 'body', paraId: session.paragraphs('body')[1]!.paraId, offset: 1 });
+      if (whole) margin(session);
+      expect(await saved(session)).toEqual({ cited: [ONE], named: false });
+    });
+    test('its line joined to the first one of it, a letter at every save over the file saved before', async () => {
+      const session = await open(undefined, sourceOf(false, [...before])), save = editorOf(session);
+      const line = session.paragraphs('body')[1]!.paraId;
+      session.mergeParagraphs('body', line);
+      for (const whole of [false, true, false]) {
+        expect(await save(whole)).toEqual([ONE]);
+        session.insertText({ story: 'body', paraId: line, offset: 0 }, 'X');
+      }
+    });
+    test('does not get the data of one in the first entry, nor that one its', async () => {
+      const source = sourceOf(false, [text('Intro'), cite('[1]'), mark('begin') + code('TOC') + mark('separate') + cite('[1]', data('inner')) + entry, ...contents.slice(1), text('Last')]);
+      for (const steps of [['join'], ['join', 'margins'], ['margins'], ['letter', 'margins']] as const) {
+        const session = await open(undefined, source), line = session.paragraphs('body')[1]!.paraId;
+        for (const step of steps) {
+          if (step === 'join') session.mergeParagraphs('body', line);
+          else if (step === 'letter') session.insertText({ story: 'body', paraId: line, offset: 0 }, 'X');
+          else margin(session);
+        }
+        const { cited: [first, ...inner] } = await saved(session);
+        expect(first).toBe(ONE);
+        expect(inner.filter((entry) => entry !== '[1]=-' && entry !== '[1]=inner+inner')).toEqual([]);
+      }
+    });
+  });
   describe('in two cells', () => {
     const cells = (first: string[], next: string) => {
       const lines = (of: string[]) => `<w:tc>${of.map((line) => `<w:p>${line}</w:p>`).join('')}</w:tc>`;

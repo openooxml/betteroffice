@@ -1055,6 +1055,11 @@ export interface YrsTablePropertiesPatch {
   widthType?: string | null;
   justification?: 'left' | 'center' | 'right' | null;
   tableLayout?: 'fixed' | 'autofit' | null;
+  /** Whole twips from the left margin; negative to the left of it. */
+  indent?: number | null;
+  /** Title and description for screen readers. */
+  caption?: string | null;
+  description?: string | null;
 }
 
 /** Undo grouping for tracked local transactions. */
