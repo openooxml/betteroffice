@@ -70,7 +70,7 @@ pub struct CompareLimits {
     pub max_alignment_cells: usize,
     /// Text-diff table cells, cumulative, similarity checks included.
     pub max_diff_cells: usize,
-    /// Text edits and formatting stretches combined.
+    /// Text edits, whole paragraphs and formatting stretches combined.
     pub max_changes: usize,
     /// Diagnostics; one more ends inspection with `diagnostics-truncated`.
     pub max_diagnostics: usize,

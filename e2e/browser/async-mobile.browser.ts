@@ -23,6 +23,7 @@ const chrome = {
 
 const toolbarGroups: Record<Format, [string, string[]][]> = {
   docx: [
+    ['Clipboard', ['Paste']],
     ['History', ['Undo', 'Redo']],
     ['Zoom', ['Zoom level']],
     ['Styles', ['Paragraph style']],
@@ -46,6 +47,7 @@ const toolbarGroups: Record<Format, [string, string[]][]> = {
     ['Borders', ['Borders']],
     ['Merge cells', ['Merge cells']],
     ['Alignment', ['Horizontal alignment', 'Vertical alignment', 'Text wrapping']],
+    ['Insert image', ['Insert image', 'Remove image']],
   ],
   pptx: [
     ['History', ['Undo', 'Redo']],
@@ -65,7 +67,7 @@ function demo(format: Format) {
 }
 
 function canvas(page: Page, format: Format) {
-  if (format === 'docx') return page.locator('[data-docx-worker-editor] .canvas-page canvas').first();
+  if (format === 'docx') return page.locator('[data-docx-worker-editor] canvas[data-page-index]').first();
   if (format === 'xlsx') return page.getByTestId('xlsx-scroll').locator('canvas').first();
   return page.getByTestId('pptx-slide-canvas');
 }

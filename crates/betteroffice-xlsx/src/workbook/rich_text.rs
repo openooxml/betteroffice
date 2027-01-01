@@ -5,10 +5,10 @@ use std::sync::Arc;
 use ooxml_drawingml::SymbolFont;
 use xlsx_model::numfmt::FormattedValue;
 use xlsx_model::styles::DifferentialFormat;
-use xlsx_model::{Cell, CellRef, CellValue, RichRun, SheetId};
+use xlsx_model::{Cell, CellRange, CellRef, CellValue, ErrorValue, RichRun, SheetId};
 use xlsx_render::{CellFormats, CellTextRuns};
 
-use super::Workbook;
+use super::{SourceCell, Workbook};
 
 #[cfg(test)]
 thread_local! {
@@ -168,8 +168,8 @@ impl Workbook {
         kept
     }
 
-    /// Source runs in UTF-8 bytes; unavailable after content writes, including undo.
-    /// No-op inputs retain runs. Collaborative and recovered sessions return `None`.
+    /// Source runs in UTF-8 bytes; unavailable while the content is written over, back once that is
+    /// undone. No-op inputs retain runs. Collaborative sessions return `None`.
     pub fn cell_text_runs(&self, sheet: SheetId, cell: CellRef) -> Option<&[RichRun]> {
         self.matching_text_runs(sheet, cell, false)
     }
@@ -301,13 +301,74 @@ impl Workbook {
         }
     }
 
-    pub(super) fn invalidate_text_source(&mut self, sheet: SheetId, cell: CellRef) {
-        let Some((source_sheet, source_cell)) = self.text_source_cell(sheet, cell) else {
+    /// Counts the source cell now at `cell` as written, and returns it if it was not before.
+    pub(super) fn invalidate_text_source(
+        &mut self,
+        sheet: SheetId,
+        cell: CellRef,
+    ) -> Option<SourceCell> {
+        let (source_sheet, source_cell) = self.text_source_cell(sheet, cell)?;
+        let source = (source_sheet, source_cell.row, source_cell.col);
+        let first = self.invalidated_text_sources.as_mut()?.insert(source);
+        first.then_some(source)
+    }
+
+    /// Takes back that `cells` were written, with the step that did it.
+    pub(super) fn forget_written(&mut self, cells: &[SourceCell]) {
+        if let Some(written) = &mut self.invalidated_text_sources {
+            for cell in cells {
+                written.remove(cell);
+            }
+        }
+    }
+
+    /// Keeps in `cells` those that no write outside the history has added since.
+    pub(super) fn remember_written(&mut self, cells: &mut Vec<SourceCell>) {
+        if let Some(written) = &mut self.invalidated_text_sources {
+            cells.retain(|cell| written.insert(*cell));
+        }
+    }
+
+    /// Ends the pictures in the cells of `range`, but for those in `kept`, after an edit that wrote
+    /// them. All such cells hold the same value, so no op tells of one put over another. `undoable`
+    /// where the last step of the history is that edit, which then takes them back.
+    pub(super) fn end_overwritten_pictures(
+        &mut self,
+        sheet: SheetId,
+        range: CellRange,
+        kept: Option<CellRange>,
+        undoable: bool,
+    ) {
+        let shown = CellValue::Error {
+            value: ErrorValue::Value,
+        };
+        let Some(cells) = self.model.sheet(sheet) else {
             return;
         };
-        if let Some(invalidated) = &mut self.invalidated_text_sources {
-            invalidated.insert((source_sheet, source_cell.row, source_cell.col));
+        let written: Vec<CellRef> = cells
+            .cells_in_range(range)
+            .filter(|(at, cell)| {
+                cell.value == shown
+                    && cell.formula.is_none()
+                    && kept.is_none_or(|kept| !kept.contains(*at))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        for at in written {
+            let first = self.invalidate_text_source(sheet, at);
+            if undoable && let Some(step) = self.preserved_undo.last_mut() {
+                step.written.extend(first);
+            }
         }
+    }
+
+    /// Whether this session knows that no write reached source cell `cell`.
+    pub(super) fn keeps_source_content(&self, source_sheet: usize, cell: CellRef) -> bool {
+        !self.is_collaborative()
+            && self
+                .invalidated_text_sources
+                .as_ref()
+                .is_some_and(|written| !written.contains(&(source_sheet, cell.row, cell.col)))
     }
 
     /// Whether `cell` was added to a source sheet without one of its strings.

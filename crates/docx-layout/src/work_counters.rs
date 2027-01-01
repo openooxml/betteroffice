@@ -18,7 +18,11 @@ std::thread_local! {
 
 /// Returns the counts since the previous call and resets them.
 pub fn take() -> WorkCounts {
-    COUNTS.with(|counts| counts.replace(WorkCounts::default()))
+    let counts = COUNTS.with(|counts| counts.replace(WorkCounts::default()));
+    WorkCounts {
+        transcoded: ooxml_drawingml::transcode::take_converted(),
+        ..counts
+    }
 }
 
 fn bump(update: impl FnOnce(&mut WorkCounts)) {
@@ -27,10 +31,6 @@ fn bump(update: impl FnOnce(&mut WorkCounts)) {
         update(&mut value);
         counts.set(value);
     });
-}
-
-pub(crate) fn transcoded() {
-    bump(|counts| counts.transcoded += 1);
 }
 
 pub(crate) fn resolved_line() {

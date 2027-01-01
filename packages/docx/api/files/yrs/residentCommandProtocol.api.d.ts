@@ -21,6 +21,7 @@ import type { DocxProposalRegistry, DocxProposalRegistryState, DocxProposalReque
 import type { DocxCommentPatch } from './residentReview';
 import type { DocxCellNavigationPlan } from './residentCommandCells';
 import type { DocxTableCommandTarget } from './residentCommandTables';
+import type { DocxTableSortKey } from './tableSort';
 import type { DocxPartTarget, ResidentPartTarget, ResidentPartGeometry } from './residentParts';
 import type { SectionProperties, Watermark, FootnoteProperties, EndnoteProperties } from '../types/document';
 import type { DocxSectionMargins } from './residentSections';
@@ -38,6 +39,58 @@ export interface DocxStoredMarks {
     clear: boolean;
     delta: YrsInlineFormatDelta;
 }
+/** Cell margins in twips. */
+export interface DocxCellMargins {
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+}
+/** Orders the rows of a table by up to three columns, the first being the most important. */
+export interface DocxTableSortPatch {
+    keys: DocxTableSortKey[];
+    /** The first of the sorted rows stays where it is. Rows that repeat on every page always do. */
+    header: boolean;
+    rows: 'all' | 'selected';
+    /** Language tag that numbers, dates and letters are read in; English when omitted. */
+    language?: string;
+}
+/** A row height in twips, or `auto` for the height its content needs. */
+export type DocxRowHeight = 'auto' | {
+    atLeast: number;
+} | {
+    exact: number;
+};
+export interface DocxTablePatch {
+    width?: number | null;
+    widthType?: string | null;
+    justification?: 'left' | 'center' | 'right' | null;
+    /** Whole twips from the left margin (the right one in a right-to-left table); negative reaches into the margin. */
+    indent?: number | null;
+    /** Title and description for screen readers. */
+    caption?: string | null;
+    description?: string | null;
+}
+/** @internal Rows `first` to `last` of a table and what to set on them. */
+export type DocxRowFormat = readonly [first: number, last: number, format: DocxTableRowPatch];
+/** A row property left out keeps its value. */
+export interface DocxTableRowPatch {
+    height?: DocxRowHeight;
+    cantSplit?: boolean;
+}
+/** The other columns keep the widths they are laid out at, which autofit can move away from the stored grid. */
+export interface DocxTableColumnPatch {
+    width: number | 'equal';
+}
+/** A cell property left out keeps its value. */
+export interface DocxTableCellPatch {
+    /** Turns the text to read upwards (`btLr`), downwards (`tbRl`) or horizontally (`null`). */
+    textDirection?: 'btLr' | 'tbRl' | null;
+    /** A side left out keeps its margin. */
+    margins?: Partial<DocxCellMargins>;
+    noWrap?: boolean;
+    verticalAlign?: 'top' | 'center' | 'bottom';
+}
 export interface DocxCommandTableContext {
     story: string;
     tableIndex: number;
@@ -49,13 +102,44 @@ export interface DocxCommandTableContext {
     /** The selected cells, when more than one is selected. */
     cells?: YrsTableRange;
     canSplitCell: boolean;
+    /** How many leading rows repeat on every page. */
+    headerRows?: number;
+    /** The first and last selected row, including all of every merged cell the selection touches. */
+    selectedRows?: {
+        first: number;
+        last: number;
+    };
     rowSpan?: number;
     columnSpan?: number;
     justification?: string;
+    /** Distance in twips of the table from the left margin (the right one in a right-to-left table). */
+    tableIndent?: number;
+    /** Title and description of the table for screen readers. */
+    tableCaption?: string;
+    tableDescription?: string;
+    /** Whether the table formats its first row as a header. */
+    headerRow?: boolean;
+    /** Height of the selected rows; left out when it differs among them. */
+    rowHeight?: DocxRowHeight;
+    /** Whether the selected rows stay on one page; left out when it differs among them. */
+    rowCantSplit?: boolean;
+    /** Stored width in twips of the selected columns; left out when it differs among them. */
+    columnWidth?: number;
     cellBorderColor?: ColorValue;
     cellBackgroundColor?: string;
-    /** The width of the column at `columnIndex`, in twips. */
-    columnWidthTwips?: number;
+    /** Margins of the cell holding the caret; a side left out follows the table style. */
+    cellMargins?: Partial<DocxCellMargins>;
+    /** Whether the text of the cell holding the caret stays on one line. */
+    cellNoWrap?: boolean;
+    /** Set only when the cell holding the caret has its own vertical alignment. */
+    cellVerticalAlign?: 'top' | 'center' | 'bottom';
+    /** The cell's `w:textDirection`, when it has one. */
+    cellTextDirection?: string;
+    /** Which diagonals the cell holding the caret draws: `down` from its top left corner, `up` from its bottom left. */
+    cellDiagonals?: {
+        down: boolean;
+        up: boolean;
+    };
 }
 export type DocxEffectiveFormatting = Pick<YrsSelectionContext, 'bold' | 'italic' | 'underline' | 'strike' | 'superscript' | 'subscript' | 'fontFamily' | 'color' | 'highlight' | 'styleId' | 'alignment'> & {
     fontSizePt: number | null;
@@ -76,6 +160,17 @@ export interface DocxEditState {
     batch?: {
         seq: number;
         result: DocxEditResult;
+    };
+    pageNumbers?: {
+        seq: number;
+        result: {
+            ok: true;
+            changed: number;
+            skipped?: string[];
+        } | {
+            ok: false;
+            reason: 'no-source' | 'no-layout' | 'unsettled' | 'read-only';
+        };
     };
     comment?: DocxCommentResult;
     commentChange?: DocxCommentChangeResult;
@@ -325,6 +420,7 @@ export interface DocxCommandPayloads {
         request: DocxEditRequest;
         suggesting?: YrsAuthor;
     };
+    refreshPageNumbers: Record<string, never>;
     setRenderEnvironment: {
         themeColors: Record<string, string>;
         showHiddenText: boolean;
@@ -402,6 +498,10 @@ export interface DocxCommandPayloads {
     insertImage: DocxSelectionIntent & {
         image: Readonly<Record<string, unknown>>;
     };
+    /** Adds an empty footnote at the end of the selection and puts the caret in it. */
+    insertFootnote: DocxSelectionIntent;
+    /** Removes the footnote the caret is in, or whose reference it touches. */
+    deleteFootnote: DocxSelectionIntent;
     insertTable: DocxSelectionIntent & {
         rows: number;
         columns: number;
@@ -415,6 +515,8 @@ export interface DocxCommandPayloads {
     deleteTableRow: DocxSelectionIntent;
     deleteTableColumn: DocxSelectionIntent;
     deleteTable: DocxSelectionIntent;
+    /** Fits the columns of the table to their content; refused as `layout-pending` until the current document is laid out. */
+    autoFitTable: DocxSelectionIntent;
     mergeTableCells: DocxSelectionIntent;
     splitTableCell: DocxSelectionIntent & {
         rows: number;
@@ -426,19 +528,36 @@ export interface DocxCommandPayloads {
     setTableBorders: DocxSelectionIntent & {
         borders: YrsCellBorders;
     };
-    /** Makes every selected column exactly `widthTwips` wide and fixes the table's layout. */
-    setTableColumnWidth: DocxSelectionIntent & {
-        widthTwips: number;
+    /** Repeats the first `count` rows of the selected table on every page. */
+    setTableHeaderRows: DocxSelectionIntent & {
+        count: number;
     };
+    /**
+     * `patch` changes the table. `format` changes the table and the selected rows, columns and cells
+     * as one undo step. `equalRows` and the column width `equal` even out the selected rows or columns,
+     * or all of them when only one is selected. `equalRows` and `columns` need the layout of the
+     * current document and are refused as `layout-pending` without it.
+     */
     setTableProperties: DocxSelectionIntent & {
-        op: 'patch';
-        patch: {
-            width?: number | null;
-            widthType?: string | null;
-            justification?: 'left' | 'center' | 'right' | null;
-        };
         expectVersion?: string;
-    };
+    } & ({
+        op: 'patch';
+        patch: DocxTablePatch;
+    } | {
+        op: 'equalRows';
+        patch?: undefined;
+    } | {
+        op: 'format';
+        patch: {
+            table?: DocxTablePatch;
+            rows?: DocxTableRowPatch;
+            columns?: DocxTableColumnPatch;
+            cells?: DocxTableCellPatch;
+        };
+    } | {
+        op: 'sort';
+        patch: DocxTableSortPatch;
+    });
     pasteFragment: DocxSelectionIntent & {
         fragment: DocxClipboardFragment;
         merge?: true;
@@ -532,8 +651,13 @@ export interface DocxCommandPayloads {
         extend: boolean;
         createLastRow: boolean;
     };
+    /** `cells` names the first and last cell by geometry handle; without it the caret's own cell is used. */
     selectTableCells: DocxSelectionIntent & {
         target: 'table' | 'row' | 'column';
+        cells?: {
+            anchor: string;
+            head: string;
+        };
     };
     /** `object` selects a picture by its issued geometry handle, refused when `expectVersion` is stale. */
     select: {
@@ -589,9 +713,20 @@ export interface DocxCommandPayloads {
 }
 export type DocxCommandKind = keyof DocxCommandPayloads;
 export type DocxCommandPayload = DocxCommandPayloads[DocxCommandKind];
-export type DocxCommandEnvelope = CommandEnvelope<DocxCommandPayload>;
+/** What a command a lost worker accepted met there, for the worker that plays it again. */
+interface DocxCommandAgain {
+    again?: {
+        /** Where a click or an arrow key put the caret: the page may be laid out otherwise now. */
+        landed?: DocxCommandSelection;
+        /** It began an undo step, for the time that had passed. */
+        newStep?: boolean;
+        /** The document was saved right before it. */
+        saved?: boolean;
+    };
+}
+export type DocxCommandEnvelope = CommandEnvelope<DocxCommandPayload> & DocxCommandAgain;
 export type DocxCommandIntent = {
-    [K in DocxCommandKind]: CommandEnvelope<DocxCommandPayloads[K]> & {
+    [K in DocxCommandKind]: CommandEnvelope<DocxCommandPayloads[K]> & DocxCommandAgain & {
         kind: K;
     };
 }[DocxCommandKind];
@@ -629,7 +764,14 @@ export interface DocxCommandFramePayload {
 export type DocxCommandFrame = FrameEnvelope<DocxCommandFramePayload>;
 export type DocxCommandAck = CommandAck<DocxCommandSelection | null, DocxEditState, DocxCommandFramePayload> & {
     echoContext?: DocxCommandEchoContext;
+    end?: DocxCommandEnd;
 };
+/** How far this worker is behind a command: how much it has written, its undo steps, and the saves so far that wrote into the document. */
+interface DocxCommandEnd {
+    written: number;
+    steps: number;
+    saves?: number;
+}
 export type DocxCommandApplyResult = ApplyResult<DocxCommandSelection | null, DocxEditState> & {
     cause?: 'remote';
 };
@@ -671,6 +813,10 @@ export interface DocxCommandInitRequest {
     throughSeq?: number;
     refusedSeqs?: readonly number[];
     replayAppliedSeqs?: readonly number[];
+    /** Commands the lost worker accepted without a change. */
+    replayNoopSeqs?: readonly number[];
+    /** The document version the lost worker gave out last. */
+    lostVersion?: string;
     recoveryState?: DocxCommandRecoveryState;
     readOnly: boolean;
     selection?: DocxCommandSelection | null;
@@ -734,6 +880,7 @@ export interface DocxCommandHooks {
     }): DocxCommandFrame | TransferResult<DocxCommandFrame> | Promise<DocxCommandFrame | TransferResult<DocxCommandFrame>>;
     snapshot(): Uint8Array | Promise<Uint8Array>;
     recoveryState?(): Omit<DocxCommandRecoveryState, 'selections'>;
+    end?(): DocxCommandEnd;
 }
 /** @internal Worker-owned layout access for ordered selection resolution. */
 export interface DocxCommandHooksEnvironment {
@@ -754,7 +901,7 @@ export interface DocxCommandHooksEnvironment {
         reservations?: DocxResolvedReservations;
     }, set?: DocxFrameReservations | null): void;
 }
-export type DocxCommandHooksFactory = (engine: ResidentEngineSession, init: DocxCommandInitRequest, environment?: DocxCommandHooksEnvironment) => Pick<DocxCommandHooks, 'preflight' | 'apply' | 'selection' | 'editState' | 'recoveryState'> & {
+export type DocxCommandHooksFactory = (engine: ResidentEngineSession, init: DocxCommandInitRequest, environment?: DocxCommandHooksEnvironment) => Pick<DocxCommandHooks, 'preflight' | 'apply' | 'selection' | 'editState' | 'recoveryState' | 'end'> & {
     /** Runs after the collaboration wrap applies a remote merge at `context.currentVersion`. */
     afterRemoteMerge?(context: DocxCommandApplyContext): {
         cause: 'remote';
@@ -840,6 +987,11 @@ export interface DocxWorkerCommandState {
         version: string;
         storedMarks: DocxStoredMarks | null;
     } | null;
+    /** The version a lost worker gave out last, and the one this worker had when it had played all that one accepted. */
+    lost?: {
+        version: string;
+        here?: string;
+    };
 }
 /** Sticky positions of the first and last characters one typing command wrote, and of the caret it left. */
 export interface DocxTypedText {
@@ -861,3 +1013,4 @@ export type ResolvedDocxCommandSelection = {
     ok: false;
     reason: string;
 };
+export {};

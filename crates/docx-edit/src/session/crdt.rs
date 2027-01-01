@@ -47,11 +47,13 @@ impl EditSessionCore {
             .doc()
             .load_state_v1(update)
             .map_err(EngineError::message)?;
+        self.engine.doc().continue_ids_from_state();
         if self.engine.doc().session_id() != session_id {
             self.engine.set_relayout_trigger(RelayoutTrigger::Open);
         }
         if let Some(written) = written {
-            self.engine.doc().rebase_comment_writes(written);
+            self.engine.doc().rebase_loaded_comment_writes(written);
+            self.engine.doc().note_headers_when_filled();
             self.awaiting_comment_baseline.set(false);
         }
         self.engine.doc().rotate_version(self.host.entropy());
@@ -291,11 +293,14 @@ impl EditSessionCore {
                 .borrow()
                 .clone()
                 .unwrap_or_else(|| crate::seed::package_digest(source));
-            let (envelope, _) = crate::seed::parse_docx_package_with_digest_and_limits(
-                source,
-                digest,
-                &self.parse_limits.borrow(),
-            )?;
+            let read = || {
+                crate::seed::parse_docx_package_with_digest_and_limits(
+                    source,
+                    digest,
+                    &self.parse_limits.borrow(),
+                )
+            };
+            let (envelope, _) = self.engine.doc().as_opened(read)?;
             let json = serde_json::to_string(&envelope).map_err(EngineError::message)?;
             Ok(Some(json))
         })
@@ -418,6 +423,7 @@ impl EditSessionCore {
     /// The full document state as one yrs v1 update. Hand it to
     /// [`EditSessionCore::load`] on a fresh replica to reproduce this document.
     pub fn encode_state(&self) -> Vec<u8> {
+        self.engine.doc().continue_ids_from_state();
         self.engine.doc().encode_state_as_update_v1()
     }
 

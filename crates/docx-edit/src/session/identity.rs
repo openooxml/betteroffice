@@ -197,9 +197,13 @@ impl EditSessionCore {
     ) -> EngineResult<String> {
         self.on_stack(|| {
             let mut provenance_net = 0;
+            let mut page_numbers = None;
             let plan = self.engine.doc().paragraph_save_plan_with_local_provenance(
                 use_local_provenance,
                 &mut provenance_net,
+                Some(&mut page_numbers),
+                false,
+                true,
             );
             let mut wire = json!({
                 "assignments": plan
@@ -218,7 +222,7 @@ impl EditSessionCore {
                     .spliced_parts
                     .iter()
                     .map(|part| {
-                        json!({
+                        let mut entry = json!({
                             "part": part.part,
                             "sha256": part.sha256,
                             "paragraphs": part.paragraphs,
@@ -237,13 +241,31 @@ impl EditSessionCore {
                                 })
                                 .collect::<Vec<_>>(),
                             "removed": part.removed,
-                        })
+                        });
+                        if !part.stayed.is_empty() {
+                            entry["stayed"] = json!(part.stayed);
+                        }
+                        if !part.replaced.is_empty() {
+                            entry["replaced"] = json!(part.replaced);
+                        }
+                        entry
                     })
                     .collect::<Vec<_>>(),
-                "touchedParts": plan.touched_parts.iter().map(|(part, touched)| json!({
-                    "part": part,
-                    "touched": touched,
-                })).collect::<Vec<_>>(),
+                "fieldOrigins": plan.field_origins,
+                "touchedParts": plan.touched_parts.iter().map(|(part, touched)| {
+                    let mut entry = json!({ "part": part, "touched": touched });
+                    if let Some((_, lines)) =
+                        plan.unedited_parts.iter().find(|(path, _)| path == part)
+                    {
+                        entry["unedited"] = json!(lines);
+                    }
+                    if let Some((_, lines)) =
+                        plan.edited_parts.iter().find(|(path, _)| path == part)
+                    {
+                        entry["lines"] = json!(lines);
+                    }
+                    entry
+                }).collect::<Vec<_>>(),
                 "wholeParts": plan.whole_parts.iter().map(|part| json!({
                     "part": part.part,
                     "sha256": part.sha256,
@@ -265,6 +287,9 @@ impl EditSessionCore {
                     "removed": part.removed,
                 })).collect::<Vec<_>>(),
             });
+            if let Some(page_numbers) = page_numbers {
+                wire["pageNumbers"] = json!(page_numbers);
+            }
             if provenance_net > 0 {
                 wire["provenanceNet"] = json!(provenance_net);
             }

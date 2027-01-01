@@ -72,9 +72,9 @@ export function Tooltip({ content, children, side = 'bottom', delayMs = 400 }: T
             top: position.y,
             transform:
               side === 'top'
-                ? 'translate(-50%, -100%)'
+                ? `translate(max(-50%, ${8 - position.x}px), -100%)`
                 : side === 'bottom'
-                  ? 'translate(-50%, 0)'
+                  ? `translate(max(-50%, ${8 - position.x}px), 0)`
                   : undefined,
           }}
         >

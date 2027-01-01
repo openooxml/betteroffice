@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use docx_layout::label_mark::runs_base_is_rtl;
+
 use super::*;
 
 #[derive(Debug, Default)]
@@ -1001,6 +1003,12 @@ impl LocalLowering {
             .is_some_and(|attrs| attrs.num_pr.is_some() || attrs.list_marker.is_some())
         {
             paragraph.attrs = old.attrs.clone();
+            let label = |attrs: &ParagraphAttrs| attrs.list_marker.as_deref().map(str::is_ascii);
+            if paragraph.attrs.as_ref().and_then(label) == Some(false)
+                && runs_base_is_rtl(&old.runs) != runs_base_is_rtl(&paragraph.runs)
+            {
+                return None;
+            }
         }
         seed.segments = segments;
         #[cfg(test)]

@@ -126,6 +126,29 @@ describe('pptx interactions', () => {
       { x: 260, y: 120 })).toEqual({ position: 5, lineIndex: 1 });
   });
 
+  it('a click on a list marker in the second column stays in its line', () => {
+    const box = structuredClone(frame.primitives[2]) as TextBoxPrimitive;
+    const [first, second] = box.lines as [TextBoxPrimitive['lines'][number], TextBoxPrimitive['lines'][number]];
+    second.columnOffset = 110;
+    second.x = first.x + 146;
+    second.y = first.y;
+    second.caretStops = second.caretStops.map((stop) => ({ ...stop, x: stop.x + 146 }));
+    const marker = { text: '\u2022', start: 5, end: 5, x: first.x + 110, width: 6 };
+    second.runs = [marker as (typeof second.runs)[number]];
+    expect(textLocationAtPoint({ ...frame, primitives: [box] }, 'text', 'story',
+      { x: marker.x + 3, y: 120 })).toEqual({ position: 5, lineIndex: 1 });
+    first.width = 120;
+    box.lines.reverse();
+    expect(textLocationAtPoint({ ...frame, primitives: [box] }, 'text', 'story',
+      { x: marker.x + 9, y: 120 })).toMatchObject({ lineIndex: 1 });
+  });
+
+  it('clicks in one column never look at the runs of a line', () => {
+    const box = structuredClone(frame.primitives[2]) as TextBoxPrimitive;
+    for (const line of box.lines) Object.defineProperty(line, 'runs', { get: () => { throw new Error('runs read'); } });
+    expect(textLocationAtPoint({ ...frame, primitives: [box] }, 'text', 'story', { x: 112, y: 150 })).toMatchObject({ lineIndex: 1 });
+  });
+
   it('single-column hit testing keeps the row right of a short line', () => {
     const box = structuredClone(frame.primitives[2]) as TextBoxPrimitive;
     box.lines[0]!.width = 10;

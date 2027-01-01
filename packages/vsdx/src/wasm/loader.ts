@@ -1,4 +1,5 @@
 import initWasmModule, { VsdxDocument, VsdxRenderer, rendererVersion, decodeFontFace as decodePackedFontFace } from './generated/vsdx_wasm.js';
+import { engineStartError } from '../../../../shared/office-session/engineSupport';
 import { copyDecodedFace, fontBytes, type FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import { GlyphCache } from '../../../../shared/glyphCache';
 import { glyphSources } from '../render/text';
@@ -76,7 +77,7 @@ let initialization: Promise<void> | undefined;
 export function initWasm(input: WasmInitInput = wasmAssetUrl()): Promise<void> {
   if (initialized) return Promise.resolve();
   if (initialization) return initialization;
-  initialization = initWasmModule({ module_or_path: input }).then(() => { initialized = true; }, error => { initialization = undefined; throw toError(error); });
+  initialization = initWasmModule({ module_or_path: input }).then(() => { initialized = true; }, error => { initialization = undefined; throw toError(engineStartError(error)); });
   return initialization;
 }
 function ownFace(face: VsdxFontFace): VsdxFontFace { return { family: face.family, bold: face.bold ?? false, italic: face.italic ?? false, bytes: face.bytes.slice() }; }

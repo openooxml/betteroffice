@@ -60,6 +60,82 @@ test('image context resize targets the clicked physical handle rather than the p
   surface.remove();
 });
 
+describe('update page numbers in the context menu', () => {
+  const NAME = 'Update page numbers';
+  const caret = { story: 'body', paraId: 'caret', offset: 0 };
+  const open = async (over: { surface?: HTMLElement; mode?: string; inside?: string; result?: unknown } = {}) => {
+    const snapshot = { identity: { session: 's', incarnation: 1, epoch: 1 }, version: 1, throughSeq: 1,
+      workerSelection: { anchor: caret, focus: caret }, editState: { tableContext: null }, geometry: { frameEpoch: 2, layoutRevision: 3,
+        documentVersion: 'native', pages: [{ page: { pageId: '7', pageIndex: 0 }, bounds: { x: 0, y: 0, width: 400, height: 400 } }] } };
+    const current = { snapshot };
+    const binding = { viewStore: { getSnapshot: () => current.snapshot } };
+    const read = mock(async (request: { kind: string; paraId?: string }) => request.kind === 'pointPosition'
+      ? { target: { kind: 'range', story: 'body', start: { paraId: 'pointed', offset: 1 } } } : request.paraId === (over.inside ?? 'pointed'));
+    const updatePageNumbers = mock(async () => over.result ?? { ok: true, changed: 1 });
+    const onError = mock((_error: Error) => {});
+    let menu!: ReturnType<typeof useWorkerContextMenu>;
+    function Host() {
+      menu = useWorkerContextMenu({ binding: () => binding, environment: () => ({ readOnly: false, mode: over.mode ?? 'editing', translate }),
+        commands: { getState: () => ({ enabled: true }), getDescriptor: () => ({ shortcuts: [] }) }, clipboard: async () => {},
+        read, updatePageNumbers, onError,
+      } as unknown as Parameters<typeof useWorkerContextMenu>[0]);
+      return menu.element;
+    }
+    const view = render(<Host />);
+    const target = over.surface ?? document.createElement('div');
+    await act(async () => { menu.open({ target, clientX: 50, clientY: 10, preventDefault() {}, stopPropagation() {} } as never); });
+    return { view, read, updatePageNumbers, onError, current };
+  };
+  const page = () => {
+    const surface = document.createElement('div');
+    surface.className = 'paged-editor__page';
+    surface.dataset.pageIndex = '0';
+    surface.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 200 } as DOMRect);
+    return surface;
+  };
+
+  test('asks about the paragraph under the pointer, not the one with the caret', async () => {
+    const { view, read, updatePageNumbers } = await open({ surface: page() });
+    expect(read.mock.calls.map(([request]) => request)).toMatchObject([
+      { kind: 'pointPosition', expectVersion: 'native', nativePoint: { page: { pageId: '7' }, x: 100, y: 20, frameEpoch: 2, layoutRevision: 3 } },
+      { kind: 'isInContents', story: 'body', paraId: 'pointed' },
+    ]);
+    await act(async () => { fireEvent.click(view.getByRole('menuitem', { name: NAME })); });
+    expect(updatePageNumbers).toHaveBeenCalledTimes(1);
+  });
+
+  test('asks about the caret when the menu opens away from a page', async () => {
+    const { view, read } = await open({ inside: 'caret' });
+    expect(read.mock.calls.map(([request]) => request)).toEqual([{ kind: 'isInContents', story: 'body', paraId: 'caret' }] as never);
+    expect(view.queryByRole('menuitem', { name: NAME })).not.toBeNull();
+  });
+
+  test('is absent outside a table of contents and while suggesting or viewing', async () => {
+    expect((await open({ surface: page(), inside: 'other' })).view.queryByRole('menuitem', { name: NAME })).toBeNull();
+    cleanup();
+    for (const mode of ['suggesting', 'viewing']) {
+      const { view, read } = await open({ surface: page(), mode });
+      expect(view.queryByRole('menuitem', { name: NAME })).toBeNull();
+      expect(read).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  test('still updates after another person edited while the menu was open', async () => {
+    const { view, updatePageNumbers, onError, current } = await open({ surface: page() });
+    current.snapshot = { ...current.snapshot, version: 2 };
+    await act(async () => { fireEvent.click(view.getByRole('menuitem', { name: NAME })); });
+    expect(updatePageNumbers).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  test('reports a refusal', async () => {
+    const { view, onError } = await open({ surface: page(), result: { ok: false, reason: 'unsettled' } });
+    await act(async () => { fireEvent.click(view.getByRole('menuitem', { name: NAME })); });
+    expect(onError.mock.calls[0]![0].message).toBe('Page numbers were not updated: unsettled');
+  });
+});
+
 test.each(['edited', 'replaced', 'readOnly'] as const)('object dialog refuses a target after it becomes %s', async reason => {
   const surface = document.createElement('div');
   surface.className = 'paged-editor__page';
@@ -567,7 +643,7 @@ describe('worker context paste', () => {
     const result = h.shortcut();
     h.peerInsert('peer');
     h.pending.resolve('X');
-    expect(await result).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    expect(await result).toMatchObject({ ok: false, failure: { code: 'target-changed' } });
     expect(h.submitted).toHaveLength(0);
     expect(h.onPasteRefused).not.toHaveBeenCalled();
     expect(h.onError).not.toHaveBeenCalled();

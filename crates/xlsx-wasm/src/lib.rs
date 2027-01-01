@@ -377,8 +377,10 @@ impl XlsxDocument {
     }
 
     #[wasm_bindgen(js_name = encodeStateAsUpdate)]
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.inner.encode_state_as_update()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner
+            .encode_state_as_update()
+            .map_err(map_engine_error)
     }
 
     #[wasm_bindgen(js_name = encodeDiff)]
@@ -473,6 +475,37 @@ impl XlsxDocument {
     #[wasm_bindgen(js_name = resizeChartJson)]
     pub fn resize_chart_json(&mut self, args: &str) -> Result<String, JsValue> {
         self.inner.resize_chart_json(args).map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = picturesJson)]
+    pub fn pictures_json(&self, sheet: u32) -> Result<String, JsValue> {
+        self.inner.pictures_json(sheet).map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = addPictureJson)]
+    pub fn add_picture_json(&mut self, args: &str, bytes: &[u8]) -> Result<String, JsValue> {
+        self.inner
+            .add_picture_json(args, bytes)
+            .map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = movePictureJson)]
+    pub fn move_picture_json(&mut self, args: &str) -> Result<String, JsValue> {
+        self.inner.move_picture_json(args).map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = resizePictureJson)]
+    pub fn resize_picture_json(&mut self, args: &str) -> Result<String, JsValue> {
+        self.inner
+            .resize_picture_json(args)
+            .map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = removePictureJson)]
+    pub fn remove_picture_json(&mut self, args: &str) -> Result<String, JsValue> {
+        self.inner
+            .remove_picture_json(args)
+            .map_err(map_engine_error)
     }
 
     #[wasm_bindgen(js_name = pngDisplayListJson)]
@@ -604,6 +637,17 @@ impl XlsxDocument {
     pub fn conditional_formats_json(&self, sheet: u32) -> Result<String, JsValue> {
         self.inner
             .conditional_formats_json(sheet)
+            .map_err(map_engine_error)
+    }
+
+    #[wasm_bindgen(js_name = dataValidationsJson)]
+    pub fn data_validations_json(
+        &self,
+        sheet: u32,
+        range: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.inner
+            .data_validations_json(sheet, range.as_deref())
             .map_err(map_engine_error)
     }
 
@@ -817,6 +861,18 @@ impl XlsxDocument {
 #[wasm_bindgen(js_name = displayListCellLimit)]
 pub fn display_list_cell_limit() -> f64 {
     xlsx_engine::display_list_cell_limit()
+}
+
+/// An English formula in the language of `locale`.
+#[wasm_bindgen(js_name = localizeFormula)]
+pub fn localize_formula(formula: &str, locale: &str) -> String {
+    xlsx_engine::localize_formula(formula, locale)
+}
+
+/// A formula in the language of `locale` in English.
+#[wasm_bindgen(js_name = delocalizeFormula)]
+pub fn delocalize_formula(formula: &str, locale: &str) -> String {
+    xlsx_engine::delocalize_formula(formula, locale)
 }
 
 /// Export `.xlsx` bytes as read: stored formula results, no clock.

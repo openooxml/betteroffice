@@ -6,9 +6,12 @@ import { createSessionWorker } from './sessionWorker';
 import { SessionFailure } from '../../../../shared/office-session/types';
 import { warnSaveWarnings } from '../../../../shared/office-session/saveWarnings';
 import { isWorkbookCalculationContextCommand, isValidWorkbookCalculationContext } from '../../../../shared/office-session/workbookCalculationContext';
+import type { FormulaLanguageOptions } from '../wasm/formulaLanguage';
 import type { OpenWorkbookSessionOptions, WorkbookSession } from './client';
 import type { CommandStatus, WorkbookAck, WorkbookCommand, WorkbookCommandContext, WorkbookSharedCommand } from './commandProtocol';
 import { sampleCalculationContext } from './calculationClock';
+import type { ChartResizeEdges } from '../charts';
+import { isPictureBytes, newPictureId, ownEdges, ownPictureDraft, type XlsxPictureDraft } from '../pictures';
 import { WORKBOOK_SESSION_METHODS, type WorkbookCheckpoint, type WorkbookSessionMethods } from './methods';
 
 const CHECKPOINT_MARK = 256;
@@ -67,10 +70,12 @@ export async function createWorkbookRecoverySession(
     const wasm = options.wasm instanceof ArrayBuffer ? options.wasm.slice(0) : options.wasm;
     const fontCdn = getFontCdnConfiguration();
     const fontCdnOptions = fontCdn ? { fontCdn } : {};
+    const { formulaLocale }: FormulaLanguageOptions = options;
     const opened = checkpoint
       ? await client.call.openRecovery({ ...checkpoint, state: checkpoint.state.slice() }, { wasm, png: options.png, ...fontCdnOptions })
       : await client.call.open(bytes.slice().buffer, { ...fontCdnOptions, collaborative: options.collaborative,
         clientId: options.clientId, calculation: options.calculation, recalculate: options.recalculate, wasm, png: options.png,
+        ...formulaLocale && { formulaLocale },
         initialViewport: options.initialViewport, includeEditState: true, recoveryVersion: version });
     const context: WorkbookCommandContext | undefined = opened.commandContext;
     if (!context) throw new Error('Workbook recovery omitted command context');
@@ -101,6 +106,46 @@ export async function createWorkbookRecoverySession(
     await client.dispose();
     throw error;
   }
+}
+
+export function copyPicturePayload(payload: WorkbookCommand['payload']) {
+  if (!payload || typeof payload !== 'object' || !('args' in payload) || !Array.isArray(payload.args)) return;
+  const draft: unknown = payload.args[2];
+  if (!draft || typeof draft !== 'object' || !('bytes' in draft) || !isPictureBytes(draft.bytes)) return;
+  const picture = ownPictureDraft(draft as XlsxPictureDraft);
+  const args: unknown[] = [...payload.args];
+  args[2] = picture;
+  return { payload: { ...payload, args } as WorkbookCommand['payload'], buffer: picture.bytes.buffer as ArrayBuffer };
+}
+
+function resizePayload(payload: WorkbookCommand['payload']): WorkbookCommand['payload'] {
+  if (!payload || typeof payload !== 'object' || !('args' in payload) || !Array.isArray(payload.args)) return payload;
+  const args: unknown[] = [...payload.args];
+  if (!args[2] || typeof args[2] !== 'object') return payload;
+  args[2] = ownEdges(args[2] as ChartResizeEdges);
+  return { ...payload, args } as WorkbookCommand['payload'];
+}
+
+/** What a picture command sends: only what the engine reads of the caller's objects, and a new picture's ID. */
+export function stampPicturePayload(kind: string, payload: WorkbookCommand['payload']): WorkbookCommand['payload'] {
+  if (kind === 'resizePicture') return resizePayload(payload);
+  if (kind !== 'addPicture') return payload;
+  const snapshot = copyPicturePayload(payload)?.payload;
+  if (!snapshot || 'pictureId' in snapshot) return snapshot ?? payload;
+  const stamped = { ...snapshot, pictureId: newPictureId() };
+  return stamped;
+}
+
+function turnedDown(status: CommandStatus): boolean {
+  return status.status === 'refused' || status.status === 'cancelled';
+}
+
+/** Keeps the place of a picture that was turned down, not its bytes: without them it is turned down again. */
+function withoutPicture(command: WorkbookSharedCommand): WorkbookSharedCommand {
+  const payload = { args: [] } as unknown as WorkbookCommand['payload'];
+  const { compatibility } = command.payload;
+  return { ...command, payload: { ...command.payload, payload,
+    ...(compatibility ? { compatibility: { ...compatibility, payload } as WorkbookCommand } : {}) } };
 }
 
 function identifier(status: CommandStatus): string | undefined {
@@ -138,7 +183,7 @@ export function createWorkbookSessionRecovery(
     return isValidWorkbookCalculationContext(payload.context) ? false : live;
   };
   const stampPayload = (payload: WorkbookCommand['payload'], live: boolean): WorkbookCommand['payload'] => {
-    if (!live || !('args' in payload) || payload.calculation) return payload;
+    if (!live || !payload || typeof payload !== 'object' || !('args' in payload) || payload.calculation) return payload;
     return { ...payload, calculation: sampleCalculationContext() };
   };
   const stampCalculationClear = (payload: WorkbookCommand['payload']): WorkbookCommand['payload'] => {
@@ -201,7 +246,7 @@ export function createWorkbookSessionRecovery(
         }
         for (const [index, input] of pending.entries()) {
           const seq = highSeq + index + 1;
-          const capturedPayload = structuredClone(input.payload);
+          const capturedPayload = structuredClone(stampPicturePayload(input.kind, input.payload));
           const payload = isWorkbookCalculationContextCommand(input.kind)
             ? stampCalculationClear(capturedPayload) : stampPayload(capturedPayload, pendingLiveCalculation);
           pendingLiveCalculation = calculationMode(pendingLiveCalculation, input.kind, payload);
@@ -234,8 +279,9 @@ export function createWorkbookSessionRecovery(
             if (command.payload.compatibility) command.payload.compatibility.payload = payload;
             const status = await opened.replay(command, entry.pending);
             assertCurrent(); active();
-            const refused = status.status === 'refused' || status.status === 'cancelled';
+            const refused = turnedDown(status);
             const expected = entry.outcome;
+            if (command.kind === 'addPicture' && expected && turnedDown(expected) && refused) continue;
             if (refused && !expected || expected && (expected.status !== status.status ||
               expected.reason !== status.reason || expected.committed !== status.committed ||
               JSON.stringify(expected.affectedSeqs) !== JSON.stringify(status.affectedSeqs) ||
@@ -285,6 +331,7 @@ export function createWorkbookSessionRecovery(
         }
         entry.outcome = structuredClone(status);
         entry.identifier = identifier(status);
+        if (entry.command.kind === 'addPicture' && turnedDown(status)) entry.command = withoutPicture(entry.command);
       }
     },
     dispose() { disposed = true; source = undefined; captured = undefined; log.clear(); },

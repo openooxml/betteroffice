@@ -689,6 +689,7 @@ const WIDTH_MATCHED_SUBSTITUTES = new Map<
     family: 'Montserrat',
     digitAdvances: { regular: 0.636, bold: 0.711, italic: 0.636, boldItalic: 0.711 },
   }],
+  ['aptos narrow', { family: 'Calibri', digitAdvances: {} }],
 ]);
 
 function resolveWidthMatchedSubstitute(family: string) {
@@ -770,6 +771,17 @@ function heavyVariantOf(family: string, italic: boolean): BundledFontFace | unde
   return resolveMetricCompatFace(words.slice(0, -1).join(' '), true, italic);
 }
 
+/**
+ * Whether the last-resort face of a family is a general one: no style of the
+ * family is bundled, and its name leads neither to a lighter or heavier member
+ * of a bundled family nor to a stand-in with its widths.
+ * @internal
+ */
+export function isGeneralFallback(family: string, bold: boolean, italic: boolean): boolean {
+  return !(resolveMetricCompatFace(family, bold, italic) ?? resolveBundledFamilyFace(family, false, false) ??
+    lightVariantOf(family, bold, italic) ?? heavyVariantOf(family, italic) ?? resolveWidthMatchedSubstitute(family));
+}
+
 const EMULATED_SYMBOL_FAMILIES = new Set(['wingdings', 'wingdings 2', 'wingdings 3', 'webdings']);
 
 /** The Office application whose font substitution a last-resort pick follows. */
@@ -821,6 +833,10 @@ export function resolveGlyphFallbackFace(
   office: LastResortOffice = 'powerpoint',
 ): BundledFontFace | undefined {
   const primary = resolveMetricCompatFace(family, bold, italic);
+  // Calibri's face stands in front of Word's Arial, which has arrows and box lines.
+  if (office === 'word' && resolveWidthMatchedSubstitute(family)?.family === 'Calibri') {
+    return resolveMetricCompatFace('Arial', bold, italic);
+  }
   const face = primary ?? resolveBaseFace(family, bold, italic, office);
   if (face.family !== 'Selawik') return undefined;
   return primary

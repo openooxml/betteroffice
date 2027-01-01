@@ -35,7 +35,7 @@ async function open(page: Page, worker: boolean, buffer: Buffer, index: number) 
     name: 'missing-header.docx', mimeType: `${WORD}.document`, buffer,
   });
   const surface = page.locator(`.canvas-page[data-page-index="${index}"]`);
-  await expect(surface.locator('canvas').first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(`canvas[data-page-index="${index}"]`).first()).toBeVisible({ timeout: 60_000 });
   if (worker) await expect(page.locator('[data-docx-worker-editor]')).toHaveAttribute('aria-busy', 'false');
   await surface.evaluate(node => node.scrollIntoView({ block: 'start' }));
   await expect(surface).toContainText('Last');

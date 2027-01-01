@@ -340,6 +340,8 @@
       "widthType": "Width type",
       "widthLabel": "Width",
       "alignmentLabel": "Alignment",
+      "cellMargins": "Cell margins",
+      "cellMarginRange": "Enter cell margins from 0 to {max} twips.",
       "widthTypes": {
         "auto": "Auto",
         "fixed": "Fixed (twips)",
@@ -353,7 +355,39 @@
         "left": "Left",
         "center": "Center",
         "right": "Right"
-      }
+      },
+      "indentFromLeft": "Indent from left",
+      "indentRange": "Enter an indent from {min} to {max} twips.",
+      "altText": {
+        "title": "Title",
+        "description": "Description"
+      },
+      "rowHeight": "Row height",
+      "heightRules": {
+        "atLeast": "At least",
+        "exact": "Exactly"
+      },
+      "allowRowBreak": "Allow row to break across pages",
+      "columnWidth": "Column width"
+    },
+    "tableSort": {
+      "title": "Sort Table",
+      "sortBy": "Sort by",
+      "thenBy": "Then by",
+      "none": "(none)",
+      "column": "Column {number}",
+      "type": "Type",
+      "types": {
+        "automatic": "Automatic",
+        "text": "Text",
+        "number": "Number",
+        "date": "Date"
+      },
+      "order": "Order",
+      "ascending": "Ascending",
+      "descending": "Descending",
+      "headerRow": "The first row is a header",
+      "selectedRows": "Only the selected rows"
     },
     "footnoteProperties": {
       "title": "Footnote & Endnote Properties",
@@ -571,7 +605,8 @@
     "addComment": "Comment",
     "resizeImage": "Resize image",
     "moveImage": "Move image",
-    "columnWidth": "Column width"
+    "columnWidth": "Column width",
+    "updatePageNumbers": "Update page numbers"
   },
   "documentOutline": {
     "ariaLabel": "Document outline",
@@ -598,10 +633,12 @@
     "failedToLoad": "Couldn't open this document",
     "failedToLoadDescription": "The file may be damaged, or it uses something this editor can't read yet.",
     "recoveryFailedDescription": "The editor stopped and could not restore your recent changes. The file itself is not damaged.",
+    "changesNotRestored": "The editor restarted. A few of your last changes could not be restored.",
     "failedToLoadDamaged": "The file is damaged or isn't a complete Word document.",
     "failedToLoadUnsupported": "This document uses something this editor can't read yet.",
     "editorUnavailable": "The editor couldn't load",
     "editorUnavailableDescription": "Check your connection, then reload the page.",
+    "browserTooOld": "This browser is too old for the editor.",
     "reloadPage": "Reload page",
     "unableToParse": "Unable to Parse Document",
     "somethingWentWrong": "Something went wrong",
@@ -633,9 +670,16 @@
     "deleteRow": "Delete row",
     "deleteColumn": "Delete column",
     "deleteTable": "Delete table",
+    "selectRow": "Select row",
+    "selectColumn": "Select column",
     "selectTable": "Select entire table",
     "mergeCells": "Merge cells",
     "splitCell": "Split cell",
+    "sort": {
+      "ascending": "Sort ascending",
+      "descending": "Sort descending",
+      "more": "Sort..."
+    },
     "editingTools": "Table editing tools",
     "label": "Table:",
     "cellFillColor": "Cell Fill Color",
@@ -653,6 +697,8 @@
       "bottom": "Bottom border",
       "left": "Left border",
       "right": "Right border",
+      "diagonalDown": "Diagonal down border",
+      "diagonalUp": "Diagonal up border",
       "styleAriaLabel": "Border style",
       "tooltip": "Borders"
     },
@@ -684,6 +730,7 @@
     "toggleNoWrap": "Toggle no-wrap",
     "height": "Height",
     "toggleHeaderRow": "Toggle header row",
+    "distributeRows": "Distribute rows evenly",
     "distributeColumns": "Distribute columns evenly",
     "autoFit": "Auto-fit to contents",
     "tableProperties": "Table properties...",
@@ -728,6 +775,12 @@
     "resolvedComment": "Resolved comment",
     "comment": "Comment"
   },
+  "connection": {
+    "ended": "You are no longer connected.",
+    "notShared": "What you type now is not shared with the others.",
+    "saveCopy": "Save a copy first.",
+    "connectAgain": "Connect again"
+  },
   "editor": {
     "toggleCommentsSidebar": "Toggle comments sidebar",
     "showDocumentOutline": "Show document outline",
@@ -741,9 +794,11 @@
     "linkRemoved": "Link removed",
     "linkCopied": "Link copied to clipboard",
     "pasteFailed": "The paste could not be completed. Nothing was changed.",
+    "tableChangeFailed": "The table change could not be completed. Nothing was changed.",
     "cutRefused": "The selection holds objects that cannot be cut. Nothing was changed.",
-    "failedToSave": "Failed to save document",
+    "failedToSave": "The document could not be saved. Your changes are still here.",
     "documentInput": "Document input",
+    "leaveDocument": "To move focus out of the document, press and release Escape, then press Tab, or Shift and Tab together to go back.",
     "documentPreview": "Document preview",
     "closeNote": "Close note",
     "recoverableText": "Recoverable document text",
@@ -829,6 +884,8 @@
     "removeRepeatingItem": "Remove item"
   },
   "commands": {
+    "insertFootnote": "Insert footnote",
+    "deleteFootnote": "Remove footnote",
     "paragraphStyle": "Paragraph style",
     "fontFamily": "Font",
     "imageWrap": "Text wrapping",
@@ -862,6 +919,14 @@
       "cannotSplitCell": "This cell can't be split.",
       "lastRow": "A table needs at least one row.",
       "lastColumn": "A table needs at least one column.",
+      "mergedCells": "The table has merged cells. Split them first.",
+      "pendingRevisions": "The table has tracked changes. Accept or reject them first.",
+      "tooFewRows": "Sorting needs at least two rows besides the header.",
+      "rangeAcrossRows": "A bookmark, comment, field or editing permission spans several rows.",
+      "notANumber": "Some of the values can't be read as numbers.",
+      "ambiguousNumber": "Some numbers, such as 1,250, could be thousands or fractions. Write thousands without a separator.",
+      "notADate": "Some of the values can't be read as dates.",
+      "mixedUnits": "The values have different units or currencies.",
       "revisionRequired": "Place the cursor in a tracked change.",
       "revisionNotFound": "That tracked change no longer exists.",
       "noRevisions": "The document has no tracked changes.",

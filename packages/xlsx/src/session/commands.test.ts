@@ -1,6 +1,8 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
+import { runInNewContext } from 'node:vm';
+import { testPicture } from '../testPicture';
 import { SessionFailure } from '../../../../shared/office-session';
 import { isTransferResult } from '../../../../shared/office-session/protocol';
 import * as wasm from '../wasm/loader';
@@ -10,7 +12,7 @@ import type {
   WorkbookAck, WorkbookCommand, WorkbookCommandPayload, WorkbookFormatTokenResult, WorkbookToolbarPayload,
 } from './commandProtocol';
 import type { WorkbookSession } from './client';
-import { classifyRefusal, createWorkbookCommandState, structuralRefusalCause, workbookAdmissionBudget } from './commandHandlers';
+import { applyWorkbookCommand, classifyRefusal, createWorkbookCommandState, structuralRefusalCause, workbookAdmissionBudget } from './commandHandlers';
 import { createWorkbookCommandHost } from './commandHost';
 import * as toolbarCommands from './commandToolbar';
 import { workbookSessionInternals, WORKBOOK_REPLAY_MUTATORS, type WorkbookReplayMethod } from './replay';
@@ -1143,6 +1145,33 @@ describe('workbook commands', () => {
     } finally { await session.dispose(); }
   });
 
+  test('data validation commands add, read, remove and refuse rules', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const target = { ...selected, range: { kind: 'a1' as const, a1: 'X1:X4' } };
+      const add = { op: 'addDataValidation' as const, target, rule: { type: 'list' as const, values: ['Yes', 'No'] } };
+      const request = (steps: unknown[]) => ({ args: [{ expectVersion: session.confirmedBasis.version, steps }] });
+      const rules = async (range?: string) =>
+        (await session.call.readDataValidations({ sheetId: selected.sheetId, range })).rules;
+      const before = await rules();
+      expect(await session.submit(command(session, 1, 'applyEdits', request([{ ...add, rule: 'list' }]) as never)))
+        .toMatchObject({ status: 'refused' });
+      expect(await session.submit(command(session, 2, 'applyEdits', request([add]) as never)))
+        .toMatchObject({ status: 'applied', committed: true, result: { ok: true, applied: true } });
+      expect(await rules('X2')).toMatchObject([{ ranges: ['X1:X4'], rule: add.rule }]);
+      expect(await session.submit(command(session, 3, 'applyEdits', request([{ op: 'removeDataValidation', target }]) as never)))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect(await rules()).toEqual(before);
+      expect(await session.submit(command(session, 4, 'undo', { args: [] }))).toMatchObject({ status: 'applied' });
+      expect(await rules('X2')).toHaveLength(1);
+      expect(await session.submit(command(session, 5, 'applyOps', {
+        args: [[{ type: 'addDataValidation', sheet: 0, range: { start: { row: 0, col: 23 }, end: { row: 0, col: 23 } },
+          rule: { type: 'list' } }]],
+      } as never))).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false });
+      expect(await session.call.readDataValidations({ sheetId: 'missing' })).toMatchObject({ ok: false, rules: [] });
+    } finally { await session.dispose(); }
+  });
+
   test('an addTable command makes one undoable table and refuses malformed steps', async () => {
     const session = await createTestWorkbookSession(bytes);
     try {
@@ -1807,6 +1836,312 @@ describe('workbook commands', () => {
     }
   });
 
+  test('worker copyRange translates both sheet ids and shifts each tile after inserting a sheet', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    try {
+      const added = await session.call.applyEdits({
+        expectVersion: await session.call.version(), steps: [{ op: 'addSheet', index: 0, name: 'Front' }],
+      });
+      if (!added.ok) throw new Error(added.failure.message);
+      const source = a1Target('sheet:0', 'A1:B1');
+      const target = a1Target('sheet:1', 'A3:B4');
+      const request: XlsxEditRequest = { expectVersion: added.version, steps: [{
+        op: 'copyRange', source, target, expect: { sourceInputs: [['1', '=A1*2']] },
+      }] };
+      expect(await session.call.validateEdits(request)).toMatchObject({
+        ok: true, wouldApply: true, previews: [{ target, changedCellCount: 4 }],
+      });
+      expect(await session.call.applyEdits(request)).toMatchObject({ ok: true, applied: true, changedSheets: ['sheet:1'] });
+      expect((await session.call.cellInputs(2, 'A3:B4')).cells.map((row) => row.map(({ input }) => input)))
+        .toEqual([['1', '=A3*2'], ['1', '=A4*2']]);
+    } finally { await session.dispose(); }
+  });
+
+  const pasteArea = (row: number, col: number, right = col, bottom = row) => ({
+    sheetId: 'sheet:0', range: { kind: 'rowCol' as const, start: { row, col }, end: { row: bottom, col: right } },
+  });
+  const copy = { op: 'copyRange' as const, source: pasteArea(0, 0, 1), target: pasteArea(3, 0, 1, 4) };
+  const copied = [['1', '=A1*2']];
+
+  type Book = wasm.WorkbookHandle;
+  const merge = (top: number, left: number, bottom: number, right: number) => ({ type: 'mergeCells' as const, sheet: 0,
+    range: { start: { row: top, col: left }, end: { row: bottom, col: right } } });
+  const block = { op: 'copyRange' as const, source: pasteArea(0, 3, 4, 1), target: pasteArea(4, 3, 4, 5) };
+  const mergedBook = (before?: (book: Book) => void, file = plainBytes) => {
+    const book = wasm.openWorkbook(file);
+    try {
+      book.editCell(0, 0, 3, 'Title');
+      book.patchRangeStyle(0, 'D1', { bold: true });
+      book.applyOps([merge(0, 3, 1, 4)]);
+      before?.(book);
+      return book.save();
+    } finally { book.dispose(); }
+  };
+  for (const { name, before, between, merges = [], inputs = ['Title', '', '', ''], bold = 'D5' } of [
+    { name: 'brings its block', merges: ['4,3:5,4'] },
+    { name: 'goes over a merged cell of its size', before: (book) => book.applyOps([merge(4, 3, 5, 4)]), merges: ['4,3:5,4'] },
+    { name: 'keeps what its block would cover', before: (book) => book.editCell(0, 5, 4, 'stay'), inputs: ['Title', '', '', 'stay'] },
+    { name: 'keeps a merge that its block would cut', before: (book) => book.applyOps([merge(5, 4, 5, 5)]), merges: ['5,4:5,5'] },
+    { name: 'is one cell once it was split', between: (book) => {
+      book.applyOps([{ type: 'unmergeCells', sheet: 0, range: { start: { row: 0, col: 3 }, end: { row: 1, col: 4 } } }]);
+      book.editCell(0, 1, 4, 'other');
+    } },
+    { name: 'leaves the formats beside it alone once it was split', before: (book) => book.patchRangeStyle(0, 'E6', { bold: true }),
+      between: (book) => {
+        book.applyOps([{ type: 'unmergeCells', sheet: 0, range: { start: { row: 0, col: 3 }, end: { row: 1, col: 4 } } }]);
+      }, bold: 'E6' },
+    { name: 'is one cell once its block has grown', between: (book) => {
+      book.applyOps([{ type: 'unmergeCells', sheet: 0, range: { start: { row: 0, col: 3 }, end: { row: 1, col: 4 } } },
+        merge(0, 3, 2, 5)]);
+    } },
+  ] as { name: string; before?: (book: Book) => void; between?: (book: Book) => void; merges?: string[]; inputs?: string[]; bold?: string }[]) {
+    test(`a copied merged cell ${name}`, async () => {
+      const { handle, session } = await trackedSession(undefined, mergedBook(before));
+      try {
+        const expectVersion = handle.version();
+        between?.(handle);
+        const depth = handle.historyState().undoDepth;
+        const at = handle.mergedRanges(0, 'D5:F8');
+        expect(await session.submit(command(session, 1, 'applyEdits', { fallbackInputs: [['Title']],
+          args: [{ expectVersion, steps: [block] }] }))).toMatchObject({ status: 'applied', committed: true });
+        expect(handle.mergedRanges(0, 'D5:F8').map(({ start, end }) => `${start.row},${start.col}:${end.row},${end.col}`))
+          .toEqual(merges);
+        expect(handle.rangeCells(0, 'D5:E6').flat().map(({ input }) => input)).toEqual(inputs);
+        for (const cell of ['D5', bold]) expect(handle.selectionFormatting(0, cell).bold).toBe(true);
+        expect(handle.historyState().undoDepth).toBe(depth + 1);
+        await session.submit(command(session, 2, 'undo', { args: [] }));
+        expect(handle.cell(0, 4, 3).input).toBe('');
+        expect(handle.mergedRanges(0, 'D5:F8')).toEqual(at);
+      } finally { await session.dispose(); }
+    });
+  }
+
+  test('a refused paste of a merged cell writes its text and leaves the other cells alone', async () => {
+    const { handle, session } = await trackedSession(undefined, mergedBook((book) => book.editCell(0, 5, 4, 'stay')));
+    try {
+      const expectVersion = handle.version();
+      handle.editCell(0, 0, 3, 'changed');
+      expect(await session.submit(command(session, 1, 'applyEdits', { fallbackInputs: [['Title']],
+        args: [{ expectVersion, steps: [block] }] }))).toMatchObject({ status: 'applied', committed: true });
+      expect(handle.rangeCells(0, 'D5:E6').flat().map(({ input }) => input)).toEqual(['Title', '', '', 'stay']);
+      expect(handle.selectionFormatting(0, 'D5').bold).toBe(false);
+    } finally { await session.dispose(); }
+  });
+
+  for (const [holds, fallbackKept, first] of [['a picture', [{ row: 0, col: 0 }], '7'], ['an error', undefined, '#VALUE!']] as const) {
+    test(`a refused paste over the copied cells ${fallbackKept ? 'keeps' : 'writes'} one that held ${holds}`, async () => {
+      const { handle, session } = await trackedSession(undefined, plainBytes);
+      try {
+        const expectVersion = handle.version();
+        handle.editCell(0, 0, 0, '7');
+        const step = { op: 'copyRange' as const, source: pasteArea(0, 0, 1), target: pasteArea(0, 0, 1, 1) };
+        expect(await session.submit(command(session, 1, 'applyEdits', { fallbackInputs: [['#VALUE!', 'x']], fallbackKept,
+          args: [{ expectVersion, steps: [step] }] }))).toMatchObject({ status: 'applied', committed: true });
+        expect(handle.rangeCells(0, 'A1:B2').map((row) => row.map(({ input }) => input))).toEqual([[first, 'x'], ['#VALUE!', 'x']]);
+      } finally { await session.dispose(); }
+    });
+  }
+
+  test('only consecutive pastes away from the copied cells can reuse the copy version', async () => {
+    const { handle, session } = await trackedSession(undefined, plainBytes);
+    try {
+      const expectVersion = handle.version();
+      const apply = spyOn(handle, 'applyEdits');
+      const paste = async (seq: number, row: number, col = 0) => {
+        const step = { ...copy, target: pasteArea(row, col, col + 1) };
+        const before = handle.version();
+        apply.mockClear();
+        expect(await session.submit(command(session, seq, 'applyEdits', {
+          args: [{ expectVersion, steps: [step] }], fallbackInputs: copied,
+        }))).toMatchObject({ status: 'applied', committed: true });
+        expect(apply).toHaveBeenCalledTimes(1);
+        expect(apply.mock.calls[0][0].expectVersion).toBe(before);
+        return apply.mock.calls[0][0].steps[0];
+      };
+      expect(await paste(1, 3)).not.toHaveProperty('expect');
+      expect(await paste(2, 5)).not.toHaveProperty('expect');
+      await session.submit(command(session, 3, 'undo', { args: [] }));
+      expect(await paste(4, 7)).toHaveProperty('expect', { sourceInputs: copied });
+      await session.submit(command(session, 5, 'editCell', { args: [0, 0, 5, 'other'] }));
+      expect(await paste(6, 9)).toHaveProperty('expect', { sourceInputs: copied });
+      expect(await paste(7, 0, 1)).not.toHaveProperty('expect');
+      expect(handle.cell(0, 0, 1).input).toBe('1');
+      expect(await paste(8, 11)).toHaveProperty('expect', { sourceInputs: copied });
+      expect(handle.cell(0, 11, 1).input).toBe('=A12*2');
+    } finally { await session.dispose(); }
+  });
+
+  for (const changeText of [false, true]) {
+    test(`a queued paste survives a peer changing ${changeText ? 'text and formatting' : 'only formatting'}`, () => {
+      const handle = wasm.openWorkbook(plainBytes, { collaborative: true, clientId: 9305 });
+      const peer = wasm.openWorkbook(plainBytes, { collaborative: true, clientId: 9306 });
+      try {
+        const identity = { session: 'paste', incarnation: 'worker' };
+        const basis = { epoch: 1, version: handle.version() };
+        const state = createWorkbookCommandState(identity, basis, selected, handle.sheetInfo().sheetIds);
+        state.collaborative = true;
+        const request = { expectVersion: basis.version, steps: [copy] };
+        const paste: WorkbookCommand = { ...identity, basis, seq: 2, kind: 'applyEdits',
+          payload: { args: [request], fallbackInputs: copied } };
+        peer.patchRangeStyle(0, 'A1', { bold: true });
+        if (changeText) peer.editCell(0, 0, 0, 'changed');
+        const update = peer.encodeStateAsUpdate(handle.encodeStateVector());
+        expect(applyWorkbookCommand(handle, state, { ...identity, basis, seq: 1, kind: 'applyUpdate',
+          payload: { update } }).statuses[0].status).toBe('applied');
+        expect(applyWorkbookCommand(handle, state, paste).statuses[0]).toMatchObject({ status: 'applied', committed: true });
+        expect(handle.selectionFormatting(0, 'A4').bold).toBe(!changeText);
+        expect(handle.cell(0, 3, 0).input).toBe('1');
+        expect(handle.cell(0, 4, 1).input).toBe('=A5*2');
+        expect(applyWorkbookCommand(handle, state, { ...identity, basis, seq: 3, kind: 'applyEdits',
+          payload: { args: [request] } }).statuses[0]).toMatchObject({ status: 'refused', reason: 'stale-version' });
+      } finally { peer.dispose(); handle.dispose(); }
+    });
+  }
+
+  for (const change of [
+    { op: 'insertRows', target: selected, position: 'above' },
+    { op: 'insertColumns', target: selected, position: 'left' },
+    { op: 'deleteRows', target: selected },
+    { op: 'setCellInputs', target: copy.source, inputs: [['', '']] },
+  ] satisfies XlsxEditStep[]) {
+    test(`paste uses the captured edits after ${change.op} changes the source`, async () => {
+      const { handle, session } = await trackedSession(undefined, plainBytes);
+      try {
+        const request = { expectVersion: handle.version(), steps: [copy] };
+        expect(await session.submit(command(session, 1, 'applyEdits', {
+          args: [{ expectVersion: handle.version(), steps: [change] }],
+        }))).toMatchObject({ status: 'applied' });
+        await session.submit(command(session, 2, 'patchRangeStyle', { args: [0, 'A1', { bold: true }] }));
+        const edit = spyOn(handle, 'editCells');
+        expect(await session.submit(command(session, 3, 'applyEdits', { args: [request], fallbackInputs: copied })))
+          .toMatchObject({ status: 'applied', committed: true });
+        expect(edit.mock.calls).toEqual([[0, [3, 4].flatMap((row) => [
+          { row, col: 0, input: '1' }, { row, col: 1, input: '=A1*2', copyFrom: { row: 0, col: 1 } },
+        ])]]);
+        expect(handle.selectionFormatting(0, 'A4').bold).toBe(false);
+        expect(handle.cell(0, 4, 1).input).toBe('=A5*2');
+      } finally { await session.dispose(); }
+    });
+  }
+
+  for (const collaborative of [false, true]) {
+    test(`editor paste supplies TODAY and conditional formatting with a clock (shared=${collaborative})`, async () => {
+      const source = wasm.openWorkbook(plainBytes);
+      source.editCell(0, 0, 0, '=TODAY()');
+      source.applyOps([{ type: 'addConditionalFormat', sheet: 0, kind: 'expression',
+        range: { start: { row: 0, col: 1 }, end: { row: 0, col: 1 } },
+        formulas: ['TODAY()>0'], format: { fill: '#26AB4C' } }]);
+      const file = source.save();
+      source.dispose();
+      const handle = wasm.openWorkbook(file, collaborative ? { collaborative, clientId: 9307 } : {});
+      try {
+        const identity = { session: 'paste-clock', incarnation: 'worker' };
+        const basis = { epoch: 1, version: handle.version() };
+        const state = createWorkbookCommandState(identity, basis, selected, handle.sheetInfo().sheetIds);
+        state.collaborative = collaborative;
+        const step = { ...copy, source: pasteArea(0, 0), target: pasteArea(2, 0) };
+        const request = { expectVersion: basis.version, steps: [step] };
+        const calculation = collaborative ? undefined : { nowSerial: 46210.5, randSeed: 42 };
+        const ack = applyWorkbookCommand(handle, state, { ...identity, basis, seq: 1, kind: 'applyEdits',
+          payload: { args: [request], fallbackInputs: [['=TODAY()']], calculation } });
+        expect(ack.statuses[0].status).toBe('applied');
+        const read = handle.readCells({ ranges: [a1Target('sheet:0', 'A3')] });
+        if (!read.ok) throw new Error(read.failure.message);
+        expect(read.ranges[0].cells[0][0].value).toEqual({ kind: 'number', value: collaborative ? expect.any(Number) : 46210 });
+        expect(handle.displayList({ x: 0, y: 0, width: 800, height: 600 }).commands.some(
+          (cmd) => cmd.op === 'fillRect' && cmd.color.toUpperCase() === '#26AB4C')).toBe(true);
+      } finally { handle.dispose(); }
+    });
+  }
+
+  for (const sheetId of ['sheet:0', 'removed']) {
+    test(`a paste from ${sheetId} takes the clock of its command`, async () => {
+      const { handle, session } = await trackedSession({ nowSerial: 46_210.5, randSeed: 42 }, plainBytes);
+      try {
+        handle.editCell(0, 0, 0, '=TODAY()');
+        const edit = spyOn(handle, 'editCells');
+        const step = { ...copy, source: { ...pasteArea(0, 0), sheetId }, target: pasteArea(2, 0) };
+        expect(await session.submit(command(session, 1, 'applyEdits', { fallbackInputs: [['=TODAY()']],
+          args: [{ expectVersion: handle.version(), steps: [step] }], calculation: { nowSerial: 45_000, randSeed: 42 } })))
+          .toMatchObject({ status: 'applied', committed: true });
+        expect(edit).toHaveBeenCalledTimes(sheetId === 'removed' ? 1 : 0);
+        const read = handle.readCells({ ranges: [a1Target('sheet:0', 'A3')] });
+        if (!read.ok) throw new Error(read.failure.message);
+        expect(read.ranges[0].cells[0][0].value).toEqual({ kind: 'number', value: 45_000 });
+      } finally { await session.dispose(); }
+    });
+  }
+
+  test('a missing source falls back with the same literal guards as clipboard text', async () => {
+    const { handle, session } = await trackedSession(undefined, plainBytes);
+    try {
+      const step = { ...copy, source: { ...copy.source, sheetId: 'removed' } };
+      const edit = spyOn(handle, 'editCells');
+      const pasting = session.submit(command(session, 1, 'applyEdits', {
+        args: [{ expectVersion: handle.version(), steps: [step] }], fallbackInputs: [['-2', '@name']],
+      }));
+      const typing = session.submit(command(session, 2, 'editCell', { args: [0, 3, 0, 'later'] }, 1));
+      expect(await pasting).toMatchObject({ status: 'applied', committed: true });
+      expect(await typing).toMatchObject({ status: 'applied', committed: true });
+      expect(handle.cell(0, 3, 0).input).toBe('later');
+      await session.submit(command(session, 3, 'undo', { args: [] }));
+      expect(handle.cell(0, 3, 0).input).toBe('-2');
+      expect(edit.mock.calls[0][1].map(({ input }) => input)).toEqual(['-2', "'@name", '-2', "'@name"]);
+    } finally { await session.dispose(); }
+  });
+
+  test('a paste engine trap never dispatches a fallback', async () => {
+    const { handle, session } = await trackedSession(undefined, plainBytes);
+    try {
+      const edit = spyOn(handle, 'editCells');
+      spyOn(handle, 'applyEdits').mockImplementation(() => { throw new WebAssembly.RuntimeError('trap'); });
+      await expect(session.submit(command(session, 1, 'applyEdits', {
+        args: [{ expectVersion: handle.version(), steps: [copy] }], fallbackInputs: copied,
+      }))).rejects.toBeInstanceOf(SessionFailure);
+      expect(edit).not.toHaveBeenCalled();
+    } finally { await session.dispose(); }
+  });
+
+  test('a refused fallback reports the same failure as editCells', async () => {
+    const session = await createTestWorkbookSession(bytes);
+    try {
+      const step = { ...copy, source: pasteArea(0, 0), target: pasteArea(0, 4) };
+      const request = { expectVersion: session.confirmedBasis.version, steps: [step] };
+      const paste = await session.submit(command(session, 1, 'applyEdits', { args: [request], fallbackInputs: [['1']] }));
+      const edit = await session.submit(command(session, 2, 'editCells', {
+        target: step.target, args: [0, [{ row: 0, col: 4, input: '1' }]],
+      }));
+      expect(paste).toMatchObject({ status: 'refused', reason: 'locked-target', committed: false });
+      expect(paste.result).toEqual(edit.result);
+    } finally { await session.dispose(); }
+  });
+
+  test('malformed paste fallbacks are refused before dispatch', async () => {
+    const { handle, session } = await trackedSession(undefined, plainBytes);
+    try {
+      const request = { expectVersion: handle.version(), steps: [copy] };
+      const edit = spyOn(handle, 'editCells'), batch = spyOn(handle, 'applyEdits');
+      let seq = 0;
+      for (const payload of [
+        ...[true, [], [['1']], [['1', 2]], [{ row: 50, col: 50, input: 'elsewhere' }]].map((fallbackInputs) =>
+          ({ args: [request], fallbackInputs })),
+        { args: [{ ...request, calculation: { nowSerial: 45_000 } }], fallbackInputs: copied },
+        ...[[{ row: 2, col: 0 }], [{ row: 3 }], 'A4'].map((fallbackKept) =>
+          ({ args: [request], fallbackInputs: copied, fallbackKept })),
+        { args: [request], fallbackKept: [{ row: 3, col: 0 }] },
+        ...[[copy, copy], [{ ...copy, expect: { sourceInputs: copied } }], [{ ...copy, op: 'fillRange' }],
+          [{ ...copy, target: pasteArea(0, 0, 1, 50000) }], [{ ...copy, target: pasteArea(1, 0, 2) }],
+          [{ ...copy, source: pasteArea(0, 16383, 16384) }]].map((steps) =>
+          ({ args: [{ ...request, steps }], fallbackInputs: copied })),
+      ]) {
+        expect(await session.submit(command(session, ++seq, 'applyEdits', payload)))
+          .toMatchObject({ status: 'refused', reason: 'invalid-command', committed: false });
+      }
+      expect(edit).not.toHaveBeenCalled();
+      expect(batch).not.toHaveBeenCalled();
+    } finally { await session.dispose(); }
+  });
+
   test('direct worker moveRange resolves both sheet ids after inserting a sheet', async () => {
     const session = await createTestWorkbookSession(plainBytes);
     try {
@@ -2132,6 +2467,26 @@ describe('workbook commands', () => {
     });
   }
 
+  test('a table header refused after a change of the formula language keeps a shared session', async () => {
+    const session = await createTestWorkbookSession(await formatPaintBytes(), undefined, { collaborative: true, clientId: 9307 });
+    const edit = (seq: number, row: number, col: number, input: string, formulaLocale?: string) =>
+      session.submit(command(session, seq, 'editCell', { args: [0, row, col, input],
+        ...formulaLocale && { formatConventions: { decimal: '.', group: ',', formulaLocale } } }));
+    const count = async () => {
+      const read = await session.call.readCells({ ranges: [a1Target('sheet:0', 'N1')] });
+      return read.ok && read.ranges[0].cells[0][0].displayText;
+    };
+    try {
+      expect(await edit(1, 0, 13, '=COUNTIF(B1,">0,5")')).toMatchObject({ status: 'applied' });
+      expect(await count()).toBe('0');
+      expect(await edit(2, 0, 14, 'Total', 'nl')).toMatchObject({ status: 'refused' });
+      expect(await count()).toBe('0');
+      expect(await edit(3, 0, 2, '1', 'nl')).toMatchObject({ status: 'applied' });
+      expect(await count()).toBe('1');
+      expect(session.failure).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+
   test('refuses deletion of an empty legacy defined name in a collaborative workbook', async () => {
     const zip = await JSZip.loadAsync(plainBytes);
     const path = 'xl/workbook.xml';
@@ -2419,6 +2774,11 @@ describe('workbook commands', () => {
           expect(await session.submit(command(session, 5 + index, 'applyEdits', { args: [workerRequest] })))
             .toMatchObject({ status: 'refused', reason: 'unsupported', result: workerPreview });
         }
+        await session.submit(command(session, 7, 'applyOps', { args: [[merge(8, 8, 9, 9)]] }));
+        expect(await session.submit(command(session, 8, 'applyEdits', { fallbackInputs: [['']], args: [{
+          expectVersion: session.confirmedBasis.version, steps: [{ op: 'copyRange', source: pasteArea(8, 8, 9, 9),
+            target: { ...pasteArea(0, 0, 1, 1), sheetId: 'sheet:1' } }],
+        }] }))).toMatchObject({ status: 'refused', committed: false });
         expect(session.editState).toMatchObject({ selectionEditable: true, formattingAvailable: true });
         expect(session.failure).toBeUndefined();
       } finally { local.dispose(); await session.dispose(); }
@@ -2879,7 +3239,181 @@ describe('workbook commands', () => {
     } finally { contexts.mockRestore(); await session.dispose(); }
   });
 
-  for (const kind of ['applyOps', 'moveChart'] as const) {
+  test('picture commands are refused in a shared workbook, which goes on', async () => {
+    const source = wasm.openWorkbook(plainBytes);
+    source.addPicture(0, 'B2', testPicture());
+    const file = source.save();
+    source.dispose();
+    const reader = wasm.openWorkbook(file);
+    const [{ id }] = reader.pictures(0);
+    reader.dispose();
+    const session = await createTestWorkbookSession(file, undefined, { collaborative: true, clientId: 9311 });
+    try {
+      const edges = { left: 0, top: 0, right: 12, bottom: 8 };
+      const before = await session.save();
+      const refused = async (seq: number, kind: WorkbookCommand['kind'], args: unknown[]) => {
+        expect(await session.submit(command(session, seq, kind, { args })))
+          .toMatchObject({ status: 'refused', reason: 'unsupported', committed: false });
+        expect(await session.save()).toEqual(before);
+        expect(session.failure).toBeUndefined();
+      };
+      await refused(1, 'addPicture', [0, 'C4', testPicture()]);
+      await refused(2, 'movePicture', [0, id, 4, 4]);
+      await refused(3, 'resizePicture', [0, id, edges]);
+      await refused(4, 'removePicture', [0, id]);
+      expect(await session.submit(command(session, 5, 'editCell', { args: [0, 0, 0, 'goes on'] }))).toMatchObject({ status: 'applied' });
+    } finally { await session.dispose(); }
+  });
+
+  test('picture commands match direct edits and undo one at a time', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    const handle = wasm.openWorkbook(plainBytes);
+    try {
+      const draft = testPicture();
+      const { pictureId: local, ...result } = handle.addPicture(0, 'B2', draft);
+      const added = await session.submit(command(session, 1, 'addPicture', { args: [0, 'B2', draft] }));
+      const { pictureId, ...worker } = added.result as typeof result & { pictureId: string };
+      expect(worker).toEqual(result);
+      expect(pictureId).not.toBe(local);
+      const edges = { left: 0, top: 0, right: 12, bottom: 8 };
+      let seq = 1;
+      const check = async (kind: WorkbookReplayMethod, args: unknown[], expected: wasm.EditResult) => {
+        const status = await session.submit(command(session, ++seq, kind, { args }));
+        expect(status.result).toEqual(expected);
+        expect(await session.save()).toEqual(handle.save());
+      };
+      await check('movePicture', [0, pictureId, 20, 10], handle.movePicture(0, local, 20, 10));
+      await check('resizePicture', [0, pictureId, edges], handle.resizePicture(0, local, edges));
+      await check('removePicture', [0, pictureId], handle.removePicture(0, local));
+      for (let i = 0; i < 4; i++) await check('undo', [], handle.undo());
+      expect(session.editState.canUndo).toBe(false);
+      await check('redo', [], handle.redo());
+    } finally { handle.dispose(); await session.dispose(); }
+  });
+
+  test('takes a picture whose bytes come from another frame', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    const bytes = runInNewContext('Uint8Array.from(bytes)', { bytes: [...testPicture().bytes] }) as Uint8Array;
+    try {
+      expect(bytes instanceof Uint8Array).toBe(false);
+      expect(await session.submit(command(session, 1, 'addPicture', { args: [0, 'B2', { ...testPicture(), bytes }] })))
+        .toMatchObject({ status: 'applied', committed: true });
+      expect(bytes).toHaveLength(testPicture().bytes.length);
+    } finally { await session.dispose(); }
+  });
+
+  test('invalid pictures and stale IDs leave the worker and workbook intact', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    const draft = testPicture();
+    const pixels = draft.bytes.slice();
+    new DataView(pixels.buffer).setUint32(16, 16_777_217);
+    try {
+      const before = await session.save();
+      const version = session.confirmedBasis.version;
+      let seq = 0;
+      const refuse = async (reason: string, payload: unknown, kind: WorkbookCommand['kind'] = 'addPicture') => {
+        expect(await session.submit(command(session, ++seq, kind, payload)))
+          .toMatchObject({ status: 'refused', reason, committed: false });
+        expect(session.confirmedBasis.version).toBe(version);
+        expect(await session.save()).toEqual(before);
+        expect(session.failure).toBeUndefined();
+      };
+      for (const pictureId of ['bad#id', '', 1, null]) {
+        await refuse('invalid-command', { args: [0, 'A1', draft], pictureId });
+      }
+      for (const size of [{ width: NaN }, { height: Infinity }]) {
+        await refuse('invalid-command', { args: [0, 'A1', { ...draft, ...size }] });
+      }
+      await refuse('invalid-command', { args: [0, 'A1', { ...draft, bytes: Uint16Array.from(draft.bytes) }] });
+      await refuse('missing-target', { args: [99, 'A1', draft] });
+      await refuse('invalid-step', { args: [0, 'XFE1', draft] });
+      await refuse('stale-target', { args: [0, 'missing', 1, 0] }, 'movePicture');
+      await refuse('invalid-command', { args: [0, 'A1', draft, { protectedSheets: 'allow' }] });
+      for (const patch of [{ width: -1 }, { altText: '\u0001' }, { bytes: Uint8Array.of(0) }, { contentType: 'image/jpeg' }]) {
+        await refuse('invalid-step', { args: [0, 'A1', { ...draft, ...patch }] });
+      }
+      for (const data of [pixels, new Uint8Array(8 * 1024 * 1024 + 1)]) {
+        await refuse('limit-exceeded', { args: [0, 'A1', { ...draft, bytes: data }] });
+      }
+      await session.submit(command(session, ++seq, 'setReadOnly', { readOnly: true }));
+      await refuse('read-only', { args: [0, 'A1', draft] });
+    } finally { await session.dispose(); }
+  });
+
+  test('a remote sheet change invalidates a numeric picture target', async () => {
+    const peer = wasm.openWorkbook(plainBytes, { collaborative: true, clientId: 850 });
+    const session = await createTestWorkbookSession(plainBytes, undefined, { collaborative: true, clientId: 851 });
+    try {
+      const insert = command(session, 2, 'addPicture', { args: [0, 'B2', testPicture()] });
+      peer.applyOps([{ type: 'addSheet', index: 2, name: 'New' }]);
+      expect(await session.submit(command(session, 1, 'applyUpdate', { update: peer.encodeStateAsUpdate() })))
+        .toMatchObject({ status: 'applied' });
+      const before = await session.save();
+      expect(await session.submit(insert)).toMatchObject({ status: 'refused', reason: 'stale-target', committed: false });
+      expect(await session.save()).toEqual(before);
+      expect(session.failure).toBeUndefined();
+    } finally { peer.dispose(); await session.dispose(); }
+  });
+
+  test('protected sheets refuse picture commands without changing the file', async () => {
+    const session = await createTestWorkbookSession(protectedBytes);
+    try {
+      const before = await session.save();
+      expect(await session.submit(command(session, 1, 'addPicture', { args: [0, 'A1', testPicture()] })))
+        .toMatchObject({ status: 'refused', reason: 'locked-target', committed: false });
+      expect(await session.save()).toEqual(before);
+      expect(session.failure).toBeUndefined();
+    } finally { await session.dispose(); }
+  });
+
+  test('raw inserts refuse bad IDs, positions and anchor kinds', async () => {
+    const session = await createTestWorkbookSession(plainBytes);
+    const from = { row: 1, col: 1, rowOff: 0, colOff: 0 };
+    const extent = { cx: 457200, cy: 457200 };
+    const add = { type: 'addPicture', sheet: 0, picture: 'pixel', contentType: 'image/png',
+      data: btoa(String.fromCharCode(...testPicture().bytes)), anchor: { kind: 'oneCell', from, extent } };
+    try {
+      const before = await session.save();
+      let seq = 0;
+      for (const [patch, reason] of [
+        [{ picture: 'bad#id' }, 'invalid-command'],
+        [{ index: 1 }, 'invalid-step'],
+        [{ anchor: { kind: 'absolute', pos: { x: 0, y: 0 }, extent } }, 'invalid-step'],
+      ] as const) {
+        expect(await session.submit(command(session, ++seq, 'applyOps', { args: [[{ ...add, ...patch }]] })))
+          .toMatchObject({ status: 'refused', reason, committed: false });
+        expect(await session.save()).toEqual(before);
+        expect(session.failure).toBeUndefined();
+      }
+    } finally { await session.dispose(); }
+  });
+
+  for (const condition of ['full workbook', 'full drawing', 'unreadable drawing']) {
+    test(`an insert into a ${condition} leaves the document and worker intact`, async () => {
+      const zip = await JSZip.loadAsync(condition === 'full workbook' ? plainBytes : bytes);
+      const path = 'xl/drawings/drawing1.xml';
+      if (condition === 'full workbook') {
+        for (let i = 0; i < 4980; i++) zip.file(`part${i}.xml`, '<part/>');
+      } else if (condition === 'full drawing') {
+        const anchor = '<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="9525" cy="9525"/><xdr:clientData/></xdr:absoluteAnchor>';
+        const drawing = await zip.file(path)!.async('string');
+        zip.file(path, drawing.replace('</xdr:wsDr>', anchor.repeat(4095) + '</xdr:wsDr>'));
+      } else {
+        zip.file(path, '<unsupported/>');
+      }
+      const session = await createTestWorkbookSession(await zip.generateAsync({ type: 'uint8array' }));
+      try {
+        const before = await session.save();
+        const reason = condition === 'unreadable drawing' ? 'unsupported' : 'limit-exceeded';
+        expect(await session.submit(command(session, 1, 'addPicture', { args: [0, 'A1', testPicture()] })))
+          .toMatchObject({ status: 'refused', reason, committed: false });
+        expect(await session.save()).toEqual(before);
+        expect(session.failure).toBeUndefined();
+      } finally { await session.dispose(); }
+    });
+  }
+
+  for (const kind of ['applyOps', 'moveChart', 'addPicture'] as const) {
     test(`native shared drawing ${kind} refusal leaves both sheets and the worker unchanged`, async () => {
       const zip = await JSZip.loadAsync(bytes);
       const columns = kind === 'moveChart' ? '<cols><col min="1" max="6" width="0" customWidth="1"/></cols>' : '';
@@ -2891,9 +3425,10 @@ describe('workbook commands', () => {
         const version = session.confirmedBasis.version;
         const intent = kind === 'applyOps'
           ? command(session, 1, 'applyOps', { args: [[{ type: 'insertRows', sheet: 0, at: 4, count: 1 }]] })
+          : kind === 'addPicture' ? command(session, 1, kind, { args: [0, 'A1', testPicture()] })
           : command(session, 1, 'moveChart', { args: [0, 'xl/drawings/drawing1.xml#0', 24, 12] });
         expect(await session.submit(intent))
-          .toMatchObject({ status: 'refused', reason: kind === 'applyOps' ? 'unsupported' : 'invalid-step', committed: false });
+          .toMatchObject({ status: 'refused', reason: kind === 'moveChart' ? 'invalid-step' : 'unsupported', committed: false });
         expect(await session.save()).toEqual(saved);
         expect(session.confirmedBasis.version).toBe(version);
         expect(await session.call.version()).toBe(version);
@@ -3400,7 +3935,27 @@ describe('workbook commands', () => {
       ['applyOps', 'cannot move sheet 0 tracks: merged range B4:D5 crosses the moved tracks', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: table Sales covers the moved tracks', 'table'],
       ['applyOps', 'table "Sales" covers cells this edit would move, and tables cannot be moved yet', 'table'],
+      ['applyOps', 'Table Sales cannot lose its header or totals row. Edit it in another application.', 'table'],
+      ['undo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
+      ['redo', 'Table Sales keeps a formula that names cells. Edit it in another application.', 'table'],
+      ['undo', 'The workbook was changed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
+      ['redo', 'The workbook was changed outside the undo history since this step, so the step cannot be undone or redone.', 'other'],
+      ['undo', 'formula at sheet 0, A3 cannot be safely rewritten', 'other'],
+      ['redo', 'formula at sheet 0, A3 cannot be safely rewritten', 'other'],
+      ['undo', 'defined name Dynamic cannot be safely rewritten', 'other'],
+      ['redo', 'defined name Dynamic cannot be safely rewritten', 'other'],
+      ['undo', 'chart reference in xl/charts/chart1.xml cannot be safely rewritten', 'chart'],
+      ['redo', 'chart reference in xl/charts/chart1.xml cannot be safely rewritten', 'chart'],
+      ['undo', 'row insertion would discard content at the sheet boundary', 'other'],
+      ['redo', 'row insertion would discard content at the sheet boundary', 'other'],
+      ['undo', 'column insertion would discard content at the sheet boundary', 'other'],
+      ['redo', 'column insertion would discard content at the sheet boundary', 'other'],
+      ['undo', 'row insertion would push a chart anchor past the sheet boundary', 'other'],
+      ['redo', 'row insertion would push a chart anchor past the sheet boundary', 'other'],
+      ['undo', 'column insertion would push a chart anchor past the sheet boundary', 'other'],
+      ['redo', 'column insertion would push a chart anchor past the sheet boundary', 'other'],
       ['applyOps', 'cannot move sheet 1 tracks: the run or its destination is outside the worksheet', 'other'],
+      ['applyOps', 'In this workbook, insert or delete rows and columns in a step of their own.', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: the source run is outside the worksheet', 'other'],
       ['applyOps', 'cannot move sheet 0 tracks: moving rows or columns is not supported yet', 'other'],
       ['fillRange', 'fill cannot safely preserve hyperlinks', 'fill'],
@@ -3412,6 +3967,7 @@ describe('workbook commands', () => {
       ['moveRange', 'range move cannot safely preserve merged cells', 'other'],
       ['moveRange', 'xl/pivotTables/pivotTable1.xml references cells this move would relocate, and it cannot be rewritten', 'pivot'],
       ['moveRange', 'xl/worksheets/sheet1.xml contains worksheet features a cell move cannot safely preserve', 'other'],
+      ['moveRange', 'Cells with pictures stay where they are.', 'other'],
     ] as const) {
       expect(structuralRefusalCause(message)).toBe(cause);
       expect(classifyRefusal(new Error(message), method)).toMatchObject({
@@ -3461,9 +4017,14 @@ describe('workbook commands', () => {
         expectVersion, steps: [{ op: 'setCellInputs', target: selected, inputs: [['=1+1']] }],
       }] }))).toMatchObject({ status: 'refused', reason: 'invalid-step', committed: false,
         result: { failure: { code: 'invalid-step', message } } });
+      expect(await session.submit(command(session, 4, 'applyOps', { args: [[
+        { type: 'deleteRows', sheet: 0, at: 0, count: 1 },
+      ]] }))).toMatchObject({ status: 'refused', reason: 'unsupported', committed: false,
+        result: { failure: { code: 'unsupported', cause: 'table',
+          message: 'Table Sales cannot lose its header or totals row. Edit it in another application.' } } });
       expect(session.confirmedBasis.version).toBe(expectVersion);
       expect(session.failure).toBeUndefined();
-      expect(await session.submit(command(session, 4, 'editCell', { args: [0, 2, 0, '8'] })))
+      expect(await session.submit(command(session, 5, 'editCell', { args: [0, 2, 0, '8'] })))
         .toMatchObject({ status: 'applied', committed: true });
     } finally { await session.dispose(); }
   });
@@ -3664,6 +4225,17 @@ describe('workbook commands', () => {
             main.patchRangeStyle(0, 'B1', { bold: true });
             payload = { args: [0, 'A1', main.captureFormat(0, 'B1')] };
             break;
+          case 'addPicture': payload = { args: [0, 'B2', testPicture()] }; break;
+          case 'movePicture':
+          case 'resizePicture':
+          case 'removePicture': {
+            const added = await send(command(session, ++seq, 'addPicture', { args: [0, 'B2', testPicture()] }));
+            const { pictureId } = added.result as { pictureId: string };
+            payload = kind === 'movePicture' ? { args: [0, pictureId, 24, 12] }
+              : kind === 'resizePicture' ? { args: [0, pictureId, { left: 0, top: 0, right: 24, bottom: 12 }] }
+              : { args: [0, pictureId] };
+            break;
+          }
           case 'moveChart': {
             const chart = main.displayList({ x: 0, y: 0, width: 800, height: 800 }).charts?.find((item) => item.movable);
             if (!chart) throw new Error('Missing synthetic movable chart');

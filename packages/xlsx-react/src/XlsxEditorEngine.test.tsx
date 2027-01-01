@@ -1,7 +1,9 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import * as xlsx from '@betteroffice/xlsx';
-import { StrictMode, useEffect, useState } from 'react';
+import { runInNewContext } from 'node:vm';
+import { renderToString } from 'react-dom/server';
+import { createRef, StrictMode, useEffect, useState } from 'react';
 import type { XlsxInThreadEditorProps } from './XlsxEditor';
 import type { XlsxAsyncEditorApi } from './worker/createAsyncEditorApi';
 import { xlsxCommandController } from './commands/createXlsxCommandStore';
@@ -21,7 +23,9 @@ let editorInstances = 0;
 const mounts = mock(() => {});
 const unmounts = mock(() => {});
 
-type MarkerProps = Pick<XlsxInThreadEditorProps, 'readOnly' | 'plugins' | 'pluginGrants' | 'onPluginError' | 'onReady'> & { backend?: 'legacy' | 'peerless' };
+type MarkerProps = Pick<XlsxInThreadEditorProps, 'readOnly' | 'plugins' | 'pluginGrants' | 'onPluginError' | 'onReady'> & {
+  backend?: 'legacy' | 'peerless'; file?: Uint8Array;
+};
 const workerEditor = mock((props: MarkerProps) => {
   const [instance] = useState(() => ++editorInstances);
   const [backend] = useState(() => props.backend ?? 'legacy');
@@ -36,7 +40,8 @@ const workerEditor = mock((props: MarkerProps) => {
   return <div data-testid="worker-editor" data-instance={instance}
     data-read-only={props.readOnly ?? false} data-plugins={props.plugins?.length ?? 0} data-backend={backend} />;
 });
-mock.module('./worker/XlsxWorkerEditor', () => ({ XlsxWorkerEditor: workerEditor, prefetchPeerlessXlsxEditor() {} }));
+const prefetchPeerlessXlsxEditor = mock(() => {});
+mock.module('./worker/XlsxWorkerEditor', () => ({ XlsxWorkerEditor: workerEditor, prefetchPeerlessXlsxEditor }));
 mock.module('./worker/LegacyXlsxWorkerEditor', () => ({ LegacyXlsxWorkerEditor: workerEditor }));
 mock.module('./viewer/XlsxSessionViewer', () => ({
   XlsxSessionViewer: (props: MarkerProps) => <div data-testid="worker-viewer"
@@ -123,6 +128,7 @@ beforeEach(() => {
   }, () => warning.mockRestore(), () => init.mockRestore(), () => context.mockRestore());
   warn.mockClear();
   workerEditor.mockClear();
+  prefetchPeerlessXlsxEditor.mockClear();
   mounts.mockClear();
   unmounts.mockClear();
   editorInstances = 0;
@@ -136,6 +142,165 @@ afterEach(async () => {
 afterAll(async () => { if (ownsDom) await GlobalRegistrator.unregister(); });
 
 describe('XlsxEditor engine dispatch', () => {
+  it('renders bytes on a server without a Blob constructor', () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'Blob');
+    try {
+      Reflect.deleteProperty(globalThis, 'Blob');
+      expect(() => renderToString(<XlsxEditor file={file} />)).not.toThrow();
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'Blob', original);
+    }
+  });
+
+  it('passes views through synchronously, wraps buffers once and treats null as omitted', () => {
+    const view = render(<XlsxEditor />);
+    const current = () => workerEditor.mock.calls[workerEditor.mock.calls.length - 1]![0].file;
+    expect(current()).toBeUndefined();
+    view.rerender(<XlsxEditor file={null} />);
+    expect(current()).toBeUndefined();
+    const foreign: Uint8Array = runInNewContext('new Uint8Array([1, 2, 3])');
+    for (const input of [foreign, Buffer.from(file), file.subarray(1)]) {
+      workerEditor.mockClear();
+      view.rerender(<XlsxEditor file={input} />);
+      expect(workerEditor).toHaveBeenCalledTimes(1);
+      expect(current()).toBe(input);
+    }
+    view.rerender(<XlsxEditor file={file.buffer} />);
+    const wrapped = current();
+    expect(wrapped?.buffer).toBe(file.buffer);
+    view.rerender(<XlsxEditor file={file.buffer} readOnly />);
+    expect(current()).toBe(wrapped);
+  });
+
+  for (const route of ['default', 'in-thread', 'legacy'] as const) {
+    it(`opens each binary input on the ${route} route`, async () => {
+      const { open } = inThreadWorkbook();
+      const foreign: ArrayBuffer = runInNewContext('(bytes) => new Uint8Array(bytes).buffer')([...file]);
+      expect(foreign).not.toBeInstanceOf(ArrayBuffer);
+      for (const input of [file, file.buffer, foreign, new Blob([file]), new File([file], 'book.xlsx')]) {
+        const ready = mock(() => {});
+        const view = render(route === 'legacy' ? <XlsxEditor legacySyncApi file={input} onReady={ready} />
+          : <XlsxEditor file={input} experimentalWorkerOpen={route === 'in-thread' ? false : undefined} onReady={ready} />);
+        await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), MOUNTED);
+        const received = route === 'default' ? workerEditor.mock.calls[0]![0].file : open.mock.calls[0]![0];
+        expect(received).toBeInstanceOf(Uint8Array);
+        expect(received).toEqual(file);
+        if (input === file) expect(received).toBe(input);
+        view.unmount();
+        workerEditor.mockClear();
+        open.mockClear();
+      }
+    }, 30_000);
+  }
+
+  it('reads one File once and opens it once under StrictMode', async () => {
+    const { open } = inThreadWorkbook();
+    const input = new File([file], 'book.xlsx');
+    const read = spyOn(input, 'arrayBuffer');
+    restorers.push(() => read.mockRestore());
+    const ready = mock(() => {});
+    const ui = (readOnly: boolean) => <StrictMode><XlsxEditor file={input} readOnly={readOnly}
+      experimentalWorkerOpen={false} onReady={ready} /></StrictMode>;
+    const view = render(ui(false));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1), MOUNTED);
+    view.rerender(ui(true));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(prefetchPeerlessXlsxEditor).not.toHaveBeenCalled();
+  });
+
+  function pendingBlob() {
+    let resolve!: (buffer: ArrayBuffer) => void;
+    let reject!: (error: Error) => void;
+    const pending = new Promise<ArrayBuffer>((done, fail) => { resolve = done; reject = fail; });
+    const arrayBuffer = mock(() => pending);
+    return { file: { arrayBuffer } as unknown as Blob, arrayBuffer, resolve, reject };
+  }
+
+  it('retires the old editor immediately and ignores a late Blob after replacement', async () => {
+    const cleanupReady = mock(() => {});
+    const ready = mock(() => cleanupReady);
+    const onError = mock(() => {});
+    const first = pendingBlob();
+    const next = pendingBlob();
+    const ui = (input: Uint8Array | Blob) => <XlsxEditor file={input} loadingIndicator="Reading" onReady={ready} onError={onError} />;
+    const view = render(ui(file));
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+    view.rerender(ui(first.file));
+    expect(view.container.textContent).toBe('Reading');
+    expect(cleanupReady).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(first.arrayBuffer).toHaveBeenCalledTimes(1));
+    view.rerender(ui(next.file));
+    expect(view.container.textContent).toBe('Reading');
+    expect(ready).toHaveBeenCalledTimes(1);
+    await act(async () => { next.resolve(file.buffer); });
+    await waitFor(() => expect(ready).toHaveBeenCalledTimes(2));
+    await act(async () => { first.resolve(Uint8Array.of(9).buffer); });
+    expect(workerEditor.mock.calls[workerEditor.mock.calls.length - 1]![0].file).toEqual(file);
+    expect(ready).toHaveBeenCalledTimes(2);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('prefetches during a read and ignores rejected reads after replacement and unmount', async () => {
+    const first = pendingBlob();
+    const next = pendingBlob();
+    const onError = mock(() => {});
+    const view = render(<XlsxEditor file={first.file} onError={onError} />);
+    expect(view.container.textContent).toBe('');
+    await waitFor(() => expect(first.arrayBuffer).toHaveBeenCalledTimes(1));
+    expect(prefetchPeerlessXlsxEditor).toHaveBeenCalled();
+    view.rerender(<XlsxEditor file={next.file} onError={onError} />);
+    await waitFor(() => expect(next.arrayBuffer).toHaveBeenCalledTimes(1));
+    await act(async () => { first.reject(new Error('stale')); });
+    view.unmount();
+    await act(async () => { next.reject(new Error('unmounted')); });
+    expect(onError).not.toHaveBeenCalled();
+    expect(workerEditor).not.toHaveBeenCalled();
+  });
+
+  it('reports only the current read error to the latest handler and retries after null', async () => {
+    const input = pendingBlob();
+    const failure = new DOMException('Cannot read', 'NotReadableError');
+    const stale = mock(() => {});
+    const current = mock((_error: Error) => { throw new Error('host'); });
+    const ready = mock(() => {});
+    const ui = (onError: (error: Error) => void) => <StrictMode>
+      <XlsxEditor file={input.file} onError={onError} onReady={ready} />
+    </StrictMode>;
+    const view = render(ui(stale));
+    await waitFor(() => expect(input.arrayBuffer).toHaveBeenCalledTimes(1));
+    view.rerender(ui(current));
+    await act(async () => { input.reject(failure); });
+    expect(view.getByRole('alert').dataset.failure).toBe('open');
+    view.rerender(ui(current));
+    expect(input.arrayBuffer).toHaveBeenCalledTimes(1);
+    expect(stale).not.toHaveBeenCalled();
+    expect(current.mock.calls).toEqual([[failure]]);
+    expect(current.mock.calls[0]![0]).toBe(failure);
+    expect(ready).not.toHaveBeenCalled();
+    view.rerender(<StrictMode><XlsxEditor file={null} /></StrictMode>);
+    expect(view.queryByRole('alert')).toBeNull();
+    input.arrayBuffer.mockResolvedValue(file.buffer);
+    view.rerender(ui(current));
+    await waitFor(() => expect(workerEditor.mock.calls.some(([props]) => props.file?.[0] === file[0])).toBe(true));
+    expect(input.arrayBuffer).toHaveBeenCalledTimes(2);
+    expect(current).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers from a thrown read when given a different Blob', async () => {
+    const failure = new Error('unreadable');
+    const input = { arrayBuffer() { throw failure; } } as unknown as Blob;
+    const onError = mock((_error: Error) => {});
+    const view = render(<XlsxEditor file={input} onError={onError} />);
+    await waitFor(() => expect(view.getByRole('alert').dataset.failure).toBe('open'));
+    await waitFor(() => expect(onError.mock.calls).toEqual([[failure]]));
+    view.rerender(<XlsxEditor file={new Blob([file])} onError={onError} />);
+    await waitFor(() => expect(workerEditor).toHaveBeenCalled());
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
   it('mounts the default worker-only editor without a main-thread engine', () => {
     const host = inThreadWorkbook();
     const view = render(<XlsxEditor file={file} />);
@@ -453,6 +618,30 @@ describe('XlsxEditor engine dispatch', () => {
     expect(view.queryByText('Opening workbook')).toBeNull();
     expect(load).toHaveBeenCalledTimes(1);
     expect(host.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes the fallback API to a ref alone and exchanges it without reopening', async () => {
+    const host = inThreadWorkbook();
+    const ref = createRef<XlsxAsyncEditorApi>();
+    const props = { file, experimentalWorkerOpen: false as const };
+    const view = render(<XlsxEditor {...props} ref={ref} />);
+    expect(ref.current).toBeNull();
+    await waitFor(() => expect(ref.current?.hydrated).toBe(true), MOUNTED);
+    const api = ref.current!;
+    const callback = mock((_api: XlsxAsyncEditorApi | null) => {});
+    view.rerender(<XlsxEditor {...props} ref={callback} />);
+    expect(ref.current).toBeNull();
+    expect(callback.mock.calls[0]![0]).toBe(api);
+    expect(host.open).toHaveBeenCalledTimes(1);
+    await api.flushPendingInput();
+    expect(await api.readPositionAtPoint(-1, -1)).toBeNull();
+    const reason = () => api.commands.getState('bold').disabledReason?.code;
+    expect(reason()).not.toBe('cell-selection-required');
+    await act(async () => { await api.clearSelection(); });
+    expect(reason()).toBe('cell-selection-required');
+    view.unmount();
+    expect(callback).toHaveBeenLastCalledWith(null);
+    await expect(api.clearSelection()).rejects.toMatchObject({ code: 'document-replaced' });
   });
 
   it('retains the worker-only session when readOnly and plugins change', () => {

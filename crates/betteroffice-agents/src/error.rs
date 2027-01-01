@@ -22,6 +22,27 @@ impl DocumentToolError {
         }
     }
 
+    /// The refusal of a step, for a request that holds the steps as `edits`.
+    pub(crate) fn placed(self) -> Self {
+        let step = self
+            .details
+            .as_ref()
+            .and_then(|details| details.get("stepIndex"));
+        match step.and_then(Value::as_u64) {
+            Some(step) => self.at(format!("/edits/{step}")),
+            None => self,
+        }
+    }
+
+    /// The refusal of the field at `pointer`, a JSON Pointer into the request.
+    pub(crate) fn at(mut self, pointer: String) -> Self {
+        let details = self.details.get_or_insert_with(|| json!({}));
+        if let Some(details) = details.as_object_mut() {
+            details.insert("pointer".to_owned(), json!(pointer));
+        }
+        self
+    }
+
     pub(crate) fn engine(error: impl fmt::Display) -> Self {
         Self::new("ENGINE_ERROR", error.to_string())
     }
@@ -147,6 +168,17 @@ impl From<docx_edit::EditRefusal> for DocumentToolError {
         Self {
             details: Some(json!(failure)),
             ..Self::new(code, failure.message)
+        }
+    }
+}
+
+impl From<betteroffice_pptx::EditRefusal> for DocumentToolError {
+    fn from(refusal: betteroffice_pptx::EditRefusal) -> Self {
+        let failure = refusal.failure;
+        let code = json!(failure.code);
+        Self {
+            details: Some(json!(failure)),
+            ..Self::new(code.as_str().unwrap_or("ENGINE_ERROR"), failure.message)
         }
     }
 }

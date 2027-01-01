@@ -6,30 +6,6 @@ Entries are appended as new third-party material is incorporated.
 
 ---
 
-## eigenpal docx editor
-
-The API design and portions of the TypeScript packages in this repository
-derive from the eigenpal docx editor (upstream repository:
-https://github.com/eigenpal/docx-editor, mirrored at
-https://github.com/sorenlouv/docx-editor), published on npm as the following
-packages (last release: 1.9.0):
-
-- `@eigenpal/docx-editor-core`
-- `@eigenpal/docx-editor-react`
-- `@eigenpal/docx-editor-vue`
-- `@eigenpal/docx-editor-i18n`
-- `@eigenpal/docx-editor-agents`
-- `@eigenpal/nuxt-docx-editor`
-
-License: Apache License, Version 2.0 (per the `license` field of the published
-package metadata and the `LICENSE` file shipped in the packages).
-Copyright 2026 EigenPal Inc.
-
-The license terms are identical to this repository's root `LICENSE`; that
-file serves as the copy of the license for this derivation.
-
----
-
 ## Carlito (metric-compatible with Calibri)
 
 `crates/xlsx-raster/assets/Carlito-Regular.ttf` is vendored unmodified from
@@ -192,6 +168,19 @@ License: MIT. The unmodified upstream licences are included under
 `packages/fonts/LICENSES/MIT-ruzstd.txt` and
 `packages/fonts/LICENSES/MIT-twox-hash.txt`, and in the docx, pptx, xlsx and vsdx
 packages, for decoder redistribution.
+
+---
+
+## Hyperfly
+
+The `docx_query` wasm engine of `@betteroffice/docx` links `hyperfly-core` and
+`hyperfly-derive`, and the package bundles the pooled reader and writer of the
+npm package `hyperfly`, https://github.com/eliahilse/hyperfly.
+
+Copyright 2025-2026 Elia Hilse
+
+License: Apache-2.0. The upstream notice and licence are included under
+`packages/docx/LICENSES/Apache-2.0-Hyperfly.txt`.
 
 ---
 

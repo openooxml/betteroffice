@@ -101,12 +101,12 @@ fn rule_ranges(sqref: &str) -> Option<Vec<CellRange>> {
 }
 
 /// The cells `destination` fills, each as the source cell whose tile it repeats.
-fn tiled_source(source: CellRange, row: u32, col: u32) -> CellRef {
+pub(crate) fn tiled_source(source: CellRange, row_offset: u32, col_offset: u32) -> CellRef {
     let rows = source.end.row - source.start.row + 1;
     let cols = source.end.col - source.start.col + 1;
     CellRef::new(
-        source.start.row + (row - source.start.row) % rows,
-        source.start.col + (col - source.start.col) % cols,
+        source.start.row + row_offset % rows,
+        source.start.col + col_offset % cols,
     )
 }
 
@@ -186,6 +186,14 @@ pub(crate) fn fill_range_ops(
         }
     }
 
+    if target
+        .data_validation_edits
+        .iter()
+        .any(|edit| !edit.only_holds() && covers_partially(&[edit.range], destination))
+    {
+        return Err(FillError::Preserve("data validations"));
+    }
+
     let mut defaults = ColumnDefaults::new(target);
     let mut ops = Vec::new();
     for row in destination.start.row..=destination.end.row {
@@ -194,7 +202,7 @@ pub(crate) fn fill_range_ops(
             if source.contains(at) {
                 continue;
             }
-            let origin = tiled_source(source, row, col);
+            let origin = tiled_source(source, row - source.start.row, col - source.start.col);
             let mut state = match target.cell(origin) {
                 Some(cell) => CellState::from(cell),
                 None => CellState {

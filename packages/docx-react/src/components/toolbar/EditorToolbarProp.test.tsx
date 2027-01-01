@@ -218,6 +218,13 @@ describe.each(editorEngines)('DocxEditor toolbar prop (%s engine)', (_engine, ex
     });
   };
 
+  budgeted('the default toolbar starts with the paste button', async () => {
+    const { view } = await mount({});
+    const groups = within(within(view.container).getByRole('toolbar')).getAllByRole('group');
+    expect(groups[0]!.getAttribute('aria-label')).toBe('Clipboard');
+    expect(within(groups[0]!).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Paste', 'Paste options']);
+  });
+
   budgeted('replaces the default chrome and drives the editor through its commands', async () => {
     const { ref, view } = await mount({ toolbar: COMPACT });
     const body = within(view.container);
@@ -486,6 +493,7 @@ describe.each(editorEngines)('DocxEditor toolbar prop (%s engine)', (_engine, ex
 const mount = (props: Partial<DocxEditorBaseProps> = {}) => mountEditor(props, false);
 
 describe('in-thread toolbar paste', () => {
+  const pasteFailed = 'The paste could not be completed. Nothing was changed.';
   const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   afterEach(() => {
     if (original) Object.defineProperty(navigator, 'clipboard', original);
@@ -519,10 +527,12 @@ describe('in-thread toolbar paste', () => {
     }]);
     const readText = mock(async () => 'Second read');
     const { view, text } = await mountPaste({ read, readText });
+    const before = toast.getHistory().length;
     fireEvent.click(view.getByRole('button', { name: 'Paste' }));
     expect(read).toHaveBeenCalledWith({ unsanitized: ['text/html'] });
     await waitFor(() => expect(text()).toContain('Rich sample'));
     expect(read.mock.calls.length + readText.mock.calls.length).toBe(1);
+    expect(toast.getHistory()).toHaveLength(before);
   });
 
   budgeted('Paste falls back to text without a message when the browser rejects the HTML read as unsupported', async () => {
@@ -554,6 +564,7 @@ describe('in-thread toolbar paste', () => {
     const readText = mock(() => pending.promise);
     const { view, text, session, choosePaste } = await mountPaste({ readText });
     const before = text();
+    const notices = toast.getHistory().length;
     const version = session.version();
     const selection = session.selection();
     choosePaste();
@@ -567,26 +578,33 @@ describe('in-thread toolbar paste', () => {
     await act(async () => pending.resolve('Stale paste'));
     await waitFor(() => expect(document.activeElement === view.getByLabelText('Document input')).toBe(true));
     expect(text()).toBe(before);
+    expect(toast.getHistory().slice(notices)).toEqual([expect.objectContaining({ title: pasteFailed })]);
   });
 
   budgeted('Paste treats foreign bold HTML like the in-thread paste command', async () => {
-    const { choosePaste, ref } = await mountPaste({
+    const clipboard = {
       read: async () => [{
         types: ['text/html', 'text/plain'],
         getType: async (type: string) => new Blob([type === 'text/html' ? '<p><b>x</b></p>' : 'x']),
       }],
       readText: async () => 'x',
-    });
-    const paste = spyOn(ref.current!.getEditorRef()!, 'pasteContent').mockImplementation(() => {});
-    try {
-      await act(async () => { await ref.current!.commands.execute('paste', null); });
-      expect(paste.mock.calls[0]).toEqual(['x', null]);
-      choosePaste();
-      await waitFor(() => expect(paste).toHaveBeenCalledTimes(2));
-      expect(paste.mock.calls[1]).toEqual(paste.mock.calls[0]);
-    } finally {
-      paste.mockRestore();
-    }
+    };
+    const pasted = async (via: 'command' | 'button') => {
+      const { choosePaste, ref, session, view } = await mountPaste(clipboard);
+      const { paraId } = session.selection()!.anchor;
+      const text = () => session.paragraphs('body').find(p => p.paraId === paraId)!.text;
+      const expected = 'x' + text().slice(3);
+      if (via === 'command') await act(async () => { await ref.current!.commands.execute('paste', null); });
+      else choosePaste();
+      await waitFor(() => expect(text()).toBe(expected));
+      const { bold } = session.selectionContext({ story: 'body', start: { paraId, offset: 0 }, end: { paraId, offset: 1 } });
+      const result = { text: text(), bold };
+      view.unmount();
+      return result;
+    };
+    const command = await pasted('command');
+    expect(command.bold).toBe(false);
+    expect(await pasted('button')).toEqual(command);
   });
 
   budgeted('Paste leaves focus outside the toolbar when it moves during the read', async () => {
@@ -652,8 +670,10 @@ describe('in-thread toolbar paste', () => {
     const readText = mock(async () => { throw new DOMException('Denied', 'NotAllowedError'); });
     const { view, text } = await mountPaste({ readText }, de);
     const before = text();
+    const notices = toast.getHistory().length;
     fireEvent.click(view.getByRole('button', { name: 'Einfügen' }));
     await waitFor(() => expect(view.queryByText('Der Lesezugriff auf die Zwischenablage wurde verweigert.')).not.toBeNull());
+    expect(toast.getHistory()).toHaveLength(notices + 1);
     expect(readText).toHaveBeenCalledTimes(1);
     expect(text()).toBe(before);
   });

@@ -149,7 +149,7 @@ test('CJK import failures reject without Latin fallback and retry after recovery
     const bytes = await loadBundledFontBytes(face);
     expect(bytes.byteLength).toBe(face.byteLength);
     expect(createHash('sha256').update(new Uint8Array(bytes)).digest('hex')).toBe(entry.sha256);
-    expect(fetchCjk).toHaveBeenCalledWith(url, undefined);
+    expect(fetchCjk).toHaveBeenCalledWith(url, { signal: expect.any(AbortSignal) });
   } finally {
     globalThis.fetch = realFetch;
   }

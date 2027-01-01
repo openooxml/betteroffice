@@ -340,6 +340,8 @@
       "widthType": "Typ szerokości",
       "widthLabel": "Szerokość",
       "alignmentLabel": "Wyrównanie",
+      "cellMargins": "Marginesy komórki",
+      "cellMarginRange": "Podaj marginesy komórki od 0 do {max} twips.",
       "widthTypes": {
         "auto": "Automatyczna",
         "fixed": "Stała (twips)",
@@ -353,7 +355,39 @@
         "left": "Do lewej",
         "center": "Do środka",
         "right": "Do prawej"
-      }
+      },
+      "indentFromLeft": "Wcięcie z lewej",
+      "indentRange": "Podaj wcięcie od {min} do {max} twips.",
+      "altText": {
+        "title": "Tytuł",
+        "description": "Opis"
+      },
+      "rowHeight": "Wysokość wiersza",
+      "heightRules": {
+        "atLeast": "Co najmniej",
+        "exact": "Dokładnie"
+      },
+      "allowRowBreak": "Zezwalaj na dzielenie wiersza między strony",
+      "columnWidth": "Szerokość kolumny"
+    },
+    "tableSort": {
+      "title": "Sortowanie tabeli",
+      "sortBy": "Sortuj według",
+      "thenBy": "Następnie według",
+      "none": "(brak)",
+      "column": "Kolumna {number}",
+      "type": "Typ",
+      "types": {
+        "automatic": "Automatycznie",
+        "text": "Tekst",
+        "number": "Liczba",
+        "date": "Data"
+      },
+      "order": "Kolejność",
+      "ascending": "Rosnąco",
+      "descending": "Malejąco",
+      "headerRow": "Pierwszy wiersz to nagłówek",
+      "selectedRows": "Tylko zaznaczone wiersze"
     },
     "footnoteProperties": {
       "title": "Właściwości przypisów dolnych i końcowych",
@@ -571,7 +605,8 @@
     "addComment": "Dodaj komentarz",
     "resizeImage": "Zmień rozmiar obrazu",
     "moveImage": "Przenieś obraz",
-    "columnWidth": "Szerokość kolumny"
+    "columnWidth": "Szerokość kolumny",
+    "updatePageNumbers": "Aktualizuj numery stron"
   },
   "documentOutline": {
     "ariaLabel": "Konspekt dokumentu",
@@ -598,10 +633,12 @@
     "failedToLoad": "Nie udało się załadować dokumentu",
     "failedToLoadDescription": "Plik może być uszkodzony albo zawiera elementy, których ten edytor jeszcze nie potrafi odczytać.",
     "recoveryFailedDescription": "Edytor przestał działać i nie udało się przywrócić ostatnich zmian. Sam plik nie jest uszkodzony.",
+    "changesNotRestored": "Edytor został uruchomiony ponownie. Nie udało się przywrócić niektórych ostatnich zmian.",
     "failedToLoadDamaged": "Plik jest uszkodzony lub nie jest kompletnym dokumentem Word.",
     "failedToLoadUnsupported": "Ten dokument zawiera element, którego ten edytor nie potrafi jeszcze odczytać.",
     "editorUnavailable": "Nie udało się załadować edytora",
     "editorUnavailableDescription": "Sprawdź połączenie, a następnie odśwież stronę.",
+    "browserTooOld": "Ta przeglądarka jest zbyt stara dla edytora.",
     "reloadPage": "Odśwież stronę",
     "unableToParse": "Nie można przetworzyć dokumentu",
     "somethingWentWrong": "Coś poszło nie tak",
@@ -633,9 +670,16 @@
     "deleteRow": "Usuń wiersz",
     "deleteColumn": "Usuń kolumnę",
     "deleteTable": "Usuń tabelę",
+    "selectRow": "Zaznacz wiersz",
+    "selectColumn": "Zaznacz kolumnę",
     "selectTable": "Zaznacz całą tabelę",
     "mergeCells": "Scal komórki",
     "splitCell": "Podziel komórki",
+    "sort": {
+      "ascending": "Sortuj rosnąco",
+      "descending": "Sortuj malejąco",
+      "more": "Sortuj..."
+    },
     "editingTools": "Narzędzia edycji tabeli",
     "label": "Tabela:",
     "cellFillColor": "Kolor wypełnienia komórki",
@@ -653,6 +697,8 @@
       "bottom": "Obramowanie dolne",
       "left": "Obramowanie lewe",
       "right": "Obramowanie prawe",
+      "diagonalDown": "Obramowanie ukośne w dół",
+      "diagonalUp": "Obramowanie ukośne w górę",
       "styleAriaLabel": "Styl obramowania",
       "tooltip": "Obramowania"
     },
@@ -684,6 +730,7 @@
     "toggleNoWrap": "Przełącz zawijanie tekstu",
     "height": "Wysokość",
     "toggleHeaderRow": "Przełącz wiersz nagłówka",
+    "distributeRows": "Rozłóż wiersze równomiernie",
     "distributeColumns": "Rozłóż kolumny równomiernie",
     "autoFit": "Autodopasowanie do zawartości",
     "tableProperties": "Właściwości tabeli...",
@@ -728,6 +775,12 @@
     "resolvedComment": "Rozwiązany komentarz",
     "comment": "Komentarz"
   },
+  "connection": {
+    "ended": "Utracono połączenie.",
+    "notShared": "Inni nie zobaczą tego, co teraz wpiszesz.",
+    "saveCopy": "Najpierw zapisz kopię.",
+    "connectAgain": "Połącz ponownie"
+  },
   "editor": {
     "toggleCommentsSidebar": "Przełącz panel komentarzy",
     "showDocumentOutline": "Pokaż konspekt dokumentu",
@@ -741,9 +794,11 @@
     "linkRemoved": "Usunięto łącze",
     "linkCopied": "Skopiowano łącze do schowka",
     "pasteFailed": "Nie udało się ukończyć wklejania. Nic nie zostało zmienione.",
+    "tableChangeFailed": "Nie udało się ukończyć zmiany tabeli. Nic nie zostało zmienione.",
     "cutRefused": "Zaznaczenie zawiera obiekty, których nie można wyciąć. Nic nie zostało zmienione.",
-    "failedToSave": "Nie udało się zapisać dokumentu",
+    "failedToSave": "Nie udało się zapisać dokumentu. Zmiany nadal tu są.",
     "documentInput": "Dane wejściowe dokumentu",
+    "leaveDocument": "Aby przenieść fokus poza dokument, naciśnij i zwolnij klawisz Esc, a następnie naciśnij Tab, lub jednocześnie Shift i Tab, aby wrócić.",
     "documentPreview": "Podgląd dokumentu",
     "closeNote": "Zamknij przypis",
     "recoverableText": "Tekst dokumentu do odzyskania",
@@ -829,6 +884,8 @@
     "removeRepeatingItem": "Usuń element"
   },
   "commands": {
+    "insertFootnote": "Wstaw przypis dolny",
+    "deleteFootnote": "Usuń przypis dolny",
     "paragraphStyle": "Styl akapitu",
     "fontFamily": "Czcionka",
     "imageWrap": "Zawijanie tekstu",
@@ -862,6 +919,14 @@
       "cannotSplitCell": "Tej komórki nie można podzielić.",
       "lastRow": "Tabela musi mieć co najmniej jeden wiersz.",
       "lastColumn": "Tabela musi mieć co najmniej jedną kolumnę.",
+      "mergedCells": "Tabela ma scalone komórki. Najpierw je podziel.",
+      "pendingRevisions": "Tabela ma śledzone zmiany. Najpierw je zaakceptuj lub odrzuć.",
+      "tooFewRows": "Do sortowania potrzebne są co najmniej dwa wiersze poza nagłówkiem.",
+      "rangeAcrossRows": "Zakładka, komentarz, pole lub uprawnienie do edycji obejmuje kilka wierszy.",
+      "notANumber": "Niektórych wartości nie można odczytać jako liczb.",
+      "ambiguousNumber": "Niektóre liczby, na przykład 1,250, mogą oznaczać tysiące albo ułamki. Zapisz tysiące bez separatora.",
+      "notADate": "Niektórych wartości nie można odczytać jako dat.",
+      "mixedUnits": "Wartości mają różne jednostki lub waluty.",
       "revisionRequired": "Umieść kursor w śledzonej zmianie.",
       "revisionNotFound": "Ta śledzona zmiana już nie istnieje.",
       "noRevisions": "Dokument nie ma śledzonych zmian.",

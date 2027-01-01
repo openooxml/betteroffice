@@ -12,6 +12,28 @@ pub(crate) fn segments_json_string(segments: &[StorySegment]) -> Result<String, 
     serde_json::to_string(&SegmentsJson(segments))
 }
 
+pub(crate) fn position_units_json(
+    mut units: Vec<Vec<StorySegment>>,
+) -> Result<String, serde_json::Error> {
+    for segment in units.iter_mut().flatten() {
+        let SegmentContent::OtherEmbed { kind, payload } = &mut segment.content else {
+            continue;
+        };
+        if kind != "image" {
+            payload.clear();
+            continue;
+        }
+        payload.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "wrapType" | "wrap" | "displayMode" | "position" | "transform" | "noChangeAspect"
+            )
+        });
+    }
+    let rows: Vec<_> = units.iter().map(|unit| SegmentsJson(unit)).collect();
+    serde_json::to_string(&rows)
+}
+
 struct SegmentsJson<'a>(&'a [StorySegment]);
 struct SegmentJson<'a>(&'a StorySegment);
 struct AttrsJson<'a>(&'a BTreeMap<String, Any>);
@@ -153,6 +175,40 @@ mod tests {
             attributes: values.clone(),
         })
         .collect()
+    }
+
+    #[test]
+    fn position_units_keep_only_what_places_an_embed() {
+        let payload = BTreeMap::from([
+            ("src".to_owned(), Any::from("data:image/png;base64,AAAA")),
+            ("wrapType".to_owned(), Any::from("behind")),
+            (
+                "position".to_owned(),
+                any_map(&[("behindDoc", Any::Bool(true))]),
+            ),
+            ("cropLeft".to_owned(), Any::Number(12.0)),
+        ]);
+        let embed = |kind: &str| StorySegment {
+            content: SegmentContent::OtherEmbed {
+                kind: kind.to_owned(),
+                payload: payload.clone(),
+            },
+            attributes: BTreeMap::from([("ins".to_owned(), Any::from("a"))]),
+        };
+        let text = StorySegment {
+            content: SegmentContent::Text("beside".into()),
+            attributes: BTreeMap::new(),
+        };
+        let json = position_units_json(vec![vec![embed("image"), text, embed("shape")], vec![]]);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json.unwrap()).unwrap(),
+            serde_json::json!([[
+                {"kind": "embed", "embedKind": "image", "attributes": {"ins": "a"},
+                 "payload": {"wrapType": "behind", "position": {"behindDoc": true}}},
+                {"kind": "text", "text": "beside", "attributes": {}},
+                {"kind": "embed", "embedKind": "shape", "attributes": {"ins": "a"}, "payload": {}},
+            ], []])
+        );
     }
 
     #[test]

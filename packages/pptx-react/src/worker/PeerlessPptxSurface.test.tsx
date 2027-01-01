@@ -4,11 +4,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spy
 import { budgetedTest, budgetedWaitFor } from '../../../../shared/office-session/testing/loadBudget';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { StrictMode } from 'react';
+import { StrictMode, Suspense, use } from 'react';
 import * as pptx from '@betteroffice/pptx';
 import * as pptxWorker from '@betteroffice/pptx/worker';
 import * as browserImage from '../../../pptx/src/render/browserImage';
 import { createSessionHost } from '../../../../shared/office-session/host';
+import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { isClientMessage, isHostMessage } from '../../../../shared/office-session/protocol';
 import { createInProcessPair } from '../../../../shared/office-session/testing/inProcessTransport';
 import type { SessionTransport } from '../../../../shared/office-session/transport';
@@ -17,6 +18,7 @@ import { registerPresentationCommandHandlers } from '../../../pptx/src/session/c
 import { initWasm } from '../../../pptx/src/wasm/loader';
 import { SessionFailure } from '../../../../shared/office-session/types';
 import type { DeckSnapshot, PptxReadRequest, SlideDisplayList, TextBoxPrimitive } from '@betteroffice/pptx';
+import { en, type LocaleStrings } from '@betteroffice/pptx-i18n';
 import type {
   PptxWorkerSession, PresentationCommandAck, PresentationCommandClient, PresentationCommandFrame,
   PresentationCommandIntent, PresentationCommandOpenResult, PresentationCommandReadResult,
@@ -717,7 +719,7 @@ test('p2_refused_api_proposal_rejects_to_caller_without_onError', async () => {
     await expect(access.propose('Writer', null, [edit])).rejects.toMatchObject({ code: 'invalid-arguments' });
   });
   expect(errors).not.toHaveBeenCalled();
-  expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+  expect(view.getByRole('application').getAttribute('aria-description')).toBeNull();
   expect(view.queryByRole('alert')).toBe(null);
   await act(async () => { await access.setSlideNotes('slide', 'notes'); });
   expect(value.client.outcomes.get(value.client.sent.length)).toMatchObject({ status: 'applied' });
@@ -727,12 +729,104 @@ test('p2_refused_api_proposal_rejects_to_caller_without_onError', async () => {
   expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed', cause: failure });
 });
 
+test('a throwing onReady leaves the presentation available for saving', async () => {
+  session();
+  const failure = new Error('Host ready failed');
+  const errors = mock((_error: Error, _info?: { recoverable: boolean }) => { throw new Error('Host report failed'); });
+  const ready = mock((_api: PptxAsyncEditorApi) => { throw failure; });
+  const log = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    render(<PptxEditor fonts={[]} file={file} onReady={ready} onError={errors} />);
+    await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+    expect(errors.mock.calls[0]).toHaveLength(2);
+    expect(errors.mock.calls[0]).toEqual([failure, { recoverable: true }]);
+    await expect(ready.mock.calls[0][0].save()).resolves.toBeInstanceOf(Uint8Array);
+  } finally { log.mockRestore(); }
+});
+
+test('a running save goes to the last committed onSave, not to that of a dropped render', async () => {
+  const value = session();
+  const bytes = Promise.withResolvers<Uint8Array>();
+  value.client.save.mockImplementation(() => bytes.promise);
+  const kept = mock((_bytes: Uint8Array) => {});
+  const dropped = mock((_bytes: Uint8Array) => {});
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const never = new Promise<never>(() => {});
+  function Loading() { use(never); return null; }
+  const page = (onSave: typeof kept, loading = false) => <Suspense fallback={null}>
+    <PptxEditor fonts={[]} file={file} onReady={ready} onSave={onSave} />{loading && <Loading />}
+  </Suspense>;
+  const view = render(page(kept));
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const saving = ready.mock.calls[0][0].commands.execute('save', null);
+  await waitFor(() => expect(value.client.save).toHaveBeenCalledTimes(1));
+  await act(async () => { view.rerender(page(dropped, true)); });
+  await act(async () => { bytes.resolve(Uint8Array.of(7)); await saving; });
+  expect(kept.mock.calls).toEqual([[Uint8Array.of(7)]]);
+  expect(dropped).not.toHaveBeenCalled();
+});
+
+test('a failed save command says that the changes are still there, unless the session has ended', async () => {
+  const value = session();
+  const errors = mock((_error: Error, _info?: { recoverable: boolean }) => {});
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const view = render(<PptxEditor fonts={[]} file={file} onError={errors} onReady={ready}
+    onSave={() => { throw new Error('raw text'); }} />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const { commands } = ready.mock.calls[0][0];
+  const save = () => act(async () => { expect(await commands.execute('save', null)).toMatchObject({ ok: false }); });
+  await save();
+  expect(view.getByTestId('pptx-save-failed').textContent)
+    .toBe('The presentation could not be saved. Your changes are still here.');
+  expect(errors).toHaveBeenCalledTimes(1);
+  expect(errors.mock.calls[0]).toHaveLength(2);
+  expect(errors.mock.calls[0]).toEqual([expect.any(Error), { recoverable: true }]);
+  await act(async () => { value.crash(); });
+  expect(view.queryByTestId('pptx-save-failed')).toBe(null);
+  await save();
+  expect(view.queryByTestId('pptx-save-failed')).toBe(null);
+});
+
+test('a failed save is said in English with a complete translation of the host that lacks the text', async () => {
+  session();
+  const complete: LocaleStrings = { ...en, editor: { ...en.editor, appLabel: 'Own editor' } };
+  Reflect.deleteProperty(complete.editor, 'failedToSave');
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const view = render(<PptxEditor fonts={[]} file={file} i18n={complete} onReady={ready}
+    onSave={() => { throw new Error('raw text'); }} />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  view.getByRole('application', { name: 'Own editor' });
+  await act(async () => { await ready.mock.calls[0][0].commands.execute('save', null); });
+  expect(view.getByTestId('pptx-save-failed').textContent)
+    .toBe('The presentation could not be saved. Your changes are still here.');
+});
+
+test('the notice of a failed save goes when a save asked for before it works', async () => {
+  session();
+  const ready = mock((_api: PptxAsyncEditorApi) => {});
+  const answers: ((value: boolean) => void)[] = [];
+  let saves = 0;
+  const view = render(<PptxEditor fonts={[]} file={file} onReady={ready}
+    onSaveRequest={() => new Promise<boolean>((resolve) => { answers.push(resolve); })}
+    onSave={() => { if (++saves === 1) throw new Error('raw text'); }} />);
+  await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
+  const { commands } = ready.mock.calls[0][0];
+  await act(async () => { void commands.execute('save', null); void commands.execute('save', null); });
+  await waitFor(() => expect(answers).toHaveLength(2));
+  await act(async () => { answers[0]!(true); });
+  await waitFor(() => expect(view.getByTestId('pptx-save-failed')).toBeTruthy());
+  await act(async () => { answers[1]!(true); });
+  await waitFor(() => expect(view.queryByTestId('pptx-save-failed')).toBe(null), { timeout: 2_000 });
+  expect(saves).toBe(2);
+});
+
 test('a file that never opens shows the open failure with details and no recovery download', async () => {
   const value = session(true);
   const errors = mock((_error: Error) => {});
   const view = render(<PptxEditor fonts={[]} file={file} onError={errors} />);
   await act(async () => { value.refuse(new Error('engine refused the package: bad zip')); });
   await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+  expect(errors.mock.calls[0]).toHaveLength(1);
   expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed' });
   const alert = view.getByTestId('pptx-error');
   expect(alert.getAttribute('role')).toBe('alert');
@@ -742,6 +836,21 @@ test('a file that never opens shows the open failure with details and no recover
   expect(alert.querySelector('pre')?.textContent).toContain('bad zip');
   expect(view.queryByRole('button', { name: 'Download recovered presentation' })).toBeNull();
   expect(view.queryByTestId('pptx-worker-status')).toBeNull();
+});
+
+test('an engine that could not be loaded is not blamed on the file', async () => {
+  const value = session(true);
+  const errors = mock((_error: Error) => {});
+  const view = render(<PptxEditor fonts={[]} file={file} onError={errors} />);
+  await act(async () => { value.refuse(markEngineLoadError(new Error('Load failed'))); });
+  await waitFor(() => expect(errors).toHaveBeenCalledTimes(1));
+  expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed', reason: 'engine-load-failed' });
+  const alert = view.getByTestId('pptx-error');
+  expect(alert.dataset.failure).toBe('load');
+  expect(alert.querySelector('strong')?.textContent).toBe("The editor couldn't load");
+  expect(alert.textContent).toContain('Check your connection, then reload the page.');
+  expect(alert.querySelector('pre')?.textContent).toContain('Load failed');
+  expect(view.getByRole('button', { name: 'Reload page' })).toBeDefined();
 });
 
 test('p2_worker_failure_goes_read_only_with_typed_onError', async () => {
@@ -769,6 +878,7 @@ test('p2_worker_failure_goes_read_only_with_typed_onError', async () => {
   let failure!: PresentationCommandFailure;
   await act(async () => { failure = value.crash(); });
   expect(errors).toHaveBeenCalledTimes(1);
+  expect(errors.mock.calls[0]).toHaveLength(1);
   expect(errors.mock.calls[0][0]).toBeInstanceOf(pptxWorker.PptxWorkerEditorFailedError);
   expect(errors.mock.calls[0][0]).toMatchObject({ code: 'editor-failed', cause: failure });
   expect(failure).toMatchObject({ code: 'trap', diagnostics: 'worker diagnostics' });
@@ -777,7 +887,8 @@ test('p2_worker_failure_goes_read_only_with_typed_onError', async () => {
   expect(alert.querySelector('strong')?.textContent).toBe('The editor ran into a problem');
   expect(alert.querySelector('details')?.textContent).toContain(errors.mock.calls[0][0].message);
   expect(view.getByRole('button', { name: 'Download recovered presentation' })).toBeDefined();
-  expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('true');
+  expect(view.getByRole('application').getAttribute('aria-description')).toBe('The presentation is read-only.');
+  expect(view.getByRole('application').hasAttribute('aria-readonly')).toBe(false);
   expect(view.getByTestId('pptx-slide-canvas') !== undefined).toBe(true);
   expect(paints[paints.length - 1].frame).toBe(lastFrame.frame);
   expectIntact(canvas, raster.canvas, intactSince);
@@ -1177,7 +1288,7 @@ test('p2_read_only_false_true_false_enqueues_both_transitions', async () => {
   expect(value.client.sent.every((intent) => intent.afterSeq === undefined)).toBe(true);
   await act(async () => { value.client.ack(1); value.client.ack(2); });
   expect(value.client.state.editState.readOnly).toBe(false);
-  expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+  expect(view.getByRole('application').getAttribute('aria-description')).toBeNull();
 });
 
 async function thumbnailMediaTyping() {
@@ -2387,7 +2498,7 @@ test('rec_shared_unknown_outcome_keeps_typed_seq_and_last_painted_frame', async 
     expect(error).toMatchObject({ cause: { name: 'CommandOutcomeUnknown', seq: value.baseSeq + 1,
       message: 'Edit outcome is unknown', refusal: { seq: value.baseSeq + 1 } } });
     if (error instanceof pptxWorker.PptxWorkerEditorFailedError) expect(error.cause).toBeInstanceOf(pptxWorker.CommandOutcomeUnknown);
-    expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('true');
+    expect(view.getByRole('application').getAttribute('aria-description')).toBe('The presentation is read-only.');
     expect(paints[paints.length - 1]).toBe(painted);
     const api = ready.mock.calls[0][0];
     await expect(api.saveAsync()).rejects.toBe(error);
@@ -3419,6 +3530,21 @@ describe('peerless stage fit', () => {
     } finally { view.unmount(); value.dispose(); replacement.dispose(); }
   });
 
+  test('a_changed_slide_size_fits_the_stage_again', async () => {
+    const value = await mountedStage();
+    try {
+      const shown = () => [value.canvas.width, value.canvas.height];
+      expect(shown()).toEqual([960, 540]);
+      for (const [width, height, raster] of [[540, 960, [304, 540]], [960, 540, [960, 540]]] as const) {
+        const frame = value.client.state.frame;
+        const list = { ...pptxWorker.decodeCommandDisplayList(frame), width, height };
+        await flushStage(() => { value.client.ack(value.client.state.throughSeq, { ...frame, epoch: frame.epoch + 1,
+          displayList: new TextEncoder().encode(JSON.stringify(list)).buffer }); });
+        expect(shown()).toEqual([...raster]);
+      }
+    } finally { value.view.unmount(); }
+  });
+
   test('scaled_overlays_stay_inside_committed_viewport', async () => {
     const value = await mountedStage();
     try {
@@ -3489,7 +3615,7 @@ describe('peerless stage fit', () => {
       expect(error).not.toBeInstanceOf(pptxWorker.PptxWorkerEditorFailedError);
       expect(error).toMatchObject({ code: 'command-refused', operation: 'selectAtPoint',
         outcome: { status: 'refused', reason: 'invalid-payload' } });
-      expect(view.getByRole('application').getAttribute('aria-readonly')).toBe('false');
+      expect(view.getByRole('application').getAttribute('aria-description')).toBeNull();
       expect(view.queryByTestId('pptx-error')).toBeNull();
     } finally { view.unmount(); }
   });
@@ -4025,7 +4151,11 @@ describe('peerless stage fit', () => {
       expect(Number.parseFloat(caret.style.left) * domScale(caret.parentElement)).toBeCloseTo(0.75);
       expect(Number.parseFloat(caret.style.top) * domScale(caret.parentElement)).toBeCloseTo(1);
       expect(caret.style.visibility).toBe('visible');
-      expect(await ready.mock.calls[0][0].getPositionAtPoint(0.75, 1.25)).toMatchObject({ kind: 'text', position: 1 });
+      const api = ready.mock.calls[0][0];
+      const hit = await api.getPositionAtPoint(0.75, 1.25);
+      expect(hit).toMatchObject({ kind: 'text', position: 1 });
+      expect(await api.readPositionAtPoint(0.75, 1.25)).toEqual(hit);
+      expect(await api.readPositionAtPoint(25, 1.25)).toBeNull();
       const pointer = { pointerId: 1, isPrimary: true, button: 0, clientX: 1, clientY: 1.375 };
       await flushStage(() => { fireEvent.pointerDown(canvas, pointer); fireEvent.pointerUp(canvas, pointer); });
       expect(value.client.sent[0]).toMatchObject({ kind: 'selectAtPoint', payload: { x: 40, y: 55 } });

@@ -10,16 +10,19 @@ import { ImagePropertiesDialog, type ImagePropertiesData } from '../../dialogs/I
 import { ImagePositionDialog, type ImagePositionData } from '../../dialogs/ImagePositionDialog';
 import { paragraphSpacingAttrs } from '../../../commands/paragraphSpacing';
 import { ParagraphSpacingDialog, type ParagraphSpacingData } from '../../dialogs/ParagraphSpacingDialog';
-import type { DocxDeferredCommand } from '../../../commands/createDocxCommandStore';
+import type { DocxDeferredCommand, DocxPendingCommand } from '../../../commands/createDocxCommandStore';
 import { PageSetupDialog } from '../../dialogs/PageSetupDialog';
 import { SplitCellDialog } from '../../dialogs/SplitCellDialog';
-import { TablePropertiesDialog, type TableProperties } from '../../dialogs/TablePropertiesDialog';
-import type { DocxCommandResult, DocxImageTransform } from '../../../commands/types';
+import { TableSortDialog } from '../../dialogs/TableSortDialog';
+import type { TableSort } from '../../../commands/tableSort';
+import { TablePropertiesDialog, type TableProperties, type TableSizeChange, type TableSizes } from '../../dialogs/TablePropertiesDialog';
+import type { DocxCommandResult, DocxImageTransform, DocxTableValue } from '../../../commands/types';
 import { WatermarkDialog } from '../../dialogs/WatermarkDialog';
 import { imageWrapTarget } from '../hooks/useDocxCommands';
 import { yrsImageTransformForProjectedNode } from '../yrsCommands';
 import { useWorkerQuery } from './useWorkerQuery';
 import { useWorkerPageSetupControls, useWorkerWatermarkControls } from './workerPropertyControls';
+import { selectedUnits } from './selection';
 import { applyWorkerProperty, readWorkerSection, type WorkerPropertyQuery, type WorkerShellController } from './workerProperties';
 
 export function imageWrapTargetFromAttrs(attrs: Readonly<Record<string, unknown>> | null | undefined): ImageLayoutTarget | null {
@@ -46,7 +49,7 @@ export function buildImageTransformPatch(currentAttrs: Readonly<Record<string, u
   return { transform: yrsImageTransformForProjectedNode({ kind: 'image', attrs: currentAttrs }, action) };
 }
 
-type WorkerLink = { query: WorkerPropertyQuery; initialData: HyperlinkData; targetSelection: DocxCommandSelection; replaceText: boolean };
+type WorkerLink = { query: WorkerPropertyQuery; initialData: HyperlinkData; targetSelection: DocxCommandSelection; replaceText: boolean; holdsPageNumber: boolean };
 
 /** One unit within a paragraph: the only shape that can be an object, though one ordinary character also matches and the worker answers it with null. */
 function selectsOneUnit(selection: DocxCommandSelection) {
@@ -73,12 +76,30 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     apply(rows: number, columns: number): Promise<DocxCommandResult> } | null>(null);
   const openSplitCell = useCallback((defaults: { initialRows: number; initialCols: number; minRows: number; minCols: number },
     apply: (rows: number, columns: number) => Promise<DocxCommandResult>) => { setSplit({ defaults, apply }); }, []);
-  const [tableProps, setTableProps] = useState<{ initial: TableProperties;
-    apply(props: TableProperties): Promise<DocxCommandResult> } | null>(null);
+  const [tableProps, setTableProps] = useState<{ initial: TableProperties; sizes: TableSizes;
+    apply(props: TableProperties, change?: TableSizeChange): Promise<DocxCommandResult> } | null>(null);
   const openTableProperties = useCallback((initial: TableProperties,
-    apply: (props: TableProperties) => Promise<DocxCommandResult>) => { setTableProps({ initial, apply }); }, []);
+    apply: (props: TableProperties, change?: TableSizeChange) => Promise<DocxCommandResult>, sizes: TableSizes) => { setTableProps({ initial, apply, sizes }); }, []);
+  const [tableSort, setTableSort] = useState<{ table: DocxTableValue; command: DocxPendingCommand<'tableAction'> } | null>(null);
+  const openTableSort = useCallback(() => {
+    const table = controller.commands.store.getState('tableAction').value;
+    if (table) setTableSort({ table, command: controller.commands.prepare('tableAction', 'selection') });
+  }, [controller]);
+  const closeTableSort = () => { setTableSort(null); controller.ref.focus(); };
+  const applyTableSort = (sort: Omit<TableSort, 'type'>): Promise<DocxCommandResult> => {
+    const { table, command } = tableSort!;
+    const refuse = (): DocxCommandResult | null => {
+      const now = controller.commands.store.getState('tableAction').value;
+      // Somebody else's new or deleted column gives the columns other numbers.
+      return now?.columnIndex === table.columnIndex && now?.columnCount === table.columnCount ? null
+        : { ok: false, failure: { code: 'target-changed', message: 'The columns of the table changed.' } };
+    };
+    // Asked at once too: one column less now and one more until the sort runs is the same number.
+    const refused = refuse();
+    return refused ? Promise.resolve(refused) : command.execute({ type: 'sortTable', ...sort }, refuse);
+  };
   const report = (error: unknown) => props.onError?.(error instanceof Error ? error : new Error(String(error)));
-  useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setParagraphSpacing(null);
+  useEffect(() => { setImage(null); setNotes(null); closeLink(); setSplit(null); setTableProps(null); setTableSort(null); setParagraphSpacing(null);
     return () => { linkRequest.current++; }; },
     [closeLink, state.view?.identity.session, state.view?.identity.incarnation, state.view?.identity.epoch]);
   const openParagraphSpacing = () => {
@@ -118,7 +139,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const text = await controller.readAt({ kind: 'rawSelectionInfo', selection: targetSelection }, query.version);
     const collapsed = selection.anchor.paraId === selection.focus.paraId && selection.anchor.offset === selection.focus.offset;
     return { query, initialData: { url: hyperlink?.href, tooltip: hyperlink?.tooltip ?? undefined, displayText: text.selectedText },
-      targetSelection, replaceText: range.start.paraId === range.end.paraId && (collapsed || hyperlink !== null) };
+      targetSelection, replaceText: range.start.paraId === range.end.paraId && (collapsed || hyperlink !== null),
+      holdsPageNumber: range.start.paraId === range.end.paraId && selectedUnits(text) !== text.selectedText };
   };
   const openLink = async () => {
     if (link) return { ok: true, status: 'opened' } as const;
@@ -141,7 +163,8 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     const hyperlink = data ? { href: data.bookmark ? `#${data.bookmark}` : data.url ?? '', ...(data.tooltip ? { tooltip: data.tooltip } : {}) } : null;
     const { anchor, focus } = opened.targetSelection;
     const collapsed = anchor.paraId === focus.paraId && anchor.offset === focus.offset;
-    const label = data && opened.replaceText ? data.displayText || (collapsed ? hyperlink?.href : undefined) : undefined;
+    const keepsText = opened.holdsPageNumber && data?.displayText?.trim() === opened.initialData.displayText?.trim();
+    const label = data && opened.replaceText && !keepsText ? data.displayText || (collapsed ? hyperlink?.href : undefined) : undefined;
     const clean = docxInputText(label ?? '');
     const displayText = clean ? label : undefined;
     if (!await applyWorkerProperty(controller, opened.query, { kind: 'setHyperlink', payload: { selection: opened.targetSelection,
@@ -224,7 +247,7 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
     removeLinkAtCaret: () => changeLinkAtCaret(null), openNotes, openImage, openImagePosition: () => openImage(true), imagePropertiesAvailable: object?.value?.kind === 'object',
     imageState, applyImageWrap, applyImageTransform,
     pageLayout: { currentProps: page.currentProps, readCurrent: page.readCurrent, onApply: page.handlePageSetupApply },
-    openParagraphSpacing, openPageSetup: page.handleOpenPageSetup, openWatermark: watermark.handleOpenWatermark, openSplitCell, openTableProperties,
+    openParagraphSpacing, openPageSetup: page.handleOpenPageSetup, openWatermark: watermark.handleOpenWatermark, openSplitCell, openTableProperties, openTableSort,
     element: <>
       {page.showPageSetup && <PageSetupDialog isOpen onClose={page.close} currentProps={page.currentProps}
         unit={props.rulerUnit} onApply={page.handlePageSetupApply} />}
@@ -236,8 +259,9 @@ export function useWorkerPropertyDialogs(controller: WorkerShellController, prop
       {notes?.value?.kind === 'section' && <FootnotePropertiesDialog isOpen onClose={() => setNotes(null)} onApply={applyNotes}
         footnotePr={notes.value.properties.footnotePr} endnotePr={notes.value.properties.endnotePr} />}
       {tableProps && <TablePropertiesDialog isOpen onClose={() => setTableProps(null)}
-        currentProps={tableProps.initial as Record<string, unknown>}
-        onApply={(props) => { void tableProps.apply(props); setTableProps(null); }} />}
+        currentProps={tableProps.initial as Record<string, unknown>} currentSizes={tableProps.sizes}
+        onApply={(props, change) => { void tableProps.apply(props, change); setTableProps(null); }} />}
+      {tableSort && <TableSortDialog table={tableSort.table} onClose={closeTableSort} onApply={applyTableSort} />}
       {split && <SplitCellDialog isOpen onClose={() => setSplit(null)} initialRows={split.defaults.initialRows}
         initialCols={split.defaults.initialCols} minRows={split.defaults.minRows} minCols={split.defaults.minCols}
         onApply={(rows, columns) => { void split.apply(rows, columns); setSplit(null); }} />}

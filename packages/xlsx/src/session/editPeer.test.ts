@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
 import JSZip from 'jszip';
+import { runInNewContext } from 'node:vm';
+import { testPicture } from '../testPicture';
 import { isClientMessage, isHostMessage, SessionFailure, type SessionTransport } from '../../../../shared/office-session';
 import type { XlsxEditRequest, XlsxRangeTarget } from '../edits';
 import {
@@ -14,13 +16,14 @@ import { WORKBOOK_SESSION_METHODS, WORKBOOK_SESSION_POLICIES } from './methods';
 import { WorkbookPeerHydrationError } from './peerHydrationError';
 import {
   WORKBOOK_INTERNAL_SESSION_POLICIES,
+  stampPictureOp,
   workbookSessionInternals,
   type WorkbookReplayEnvelope,
   type WorkbookReplayMethod,
   type WorkbookReplayOp,
   type WorkbookReplayReply,
 } from './replay';
-import { batchRequests, createTestWorkbookSession, loadWorkbookSessionFixtures } from './testHelpers';
+import { batchRequests, createTestWorkbookSession, loadWorkbookSessionFixtures, numbersWorkbook } from './testHelpers';
 
 let fixture: Uint8Array;
 let chartFixture: Uint8Array;
@@ -139,11 +142,44 @@ describe('workbook edit peers', () => {
         () => edits.editCells(0, [{ row: 0, col: 0, input: 'through' }], allow),
         () => edits.patchRangeStyle(0, 'A1', { bold: true }, allow),
         () => edits.setNumberFormat(0, 'A1', 'percent', allow),
+        () => edits.addPicture(0, 'A1', testPicture(), allow),
+        () => edits.movePicture(0, 'id', 1, 2, allow),
+        () => edits.resizePicture(0, 'id', { left: 0, top: 0, right: 2, bottom: 1 }, allow),
+        () => edits.removePicture(0, 'id', allow),
       ]) expect(write).toThrow(TypeError);
       expect(peer.cell(0, 0, 0).input).toBe(before);
       expect(edits.state).toBe('ready');
       edits.editCell(0, 0, 0, 'typed');
       await matchingDigest(1, 'editCell', edits, peer, session);
+    } finally {
+      edits.dispose();
+      peer.dispose();
+      await session.dispose();
+    }
+  });
+
+  test('opens for an edit peer with a formula language and reads conditions in English on both sides', async () => {
+    const book = openWorkbook(await numbersWorkbook(3));
+    book.editCell(0, 0, 3, '=COUNTIF(A1:A3,">0,5")');
+    book.editCell(0, 1, 3, '=COUNTIF(A1:A3,">0.5")');
+    const bytes = book.save();
+    book.dispose();
+    const session = await createTestWorkbookSession(bytes, batchRequests, {
+      calculation, wasm: wasmBytes.buffer, retainPeerHydration: true,
+      initialViewport: { width: 800, height: 600, zoom: 1, dpr: 1, requestGeneration: 1,
+        formatConventions: { decimal: '.', group: ',', formulaLocale: 'nl' } },
+    });
+    const peer = await hydratePeer(session);
+    const edits = createWorkbookEditPeer({ session, peer, ...deterministicOptions() });
+    const read = { ranges: [target('D1:D2')] };
+    const counts = async () => [peer.readCells(read), await session.call.readCells(read)].map((result) =>
+      result.ok && result.ranges[0].cells.map(([cell]) => cell.displayText));
+    try {
+      expect(await counts()).toEqual([['0', '2'], ['0', '2']]);
+      edits.editCell(0, 0, 0, '1');
+      await matchingDigest(1, 'editCell', edits, peer, session);
+      expect(await counts()).toEqual([['0', '3'], ['0', '3']]);
+      expect(session.failure).toBeUndefined();
     } finally {
       edits.dispose();
       peer.dispose();
@@ -369,6 +405,92 @@ describe('workbook edit peers', () => {
       peer.dispose();
       await session.dispose();
     }
+  });
+
+  test('a picture draft with fields of the host or without a usable size keeps the session going', async () => {
+    const session = await createTestWorkbookSession(chartFixture, batchRequests, {
+      calculation, wasm: wasmBytes.buffer, retainPeerHydration: true,
+    });
+    const peer = await hydratePeer(session);
+    const edits = createWorkbookEditPeer({ session, peer, ...deterministicOptions() });
+    try {
+      const upload = { ...testPicture(), fileName: 'logo.png', lastModified: 1 };
+      const { pictureId } = edits.addPicture(0, 'B2', upload);
+      await matchingDigest(1, 'addPicture', edits, peer, session);
+      expect(() => edits.addPicture(0, 'C4', { ...testPicture(), width: NaN })).toThrow(/finite/);
+      const wide = Uint16Array.from(testPicture().bytes) as unknown as Uint8Array;
+      expect(() => edits.addPicture(0, 'C4', { ...testPicture(), bytes: wide })).toThrow(/Uint8Array/);
+      expect(peer.pictures(0).map(({ id }) => id)).toEqual([pictureId]);
+      edits.movePicture(0, pictureId, 20, 10);
+      await matchingDigest(2, 'movePicture', edits, peer, session);
+      const bytes = runInNewContext('Uint8Array.from(bytes)', { bytes: [...testPicture().bytes] }) as Uint8Array;
+      expect(bytes instanceof Uint8Array).toBe(false);
+      const framed = { ...testPicture(), bytes, fileName: 'frame.png' };
+      edits.addPicture(0, 'E6', framed);
+      await matchingDigest(3, 'addPicture', edits, peer, session);
+      expect(peer.pictures(0)).toHaveLength(2);
+      const drag = { left: 0, top: 0, right: 8, bottom: 8, onEnd() {} };
+      edits.resizePicture(0, pictureId, drag);
+      await matchingDigest(4, 'resizePicture', edits, peer, session);
+      const { bottom: _, ...withoutBottom } = drag;
+      edits.resizePicture(0, pictureId, withoutBottom as typeof drag);
+      await matchingDigest(5, 'resizePicture', edits, peer, session);
+      expect(await session.save()).toEqual(peer.save());
+    } finally { edits.dispose(); peer.dispose(); await session.dispose(); }
+  });
+
+  test('previews a moved picture whose bytes the session can give', async () => {
+    const source = openWorkbook(chartFixture);
+    source.addPicture(0, 'B2', testPicture());
+    const file = source.save();
+    source.dispose();
+    const session = await createTestWorkbookSession(file, undefined, { calculation, wasm: wasmBytes.buffer, retainPeerHydration: true });
+    const moved = openWorkbook(file);
+    try {
+      const [{ id }] = moved.pictures(0);
+      const { displayList } = await workbookSessionInternals.get(session)!.preview!(viewport, 0,
+        [{ method: 'movePicture', args: [0, id, 20, 10] }]);
+      moved.movePicture(0, id, 20, 10);
+      const shown = displayList.commands.filter(cmd => cmd.op === 'image');
+      expect(shown).toHaveLength(1);
+      expect(shown).toEqual(moved.displayList(viewport).commands.filter(cmd => cmd.op === 'image'));
+      expect(new Uint8Array(await session.call.mediaBytes(shown[0].assetId))).toEqual(testPicture().bytes);
+    } finally { moved.dispose(); await session.dispose(); }
+  });
+
+  test('keeps the inserted picture and its ID through peer replay, without a preview before', async () => {
+    const session = await createTestWorkbookSession(chartFixture, batchRequests, {
+      calculation, wasm: wasmBytes.buffer, retainPeerHydration: true,
+    });
+    const draft = testPicture();
+    const insert: WorkbookReplayOp = { method: 'addPicture', args: [0, 'B2', draft] };
+    const recorded = stampPictureOp(insert);
+    if (!('pictureId' in recorded) || typeof recorded.pictureId !== 'string') throw new Error('Missing picture ID');
+    const preview = workbookSessionInternals.get(session)!.preview!;
+    await expect(preview(viewport, 0, [insert])).rejects.toThrow('A picture has no preview before it is inserted');
+    const peer = await hydratePeer(session);
+    const edits = createWorkbookEditPeer({ session, peer, ...deterministicOptions() });
+    try {
+      const { pictureId } = workbookEditPeerOperations(edits).applyQueuedOp(insert) as { pictureId: string };
+      expect(pictureId).toBe(recorded.pictureId);
+      expect(peer.pictures(0)[0].id).toBe(pictureId);
+      expect(draft.bytes).toEqual(testPicture().bytes);
+      draft.bytes.fill(0);
+      await matchingDigest(1, 'addPicture', edits, peer, session);
+      edits.movePicture(0, pictureId, 20, 10);
+      await matchingDigest(2, 'movePicture', edits, peer, session);
+      edits.resizePicture(0, pictureId, { left: 0, top: 0, right: 16, bottom: 8 });
+      await matchingDigest(3, 'resizePicture', edits, peer, session);
+      edits.removePicture(0, pictureId);
+      await matchingDigest(4, 'removePicture', edits, peer, session);
+      const next = edits.addPicture(0, 'C4', testPicture());
+      expect(next.pictureId).not.toBe(pictureId);
+      const proposal = edits.propose('agent', null, [{ sheet: 0, row: 5, col: 7, input: '42' }]);
+      await edits.flush();
+      expect((await workbookSessionInternals.get(session)!.readProposals!()).proposals)
+        .toMatchObject([{ id: proposal.id, stale: false }]);
+      expect(peer.pictures(0)[0].id).toBe(next.pictureId);
+    } finally { edits.dispose(); peer.dispose(); await session.dispose(); }
   });
 
   test('replays movable charts and their undo and redo with equal saved digests', async () => {

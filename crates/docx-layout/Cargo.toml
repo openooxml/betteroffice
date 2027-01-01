@@ -25,8 +25,8 @@ pdf = [
     "dep:sha2",
     "ooxml-drawingml/tiff",
 ]
-test-support = []
-wasm-query = []
+test-support = ["ooxml-drawingml/tape-counter"]
+wasm-query = ["dep:hyperfly-core"]
 
 # wasm-pack runs a wasm-opt post-pass after rustc/LLVM codegen. Pin it to -O3
 # (speed) here so the layout wasm — the per-keystroke display-list hot path — is
@@ -39,9 +39,10 @@ wasm-opt = ['-O3']
 [dependencies]
 base64 = { version = "0.22", optional = true }
 foldhash = { version = "0.2", default-features = false }
+hyperfly-core = { version = "=1.1.0", default-features = false, features = ["derive", "serde_json"], optional = true }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"], optional = true }
 libm.workspace = true
-ooxml-drawingml = { workspace = true, features = ["chart"] }
+ooxml-drawingml = { workspace = true, features = ["chart", "tape"] }
 ooxml-pdf = { workspace = true, optional = true }
 ooxml-text.workspace = true
 sha2 = { version = "0.10", optional = true }
@@ -58,5 +59,6 @@ wasm-bindgen = "0.2"
 betteroffice-fonts = { workspace = true, features = ["manager"] }
 # the glyph-run emission tests build an explicit FontStore (register the
 # Liberation fixture) and drive build_display_list_json_with_fonts directly
+ooxml-drawingml = { workspace = true, features = ["tape-counter"] }
 ooxml-text.workspace = true
 png = "0.18"

@@ -20,7 +20,7 @@ async function open(page: Page) {
   await page.goto('/?format=docx&peerless=1');
   await page.locator('input[type=file]').last().setInputFiles({ name: 'table-formatting.docx',
     mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
-  await expect(page.locator('.paged-editor__page canvas').first()).toBeVisible({ timeout: 60000 });
+  await expect(page.locator('canvas[data-page-index]').first()).toBeVisible({ timeout: 60000 });
   const input = page.locator('.paged-editor__input');
   await input.focus();
   await expect(input).toBeEditable();
@@ -147,7 +147,8 @@ test('worker borders preserve sides and saved shared edges', async ({ page }, in
   const input = await open(page);
   await borderPreset(page, 'No borders');
   let saved = await savedTable(page, info, 'single-none');
-  expect(saved.cells[0]).toEqual({ top: 'none/null/null', bottom: 'none/null/null', left: 'none/null/null', right: 'none/null/null' });
+  const none = 'none/null/null';
+  expect(saved.cells[0]).toEqual({ top: none, bottom: none, left: none, right: none, tl2br: none, tr2bl: none });
   const line = 'single/4/000000';
   expect(saved.cells[1]).toEqual({ top: line, bottom: line, left: 'none/null/null', right: line });
   expect(saved.cells[2]).toEqual({ top: 'none/null/null', bottom: line, left: line, right: line });
@@ -191,7 +192,7 @@ test('worker table properties dialog reads and applies after typing', async ({ p
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('select').first()).toHaveValue('dxa');
   await dialog.locator('select').first().selectOption('pct');
-  await dialog.locator('input[type=number]').fill('2500');
+  await dialog.locator('input[type=number]').first().fill('2500');
   await dialog.locator('select').nth(1).selectOption('center');
   await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -202,6 +203,13 @@ test('worker table properties dialog reads and applies after typing', async ({ p
   await input.focus();
   await openTableProperties(page);
   await expect(dialog).toBeVisible();
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: size.width, height: 400 });
+  await dialog.locator('textarea').scrollIntoViewIfNeeded();
+  for (const shown of [dialog.getByText('Table Properties', { exact: true }), dialog.locator('textarea'), ...['Cancel', 'Apply'].map((name) => dialog.getByRole('button', { name, exact: true }))]) {
+    await expect(shown).toBeInViewport({ ratio: 1 });
+  }
+  await page.setViewportSize(size);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toBeHidden();
   saved = await savedTable(page, info, 'cancel');

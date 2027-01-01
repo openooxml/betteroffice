@@ -73,8 +73,11 @@ export interface DocxDeferredCommand {
 
 /** A command whose arguments are chosen later, such as in a prompt, bound to what it opened for. */
 export interface DocxPendingCommand<K extends DocxCommandId> {
-  /** Runs like `execute` once the document and target the command opened for are current. */
-  execute(args: DocxCommandArgs[K]): Promise<DocxCommandResult>;
+  /**
+   * Runs like `execute` once the document and target the command opened for are current. `refuse` is
+   * asked last, after input accepted before this call, and keeps the command from running.
+   */
+  execute(args: DocxCommandArgs[K], refuse?: () => DocxCommandResult | null): Promise<DocxCommandResult>;
 }
 
 /** Editor-owned implementation behind a command store. */
@@ -85,8 +88,8 @@ export interface DocxCommandBinding {
   environment(executing: boolean): DocxCommandEnvironment;
   /** Whether `id` must wait behind accepted input. */
   ordered<K extends DocxCommandId>(id: K, args: DocxCommandArgs[K]): boolean;
-  /** Runs `operation` after input accepted before this call. */
-  admit<T>(operation: () => T | Promise<T>): Promise<T>;
+  /** Runs `operation`, the command `id`, after input accepted before this call. */
+  admit<T>(operation: () => T | Promise<T>, id?: string): Promise<T>;
   /** Starts a clipboard read before input admission. */
   readClipboardText?(): Promise<string>;
   /** Performs a command whose gate passed against `env`. */
@@ -104,6 +107,8 @@ export interface DocxCommandBinding {
   chrome(): DocxChromeContext;
   /** Returns focus to the document after pointer activation. */
   focusEditor(): void;
+  /** Puts the caret at the next tracked change after a press decided one; absent where the editor stays. */
+  goOnReview?(): void;
 }
 
 export interface DocxChromeContext {
@@ -159,6 +164,7 @@ export interface DocxCommandController {
   chrome(): DocxChromeContext | null;
   subscribeChrome(listener: () => void): () => void;
   focusEditor(): void;
+  goOnReview(): void;
   /** Replaces the contributed commands and the toolbar order of their ids. */
   setPluginCommands(
     commands: readonly DocxPluginCommandBinding[],
@@ -466,7 +472,7 @@ export function createDocxCommandController(): DocxCommandController {
         }
         clipboardText.catch(() => {});
       }
-      return await (admitted ? current.admit(attempt) : attempt());
+      return await (admitted ? current.admit(attempt, id) : attempt());
     } catch (error) {
       if (error instanceof DocxCommandAdmissionError) return failure(error.code, environment(false));
       console.error(`[docx commands] ${id} failed`, error);
@@ -556,7 +562,8 @@ export function createDocxCommandController(): DocxCommandController {
       prepare(id, target) {
         const origin = capture(target);
         return {
-          execute: (args) => run(id, args, (env, clipboardText) => binding!.perform(id, args, env, clipboardText), origin, scope),
+          execute: (args, refuse) => run(id, args,
+            (env, clipboardText) => refuse?.() ?? binding!.perform(id, args, env, clipboardText), origin, scope),
         };
       },
     });
@@ -594,9 +601,9 @@ export function createDocxCommandController(): DocxCommandController {
     prepare(id, target) {
       const origin = capture(target);
       return {
-        execute: (args) => {
+        execute: (args, refuse) => {
           const current = binding;
-          return run(id, args, (env, clipboardText) => current!.perform(id, args, env, clipboardText), origin);
+          return run(id, args, (env, clipboardText) => refuse?.() ?? current!.perform(id, args, env, clipboardText), origin);
         },
       };
     },
@@ -622,6 +629,9 @@ export function createDocxCommandController(): DocxCommandController {
     },
     focusEditor() {
       binding?.focusEditor();
+    },
+    goOnReview() {
+      binding?.goOnReview?.();
     },
     setPluginCommands(commands, toolbar) {
       pluginCommands = new Map(commands.map((command) => [command.descriptor.id, command]));

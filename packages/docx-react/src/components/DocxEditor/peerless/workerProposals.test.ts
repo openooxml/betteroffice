@@ -5,6 +5,7 @@ test('host proposal rounds return four records from the presented review snapsho
   const h = proposalHost();
   expect(await h.controller.ref.proposeChanges({ expectVersion: 'native-0', proposals: inputs })).toEqual({ ok: true, snapshot: h.snapshot() });
   expect(await h.controller.ref.getProposals()).toEqual(h.snapshot());
+  expect(await h.controller.ref.readProposals()).toEqual({ ...h.snapshot(), ok: true });
   expect(h.snapshot().proposals).toHaveLength(4);
   expect(h.submit.mock.calls[0]).toMatchObject(['propose', { expectVersion: 'native-0', proposals: inputs }, { fence: true }]);
   h.controller.dispose();

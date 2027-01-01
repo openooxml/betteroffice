@@ -2,7 +2,6 @@ import type { TranslationKey } from '@betteroffice/docx-i18n';
 import type { ImageLayoutTarget } from '@betteroffice/docx/docx';
 import type { ParagraphAlignment } from '@betteroffice/docx/types/document';
 import type { YrsSelectionContext, YrsTriState } from '@betteroffice/docx/yrs';
-import { MAX_COLUMN_TWIPS } from '@betteroffice/docx/yrs';
 import type { TableContextInfo } from '../components/DocxEditor/types';
 import { EDITING_MODES, type EditorMode } from '../components/DocxEditor/internals/editing-modes';
 import type {
@@ -68,6 +67,8 @@ export interface DocxCommandEnvironment {
   styles: readonly DocxCommandOption<'paragraphStyle'>[];
   fonts: readonly DocxCommandOption<'fontFamily'>[];
   translate(key: TranslationKey): string;
+  /** Footnotes can be added and removed by command. */
+  footnotes?: boolean;
 }
 
 const REASON_KEYS: Record<DocxCommandFailureCode, TranslationKey> = {
@@ -121,6 +122,14 @@ export function commandReason<Code extends DocxCommandFailureCode>(
     code,
     message: env ? env.translate(key) : (ENGLISH_REASONS[code] ?? code),
   };
+}
+
+/** What the person who asked for a refused command is told. */
+export function refusalNotice(
+  { code }: CommandReason<DocxCommandFailureCode>,
+  translate: DocxCommandEnvironment['translate']
+): string {
+  return translate(REASON_KEYS[code]);
 }
 
 type Gate = DocxCommandDisabledCode | null;
@@ -196,7 +205,14 @@ const WRAP_OPTIONS: readonly { wrap: ImageLayoutTarget; labelKey: TranslationKey
   { wrap: 'inFront', labelKey: 'imageWrap.inFrontOfText' },
 ];
 
+/** Available only where the shell names them in `tableActions`. */
+const NAMED_TABLE_ACTIONS: readonly string[] = [
+  'rowHeight', 'rowCantSplit', 'distributeRows', 'columnWidth', 'distributeColumns', 'autoFitContents',
+  'cellMargins', 'cellVerticalAlign', 'toggleNoWrap', 'sortTable', 'openTableSort',
+];
+
 const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
+  ...NAMED_TABLE_ACTIONS,
   'cellFillColor',
   'borderColor',
   'borderWidth',
@@ -204,13 +220,15 @@ const SUPPORTED_TABLE_OBJECT_ACTIONS: ReadonlySet<string> = new Set([
   'tableProperties',
   'openTableProperties',
   'applyTableStyle',
-  'columnWidth',
+  'toggleHeaderRow',
+  'cellTextDirection',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS: ReadonlySet<string> = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',
@@ -239,6 +257,8 @@ const TABLE_STRING_ACTIONS: ReadonlySet<string> = new Set([
   'borderBottom',
   'borderLeft',
   'borderRight',
+  'borderDiagonalDown',
+  'borderDiagonalUp',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -399,10 +419,43 @@ function validTableAction(value: unknown): boolean {
         finite(value.size) &&
         hex(value.color)
       );
-    case 'columnWidth':
-      return Number.isInteger(value.width) && Number(value.width) > 0 && Number(value.width) <= MAX_COLUMN_TWIPS;
+    case 'cellMargins': {
+      if (!isRecord(value.margins)) return false;
+      const margins = Object.entries(value.margins).filter(([, width]) => width !== undefined);
+      return margins.length > 0 && margins.every(([side, width]) =>
+        ['top', 'right', 'bottom', 'left'].includes(side) && finite(width) && width >= 0 && width <= 31680);
+    }
+    case 'cellVerticalAlign':
+      return ['top', 'center', 'bottom'].includes(String(value.align));
+    case 'cellTextDirection':
+      return value.direction === null || value.direction === 'btLr' || value.direction === 'tbRl';
     case 'tableProperties':
       return isRecord(value.props);
+    case 'sortTable':
+      return (
+        Array.isArray(value.keys) &&
+        value.keys.length > 0 &&
+        value.keys.length <= 3 &&
+        value.keys.every(
+          (key) =>
+            isRecord(key) &&
+            Number.isInteger(key.column) &&
+            (key.column as number) >= 0 &&
+            ['ascending', 'descending'].includes(String(key.direction)) &&
+            [undefined, 'text', 'number', 'date'].includes(key.type as string | undefined)
+        ) &&
+        typeof value.header === 'boolean' &&
+        (value.rows === 'all' || value.rows === 'selected')
+      );
+    case 'rowHeight':
+      return (
+        (value.height === null || (finite(value.height) && value.height > 0)) &&
+        (value.rule === undefined || ['auto', 'atLeast', 'exact'].includes(String(value.rule)))
+      );
+    case 'rowCantSplit':
+      return typeof value.cantSplit === 'boolean';
+    case 'columnWidth':
+      return finite(value.width) && value.width > 0;
     case 'applyTableStyle':
       return nonEmpty(value.styleId);
     default:
@@ -422,7 +475,7 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
   const table = env.table;
   if (!table?.isInTable) return 'table-required';
   if (key === null) return null;
-  if (env.tableActions && !env.tableActions.has(key)) return 'unsupported-command';
+  if (env.tableActions ? !env.tableActions.has(key) : NAMED_TABLE_ACTIONS.includes(key)) return 'unsupported-command';
   if (typeof action === 'object' && !SUPPORTED_TABLE_OBJECT_ACTIONS.has(key)) {
     return 'unsupported-command';
   }
@@ -438,6 +491,9 @@ function evaluateTableAction(env: DocxCommandEnvironment, action: DocxTableActio
       return table.hasMultiCellSelection ? null : 'multiple-cells-required';
     case 'splitCell':
       return table.canSplitCell ? null : 'cannot-split-cell';
+    case 'borderDiagonalDown':
+    case 'borderDiagonalUp':
+      return table.cellDiagonals ? null : 'unsupported-command';
     default:
       return null;
   }
@@ -603,6 +659,15 @@ function evaluate<K extends DocxCommandId>(
     case 'insertLink':
     case 'insertImage':
       return { gate: bodyGate(env) };
+    case 'insertFootnote':
+    case 'deleteFootnote':
+      return {
+        gate:
+          writeGate(env) ??
+          (env.footnotes ? null : 'unsupported-command') ??
+          (id === 'insertFootnote' ? bodyGate(env) : textGate(env)) ??
+          suggestingGate(env),
+      };
     case 'insertTable':
     case 'insertPageBreak':
     case 'insertSectionBreakNextPage':
@@ -646,6 +711,21 @@ function evaluate<K extends DocxCommandId>(
                   borderColor: typeof border === 'string' ? border.replace(/^#/, '') : null,
                   fillColor: table.cellBackgroundColor ?? null,
                   justification: table.table?.attrs?.justification ?? null,
+                  ...(table.tableIndent === undefined ? {} : { tableIndent: table.tableIndent }),
+                  ...(table.tableCaption === undefined ? {} : { tableCaption: table.tableCaption }),
+                  ...(table.tableDescription === undefined ? {} : { tableDescription: table.tableDescription }),
+                  columnIndex: table.columnIndex,
+                  columnCount: table.columnCount,
+                  selectedRowCount: table.cells ? Math.abs(table.cells.head.row - table.cells.anchor.row) + 1 : 1,
+                  headerRow: table.headerRow,
+                  ...(table.rowHeight === undefined ? {} : { rowHeight: table.rowHeight }),
+                  ...(table.rowCantSplit === undefined ? {} : { rowCantSplit: table.rowCantSplit }),
+                  ...(table.columnWidth === undefined ? {} : { columnWidth: table.columnWidth }),
+                  ...(table.cellMargins ? { cellMargins: table.cellMargins } : {}),
+                  ...(table.cellNoWrap === undefined ? {} : { cellNoWrap: table.cellNoWrap }),
+                  ...(table.cellVerticalAlign ? { cellVerticalAlign: table.cellVerticalAlign } : {}),
+                  ...(table.cellDiagonals ? { cellDiagonals: table.cellDiagonals } : {}),
+                  ...(table.cellTextDirection === undefined ? {} : { cellTextDirection: table.cellTextDirection }),
                 }
               : null
             : undefined,

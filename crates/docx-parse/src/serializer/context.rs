@@ -167,6 +167,15 @@ impl DirectionScopes {
     }
 }
 
+/// What the source holds around a text box.
+#[derive(Clone, Debug)]
+pub(crate) struct TextBoxSource {
+    /// Its `mc:AlternateContent`.
+    pub(crate) wrapper: String,
+    /// The run it is in, if that one holds nothing else besides its properties.
+    pub(crate) run: Option<String>,
+}
+
 /// Per-serialization state. Generated identities are taken only from the
 /// injected seed; serializers never consult ambient randomness or a clock.
 #[derive(Clone, Debug)]
@@ -176,17 +185,23 @@ pub struct SerializerContext {
     rendered_page_breaks: Vec<bool>,
     chart_drawings: HashMap<String, String>,
     group_drawings: HashMap<String, String>,
+    text_box_wrappers: Arc<HashMap<String, TextBoxSource>>,
     pub(crate) svg_blips: HashMap<String, String>,
     warnings: Vec<String>,
     paragraph_replace_counts: BTreeMap<String, u32>,
     kept_unchanged: BTreeMap<String, u32>,
     kept_paragraphs: Vec<KeptParagraph>,
     structure_dropped: Vec<DroppedStructure>,
+    pub(super) patched_paragraphs: BTreeMap<String, BTreeSet<u32>>,
     paragraph_ids: BTreeSet<u32>,
     pub(crate) deletion: bool,
     pub(crate) in_control: bool,
     pub(super) field_spans: super::field_spans::FieldSpans,
+    /// The opened parts that the lines written name the fields of.
+    pub(super) opened_fields: HashMap<String, super::field_data::OpenedFields>,
     pub(super) in_spanning_result: bool,
+    /// Whether the header that is written still has the picture watermark its source shows.
+    pub(super) keeps_picture: bool,
     pub(crate) in_revision: bool,
     pub(crate) vmerge_continuation: u32,
     pub(crate) package_depth: usize,
@@ -234,8 +249,8 @@ pub(crate) struct RecordedParagraphs {
     pub(super) paired_fields: BTreeSet<u32>,
     pub(super) moved_field_ends: BTreeSet<u32>,
     pub(super) carried_field_ends: BTreeSet<u32>,
-    /// The empty paragraph written for each table cell without content, as the number of
-    /// `order` entries written before it.
+    /// The empty paragraph written for each table cell without content and every paragraph of a
+    /// merge continuation, as the number of `order` entries written before it.
     pub(crate) placeholders: Vec<usize>,
 }
 
@@ -248,17 +263,21 @@ impl SerializerContext {
             rendered_page_breaks: Vec::new(),
             chart_drawings: HashMap::new(),
             group_drawings: HashMap::new(),
+            text_box_wrappers: Arc::default(),
             svg_blips: HashMap::new(),
             warnings: Vec::new(),
             paragraph_replace_counts: BTreeMap::new(),
             kept_unchanged: BTreeMap::new(),
             kept_paragraphs: Vec::new(),
             structure_dropped: Vec::new(),
+            patched_paragraphs: BTreeMap::new(),
             paragraph_ids: BTreeSet::new(),
             deletion: false,
             in_control: false,
             field_spans: super::field_spans::FieldSpans::default(),
+            opened_fields: HashMap::new(),
             in_spanning_result: false,
+            keeps_picture: false,
             in_revision: false,
             vmerge_continuation: 0,
             package_depth: 0,
@@ -351,6 +370,24 @@ impl SerializerContext {
         self.group_drawings.get(id).map(String::as_str)
     }
 
+    /// Source `mc:AlternateContent` elements around a text box in one story part, keyed as
+    /// [`Self::set_group_drawings`] keys groups.
+    pub(crate) fn set_text_box_wrappers(&mut self, wrappers: HashMap<String, TextBoxSource>) {
+        self.text_box_wrappers = Arc::new(wrappers);
+    }
+
+    pub(crate) fn text_box_source(&self, id: &str) -> Option<&TextBoxSource> {
+        self.text_box_wrappers.get(id)
+    }
+
+    /// A context without this one's sources and records, for XML that is only compared.
+    pub(crate) fn scratch(&self) -> Result<Self, ParseError> {
+        Self::new(&SerializerDeterminism {
+            seed: "0".repeat(64),
+            now: self.now.clone(),
+        })
+    }
+
     /// Records a non-fatal save diagnostic for the caller to report.
     pub fn warn(&mut self, warning: impl Into<String>) {
         self.warnings.push(warning.into());
@@ -377,6 +414,35 @@ impl SerializerContext {
     /// Reports a story part written whole with fewer structural elements than its source.
     pub(crate) fn add_structure_dropped(&mut self, dropped: DroppedStructure) {
         self.structure_dropped.push(dropped);
+    }
+
+    /// Adds a paragraph that lost elements to what the save reports of `part`.
+    pub(crate) fn add_dropped_paragraph(&mut self, part: &str, paragraph: DroppedParagraph) {
+        let known = |entry: &DroppedStructure| entry.part == part;
+        let at = self.structure_dropped.iter().position(known);
+        let at = at.unwrap_or_else(|| {
+            self.structure_dropped.push(DroppedStructure {
+                part: part.to_owned(),
+                dropped: Vec::new(),
+                paragraphs: Vec::new(),
+            });
+            self.structure_dropped.len() - 1
+        });
+        let entry = &mut self.structure_dropped[at];
+        let add = |names: &mut Vec<String>| {
+            for name in &paragraph.dropped {
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        };
+        add(&mut entry.dropped);
+        let mut paragraphs = entry.paragraphs.iter_mut();
+        if let Some(same) = paragraphs.find(|other| other.ordinal == paragraph.ordinal) {
+            add(&mut same.dropped);
+        } else if entry.paragraphs.len() < 200 {
+            entry.paragraphs.push(paragraph);
+        }
     }
 
     /// Adds a kept paragraph's details to the save's report.
@@ -507,7 +573,10 @@ impl SerializerContext {
                 }
                 recorded.written.insert(ordinal, xml.to_owned());
             }
-            Some(_) if self.vmerge_continuation > 0 => return None,
+            Some(_) if self.vmerge_continuation > 0 => {
+                recorded.placeholders.push(recorded.order.len());
+                return None;
+            }
             Some(_) => {
                 recorder.conflict = true;
                 return None;

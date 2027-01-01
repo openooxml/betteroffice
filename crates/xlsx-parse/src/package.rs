@@ -1,15 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use quick_xml::events::{BytesEnd, BytesStart, Event};
 use quick_xml::name::ResolveResult;
 use quick_xml::{NsReader, Reader, Writer};
 use xlsx_model::sort::sort_by_shared;
-use xlsx_model::{CellRange, CellRef, MAX_ROWS, RowId, SheetId, Workbook};
+use xlsx_model::{CellRange, CellRef, RowId, SheetId, Workbook};
 
 use crate::read::{
     IndexedWorkbook, SharedStringCells, SourceCellFacts, WorksheetCellFacts, is_truthy,
-    parse_index, unescape_name, workbook_style_and_string_parts,
+    row_position, unescape_name, without_cells, workbook_style_and_string_parts,
 };
 use crate::reference::UnpatchableReference;
 use crate::tree::Part;
@@ -45,8 +46,14 @@ pub struct PreservedPackage {
     pub(crate) unpatchable_references: Vec<UnpatchableReference>,
     /// Per source sheet, the drawings holding anchors no chart claims; read on first use.
     pub(crate) drawing_anchors: Arc<OnceLock<Vec<Vec<crate::drawing_anchors::SheetDrawing>>>>,
+    /// Per source sheet, the parts whose shapes name cells; read on first use.
+    linked_parts: Arc<OnceLock<Vec<Vec<crate::write::cell_links::LinkedPart>>>>,
+    /// Per source sheet, its form controls; read on first use.
+    form_controls: Arc<OnceLock<Vec<crate::write::controls::FormControls>>>,
     pub(crate) rich_shared_strings: BTreeSet<usize>,
     pub(crate) text_runs: Arc<OnceLock<crate::rich_text::RichTextIndex>>,
+    /// The table whose part [`crate::table_names_cells`]; read on first use.
+    pub(crate) cell_formula_table: Arc<OnceLock<Option<usize>>>,
     /// Whether a shared string or an inline string of a source sheet carried
     /// formatted runs.
     pub(crate) holds_text_runs: bool,
@@ -105,8 +112,9 @@ impl PreservedPackage {
             let relationship_type = relationship
                 .and_then(|relationship| relationship.attribute("Type"))
                 .map(str::to_owned);
-            let template = XmlTemplate::capture(bytes)?;
             let mut facts = cell_facts.next().unwrap_or_default();
+            let cells = facts.cells.take().filter(|_| facts.part == own);
+            let template = XmlTemplate::capture_sheet(bytes, cells)?;
             template.capture_sheet_data_alternates(bytes, &mut facts.source)?;
             sheets.push(PreservedSheet {
                 path: in_own_case(own, path),
@@ -211,8 +219,11 @@ impl PreservedPackage {
             active_sheet,
             unpatchable_references,
             drawing_anchors: Arc::new(OnceLock::new()),
+            linked_parts: Arc::new(OnceLock::new()),
+            form_controls: Arc::new(OnceLock::new()),
             rich_shared_strings,
             text_runs: Arc::new(OnceLock::new()),
+            cell_formula_table: Arc::new(OnceLock::new()),
             holds_text_runs,
         })
     }
@@ -246,6 +257,16 @@ impl PreservedPackage {
         }
         let rows = read_custom_rows(self.part_bytes(&sheet.path)?).ok()?;
         Some((family, rows))
+    }
+
+    /// The part the workbook relates to as the metadata of its cells.
+    pub(crate) fn cell_metadata(&self) -> Option<&[u8]> {
+        let target = self
+            .workbook_relationships
+            .iter()
+            .find(|relationship| relationship.has_type("sheetMetadata"))?
+            .target()?;
+        self.part_bytes(&resolve_part_path("xl", target))
     }
 
     /// Returns retained bytes for a package part.
@@ -300,16 +321,58 @@ impl PreservedPackage {
         sheet: usize,
         axes: Option<&crate::SheetAxes>,
         shift: crate::GridShift,
+        edits: &xlsx_model::workbook::PictureEdits,
+        pictures: &[xlsx_model::SheetPicture],
     ) -> Result<bool, &str> {
         let mut moves = false;
         for drawing in self.sheet_drawings().get(sheet).into_iter().flatten() {
+            let part = drawing.part.as_str();
+            let filtered;
+            let drawing = if edits.changed.is_empty() {
+                drawing
+            } else {
+                let anchors = self.part_bytes(&drawing.part).and_then(|bytes| {
+                    let controls = self.form_controls().get(sheet)?;
+                    crate::drawing_anchors::unclaimed_except(bytes, controls, |index| {
+                        edits
+                            .changed
+                            .contains_key(&format!("{}#{index}", drawing.part))
+                    })
+                    .ok()
+                });
+                filtered = crate::drawing_anchors::SheetDrawing {
+                    part: drawing.part.clone(),
+                    shared: drawing.shared,
+                    anchors,
+                };
+                &filtered
+            };
+            for picture in pictures
+                .iter()
+                .filter(|picture| picture.drawing == drawing.part)
+            {
+                if edits
+                    .changed
+                    .contains_key(&format!("{}#{}", drawing.part, picture.anchor_index))
+                    && crate::drawing_anchors::loses_edited(&picture.anchor, shift)
+                {
+                    return Err(part);
+                }
+            }
             match crate::drawing_anchors::verdict(drawing, axes, shift) {
-                crate::drawing_anchors::Verdict::Refused => return Err(drawing.part.as_str()),
+                crate::drawing_anchors::Verdict::Refused => return Err(part),
                 crate::drawing_anchors::Verdict::Moves => moves = true,
                 crate::drawing_anchors::Verdict::Still => {}
             }
         }
         Ok(moves)
+    }
+
+    /// How many parts the source file has, and their unpacked size.
+    #[doc(hidden)]
+    pub fn part_totals(&self) -> (usize, usize) {
+        let bytes = self.parts.iter().map(|(_, bytes)| bytes.len()).sum();
+        (self.parts.len(), bytes)
     }
 
     /// The first drawing of the source sheet `sheet` that holds pictures or shapes.
@@ -321,13 +384,30 @@ impl PreservedPackage {
             .map(|drawing| drawing.part.as_str())
     }
 
+    pub(crate) fn linked_parts(&self) -> &[Vec<crate::write::cell_links::LinkedPart>] {
+        self.linked_parts
+            .get_or_init(|| crate::write::cell_links::linked_parts(self))
+    }
+
+    pub(crate) fn form_controls(&self) -> &[crate::write::controls::FormControls] {
+        self.form_controls.get_or_init(|| {
+            let of = |sheet| crate::write::controls::form_controls(self, sheet);
+            self.sheets.iter().map(of).collect()
+        })
+    }
+
     pub(crate) fn sheet_drawings(&self) -> &[Vec<crate::drawing_anchors::SheetDrawing>] {
         self.drawing_anchors.get_or_init(|| {
             let mut drawings = self
                 .sheets
                 .iter()
-                .map(|sheet| {
-                    crate::drawing_anchors::sheet_drawing_anchors(&self.parts, &sheet.path)
+                .zip(self.form_controls())
+                .map(|(sheet, controls)| {
+                    crate::drawing_anchors::sheet_drawing_anchors(
+                        &self.parts,
+                        &sheet.path,
+                        controls,
+                    )
                 })
                 .collect::<Vec<_>>();
             let mut owners: HashMap<String, usize> = HashMap::new();
@@ -374,6 +454,32 @@ impl PreservedPackage {
         axes: &[Option<crate::SheetAxes>],
     ) -> Result<bool, ParseError> {
         crate::write::annotations_follow(wb, self, origins, axes)
+    }
+
+    /// The data validations a save writes on `wb`'s sheet at `index`: the ones this package
+    /// keeps, moved with the edits since it was read, under the session's own.
+    #[doc(hidden)]
+    pub fn data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<crate::SheetDataValidation>, ParseError> {
+        crate::write::sheet_data_validations(wb, index, Some(self), origins, axes)
+    }
+
+    /// Those of [`Self::data_validations`] that no edit of the session has touched, each with its
+    /// number in the sheet's part.
+    #[doc(hidden)]
+    pub fn file_data_validations(
+        &self,
+        wb: &Workbook,
+        index: usize,
+        origins: &[Option<usize>],
+        axes: &[Option<crate::SheetAxes>],
+    ) -> Result<Vec<(u32, crate::SheetDataValidation)>, ParseError> {
+        crate::write::file_data_validations(wb, index, self, origins, axes)
     }
 
     /// Returns a preserved part that renaming, dropping or reordering `sheet`
@@ -972,7 +1078,7 @@ impl PreservedSheet {
     }
 }
 
-const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
+pub(crate) const SPREADSHEET: &[&str] = &[NS_MAIN, NS_STRICT_MAIN];
 const DRAWING: &[&str] = &[
     "http://schemas.openxmlformats.org/drawingml/2006/main",
     "http://purl.oclc.org/ooxml/drawingml/main",
@@ -1120,6 +1226,7 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
     reader.config_mut().expand_empty_elements = true;
     let mut depth = 0_usize;
     let mut in_sheet_data = false;
+    let mut previous = None;
     loop {
         match reader.read_event().map_err(xml_err)? {
             Event::Start(e) => {
@@ -1130,13 +1237,15 @@ fn read_custom_rows(data: &[u8]) -> Result<BTreeSet<RowId>, ParseError> {
                     && in_sheet_data
                     && e.local_name().as_ref() == b"row"
                     && is_spreadsheet_namespace(reader.resolver().resolve_element(e.name()).0)
-                    && attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok())
                 {
-                    let row = attr(&e, b"r")?.map_or(Ok(0), |row| parse_index(&row, MAX_ROWS))?;
-                    if has_custom_height(&reader, &e)? {
-                        rows.insert(row);
-                    } else {
-                        rows.remove(&row);
+                    let row = row_position(&e, previous)?;
+                    previous = Some(row);
+                    if attr(&e, b"ht")?.is_some_and(|height| height.parse::<f64>().is_ok()) {
+                        if has_custom_height(&reader, &e)? {
+                            rows.insert(row);
+                        } else {
+                            rows.remove(&row);
+                        }
                     }
                 }
                 depth += 1;
@@ -1181,6 +1290,53 @@ fn page_setup_trims_print_scale() {
         let template = XmlTemplate::capture(xml.as_bytes()).unwrap();
         assert_eq!(has_default_print_scaling(&template).unwrap(), expected);
     }
+}
+
+#[test]
+fn a_sheet_read_without_its_cells_is_kept_as_if_read_whole() {
+    let mc = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    let row = r#"<row r="1"><c r="A1"><v>7</v></c></row>"#;
+    let kept = |sheet: &str| {
+        let parts = [
+            ("xl/workbook.xml", r#"<workbook xmlns:r="urn:r"><sheets><sheet name="A" r:id="1"/></sheets></workbook>"#),
+            ("xl/_rels/workbook.xml.rels", r#"<Relationships><Relationship Id="1" Type="x/worksheet" Target="s.xml"/></Relationships>"#),
+            ("xl/s.xml", sheet),
+        ]
+        .map(|(path, xml)| (path.to_owned(), xml.as_bytes().to_vec()));
+        crate::parse_workbook_with_package(&parts).map(|parsed| {
+            assert_eq!(parsed.workbook.sheets.len(), 1);
+            format!("{:?}", parsed.package.sheets[0].template)
+        })
+    };
+    for data in [
+        format!("<sheetData>{row}</sheetData>"),
+        format!("<sheetData >{row}</sheetData >"),
+        "<sheetData/>".to_owned(),
+        "<sheetData></sheetData>".to_owned(),
+        format!("<sheetData><!-- </sheetData> --><![CDATA[<x>]]>{row}</sheetData>"),
+        format!("<sheetData>{row}</sheetData><sheetData><row r=\"2\"/></sheetData>"),
+        format!("<sheetData><row xmlns:q=\"urn:q\"/>{row}</sheetData>"),
+        format!(
+            "<sheetData><mc:AlternateContent><mc:Choice Requires=\"a\">{row}</mc:Choice></mc:AlternateContent></sheetData>"
+        ),
+        String::new(),
+    ] {
+        for sheet in [
+            format!(
+                r#"<worksheet xmlns="{NS_MAIN}" xmlns:mc="{mc}"><dimension ref="A1"/> {data} <pageMargins left="1"/><!-- end --></worksheet>"#
+            ),
+            format!(
+                "\u{feff}<?xml version=\"1.0\"?><worksheet xmlns=\"{NS_MAIN}\" xmlns:mc=\"{mc}\">{data}</worksheet>\n"
+            ),
+        ] {
+            let whole = XmlTemplate::capture(sheet.as_bytes()).unwrap();
+            assert_eq!(kept(&sheet).unwrap(), format!("{whole:?}"), "{sheet}");
+        }
+    }
+    assert!(
+        kept("<worksheet><sheetData><row xmlns:xml=\"urn:wrong\"/></sheetData></worksheet>")
+            .is_err()
+    );
 }
 
 #[derive(Clone, Debug)]
@@ -1437,6 +1593,29 @@ impl XmlTemplate {
         Self::capture_from_reader(data, NsReader::from_reader(&data[bom..]), 0)
     }
 
+    /// [`Self::capture`] of a sheet, not walking through the cells that stand at `cells`.
+    fn capture_sheet(data: &[u8], cells: Option<Range<usize>>) -> Result<Self, ParseError> {
+        let cells = cells.filter(|cells| {
+            memchr::memmem::find(&data[cells.clone()], b"AlternateContent").is_none()
+        });
+        let mut template = Self::capture(&without_cells(data, &cells))?;
+        let Some(cells) = cells else {
+            return Ok(template);
+        };
+        let mut start = template.prefix.len();
+        for child in &mut template.children {
+            start += child.before.len();
+            let end = start + child.bytes.len();
+            if (start..end).contains(&cells.start) {
+                let (open, close) = child.bytes.split_at(cells.start - start);
+                child.bytes = [open, &data[cells], close].concat();
+                return Ok(template);
+            }
+            start = end;
+        }
+        Self::capture(data)
+    }
+
     pub(crate) fn capture_child(&self, child: &XmlChild) -> Result<Self, ParseError> {
         let mut writer = Writer::new(Vec::new());
         let mut root = BytesStart::new("context");
@@ -1491,7 +1670,9 @@ impl XmlTemplate {
             let before = bom + reader.buffer_position() as usize - context_len;
             let (namespace, event) = reader.read_resolved_event().map_err(xml_err)?;
             xlsx_model::progress::tick();
-            let namespace = resolved_namespace(namespace);
+            let namespace = (depth <= 1)
+                .then(|| resolved_namespace(namespace))
+                .flatten();
             let after = bom + reader.buffer_position() as usize - context_len;
             if active_child
                 .as_ref()
@@ -2217,9 +2398,18 @@ pub(crate) struct PartContentType {
 }
 
 struct SheetEntry {
+    name: Option<String>,
     relationship_id: Option<String>,
     sheet_id: Option<u32>,
     attributes: Vec<XmlAttribute>,
+}
+
+/// The names of the sheets `workbook_xml` lists, in the order of its source sheets.
+#[doc(hidden)]
+pub fn source_sheet_names(workbook_xml: &[u8]) -> Vec<String> {
+    let entries = parse_sheet_entries(workbook_xml).unwrap_or_default();
+    let names = entries.into_iter().map(|entry| entry.name);
+    names.map(Option::unwrap_or_default).collect()
 }
 
 fn parse_sheet_entries(data: &[u8]) -> Result<Vec<SheetEntry>, ParseError> {
@@ -2237,6 +2427,7 @@ fn parse_sheet_entries(data: &[u8]) -> Result<Vec<SheetEntry>, ParseError> {
                     && sheets_depth.is_some_and(|sheets| depth == sheets + 1) =>
             {
                 entries.push(SheetEntry {
+                    name: attr(&element, b"name")?,
                     relationship_id: attr(&element, b"id")?,
                     sheet_id: attr(&element, b"sheetId")?.and_then(|id| id.parse().ok()),
                     attributes: attributes(&element)?,

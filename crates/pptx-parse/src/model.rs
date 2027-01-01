@@ -78,6 +78,11 @@ pub struct PptxPackage {
     pub(crate) notes_sources: BTreeMap<String, NotesSource>,
 }
 
+fn has_click(bytes: &[u8]) -> bool {
+    const NAME: &[u8] = b"hlinkClick";
+    bytes.windows(NAME.len()).any(|name| name == NAME)
+}
+
 impl PptxPackage {
     #[doc(hidden)]
     pub fn layout_placeholder_has_custom_prompt(&self, part_path: &str, shape_id: u32) -> bool {
@@ -119,6 +124,108 @@ impl PptxPackage {
                 .is_some();
         }
         levels
+    }
+
+    /// The click targets of a part's whole shapes by shape id, read from the source bytes.
+    #[doc(hidden)]
+    pub fn shape_clicks(&self, path: &str) -> BTreeMap<u32, ShapeClick> {
+        self.part_bytes(path)
+            .filter(|bytes| has_click(bytes))
+            .and_then(|bytes| {
+                let limits = crate::xml::ParseLimits::default();
+                let mut budget = crate::xml::ParseBudget::new(&limits);
+                crate::xml::parse_xml(bytes, path, &mut budget).ok()
+            })
+            .map(|root| crate::drawing::shape_clicks(&root))
+            .unwrap_or_default()
+    }
+
+    /// The drawing part of a diagram and its click targets by the place of a shape among the
+    /// visible ones. `None` when its shapes cannot be matched and a target may be lost.
+    #[doc(hidden)]
+    pub fn diagram_clicks(&self, path: &str) -> Option<(String, BTreeMap<u32, ShapeClick>)> {
+        self.matched_diagram_clicks(path).or_else(|| {
+            let lost = self
+                .parts
+                .iter()
+                .any(|part| part.path.contains("/diagrams/") && has_click(&part.bytes));
+            (!lost).then(|| (path.to_owned(), BTreeMap::new()))
+        })
+    }
+
+    fn matched_diagram_clicks(&self, path: &str) -> Option<(String, BTreeMap<u32, ShapeClick>)> {
+        fn references<'a>(nodes: &'a [ShapeNode], frames: &mut Vec<(&'a str, &'a [String])>) {
+            for node in nodes {
+                match node {
+                    ShapeNode::Group(group) => references(&group.children, frames),
+                    ShapeNode::GraphicFrame(frame) => {
+                        if let GraphicFrameData::Diagram {
+                            drawing_part_path: Some(part),
+                            relationship_ids,
+                        } = &frame.data
+                        {
+                            frames.push((part, relationship_ids));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let drawing = self.diagram_drawings.iter().find(|d| d.part_path == path)?;
+        if !self.has_parts() || drawing.synthesis_extent.is_some() {
+            return Some((path.to_owned(), BTreeMap::new()));
+        }
+        let (rels, ids, single) = self.slides.iter().find_map(|slide| {
+            let mut frames = Vec::new();
+            references(&slide.shapes, &mut frames);
+            let (_, ids) = frames.iter().find(|(part, _)| *part == path)?;
+            let rels = self.relationships.get(&slide.part_path)?;
+            Some((rels, *ids, frames.len() == 1))
+        })?;
+        let data = ids.iter().find_map(|id| {
+            rels.iter()
+                .find(|r| r.id == *id && r.has_type("/diagramData"))?
+                .resolved_target
+                .as_deref()
+        })?;
+        let limits = crate::xml::ParseLimits::default();
+        let mut budget = crate::xml::ParseBudget::new(&limits);
+        let mut related = rels.iter().filter(|r| r.has_type("/diagramDrawing"));
+        let first = related.next();
+        let explicit = if first.is_some()
+            && let Some(bytes) = self.part_bytes(data)
+        {
+            let root = crate::xml::parse_xml(bytes, data, &mut budget.scratch()).ok()?;
+            root.descendants_named("dataModelExt")
+                .first()
+                .and_then(|ext| {
+                    ext.attribute("relId")
+                        .or_else(|| ext.attribute_local("relId"))
+                })
+                .and_then(|id| {
+                    rels.iter()
+                        .find(|r| r.id == id && r.has_type("/diagramDrawing"))
+                })
+        } else {
+            None
+        };
+        let only = first.filter(|_| single && related.next().is_none());
+        let part = if let Some(rel) = explicit.or(only) {
+            rel.resolved_target.clone()?
+        } else if path == data {
+            let (dir, name) = data.rsplit_once('/')?;
+            format!("{dir}/drawing{}", name.strip_prefix("data")?)
+        } else {
+            path.to_owned()
+        };
+        let bytes = self.part_bytes(&part)?;
+        if !has_click(bytes) {
+            return Some((part, BTreeMap::new()));
+        }
+        let root = crate::xml::parse_xml(bytes, &part, &mut budget).ok()?;
+        let targets = crate::drawing::diagram_clicks(&root, drawing, &mut budget)?;
+        Some((part, targets))
     }
 
     /// False for packages recovered from a collaboration update, which carry
@@ -221,6 +328,8 @@ pub struct Slide {
     /// `p:sld/@show` negated; `None` in packages stored before slide visibility was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Box<crate::SlideTransition>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -362,6 +471,13 @@ impl ShapeNode {
             Self::Group(group) => group.base.id,
         }
     }
+}
+
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapeClick {
+    pub relationship_id: Option<String>,
+    pub action: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1000,6 +1116,10 @@ pub enum BulletSize {
     Points(f64),
 }
 
+fn first_number() -> u32 {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -1012,11 +1132,24 @@ pub enum Bullet {
     },
     AutoNumber {
         scheme: String,
+        #[serde(default = "first_number")]
         start_at: u32,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         restart: bool,
     },
     None,
+}
+
+/// The font `bullet` brings to a paragraph whose own marker is `own`; `None` keeps the font. A new
+/// sign brings one too, as a symbol font would draw another in its place.
+#[doc(hidden)]
+pub fn changed_marker_font(own: Option<&Bullet>, bullet: &Bullet) -> Option<&'static str> {
+    match (own, bullet) {
+        (Some(Bullet::AutoNumber { .. }), Bullet::AutoNumber { .. }) => None,
+        (_, Bullet::AutoNumber { .. }) => Some("+mj-lt"),
+        (_, Bullet::Character { .. }) if own != Some(bullet) => Some("Arial"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

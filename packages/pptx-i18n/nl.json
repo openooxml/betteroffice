@@ -6,6 +6,9 @@
     "failed": "Bewerken is niet beschikbaar. Download de herstelde presentatie.",
     "disabled": "Deze functie is niet beschikbaar in deze bewerkingsmodus.",
     "recovery": "Herstelde presentatie downloaden",
+    "recoveryFailed": "De herstelde presentatie kan niet worden gedownload. Probeer het opnieuw.",
+    "recoveryIncomplete": "Uw laatste wijzigingen ontbreken mogelijk.",
+    "recoveryOlder": "De laatste wijzigingen konden niet worden hersteld. U kunt de presentatie downloaden zoals die was om {time}.",
     "image": "Afbeelding wordt voorbereid"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} geselecteerd",
     "editingText": "{name} bewerken"
   },
+  "connection": {
+    "ended": "De verbinding is verbroken.",
+    "notShared": "Anderen kunnen niet zien wat u nu typt.",
+    "saveCopy": "Sla eerst een kopie op.",
+    "connectAgain": "Opnieuw verbinden"
+  },
   "editor": {
     "appLabel": "Editor voor presentatiedia's",
     "opening": "Presentatie wordt geopend…",
@@ -125,6 +134,8 @@
     "stoppedErrorDescription": "Bewerken is niet beschikbaar. Download de herstelde presentatie om uw wijzigingen te behouden.",
     "loadError": "De editor kan niet worden geladen",
     "loadErrorDescription": "Controleer uw verbinding en laad de pagina opnieuw.",
+    "browserTooOld": "Deze browser is te oud voor de editor.",
+    "failedToSave": "De presentatie kon niet worden opgeslagen. Uw wijzigingen zijn er nog.",
     "reloadPage": "Pagina opnieuw laden",
     "showDetails": "Details weergeven",
     "placeholders": {
@@ -183,6 +194,9 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Indeling gewijzigd",
     "backgroundChanged": "Achtergrond gewijzigd",
+    "slideHidden": "Dia verborgen",
+    "slideShown": "Dia weergegeven",
+    "transitionChanged": "Overgang gewijzigd",
     "rowInserted": "Rij ingevoegd",
     "rowDeleted": "Rij verwijderd",
     "columnInserted": "Kolom ingevoegd",

@@ -17,20 +17,25 @@ pub enum EngineErrorKind {
     TableUnavailable,
     /// A write aimed at a table cell that a live table names while its story is missing or removed.
     CellHasNoStory,
+    /// An operation refused inside a content control that locks its contents.
+    LockedContent,
 }
 
 pub type EngineResult<T> = Result<T, EngineError>;
 
 impl EngineError {
     /// An error carrying `error`'s text. The text of an unavailable-table refusal, a
-    /// [`crate::EditError::CellHasNoStory`] or an [`crate::OpError::CellHasNoStory`] keeps its
-    /// kind, so every session path that refuses such a table or cell reports it alike.
+    /// [`crate::EditError::CellHasNoStory`], an [`crate::OpError::CellHasNoStory`] or an
+    /// [`crate::OpError::LockedSdt`] keeps its kind, so every session path that refuses such a
+    /// table, cell or control reports it alike.
     pub fn message(error: impl fmt::Display) -> Self {
         let message = error.to_string();
         let kind = if message == crate::unavailable_tables::TABLE_UNAVAILABLE {
             EngineErrorKind::TableUnavailable
         } else if is_cell_has_no_story(&message) {
             EngineErrorKind::CellHasNoStory
+        } else if message == crate::op::LOCKED_CONTENT {
+            EngineErrorKind::LockedContent
         } else {
             EngineErrorKind::Message
         };
@@ -60,6 +65,7 @@ impl From<crate::OpError> for EngineError {
             }
             crate::OpError::TableUnavailable => EngineErrorKind::TableUnavailable,
             crate::OpError::CellHasNoStory(_) => EngineErrorKind::CellHasNoStory,
+            crate::OpError::LockedSdt => EngineErrorKind::LockedContent,
             _ => EngineErrorKind::Message,
         };
         Self {

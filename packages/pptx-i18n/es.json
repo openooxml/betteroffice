@@ -6,6 +6,9 @@
     "failed": "La edición no está disponible. Descargue la presentación recuperada.",
     "disabled": "Esta característica no está disponible en este modo de edición.",
     "recovery": "Descargar la presentación recuperada",
+    "recoveryFailed": "No se pudo descargar la presentación recuperada. Inténtelo de nuevo.",
+    "recoveryIncomplete": "Es posible que falten los últimos cambios.",
+    "recoveryOlder": "No se pudieron recuperar los últimos cambios. Puede descargar la presentación tal como estaba a las {time}.",
     "image": "Preparando la imagen"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} seleccionado",
     "editingText": "Editando {name}"
   },
+  "connection": {
+    "ended": "Se ha perdido la conexión.",
+    "notShared": "Los demás no verán lo que escriba ahora.",
+    "saveCopy": "Guarde primero una copia.",
+    "connectAgain": "Volver a conectar"
+  },
   "editor": {
     "appLabel": "Editor de diapositivas de presentación",
     "opening": "Abriendo la presentación…",
@@ -125,6 +134,8 @@
     "stoppedErrorDescription": "La edición no está disponible. Descargue la presentación recuperada para conservar los cambios.",
     "loadError": "No se pudo cargar el editor",
     "loadErrorDescription": "Compruebe la conexión y vuelva a cargar la página.",
+    "browserTooOld": "Este navegador es demasiado antiguo para el editor.",
+    "failedToSave": "No se pudo guardar la presentación. Sus cambios siguen aquí.",
     "reloadPage": "Volver a cargar la página",
     "showDetails": "Mostrar detalles",
     "placeholders": {
@@ -183,6 +194,9 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "Diseño cambiado",
     "backgroundChanged": "Fondo cambiado",
+    "slideHidden": "Diapositiva ocultada",
+    "slideShown": "Diapositiva mostrada",
+    "transitionChanged": "Transición cambiada",
     "rowInserted": "Fila insertada",
     "rowDeleted": "Fila eliminada",
     "columnInserted": "Columna insertada",

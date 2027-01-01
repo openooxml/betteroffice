@@ -5,7 +5,7 @@
 // `lto = true` release profile.
 import { spawnSync } from 'node:child_process';
 import { createHash, type Hash } from 'node:crypto';
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -31,7 +31,21 @@ interface Stamp {
 }
 
 const WASM_PACK_VERSION = '0.15.0';
+/** Cloudflare Workers and Pages refuse a static file above 25 MiB. */
+const MAX_WASM_BYTES = 26_214_400;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * Stops a build whose module some hosts refuse. Canary and demo builds set
+ * BETTEROFFICE_LARGE_WASM=warn and go on. CI splits the crates for a faster
+ * build, which makes its modules larger than the published ones: not checked.
+ */
+export function checkHostLimit(file: string, size: number, env = process.env): void {
+  if (Number(env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS || 1) !== 1 || size <= MAX_WASM_BYTES) return;
+  const message = `${file} has ${size} bytes, more than the ${MAX_WASM_BYTES} Cloudflare accepts for one file`;
+  if (env.BETTEROFFICE_LARGE_WASM !== 'warn') throw new Error(message);
+  console.warn(`::warning::${message}`);
+}
 
 /** `<tool> --version`; throws `missing` when the tool is not on PATH. */
 function toolVersion(tool: string, missing: string): string {
@@ -96,7 +110,7 @@ export async function sourcesFingerprint(): Promise<string> {
   const hash = createHash('sha256');
   // `stable` moves, so the toolchain has to be part of the identity.
   const rustc = spawnSync('rustc', ['-vV'], { encoding: 'utf8' });
-  if (rustc.status !== 0) throw new Error('rustc -vV failed');
+  if (rustc.status !== 0) throw new Error(`rustc -vV failed: ${rustc.error?.message ?? rustc.stderr}`);
   hash.update(rustc.stdout);
   hash.update(`${WASM_PACK_VERSION}\0`);
   hash.update(`${requireWasmOpt()}\0`);
@@ -137,6 +151,19 @@ async function intact(dir: string, expected: Record<string, string> | undefined)
   for (const [file, hash] of entries) {
     if ((await digest(resolve(dir, file))) !== hash) return false;
   }
+  return true;
+}
+
+/** Whether `dest` still holds what `vendored` records; the module in place meets the limit like a new one. */
+export async function vendoredCurrent(
+  dest: string,
+  name: string,
+  vendored: Record<string, string> | undefined,
+  env = process.env
+): Promise<boolean> {
+  if (!(await intact(dest, vendored))) return false;
+  const file = `${name}_bg.wasm`;
+  checkHostLimit(file, (await stat(resolve(dest, file))).size, env);
   return true;
 }
 
@@ -188,7 +215,7 @@ export async function buildWasmModules(modules: WasmModule[]): Promise<void> {
       .then((text) => JSON.parse(text))
       .catch(() => null);
     const current = recorded?.key === key;
-    if (current && (await intact(dest, recorded?.vendored))) {
+    if (current && (await vendoredCurrent(dest, name, recorded?.vendored))) {
       console.log(`[wasm] ${buildName}: up to date`);
       continue;
     }
@@ -218,6 +245,9 @@ export async function buildWasmModules(modules: WasmModule[]): Promise<void> {
       );
       if (build.status !== 0) process.exit(build.status ?? 1);
     }
+
+    const { size } = await stat(resolve(output, `${name}_bg.wasm`));
+    checkHostLimit(`${name}_bg.wasm`, size);
 
     await mkdir(dest, { recursive: true });
     const glue = await readFile(resolve(output, `${name}.js`), 'utf8');

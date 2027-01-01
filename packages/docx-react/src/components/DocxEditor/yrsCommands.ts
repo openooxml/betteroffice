@@ -13,7 +13,7 @@ import type {
   YrsTableLoc,
   YrsTableRange,
 } from '@betteroffice/docx/yrs';
-import { gridColumnWidth, readClipboardSlice, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
+import { leadingHeaderRows, readClipboardSlice, selectedTableRows, storyOffsetForLoc, storyPlainText, tableAnchors, tablePlainText } from '@betteroffice/docx/yrs';
 import { computeSplitDialogDefaults, pixelsToEmu } from '@betteroffice/docx/utils';
 import type { ImageLayoutTarget, SetImageWrapTypeOptions } from '@betteroffice/docx/docx';
 import type { TableContextInfo } from './types';
@@ -64,15 +64,19 @@ export type YrsEditorCommand =
   | { type: 'tableMergeCells' }
   | { type: 'tableSplitCell'; rows?: number; columns?: number }
   | { type: 'tableCellShading'; color: string | null }
-  | { type: 'tableExactColumnWidth'; widthTwips: number }
+  | { type: 'tableCellTextDirection'; direction: 'btLr' | 'tbRl' | null }
   | {
       type: 'tableProperties';
       properties: {
         width?: number | null;
         widthType?: string | null;
         justification?: 'left' | 'center' | 'right' | null;
+        indent?: number | null;
+        caption?: string | null;
+        description?: string | null;
       };
     }
+  | { type: 'tableToggleHeaderRow' }
   | { type: 'tableSetBorders'; borders: YrsCellBorders }
   | {
       type: 'tableColumnWidths';
@@ -134,6 +138,12 @@ export function currentYrsSelectionRange(session: YrsSession): YrsStoryRange | n
   };
 }
 
+/** The page number a page reference in a link shows: one story unit that reads as text. */
+export function linkedPageNumber(segment: ReturnType<YrsSession['storySegments']>[number]): string {
+  return segment.kind === 'embed' && segment.payload.linkRuns !== undefined &&
+    typeof segment.payload.displayText === 'string' ? segment.payload.displayText : '';
+}
+
 interface FlatStorySegment {
   start: number;
   end: number;
@@ -149,7 +159,7 @@ function flatStorySegments(session: YrsSession, story: string): FlatStorySegment
     result.push({
       start: offset,
       end: offset + length,
-      text: segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : '',
+      text: segment.kind === 'text' ? segment.text : segment.kind === 'pilcrow' ? '\n' : linkedPageNumber(segment),
       attributes: segment.attributes,
     });
     offset += length;
@@ -216,6 +226,18 @@ export function yrsHyperlinkAtSelection(
   };
 }
 
+/** Whether a link that is to show `displayText` shows it already with a page number that a replacement would turn into text. */
+export function keepsLinkedPageNumber(session: YrsSession, link: YrsHyperlinkHit, displayText: string): boolean {
+  const { story, start, end } = link.range;
+  if (displayText.trim() !== link.text.trim() || start.paraId !== end.paraId) return false;
+  let offset = 0;
+  return (session.paragraphSegments(story, start.paraId) ?? []).some((segment) => {
+    const at = offset;
+    offset += segment.kind === 'text' ? segment.text.length : 1;
+    return at >= start.offset && at < end.offset && linkedPageNumber(segment) !== '';
+  });
+}
+
 /** Plain text covered by the current Yrs selection. */
 export function yrsSelectedText(session: YrsSession): string {
   const range = currentYrsSelectionRange(session);
@@ -227,7 +249,8 @@ export function yrsSelectedText(session: YrsSession): string {
     .map((segment) => {
       const from = Math.max(start, segment.start);
       const to = Math.min(end, segment.end);
-      return from < to ? segment.text.slice(from - segment.start, to - segment.start) : '';
+      if (from >= to) return '';
+      return segment.end - segment.start === 1 ? segment.text : segment.text.slice(from - segment.start, to - segment.start);
     })
     .join('');
 }
@@ -240,15 +263,7 @@ export function yrsSelectionPlainText(session: YrsSession): string {
   const table = currentYrsTableTarget(session);
   if (table && !sameCell(table.range.anchor, table.range.head)) {
     const payload = tablePayload(session, table.range.anchor);
-    const { anchor, head } = table.range;
-    return payload
-      ? tablePlainText(session, payload, {
-          top: Math.min(anchor.row, head.row),
-          bottom: Math.max(anchor.row, head.row),
-          left: Math.min(anchor.column, head.column),
-          right: Math.max(anchor.column, head.column),
-        }).join('\n')
-      : '';
+    return payload ? tablePlainText(session, payload, table.range).join('\n') : '';
   }
   const range = currentYrsSelectionRange(session);
   if (!range) return '';
@@ -345,6 +360,23 @@ export function currentYrsTableTarget(session: YrsSession): YrsTableTarget | nul
   return resolveYrsTableTarget(session)?.target ?? null;
 }
 
+/** The selected cells, null without any and when their table is gone. */
+export function selectedYrsCells(session: YrsSession): YrsTableRange | null {
+  try {
+    return session.cellSelection();
+  } catch {
+    return null;
+  }
+}
+
+/** Turns the text of the selected cells; `false` outside a table and in a control that locks its contents. */
+export function setYrsCellTextDirection(session: YrsSession, direction: 'btLr' | 'tbRl' | null): boolean {
+  const target = currentYrsTableTarget(session);
+  if (!target || session.contentLocked(target.focused.story)) return false;
+  session.setCellTextFormat(target.range, { textDirection: direction });
+  return true;
+}
+
 /** The table target, with its table's payload read at most once. */
 function resolveYrsTableTarget(
   session: YrsSession
@@ -412,6 +444,13 @@ function cellBorderColor(tcPr: Record<string, unknown> | undefined): TableContex
   return undefined;
 }
 
+/** The header row count that turns repeating on or off for the selected rows. */
+export function toggledHeaderRows(context: Pick<TableContextInfo, 'rowIndex' | 'headerRows' | 'selectedRows'>): number {
+  const row = context.rowIndex ?? 0;
+  const { first, last } = context.selectedRows ?? { first: row, last: row };
+  return last < (context.headerRows ?? 0) ? first : last + 1;
+}
+
 /** Build the toolbar/context-menu table state from the authoritative yrs payload. */
 export function currentYrsTableContext(session: YrsSession): TableContextInfo | null {
   const resolved = resolveYrsTableTarget(session);
@@ -434,6 +473,7 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
     : undefined;
   const justification = payload.tblPr?.justification;
   const backgroundColor = focusedCell?.tcPr?.backgroundColor;
+  const textDirection = focusedCell?.tcPr?.textDirection;
   return {
     isInTable: true,
     table:
@@ -448,10 +488,12 @@ export function currentYrsTableContext(session: YrsSession): TableContextInfo | 
       target.range.anchor.row !== target.range.head.row ||
       target.range.anchor.column !== target.range.head.column,
     canSplitCell: true,
+    headerRows: leadingHeaderRows(payload),
+    selectedRows: selectedTableRows(anchors, target.range),
     cellBorderColor: cellBorderColor(focusedCell?.tcPr),
     cellBackgroundColor:
       typeof backgroundColor === 'string' ? backgroundColor.replace(/^#/, '') : undefined,
-    columnWidthTwips: gridColumnWidth(payload, target.focused.column),
+    cellTextDirection: typeof textDirection === 'string' ? textDirection : undefined,
   };
 }
 
@@ -505,42 +547,6 @@ export function yrsTableSelectionRange(
     anchor: { ...focused, row: 0, column: 0 },
     head: { ...focused, row: endRow, column: endColumn },
   };
-}
-
-/** Author a table-wide property directly on its structural yrs embed. */
-export function setYrsTableProperty(
-  session: YrsSession,
-  table: YrsTableLoc,
-  key: string,
-  value: unknown
-): boolean {
-  let offset = 0;
-  let tableIndex = 0;
-  for (const segment of session.storySegments(table.story)) {
-    if (segment.kind === 'text') {
-      offset += segment.text.length;
-      continue;
-    }
-    if (segment.kind === 'pilcrow') {
-      offset += 1;
-      continue;
-    }
-    if (segment.embedKind === 'table') {
-      if (tableIndex === table.tableIndex) {
-        const current =
-          segment.payload[key] && typeof segment.payload[key] === 'object'
-            ? (segment.payload[key] as Record<string, unknown>)
-            : {};
-        session.applyRawOps(table.story, [
-          { op: 'setEmbedAttr', index: offset, key, value: { ...current, ...(value as object) } },
-        ]);
-        return true;
-      }
-      tableIndex += 1;
-    }
-    offset += 1;
-  }
-  return false;
 }
 
 /** Move the sticky text caret into a currently resolved table cell. */

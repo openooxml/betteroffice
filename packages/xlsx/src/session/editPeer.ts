@@ -8,6 +8,7 @@ import { WorkbookRecoveryRefusal, workbookEditPeerInternals } from './editPeerIn
 import { WorkbookPeerHydrationError } from './peerHydrationError';
 import {
   applyWorkbookReplayOp,
+  stampPictureOp,
   validateWorkbookReplayEnvelope,
   WORKBOOK_REPLAY_MUTATORS,
   workbookReplayRefused,
@@ -47,7 +48,7 @@ export class WorkbookEditPeerFailedError extends Error {
 /** Arguments a replayed direct write carries; a trailing `XlsxWriteOptions` never replays. */
 const DIRECT_WRITE_ARITY: Partial<Record<WorkbookReplayMethod, number>> = {
   editCell: 4, editCells: 2, patchRangeStyle: 3, setNumberFormat: 3, applyFormat: 3, moveChart: 4,
-  resizeChart: 3,
+  resizeChart: 3, addPicture: 3, movePicture: 4, resizePicture: 3, removePicture: 2,
 };
 
 function randomSeed(): number {
@@ -191,8 +192,9 @@ export function createWorkbookEditPeer(options: WorkbookEditPeerOptions): Workbo
     let proposals: string | undefined;
     try {
       if (op.method === 'acceptProposal') proposals = JSON.stringify(peer.listProposals());
+      const recorded = stampPictureOp(op);
       try {
-        envelope = structuredClone({ calculation, op });
+        envelope = structuredClone({ calculation, op: recorded });
       } catch (cause) { snapshotFailure = cause; }
       if (recovery) {
         if (!envelope) throw snapshotFailure;
@@ -200,7 +202,7 @@ export function createWorkbookEditPeer(options: WorkbookEditPeerOptions): Workbo
       }
       peer.setCalculationContext(calculation);
       if (trackCalculation) precedingCalculation = calculation;
-      const result = applyWorkbookReplayOp(peer, op);
+      const result = applyWorkbookReplayOp(peer, recorded);
       outcomes.set(op, { result });
       if (recovery) return recoveryResult(result);
       if (!workbookReplayRefused(result)) {

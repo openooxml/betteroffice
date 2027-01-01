@@ -25,6 +25,12 @@ export interface TablePayload {
   rows: TablePayloadRow[];
 }
 
+/** @internal How many leading rows repeat on every page the table runs onto. */
+export function leadingHeaderRows(payload: TablePayload): number {
+  const end = payload.rows.findIndex((row) => row.trPr?.isHeader !== true);
+  return end < 0 ? payload.rows.length : end;
+}
+
 /** @internal */
 export interface TableCellAnchor {
   row: number;
@@ -32,6 +38,24 @@ export interface TableCellAnchor {
   rowspan: number;
   colspan: number;
   story: string;
+}
+
+/** @internal The rows a cell selection covers, grown until no merged cell of the table, whose `anchors` come row by row, reaches out of them. */
+export function selectedTableRows(
+  anchors: readonly Pick<TableCellAnchor, 'row' | 'rowspan'>[], { anchor, head }: { anchor: { row: number }; head: { row: number } }
+): { first: number; last: number } {
+  let first = Math.min(anchor.row, head.row);
+  let last = Math.max(anchor.row, head.row);
+  for (let index = anchors.length - 1; index >= 0; index -= 1) {
+    const { row, rowspan } = anchors[index]!;
+    if (row >= first || row + rowspan <= first) continue;
+    first = row;
+    last = Math.max(last, row + rowspan - 1);
+  }
+  for (const { row, rowspan } of anchors) {
+    if (row <= last) last = Math.max(last, row + rowspan - 1);
+  }
+  return { first, last };
 }
 
 interface TableVerticalMerge {
@@ -92,17 +116,31 @@ function cellPlainText(reader: PlainTextReader, story: string): string {
   return /[\t\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
-/** Tab-separated rows, without grid padding for oversized blocks. @internal */
+/** Tab-separated rows of the table, or of the cells `range` takes in; no grid padding for oversized blocks. @internal */
 export function tablePlainText(
   reader: PlainTextReader,
   payload: TablePayload,
-  range?: { top: number; bottom: number; left: number; right: number }
+  range?: YrsTableRange
 ): string[] {
   const { anchors, columns } = tableAnchors(payload);
-  const top = range?.top ?? 0;
-  const bottom = range?.bottom ?? payload.rows.length - 1;
-  const left = range?.left ?? 0;
-  const right = range?.right ?? columns - 1;
+  let top = 0;
+  let bottom = payload.rows.length - 1;
+  let left = 0;
+  let right = columns - 1;
+  if (range) {
+    const { anchor, head } = range;
+    top = Math.min(anchor.row, head.row);
+    bottom = Math.max(anchor.row, head.row);
+    left = Math.min(anchor.column, head.column);
+    right = Math.max(anchor.column, head.column);
+    // Only to where a cell starts: a merged cell's text is written once, so its span needs no more tabs.
+    for (const cell of cellsInRange(anchors, range)) {
+      top = Math.min(top, cell.row);
+      bottom = Math.max(bottom, cell.row);
+      left = Math.min(left, cell.column);
+      right = Math.max(right, cell.column);
+    }
+  }
   const lines: string[] = [];
   if ((bottom - top + 1) * (right - left + 1) > PLAIN_TEXT_SLOT_LIMIT) {
     let index = 0;
@@ -203,32 +241,24 @@ export function tableAnchors(payload: TablePayload): { anchors: TableCellAnchor[
   return { anchors, columns };
 }
 
-/** @internal The slots of `range`, grown until no cell of `anchors` crosses its edge. */
-export function expandedTableRange(
-  anchors: readonly TableCellAnchor[],
-  range: YrsTableRange
-): { top: number; bottom: number; left: number; right: number } {
-  let top = Math.min(range.anchor.row, range.head.row);
-  let bottom = Math.max(range.anchor.row, range.head.row) + 1;
-  let left = Math.min(range.anchor.column, range.head.column);
-  let right = Math.max(range.anchor.column, range.head.column) + 1;
+/** @internal The cells a table command changes for `range`: its rectangle grown until it cuts no merged cell, as the engine does. */
+export function cellsInRange<T extends Omit<TableCellAnchor, 'story'>>(cells: readonly T[], { anchor, head }: YrsTableRange): T[] {
+  let top = Math.min(anchor.row, head.row);
+  let bottom = Math.max(anchor.row, head.row) + 1;
+  let left = Math.min(anchor.column, head.column);
+  let right = Math.max(anchor.column, head.column) + 1;
   for (;;) {
-    const beforeTop = top;
-    const beforeBottom = bottom;
-    const beforeLeft = left;
-    const beforeRight = right;
-    for (const anchor of anchors) {
-      const intersects = anchor.row < bottom && anchor.row + anchor.rowspan > top &&
-        anchor.column < right && anchor.column + anchor.colspan > left;
-      if (!intersects) continue;
-      top = Math.min(top, anchor.row);
-      bottom = Math.max(bottom, anchor.row + anchor.rowspan);
-      left = Math.min(left, anchor.column);
-      right = Math.max(right, anchor.column + anchor.colspan);
+    const inside = cells.filter((cell) => cell.row < bottom && cell.row + cell.rowspan > top &&
+      cell.column < right && cell.column + cell.colspan > left);
+    const before = [top, bottom, left, right];
+    for (const cell of inside) {
+      top = Math.min(top, cell.row);
+      bottom = Math.max(bottom, cell.row + cell.rowspan);
+      left = Math.min(left, cell.column);
+      right = Math.max(right, cell.column + cell.colspan);
     }
-    if (beforeTop === top && beforeBottom === bottom && beforeLeft === left && beforeRight === right) break;
+    if (top === before[0] && bottom === before[1] && left === before[2] && right === before[3]) return inside;
   }
-  return { top, bottom, left, right };
 }
 
 /** @internal Story offset of `loc`: the paragraph's span start plus the loc offset. */

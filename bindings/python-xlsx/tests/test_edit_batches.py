@@ -52,6 +52,20 @@ def test_applies_a_batch_as_one_undo_step(sample_bytes):
     assert workbook.value(0, "B3") == 100
 
 
+def test_copy_range_shifts_a_copied_formula(sample_bytes):
+    workbook = Workbook.open(sample_bytes)
+    step = {
+        "op": "copyRange",
+        "source": target("D3"),
+        "target": target("H3"),
+        "expect": {"sourceInputs": [["=B3+C3"]]},
+    }
+    request = {"expectVersion": workbook.version(), "steps": [step]}
+    assert workbook.validate_edits(request)["wouldApply"] is True
+    assert workbook.apply_edits(request)["applied"] is True
+    assert workbook[0].formula("H3") == "F3+G3"
+
+
 def test_refusals_are_data_and_malformed_requests_raise(sample_bytes):
     workbook = Workbook.open(sample_bytes)
     version = workbook.version()

@@ -14,6 +14,7 @@ import {
   tablePlainText,
   type TablePayload,
 } from './storyPlainText';
+import { linkedPageNumber } from './linkedPageNumber';
 import { isUnavailableTablePayload, tableUnavailableError } from './tableUnavailable';
 
 /** @internal Version of the internal clipboard payload; a reader ignores other versions. */
@@ -607,6 +608,7 @@ function cellContent(reader: ClipboardTableReader, story: string, onLeftOut?: Le
         ...(Object.keys(segment.attributes).length > 0 ? { attributes: { ...segment.attributes } } : {}),
       });
     } else {
+      if (segment.attributes?.del != null && linkedPageNumber(segment)) continue;
       for (const part of embedTextSegments(reader, segment, onLeftOut)) content.push(part);
     }
   }
@@ -860,7 +862,7 @@ export function readClipboardSlice(
       left: Math.min(anchor.column, head.column),
       right: Math.max(anchor.column, head.column),
     };
-    const text = payload ? tablePlainText(reader, payload, range).join('\n') : '';
+    const text = payload ? tablePlainText(reader, payload, target.cells).join('\n') : '';
     const cellsLeftOut = new Set<string>();
     const fragment = payload
       ? { paragraphs: [{ tables: [fragmentFromPayload(reader, payload, range, kind => { cellsLeftOut.add(kind); })], text: '' }] }

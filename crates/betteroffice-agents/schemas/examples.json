@@ -1,0 +1,83 @@
+{
+  "docx": {
+    "propose": [
+      { "author": "Ann Lee", "edits": [{ "op": "replaceText", "target": { "kind": "search", "text": "4 percent", "within": { "kind": "story", "story": "body" }, "view": "accepted" }, "text": "5 percent" }] },
+      { "author": "Ann Lee", "note": "Figures of the last quarter, and what comes next", "edits": [
+        { "op": "replaceText", "target": { "kind": "paragraph", "story": "body", "paraId": "1A000001" }, "text": "Quarterly report, final", "expect": { "text": "Quarterly report" } },
+        { "op": "insertText", "target": { "kind": "paragraph", "story": "body", "paraId": "1A000003" }, "at": "end", "text": " They fall next year." },
+        { "op": "deleteText", "target": { "kind": "search", "text": " by 4 percent", "within": { "kind": "paragraph", "story": "body", "paraId": "1A000002" }, "view": "accepted" } }
+      ] }
+    ],
+    "dryRun": [
+      { "edits": [{ "op": "deleteText", "target": { "kind": "search", "text": " by 4 percent", "within": { "kind": "paragraph", "story": "body", "paraId": "1A000002" }, "view": "accepted" } }] },
+      { "edits": [
+        { "op": "replaceText", "target": { "kind": "range", "story": "body", "start": { "paraId": "1A000002", "offset": 0 }, "end": { "paraId": "1A000002", "offset": 7 }, "view": "accepted" }, "text": "Income", "suggest": { "author": "Ann Lee", "date": "2026-01-31T09:30:00Z" } },
+        { "op": "insertParagraphs", "target": { "story": "body", "paraId": "1A000003" }, "at": "end", "paragraphs": [{ "runs": [{ "text": "Draft of " }, { "text": "31 January", "marks": { "bold": true } }] }] }
+      ] }
+    ],
+    "accept": [{ "tracked": false }, { "tracked": true, "date": "2026-01-31T09:30:00Z" }],
+    "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
+    "outline": [{}, { "offset": 0, "limit": 20, "maxLevel": 2, "story": "body" }],
+    "grep": [{ "query": "percent" }, { "query": "Revenue", "caseSensitive": true, "wholeWord": true, "story": "body", "limit": 10 }],
+    "read": [{}, { "start": 0, "length": 200 }],
+    "readFrom": [{ "maxChars": 2000 }, { "from": { "kind": "paragraph", "story": "body", "paraId": "1A000002" }, "maxChars": 2000, "format": "markdown" }],
+    "check": [{}, { "anchors": [{ "kind": "paragraph", "story": "body", "paraId": "1A000002" }], "options": { "minFontPt": 8, "boundsTolerancePt": 1, "titleOverlapPt": 2 } }],
+    "renderAround": [{ "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" } }, { "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" }, "margin": { "unit": "lines", "amount": 2 }, "scale": 2, "maxWidth": 1200 }],
+    "renderLabeled": [{ "page": 1 }, { "page": 1, "level": "paragraph", "style": "tag", "scale": 2 }],
+    "renderChange": [{ "proposal": "proposal1", "around": { "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" } } }, { "proposal": "proposal1", "around": { "anchor": { "kind": "paragraph", "story": "body", "paraId": "1A000002" }, "margin": { "unit": "lines", "amount": 2 }, "scale": 2 }, "view": "stacked" }]
+  },
+  "xlsx": {
+    "proposeCells": [
+      { "author": "Ann Lee", "edits": [{ "sheet": "Budget", "cell": "B2", "input": "1450" }] },
+      { "author": "Ann Lee", "note": "Rent goes up in March", "edits": [
+        { "sheet": "Budget", "cell": "B2", "input": "1450" },
+        { "sheet": "Budget", "cell": "A5", "input": "Average" },
+        { "sheet": "Budget", "cell": "B5", "input": "=AVERAGE(B2:B3)" }
+      ] }
+    ],
+    "dryRun": [
+      { "edits": [{ "op": "setCellInputs", "target": { "sheetId": "sheet:0", "range": { "kind": "a1", "a1": "B2" } }, "inputs": [["1450"]] }] },
+      { "edits": [
+        { "op": "setCellInputs", "target": { "sheetId": "sheet:0", "range": { "kind": "a1", "a1": "A5:B5" } }, "inputs": [["Average", "=AVERAGE(B2:B3)"]] },
+        { "op": "patchStyle", "target": { "sheetId": "sheet:0", "range": { "kind": "a1", "a1": "A5:B5" } }, "patch": { "bold": true } }
+      ] }
+    ],
+    "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
+    "compare": [{ "author": "Ann Lee" }, { "author": "Ann Lee", "note": "What the version of Friday changes" }],
+    "outline": [{}, { "sheet": "Budget", "offset": 0, "limit": 50 }],
+    "grep": [{ "query": "Rent" }, { "query": "Total", "caseSensitive": true, "wholeWord": true, "limit": 10 }],
+    "read": [{}, { "start": 0, "length": 200 }],
+    "readFrom": [{ "maxChars": 2000 }, { "from": { "sheet": "Budget", "range": "A2" }, "to": { "sheet": "Budget", "range": "B4" }, "maxChars": 2000 }],
+    "check": [{}, { "anchors": [{ "sheet": "Budget", "range": "A1:B4" }], "options": { "minFontPt": 8, "boundsTolerancePt": 1, "titleOverlapPt": 2 } }],
+    "renderAround": [{ "anchor": { "sheet": "Budget", "range": "B2" } }, { "anchor": { "sheet": "Budget", "range": "A1:B4" }, "margin": { "rows": 2, "cols": 1 }, "scale": 2, "maxWidth": 1200 }],
+    "renderLabeled": [{ "anchor": { "sheet": "Budget", "range": "A1:B4" } }, { "anchor": { "sheet": "Budget", "range": "A1:B4" }, "style": "tag", "scale": 2 }],
+    "renderChange": [{ "proposal": "proposal1", "around": { "anchor": { "sheet": "Budget", "range": "B2" } } }, { "proposal": "proposal1", "around": { "anchor": { "sheet": "Budget", "range": "A1:B4" }, "margin": { "rows": 2, "cols": 1 }, "scale": 2 }, "view": "stacked" }]
+  },
+  "pptx": {
+    "propose": [
+      { "author": "Ann Lee", "edits": [{ "type": "replaceText", "storyId": "story:slide:0:256:shape:0:0", "start": 0, "end": 3, "text": "New" }] },
+      { "author": "Ann Lee", "note": "Shorter title, and the box further down", "edits": [
+        { "type": "replaceText", "storyId": "story:slide:0:256:shape:0:0", "start": 0, "end": 3, "text": "Results" },
+        { "type": "setShapeRect", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0", "rect": { "x": 88900, "y": 101600, "width": 1270000, "height": 254000 } },
+        { "type": "setSlideNotes", "slideId": "slide:0:256", "text": "Begin with the total." }
+      ] }
+    ],
+    "dryRun": [
+      { "edits": [{ "op": "setSlideNotes", "target": { "slideId": "slide:0:256" }, "text": "Begin with the total." }] },
+      { "edits": [
+        { "op": "setSlideNotes", "target": { "slideId": "slide:0:256" }, "text": "Begin with the total." },
+        { "op": "setSlideHidden", "target": { "slideId": "slide:1:257" }, "hidden": true }
+      ] }
+    ],
+    "comments": [{}, { "resolved": false, "author": "Ann Lee", "offset": 0, "limit": 50 }],
+    "compare": [{ "author": "Ann Lee" }, { "author": "Ann Lee", "note": "What the version of Friday changes" }],
+    "outline": [{}, { "offset": 0, "limit": 20 }],
+    "grep": [{ "query": "Old" }, { "query": "Old", "caseSensitive": true, "wholeWord": true, "limit": 10 }],
+    "read": [{}, { "start": 0, "length": 200 }],
+    "readFrom": [{ "maxChars": 2000 }, { "from": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" }, "maxChars": 2000, "format": "markdown" }],
+    "check": [{}, { "anchors": [{ "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" }], "options": { "minFontPt": 8, "boundsTolerancePt": 1, "titleOverlapPt": 2 } }],
+    "renderAround": [{ "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" } }, { "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" }, "margin": { "unit": "px", "amount": 24 }, "scale": 2, "maxWidth": 1200 }],
+    "renderLabeled": [{ "page": 1 }, { "page": 1, "level": "paragraph", "style": "outline", "scale": 2 }],
+    "renderChange": [{ "proposal": "proposal1", "around": { "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" } } }, { "proposal": "proposal1", "around": { "anchor": { "kind": "shape", "slideId": "slide:0:256", "shapeId": "slide:0:256:shape:0" }, "margin": { "unit": "px", "amount": 24 }, "scale": 2 }, "view": "stacked" }]
+  }
+}

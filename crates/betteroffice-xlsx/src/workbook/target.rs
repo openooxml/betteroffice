@@ -568,6 +568,7 @@ impl Workbook {
                 )
                 .map(|message| (EditFailureCode::LockedTarget, message)),
             EditOperation::SetCellInputs { .. }
+            | EditOperation::CopyRange { .. }
             | EditOperation::SetCopiedCellInputs { .. }
             | EditOperation::SetCellValues { .. }
             | EditOperation::SetFormulas { .. }
@@ -599,9 +600,9 @@ impl Workbook {
             | EditOperation::SetDefinedName { .. }
             | EditOperation::DeleteDefinedName { .. } => None,
             EditOperation::AddConditionalFormat { .. }
-            | EditOperation::RemoveConditionalFormat { .. } => {
-                self.sheet_write_refusal(target.sheet)
-            }
+            | EditOperation::RemoveConditionalFormat { .. }
+            | EditOperation::AddDataValidation { .. }
+            | EditOperation::RemoveDataValidation { .. } => self.sheet_write_refusal(target.sheet),
             _ => unreachable!("structure steps use their own planner"),
         }
     }
@@ -717,6 +718,20 @@ impl Workbook {
         op: &Op,
     ) -> Result<()> {
         let (sheet, allowed_by, action) = match *op {
+            Op::AddPicture { sheet, .. }
+            | Op::SetPictureAnchor { sheet, .. }
+            | Op::RemovePicture { sheet, .. } => {
+                if let Some(Some(origin)) = origins.get(sheet.0 as usize)
+                    && self
+                        .source_package
+                        .as_ref()
+                        .is_some_and(|slot| slot.facts().source_sheet_is_protected(*origin))
+                {
+                    let name = staged.sheet(sheet).map_or("", |sheet| sheet.name.as_str());
+                    return Err(Error::LockedTarget(format!("sheet {name:?} is protected")));
+                }
+                return Ok(());
+            }
             Op::InsertRows { sheet, .. } => (sheet, "insertRows", "inserting rows"),
             Op::DeleteRows { sheet, .. } => (sheet, "deleteRows", "deleting rows"),
             Op::InsertCols { sheet, .. } => (sheet, "insertColumns", "inserting columns"),
@@ -788,7 +803,7 @@ impl Workbook {
         }
         let mut text_bytes = 0_usize;
         let mut ranges = Vec::with_capacity(resolved.len());
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         for range in resolved {
             let id = range.sheet;
             let sheet = &self.model.sheets[id.0 as usize];
@@ -1027,7 +1042,7 @@ impl Workbook {
         text_bytes: &mut usize,
     ) -> std::result::Result<bool, (EditFailureCode, String)> {
         let FindOptions { request, limit } = *options;
-        let defined = DefinedFunctionNames::new(&self.model.defined_names);
+        let defined = DefinedFunctionNames::for_locale(&self.model.defined_names, None);
         let names = defined.visible_from(Some(sheet));
         for (at, cell) in cells {
             let display = display_text(&self.model.styles, self.model.date_system, cell);

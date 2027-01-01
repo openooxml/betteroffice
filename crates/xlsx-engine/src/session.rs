@@ -46,21 +46,32 @@ struct PeerHydration {
     calculation_context: Option<CalculationOptions>,
 }
 
+/// A clock and a seed, the language an application shows formulas in, or all.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorkbookCalculationContext {
-    now_serial: f64,
-    rand_seed: u32,
+    now_serial: Option<f64>,
+    rand_seed: Option<u32>,
+    formula_locale: Option<String>,
 }
 
 impl WorkbookCalculationContext {
-    fn options(self) -> Result<CalculationOptions, String> {
-        if !self.now_serial.is_finite() {
-            return Err("nowSerial must be finite".to_owned());
+    fn read(context: &str) -> Result<Self, String> {
+        serde_json::from_str(context).map_err(|error| format!("bad calculation context: {error}"))
+    }
+
+    /// The clock; without one, which only a language allows, the host's counts.
+    fn options(&self) -> Result<Option<CalculationOptions>, String> {
+        match (self.now_serial, self.rand_seed) {
+            (Some(now_serial), Some(_)) if !now_serial.is_finite() => {
+                Err("nowSerial must be finite".to_owned())
+            }
+            (Some(_), Some(_)) => Ok(Some(CalculationOptions {
+                now_serial: self.now_serial,
+            })),
+            (None, None) if self.formula_locale.is_some() => Ok(None),
+            _ => Err("a calculation context needs nowSerial and randSeed".to_owned()),
         }
-        Ok(CalculationOptions {
-            now_serial: Some(self.now_serial),
-        })
     }
 }
 
@@ -72,16 +83,16 @@ struct EditArgs {
     row: u32,
     col: u32,
     input: String,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Deserialize)]
 struct EditBatchArgs {
     sheet: u32,
     edits: Vec<CellEditInput>,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Deserialize)]
@@ -187,8 +198,8 @@ struct MoveChartArgs {
     chart: String,
     dx: f32,
     dy: f32,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 /// Pixel movement of each frame edge; an omitted edge stays put.
@@ -205,8 +216,37 @@ struct ResizeChartArgs {
     right: f32,
     #[serde(default)]
     bottom: f32,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
+}
+
+/// The arguments of every picture method, in one type to keep the engine small.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PictureArgs {
+    sheet: u32,
+    picture: String,
+    at: Option<String>,
+    content_type: Option<String>,
+    width: Option<f32>,
+    height: Option<f32>,
+    alt_text: Option<String>,
+    dx: Option<f32>,
+    dy: Option<f32>,
+    #[serde(default)]
+    left: f32,
+    #[serde(default)]
+    top: f32,
+    #[serde(default)]
+    right: f32,
+    #[serde(default)]
+    bottom: f32,
+    #[serde(default)]
+    protected_sheets: Protection,
+}
+
+fn picture_args(args: &str) -> Result<PictureArgs, String> {
+    serde_json::from_str(args).map_err(|error| format!("bad picture args: {error}"))
 }
 
 #[derive(Deserialize)]
@@ -214,8 +254,8 @@ struct StyleArgs {
     sheet: u32,
     range: String,
     patch: StylePatch,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Deserialize)]
@@ -223,8 +263,8 @@ struct NumberFormatArgs {
     sheet: u32,
     range: String,
     format: NumberFormatMutation,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Deserialize)]
@@ -232,8 +272,8 @@ struct ApplyFormatArgs {
     sheet: u32,
     range: String,
     format: CapturedFormat,
-    #[serde(default, rename = "protectedSheets", deserialize_with = "supplied")]
-    protected_sheets: Option<serde_json::Value>,
+    #[serde(default, rename = "protectedSheets")]
+    protected_sheets: Protection,
 }
 
 #[derive(Serialize)]
@@ -486,15 +526,19 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    pub fn open_with_calculation_json(bytes: &[u8], context: &str) -> Result<Self, String> {
-        let context: WorkbookCalculationContext = serde_json::from_str(context)
-            .map_err(|error| format!("bad calculation context: {error}"))?;
-        let rand_seed = context.rand_seed;
-        let options = context.options()?;
-        Workbook::open_recalculated_with_seed(bytes, options, Some(rand_seed))
+    pub fn open_with_calculation_json(
+        bytes: &[u8],
+        context: &str,
+        now_serial: Option<f64>,
+    ) -> Result<Self, String> {
+        let context = WorkbookCalculationContext::read(context)?;
+        let calculation_context = context.options()?;
+        let options = calculation_context.unwrap_or_else(|| calculation_options(now_serial));
+        let locale = context.formula_locale.as_deref();
+        Workbook::open_recalculated_in(bytes, options, context.rand_seed, locale)
             .map(|workbook| Self {
                 workbook,
-                calculation_context: Some(options),
+                calculation_context,
                 snapshot: None,
             })
             .map_err(|error| error.to_string())
@@ -507,16 +551,16 @@ impl Session {
         now_serial: Option<f64>,
         context: Option<&str>,
     ) -> Result<Self, String> {
-        let context: Option<WorkbookCalculationContext> = context
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|error| format!("bad calculation context: {error}"))?;
-        let rand_seed = context.as_ref().map(|context| context.rand_seed);
-        let calculation_context = context
-            .map(WorkbookCalculationContext::options)
-            .transpose()?;
+        let context = context.map(WorkbookCalculationContext::read).transpose()?;
+        let context = context.as_ref();
+        let calculation_context = match context {
+            Some(context) => context.options()?,
+            None => None,
+        };
         let options = calculation_context.unwrap_or_else(|| calculation_options(now_serial));
-        Workbook::open_recalculating_stale(bytes, options, rand_seed)
+        let rand_seed = context.and_then(|context| context.rand_seed);
+        let locale = context.and_then(|context| context.formula_locale.as_deref());
+        Workbook::open_recalculating_stale_in(bytes, options, rand_seed, locale)
             .map(|workbook| Self {
                 workbook,
                 calculation_context,
@@ -525,20 +569,33 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    pub fn set_calculation_context_json(&mut self, context: &str) -> Result<(), String> {
+    /// Sets the clock and the seed, or gives both back to the host by `null`. A
+    /// language alone leaves them as they are.
+    pub fn set_calculation_context_json(
+        &mut self,
+        context: &str,
+        now_serial: Option<f64>,
+    ) -> Result<(), String> {
         let context: Option<WorkbookCalculationContext> = serde_json::from_str(context)
             .map_err(|error| format!("bad calculation context: {error}"))?;
-        if context.is_some() && self.workbook.is_collaborative() {
+        let options = match &context {
+            Some(context) => context.options()?,
+            None => None,
+        };
+        if options.is_some() && self.workbook.is_collaborative() {
             return Err(
                 "calculation context is unavailable for collaborative workbooks".to_owned(),
             );
         }
-        let rand_seed = context.as_ref().map(|context| context.rand_seed);
-        let options = context
-            .map(WorkbookCalculationContext::options)
-            .transpose()?;
-        self.workbook.set_rand_seed(rand_seed);
-        self.calculation_context = options;
+        if options.is_some() || context.is_none() {
+            let rand_seed = context.as_ref().and_then(|context| context.rand_seed);
+            self.workbook.set_rand_seed(rand_seed);
+            self.calculation_context = options;
+        }
+        if let Some(locale) = context.and_then(|context| context.formula_locale) {
+            let options = self.calculation_options(now_serial);
+            self.workbook.show_formulas_in(&locale, options);
+        }
         Ok(())
     }
 
@@ -569,8 +626,10 @@ impl Session {
         self.workbook.encode_state_vector_v1()
     }
 
-    pub fn encode_state_as_update(&self) -> Vec<u8> {
-        self.workbook.encode_state_as_update_v1()
+    pub fn encode_state_as_update(&self) -> Result<Vec<u8>, String> {
+        self.workbook
+            .try_encode_state_as_update_v1()
+            .map_err(|error| error.to_string())
     }
 
     pub fn encode_diff(&self, remote_state_vector: &[u8]) -> Result<Vec<u8>, String> {
@@ -735,7 +794,7 @@ impl Session {
                 args.dx,
                 args.dy,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -760,7 +819,138 @@ impl Session {
                     bottom: args.bottom,
                 },
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
+            )
+            .map_err(|error| error.to_string())?;
+        self.edit_result(result)
+    }
+
+    #[cfg(feature = "pdf")]
+    pub(crate) fn export_pdf(
+        &self,
+        options: &crate::PdfOptions,
+    ) -> betteroffice_xlsx::Result<betteroffice_xlsx::PdfExport> {
+        self.workbook.export_pdf(options)
+    }
+
+    pub fn pictures_json(&self, sheet: u32) -> Result<String, String> {
+        let pictures = self
+            .workbook
+            .pictures(SheetId(sheet))
+            .map_err(|error| error.to_string())?;
+        let result: Vec<_> = pictures
+            .into_iter()
+            .map(|(id, alt_text, anchor_range, editable)| {
+                serde_json::json!({
+                    "id": id, "altText": alt_text, "anchorRange": anchor_range, "editable": editable
+                })
+            })
+            .collect();
+        serde_json::to_string(&result).map_err(|error| error.to_string())
+    }
+
+    pub fn add_picture_json(
+        &mut self,
+        args: &str,
+        bytes: &[u8],
+        now_serial: Option<f64>,
+    ) -> Result<String, String> {
+        #[derive(Serialize)]
+        struct Added {
+            #[serde(flatten)]
+            result: EditResult,
+            #[serde(rename = "pictureId")]
+            picture_id: String,
+        }
+
+        let args = picture_args(args)?;
+        let (Some(at), Some(content_type)) = (args.at, args.content_type) else {
+            return Err("bad picture args: missing at or contentType".into());
+        };
+        let at = CellRef::parse_a1(&at.to_ascii_uppercase())
+            .map_err(|error| format!("bad picture at: {error}"))?;
+        let result = self
+            .workbook
+            .add_picture(
+                SheetId(args.sheet),
+                &args.picture,
+                at,
+                &content_type,
+                bytes.into(),
+                args.width,
+                args.height,
+                args.alt_text,
+                self.calculation_options(now_serial),
+                args.protected_sheets.policy()?,
+            )
+            .map_err(|error| error.to_string())?;
+        serde_json::to_string(&Added {
+            result: self.edit_payload(result)?,
+            picture_id: args.picture,
+        })
+        .map_err(|error| error.to_string())
+    }
+
+    pub fn move_picture_json(
+        &mut self,
+        args: &str,
+        now_serial: Option<f64>,
+    ) -> Result<String, String> {
+        let args = picture_args(args)?;
+        let (Some(dx), Some(dy)) = (args.dx, args.dy) else {
+            return Err("bad picture args: missing dx or dy".into());
+        };
+        let result = self
+            .workbook
+            .move_picture(
+                SheetId(args.sheet),
+                &args.picture,
+                dx,
+                dy,
+                self.calculation_options(now_serial),
+                args.protected_sheets.policy()?,
+            )
+            .map_err(|error| error.to_string())?;
+        self.edit_result(result)
+    }
+
+    pub fn resize_picture_json(
+        &mut self,
+        args: &str,
+        now_serial: Option<f64>,
+    ) -> Result<String, String> {
+        let args = picture_args(args)?;
+        let result = self
+            .workbook
+            .resize_picture(
+                SheetId(args.sheet),
+                &args.picture,
+                betteroffice_xlsx::ChartResize {
+                    left: args.left,
+                    top: args.top,
+                    right: args.right,
+                    bottom: args.bottom,
+                },
+                self.calculation_options(now_serial),
+                args.protected_sheets.policy()?,
+            )
+            .map_err(|error| error.to_string())?;
+        self.edit_result(result)
+    }
+
+    pub fn remove_picture_json(
+        &mut self,
+        args: &str,
+        now_serial: Option<f64>,
+    ) -> Result<String, String> {
+        let args = picture_args(args)?;
+        let result = self
+            .workbook
+            .remove_picture(
+                SheetId(args.sheet),
+                &args.picture,
+                self.calculation_options(now_serial),
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -964,6 +1154,12 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
+    pub fn data_validations_json(&self, sheet: u32, range: Option<&str>) -> Result<String, String> {
+        self.workbook
+            .data_validations_json(SheetId(sheet), range)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn read_sheet_layout_json(&self, sheet: u32, request: &str) -> Result<String, String> {
         self.workbook
             .read_sheet_layout_json(SheetId(sheet), request)
@@ -1005,7 +1201,7 @@ impl Session {
                 CellRef::new(args.row, args.col),
                 &args.input,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
                 &args.conventions,
             )
             .map_err(|error| error.to_string())?;
@@ -1028,7 +1224,7 @@ impl Session {
                 CellRef::new(args.row, args.col),
                 &args.input,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
                 now,
             )
             .map_err(|error| error.to_string())?;
@@ -1042,7 +1238,7 @@ impl Session {
     ) -> Result<String, String> {
         let args: EditBatchArgs =
             serde_json::from_str(args).map_err(|error| format!("bad edit args: {error}"))?;
-        let protection = protected_sheets(args.protected_sheets.as_ref())?;
+        let protection = args.protected_sheets.policy()?;
         let (edits, copied): (Vec<_>, Vec<_>) = args
             .edits
             .into_iter()
@@ -1264,7 +1460,7 @@ impl Session {
                 range,
                 args.patch,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1285,7 +1481,7 @@ impl Session {
                 range,
                 args.format,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1324,7 +1520,7 @@ impl Session {
                 range,
                 args.format,
                 self.calculation_options(now_serial),
-                protected_sheets(args.protected_sheets.as_ref())?,
+                args.protected_sheets.policy()?,
             )
             .map_err(|error| error.to_string())?;
         self.edit_result(result)
@@ -1635,22 +1831,40 @@ fn parse_range(range: &str) -> Result<CellRange, String> {
     CellRange::parse_a1(&range.to_ascii_uppercase()).map_err(|error| format!("bad range: {error}"))
 }
 
-/// Keeps a supplied `null` apart from an absent field, which `default` leaves `None`.
-fn supplied<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<serde_json::Value>, D::Error> {
-    serde_json::Value::deserialize(deserializer).map(Some)
+/// A direct write's `protectedSheets`: absent means `refuse`, and a supplied value other
+/// than the strings `refuse` and `allow`, `null` too, is refused once the write is made.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(from = "SuppliedProtection")]
+struct Protection(Option<ProtectedSheets>);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SuppliedProtection {
+    Named(String),
+    Other(serde::de::IgnoredAny),
 }
 
-/// A direct write's `protectedSheets` option: absent means `refuse`, and a supplied value
-/// other than the strings `refuse` and `allow` is an invalid request.
-fn protected_sheets(value: Option<&serde_json::Value>) -> Result<ProtectedSheets, String> {
-    match value {
-        None => Ok(ProtectedSheets::Refuse),
-        Some(serde_json::Value::String(value)) => ProtectedSheets::parse(value),
-        Some(_) => ProtectedSheets::parse(""),
+impl From<SuppliedProtection> for Protection {
+    fn from(supplied: SuppliedProtection) -> Self {
+        Self(match supplied {
+            SuppliedProtection::Named(name) => ProtectedSheets::parse(&name).ok(),
+            SuppliedProtection::Other(_) => None,
+        })
     }
-    .map_err(|error| error.to_string())
+}
+
+impl Default for Protection {
+    fn default() -> Self {
+        Self(Some(ProtectedSheets::Refuse))
+    }
+}
+
+impl Protection {
+    fn policy(self) -> Result<ProtectedSheets, String> {
+        self.0
+            .map_or_else(|| ProtectedSheets::parse(""), Ok)
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -1670,42 +1884,104 @@ mod tests {
     use xlsx_model::{Cell, CellValue, Sheet, Workbook as WorkbookModel};
 
     #[test]
+    fn picture_commands_on_a_new_workbook_survive_history_and_save() {
+        let mut model = WorkbookModel::default();
+        model.sheets.push(Sheet::new("Empty"));
+        let mut session = Session {
+            workbook: Workbook::from_model(model).unwrap(),
+            calculation_context: None,
+            snapshot: None,
+        };
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x04\0\0\0\xb5\x1c\x0c\x02\
+                    \0\0\0\x0bIDATx\xdacd\xf8\x0f\0\x01\x05\x01\x01\x27\x18\xe3f\0\0\0\0IEND\xaeB\x60\x82";
+        let args = r#"{"sheet":0,"picture":"logo","at":"B2","contentType":"image/png","width":48}"#;
+        let added = session.add_picture_json(args, png, None).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&added).unwrap()["pictureId"],
+            "logo"
+        );
+        session
+            .move_picture_json(r#"{"sheet":0,"picture":"logo","dx":50,"dy":30}"#, None)
+            .unwrap();
+        session
+            .resize_picture_json(r#"{"sheet":0,"picture":"logo","right":20}"#, None)
+            .unwrap();
+        session
+            .remove_picture_json(r#"{"sheet":0,"picture":"logo"}"#, None)
+            .unwrap();
+        assert_eq!(session.pictures_json(0).unwrap(), "[]");
+        session.undo_json(None).unwrap();
+        let reopened = Session::open(&session.save().unwrap(), None).unwrap();
+        assert_ne!(reopened.pictures_json(0).unwrap(), "[]");
+        session.redo_json(None).unwrap();
+        assert_eq!(session.pictures_json(0).unwrap(), "[]");
+    }
+
+    #[test]
     fn protected_sheets_supplied_values_other_than_refuse_or_allow_are_invalid_requests() {
+        type Door = fn(&mut Session, &str) -> Result<String, String>;
         let mut session = Session::open(&sample_xlsx(), None).unwrap();
+        let captured = session
+            .capture_format_json(r#"{"sheet":0,"range":"A1"}"#)
+            .unwrap();
+        let format = format!(r#""range":"A1","format":{captured}"#);
+        let doors: [(&str, Door); 12] = [
+            (r#""row":0,"col":0,"input":"written""#, |session, args| {
+                session.edit_cell_json(args, None)
+            }),
+            (r#""row":0,"col":0,"input":"written""#, |session, args| {
+                session.edit_cell_profiled_json(args, None, &mut || 0.0)
+            }),
+            (
+                r#""edits":[{"row":0,"col":0,"input":"written"}]"#,
+                |session, args| session.edit_cells_json(args, None),
+            ),
+            (r#""range":"A1","patch":{"bold":true}"#, |session, args| {
+                session.patch_range_style_json(args, None)
+            }),
+            (
+                r#""range":"A1","format":{"type":"percent"}"#,
+                |session, args| session.set_range_number_format_json(args, None),
+            ),
+            (&format, |session, args| {
+                session.apply_format_json(args, None)
+            }),
+            (r#""chart":"none","dx":1,"dy":1"#, |session, args| {
+                session.move_chart_json(args, None)
+            }),
+            (r#""chart":"none","right":1"#, |session, args| {
+                session.resize_chart_json(args, None)
+            }),
+            (
+                r#""picture":"none","at":"B2","contentType":"image/png""#,
+                |session, args| session.add_picture_json(args, b"", None),
+            ),
+            (r#""picture":"none","dx":1,"dy":1"#, |session, args| {
+                session.move_picture_json(args, None)
+            }),
+            (r#""picture":"none","right":1"#, |session, args| {
+                session.resize_picture_json(args, None)
+            }),
+            (r#""picture":"none""#, |session, args| {
+                session.remove_picture_json(args, None)
+            }),
+        ];
         let invalid = Err("malformed request: protectedSheets must be refuse or allow".to_owned());
-        for value in [
-            "null",
-            "5",
-            "true",
-            "\"Allow\"",
-            "\"\"",
-            "{}",
-            "[\"allow\"]",
-        ] {
-            let cell = format!(
-                r#"{{"sheet":0,"row":0,"col":0,"input":"written","protectedSheets":{value}}}"#
-            );
-            let cells = format!(
-                r#"{{"sheet":0,"edits":[{{"row":0,"col":0,"input":"written"}}],"protectedSheets":{value}}}"#
-            );
-            let style = format!(
-                r#"{{"sheet":0,"range":"A1","patch":{{"bold":true}},"protectedSheets":{value}}}"#
-            );
-            let format = format!(
-                r#"{{"sheet":0,"range":"A1","format":{{"type":"percent"}},"protectedSheets":{value}}}"#
-            );
-            assert_eq!(session.edit_cell_json(&cell, None), invalid, "{cell}");
-            assert_eq!(session.edit_cells_json(&cells, None), invalid, "{cells}");
-            assert_eq!(
-                session.patch_range_style_json(&style, None),
-                invalid,
-                "{style}"
-            );
-            assert_eq!(
-                session.set_range_number_format_json(&format, None),
-                invalid,
-                "{format}"
-            );
+        for (args, door) in doors {
+            for value in [
+                "null",
+                "5",
+                "-1.5",
+                "true",
+                "\"Allow\"",
+                "\"\"",
+                "{}",
+                r#"{"allow":[1]}"#,
+                "[\"allow\"]",
+            ] {
+                let request = format!(r#"{{"sheet":0,{args},"protectedSheets":{value}}}"#);
+                assert_eq!(door(&mut session, &request), invalid, "{request}");
+            }
         }
         let read = || -> serde_json::Value {
             serde_json::from_str(&session.cell_json(r#"{"sheet":0,"row":0,"col":0}"#).unwrap())
@@ -1834,9 +2110,12 @@ mod tests {
     #[test]
     fn peer_hydration_nests_workbook_state_and_preserves_calculation_context() {
         let bytes = formula_xlsx();
-        let mut worker =
-            Session::open_with_calculation_json(&bytes, r#"{"nowSerial":45000.75,"randSeed":42}"#)
-                .unwrap();
+        let mut worker = Session::open_with_calculation_json(
+            &bytes,
+            r#"{"nowSerial":45000.75,"randSeed":42}"#,
+            None,
+        )
+        .unwrap();
         let hydration = worker.peer_hydration_json().unwrap();
         let transferred: serde_json::Value = serde_json::from_str(&hydration).unwrap();
         assert!(transferred["workbook"].is_object());
@@ -1893,9 +2172,12 @@ mod tests {
         .map(|(path, xml)| (path.to_owned(), xml.into_bytes()))
         .collect();
         let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
-        let worker =
-            Session::open_with_calculation_json(&bytes, r#"{"nowSerial":45000.75,"randSeed":42}"#)
-                .unwrap();
+        let worker = Session::open_with_calculation_json(
+            &bytes,
+            r#"{"nowSerial":45000.75,"randSeed":42}"#,
+            None,
+        )
+        .unwrap();
         let hydration = worker.peer_hydration_json().unwrap();
         let peer = Session::open_with_peer_hydration_json(&bytes, &hydration).unwrap();
         assert_eq!(worker.save().unwrap(), bytes);
@@ -1925,6 +2207,7 @@ mod tests {
         let mut session = Session::open_with_calculation_json(
             &sample_xlsx(),
             r#"{"nowSerial":45000.75,"randSeed":42}"#,
+            None,
         )
         .unwrap();
         session
@@ -1969,7 +2252,7 @@ mod tests {
         session.apply_edits_json(&batch.to_string()).unwrap();
         assert_eq!(value(&session, 0), CellValue::Number { value: 45_000.75 });
         assert_eq!(value(&session, 2), random);
-        session.set_calculation_context_json("null").unwrap();
+        session.set_calculation_context_json("null", None).unwrap();
         assert_eq!(session.workbook.rand_seed(), None);
         session
             .edit_cell_json(
@@ -1996,8 +2279,8 @@ mod tests {
     fn clock_only_batch_overrides_preserve_the_session_seed_and_save_bytes() {
         let bytes = sample_xlsx();
         let context = r#"{"nowSerial":45000.75,"randSeed":42}"#;
-        let mut first = Session::open_with_calculation_json(&bytes, context).unwrap();
-        let mut second = Session::open_with_calculation_json(&bytes, context).unwrap();
+        let mut first = Session::open_with_calculation_json(&bytes, context, None).unwrap();
+        let mut second = Session::open_with_calculation_json(&bytes, context, None).unwrap();
         for session in [&mut first, &mut second] {
             let request = serde_json::json!({
                 "expectVersion": session.document_version(),
@@ -2044,7 +2327,7 @@ mod tests {
     fn calculation_context_json_rejects_invalid_shapes_without_replacing_the_context() {
         let bytes = sample_xlsx();
         let context = r#"{"nowSerial":45000.75,"randSeed":42}"#;
-        let mut session = Session::open_with_calculation_json(&bytes, context).unwrap();
+        let mut session = Session::open_with_calculation_json(&bytes, context, None).unwrap();
         for invalid in [
             "null",
             "[]",
@@ -2059,9 +2342,9 @@ mod tests {
             r#"{"nowSerial":45000,"randSeed":"42"}"#,
             r#"{"nowSerial":45000,"randSeed":42,"extra":true}"#,
         ] {
-            assert!(Session::open_with_calculation_json(&bytes, invalid).is_err());
+            assert!(Session::open_with_calculation_json(&bytes, invalid, None).is_err());
             if invalid != "null" {
-                assert!(session.set_calculation_context_json(invalid).is_err());
+                assert!(session.set_calculation_context_json(invalid, None).is_err());
                 assert_eq!(
                     session.calculation_context,
                     Some(CalculationOptions {
@@ -2072,8 +2355,14 @@ mod tests {
             }
         }
         let mut collaborative = Session::open_collaborative(&bytes, 731, None).unwrap();
-        assert!(collaborative.set_calculation_context_json(context).is_err());
-        collaborative.set_calculation_context_json("null").unwrap();
+        assert!(
+            collaborative
+                .set_calculation_context_json(context, None)
+                .is_err()
+        );
+        collaborative
+            .set_calculation_context_json("null", None)
+            .unwrap();
     }
 
     fn currency_xlsx() -> Vec<u8> {

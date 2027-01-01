@@ -894,6 +894,17 @@ pub struct Stylesheet {
     fmt_memo: FmtMemo,
     #[serde(skip)]
     currency_memo: std::sync::Arc<std::sync::Mutex<Option<CurrencyMemo>>>,
+    /// read from the source and set by the application; not snapshotted.
+    #[serde(skip)]
+    text_languages: std::sync::Arc<TextLanguages>,
+}
+
+/// the languages besides English that text in formulas is read in. every copy
+/// of a stylesheet shares them.
+#[derive(Debug, Default)]
+struct TextLanguages {
+    file: std::sync::OnceLock<&'static str>,
+    application: std::sync::Mutex<Option<&'static str>>,
 }
 
 #[derive(Debug, Clone)]
@@ -925,6 +936,13 @@ impl Stylesheet {
     #[doc(hidden)]
     pub fn note_dxf_fill_colors_differ(&mut self, index: u32) {
         self.dxf_fills_differ.insert(index);
+    }
+
+    /// Take what is noted of the source's `dxfs`, whose indexes a workbook keeps.
+    #[doc(hidden)]
+    pub fn inherit_dxf_fill_notes(&mut self, source: &Self) {
+        self.dxf_fills_differ
+            .extend(source.dxf_fills_differ.iter().copied());
     }
 }
 
@@ -1024,6 +1042,58 @@ const DEFAULT_ALIGNMENT: Alignment = Alignment {
 };
 
 impl Stylesheet {
+    /// The language besides English that text in formulas is read in, and
+    /// whether it is the file's own and read before English.
+    #[doc(hidden)]
+    pub fn text_language(&self) -> Option<(&'static str, bool)> {
+        let of_file = self.text_languages.file.get();
+        of_file
+            .map(|language| (*language, true))
+            .or_else(|| Some((self.application_language()?, false)))
+    }
+
+    /// Set the language of the program that saved the file.
+    #[doc(hidden)]
+    pub fn set_file_language(&self, language: &'static str) {
+        let _ = self.text_languages.file.set(language);
+    }
+
+    /// The language an application shows and types formulas in.
+    #[doc(hidden)]
+    pub fn application_language(&self) -> Option<&'static str> {
+        *self
+            .text_languages
+            .application
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
+
+    /// Set the language an application shows and types formulas in, `None` for
+    /// English.
+    #[doc(hidden)]
+    pub fn set_application_language(&self, language: Option<&'static str>) {
+        *self
+            .text_languages
+            .application
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = language;
+    }
+
+    /// Take `other`'s languages, those it is given later too.
+    #[doc(hidden)]
+    pub fn share_text_languages(&mut self, other: &Self) {
+        self.text_languages = std::sync::Arc::clone(&other.text_languages);
+    }
+
+    /// Stop sharing languages with the copies made so far.
+    #[doc(hidden)]
+    pub fn detach_text_languages(&mut self) {
+        self.text_languages = std::sync::Arc::new(TextLanguages {
+            file: self.text_languages.file.clone(),
+            application: std::sync::Mutex::new(self.application_language()),
+        });
+    }
+
     #[doc(hidden)]
     pub fn currency_symbols_for(
         &self,
@@ -1073,6 +1143,7 @@ impl Stylesheet {
             exact_style_indices: _,
             released_xfs: _,
             builtin_number_formats: _,
+            text_languages: _,
             dxf_fills_differ: _,
             derived_memo: _,
             font_memo: _,

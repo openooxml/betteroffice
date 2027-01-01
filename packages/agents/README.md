@@ -179,7 +179,7 @@ beside a tracked run retains its existing behavior.
 | `office_cells` | XLSX: read an A1 range with values, formulas and cell handles. |
 | `office_propose` | DOCX/PPTX: stage text replacements as `{ match, newText }`, up to `maxEdits` (default 32). DOCX also types into an empty paragraph, such as a blank form cell, as `{ paragraph, revision, newText }` with the ref and revision from `office_outline`. |
 | `office_propose_cells` | XLSX: stage 1-32 whole-cell inputs or formulas. |
-| `office_review` | List proposals or show one proposal's before/after changes. |
+| `office_review` | List proposals or show one proposal's before/after changes. For slides each change has a `kind`, such as `layout`, `background`, `moved`, `resized` or `changed`, and `before` and `after` with only what differs, in the words of `pptx_outline` and `pptx_read_slide`; `oldText` and `newText` are given where text changes. |
 | `office_accept` | Apply a proposal as one undo step; DOCX can keep it as tracked changes. |
 | `office_reject` | Discard a pending proposal. |
 | `office_render` | DOCX: PNG of a current or proposed page. |
@@ -221,7 +221,7 @@ beside a tracked run retains its existing behavior.
 - `office_read` returns at most 16,000 UTF-16 units and 100 formatting runs; lists return at most 100 items.
 - The MCP server opens at most 10 files of up to 64 MiB each and keeps at most 64 pending proposals per
   document, evicting settled proposals as needed. All state is in memory: export before closing the client.
-- MCP messages over stdin are capped at 1 MiB.
+- MCP messages over stdin are capped at 1 MiB. A larger one stops the server with a line on stderr and exit code 1.
 - `verify` confirms that the saved file reopens. For DOCX it also compares the saved package with the
   original and lists structure the edits do not explain. It does not check visual fidelity or whether
   the edit is semantically correct; use reads and previews for that.

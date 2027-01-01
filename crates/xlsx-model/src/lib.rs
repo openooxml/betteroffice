@@ -3,6 +3,7 @@
 
 pub mod addr;
 pub mod chart;
+pub mod data_validation;
 pub mod date;
 mod fmath;
 pub mod numfmt;
@@ -36,9 +37,13 @@ macro_rules! open_timing {
 
 pub use addr::{CellRange, CellRef, ColId, MAX_COLS, MAX_ROWS, RowId, SheetId};
 pub use chart::{
-    AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, ChartAnchor, ChartEdit, ChartMetadata,
-    ChartRef, ChartRefKind, ChartSeriesInfo, ChartSeriesName, PictureCrop, SheetChart,
-    SheetPicture,
+    AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, BoxPlot, BoxPlotSeries, ChartAnchor,
+    ChartEdit, ChartMetadata, ChartRef, ChartRefKind, ChartSeriesInfo, ChartSeriesName,
+    PictureContent, PictureCrop, PictureHandle, SheetChart, SheetControl, SheetPicture,
+};
+pub use data_validation::{
+    DataValidationEdit, DataValidationErrorStyle, DataValidationOperator, DataValidationRule,
+    DataValidationType,
 };
 pub use date::DateSystem;
 pub use rich_text::{RichRun, RunBaseline, RunStyle, RunUnderline};
