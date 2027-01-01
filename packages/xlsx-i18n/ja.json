@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "このブックを開けませんでした",
     "openErrorDescription": "ファイルが破損しているか、このエディターでまだ読み取れないものが使われている可能性があります。",
+    "joinError": "共有ブックに参加できませんでした",
+    "joinErrorDescription": "ファイル自体に問題はありませんが、他のユーザーの変更を読み込めませんでした。他のユーザーにコピーを送ってもらってください。",
     "stoppedError": "エディターで問題が発生しました",
     "stoppedErrorDescription": "ブックを再度開いて編集を続けてください。",
     "recoveryDescription": "編集できません。回復したブックをダウンロードして変更を保持してください。",

@@ -163,12 +163,30 @@ export function createClipboardPrefetch(options: ClipboardSliceRead & { held?():
   };
 }
 
+const CLIPBOARD_ANSWER_MS = 3000;
+
+class ClipboardSilentError extends Error {}
+
+/** @internal The answer of the system clipboard to a write; input waits behind a cut, so no answer is a refusal. */
+export function clipboardAnswer(written: Promise<void>, patience = CLIPBOARD_ANSWER_MS): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const silent = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ClipboardSilentError('The clipboard did not answer')), patience);
+  });
+  return Promise.race([written, silent]).finally(() => clearTimeout(timer));
+}
+
 /** @internal Fills a copy event's clipboardData from a capture; false when there is nothing to write. */
 export function writeClipboardCapture(data: DataTransfer, capture: ClipboardCapture): boolean {
   if (!capture.slice.text && !capture.slice.fragment) return false;
   data.setData('text/plain', capture.slice.text);
   if (capture.html) data.setData('text/html', capture.html);
   return true;
+}
+
+/** @internal Whether a copy event still carries the words written into it, and nothing else. */
+export function holdsClipboardCapture(data: DataTransfer | null, capture: ClipboardCapture): boolean {
+  return data?.getData('text/plain') === capture.slice.text && data.getData('text/html') === (capture.html ?? '');
 }
 
 function refuseLeftOut(slice: DocxClipboardSlice): void {
@@ -185,7 +203,7 @@ export async function copyWorkerSelection(options: SelectionRead & { write(text:
   const { binding } = options;
   const identity = { ...binding.viewStore.getSnapshot().identity };
   if (options.cut && binding.viewStore.getSnapshot().editState?.readOnly) return false;
-  let captured: { selection: DocxCommandSelection; version: number; identity?: PeerlessViewIdentity };
+  let captured: { selection: DocxCommandSelection; version: number; identity?: PeerlessViewIdentity; slice?: DocxClipboardSlice };
   if (options.data && options.prefetched) {
     if (!sameIdentity(options.prefetched.identity, binding.viewStore.getSnapshot().identity)) return false;
     if (options.cut) refuseLeftOut(options.prefetched.slice);
@@ -213,7 +231,7 @@ export async function copyWorkerSelection(options: SelectionRead & { write(text:
           if (!options.writeSlice) throw new Error('Rich clipboard writing is unavailable');
           await options.writeSlice(sliceCaptured.slice.text, sliceCaptured.html);
         } catch (error) {
-          if (clipboardFragmentHasPictures(sliceCaptured.slice.fragment)) throw error;
+          if (error instanceof ClipboardSilentError || clipboardFragmentHasPictures(sliceCaptured.slice.fragment)) throw error;
           await options.write(sliceCaptured.slice.text);
         }
       } else await options.write(sliceCaptured.slice.text);
@@ -232,8 +250,8 @@ export async function copyWorkerSelection(options: SelectionRead & { write(text:
   if (binding.viewStore.getSnapshot().editState?.tableContext?.hasMultiCellSelection) return true;
   if (binding.viewStore.getSnapshot().version !== captured.version &&
     (!captured.selection.anchor.sticky || !captured.selection.focus.sticky)) return false;
-  if (options.queuedCut) return options.queuedCut.deleteSelection(captured.selection);
-  const result = binding.commands.submit({ kind: 'replaceSelection', payload: { text: '', selection: captured.selection } },
+  if (options.queuedCut) return options.queuedCut.deleteSelection(captured.selection, captured.slice);
+  const result = binding.commands.submit({ kind: 'replaceSelection', payload: { text: '', cut: true, selection: captured.selection } },
     { source: 'paste', fence: true });
   if (result.status !== 'submitted') return false;
   const outcome = await result.ticket.ack;

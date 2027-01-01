@@ -52,7 +52,8 @@ import {
 } from './types';
 import { asyncReplicaFor, collaborationPipeFor, type AsyncCollaborationReplica } from './asyncReplica';
 
-const DEFAULT_MAX_PENDING_BYTES = DEFAULT_MAX_FRAME_BYTES;
+/** A room holds one frame's worth and sends it to a joiner twice, as its replay and as the sync answer. */
+const DEFAULT_MAX_PENDING_BYTES = 3 * DEFAULT_MAX_FRAME_BYTES;
 
 type UpdateBatch = { connection: number; bytes: number; updates: Uint8Array[] };
 const AWARENESS_EXPIRY_INTERVAL_MS = 1000;

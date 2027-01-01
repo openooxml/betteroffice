@@ -387,7 +387,8 @@ pub struct ParagraphSavePlan {
     /// every session.
     pub touched_parts: Vec<(String, Vec<u32>)>,
     /// `(part path, [(ordinal, ID)])`: the paragraphs with a tracked change nobody edited, not even
-    /// their formatting, in those parts and in the ones nobody edited at all.
+    /// their formatting, in those parts and in the ones nobody edited at all. One that is written
+    /// without an ID goes by `#` and its session key.
     #[doc(hidden)]
     pub unedited_parts: Vec<(String, Vec<(u32, String)>)>,
     /// What the document says of the units of the edited paragraphs in those parts.
@@ -6639,6 +6640,10 @@ impl EditingDoc {
             patched_equal.extend(anew);
             let patched: HashSet<u32> = patched_equal.iter().copied().collect();
             let holds = part.holds_change(load_xml);
+            let name_of = |key: &str| {
+                let saved = by_key.get(key)?.saved_id(Some(&source));
+                Some(saved.map_or_else(|| format!("#{key}"), |(id, _)| id))
+            };
             let held = holds.then(|| part.unwritten(load_source)).flatten();
             let unedited = held.into_iter().flatten().filter_map(|&ordinal| {
                 let keys = part.backed.get(&ordinal)?;
@@ -6648,8 +6653,7 @@ impl EditingDoc {
                 // The tables ahead of a line belong to its unit, not to the line.
                 let same = story == now_story && was.content_digest == now.content_digest;
                 (same && !patched.contains(&ordinal) && stands(story)).then_some(())?;
-                let (id, _) = by_key.get(key.as_str())?.saved_id(Some(&source))?;
-                Some((ordinal, id))
+                Some((ordinal, name_of(key)?))
             });
             let mut unedited: Vec<(u32, String)> = unedited.collect();
             crate::sort::sort(&mut unedited);
@@ -6679,7 +6683,7 @@ impl EditingDoc {
                 let lines = RefCell::new(S13EditedLines::default());
                 let name = |units: &[UnitState], at: usize| {
                     let key = units.get(at)?.key.as_deref()?;
-                    let (id, _) = by_key.get(key)?.saved_id(Some(&source))?;
+                    let id = name_of(key)?;
                     let mut lines = lines.borrow_mut();
                     if let Some(((part, ordinal), _)) = source.view_of(key) {
                         (part == index).then_some(())?;

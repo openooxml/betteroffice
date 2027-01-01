@@ -702,8 +702,10 @@ export interface DocxCommandPayloads {
         text: string;
         replaceBefore?: string;
     };
+    /** With `cut`: the deletion of words that the clipboard has taken, an undo step of its own. */
     replaceSelection: DocxSelectionIntent & {
         text: string;
+        cut?: true;
     };
     deleteBackward: DocxSelectionIntent & {
         count?: number;

@@ -236,6 +236,8 @@
     "demoCellText": "OpenOOXML xlsx",
     "openError": "Projektmappen kunne ikke åbnes",
     "openErrorDescription": "Filen kan være beskadiget, eller den bruger noget, som denne editor endnu ikke kan læse.",
+    "joinError": "Kunne ikke deltage i den delte projektmappe",
+    "joinErrorDescription": "Selve filen er i orden, men de andres ændringer kunne ikke indlæses. Bed en af dem om at sende dig en kopi.",
     "stoppedError": "Editoren stødte på et problem",
     "stoppedErrorDescription": "Åbn projektmappen igen for at fortsætte redigeringen.",
     "recoveryDescription": "Redigering er ikke tilgængelig. Download den gendannede projektmappe for at beholde dine ændringer.",

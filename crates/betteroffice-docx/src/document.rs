@@ -1491,6 +1491,7 @@ fn session_paragraph_ids(plan: ParagraphSavePlan) -> S13ParagraphIds {
                     part,
                     touched,
                     opened: None,
+                    names: Vec::new(),
                 }
             })
             .collect(),

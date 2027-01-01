@@ -455,6 +455,7 @@ impl Scalar for docx_parse::serializer::FieldOrigins {}
 impl Scalar for docx_parse::serializer::S13ToldBreaks {}
 /// A part as it was opened, whose numbers the written one does not take.
 impl Scalar for (String, Option<String>) {}
+impl Scalar for (Option<String>, Vec<Option<String>>) {}
 
 fn scalar(_: &impl Scalar) {}
 
@@ -1863,7 +1864,7 @@ record!(docx_parse::serializer::paragraph_ids::S13TouchedPart {
     part,
     unedited,
     opened,
-} skip { touched, lines });
+} skip { touched, lines, names });
 
 record!(docx_parse::serializer::paragraph_ids::S13WholePart {
     part, sha256,
