@@ -164,7 +164,6 @@
       "cellSelectionRequired": "पहले सेल चुनें।",
       "imageSelectionRequired": "पहले चित्र चुनें।",
       "unsupportedSelection": "चार्ट या चित्र चयनित होने पर उपलब्ध नहीं है।",
-      "imageTooLarge": "चित्र 8 MB से बड़ा है।",
       "imageUnsupported": "यह चित्र नहीं डाला जा सकता।",
       "multipleCellsRequired": "एक से अधिक सेल चुनें।",
       "multipleColumnsRequired": "एक से अधिक स्तंभ चुनें।",

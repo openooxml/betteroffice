@@ -7,7 +7,7 @@
 //! - [`FontStore`] — registry over raw font **bytes** (never font names) with
 //!   per-font metrics (`head`/`hhea`/`OS/2`), cmap lookup, advance widths, and
 //!   an ordered fallback-chain resolver.
-//! - [`shape()`] / [`shape_with_direction`] — OpenType shaping via rustybuzz,
+//! - [`shape()`] / [`shape_with_direction`] — OpenType shaping via harfrust,
 //!   returning cluster-mapped glyphs with advances/offsets scaled to the
 //!   requested size.
 //! - [`break_opportunities`] — UAX-14 line-break opportunities via

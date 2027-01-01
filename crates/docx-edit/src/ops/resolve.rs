@@ -646,12 +646,14 @@ fn remove_breaks_beside(
 /// Returns the number of units physically removed inside `span`.
 #[allow(clippy::too_many_arguments)]
 fn resolve_story(
-    (doc, provenance): (&EditingDoc, Option<&Provenance>),
+    doc: &EditingDoc,
     txn: &mut TransactionMut<'_>,
-    (story_id, story): (&str, &TextRef),
+    story_id: &str,
+    story: &TextRef,
     mode: ResolveMode,
     span: Option<(u32, u32)>,
     filter: Option<&str>,
+    provenance: Option<&Provenance>,
     resolved: &mut Vec<String>,
 ) -> u32 {
     let (span_start, span_end) = span.unwrap_or((0, u32::MAX));
@@ -753,8 +755,8 @@ fn resolve_story(
                     continue;
                 }
                 for (ppr_key, attr_key, ppr_stamp, attr_stamp) in [
-                    (PPR_INS, INS, ppr_ins, attr_ins),
-                    (PPR_DEL, DEL, ppr_del, attr_del),
+                    (PPR_INS, INS, &ppr_ins, &attr_ins),
+                    (PPR_DEL, DEL, &ppr_del, &attr_del),
                 ] {
                     record(resolved, ppr_stamp.as_ref());
                     record(resolved, attr_stamp.as_ref());
@@ -765,11 +767,20 @@ fn resolve_story(
                         clear_attr(txn, story, chunk.start, 1, attr_key);
                     }
                 }
-                if join
-                    && Some(chunk.start) != final_pilcrow
-                    && let Some(revisions) = boundary_revisions
+                if join && Some(chunk.start) != final_pilcrow {
+                    if let Some(revisions) = boundary_revisions {
+                        inherit_block_revisions(txn, story, chunk.start, map, revisions);
+                    }
+                } else if join
+                    && chunks[..slot].last().is_none_or(|ahead| {
+                        matches!(ahead.kind, ChunkKind::Pilcrow(_)) || ahead.is_block_embed(txn)
+                    })
                 {
-                    inherit_block_revisions(txn, story, chunk.start, map, revisions);
+                    let change = match mode {
+                        ResolveMode::Accept => (true, ppr_del.as_ref()),
+                        ResolveMode::Reject => (false, ppr_ins.as_ref()),
+                    };
+                    crate::identity::went(doc, txn, map, change);
                 }
                 next_block_revisions = None;
             }
@@ -924,12 +935,14 @@ impl EditingDoc {
                 });
                 let (start, end) = (range.start - before, end - before);
                 let removed = resolve_story(
-                    (self, provenance),
+                    self,
                     &mut txn,
-                    (&range.story, &story),
+                    &range.story,
+                    &story,
                     mode,
                     Some((start, end)),
                     None,
+                    provenance,
                     &mut resolved,
                 );
                 let loc_range = loc_range_in_txn(&range.story, &story, &txn, start, end - removed)?;
@@ -982,12 +995,14 @@ impl EditingDoc {
                         &mut resolved,
                     )?;
                     resolve_story(
-                        (self, provenance),
+                        self,
                         &mut txn,
-                        (story_id, story),
+                        story_id,
+                        story,
                         mode,
                         None,
                         Some(resolve_id),
+                        provenance,
                         &mut resolved,
                     );
                 }

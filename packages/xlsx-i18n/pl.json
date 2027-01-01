@@ -164,7 +164,6 @@
       "cellSelectionRequired": "Najpierw zaznacz komórki.",
       "imageSelectionRequired": "Najpierw zaznacz obraz.",
       "unsupportedSelection": "Niedostępne, gdy zaznaczony jest wykres lub obraz.",
-      "imageTooLarge": "Obraz jest większy niż 8 MB.",
       "imageUnsupported": "Nie można wstawić tego obrazu.",
       "multipleCellsRequired": "Zaznacz więcej niż jedną komórkę.",
       "multipleColumnsRequired": "Zaznacz więcej niż jedną kolumnę.",

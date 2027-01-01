@@ -3,7 +3,7 @@ import type { CellInputEdit, CellRange } from '@betteroffice/xlsx';
 import { WorkerInputRefusal } from './commands/workerInputErrors';
 
 const MAX_CLIPBOARD_CELLS = 100_000;
-const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
+export const MAX_CLIPBOARD_BYTES = 16 * 1024 * 1024;
 
 type ClipboardCells = { input: string; isFormula: boolean; isArrayFormula?: boolean; isPicture?: boolean }[][];
 

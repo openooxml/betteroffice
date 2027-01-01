@@ -164,7 +164,6 @@
       "cellSelectionRequired": "Vælg først celler.",
       "imageSelectionRequired": "Vælg først et billede.",
       "unsupportedSelection": "Ikke tilgængelig, mens et diagram eller et billede er markeret.",
-      "imageTooLarge": "Billedet er større end 8 MB.",
       "imageUnsupported": "Dette billede kan ikke indsættes.",
       "multipleCellsRequired": "Vælg mere end én celle.",
       "multipleColumnsRequired": "Vælg mere end én kolonne.",
