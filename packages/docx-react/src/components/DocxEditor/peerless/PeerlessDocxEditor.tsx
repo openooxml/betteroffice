@@ -280,6 +280,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
       toggle: () => { setCommentsOpen(open => !open); setExpandedSidebarItem(null); } },
     tableGridlines, onTableGridlines: setTableGridlines,
     onTableChangeRefused: () => { toast(t('editor.tableChangeFailed')); },
+    onSectionEndRefused: () => { toast(t('commands.reasons.unsupportedCommand')); },
     layoutRequest: () => {
       const opened = fontSource.current;
       const current = active.current;
