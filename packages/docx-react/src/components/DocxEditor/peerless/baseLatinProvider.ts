@@ -14,4 +14,5 @@ export const backstopProvider = Object.freeze<BundledFontProvider>({
   resolveGlyphFallback: () => undefined,
   resolveLastResort: (_family, bold, italic) => baseLatinLoader(bold, italic),
   resolveBaseLatin: baseLatinLoader,
+  isGeneralFallback: () => true,
 });

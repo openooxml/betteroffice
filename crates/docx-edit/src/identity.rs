@@ -489,6 +489,12 @@ struct SourcePart {
     simple_tables: OnceLock<BTreeSet<u32>>,
     #[serde(skip)]
     holds_change: OnceLock<bool>,
+    #[serde(skip)]
+    holds_permission: OnceLock<bool>,
+}
+
+fn holds_permission(xml: &str) -> bool {
+    xml.contains("<w:permStart") || xml.contains("<w:permEnd")
 }
 
 impl SourcePart {
@@ -496,6 +502,12 @@ impl SourcePart {
     fn holds_change<'x>(&self, xml: impl FnOnce() -> Option<&'x str>) -> bool {
         let holds = || xml().is_none_or(docx_parse::serializer::holds_change);
         *self.holds_change.get_or_init(holds)
+    }
+
+    /// Whether the part holds a passage only some may edit; `xml` as in [`Self::holds_change`].
+    fn holds_permission<'x>(&self, xml: impl FnOnce() -> Option<&'x str>) -> bool {
+        let holds = || xml().is_some_and(holds_permission);
+        *self.holds_permission.get_or_init(holds)
     }
 
     fn story(&self, item_id: Option<&str>) -> SourceStory {
@@ -624,6 +636,7 @@ impl SourceIndex {
                 let same = |own: &&SourcePart| own.uri == part.uri && own.sha256 == part.sha256;
                 if let Some(own) = local.parts.iter().find(same) {
                     part.holds_change = own.holds_change.clone();
+                    part.holds_permission = own.holds_permission.clone();
                 }
             }
         }
@@ -990,6 +1003,7 @@ impl SourceIndex {
                 roots: input.roots.iter().map(|(root, _)| root.clone()).collect(),
                 simple_tables: OnceLock::new(),
                 holds_change: docx_parse::serializer::holds_change(&input.xml).into(),
+                holds_permission: holds_permission(&input.xml).into(),
             };
             for (root, item_id) in &input.roots {
                 roots.insert(root.clone(), part.story(item_id.as_deref()));
@@ -5288,11 +5302,11 @@ impl EditingDoc {
             };
             // Which units of the source paragraph are left, and where, by the names `name` gives
             // the paragraphs of a story.
-            let stayed_in = |ordinal: u32, name: &NameParagraph<'_>| {
-                part.holds_change(load_xml).then_some(())?;
+            let stayed_in = |ordinal: u32, name: &NameParagraph<'_>, every: bool| {
+                (every || part.holds_change(load_xml)).then_some(())?;
                 let start = part.occurrence(ordinal)?.tag.start;
                 let xml = load_source()?.paragraph_xml(start)?;
-                docx_parse::serializer::holds_change(xml).then_some(())?;
+                (every || docx_parse::serializer::holds_change(xml)).then_some(())?;
                 let [key] = part.backed.get(&ordinal)?.as_slice() else {
                     return None;
                 };
@@ -5842,12 +5856,13 @@ impl EditingDoc {
                             Err(legacy) => spliced.legacy_paragraphs.push(legacy),
                         }
                     }
-                    if !source.fields_in_changes {
+                    let every = part.holds_permission(load_xml);
+                    if every || !source.fields_in_changes {
                         let name = |units: &[UnitState], at: usize| {
                             written_as(&source, index, &spliced, &by_key, units, at)
                         };
                         let edited = spliced.changed.iter().chain(&spliced.removed);
-                        let stayed = edited.filter_map(|&ordinal| stayed_in(ordinal, &name));
+                        let stayed = edited.filter_map(|&ordinal| stayed_in(ordinal, &name, every));
                         spliced.stayed = stayed.collect::<Vec<_>>();
                     }
                     let rewritten: Vec<u32> = spliced
@@ -6010,7 +6025,7 @@ impl EditingDoc {
                     };
                     let mut stayed: Vec<S13StayedUnits> = Vec::new();
                     for &ordinal in &touched {
-                        let Some(units) = stayed_in(ordinal, &name) else {
+                        let Some(units) = stayed_in(ordinal, &name, false) else {
                             continue;
                         };
                         // Its own paragraph takes what stood in it alone.

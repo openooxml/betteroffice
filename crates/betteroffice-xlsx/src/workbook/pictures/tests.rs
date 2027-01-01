@@ -1356,4 +1356,15 @@ fn a_picture_that_leaves_cells_alone_is_moved_and_resized_by_hand() {
     assert!(near(saved.rect.w, region.rect.w + 32.0));
     let anchor = reopened.images(sheet)[0].anchor;
     assert_eq!(anchor.edit_as(), xlsx_model::AnchorEditAs::Absolute);
+    let above = Op::InsertRows {
+        sheet,
+        at: 0,
+        count: 2,
+    };
+    book.apply_ops(vec![above], options()).unwrap();
+    let reopened = Workbook::open(&book.save().unwrap()).unwrap();
+    for book in [&book, &reopened] {
+        let after = book.display_list(&view()).unwrap().pictures.remove(0);
+        assert_eq!(after.rect, saved.rect);
+    }
 }

@@ -347,7 +347,16 @@ impl PreservedPackage {
                 if edits
                     .changed
                     .contains_key(&format!("{}#{}", drawing.part, picture.anchor_index))
-                    && crate::drawing_anchors::loses_edited(&picture.anchor, shift)
+                    && (crate::drawing_anchors::loses_edited(&picture.anchor, shift)
+                        || self.part_bytes(&drawing.part).is_none_or(|bytes| {
+                            let index = picture.anchor_index;
+                            crate::drawing_anchors::strands_cells(
+                                bytes,
+                                index,
+                                &picture.anchor,
+                                shift,
+                            )
+                        }))
                 {
                     return Err(part);
                 }
