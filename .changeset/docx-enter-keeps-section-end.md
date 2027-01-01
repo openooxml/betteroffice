@@ -3,4 +3,4 @@
 '@betteroffice/docx-react': patch
 ---
 
-When you work on a Word document alone, splitting the last text of a section, for example with Enter, keeps one section break, at the end of that text, instead of adding a second one.
+In a Word document that everybody may edit, joining a line with the last line of a section keeps the section's page size, margins, headers and page numbers. When you work alone, Enter in that line of text keeps one section break, at its end.
