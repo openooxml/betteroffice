@@ -1709,3 +1709,52 @@ fn workbook_replace_with_a_chartsheet_does_not_refuse_the_batch() {
     assert_eq!(stored_on(&workbook, SheetId(0), "A1"), text("omega"));
     assert_eq!(stored_on(&workbook, SheetId(1), "A1"), text("alpha"));
 }
+
+/// A word is found in capitals and in small letters, also where it ends in sigma: `Σ`,
+/// `ς` at the end of a word, `σ` inside it.
+#[test]
+fn a_sigma_at_the_end_of_a_word_is_found_and_replaced() {
+    let fixture = || {
+        let mut model = WorkbookModel::default();
+        let mut sheet = Sheet::new("Data");
+        for (address, word) in [("A1", "ΟΔΟΣ 5"), ("A2", "οδος"), ("A3", "Σοφία")] {
+            put(&mut sheet, address, text(word), None, None);
+        }
+        model.sheets.push(sheet);
+        let parts = xlsx_parse::serialize_workbook(&model).unwrap();
+        Workbook::open(&ooxml_opc::rezip_parts(&parts).unwrap()).unwrap()
+    };
+    let workbook = fixture();
+    for (query, expected) in [
+        ("Σ", &["A1", "A2", "A3"][..]),
+        ("σ", &["A1", "A2", "A3"]),
+        ("ς", &["A1", "A2", "A3"]),
+        ("ος", &["A1", "A2"]),
+        ("οδος", &["A1", "A2"]),
+        ("ΟΔΟΣ 5", &["A1"]),
+    ] {
+        let matches = workbook.search_text(query, false, None);
+        let cells: Vec<_> = matches.iter().map(|at| at.address.cell.to_a1()).collect();
+        assert_eq!(cells, expected, "search {query}");
+        assert_eq!(
+            found(
+                &workbook,
+                json!({ "text": query, "entireCell": false, "lookIn": "values" })
+            ),
+            expected,
+            "find {query}"
+        );
+    }
+    let exact = workbook.search_text("ς", true, None);
+    assert_eq!(exact.len(), 1);
+
+    let mut workbook = fixture();
+    apply(
+        &mut workbook,
+        replace_case("A1:A3", "οδος", "Δρόμος", false),
+    )
+    .unwrap();
+    assert_eq!(stored(&workbook, "A1"), text("Δρόμος 5"));
+    assert_eq!(stored(&workbook, "A2"), text("Δρόμος"));
+    assert_eq!(stored(&workbook, "A3"), text("Σοφία"));
+}
