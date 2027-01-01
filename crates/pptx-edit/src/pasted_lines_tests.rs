@@ -230,6 +230,68 @@ fn lines_inserted_together_are_the_same_as_one_by_one() {
 }
 
 #[test]
+fn typing_inside_a_character_takes_all_of_it() {
+    let context = EditCtx::local("test");
+    for (range, text, expected) in [
+        (2..2, "x", "ax\u{1F642}b"),
+        (1..2, "x", "axb"),
+        (2..3, "y\nz", "ay\nzb"),
+        (2..2, "\n", "a\n\u{1F642}b"),
+    ] {
+        let session = DeckSession::open(&deck(), CLIENT).unwrap();
+        let story = stories(&session)[0].id.clone();
+        let type_in = |range, text: &str| {
+            session.replace_input(&context, &story, range, text, &styles()[0], false)
+        };
+        type_in(0..5, "a\u{1F642}b").unwrap();
+        let receipt = type_in(range.clone(), text).unwrap();
+        assert_eq!(receipt.start, 1, "{range:?}");
+        assert_eq!(receipt.end, 1 + text.len() as u32, "{range:?}");
+        type_in(receipt.end..receipt.end, "!").unwrap();
+        type_in(0..0, "(").unwrap();
+        let typed = expected.replacen(text, &format!("{text}!"), 1);
+        let shown = session.story(&story).unwrap().plain_text();
+        assert_eq!(shown, format!("({typed}"), "{range:?}");
+        session.save().unwrap();
+    }
+}
+
+#[test]
+fn a_replacement_inside_a_linked_character_is_the_one_in_front_of_it() {
+    let context = EditCtx::local("test");
+    let mut parts = ooxml_opc::unzip_parts(&deck()).unwrap();
+    for (_, part) in &mut parts {
+        let xml = String::from_utf8(part.clone()).unwrap();
+        *part = xml.replace("linked text", "\u{1F642}").into_bytes();
+    }
+    let deck = ooxml_opc::rezip_parts(&parts).unwrap();
+    // The linked emoji is on 10..12.
+    let saved = |range: std::ops::Range<u32>, expected: &str| {
+        let session = DeckSession::open(&deck, CLIENT).unwrap();
+        let story = stories(&session)[1].id.clone();
+        session
+            .replace_text(&context, &story, range.start, range.end, "x", &styles()[0])
+            .unwrap();
+        let text = session.story(&story).unwrap().plain_text();
+        assert!(text.starts_with(expected), "{range:?}: {text}");
+        let parts = ooxml_opc::unzip_parts(&session.save().unwrap()).unwrap();
+        let slide = parts
+            .into_iter()
+            .find(|(path, _)| path == "ppt/slides/slide1.xml");
+        String::from_utf8(slide.unwrap().1).unwrap()
+    };
+    let in_front = saved(10..10, "plain boldx\u{1F642}struck");
+    let linked = |slide: &str| slide.matches("<a:hlinkClick").count();
+    assert_eq!(linked(&in_front), 1);
+    assert_eq!(saved(11..11, "plain boldx\u{1F642}struck"), in_front);
+    let whole = saved(10..12, "plain boldxstruck");
+    assert_eq!(linked(&whole), 1);
+    for half in [10..11, 11..12] {
+        assert_eq!(saved(half, "plain boldxstruck"), whole);
+    }
+}
+
+#[test]
 fn a_long_insertion_grows_with_its_lines_only() {
     let context = EditCtx::local("test");
     let session = DeckSession::open(&deck(), CLIENT).unwrap();

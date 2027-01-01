@@ -18,6 +18,14 @@ published yet: names and shapes may still change.
 | Compare (PowerPoint, Excel) | `compare`: the changes of another version of the file as requests, and a list of the differences that are left |
 | Accept with comments (PowerPoint, Excel) | `accept_attributed`: accept with a comment of the author on each change of a slide that stays, or on each changed cell |
 
+`docx_schemas`, `xlsx_schemas` and `pptx_schemas` hold the JSON Schema of every
+request, by method, each with a small and a real example: enough to offer the
+methods to a model as tools. `read_request` reads what the model sends back; its
+refusals name the wrong place in `details.pointer`, such as
+`/edits/3/target/range`, and so do those of an edit batch. The schemas are written
+from the Rust types by a test, `UPDATE_SCHEMAS=1 cargo test -p betteroffice-agents
+--test schemas`, which fails when the two differ.
+
 `compare` for workbooks requests what was typed into cells. Formats, tables, charts
 and settings that differ are only listed, and so is a formula that names something
 this workbook does not have or gives an error only here. A renamed table column is

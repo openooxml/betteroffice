@@ -37,12 +37,28 @@ pub struct ChartSpace {
     /// hold: the host reads that part and fills this in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub user_shapes: Vec<ChartUserShape>,
+    /// `c:dispBlanksAs`: how a line, area, radar or scatter chart shows a point
+    /// without a value. Absent where the file does not say, and for a 3-D area
+    /// chart, which shows zero whatever it says. The JSON of a chart leaves it
+    /// out: shared documents store that, and all who have one open draw alike.
+    #[serde(skip)]
+    pub display_blanks_as: Option<ChartDisplayBlanksAs>,
     /// Series beyond the parser's limits.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_series: usize,
     /// Cached points beyond the parser's limits, counted once per series index.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_points: usize,
+}
+
+/// What a chart shows in place of a point without a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartDisplayBlanksAs {
+    /// The line or area stops and goes on after the point.
+    Gap,
+    /// A line joins the points on either side.
+    Span,
+    Zero,
 }
 
 /// One shape a `c:userShapes` part lays over its chart, in paint order. A
@@ -409,6 +425,16 @@ pub struct ChartSeries {
         with = "blank_numbers::optional"
     )]
     pub bubble_sizes: Option<Vec<f64>>,
+    /// Positions in `values` whose cell holds `#N/A`, ascending. A line passes
+    /// over them. Empty where the chart shows `#N/A` as an empty cell. The JSON
+    /// of a chart leaves it out.
+    #[serde(skip)]
+    pub not_available_indices: Vec<usize>,
+    /// Positions whose cell holds another error, ascending. A line goes to zero
+    /// there, whatever the chart says of blanks.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub error_indices: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_labels: Option<ChartDataLabels>,
     /// `c:ser/c:spPr/a:ln`: the stroke of this series' own line.

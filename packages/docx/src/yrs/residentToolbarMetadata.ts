@@ -1,19 +1,36 @@
 import type { Document } from '../types/document';
+import type { Theme } from '../types/drawingml';
 import type { StyleDefinitions } from '../types/styles';
+import { createStyleResolver } from '../styles/styleResolver';
+import { resolveThemeFont } from '../utils/fontResolver';
 import { resolveParagraphStyleOptions, type ResolvedStyleOption } from '../utils/stylePreview';
 
 export interface DocxToolbarMetadata {
   styles: ResolvedStyleOption[];
   fontFamilies: string[];
+  /** The font of a paragraph that names no style. */
+  defaultText?: { fontFamily: string; fontSizePt: number };
+}
+
+function defaultText(styles: StyleDefinitions | undefined, theme: Theme | undefined): DocxToolbarMetadata['defaultText'] {
+  // A table style's font goes before the document's.
+  const tables = (styles?.styles ?? []).filter(style => style.type === 'table').flatMap(style => [style, ...(style.tblStylePr ?? [])]);
+  if (tables.some(({ rPr }) => rPr?.fontFamily != null || rPr?.fontSize != null)) return undefined;
+  const run = createStyleResolver(styles).resolveParagraphStyle(null).runFormatting;
+  const fonts = run?.fontFamily;
+  const reference = fonts?.asciiTheme ?? fonts?.hAnsiTheme;
+  const fontFamily = (reference && resolveThemeFont(reference, theme?.fontScheme)) || (fonts?.ascii ?? fonts?.hAnsi);
+  return { fontFamily: fontFamily || 'Calibri', fontSizePt: (run?.fontSize ?? 22) / 2 };
 }
 
 export function readResidentToolbarMetadata(hostJson: string): DocxToolbarMetadata {
   const host = JSON.parse(hostJson) as {
     referencedFonts: string[];
-    envelope: { wireVersion: number; document: { package: { styles?: StyleDefinitions } } };
+    envelope: { wireVersion: number; document: { package: { styles?: StyleDefinitions; theme?: Theme } } };
   };
   if (host.envelope?.wireVersion !== 1 || !Array.isArray(host.referencedFonts) || !host.referencedFonts.every(font => typeof font === 'string')) throw new TypeError('Invalid toolbar metadata');
-  return { styles: resolveParagraphStyleOptions(host.envelope.document.package.styles?.styles), fontFamilies: [...new Set(host.referencedFonts)].sort() };
+  const { styles, theme } = host.envelope.document.package;
+  return { styles: resolveParagraphStyleOptions(styles?.styles), fontFamilies: [...new Set(host.referencedFonts)].sort(), defaultText: defaultText(styles, theme) };
 }
 
 const FONT_KEYS = new Set(['fontFamily', 'listMarkerFontFamily', 'markerFontFamily']);
@@ -61,5 +78,6 @@ export function readParsedToolbarMetadata(document: Document): DocxToolbarMetada
       pending.push(entry);
     }
   }
-  return { styles: resolveParagraphStyleOptions(document.package.styles?.styles), fontFamilies: [...fonts].sort() };
+  const { styles, theme } = document.package;
+  return { styles: resolveParagraphStyleOptions(styles?.styles), fontFamilies: [...fonts].sort(), defaultText: defaultText(styles, theme) };
 }

@@ -39,7 +39,7 @@ pub use addr::{CellRange, CellRef, ColId, MAX_COLS, MAX_ROWS, RowId, SheetId};
 pub use chart::{
     AnchorCell, AnchorEditAs, AnchorExtent, AnchorPos, BoxPlot, BoxPlotSeries, ChartAnchor,
     ChartEdit, ChartMetadata, ChartRef, ChartRefKind, ChartSeriesInfo, ChartSeriesName,
-    PictureContent, PictureCrop, SheetChart, SheetControl, SheetPicture,
+    PictureContent, PictureCrop, PictureHandle, SheetChart, SheetControl, SheetPicture,
 };
 pub use data_validation::{
     DataValidationEdit, DataValidationErrorStyle, DataValidationOperator, DataValidationRule,
