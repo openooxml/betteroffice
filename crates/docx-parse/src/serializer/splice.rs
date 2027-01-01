@@ -218,6 +218,8 @@ pub struct LineBreak {
     pub at: u32,
     /// The units of the tracked change it stands in, from one place to another.
     pub change: Option<[u32; 2]>,
+    /// Those of a change inside a control, as letters of that control, and how many it has.
+    pub letters: Option<[u32; 3]>,
 }
 
 /// What the document holds as one unit of a text, whatever stands in it.
@@ -240,10 +242,13 @@ fn line_breaks(paragraph: &str) -> Option<(Vec<(Range<usize>, LineBreak)>, u32)>
     let (mut open, mut wide, mut units, mut previous) = (Vec::<&str>::new(), false, 0u32, 0);
     // How many fields and other single units the place stands in, and how many settings.
     let (mut fields, mut inside, mut properties, mut changes) = (0u32, 0u32, 0u32, Vec::new());
+    // How many letters of the single unit it stands in are before it, and its first break.
+    let (mut letters, mut held_from) = (0u32, 0);
     for tag in tags(paragraph)? {
-        if fields + inside == 0 && matches!(open.last(), Some(&"w:t" | &"w:delText")) {
+        if matches!(open.last(), Some(&"w:t" | &"w:delText")) && (inside > 0 || fields == 0) {
             let text = unescaped(paragraph, previous..tag.range.start)?;
-            units += u32::try_from(text.encode_utf16().count()).ok()?;
+            let width = u32::try_from(text.encode_utf16().count()).ok()?;
+            *(if inside > 0 { &mut letters } else { &mut units }) += width;
         }
         previous = tag.range.end;
         let (single, setting) = (ONE_UNIT.contains(&tag.name), tag.name.ends_with("Pr"));
@@ -254,12 +259,20 @@ fn line_breaks(paragraph: &str) -> Option<(Vec<(Range<usize>, LineBreak)>, u32)>
             if tag.name == "w:br" && std::mem::take(&mut wide) {
                 breaks.last_mut()?.0.end = tag.range.end;
             }
-            if change && let Some((held, from)) = changes.pop() {
-                let held = breaks.iter_mut().skip(held);
-                held.for_each(|(_, of)| of.change = of.change.or(Some([from, units])));
+            if change && let Some((held, from, first)) = changes.pop() {
+                for (_, of) in breaks.iter_mut().skip(held) {
+                    if inside > 0 && of.change.is_none() {
+                        of.letters = Some([first, letters, 0]);
+                    }
+                    of.change = of.change.or(Some([from, units]));
+                }
             }
             properties -= u32::from(setting);
             inside -= u32::from(single);
+            if single && inside == 0 {
+                let held = breaks.iter_mut().skip(held_from);
+                held.for_each(|(_, of)| of.letters = of.letters.map(|[a, b, _]| [a, b, letters]));
+            }
             units += u32::from(single && fields + inside == 0);
             continue;
         }
@@ -277,6 +290,7 @@ fn line_breaks(paragraph: &str) -> Option<(Vec<(Range<usize>, LineBreak)>, u32)>
                     closes: false,
                     at: units,
                     change: None,
+                    letters: None,
                 };
                 breaks.push((tag.range.clone(), of));
                 wide = !tag.empty;
@@ -298,7 +312,10 @@ fn line_breaks(paragraph: &str) -> Option<(Vec<(Range<usize>, LineBreak)>, u32)>
         }
         if !tag.empty {
             if change {
-                changes.push((breaks.len(), units));
+                changes.push((breaks.len(), units, letters));
+            }
+            if single && inside == 0 {
+                (letters, held_from) = (0, breaks.len());
             }
             open.push(tag.name);
             properties += u32::from(setting);
@@ -5031,6 +5048,28 @@ mod tests {
                 (vec![(units, false), (units + 1, true)], units + 1),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn a_break_in_a_control_tells_the_letters_of_its_change() {
+        let text = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        let deleted = format!(
+            "<w:del><w:r><w:delText>cd</w:delText>{PAGE}</w:r></w:del>{}<w:r>{PAGE}</w:r>",
+            text("e")
+        );
+        let control =
+            |held: &str| format!("<w:sdt><w:sdtPr/><w:sdtContent>{held}</w:sdtContent></w:sdt>");
+        let inner = control(&format!("{}{deleted}", text("ab")));
+        for (held, wanted) in [
+            (inner.clone(), [Some([2, 4, 5]), None]),
+            (control(&inner), [Some([2, 4, 5]), None]),
+            (deleted, [None, None]),
+        ] {
+            let line = format!("<w:p>{}{held}{}</w:p>", text("x"), control(&text("yz")));
+            let (breaks, _) = breaks_of_line(&line).unwrap();
+            let letters: Vec<_> = breaks.iter().map(|of| of.letters).collect();
+            assert_eq!(letters, wanted, "{held}");
         }
     }
 
