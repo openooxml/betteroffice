@@ -602,6 +602,7 @@ const BREAK = (kind: string) => `<w:r><w:br w:type="${kind}"/></w:r>`;
 for (const [name, [front, kept]] of Object.entries(ONLY_SOURCE))
 for (const [end, closing, breaks] of [['words and a page break', text('Second') + BREAK('page'), ['page']], ['a page break alone', BREAK('page'), ['page']], ['words and a column break', text('Second') + BREAK('column'), ['column']], ['words and two breaks', text('Second') + BREAK('page') + BREAK('column'), ['page', 'column']]] as const)
 for (const act of ['', 'a letter typed in front', 'a letter typed behind', 'the first break deleted'] as const) for (const one of [true, false]) {
+  // The first three are asked where nothing but a break is joined with their words.
   if (!/^<(!--|x:)/.test(kept) && (closing !== BREAK('page') || act.startsWith('a letter'))) continue;
   (one ? test : shared)(`${name} stays in a line joined with a section's last line that ends in ${end}${act && `, ${act}`}, ${one ? 'alone' : 'with others'}`, async () => {
     const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
@@ -714,6 +715,7 @@ const IN_FRONT: Record<string, [before: string, opens: string, act: (session: Yr
   'a page break put in front of the one that opens it': ['', BREAK('page'), session => { session.insertPageBreak(at(0, '10000005')); }, ['page', 'page']],
 };
 for (const [name, [before, opens, act, left]] of Object.entries(IN_FRONT)) for (const [what, words] of [['words', SET], ['a reference suggested in Word', text('See') + WRITTEN_BY_WORD['a reference']]] as const) for (const one of [true, false]) {
+  // With a reference suggested beside it, the line is written from the document.
   if (name.includes('suggests') && words !== SET) continue;
   (one ? test : shared)(`${name} is ${left.length ? 'once in the file' : 'not in the file'}, and ${what} as they were, when that line is joined with an empty last line of a section, ${one ? 'alone' : 'with others'}`, async () => {
     const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000006">${text('Ahead')}${before}</w:p><w:p w14:paraId="10000005">${opens}${words}</w:p>`));
@@ -726,7 +728,10 @@ for (const [name, [before, opens, act, left]] of Object.entries(IN_FRONT)) for (
       const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
       expect([...saved.matchAll(/w:type="(page|column)"/g)].map(([, kind]) => kind!)).toEqual(left);
       expect(saved).toContain(section(1300, 'rId7', 3));
-      if (!name.includes('both lines')) expect(saved).toContain(`${words}</w:p>`);
+      const shown = (xml: string) => xml.replaceAll(/<w:instrText.*?<\/w:instrText>|<[^>]*>/g, '');
+      if (name.includes('both lines')) expect(shown(saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!)).toBe(`${shown(words)}Second`);
+      else expect(saved).toContain(`${words}</w:p>`);
+      if (name.includes('suggests')) expect(saved).toContain(INSERTED(BREAK('page')));
       expect(saved).toContain(UNKNOWN);
       if (left.length && !name.includes('both lines')) expect(saved.indexOf('w:type="')).toBeLessThan(saved.indexOf(words));
     } finally { session.destroy(); }
@@ -806,6 +811,57 @@ for (const [entered, where] of [[undefined, ''], [0, ', after Enter in front of 
       expect(line).toMatch(/<w:ins [^>]*w:author="Ada"/);
       for (const part of closing.match(/w:anchor="d"|PAGE|<w:sdt>|>Second</g) ?? []) expect(line).toContain(part);
     } finally { session.destroy(); }
+  }, 30_000);
+}
+
+for (const [name, [front, kept]] of Object.entries(ONLY_SOURCE)) for (const who of ['the same person', 'somebody else'])
+  shared(`${name} stays when a program deletes its line, that is undone, and ${who} joins it with an empty last line of a section`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), ''));
+    const file = await opened.generateAsync({ type: 'uint8array' });
+    const [session, other] = [await createYrsSession(), await createYrsSession()];
+    try {
+      session.openDocx(file, true);
+      other.openDocx(file, false);
+      session.addUndoBoundary();
+      GOES['deleted as a whole']!(session);
+      expect(session.undo()).toBe(true);
+      other.applyUpdate(session.encodeState());
+      (who === 'somebody else' ? other : session).mergeParagraphs('body', '10000005');
+      session.applyUpdate(other.encodeState());
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+      expect(saved).toContain(kept);
+      expect(saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!.replaceAll(/<[^>]*>/g, '').replace('Hid', '')).toBe('Front');
+    } finally { session.destroy(); other.destroy(); }
+  }, 30_000);
+
+/** Lines whose words the save of another line cannot take as they are. */
+const IN_FRONT_OF_IT = {
+  'an ordinary line break': `<w:r><w:t>Fr</w:t><w:br/><w:t>ont</w:t></w:r>`,
+  'a link and words': `<w:hyperlink w:anchor="b">${text('Fr')}</w:hyperlink>${text('ont')}`,
+} as const;
+for (const [name, [suggested, kept]] of Object.entries(SUGGESTED)) for (const [holds, front] of Object.entries(IN_FRONT_OF_IT)) for (const last of ['', text('Second')])
+for (const [who, accepts, saves] of [['one person alone', 0, 0], ['one of two, who saves', 0, 0], ['one of two, and the other saves', 0, 1], ['the other, who saves', 1, 1], ['the other, and the first saves', 1, 0]] as const) {
+  (who === 'one person alone' ? test : shared)(`${name} somebody suggests in a section's last line, ${last ? 'behind words' : 'alone in it'}, stays when the end of the line in front, with ${holds}, goes with a suggestion accepted by ${who}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`<w:p w14:paraId="10000005">${front}</w:p>`));
+    opened.file('word/document.xml', (await opened.file('word/document.xml')!.async('string')).replace(text('Second'), last + INSERTED(suggested)));
+    const file = await opened.generateAsync({ type: 'uint8array' });
+    const session = who === 'one person alone' ? await alone() : await createYrsSession();
+    const other = await createYrsSession();
+    try {
+      session.openDocx(file, true);
+      other.openDocx(file, false);
+      const { revisionId } = session.mergeParagraphs('body', '10000005', author);
+      other.applyUpdate(session.encodeState());
+      const sessions = [session, other];
+      sessions[accepts]!.acceptChange({ revisionId: revisionId! });
+      sessions[1 - accepts]!.applyUpdate(sessions[accepts]!.encodeState());
+      const saved = await (await JSZip.loadAsync((await saveYrsDocx(sessions[saves]!)).bytes)).file('word/document.xml')!.async('string');
+      const line = saved.split('</w:p>').find(line => line.includes(section(1300, 'rId7', 3)))!;
+      expect(line).toContain(kept);
+      expect(line).toMatch(/<w:ins [^>]*w:author="Ada"/);
+      expect(line.replaceAll(/<[^>]*>/g, '')).toStartWith(`Front${last && 'Second'}`);
+    } finally { session.destroy(); other.destroy(); }
   }, 30_000);
 }
 

@@ -6722,6 +6722,28 @@ impl EditingDoc {
                                 front: None,
                             })
                         });
+                        // Its own source lacks the field characters of the line in front, and a
+                        // suggestion which the document does not show, there or beside words that
+                        // came from another line. The source of the one in front lacks such a
+                        // suggestion of this line.
+                        let lacks = || match &front {
+                            Some(front) => !front.took && hides(own),
+                            None => {
+                                front_of(own)
+                                    .is_some_and(|front| front.field || hides(front.ordinal))
+                                    || took_hidden(own, None) == Some(true)
+                            }
+                        };
+                        let patch = match patch {
+                            Ok(_) if equal.is_none() && lacks() => Err(LegacyParagraphV1 {
+                                ordinal,
+                                code: PatchErrorCode::UnsupportedStructure,
+                                detail: "field: joined with a line that holds what it lacks"
+                                    .to_owned(),
+                                front: None,
+                            }),
+                            patch => patch,
+                        };
                         if front.is_some() {
                             // Fields of the line in front are its own there.
                             let own_fields = fields_of.get(&own) == Some(&ordinal)
@@ -6751,23 +6773,6 @@ impl EditingDoc {
                             }
                             continue;
                         }
-                        // Its own source lacks the field characters of the line in front, and a
-                        // suggestion which the document does not show, there or beside words that
-                        // came from another line.
-                        let lacks = || {
-                            front_of(own).is_some_and(|front| front.field || hides(front.ordinal))
-                                || took_hidden(own, None) == Some(true)
-                        };
-                        let patch = match patch {
-                            Ok(_) if equal.is_none() && lacks() => Err(LegacyParagraphV1 {
-                                ordinal,
-                                code: PatchErrorCode::UnsupportedStructure,
-                                detail: "field: joined with a line that holds what it lacks"
-                                    .to_owned(),
-                                front: None,
-                            }),
-                            patch => patch,
-                        };
                         match patch {
                             Ok(_) if equal.is_none() && edited.contains(&ordinal) => {
                                 spliced.legacy_paragraphs.push(LegacyParagraphV1 {
@@ -7486,6 +7491,9 @@ struct JoinedFront<'u> {
     held: bool,
     /// Whether the source of this one holds a part of a field, which the line lacks without it.
     field: bool,
+    /// Whether the line took the settings of this one. Where both had the same, nothing tells a line
+    /// joined with it from one whose mark went with an accepted change.
+    took: bool,
 }
 
 impl<'u> JoinedFront<'u> {
@@ -7549,8 +7557,9 @@ impl<'u> JoinedFront<'u> {
             let (here, words_left) = match went(unit, false) {
                 Some(Went::Ahead) => break,
                 Some(Went::Behind) => (true, true),
-                Some(Went::Away) => (false, false),
+                // Words that stand there again say more than that the line was deleted once.
                 _ if leads(unit) => (true, true),
+                Some(Went::Away) => (false, false),
                 _ if same(unit, now) && !same(was, now) => (true, false),
                 None => (false, false),
                 // A joined line has the settings of this one, until somebody changes them.
@@ -7572,6 +7581,7 @@ impl<'u> JoinedFront<'u> {
         let empty = || words(unit).next().is_none() && !was.inline;
         let (held, field) = held(ordinal, unit)?;
         let first = words_left || held || empty();
+        let took = same(unit, now) && !same(was, now);
         let mut live = now.segments.clone()?;
         let crate::SegmentContent::Pilcrow(end) = &mut live.last_mut()?.content else {
             return None;
@@ -7593,6 +7603,7 @@ impl<'u> JoinedFront<'u> {
             first,
             held,
             field,
+            took,
         })
     }
 }
