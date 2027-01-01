@@ -1624,6 +1624,7 @@ mod tests {
             mark_inherit: Attrs::new(),
             result_sha256: result_sha256(&seed, &Attrs::new()),
             inheritance: Default::default(),
+            front: None,
         };
         let mut lowered = match super::super::lower::lower(
             source,

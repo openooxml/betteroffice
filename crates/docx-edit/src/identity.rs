@@ -5586,15 +5586,44 @@ impl EditingDoc {
                             !part.occurrences.iter().any(gives_id) && !loose_marks()
                         })
                     };
-                    for (ordinal, equal) in spliced
+                    // A line that was joined with the one that closes its section keeps its source.
+                    let joins = !spliced.removed.is_empty() && source.keeps_joined_ends();
+                    let front = |ordinal: u32| {
+                        let key = part.backed.get(&ordinal)?.first()?.as_str();
+                        let &(story, was) = seeded_units.get(key).filter(|_| joins)?;
+                        let &(live_story, now) = live_units.get(key)?;
+                        (story == live_story).then_some(())?;
+                        let gone = |key: &str| {
+                            let ((of, ordinal), rank) = source.view_of(key)?;
+                            let gone = spliced.removed.binary_search(&ordinal).is_ok();
+                            ((of, rank) == (index, 0) && gone).then_some(ordinal)
+                        };
+                        let field = |ordinal| {
+                            source_paragraph(ordinal).is_some_and(|xml| xml.contains("fldChar"))
+                        };
+                        JoinedFront::find(&seeded.get(story)?.units, was, now, gone, field)
+                    };
+                    for (own, equal, front) in spliced
                         .changed
                         .iter()
-                        .map(|&ordinal| (ordinal, None))
-                        .chain(equal.map(|(ordinal, proof)| (*ordinal, Some(proof))))
+                        .flat_map(|&ordinal| {
+                            let front = front(ordinal).map(|front| (ordinal, None, Some(front)));
+                            let (first, last) = match front {
+                                Some((.., Some(JoinedFront { first: true, .. }))) => (front, None),
+                                front => (None, front),
+                            };
+                            first.into_iter().chain([(ordinal, None, None)]).chain(last)
+                        })
+                        .chain(equal.map(|(ordinal, proof)| (*ordinal, Some(proof), None)))
                     {
+                        let patched = spliced.paragraph_patches.last();
+                        if equal.is_none() && patched.is_some_and(|patch| patch.ordinal == own) {
+                            continue;
+                        }
+                        let ordinal = front.as_ref().map_or(own, |front| front.ordinal);
                         // One that is edited too first gets the verdict it has without this.
-                        if taken_over.contains(&ordinal) && !edited.contains(&ordinal) {
-                            if equal.is_none() {
+                        if taken_over.contains(&own) && !edited.contains(&own) {
+                            if equal.is_none() && front.is_none() {
                                 spliced.legacy_paragraphs.push(LegacyParagraphV1 {
                                     detail: TAKEN_OVER.to_owned(),
                                     ..crate::paragraph_patch_plan::unproven_paragraph(ordinal)
@@ -5603,14 +5632,13 @@ impl EditingDoc {
                             continue;
                         }
                         let mut unavailable = || {
-                            if equal.is_none() {
+                            if equal.is_none() && front.is_none() {
                                 spliced
                                     .legacy_paragraphs
                                     .push(crate::paragraph_patch_plan::unproven_paragraph(ordinal));
                             }
                         };
-                        let Some(key) = part.backed.get(&ordinal).and_then(|keys| keys.first())
-                        else {
+                        let Some(key) = part.backed.get(&own).and_then(|keys| keys.first()) else {
                             unavailable();
                             continue;
                         };
@@ -5621,8 +5649,9 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
+                        let was = front.as_ref().map_or(was, |front| front.unit);
                         let recorded = provenance.has_records(key);
-                        let checked = if equal.is_none() && recorded {
+                        let checked = if equal.is_none() && recorded && front.is_none() {
                             let proof = provenance
                                 .prove(self, &txn, live_story, key)
                                 .filter(|_| story == live_story);
@@ -5641,9 +5670,9 @@ impl EditingDoc {
                             unavailable();
                             continue;
                         };
-                        let Some(live) = now
-                            .segments
-                            .as_deref()
+                        let words = front.as_ref().map(|front| front.live.as_slice());
+                        let Some(live) = words
+                            .or(now.segments.as_deref())
                             .or_else(|| was.same_projection(now).then_some(seeded))
                         else {
                             unavailable();
@@ -5736,6 +5765,7 @@ impl EditingDoc {
                         });
                         if same_stories
                             && equal.is_none()
+                            && front.is_none()
                             && !taken_over.contains(&ordinal)
                             && formatting_alone(was, now)
                         {
@@ -5832,6 +5862,19 @@ impl EditingDoc {
                                 detail: "sdt: the control cannot be set in place".to_owned(),
                             })
                         });
+                        if front.is_some() {
+                            if let Ok(patch) = patch
+                                && !edited.contains(&own)
+                            {
+                                spliced.legacy_paragraphs.retain(|line| line.ordinal != own);
+                                spliced.paragraph_patches.push(ParagraphPatchV1 {
+                                    ordinal: own,
+                                    front: Some(ordinal),
+                                    ..patch
+                                });
+                            }
+                            continue;
+                        }
                         match patch {
                             Ok(_) if equal.is_none() && edited.contains(&ordinal) => {
                                 spliced.legacy_paragraphs.push(LegacyParagraphV1 {
@@ -6462,6 +6505,88 @@ fn shaped_table_payload(
                 })
         })
     })
+}
+
+/// The removed paragraph a line that closes a section was joined with, and what the line holds now
+/// as that one would: with its identity and without the section's end.
+struct JoinedFront<'u> {
+    ordinal: u32,
+    unit: &'u UnitState,
+    live: Vec<crate::StorySegment>,
+    /// Whether the line is written from the source of this one rather than its own where both can
+    /// be: where words of this one are left, or none stood in either, or this one holds a field.
+    first: bool,
+}
+
+impl<'u> JoinedFront<'u> {
+    /// Of the units of `opened` that `gone` names and that stood right in front of `was`, the one
+    /// with the most words left in `now`, or the nearest. `held` tells whether one holds a field.
+    fn find(
+        opened: &'u [UnitState],
+        was: &UnitState,
+        now: &UnitState,
+        gone: impl Fn(&str) -> Option<u32>,
+        held: impl Fn(u32) -> bool,
+    ) -> Option<Self> {
+        fn mark(unit: &UnitState) -> Option<&crate::ParagraphProperties> {
+            match &unit.segments.as_deref()?.last()?.content {
+                crate::SegmentContent::Pilcrow(mark) => Some(mark),
+                _ => None,
+            }
+        }
+        fn words(unit: &UnitState) -> impl Iterator<Item = char> {
+            let segments = unit.segments.iter().flatten();
+            segments.flat_map(|segment| match &segment.content {
+                crate::SegmentContent::Text(text) => text.chars(),
+                _ => "".chars(),
+            })
+        }
+        /// How far `all` holds `some` in order.
+        fn left(some: impl Iterator<Item = char>, all: impl Iterator<Item = char>) -> usize {
+            let mut some = some.peekable();
+            all.filter(|letter| some.next_if_eq(letter).is_some())
+                .count()
+        }
+        (was.closes_section && now.closes_section && !was.has_blocks()).then_some(())?;
+        crate::ops::same_section(&mark(was)?.values, &mark(now)?.values).then_some(())?;
+        let at = opened.iter().position(|unit| unit.key == was.key)?;
+        let mut front: Option<(usize, u32, &UnitState)> = None;
+        for unit in opened[..at].iter().rev() {
+            let Some(ordinal) = unit.key.as_deref().and_then(&gone) else {
+                break;
+            };
+            let like = left(words(unit), words(now)).max(left(words(now), words(unit)));
+            if front.is_none_or(|(most, ..)| like > most) {
+                front = Some((like, ordinal, unit));
+            }
+            if unit.has_blocks() {
+                break;
+            }
+        }
+        let (like, ordinal, unit) = front?;
+        let empty = || words(unit).next().is_none() && (!was.inline || held(ordinal));
+        let first = like > 0 || empty();
+        let mut live = now.segments.clone()?;
+        let crate::SegmentContent::Pilcrow(end) = &mut live.last_mut()?.content else {
+            return None;
+        };
+        let own = mark(unit)?;
+        end.para_id = own.para_id.clone();
+        end.values
+            .retain(|key, _| !crate::ops::section_or_identity(key));
+        let identity = own
+            .values
+            .iter()
+            .filter(|(key, _)| crate::is_identity_key(key));
+        end.values
+            .extend(identity.map(|(key, value)| (key.clone(), value.clone())));
+        Some(Self {
+            ordinal,
+            unit,
+            live,
+            first,
+        })
+    }
 }
 
 /// Whether the blocks in front of `was`, a paragraph that closes a section, stand in front of a new

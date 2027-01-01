@@ -333,3 +333,45 @@ for (const [name, twin] of [['holds a tilde', '10000002~1'], ['stands twice', '1
     } finally { session.destroy(); }
   }
 });
+
+const mark = (kind: string) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`;
+const SET = '<w:r w:rsidR="00AA00AA"><w:rPr><w:rtl w:val="0"/><w:rFonts w:ascii="Lato" w:eastAsiaTheme="minorHAnsi"/></w:rPr><w:t>Front</w:t></w:r>';
+const ENTRY = `<w:p w14:paraId="10000006">${mark('begin')}<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" </w:instrText></w:r>${mark('separate')}<w:r><w:t>Entry</w:t></w:r></w:p>`;
+/** What stands in the line in front of a section's last line, and what comes before it. */
+const FRONTS = {
+  'words with settings the editor does not hold': [SET, ''],
+  'the end of a table of contents': [mark('end'), ENTRY],
+  'words and the end of a table of contents': [SET + mark('end'), ENTRY],
+} as const;
+
+for (const [name, [front, ahead]] of Object.entries(FRONTS)) for (const second of ['', 'Second']) for (const one of [true, false]) {
+  const closing = second ? 'a last line with words' : 'an empty last line';
+  (one ? test : shared)(`${name}, joined with ${closing} of a section, is written as it was, ${one ? 'alone' : 'with others'}`, async () => {
+    const opened = await JSZip.loadAsync(await source(`${ahead}<w:p w14:paraId="10000005"><w:pPr><w:jc w:val="center"/></w:pPr>${front}</w:p>`));
+    const words = '<w:r><w:t>Second</w:t></w:r>';
+    const xml = (await opened.file('word/document.xml')!.async('string')).replace(words, second && words);
+    opened.file('word/document.xml', xml);
+    const bytes = await opened.generateAsync({ type: 'uint8array' });
+    const end = section(1300, 'rId7', 3);
+    const joined = (text: string) => xml.replace(`${front}</w:p><w:p w14:paraId="10000002"><w:pPr>${end}</w:pPr>`, text)
+      .replace('10000005"><w:pPr><w:jc w:val="center"/>', `10000002"><w:pPr><w:jc w:val="center"/>${end}`);
+    for (const typed of [false, true]) {
+      const session = one ? await alone() : await createYrsSession();
+      try {
+        session.openDocx(bytes, true);
+        session.mergeParagraphs('body', '10000005');
+        if (typed) session.insertText({ story: 'body', paraId: '10000002', offset: 0 }, 'x');
+        const saved = await (await JSZip.loadAsync((await saveYrsDocx(session)).bytes)).file('word/document.xml')!.async('string');
+        const added = /<w:r(?: [^>]*)?>(?:<w:rPr>(?:(?!<\/w:rPr>).)*<\/w:rPr>)?<w:t>Second<\/w:t><\/w:r>/;
+        // Half a field and words of both lines: the joined line alone is written anew.
+        const anew = typed || (front === SET + mark('end') && second !== '');
+        if (!anew) expect(saved.replace(added, words)).toBe(joined(front));
+        else {
+          expect(saved.split('</w:p>').filter(text => !xml.includes(text))).toHaveLength(1);
+          expect(saved).toContain(end);
+          if (front === SET) expect(saved).toContain('<w:rtl w:val="0"/><w:rFonts w:ascii="Lato" w:eastAsiaTheme="minorHAnsi"/>');
+        }
+      } finally { session.destroy(); }
+    }
+  }, 30_000);
+}

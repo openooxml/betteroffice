@@ -2604,7 +2604,8 @@ fn written_body_paragraphs(
                     UnitV1::Atom { .. } => None,
                 });
                 let mut inherited = false;
-                if patch.run_edits.is_empty()
+                if patch.front.is_none()
+                    && patch.run_edits.is_empty()
                     && patch.para_deltas.is_empty()
                     && !patch.text_edits.is_empty()
                     && (patch.seed.units.len() <= 1)
@@ -2901,6 +2902,7 @@ fn text_patch_markup(
         .iter()
         .filter(|patch| {
             patch.control_text.is_none()
+                && patch.front.is_none()
                 && patch.run_edits.is_empty()
                 && patch.para_deltas.is_empty()
                 && !patch.text_edits.is_empty()

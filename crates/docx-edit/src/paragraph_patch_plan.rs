@@ -2531,6 +2531,7 @@ fn plan_paragraph_inner(
         } else {
             result_sha256(&units(&replay), &result_properties)
         },
+        front: None,
         inheritance: if context.metadata.is_some() && !context.stale_inheritance {
             InheritanceStateV1::Current
         } else {

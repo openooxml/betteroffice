@@ -2120,21 +2120,49 @@ fn patched_paragraphs(
                 "source part is missing",
             )
         })?;
-        let span = occurrences
-            .as_ref()
-            .and_then(|occurrences| occurrences.get(patch.ordinal as usize))
-            .and_then(|occurrence| super::splice::paragraph_span(source, occurrence))
-            .ok_or_else(|| {
-                error(
-                    patch.ordinal,
-                    PatchErrorCode::MissingSource,
-                    "source paragraph is missing",
-                )
-            })?;
+        let span = |ordinal: u32| {
+            occurrences
+                .as_ref()
+                .and_then(|occurrences| occurrences.get(ordinal as usize))
+                .and_then(|occurrence| super::splice::paragraph_span(source, occurrence))
+                .ok_or_else(|| {
+                    error(
+                        ordinal,
+                        PatchErrorCode::MissingSource,
+                        "source paragraph is missing",
+                    )
+                })
+        };
+        let own = &source[span(patch.ordinal)?];
+        let span = span(patch.front.unwrap_or(patch.ordinal))?;
         let mut patch_context = scopes.context(&part.part, span.start);
         patch_context.package_depth = context.package_depth;
         patch_context.keeps_picture = context.keeps_picture;
-        match patch_paragraph_v1(&source[span], patch, &patch_context) {
+        // A joined line nobody edited since is its source, whatever that holds.
+        let untouched = patch.front.is_some()
+            && patch.control_text.is_none()
+            && patch.text_edits.is_empty()
+            && patch.run_edits.is_empty()
+            && patch.para_deltas.is_empty();
+        let result = if untouched {
+            Ok(source[span].to_owned())
+        } else {
+            patch_paragraph_v1(&source[span], patch, &patch_context)
+        };
+        match result {
+            Ok(xml) if patch.front.is_some() => {
+                match super::section_patch::with_section_end(&xml, own) {
+                    Some(xml) => {
+                        patched.insert(patch.ordinal, xml);
+                    }
+                    None => count_replace(
+                        context,
+                        &part.part,
+                        patch.ordinal,
+                        "section: its end cannot be put into the joined line",
+                    )?,
+                }
+            }
             Ok(xml) => {
                 patched.insert(patch.ordinal, xml);
             }

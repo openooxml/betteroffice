@@ -872,8 +872,15 @@ pub(crate) fn closes_section(properties: &BTreeMap<String, Any>) -> bool {
         .any(|key| !matches!(properties.get(*key), None | Some(Any::Null)))
 }
 
-fn section_or_identity(key: &str) -> bool {
+pub(crate) fn section_or_identity(key: &str) -> bool {
     SECTION_KEYS.contains(&key) || crate::is_identity_key(key)
+}
+
+/// Whether both properties close the same section, or none.
+pub(crate) fn same_section(was: &BTreeMap<String, Any>, now: &BTreeMap<String, Any>) -> bool {
+    SECTION_KEYS
+        .iter()
+        .all(|key| was.get(*key) == now.get(*key))
 }
 
 /// Whether a `pPrChange` record altered the section, which otherwise it only recorded.

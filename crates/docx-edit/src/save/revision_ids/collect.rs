@@ -1781,7 +1781,7 @@ record!(docx_parse::paragraph_patch::ParagraphPatchV1 {
     para_inherit => "paraInherit",
     mark_inherit => "markInherit",
     result_sha256 => "resultSha256",
-} tags { inheritance => "inheritance" } skip { ordinal });
+} tags { inheritance => "inheritance" } skip { ordinal, front });
 
 record!(docx_parse::shape::PictureTile {
     alignment, flip,

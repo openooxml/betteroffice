@@ -29,21 +29,34 @@ pub(super) struct FieldParagraph {
     pub(super) closing: Option<Vec<ParagraphContent>>,
 }
 
+/// A paragraph joined with the one behind it that closes a section is written there: here it
+/// stands for that one, which is the one that went.
 #[derive(Default)]
 struct SourceEdits<'a> {
     removed: HashSet<u32>,
     patches: HashMap<u32, &'a ParagraphPatchV1>,
+    joined: HashMap<u32, u32>,
 }
 
 impl<'a> SourceEdits<'a> {
     fn new(part: Option<&'a S13SplicedPart>) -> Self {
-        part.map_or_else(Self::default, |part| Self {
-            removed: part.removed.iter().copied().collect(),
-            patches: part
-                .paragraph_patches
-                .iter()
-                .map(|patch| (patch.ordinal, patch))
-                .collect(),
+        part.map_or_else(Self::default, |part| {
+            let patches = part.paragraph_patches.iter();
+            let joined: HashMap<u32, u32> = patches
+                .clone()
+                .filter_map(|patch| Some((patch.front?, patch.ordinal)))
+                .collect();
+            let gone = part.removed.iter().copied();
+            Self {
+                removed: gone
+                    .filter(|ordinal| !joined.contains_key(ordinal))
+                    .chain(joined.values().copied())
+                    .collect(),
+                patches: patches
+                    .map(|patch| (patch.front.unwrap_or(patch.ordinal), patch))
+                    .collect(),
+                joined,
+            }
         })
     }
 }
@@ -365,7 +378,7 @@ fn live_anchor(paragraph: &Paragraph) -> Option<&str> {
 fn project_paragraph_identities<'a>(
     source: impl Iterator<Item = &'a XmlElement> + Clone,
     model: impl Iterator<Item = Option<&'a Paragraph>> + Clone,
-    removed: &HashSet<u32>,
+    edits: &SourceEdits<'_>,
 ) -> Vec<Option<usize>> {
     let ordinals = unique(model.clone().map(|paragraph| paragraph?.source_ordinal));
     let ids = unique(model.map(|paragraph| parse_paragraph_id(paragraph?.para_id.as_deref()?)));
@@ -374,9 +387,10 @@ fn project_paragraph_identities<'a>(
         .enumerate()
         .map(|(index, element)| {
             let ordinal = element.paragraph_ordinal?;
-            if removed.contains(&ordinal) {
+            if edits.removed.contains(&ordinal) {
                 return None;
             }
+            let ordinal = edits.joined.get(&ordinal).copied().unwrap_or(ordinal);
             ordinals.get(&ordinal).copied().flatten().or_else(|| {
                 let id = source_id(element)?;
                 if source_ids.get(&id) == Some(&Some(index)) {
@@ -393,12 +407,12 @@ fn project_paragraphs(
     source: &[(Vec<u32>, &XmlElement)],
     model: &[BlockContent],
     paragraphs: &[Option<SourceParagraph<'_>>],
-    removed: &HashSet<u32>,
+    edits: &SourceEdits<'_>,
 ) -> Vec<Option<usize>> {
     let mut matches = project_paragraph_identities(
         source.iter().map(|(_, element)| *element),
         model.iter().map(paragraph),
-        removed,
+        edits,
     );
     let controls = unique(model.iter().map(|block| match block {
         BlockContent::BlockSdt(sdt) => sdt.properties.id.map(f64::to_bits),
@@ -414,7 +428,7 @@ fn project_paragraphs(
         source[index]
             .1
             .paragraph_ordinal
-            .is_some_and(|ordinal| removed.contains(&ordinal))
+            .is_some_and(|ordinal| edits.removed.contains(&ordinal))
     };
     let mut used: HashSet<_> = matches.iter().flatten().copied().collect();
     if source.len() != model.len() {
@@ -1178,7 +1192,7 @@ impl FieldSpans {
         let matches = project_paragraph_identities(
             source_paragraphs.iter().copied(),
             model_paragraphs.iter().copied().map(Some),
-            &edits.removed,
+            edits,
         );
         if let Some(closer) = matches[index].map(|index| model_paragraphs[index])
             && closer
@@ -1215,7 +1229,7 @@ impl FieldSpans {
                 (element.name == "w:p").then(|| SourceParagraph::read(index, element))
             })
             .collect();
-        let matches = project_paragraphs(source, model, &paragraphs, &edits.removed);
+        let matches = project_paragraphs(source, model, &paragraphs, edits);
         let mut following = vec![None; matches.len()];
         let mut next = None;
         for (index, &matched) in matches.iter().enumerate().rev() {

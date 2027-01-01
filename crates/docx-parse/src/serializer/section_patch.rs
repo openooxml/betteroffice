@@ -183,6 +183,77 @@ fn paragraph_section(nodes: &[Node<'_>]) -> Option<usize> {
     children(nodes, pr, "sectPr")?
 }
 
+/// The index of the tag that closes the one at `open`, or `open` where it is empty.
+fn closing(tags: &[Tag<'_>], open: usize) -> Option<usize> {
+    if tags[open].empty {
+        return Some(open);
+    }
+    let mut depth = 0usize;
+    (open..tags.len()).find(|&at| {
+        match (tags[at].end, tags[at].empty) {
+            (true, _) => depth -= 1,
+            (false, false) => depth += 1,
+            _ => {}
+        }
+        depth == 0
+    })
+}
+
+/// The open and close tag of `name` among the paragraph properties at `properties`.
+fn property(tags: &[Tag<'_>], properties: usize, name: &str) -> Option<(usize, usize)> {
+    let end = closing(tags, properties)?;
+    let mut at = properties + 1;
+    while at < end {
+        let close = closing(tags, at)?;
+        if tags[at].name == name {
+            return Some((at, close));
+        }
+        at = close + 1;
+    }
+    None
+}
+
+/// Where the properties of the paragraph that `tags` read stand, if it has any. `None` where either
+/// declares a namespace of its own.
+fn properties(tags: &[Tag<'_>]) -> Option<Option<usize>> {
+    let plain = |tag: &Tag<'_>| !(tag.attributes.iter()).any(|(name, _)| name.starts_with("xmlns"));
+    let line = tags.first().filter(|line| line.name == "w:p")?;
+    let held = tags
+        .get(1)
+        .filter(|tag| !tag.end && tag.name == "w:pPr" && !line.empty);
+    (plain(line) && held.is_none_or(plain)).then_some(held.map(|_| 1))
+}
+
+/// `paragraph` with the section's end that `donor` holds, as its source has it. `None` where the
+/// donor holds none, `paragraph` has one, or either declares a namespace of its own.
+pub(super) fn with_section_end(paragraph: &str, donor: &str) -> Option<String> {
+    let held = tags(donor)?;
+    let (open, close) = property(&held, properties(&held)??, "w:sectPr")?;
+    let end = &donor[held[open].range.start..held[close].range.end];
+    let tags = tags(paragraph)?;
+    let (range, text) = match properties(&tags)? {
+        Some(at) if property(&tags, at, "w:sectPr").is_some() => return None,
+        Some(at) if tags[at].empty => (tags[at].range.clone(), format!("<w:pPr>{end}</w:pPr>")),
+        Some(at) => {
+            let before = property(&tags, at, "w:pPrChange").map(|(change, _)| change);
+            let before = tags[before.or_else(|| closing(&tags, at))?].range.start;
+            (before..before, end.to_owned())
+        }
+        None if tags[0].empty => {
+            let tag = paragraph[tags[0].range.clone()].strip_suffix("/>")?;
+            let line = format!("{}><w:pPr>{end}</w:pPr></w:p>", tag.trim_end());
+            (tags[0].range.clone(), line)
+        }
+        None => {
+            let behind = tags[0].range.end;
+            (behind..behind, format!("<w:pPr>{end}</w:pPr>"))
+        }
+    };
+    let mut joined = paragraph.to_owned();
+    joined.replace_range(range, &text);
+    Some(joined)
+}
+
 pub(super) fn keep_paragraph_section(
     source: &str,
     replacement: &str,
@@ -720,6 +791,41 @@ mod tests {
         format!(
             r#"<x:document xmlns:x="{W}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:z="urn:opaque"><x:body>{paragraph}<x:sectPr z:flag='kept'><x:headerReference r:id='rId9' x:type="default"/><x:footerReference x:type='even' r:id="rId10" z:row='kept'/><z:unknown a='b'/><x:pgSz x:h='15840' x:w="12240" z:keep='yes'/></x:sectPr></x:body></x:document>"#
         )
+    }
+
+    #[test]
+    fn a_line_takes_the_section_end_its_donor_holds() {
+        const END: &str = r#"<w:sectPr w:rsidR="00A1"><w:pgSz w:w="9"/><w:sectPrChange w:id="1"><w:sectPr/></w:sectPrChange></w:sectPr>"#;
+        let donor =
+            format!("<w:p><w:pPr><w:jc/>{END}<w:pPrChange><w:pPr/></w:pPrChange></w:pPr></w:p>");
+        for (line, joined) in [
+            ("<w:p/>", "<w:p><w:pPr>#</w:pPr></w:p>"),
+            ("<w:p w:x='1' />", "<w:p w:x='1'><w:pPr>#</w:pPr></w:p>"),
+            ("<w:p></w:p>", "<w:p><w:pPr>#</w:pPr></w:p>"),
+            ("<w:p><w:r/></w:p>", "<w:p><w:pPr>#</w:pPr><w:r/></w:p>"),
+            (
+                "<w:p><w:pPr/><w:r/></w:p>",
+                "<w:p><w:pPr>#</w:pPr><w:r/></w:p>",
+            ),
+            (
+                "<w:p><w:pPr><w:jc/></w:pPr><w:r><w:pPr/></w:r></w:p>",
+                "<w:p><w:pPr><w:jc/>#</w:pPr><w:r><w:pPr/></w:r></w:p>",
+            ),
+            (
+                "<w:p><w:pPr><w:rPr/><w:pPrChange><w:pPr><w:sectPr/></w:pPr></w:pPrChange></w:pPr></w:p>",
+                "<w:p><w:pPr><w:rPr/>#<w:pPrChange><w:pPr><w:sectPr/></w:pPr></w:pPrChange></w:pPr></w:p>",
+            ),
+        ] {
+            let joined = joined.replace('#', END);
+            assert_eq!(with_section_end(line, &donor), Some(joined), "{line}");
+        }
+        assert_eq!(with_section_end(&donor, &donor), None);
+        assert_eq!(
+            with_section_end("<w:p/>", "<w:p><w:pPr><w:jc/></w:pPr></w:p>"),
+            None
+        );
+        assert_eq!(with_section_end("<w:p/>", "<w:p/>"), None);
+        assert_eq!(with_section_end("<w:p xmlns:w='u'/>", &donor), None);
     }
 
     #[test]

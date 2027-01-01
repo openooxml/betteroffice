@@ -4415,9 +4415,24 @@ pub(crate) fn replace_story_part(
         let rank = u8::from(matches!(anchor, S13SpliceAnchor::Before(_)));
         edits.push((at..at, rank, xml));
     }
+    // A line joined with the one behind it is written there, with the field characters it holds.
+    let mut together = Vec::new();
+    for patch in &part.paragraph_patches {
+        if let Some(front) = patch.front {
+            let (front, joined) = (span(front)?, span(patch.ordinal)?);
+            let both = [&source[front.clone()], &source[joined.clone()]].concat();
+            if (edits.iter())
+                .any(|(range, _, xml)| *range == joined && keeps_field_characters(&both, xml))
+            {
+                together.extend([front, joined]);
+            }
+        }
+    }
     let changed_boundaries: Vec<_> = edits
         .iter()
-        .filter(|(range, _, xml)| !keeps_field_characters(&source[range.clone()], xml))
+        .filter(|(range, _, xml)| {
+            !together.contains(range) && !keeps_field_characters(&source[range.clone()], xml)
+        })
         .map(|(range, _, _)| range)
         .collect();
     if !changed_boundaries.is_empty()

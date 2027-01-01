@@ -30,6 +30,11 @@ pub struct ParagraphPatchV1 {
     pub result_sha256: String,
     #[serde(default, skip_serializing_if = "InheritanceStateV1::is_current")]
     pub inheritance: InheritanceStateV1,
+    /// The removed paragraph that was joined with this one, which closes a section: the edits
+    /// apply to its source, which then takes the section's end.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<u32>,
 }
 
 /// Whether the inherited values a patch carries are known to match the styles the paragraph
