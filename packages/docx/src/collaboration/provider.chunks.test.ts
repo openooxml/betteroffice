@@ -448,6 +448,7 @@ describe('CollaborationProvider held initial sync', () => {
       ['backpressure', `Initial sync exceeds ${2 * 66 + 1} bytes`],
     ]);
     expect(provider.status).toBe('disconnected');
+    expect(provider.ended).toBe('reload');
     expect(replica.syncs).toEqual([]);
     expect(replica.applied).toEqual([]);
   });

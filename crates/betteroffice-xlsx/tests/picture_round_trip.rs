@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use betteroffice_xlsx::{
-    CellRef, CellState, CellValue, DrawCmd, Error, ImageCrop, Op, Rect, SheetId, Viewport, Workbook,
+    CellRef, CellState, CellValue, DrawCmd, Error, ImageCrop, ImageTurn, Op, Rect, SheetId,
+    Viewport, Workbook,
 };
 use ooxml_fidelity::parse_part;
 use ooxml_opc::{parse_content_types, rezip_parts, unzip_parts};
@@ -354,14 +355,15 @@ fn operations() -> Vec<(&'static str, Option<Op>)> {
 }
 
 fn refuses(case: Case, op: &Op) -> bool {
-    let reaches = match op {
-        Op::InsertRows { at, .. } | Op::DeleteRows { at, .. } => *at <= 8,
-        Op::InsertCols { at, .. } | Op::DeleteCols { at, .. } => *at <= 4,
-        _ => return false,
-    };
-    // Shared drawings and editAs="absolute" pictures refuse these edits: a limit of today, not a goal.
-    if case.layout == SharedDrawing || (case.anchor == TwoAsAbsolute && reaches) {
-        return true;
+    // Shared drawings refuse these edits: a limit of today, not a goal.
+    if case.layout == SharedDrawing {
+        return matches!(
+            op,
+            Op::InsertRows { .. }
+                | Op::DeleteRows { .. }
+                | Op::InsertCols { .. }
+                | Op::DeleteCols { .. }
+        );
     }
     let (deleted, from, to) = match op {
         Op::DeleteRows { at, count, .. } => (*at..at.saturating_add(*count), 4, 8),
@@ -369,7 +371,7 @@ fn refuses(case: Case, op: &Op) -> bool {
         _ => return false,
     };
     match case.anchor {
-        Absolute => false,
+        Absolute | TwoAsAbsolute => false,
         OneCell => deleted.contains(&from),
         // Both corners would land on one cell, which leaves no height or width.
         TwoImplicit | TwoAsTwo => deleted.contains(&from) && deleted.contains(&(to - 1)),
@@ -708,6 +710,10 @@ fn expected_rects(case: Case, op: Option<&Op>, source: &Parts) -> Check<Vec<Rect
     if case.layout == BetweenCharts {
         rects = vec![rects[1]];
     }
+    if case.layout == Alternate {
+        // The choice and the fallback hold the same picture, drawn once.
+        rects.truncate(1);
+    }
     Ok(rects)
 }
 
@@ -715,7 +721,7 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
     let removed = matches!(op, Some(Op::RemoveSheet { .. }));
     let count = match case.layout {
         _ if removed && case.layout != SharedDrawing => 0,
-        Hidden | Linked | Group | Alternate => 0,
+        Hidden | Linked | Group => 0,
         SharedMedia => 2,
         Three => 3,
         _ => 1,
@@ -784,12 +790,21 @@ fn visible(case: Case, book: &Workbook, source: &Parts, op: Option<&Op>) -> Chec
                 w,
                 h,
                 crop: drawn,
+                turn,
                 clip,
             } = cmd
             else {
                 continue;
             };
-            let rect = Rect { x, y, w, h };
+            let rect = turn.bounds(Rect { x, y, w, h });
+            let turned = ImageTurn {
+                rotation_deg: 90.0,
+                flip_h: true,
+                flip_v: false,
+            };
+            if turn.is_none() == (case.layout == Transform) || !(turn.is_none() || turn == turned) {
+                return Err(format!("{name} unexpected turn {turn:?}").into());
+            }
             if images.iter().any(|image| image.1 == rect) {
                 return Err(format!("{name} duplicate picture rect {rect:?}").into());
             }

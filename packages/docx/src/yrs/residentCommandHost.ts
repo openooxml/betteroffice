@@ -19,7 +19,7 @@ const selectionDerivedEditStateFields = new Set([
   'toolbar', 'effectiveFormatting', 'hyperlink', 'tableContext', 'currentRevisionId',
 ]);
 
-const selectionStepKinds = new Set(['selectPoint', 'extendSelection', 'navigate']);
+const selectionStepKinds = new Set(['selectPoint', 'extendSelection', 'navigate', 'selectTableCells']);
 
 /** A pointer or keyboard step that moves the selection and leaves the document as it is. */
 export function isSelectionStepCommand(kind: string): boolean {
@@ -29,6 +29,8 @@ export function isSelectionStepCommand(kind: string): boolean {
 function selectionIndependentEditState(state: DocxEditState): Record<string, unknown> {
   return Object.fromEntries(Object.entries(state).filter(([key]) => !selectionDerivedEditStateFields.has(key)));
 }
+
+const TEXT_KEYS = new Set<string>(['insertText', 'replaceSelection', 'deleteBackward', 'deleteForward', 'paragraphBreak', 'lineBreak', 'pasteFragment']);
 
 export function createResidentCommandHost(options: DocxCommandHostOptions): DocxCommandHost {
   const { init, hooks, registry } = options;
@@ -53,7 +55,7 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
     throughSeq,
     retainedOutcomes: options.retainedOutcomes,
     refusedSeqs: init.refusedSeqs,
-    replayAppliedSeqs: init.replayAppliedSeqs,
+    replayAppliedSeqs: [...init.replayAppliedSeqs ?? [], ...init.replayNoopSeqs ?? []],
     getVersion: () => version,
     async apply(command, context) {
       const applyContext: DocxCommandApplyContext = {
@@ -64,8 +66,11 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
       const selectionCommand = options.selectionAck && ['select', 'navigate', 'selectPoint', 'extendSelection', 'selectTableCells', 'navigateCell'].includes(command.kind);
       const previousEditState = selectionCommand ? structuredClone(selectionIndependentEditState(hooks.editState())) : undefined;
       const preflight = await hooks.preflight(command, applyContext);
-      const result = preflight.status === 'ready'
+      const answer = preflight.status === 'ready'
         ? await hooks.apply(preflight.prepared, applyContext) : preflight;
+      // A key pressed in locked text does nothing, and what was typed or clicked behind it goes on. A program is refused.
+      const result = answer.status === 'refused' && answer.reason === 'locked-target' && command.inputTime !== undefined && TEXT_KEYS.has(command.kind)
+        ? { ...answer, status: 'noop' as const } : answer;
       selectionCause = 'cause' in result ? result.cause : undefined;
       if (result.status === 'applied') {
         if (version === Number.MAX_SAFE_INTEGER) throw new Error('Command version space is exhausted');
@@ -104,6 +109,7 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
 
   function packState(reply: DocxCommandReply, includeState: boolean): DocxCommandReply {
     const ack: DocxCommandAck = { ...(isTransferResult(reply) ? reply.value : reply) };
+    if (hooks.end) ack.end = hooks.end();
     const nextSelection = hooks.selection();
     const nextEditState = hooks.editState();
     if (includeState || !sameCommandState(selection, nextSelection)) {
@@ -132,6 +138,7 @@ export function createResidentCommandHost(options: DocxCommandHostOptions): Docx
       session: init.session, incarnation: init.incarnation, epoch: init.epoch,
       version, throughSeq, outcomes: [], frame,
       selection: structuredClone(hooks.selection()), editState: structuredClone(hooks.editState()),
+      ...(hooks.end ? { end: hooks.end() } : {}),
     };
     selection = structuredClone(ack.selection);
     editState = structuredClone(ack.editState);

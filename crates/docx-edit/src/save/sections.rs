@@ -1,4 +1,4 @@
-#![cfg_attr(not(feature = "wasm"), allow(dead_code))]
+#![cfg_attr(not(feature = "parity"), allow(dead_code))]
 
 use std::collections::{HashMap, HashSet};
 
@@ -6,7 +6,6 @@ use docx_parse::serializer::{SectionEdit, SectionEdits};
 use docx_parse::{BlockContent, DocumentBody, Paragraph, SectionProperties};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use crate::SectionInfo;
 use crate::identity::{ParagraphIdentities, ParagraphOrigin, ParagraphRef, ParagraphSavePlan};
@@ -405,6 +404,10 @@ pub(crate) fn section_save_plan(
                                 .changed
                                 .iter()
                                 .all(|ordinal| splice.section_only.contains(ordinal))
+                            && splice
+                                .breaks
+                                .as_ref()
+                                .is_none_or(|told| told.lines.is_empty())
                     })
         });
     let strict = structural && !contiguous && edits.iter().any(|edit| edit.paragraph.is_some());
@@ -419,7 +422,7 @@ pub(crate) fn section_save_plan(
     Ok(Some(SectionPlan {
         plan: Some(SectionEdits {
             only_sections,
-            sha256: format!("{:x}", Sha256::digest(bytes)),
+            sha256: format!("{:x}", crate::sha256::digest(bytes)),
             edits,
         }),
         lossy: lossy(),

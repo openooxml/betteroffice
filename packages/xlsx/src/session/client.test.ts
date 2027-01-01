@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import JSZip from 'jszip';
+import { testPicture } from '../testPicture';
 import {
   isClientMessage, isHostMessage, SessionFailure, type SessionTransport,
 } from '../../../../shared/office-session';
@@ -138,6 +139,90 @@ function recoveryCommand(session: WorkbookSession, seq: number, row: number, inp
     payload: { args: [0, row, 0, input] as [number, number, number, string],
       target: { sheetId: session.state.sheets[0].id, range: { kind: 'a1' as const, a1: `A${row + 1}` } } } };
 }
+
+test.each(['command', 'edit'])('a resize with the caller\'s own fields goes through as a %s and keeps the session', async (way) => {
+  const opener = recoveryWorker();
+  const session = await createTestWorkbookSession(fixture, undefined, { includeEditState: true, calculation });
+  const drag = { left: 0, top: 0, right: 8, bottom: 8, onEnd() {} };
+  try {
+    const added = await session.submit({ ...session.commandIdentity, seq: 1, basis: session.confirmedBasis,
+      kind: 'addPicture', payload: { args: [0, 'B2', testPicture()] } });
+    const payload = { args: [0, (added.result as { pictureId: string }).pictureId, drag] as [number, string, typeof drag] };
+    const status = way === 'command'
+      ? await session.submit({ ...session.commandIdentity, seq: 2, basis: session.confirmedBasis, kind: 'resizePicture', payload })
+      : (await session.editSession!.submit('resizePicture', { payload }).ack).workbook!;
+    expect(status).toMatchObject({ status: 'applied', committed: true });
+    expect(session.failure).toBeUndefined();
+    expect(await workbookSessionRecovery.get(session)!.save(() => {})).toEqual(await session.save());
+  } finally { opener.mockRestore(); await session.dispose(); }
+});
+
+test('a refused picture leaves no bytes in the recovery log, and the rescue has everything else', async () => {
+  const sizes: number[] = [];
+  const opener = spyOn(workbookRecoveryBackend, 'open').mockImplementation(async (bytes, options, checkpoint, version) => {
+    const pair = createInProcessPair();
+    createWorkbookSessionHost(pair.host);
+    const recovered = await createWorkbookRecoverySession(bytes, options, pair.client, checkpoint, version);
+    return { ...recovered, replay(command, pending) {
+      const { payload } = command.payload;
+      const draft = 'args' in payload ? payload.args[2] as { bytes?: Uint8Array } | undefined : undefined;
+      sizes.push(draft?.bytes?.byteLength ?? 0);
+      return recovered.replay(command, pending);
+    } };
+  });
+  const session = await createTestWorkbookSession(fixture, undefined, { includeEditState: true, calculation });
+  const picture = testPicture();
+  const insert = (seq: number, bytes: Uint8Array) => session.submit({ ...session.commandIdentity, seq, basis: session.confirmedBasis,
+    kind: 'addPicture', payload: { args: [0, 'B2', { ...picture, bytes }] } });
+  try {
+    expect(await insert(1, new Uint8Array(9 * 1024 * 1024))).toMatchObject({ status: 'refused', reason: 'limit-exceeded' });
+    expect(await insert(2, picture.bytes)).toMatchObject({ status: 'applied' });
+    expect(await session.submit({ ...recoveryCommand(session, 3, 30, 'left out'), afterSeq: 1 }))
+      .toMatchObject({ status: 'cancelled', reason: 'dependency-refused' });
+    expect(await session.submit(recoveryCommand(session, 4, 31, 'kept'))).toMatchObject({ status: 'applied' });
+    expect(await workbookSessionRecovery.get(session)!.save(() => {})).toEqual(await session.save());
+    expect(sizes).toEqual([0, picture.bytes.length, 0, 0]);
+  } finally { opener.mockRestore(); await session.dispose(); }
+});
+
+test.each(['command', 'edit'])('picture recovery retains the ID and bytes after %s transfer', async (method) => {
+  const opener = recoveryWorker();
+  const pair = createInProcessPair();
+  createWorkbookSessionHost(pair.host);
+  const transfers: { buffer: ArrayBuffer; length: number }[] = [];
+  const session = await createWorkbookSession(fixture, { includeEditState: true, calculation }, {
+    ...pair.client, post(message, transfer) {
+      if (isClientMessage(message) && message.kind === 'call' && message.method === method) {
+        for (const buffer of transfer ?? []) {
+          if (buffer instanceof ArrayBuffer) transfers.push({ buffer, length: buffer.byteLength });
+        }
+      }
+      pair.client.post(message, transfer);
+    },
+  });
+  try {
+    const draft = testPicture();
+    const backing = new Uint8Array(draft.bytes.length + 100);
+    backing.set(draft.bytes, 50);
+    const bytes = backing.subarray(50, -50);
+    const payload = { args: [0, 'B2', { ...draft, bytes }] as [number, string, typeof draft] };
+    const pending = method === 'command'
+      ? session.submit({ ...session.commandIdentity, seq: 1, basis: session.confirmedBasis, kind: 'addPicture', payload })
+      : session.editSession!.submit('addPicture', { payload }).ack.then(outcome => outcome.workbook!);
+    expect(bytes).toEqual(draft.bytes);
+    bytes.fill(0);
+    const status = await pending;
+    expect(status.status).toBe('applied');
+    expect(transfers).toHaveLength(1);
+    expect(transfers[0].length).toBe(bytes.length);
+    expect(transfers[0].buffer.byteLength).toBe(0);
+    expect(bytes.byteLength).toBe(draft.bytes.byteLength);
+    const { pictureId } = status.result as { pictureId: string };
+    expect(await session.submit({ ...session.commandIdentity, seq: 2, basis: session.confirmedBasis,
+      kind: 'movePicture', payload: { args: [0, pictureId, 120, 60] } })).toMatchObject({ status: 'applied' });
+    expect(await workbookSessionRecovery.get(session)!.save(() => {})).toEqual(await session.save());
+  } finally { opener.mockRestore(); await session.dispose(); }
+});
 
 test('recovery saves acknowledged and unacknowledged commands once without a peer', async () => {
   const host = crashableHost();

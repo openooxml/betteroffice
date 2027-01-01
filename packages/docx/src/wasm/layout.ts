@@ -18,6 +18,9 @@ import type { WasmAsyncInput, WasmModuleState } from './loadWasmAsset';
 import { parseWasmState } from './parse';
 import { queryWasmState } from './query';
 import { residentEngine } from './residentEngine';
+import type { DisplayList } from '../layout/render/displayList';
+import type { DisplayListPagesUpdate } from '../layout/render/displayListQueries';
+import type { DisplayListDataEngine } from '../layout/render/rustDisplayList';
 
 /**
  * Picked on first use and kept: the edit module when it is ready or that use preloads
@@ -25,20 +28,25 @@ import { residentEngine } from './residentEngine';
  * either way: `createYrsSession` and `createResidentEngineSession` await it.
  */
 let source: { state: WasmModuleState; glue: object } | undefined;
-let querySource: { state: WasmModuleState; glue: object } | undefined;
+/** Answers display-list queries by message or, with `messages` null, by the JSON text functions of `json`. */
+let querySource: {
+  state: WasmModuleState; json: object | null; messages: DisplayListDataEngine | null;
+} | undefined;
 
 function queryEngine() {
   if (!querySource) {
     const engine = residentEngine();
-    querySource = engine?.state.status() === 'ready' ? engine : { state: queryWasmState, glue: queryGlue };
+    querySource = engine?.state.status() === 'ready'
+      ? { state: engine.state, json: engine.glue, messages: null }
+      : { state: queryWasmState, json: queryGlue.displayListJson(), messages: queryGlue.displayListMessages() };
   }
   return querySource;
 }
 
-function displayListQueryGlue(): typeof queryGlue {
+function readyQueryEngine() {
   const engine = queryEngine();
   engine.state.ensure();
-  return engine.glue as typeof queryGlue;
+  return engine;
 }
 
 /** Load the display-list query engine. */
@@ -64,7 +72,7 @@ function layoutGlue(): typeof parseGlue {
 export function preloadLayoutWasm(input?: WasmAsyncInput): Promise<void> {
   if (input !== undefined && !source) source = { state: editWasmState, glue: editGlue };
   const engine = layoutEngine();
-  if (input !== undefined) querySource ??= engine;
+  if (input !== undefined) querySource ??= { state: engine.state, json: engine.glue, messages: null };
   return engine.state.preload(input);
 }
 
@@ -81,7 +89,10 @@ export function hitTestRegionsJson(
   x: number,
   y: number
 ): string {
-  return displayListQueryGlue().hit_test_regions_json(displayList, pageIndex, x, y);
+  const query = glueExport<(list: string, page: number, x: number, y: number) => string>('hit_test_regions_json');
+  return query
+    ? query(displayList, pageIndex, x, y)
+    : overList(displayList, (handle) => hitTestRegionsByHandle(handle, pageIndex, x, y));
 }
 
 /**
@@ -90,7 +101,10 @@ export function hitTestRegionsJson(
  * positions live in different docs and are never consulted.
  */
 export function rangeRectsJson(displayList: string, from: number, to: number): string {
-  return displayListQueryGlue().range_rects_json(displayList, from, to);
+  const query = glueExport<(list: string, from: number, to: number) => string>('range_rects_json');
+  return query
+    ? query(displayList, from, to)
+    : overList(displayList, (handle) => rangeRectsByHandle(handle, from, to));
 }
 
 /** @internal */
@@ -102,9 +116,11 @@ export function rangeRectsOnPagesJson(
   lastPage: number
 ): string {
   const query = glueExport<RangeRectsOnPagesExport<string>>('range_rects_on_pages_json');
-  if (!query)
-    throw new Error('range_rects_on_pages_json is not available in the embedded layout wasm');
-  return query(displayList, from, to, firstPage, lastPage);
+  if (query) return query(displayList, from, to, firstPage, lastPage);
+  // Without a page to look at, the list is not read.
+  return !(Math.floor(lastPage) >= Math.max(0, Math.ceil(firstPage)))
+    ? '[]'
+    : overList(displayList, (handle) => rangeRectsOnPagesByHandle(handle, from, to, firstPage, lastPage));
 }
 
 // ---------------------------------------------------------------------------
@@ -120,30 +136,19 @@ export function rangeRectsOnPagesJson(
 // wrapper below throws when its export is missing, so callers feature-detect
 // with `hasDisplayListSession()` / `hasDisplayListUpdate()` /
 // `hasRangeRectsRegion()` and fall back to the JSON-arg path.
+//
+// `data` on a function is the same call with data in and out instead of JSON text.
 // ---------------------------------------------------------------------------
 
 type OpenDisplayListExport = (json: string) => number;
 type CloseDisplayListExport = (handle: number) => void;
 type UpdateDisplayListExport = (handle: number, update: string) => void;
-type HitTestRegionsByHandleExport = (
-  handle: number,
-  pageIndex: number,
-  x: number,
-  y: number
-) => string;
 type VerticalMoveJsonExport = (
   displayList: string,
   position: number,
   direction: string,
   goalX: number
 ) => string;
-type VerticalMoveByHandleExport = (
-  handle: number,
-  position: number,
-  direction: string,
-  goalX: number
-) => string;
-type RangeRectsByHandleExport = (handle: number, from: number, to: number) => string;
 type RangeRectsOnPagesExport<T> = (
   source: T,
   from: number,
@@ -158,17 +163,52 @@ type RangeRectsRegionJsonExport = (
   from: number,
   to: number
 ) => string;
-type RangeRectsRegionByHandleExport = (
-  handle: number,
-  region: string,
-  rId: string,
-  from: number,
-  to: number
-) => string;
 
 function glueExport<T>(name: string): T | undefined {
-  const fn = (displayListQueryGlue() as unknown as Record<string, unknown>)[name];
+  const fn = (readyQueryEngine().json as Record<string, unknown> | null)?.[name];
   return typeof fn === 'function' ? (fn as T) : undefined;
+}
+
+function requiredExport<T>(name: string): T {
+  const fn = glueExport<T>(name);
+  if (!fn) throw new Error(`${name} is not available in the embedded layout wasm yet`);
+  return fn;
+}
+
+const messages = () => readyQueryEngine().messages;
+
+type StoredQuery = Exclude<keyof DisplayListDataEngine, `${string}DisplayList`>;
+type StoredCall<K extends StoredQuery> = (...args: Parameters<DisplayListDataEngine[K]>) => ReturnType<DisplayListDataEngine[K]>;
+const BY_HANDLE: Record<StoredQuery, string> = {
+  hitTestRegionsByHandle: 'hit_test_regions_by_handle',
+  verticalMoveByHandle: 'vertical_move_by_handle',
+  rangeRectsByHandle: 'range_rects_by_handle',
+  rangeRectsOnPagesByHandle: 'range_rects_on_pages_by_handle',
+  rangeRectsRegionByHandle: 'range_rects_region_by_handle',
+};
+
+/** Asks about a stored list; answers with JSON text, the engine's own where it writes one. */
+function textByHandle<K extends StoredQuery>(name: K, ...args: Parameters<DisplayListDataEngine[K]>): string {
+  const stored = messages();
+  return stored
+    ? JSON.stringify((stored[name] as StoredCall<K>)(...args))
+    : requiredExport<(...args: Parameters<DisplayListDataEngine[K]>) => string>(BY_HANDLE[name])(...args);
+}
+
+/** Asks about a stored list; answers with data. */
+const dataByHandle = <K extends StoredQuery>(name: K): StoredCall<K> => (...args) => {
+  const stored = messages();
+  return stored ? (stored[name] as StoredCall<K>)(...args) : JSON.parse(textByHandle(name, ...args));
+};
+
+/** Answers a query over a serialized list: an engine that reads no JSON is asked about the list stored for it. */
+function overList(displayList: string, ask: (handle: number) => string): string {
+  const handle = messages()?.openDisplayList(JSON.parse(displayList) as DisplayList, true) ?? openDisplayList(displayList);
+  try {
+    return ask(handle);
+  } finally {
+    closeDisplayList(handle);
+  }
 }
 
 /**
@@ -176,12 +216,12 @@ function glueExport<T>(name: string): T | undefined {
  * Callers gate the handle path on this and otherwise use the JSON-arg exports.
  */
 export function hasDisplayListSession(): boolean {
-  return glueExport<OpenDisplayListExport>('open_display_list') !== undefined;
+  return messages() !== null || glueExport<OpenDisplayListExport>('open_display_list') !== undefined;
 }
 
 /** @internal */
 export function hasRangeRectsOnPages(): boolean {
-  return (
+  return messages() !== null || (
     glueExport<RangeRectsOnPagesExport<string>>('range_rects_on_pages_json') !== undefined &&
     glueExport<RangeRectsOnPagesExport<number>>('range_rects_on_pages_by_handle') !== undefined
   );
@@ -195,7 +235,7 @@ export function hasRangeRectsOnPages(): boolean {
  * absent export.
  */
 export function hasRangeRectsRegion(): boolean {
-  return glueExport<RangeRectsRegionJsonExport>('range_rects_region_json') !== undefined;
+  return messages() !== null || glueExport<RangeRectsRegionJsonExport>('range_rects_region_json') !== undefined;
 }
 
 /**
@@ -205,14 +245,17 @@ export function hasRangeRectsRegion(): boolean {
  * the JSON-arg path.
  */
 export function openDisplayList(displayList: string): number {
-  const open = glueExport<OpenDisplayListExport>('open_display_list');
-  if (!open) throw new Error('open_display_list is not available in the embedded layout wasm yet');
-  return open(displayList);
+  return messages()?.openDisplayList(JSON.parse(displayList) as DisplayList) ??
+    requiredExport<OpenDisplayListExport>('open_display_list')(displayList);
 }
+openDisplayList.data = (list: DisplayList): number =>
+  messages()?.openDisplayList(list) ?? openDisplayList(JSON.stringify(list));
 
 /** Drop a display-list handle so its parsed list is freed. No-op when the export is absent. */
 export function closeDisplayList(handle: number): void {
-  glueExport<CloseDisplayListExport>('close_display_list')?.(handle);
+  const stored = messages();
+  if (stored) stored.closeDisplayList(handle);
+  else glueExport<CloseDisplayListExport>('close_display_list')?.(handle);
 }
 
 /**
@@ -222,16 +265,29 @@ export function closeDisplayList(handle: number): void {
  * fallback (a fresh `openDisplayList`) is always safe.
  */
 export function updateDisplayList(handle: number, update: string): void {
-  const apply = glueExport<UpdateDisplayListExport>('update_display_list');
-  if (!apply) {
-    throw new Error('update_display_list is not available in the embedded layout wasm yet');
+  const stored = messages();
+  if (!stored) {
+    requiredExport<UpdateDisplayListExport>('update_display_list')(handle, update);
+    return;
   }
-  apply(handle, update);
+  let next: DisplayListPagesUpdate;
+  try {
+    next = JSON.parse(update) as DisplayListPagesUpdate;
+  } catch (error) {
+    stored.closeDisplayList(handle);
+    throw error;
+  }
+  stored.updateDisplayList(handle, next);
 }
+updateDisplayList.data = (handle: number, update: DisplayListPagesUpdate): void => {
+  const stored = messages();
+  if (stored) stored.updateDisplayList(handle, update);
+  else updateDisplayList(handle, JSON.stringify(update));
+};
 
 /** True when the embedded layout wasm carries the page-delta update export. */
 export function hasDisplayListUpdate(): boolean {
-  return glueExport<UpdateDisplayListExport>('update_display_list') !== undefined;
+  return messages() !== null || glueExport<UpdateDisplayListExport>('update_display_list') !== undefined;
 }
 
 /**
@@ -245,11 +301,9 @@ export function hitTestRegionsByHandle(
   x: number,
   y: number
 ): string {
-  const query = glueExport<HitTestRegionsByHandleExport>('hit_test_regions_by_handle');
-  if (!query)
-    throw new Error('hit_test_regions_by_handle is not available in the embedded layout wasm yet');
-  return query(handle, pageIndex, x, y);
+  return textByHandle('hitTestRegionsByHandle', handle, pageIndex, x, y);
 }
+hitTestRegionsByHandle.data = dataByHandle('hitTestRegionsByHandle');
 
 /**
  * Closest caret position on the adjacent visual line: `{"position","goalX"}`
@@ -263,8 +317,9 @@ export function verticalMoveJson(
   goalX: number
 ): string {
   const query = glueExport<VerticalMoveJsonExport>('vertical_move_json');
-  if (!query) throw new Error('vertical_move_json is not available in the embedded layout wasm');
-  return query(displayList, position, direction, goalX);
+  return query
+    ? query(displayList, position, direction, goalX)
+    : overList(displayList, (handle) => verticalMoveByHandle(handle, position, direction, goalX));
 }
 
 /** Resolve the closest caret position on the adjacent visual line by handle. */
@@ -274,22 +329,18 @@ export function verticalMoveByHandle(
   direction: 'up' | 'down',
   goalX: number
 ): string {
-  const query = glueExport<VerticalMoveByHandleExport>('vertical_move_by_handle');
-  if (!query)
-    throw new Error('vertical_move_by_handle is not available in the embedded layout wasm');
-  return query(handle, position, direction, goalX);
+  return textByHandle('verticalMoveByHandle', handle, position, direction, goalX);
 }
+verticalMoveByHandle.data = dataByHandle('verticalMoveByHandle');
 
 /**
  * Highlight rects for a body document range against a stored display list (by handle).
  * Throws when the export is absent or the handle is unknown/closed.
  */
 export function rangeRectsByHandle(handle: number, from: number, to: number): string {
-  const query = glueExport<RangeRectsByHandleExport>('range_rects_by_handle');
-  if (!query)
-    throw new Error('range_rects_by_handle is not available in the embedded layout wasm yet');
-  return query(handle, from, to);
+  return textByHandle('rangeRectsByHandle', handle, from, to);
 }
+rangeRectsByHandle.data = dataByHandle('rangeRectsByHandle');
 
 /** @internal */
 export function rangeRectsOnPagesByHandle(
@@ -299,11 +350,9 @@ export function rangeRectsOnPagesByHandle(
   firstPage: number,
   lastPage: number
 ): string {
-  const query = glueExport<RangeRectsOnPagesExport<number>>('range_rects_on_pages_by_handle');
-  if (!query)
-    throw new Error('range_rects_on_pages_by_handle is not available in the embedded layout wasm');
-  return query(handle, from, to, firstPage, lastPage);
+  return textByHandle('rangeRectsOnPagesByHandle', handle, from, to, firstPage, lastPage);
 }
+rangeRectsOnPagesByHandle.data = dataByHandle('rangeRectsOnPagesByHandle');
 
 /**
  * Region-aware highlight rects: `region` is `"body" | "header" | "footer"`,
@@ -319,9 +368,9 @@ export function rangeRectsRegionJson(
   to: number
 ): string {
   const query = glueExport<RangeRectsRegionJsonExport>('range_rects_region_json');
-  if (!query)
-    throw new Error('range_rects_region_json is not available in the embedded layout wasm yet');
-  return query(displayList, region, rId, from, to);
+  return query
+    ? query(displayList, region, rId, from, to)
+    : overList(displayList, (handle) => rangeRectsRegionByHandle(handle, region, rId, from, to));
 }
 
 /**
@@ -335,27 +384,13 @@ export function rangeRectsRegionByHandle(
   from: number,
   to: number
 ): string {
-  const query = glueExport<RangeRectsRegionByHandleExport>('range_rects_region_by_handle');
-  if (!query)
-    throw new Error(
-      'range_rects_region_by_handle is not available in the embedded layout wasm yet'
-    );
-  return query(handle, region, rId, from, to);
+  return textByHandle('rangeRectsRegionByHandle', handle, region, rId, from, to);
 }
+rangeRectsRegionByHandle.data = dataByHandle('rangeRectsRegionByHandle');
 
 /** `{ measured, options, layout }` JSON in, `DisplayList` JSON out. Throws on inputs the Rust builder rejects. */
 export function buildDisplayListJson(input: string): string {
   return layoutGlue().build_display_list_json(input);
-}
-
-/**
- * Pagination: `{ measured, options }` JSON in (the golden-fixture envelope),
- * `Layout` JSON out. Throws for inputs the Rust layout kernel rejects — the
- * layout pipeline surfaces the error and keeps the previous committed
- * layout; there is no fallback engine.
- */
-export function layoutDocumentJson(input: string): string {
-  return layoutGlue().layout_document_json(input);
 }
 
 /**

@@ -340,6 +340,8 @@
       "widthType": "Tipo di larghezza",
       "widthLabel": "Larghezza",
       "alignmentLabel": "Allineamento",
+      "cellMargins": "Margini cella",
+      "cellMarginRange": "Inserisci margini cella da 0 a {max} twips.",
       "widthTypes": {
         "auto": "Automatica",
         "fixed": "Fissa (twips)",
@@ -353,7 +355,39 @@
         "left": "Sinistra",
         "center": "Al centro",
         "right": "Destra"
-      }
+      },
+      "indentFromLeft": "Rientro da sinistra",
+      "indentRange": "Inserisci un rientro da {min} a {max} twips.",
+      "altText": {
+        "title": "Titolo",
+        "description": "Descrizione"
+      },
+      "rowHeight": "Altezza riga",
+      "heightRules": {
+        "atLeast": "Almeno",
+        "exact": "Esatta"
+      },
+      "allowRowBreak": "Consenti la divisione della riga tra le pagine",
+      "columnWidth": "Larghezza colonna"
+    },
+    "tableSort": {
+      "title": "Ordina tabella",
+      "sortBy": "Ordina per",
+      "thenBy": "Quindi per",
+      "none": "(nessuna)",
+      "column": "Colonna {number}",
+      "type": "Tipo",
+      "types": {
+        "automatic": "Automatico",
+        "text": "Testo",
+        "number": "Numero",
+        "date": "Data"
+      },
+      "order": "Ordine",
+      "ascending": "Crescente",
+      "descending": "Decrescente",
+      "headerRow": "La prima riga è un'intestazione",
+      "selectedRows": "Solo le righe selezionate"
     },
     "footnoteProperties": {
       "title": "Proprietà note a piè di pagina e di chiusura",
@@ -571,7 +605,8 @@
     "addComment": "Commenta",
     "resizeImage": "Ridimensiona immagine",
     "moveImage": "Sposta immagine",
-    "columnWidth": "Larghezza colonna"
+    "columnWidth": "Larghezza colonna",
+    "updatePageNumbers": "Aggiorna numeri di pagina"
   },
   "documentOutline": {
     "ariaLabel": "Struttura del documento",
@@ -598,10 +633,12 @@
     "failedToLoad": "Impossibile aprire questo documento",
     "failedToLoadDescription": "Il file potrebbe essere danneggiato o usa qualcosa che questo editor non è ancora in grado di leggere.",
     "recoveryFailedDescription": "L’editor si è arrestato e non è riuscito a recuperare le ultime modifiche. Il file è integro.",
+    "changesNotRestored": "L’editor si è riavviato. Non è stato possibile recuperare alcune delle ultime modifiche.",
     "failedToLoadDamaged": "Il file è danneggiato o non è un documento Word completo.",
     "failedToLoadUnsupported": "Questo documento usa qualcosa che questo editor non sa ancora leggere.",
     "editorUnavailable": "Impossibile caricare l'editor",
     "editorUnavailableDescription": "Controlla la connessione, quindi ricarica la pagina.",
+    "browserTooOld": "Questo browser è troppo vecchio per l'editor.",
     "reloadPage": "Ricarica pagina",
     "unableToParse": "Impossibile analizzare il documento",
     "somethingWentWrong": "Si è verificato un errore",
@@ -633,9 +670,16 @@
     "deleteRow": "Elimina riga",
     "deleteColumn": "Elimina colonna",
     "deleteTable": "Elimina tabella",
+    "selectRow": "Seleziona riga",
+    "selectColumn": "Seleziona colonna",
     "selectTable": "Seleziona l'intera tabella",
     "mergeCells": "Unisci celle",
     "splitCell": "Dividi celle",
+    "sort": {
+      "ascending": "Ordina in modo crescente",
+      "descending": "Ordina in modo decrescente",
+      "more": "Ordina..."
+    },
     "editingTools": "Strumenti di modifica tabella",
     "label": "Tabella:",
     "cellFillColor": "Colore riempimento cella",
@@ -653,6 +697,8 @@
       "bottom": "Bordo inferiore",
       "left": "Bordo sinistro",
       "right": "Bordo destro",
+      "diagonalDown": "Bordo diagonale discendente",
+      "diagonalUp": "Bordo diagonale ascendente",
       "styleAriaLabel": "Stile bordo",
       "tooltip": "Bordi"
     },
@@ -684,6 +730,7 @@
     "toggleNoWrap": "Attiva/disattiva testo non a capo",
     "height": "Altezza",
     "toggleHeaderRow": "Attiva/disattiva riga di intestazione",
+    "distributeRows": "Distribuisci righe uniformemente",
     "distributeColumns": "Distribuisci colonne uniformemente",
     "autoFit": "Adatta al contenuto",
     "tableProperties": "Proprietà tabella...",
@@ -728,6 +775,12 @@
     "resolvedComment": "Commento risolto",
     "comment": "Commento"
   },
+  "connection": {
+    "ended": "La connessione si è interrotta.",
+    "notShared": "Gli altri non vedranno quello che scrivi ora.",
+    "saveCopy": "Salva prima una copia.",
+    "connectAgain": "Riconnetti"
+  },
   "editor": {
     "toggleCommentsSidebar": "Attiva/disattiva barra laterale dei commenti",
     "showDocumentOutline": "Mostra struttura del documento",
@@ -741,9 +794,11 @@
     "linkRemoved": "Collegamento rimosso",
     "linkCopied": "Collegamento copiato negli Appunti",
     "pasteFailed": "Impossibile completare l’operazione Incolla. Non è stato modificato nulla.",
+    "tableChangeFailed": "Impossibile completare la modifica della tabella. Non è stato modificato nulla.",
     "cutRefused": "La selezione contiene oggetti che non possono essere tagliati. Non è stato modificato nulla.",
-    "failedToSave": "Impossibile salvare il documento",
+    "failedToSave": "Impossibile salvare il documento. Le modifiche sono ancora qui.",
     "documentInput": "Immissione documento",
+    "leaveDocument": "Per spostare lo stato attivo fuori dal documento, premi e rilascia Esc, poi premi Tab, o Maiuscole e Tab insieme per tornare indietro.",
     "documentPreview": "Anteprima documento",
     "closeNote": "Chiudi nota",
     "recoverableText": "Testo del documento recuperabile",
@@ -829,8 +884,12 @@
     "removeRepeatingItem": "Rimuovi elemento"
   },
   "commands": {
+    "insertFootnote": "Inserisci nota a piè di pagina",
+    "deleteFootnote": "Rimuovi nota a piè di pagina",
     "paragraphStyle": "Stile paragrafo",
     "fontFamily": "Carattere",
+    "insertShape": "Inserisci forma",
+    "setShape": "Modifica forma",
     "imageWrap": "Testo a capo",
     "editingMode": "Modalità di modifica",
     "review": "Revisione",
@@ -848,6 +907,7 @@
       "documentLoading": "Caricamento del documento in corso.",
       "noDocument": "Nessun documento aperto.",
       "readOnly": "Questo documento è di sola lettura.",
+      "lockedContent": "Questa parte del documento è bloccata.",
       "viewingMode": "Passa alla modalità Modifica o Suggerimenti per apportare modifiche.",
       "suggestingUnsupported": "Questa modifica non può essere registrata come suggerimento.",
       "selectionRequired": "Posiziona prima il cursore nel documento.",
@@ -862,6 +922,14 @@
       "cannotSplitCell": "Questa cella non può essere divisa.",
       "lastRow": "Una tabella deve contenere almeno una riga.",
       "lastColumn": "Una tabella deve contenere almeno una colonna.",
+      "mergedCells": "La tabella contiene celle unite. Dividile prima di continuare.",
+      "pendingRevisions": "La tabella contiene revisioni. Accettale o rifiutale prima di continuare.",
+      "tooFewRows": "Per ordinare servono almeno due righe oltre all'intestazione.",
+      "rangeAcrossRows": "Un segnalibro, un commento, un campo o un'autorizzazione di modifica si estende su più righe.",
+      "notANumber": "Alcuni valori non possono essere letti come numeri.",
+      "ambiguousNumber": "Alcuni numeri, come 1,250, potrebbero essere migliaia o decimali. Scrivi le migliaia senza separatore.",
+      "notADate": "Alcuni valori non possono essere letti come date.",
+      "mixedUnits": "I valori hanno unità o valute diverse.",
       "revisionRequired": "Posiziona il cursore in una revisione.",
       "revisionNotFound": "Questa revisione non esiste più.",
       "noRevisions": "Il documento non contiene revisioni.",

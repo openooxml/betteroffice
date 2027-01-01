@@ -5,6 +5,7 @@ import type { DisplayListQueries } from '@betteroffice/docx/layout/render';
 import { presentedWorkerVersion } from '../internals/layoutProvenance';
 import { ViewerOutlineReads } from '../internals/viewerOutlineReads';
 import { hasEditorWorkerProposalRounds, registeredWorkerProposalAuthority } from '../internals/workerProposalAuthority';
+import { linkedPageNumber } from '../yrsCommands';
 import type { PagedEditorRef } from '../PagedEditor';
 
 /** The body's headings as the engine classifies them, with their display positions. */
@@ -25,16 +26,15 @@ export function collectYrsHeadings(editor: PagedEditorRef | null): HeadingInfo[]
   }
   const parts: string[] = [];
   for (const segment of session.storySegments('body')) {
-    if (segment.kind === 'text') {
+    if (segment.kind !== 'pilcrow') {
       const deletion = segment.attributes?.del as { revisionId?: unknown; id?: unknown } | undefined;
       if (deletion != null) {
         const id = deletion.revisionId ?? deletion.id;
         if (typeof id !== 'string' || !proposalRevisions.has(id)) continue;
       }
-      parts.push(segment.text);
+      parts.push(segment.kind === 'text' ? segment.text : linkedPageNumber(segment));
       continue;
     }
-    if (segment.kind !== 'pilcrow') continue;
     const level = levels.get(segment.paraId);
     const text = level == null ? '' : parts.join('').trim();
     parts.length = 0;

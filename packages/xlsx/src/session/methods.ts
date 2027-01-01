@@ -6,10 +6,13 @@ import type { PipeOutputBatch } from '../../../../shared/collaboration-pipe/prot
 import type { MethodPolicies, SessionState } from '../../../../shared/office-session';
 import type { Direction, SelectionData } from '../selection/types';
 import type { DisplayList, Rect } from '../display-list/types';
+import type { PngPictureUnavailableDiagnostic } from '../../../../shared/office-session/pngExportError';
 import type { XlsxPngFont, XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
 
 /** PNG options a session call carries; an abort signal stays on the caller's side. */
-export type WorkbookPngOptions = Omit<XlsxPngOptions, 'signal'>;
+export type WorkbookPngOptions = Omit<XlsxPngOptions, 'signal' | 'onDiagnostic'>;
+/** A PNG, with the pictures it leaves out if there are any. */
+export type WorkbookPngReply = ArrayBuffer | { png: ArrayBuffer; diagnostic: PngPictureUnavailableDiagnostic };
 import type { AwarenessPeer, CollaborationUpdateOrigin } from '../collaboration/types';
 import type { XlsxExportOptions, XlsxExportResult, XlsxMarkdownContent, XlsxMarkdownOptions, XlsxStructuredContent } from '../exports';
 import type {
@@ -28,7 +31,7 @@ import type {
   XlsxValidationResult,
 } from '../edits';
 import type {
-  CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, MergedRange,
+  CalculationStatus, CapturedFormat, CellEdit, CellPoint, CellPosition, ConditionalFormatInfo, DataValidationInfo, MergedRange,
   FormatConventions, OpenWorkbookOptions, PrintMetrics, SheetInfo, Viewport,
 } from '../wasm/loader';
 
@@ -181,6 +184,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   collaborationStateAsUpdate(remoteStateVector?: Uint8Array): Uint8Array;
   listDefinedNames(request?: XlsxDefinedNamesRequest): XlsxDefinedNamesResult;
   readConditionalFormats(request: { sheetId: string }): { ok: boolean; version: string; rules: ConditionalFormatInfo[] };
+  readDataValidations(request: { sheetId: string; range?: string }): { ok: boolean; version: string; rules: DataValidationInfo[] };
   /** @internal */
   readSheetLayout(request: { sheetId: string; columns?: string; rows?: string }): {
     ok: boolean; version: string;
@@ -211,7 +215,7 @@ export type WorkbookSessionMethods = FontDecoderMethods & {
   calculationStatus(): CalculationStatus;
   /** The image part an `image` draw command names by `assetId`. */
   mediaBytes(assetId: string): ArrayBuffer;
-  renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): ArrayBuffer;
+  renderPng(target: XlsxPngTarget, options?: WorkbookPngOptions): WorkbookPngReply;
   /**
    * The fonts `renderPng` would paint for the same target. The editors use it to forward the faces they paint with; not public until every format has it.
    * @internal
@@ -234,6 +238,7 @@ export const WORKBOOK_SESSION_METHODS = {
   collaborationStateAsUpdate: true,
   listDefinedNames: true,
   readConditionalFormats: true,
+  readDataValidations: true,
   readSheetLayout: true,
   readCells: true,
   findText: true,
@@ -272,6 +277,7 @@ export const WORKBOOK_SESSION_POLICIES: MethodPolicies<WorkbookSessionMethods> =
   collaborationStateAsUpdate: { lane: 'collab', reorderable: false },
   listDefinedNames: { lane: 'interactive' },
   readConditionalFormats: { lane: 'interactive' },
+  readDataValidations: { lane: 'interactive' },
   readSheetLayout: { lane: 'interactive' },
   readCells: { lane: 'interactive' },
   findText: { lane: 'interactive' },

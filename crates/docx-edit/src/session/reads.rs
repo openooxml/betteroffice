@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use serde_json::{Value, json};
 use yrs::{ReadTxn, Transact};
 
-use super::args::{attrs_value, find_para_span, json_to_any, parse_inline_format_delta};
+use super::args::{attrs_value, find_para_span, json_to_any, loc_index, parse_inline_format_delta};
 use super::{EditSessionCore, EngineError, EngineResult};
 use crate::batch::outcome_json;
 use crate::{
@@ -175,8 +175,19 @@ impl EditSessionCore {
             .map_err(EngineError::message)
     }
 
+    /// The rectangles of `request`'s ranges, or, for `positionUnits`, those paragraphs' segments
+    /// without the content of their embeds.
     pub fn resident_geometry_json(&self, root: &str, request: &str) -> EngineResult<String> {
-        let request = serde_json::from_str(request).map_err(EngineError::message)?;
+        let request: crate::resident_geometry::ResidentRequest =
+            serde_json::from_str(request).map_err(EngineError::message)?;
+        if let Some(indices) = &request.position_units {
+            let units = self
+                .engine
+                .doc()
+                .story_segment_units_at(root, indices)
+                .map_err(EngineError::message)?;
+            return crate::segment_json::position_units_json(units).map_err(EngineError::message);
+        }
         let geometry = self
             .engine
             .doc()
@@ -217,6 +228,47 @@ impl EditSessionCore {
             crate::story_ref(&txn, story),
             Ok(_) | Err(crate::EditError::CellHasNoStory(_))
         )
+    }
+
+    /// Whether the nearest content control around the contents of `story` locks them.
+    #[doc(hidden)]
+    pub fn content_locked(&self, story: &str) -> bool {
+        self.engine.doc().contents_locked(story)
+    }
+
+    /// `[{"story","start","end"}]`: the parts of a range that no content control locks, which is the
+    /// range itself unless one locks it.
+    #[doc(hidden)]
+    pub fn open_parts_json(
+        &self,
+        story: &str,
+        (start_para, start_offset): (&str, u32),
+        (end_para, end_offset): (&str, u32),
+    ) -> EngineResult<String> {
+        let doc = self.engine.doc();
+        if !doc.contents_locked(story) {
+            return Ok(json!([{
+                "story": story,
+                "start": { "paraId": start_para, "offset": start_offset },
+                "end": { "paraId": end_para, "offset": end_offset },
+            }])
+            .to_string());
+        }
+        let start = loc_index(doc, story, start_para, start_offset)?;
+        let end = loc_index(doc, story, end_para, end_offset)?;
+        let parts = doc.open_parts(crate::StoryRange::new(story, start, end));
+        let txn = doc.yrs_doc().transact();
+        let mut ranges = Vec::new();
+        for part in &parts {
+            let text = crate::story_ref(&txn, &part.story)?;
+            let at = crate::op::loc_range_in_txn(&part.story, &text, &txn, part.start, part.end)?;
+            ranges.push(json!({
+                "story": part.story,
+                "start": { "paraId": at.start.para, "offset": at.start.offset },
+                "end": { "paraId": at.end.para, "offset": at.end.offset },
+            }));
+        }
+        Ok(Value::from(ranges).to_string())
     }
 
     /// `{"revision","stories":[…]}`: the current story revision and the sorted
@@ -271,7 +323,9 @@ impl EditSessionCore {
     /// `[{"paraId","text","properties"}, …]` in document order. `text` is the
     /// paragraph's plain text without its pilcrow; `properties` is the
     /// pilcrow's authored property map (`pStyle`, `alignment` and whatever
-    /// else has been set on it). Errors on an unknown story.
+    /// else has been set on it). `pageNumbers` lists the `[start, end]` in
+    /// `text` of page numbers in links, each one offset unit, when there are
+    /// any. Errors on an unknown story.
     pub fn paragraphs(&self, story: &str) -> EngineResult<String> {
         let paragraphs = self
             .engine
@@ -281,11 +335,15 @@ impl EditSessionCore {
         let items = paragraphs
             .into_iter()
             .map(|paragraph| {
-                Ok(json!({
+                let mut item = json!({
                     "paraId": paragraph.para_id,
                     "text": paragraph.text,
                     "properties": attrs_value(&paragraph.properties)?,
-                }))
+                });
+                if !paragraph.page_numbers.is_empty() {
+                    item["pageNumbers"] = json!(paragraph.page_numbers);
+                }
+                Ok(item)
             })
             .collect::<EngineResult<Vec<Value>>>()?;
         serde_json::to_string(&items).map_err(EngineError::message)

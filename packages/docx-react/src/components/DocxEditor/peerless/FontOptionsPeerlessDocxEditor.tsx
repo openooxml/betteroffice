@@ -38,6 +38,7 @@ function aliasSource(provider: NonNullable<MeasurementProvider>): FontProvider {
     resolveLastResort: (...args) => resolveLastResort?.(...args)!,
     resolveBaseLatin: provider.resolveBaseLatin?.bind(provider),
     resolveGlyphFallback: provider.resolveGlyphFallback?.bind(provider),
+    isGeneralFallback: provider.isGeneralFallback?.bind(provider),
   } as FontProvider;
 }
 

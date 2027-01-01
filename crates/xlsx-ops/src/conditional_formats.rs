@@ -73,8 +73,8 @@ pub fn ensure_conditional_formats_allow_edit(wb: &Workbook, op: &Op) -> Result<(
     ensure_allowed(wb, edit)
 }
 
-/// Refuses range moves that could affect a conditional format rule authored
-/// or edited in this session.
+/// Refuses range moves that could affect a conditional format rule or a data
+/// validation authored or edited in this session.
 pub fn ensure_conditional_formats_allow_move(
     wb: &Workbook,
     sheet: SheetId,
@@ -84,14 +84,43 @@ pub fn ensure_conditional_formats_allow_move(
     if source == target {
         return Ok(());
     }
-    ensure_allowed(
-        wb,
-        Edit::Move {
-            sheet,
-            source,
-            target,
-        },
-    )
+    let edit = Edit::Move {
+        sheet,
+        source,
+        target,
+    };
+    ensure_allowed(wb, edit)?;
+    ensure_validations_allow(wb, edit)
+}
+
+fn ensure_validations_allow(wb: &Workbook, edit: Edit) -> Result<(), OpError> {
+    let target = wb
+        .sheet(edit.sheet())
+        .ok_or(OpError::SheetNotFound(edit.sheet()))?;
+    for (index, sheet) in wb.sheets.iter().enumerate() {
+        let owner = SheetId(index as u32);
+        let edits = sheet.data_validation_edits.iter();
+        for held in edits.filter(|held| !held.only_holds()) {
+            let affected = (owner == edit.sheet() && edit.affects(held.range, true))
+                || held
+                    .rule
+                    .iter()
+                    .flat_map(|rule| rule.formulas())
+                    .any(|formula| {
+                        parse_formula_for_rewrite(formula).map_or(true, |expr| {
+                            formula_affected(&expr, owner, &target.name, &[held.range], edit)
+                        })
+                    });
+            if affected {
+                return Err(OpError::InvalidDataValidation(format!(
+                    "range move cannot safely preserve the data validation on sheet '{}' range {}",
+                    sheet.name,
+                    held.range.to_a1()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_allowed(wb: &Workbook, edit: Edit) -> Result<(), OpError> {
@@ -146,16 +175,14 @@ fn formula_affected(
     ranges: &[CellRange],
     edit: Edit,
 ) -> bool {
+    let first = CellRange::corner_of(ranges).unwrap_or(CellRef::new(0, 0));
     let reference = |sheet: &Option<String>, range| {
         let matches = sheet.as_ref().map_or(owner == edit.sheet(), |name| {
             !is_path_qualifier(name) && name.to_lowercase() == target_name.to_lowercase()
         });
         matches
             && ranges.iter().any(|application| {
-                edit.affects(
-                    relative_coverage(range, ranges[0].start, *application),
-                    false,
-                )
+                edit.affects(relative_coverage(range, first, *application), false)
             })
     };
     let child = |expr| formula_affected(expr, owner, target_name, ranges, edit);

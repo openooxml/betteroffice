@@ -54,6 +54,11 @@ fn goldens() -> Vec<Golden> {
         italic: Some(true),
         fill: Some("#445566".into()),
     };
+    let validation = xlsx_model::DataValidationRule {
+        values: vec!["Yes".into(), "No".into()],
+        prompt: Some("Pick".into()),
+        ..xlsx_model::DataValidationRule::new(xlsx_model::DataValidationType::List)
+    };
     let conditional = ConditionalFormatting {
         sqref: "A1:B2".into(),
         rules: vec![ConditionalFormatRule {
@@ -470,6 +475,43 @@ fn goldens() -> Vec<Golden> {
             ),
         },
         Golden {
+            op: Op::AddPicture {
+                sheet,
+                picture: "logo".into(),
+                anchor: to_anchor,
+                content_type: "image/png".into(),
+                data: std::sync::Arc::from([0, 1, 2]),
+                alt_text: Some("Logo".into()),
+                index: Some(0),
+            },
+            json: r##"{"type":"addPicture","sheet":2,"picture":"logo","anchor":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}},"contentType":"image/png","data":"AAEC","altText":"Logo","index":0}"##,
+            minimal: r##"{"type":"addPicture","sheet":2,"picture":"logo","anchor":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}},"contentType":"image/png","data":"AAEC"}"##,
+            canonical_minimal: r##"{"type":"addPicture","sheet":2,"picture":"logo","anchor":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}},"contentType":"image/png","data":"AAEC"}"##,
+        },
+        Golden {
+            op: Op::SetPictureAnchor {
+                sheet,
+                picture: "logo".into(),
+                part: "logo.png".into(),
+                from: to_anchor,
+                to: anchor,
+            },
+            json: r##"{"type":"setPictureAnchor","sheet":2,"picture":"logo","part":"logo.png","from":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}},"to":{"kind":"absolute","pos":{"x":1,"y":2},"extent":{"cx":3,"cy":4}}}"##,
+            minimal: r##"{"type":"setPictureAnchor","sheet":2,"picture":"logo","part":"logo.png","from":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}},"to":{"kind":"absolute","pos":{"x":1,"y":2},"extent":{"cx":3,"cy":4}}}"##,
+            canonical_minimal: r##"{"type":"setPictureAnchor","sheet":2,"picture":"logo","part":"logo.png","from":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}},"to":{"kind":"absolute","pos":{"x":1,"y":2},"extent":{"cx":3,"cy":4}}}"##,
+        },
+        Golden {
+            op: Op::RemovePicture {
+                sheet,
+                picture: "logo".into(),
+                part: "logo.png".into(),
+                from: to_anchor,
+            },
+            json: r##"{"type":"removePicture","sheet":2,"picture":"logo","part":"logo.png","from":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}}}"##,
+            minimal: r##"{"type":"removePicture","sheet":2,"picture":"logo","part":"logo.png","from":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}}}"##,
+            canonical_minimal: r##"{"type":"removePicture","sheet":2,"picture":"logo","part":"logo.png","from":{"kind":"oneCell","from":{"col":0,"colOff":0,"row":0,"rowOff":0},"extent":{"cx":3,"cy":4}}}"##,
+        },
+        Golden {
             op: Op::MergeCells { sheet, range },
             json: concat!(
                 r##"{"type":"mergeCells","sheet":2,"range":{"start":{"row":0,"##,
@@ -753,6 +795,65 @@ fn goldens() -> Vec<Golden> {
                 r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
                 r##""name":"Sales","header_row":true,"totals_row":false}"##,
             ),
+        },
+        Golden {
+            op: Op::AddDataValidation {
+                sheet,
+                range,
+                rule: validation.clone(),
+            },
+            json: concat!(
+                r##"{"type":"addDataValidation","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""rule":{"type":"list","values":["Yes","No"],"allowBlank":true,"##,
+                r##""inCellDropdown":true,"showInputMessage":true,"##,
+                r##""showErrorMessage":true,"errorStyle":"stop","prompt":"Pick"}}"##,
+            ),
+            minimal: concat!(
+                r##"{"type":"addDataValidation","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""rule":{"type":"any"}}"##,
+            ),
+            canonical_minimal: concat!(
+                r##"{"type":"addDataValidation","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""rule":{"type":"any","allowBlank":true,"inCellDropdown":true,"##,
+                r##""showInputMessage":true,"showErrorMessage":true,"##,
+                r##""errorStyle":"stop"}}"##,
+            ),
+        },
+        Golden {
+            op: Op::RemoveDataValidation { sheet, range },
+            json: concat!(
+                r##"{"type":"removeDataValidation","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}}}"##,
+            ),
+            minimal: concat!(
+                r##"{"type":"removeDataValidation","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}}}"##,
+            ),
+            canonical_minimal: concat!(
+                r##"{"type":"removeDataValidation","sheet":2,"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}}}"##,
+            ),
+        },
+        Golden {
+            op: Op::SetDataValidations {
+                sheet,
+                from: 1,
+                edits: vec![xlsx_model::DataValidationEdit {
+                    range,
+                    rule: None,
+                    source: None,
+                }],
+            },
+            json: concat!(
+                r##"{"type":"setDataValidations","sheet":2,"from":1,"edits":[{"##,
+                r##""range":{"start":{"row":0,"col":0},"end":{"row":1,"col":1}},"##,
+                r##""rule":null}]}"##,
+            ),
+            minimal: r##"{"type":"setDataValidations","sheet":2,"from":0,"edits":[]}"##,
+            canonical_minimal: r##"{"type":"setDataValidations","sheet":2,"from":0,"edits":[]}"##,
         },
     ]
 }
@@ -1063,7 +1164,7 @@ mod well_formed {
     #[test]
     fn every_variant_has_full_and_minimal_serialization_goldens() {
         let cases = goldens();
-        assert_eq!(cases.len(), 44);
+        assert_eq!(cases.len(), 50);
         for Golden {
             op,
             json,

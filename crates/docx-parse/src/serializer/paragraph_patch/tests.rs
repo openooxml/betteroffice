@@ -27,6 +27,7 @@ fn patch(seed: Vec<UnitV1>, result: Vec<UnitV1>) -> ParagraphPatchV1 {
             inherit: InheritanceV1::default(),
         },
         control_text: None,
+        atom_edits: Vec::new(),
         text_edits: Vec::new(),
         run_edits: Vec::new(),
         para_deltas: Vec::new(),
@@ -586,6 +587,48 @@ fn paragraph_patch_keeps_note_hyperlink_and_div_id() {
     );
     replace(&mut plan, 1, 4, "new", link);
     assert_eq!(write(source, &plan).unwrap(), source.replace("old", "new"));
+}
+
+#[test]
+fn paragraph_patch_keeps_a_change_inside_a_link_that_the_text_leaves_out() {
+    let link = json!({"hyperlink": {"href": "#a", "anchor": "a"}});
+    let run = |value: &str| format!(r#"<w:r><w:t xml:space="preserve">{value}</w:t></w:r>"#);
+    let change = |name: &str| {
+        let text = run("new").replace("w:t", if name == "del" { "w:delText" } else { "w:t" });
+        format!(r#"<w:{name} w:id="1" w:author="Ada">{text}</w:{name}>"#)
+    };
+    for name in ["ins", "del", "moveFrom", "moveTo"] {
+        for read in ["", "known "] {
+            let label = if read.is_empty() {
+                String::new()
+            } else {
+                run(read)
+            };
+            let source = format!(
+                r#"<w:p>{}<w:hyperlink w:anchor="a">{label}{}</w:hyperlink>{}</w:p>"#,
+                run("Head "),
+                change(name),
+                run(" tail")
+            );
+            let units = |head: &str| {
+                let mut units = vec![text(head, json!({}))];
+                if !read.is_empty() {
+                    units.push(text(read, link.clone()));
+                }
+                units.push(text(" tail", json!({})));
+                units
+            };
+            let mut plan = patch(units("Head "), units("Heads "));
+            replace(&mut plan, 4, 4, "s", json!({}));
+            assert_eq!(
+                write(&source, &plan).unwrap(),
+                source.replace("Head ", "Heads "),
+                "{name} {read}"
+            );
+            let alone = crate::xml::with_fields_in_changes(true, || write(&source, &plan));
+            assert!(alone.is_err(), "{name} {read}");
+        }
+    }
 }
 
 #[test]

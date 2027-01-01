@@ -79,8 +79,12 @@ export const DOCX_COMMAND_DESCRIPTORS: DescriptorTable = Object.freeze({
   setRtl: descriptor('setRtl', 'toolbar.rightToLeft', true),
   insertLink: descriptor('insertLink', 'formattingBar.insertLink', true, [plain('Mod+K')]),
   insertImage: descriptor('insertImage', 'toolbar.image', true),
+  insertShape: descriptor('insertShape', 'commands.insertShape', true),
+  setShape: descriptor('setShape', 'commands.setShape', true),
   insertTable: descriptor('insertTable', 'toolbar.table', true),
   insertPageBreak: descriptor('insertPageBreak', 'toolbar.pageBreak', true),
+  insertFootnote: descriptor('insertFootnote', 'commands.insertFootnote', true),
+  deleteFootnote: descriptor('deleteFootnote', 'commands.deleteFootnote', true),
   insertSectionBreakNextPage: descriptor(
     'insertSectionBreakNextPage',
     'toolbar.sectionBreakNextPage',

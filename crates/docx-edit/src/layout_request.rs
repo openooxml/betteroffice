@@ -78,12 +78,26 @@ fn raw_request(package: &Value, page_gap: f64) -> Value {
     if let Some(watermark) = final_properties.and_then(|properties| properties.get("watermark")) {
         regions.insert("watermark".into(), watermark.clone());
     }
+    let referenced: HashSet<_> = source_sections
+        .into_iter()
+        .flatten()
+        .filter_map(|section| section.get("properties"))
+        .chain(final_properties)
+        .filter_map(|properties| properties["headerReferences"].as_array())
+        .flatten()
+        .filter_map(|reference| reference["rId"].as_str())
+        .collect();
     let header_watermarks: Map<String, Value> = package["headerEntries"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|entry| {
-            let part = entry.get(1)?;
+            let id = entry
+                .get(0)?
+                .as_str()
+                .filter(|id| referenced.contains(id))?;
+            let part = entry.get(1).filter(|part| !part["watermark"].is_null())?;
+            let part = part["watermarkBox"].get("paint").unwrap_or(part);
             let mut watermark = part
                 .get("watermark")
                 .filter(|value| !value.is_null())?
@@ -91,7 +105,7 @@ fn raw_request(package: &Value, page_gap: f64) -> Value {
             if let Some(shape_box) = part.get("watermarkBox").filter(|value| !value.is_null()) {
                 watermark["box"] = shape_box.clone();
             }
-            Some((entry.get(0)?.as_str()?.to_owned(), watermark))
+            Some((id.to_owned(), watermark))
         })
         .collect();
     if !header_watermarks.is_empty() {

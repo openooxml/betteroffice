@@ -5,8 +5,9 @@ import { savedCommentIds } from './residentCommentProjection';
 import type { DocxProposalRegistry, DocxProposalSnapshot } from './proposals';
 import { computeProposalGeometryMirror, type ProposalGeometryMirror } from './proposalGeometry';
 import { DisplayPositionIndex } from './displayPositionIndex';
-import { createDisplayListQueries, type DisplayListQueries, type DisplayListRect } from '../layout/render/displayListQueries';
+import type { DisplayListQueries, DisplayListRect } from '../layout/render/displayListQueries';
 import { loadRustDisplayListQueryEngine } from '../layout/render/rustDisplayList';
+import { residentDisplayListQueries } from './residentDisplayListQueries';
 import type { RetainedFrame } from '../layout/render/frameDelta';
 import type { Comment } from '../types/content';
 
@@ -42,6 +43,8 @@ export interface DocxReviewSnapshot {
   revisionGeometry: Record<string, DisplayListRect[]>;
   proposalHighlights: Record<string, DisplayListRect[]>;
 }
+
+const LINE_CHANGES: ReadonlySet<YrsRevisionInfo['kind']> = new Set<YrsRevisionInfo['kind']>(['pPrIns', 'pPrDel', 'pPrChange']);
 
 function rangeHighlightGeometry(
   index: DisplayPositionIndex, queries: DisplayListQueries, ranges: readonly YrsStoryRange[], anchorCollapsed = false
@@ -103,7 +106,7 @@ export function readResidentCommentLiveness(engine: ResidentEngineSession, inclu
 export function readReviewTarget(engine: ResidentEngineSession, target: DocxReviewTarget): DocxReviewTargetRanges | null {
   if (target.kind === 'revision') {
     const ranges = engine.geometryReader.listRevisions().filter(revision => revision.revisionId === target.revisionId)
-      .map(({ story, range }) => ({ story, start: range.start, end: range.end }));
+      .map(({ range }) => ({ story: range.story, start: range.start, end: range.end }));
     return ranges.length ? { id: target.revisionId, ranges } : null;
   }
   const { comments, sessionIds } = reviewComments(engine);
@@ -118,43 +121,50 @@ export async function readResidentReviewSnapshot(
   engine: ResidentEngineSession, registry: DocxProposalRegistry, frame: RetainedFrame, layoutRevision: number,
   reads?: { queries?: (frame: RetainedFrame, version: string) => DisplayListQueries | undefined; index?: DisplayPositionIndex }
 ): Promise<DocxReviewSnapshot> {
-  const native = await loadRustDisplayListQueryEngine();
+  await loadRustDisplayListQueryEngine();
   const keyOf = () => engine.commentRecoveryState && JSON.stringify([
     engine.proposalEngine.version(), frame.frameEpoch, layoutRevision, registry.snapshot(), engine.commentRecoveryState(),
   ]);
   const cached = reviewSnapshots.get(frame);
   if (cached?.engine === engine && cached.key === keyOf()) return cached.snapshot;
-  const borrowed = reads?.queries?.(frame, engine.proposalEngine.version());
-  const queries = borrowed ?? createDisplayListQueries(frame.displayList, native);
+  const queries = reads?.queries?.(frame, engine.proposalEngine.version()) ?? residentDisplayListQueries(engine, frame);
   const index = reads?.index ?? new DisplayPositionIndex({ ...engine.geometryReader, selectionText: engine.selectionText });
-  try {
-    const proposals = registry.snapshot();
-    const comments = engine.listComments();
-    const projection = engine.commentProjection();
-    const revisions = engine.geometryReader.listRevisions();
-    const resolveRanges = commentRanges(commentReader(engine));
-    const commentGeometry = Object.fromEntries(comments.map(({ id }) =>
-      [id, rangeHighlightGeometry(index, queries, resolveRanges(id)).flat()]
-    ));
-    const revisionGeometry: Record<string, DisplayListRect[]> = {};
-    for (const revision of revisions) {
-      (revisionGeometry[revision.revisionId] ??= []).push(...rangeHighlightGeometry(index, queries, [revision.range], true).flat());
+  const proposals = registry.snapshot();
+  const comments = engine.listComments();
+  const projection = engine.commentProjection();
+  const revisions = engine.geometryReader.listRevisions();
+  const resolveRanges = commentRanges(commentReader(engine));
+  const commentGeometry = Object.fromEntries(comments.map(({ id }) =>
+    [id, rangeHighlightGeometry(index, queries, resolveRanges(id)).flat()]
+  ));
+  const revisionGeometry: Record<string, DisplayListRect[]> = {};
+  for (const revision of revisions) {
+    (revisionGeometry[revision.revisionId] ??= []).push(...rangeHighlightGeometry(index, queries, [revision.range], true).flat());
+  }
+  // What is suggested for a line is on its end, which shows no letter: it stands at the last thing ahead of it, on the
+  // first page that has the line. A break shows nothing either, so the thing ahead of that counts.
+  for (const { revisionId, kind, range: { story, start: { paraId, offset } } } of revisions) {
+    const rects = revisionGeometry[revisionId]!;
+    if (!LINE_CHANGES.has(kind)) continue;
+    for (let at = offset - 1; rects.length === 0 && at >= Math.max(0, offset - 2); at -= 1) {
+      const [last] = rangeHighlightGeometry(index, queries, [{ story, start: { paraId, offset: at }, end: { paraId, offset: at + 1 } }]);
+      rects.push(...last!.slice(0, 1));
     }
-    const proposalGeometry = computeProposalGeometryMirror(engine.geometryReader, proposals);
-    const proposalHighlights = Object.fromEntries(Object.entries(proposalGeometry.targets).map(([id, target]) => [
-      id, target.ok ? target.ranges.flatMap(range => queries.rangeRects(range.from, range.to)) : [],
-    ]));
-    const state = queries.sourceState();
-    if (state.status === 'error') throw new Error(`Review highlight layout is unavailable: ${String(state.error)}`);
-    const snapshot: DocxReviewSnapshot = {
-      version: proposals.version, previewVersion: proposals.previewVersion, layoutRevision,
-      frameEpoch: frame.frameEpoch, comments, ...(projection ? { uiComments: projection.comments, commentIds: projection.ids } : {}),
-      revisions, proposals, proposalGeometry,
-      commentGeometry, revisionGeometry, proposalHighlights,
-    };
-    // Keyed after the compute: the comment projection assigns aliases for new comments.
-    const key = keyOf();
-    if (key) reviewSnapshots.set(frame, { engine, key, snapshot });
-    return snapshot;
-  } finally { if (!borrowed) queries.dispose(); }
+  }
+  const proposalGeometry = computeProposalGeometryMirror(engine.geometryReader, proposals);
+  const proposalHighlights = Object.fromEntries(Object.entries(proposalGeometry.targets).map(([id, target]) => [
+    id, target.ok ? target.ranges.flatMap(range => queries.rangeRects(range.from, range.to)) : [],
+  ]));
+  const state = queries.sourceState();
+  if (state.status === 'error') throw new Error(`Review highlight layout is unavailable: ${String(state.error)}`);
+  const snapshot: DocxReviewSnapshot = {
+    version: proposals.version, previewVersion: proposals.previewVersion, layoutRevision,
+    frameEpoch: frame.frameEpoch, comments, ...(projection ? { uiComments: projection.comments, commentIds: projection.ids } : {}),
+    revisions, proposals, proposalGeometry,
+    commentGeometry, revisionGeometry, proposalHighlights,
+  };
+  // Keyed after the compute: the comment projection assigns aliases for new comments.
+  const key = keyOf();
+  if (key) reviewSnapshots.set(frame, { engine, key, snapshot });
+  return snapshot;
 }

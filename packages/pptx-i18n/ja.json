@@ -6,6 +6,9 @@
     "failed": "編集できません。回復したプレゼンテーションをダウンロードしてください。",
     "disabled": "この編集モードではこの機能は使用できません。",
     "recovery": "回復したプレゼンテーションをダウンロード",
+    "recoveryFailed": "回復したプレゼンテーションをダウンロードできませんでした。もう一度お試しください。",
+    "recoveryIncomplete": "最後の変更が含まれていない可能性があります。",
+    "recoveryOlder": "最新の変更を回復できませんでした。{time} 時点のプレゼンテーションをダウンロードできます。",
     "image": "画像を準備しています"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "{name} を選択しました",
     "editingText": "{name} を編集中"
   },
+  "connection": {
+    "ended": "接続が切れました。",
+    "notShared": "これ以降に入力した内容は他のユーザーと共有されません。",
+    "saveCopy": "先にコピーを保存してください。",
+    "connectAgain": "再接続"
+  },
   "editor": {
     "appLabel": "プレゼンテーション スライド エディター",
     "opening": "プレゼンテーションを開いています…",
@@ -125,6 +134,8 @@
     "stoppedErrorDescription": "編集できません。回復したプレゼンテーションをダウンロードして変更を保持してください。",
     "loadError": "エディターを読み込めませんでした",
     "loadErrorDescription": "接続を確認してから、ページを再読み込みしてください。",
+    "browserTooOld": "このブラウザーは古すぎるため、エディターを使用できません。",
+    "failedToSave": "プレゼンテーションを保存できませんでした。変更内容はそのまま残っています。",
     "reloadPage": "ページの再読み込み",
     "showDetails": "詳細を表示",
     "placeholders": {
@@ -183,6 +194,9 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "レイアウトを変更",
     "backgroundChanged": "背景を変更",
+    "slideHidden": "スライドを非表示にしました",
+    "slideShown": "スライドを表示しました",
+    "transitionChanged": "画面切り替えを変更",
     "rowInserted": "行を挿入しました",
     "rowDeleted": "行を削除しました",
     "columnInserted": "列を挿入しました",

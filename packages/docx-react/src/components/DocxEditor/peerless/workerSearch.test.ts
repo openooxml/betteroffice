@@ -7,29 +7,34 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(starts = [7]) {
+function fixture(starts = [7], pageInView = 1) {
   const native = { story: 'body', start: { paraId: 'p', offset: 7 }, end: { paraId: 'p', offset: 10 } };
   const accepted = { story: 'body', view: 'accepted', start: { paraId: 'p', offset: 3 }, end: { paraId: 'p', offset: 6 } };
   let version = 0;
   const listeners = new Set<() => void>();
-  const geometry = { frameEpoch: 1, layoutRevision: 1, pages: starts.map((_, pageIndex) => ({ page: { pageId: String(pageIndex + 1), pageIndex },
+  let geometry = { frameEpoch: 1, layoutRevision: 1, pages: starts.map((_, pageIndex) => ({ page: { pageId: String(pageIndex + 1), pageIndex },
     bounds: { x: 10, y: 20 + pageIndex * 1000 }, displayPage: { unbuilt: true, positionSpan: [1, 20] } })) };
   const read = mock(async (request: { kind: string }) => request.kind === 'readParagraphs'
     ? { ok: true, version: 'native-token', paragraphs: [{ story: 'body', paraId: 'p', text: 'xx cat' }] }
-    : request.kind === 'searchText' ? { matches: starts.map(start => ({ story: 'body', paraId: 'p', start, displayFrom: start + 1, displayTo: start + 4 })), carried: 0 }
+    : request.kind === 'searchText' ? { matches: starts.map(start => ({ story: 'body', paraId: 'p', start, text: 'cat', displayFrom: start + 1, displayTo: start + 4 })), carried: 0 }
     : request.kind === 'findMatches' ? [{ yrsRange: native, text: 'cat', startOffset: 7, endOffset: 10 }]
     : request.kind === 'findText' ? { ok: true, version: 'native-token', matches: [{ text: 'cat', range: accepted }], truncated: false }
     : request.kind === 'rangeHighlights' ? { version: 'native-token', frameEpoch: 1, layoutRevision: 1,
-      rects: starts.map((_, pageIndex) => [{ pageId: String(pageIndex + 1), pageIndex, x: 4, y: 5, width: 30, height: 12 }]), unbuiltPages: [] } : []);
+      rects: starts.map((_, pageIndex) => [{ pageId: String(pageIndex + 1), pageIndex, x: 4, y: 5, width: 30, height: 12 }]), unbuiltPages: [] }
+    : request.kind === 'stickyAnchors' && anchors ? (request as unknown as { locs: { story: string; offset: number }[]; words?: (string | null)[] })
+      .locs.map(({ story, offset }, index, { length }) => index === length - 1 && units !== 'cat' ? null : { story, encoded: new Uint8Array([offset]) }) : []);
+  let anchors = false, units = 'cat';
   const submit = mock(async () => ({ ok: true, status: 'executed' }));
   const controller = { read, readAt: read, submit, environment: () => ({ mode: 'editing', readOnly: false }),
     getSnapshot: () => ({ status: 'ready', view: { identity: { session: 's', epoch: 1 }, version, geometry } }),
     subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
-    ref: { readParagraphs: (request: unknown) => read({ kind: 'readParagraphs', request } as never), getCurrentPage: () => 1, flushPendingInput: async () => {} },
+    ref: { readParagraphs: (request: unknown) => read({ kind: 'readParagraphs', request } as never), getCurrentPage: () => pageInView, flushPendingInput: async () => {} },
   };
   const reveal = mock(() => {});
   const search = createWorkerSearch(controller as never, reveal);
-  return { search, read, submit, reveal, native, accepted, change(notify = true) { version++; if (notify) listeners.forEach((listener) => listener()); } };
+  return { search, read, submit, reveal, native, accepted, holdPlaces(line = 'cat') { anchors = true; units = line; },
+    /** The pages laid out anew and drawn, so that the words are found by where they are drawn. */
+    relayout() { geometry = { ...geometry, pages: geometry.pages.map((page) => ({ ...page, displayPage: undefined as never })) }; listeners.forEach((listener) => listener()); }, change(notify = true) { version++; if (notify) listeners.forEach((listener) => listener()); } };
 }
 
 test('host search reads worker matches, highlights without selecting, navigates and clears', async () => {
@@ -59,6 +64,54 @@ test('closing find selects the current worker match before clearing search', asy
   } } });
   expect(search.getSnapshot()).toMatchObject({ isOpen: false, result: null, highlights: [] });
   expect(search.host.getSearchState()).toBeNull();
+  search.dispose();
+});
+
+test('closing find sends the anchor of the match that is shown, also when the page in view is known only later', async () => {
+  const { search, submit, read, holdPlaces, relayout } = fixture([7, 4], 2);
+  holdPlaces();
+  const answer = read.getMockImplementation()!;
+  let drawn = false;
+  read.mockImplementation(async request => request.kind === 'rangeHighlights' && !drawn ? null as never : answer(request));
+  search.open(false);
+  await search.find('cat', { matchCase: false, matchWholeWord: false });
+  expect(search.host.getSearchState()?.current).toBe(0);
+  drawn = true;
+  relayout();
+  for (let turn = 0; turn < 40; turn++) await Promise.resolve();
+  expect(search.host.getSearchState()?.current).toBe(1);
+  search.close('cat', { matchCase: false, matchWholeWord: false });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'select', payload: { selection: {
+    anchor: { story: 'body', paraId: 'p', offset: 4, sticky: new Uint8Array([4]) }, focus: { story: 'body', paraId: 'p', offset: 7 },
+  }, found: { text: 'cat', version: 'native-token' } } });
+  search.dispose();
+});
+
+test('Find next asks the worker for the place of the words, letter by letter, and for the marks, and for nothing else', async () => {
+  const { search, read, holdPlaces } = fixture([7, 4]);
+  holdPlaces();
+  search.open(false);
+  await search.find('cat', { matchCase: false, matchWholeWord: false });
+  read.mockClear();
+  search.host.searchNext();
+  for (let turn = 0; turn < 40; turn++) await Promise.resolve();
+  expect(read.mock.calls.map(([request]) => request.kind).sort()).toEqual(['rangeHighlights', 'stickyAnchors']);
+  const at = { story: 'body', paraId: 'p', offset: 4 };
+  expect(read.mock.calls.find(([request]) => request.kind === 'stickyAnchors')![0]).toMatchObject({ locs: [at, at], words: [null, 'cat'] });
+  search.dispose();
+});
+
+test.each([['a page number in a link', 'ca\uFFFC'], ['a page number of more digits', 'c\uFFFC'], ['a letter somebody deleted', 'ct'], ['nothing that is known', undefined]])('closing find sends the numbers alone where the line holds %s', async (_name, line) => {
+  const { search, submit, read, holdPlaces } = fixture([4]);
+  holdPlaces(line);
+  const answer = read.getMockImplementation()!;
+  if (line === undefined) read.mockImplementation(async request => { if (request.kind === 'stickyAnchors') throw new Error('Out of the line'); return answer(request); });
+  search.open(false);
+  await search.find('cat', { matchCase: false, matchWholeWord: false });
+  search.close('cat', { matchCase: false, matchWholeWord: false });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'select', payload: { selection: {
+    anchor: { story: 'body', paraId: 'p', offset: 4 }, focus: { story: 'body', paraId: 'p', offset: 7 },
+  } } });
   search.dispose();
 });
 

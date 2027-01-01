@@ -85,6 +85,10 @@ export interface XlsxCommandArgs {
   /** `null` opens the active sheet's name for editing. */
   renameSheet: { name: string } | null;
   moveSheet: { direction: 'left' | 'right' };
+  /** Opens the file picker; the picked image goes onto the active cell. */
+  insertImage: null;
+  /** Takes the selected image off the sheet. */
+  removeImage: null;
 }
 
 /** @experimental */
@@ -168,6 +172,8 @@ export interface XlsxCommandValues {
   deleteSheet: null;
   renameSheet: null;
   moveSheet: null;
+  insertImage: null;
+  removeImage: null;
 }
 
 /**
@@ -180,6 +186,7 @@ export type XlsxCommandDisabledCode =
   | 'no-document'
   | 'read-only'
   | 'cell-selection-required'
+  | 'image-selection-required'
   | 'unsupported-selection'
   | 'multiple-cells-required'
   | 'multiple-columns-required'

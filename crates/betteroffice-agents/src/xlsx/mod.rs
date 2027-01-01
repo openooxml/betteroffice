@@ -5,12 +5,16 @@ use betteroffice_xlsx::{CellRange, CellRef, SheetId, Workbook};
 use serde_json::json;
 
 use crate::checkpoint::Checkpoints;
+use crate::handles::Handles;
 use crate::{DocumentToolError, Result};
 
 mod anchor;
+mod attribution;
 #[cfg(feature = "raster")]
 mod check;
 mod checkpoint;
+mod comments;
+mod compare;
 mod dry_run;
 #[cfg(feature = "raster")]
 mod labels;
@@ -23,6 +27,8 @@ mod render_change;
 
 pub use anchor::Anchor;
 pub use checkpoint::{Changes, SheetChange};
+pub use comments::CommentPlace;
+pub use compare::Comparison;
 pub use dry_run::*;
 #[cfg(feature = "raster")]
 pub use labels::*;
@@ -33,20 +39,37 @@ pub use render_around::{Margin, RenderAround, RenderedArea};
 
 pub struct XlsxAgentWorkbook {
     catalog: Mutex<SheetCatalog>,
+    cells: Handles<proposals::HeldCell>,
     checkpoints: Checkpoints<checkpoint::State>,
+    comments: Mutex<Option<comments::Held>>,
+    listed: Mutex<proposals::Listed>,
+    /// How many IDs of comments were given.
+    made: u64,
+    notes: Vec<attribution::Note>,
     proposals: proposals::Store,
+    /// Names the opened file, and a workbook that was attached by its version, for those IDs.
+    source: String,
     workbook: Workbook,
 }
 
 pub fn open_xlsx(bytes: &[u8]) -> Result<XlsxAgentWorkbook> {
-    Ok(attach_xlsx(Workbook::open(bytes)?))
+    // Libraries write formulas without their results, and a reader has to get those too.
+    let mut book = attach_xlsx(Workbook::open_recalculated(bytes, proposals::clock())?);
+    book.source = attribution::identifier(&[bytes]);
+    Ok(book)
 }
 
 pub fn attach_xlsx(workbook: Workbook) -> XlsxAgentWorkbook {
     XlsxAgentWorkbook {
         catalog: Mutex::new(SheetCatalog::new(&workbook)),
+        cells: Handles::of_one_document("cell"),
         checkpoints: Default::default(),
+        comments: Default::default(),
+        listed: Default::default(),
+        made: 0,
+        notes: Vec::new(),
         proposals: Default::default(),
+        source: workbook.version().to_string(),
         workbook,
     }
 }
@@ -161,6 +184,8 @@ impl XlsxAgentWorkbook {
     }
 
     pub fn workbook_mut(&mut self) -> &mut Workbook {
+        self.listed = Default::default();
+        self.comments = Default::default();
         &mut self.workbook
     }
 

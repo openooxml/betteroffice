@@ -60,26 +60,35 @@ const TABLE_ACTIONS: readonly DocxTableAction[] = [
   { type: 'cellTextDirection', direction: 'btLr' },
   { type: 'toggleNoWrap' },
   { type: 'rowHeight', height: 400, rule: 'exact' },
+  { type: 'rowCantSplit', cantSplit: true },
+  { type: 'distributeRows' },
+  { type: 'columnWidth', width: 1500 },
   { type: 'toggleHeaderRow' },
   { type: 'distributeColumns' },
   { type: 'autoFitContents' },
+  { type: 'sortTable', keys: [{ column: 0, direction: 'ascending' }], header: true, rows: 'all' },
+  { type: 'openTableSort' },
 ];
 
 const UNSUPPORTED_TABLE_ACTIONS = new Set([
   'cellVerticalAlign',
   'cellMargins',
-  'cellTextDirection',
   'toggleNoWrap',
   'rowHeight',
-  'toggleHeaderRow',
+  'rowCantSplit',
+  'distributeRows',
+  'columnWidth',
   'distributeColumns',
   'autoFitContents',
+  'sortTable',
+  'openTableSort',
 ]);
 
 const SUGGESTING_TABLE_ACTIONS = new Set([
   'addRowAbove',
   'addRowBelow',
   'deleteRow',
+  'deleteTable',
   'selectTable',
   'selectRow',
   'selectColumn',
@@ -148,10 +157,46 @@ describe('command gate', () => {
       'imageWrap',
       'imageTransform',
       'imageProperties',
+      'setShape',
       'pageSetup',
       'watermark',
     ] as const) {
       expect([id, codeOf(id, env)]).toEqual([id, 'suggesting-unsupported']);
+    }
+  });
+
+  test('a shape changes by selection or id, and never as a suggestion', () => {
+    const gate = (args: unknown, overrides: Partial<DocxCommandEnvironment> = {}) =>
+      evaluateDocxCommand('setShape', args as never, testEnvironment(overrides)).disabledReason?.code ?? null;
+    expect(gate({ width: 1 }, { bodyStory: false })).toBeNull();
+    expect(gate({ width: 1 }, { selection: null })).toBe('selection-required');
+    for (const id of ['4', '']) expect(gate({ id, width: 1 }, { selection: null })).toBeNull();
+    expect(gate({ id: '4', width: 1 }, { mode: 'suggesting' })).toBe('suggesting-unsupported');
+    expect(gate({ id: '4', width: 1 }, { readOnly: true })).toBe('read-only');
+    for (const invalid of [null, { id: null }, { id: 4 }]) expect(gate(invalid)).toBe('invalid-arguments');
+  });
+
+  test('a shape goes wherever text does and needs a preset and a size', () => {
+    const gate = (args: unknown, overrides: Partial<DocxCommandEnvironment> = {}) =>
+      evaluateDocxCommand('insertShape', args as never, testEnvironment(overrides)).disabledReason?.code ?? null;
+    const args = { preset: 'rect', width: 1, height: 1 };
+    expect(gate(args, { bodyStory: false })).toBeNull();
+    expect(gate(args, { mode: 'suggesting' })).toBeNull();
+    expect(gate(args, { selection: null })).toBe('selection-required');
+    expect(gate(args, { readOnly: true })).toBe('read-only');
+    for (const invalid of [null, {}, { ...args, preset: '' }, { ...args, width: '1' }, { preset: 'rect', width: 1 }]) {
+      expect(gate(invalid)).toBe('invalid-arguments');
+    }
+  });
+
+  test('footnotes are added in the body and removed anywhere the editor can', () => {
+    for (const id of ['insertFootnote', 'deleteFootnote'] as const) {
+      const gate = (overrides: Partial<DocxCommandEnvironment> = {}) => codeOf(id, testEnvironment(overrides));
+      expect(gate()).toBeNull();
+      expect(gate({ bodyStory: false })).toBe(id === 'insertFootnote' ? 'unsupported-story' : null);
+      expect(gate({ footnotes: undefined })).toBe('unsupported-command');
+      expect(gate({ mode: 'suggesting' })).toBe('suggesting-unsupported');
+      expect(gate({ readOnly: true })).toBe('read-only');
     }
   });
 
@@ -189,6 +234,9 @@ describe('command gate', () => {
     const base = testEnvironment({ table });
     expect(codeOf('tableAction', base, 'selectTable')).toBeNull();
     expect(codeOf('tableAction', base, 'deleteRow')).toBeNull();
+    const fitting = testEnvironment({ table, tableActions: new Set(['autoFitContents']) });
+    expect(codeOf('tableAction', fitting, { type: 'autoFitContents' })).toBeNull();
+    expect(codeOf('tableAction', { ...fitting, mode: 'suggesting' }, { type: 'autoFitContents' })).toBe('suggesting-unsupported');
     const limited = testEnvironment({ table, tableActions: new Set(['selectTable', 'selectRow', 'selectColumn']) });
     expect(codeOf('tableAction', limited)).toBeNull();
     expect(codeOf('tableAction', limited, 'selectTable')).toBeNull();

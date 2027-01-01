@@ -1,5 +1,10 @@
+import { ConnectionEnded } from '../../../shared/ConnectionEnded';
 import { MAX_PICTURE_BYTES, PICTURE_FILE_ACCEPT, pictureFileType } from '../../../shared/clipboard-picture';
+import { isEngineTrap } from '../../../shared/office-session/trap';
 import { usePluginGestures } from '../../../shared/plugin-host/usePluginGestures';
+import { caretColumnOffset } from '../../../shared/caretColumnOffset';
+import { lineBreakOffsets, offsetPastLine } from '../../../shared/pptxLineBreaks';
+import { caretAfterLetter, letterPosition, letterSpans, mixedLetters, staysAtLetter } from '../../../shared/pptxLineLetters';
 import type { ResolvedFontProps } from './bundledFonts';
 import { ProposalSlideStrip } from './components/ProposalSlideStrip';
 import { installBrowserFonts, useFontWarning, useStableFonts as useStableFontFaces } from './fontFaces';
@@ -14,6 +19,7 @@ import type {
 } from '@betteroffice/pptx';
 import { presentationMetadata, presentationReplaceText, presentationStoryFormatting, type PptxWorkerEditorRecovery } from '@betteroffice/pptx/worker';
 import { guardedSaves } from './guardedSaves';
+import type { TranslationKey } from '@betteroffice/pptx-i18n';
 import { useTranslation } from './i18n';
 import { defaultInsertLayoutPath, isEmptyEditablePlaceholder } from './slideLayouts';
 import { PlaceholderGuides } from './components/PlaceholderGuides';
@@ -111,7 +117,7 @@ import {
   verticalCaretMove,
   wordBoundary,
 } from './textSelection';
-import type { CaretLine, TextSelectionGranularity } from './textSelection';
+import type { TextSelectionGranularity } from './textSelection';
 import { createWorkerEditorApi, type PptxWorkerEditorApi } from './worker/createWorkerEditorApi';
 import type { EditablePresentation } from './worker/useEditableSessionPresentation';
 import { pptxCaretColors } from './worker/caretColor';
@@ -384,11 +390,13 @@ export function PptxEditorContent({
   plugins,
   pluginGrants,
   onPluginError,
+  asyncHost,
   backend,
   onWorkerReady,
 }: ResolvedFontProps<Omit<PptxInThreadEditorProps, 'experimentalWorkerOpen' | 'collaboration'>> & PptxAsyncPresentationProps & {
   collaboration?: PptxContentCollaborationOptions;
   collaborationIdentity?: object;
+  asyncHost?: { close(): void };
   backend?: (changed: () => void) => EditablePresentation;
   onWorkerReady?: (api: PptxWorkerEditorApi) => void;
 }) {
@@ -643,11 +651,14 @@ export function PptxEditorContent({
   const reviewingRef = useRef(canvasReview.reviewing);
   reviewingRef.current = canvasReview.reviewing;
 
-  const reportError = useCallback((value: unknown) => {
+  const reportError = useCallback((value: unknown, shown?: string | null) => {
     const next = value instanceof Error ? value : new Error(String(value));
-    setError(next.message);
-    if (next !== workerRef.current?.owner.failure) onErrorRef.current?.(next);
-  }, []);
+    if (shown !== null) setError(shown ?? next.message);
+    if (next === workerRef.current?.owner.failure) return;
+    if (asyncHost && modelRef.current && handleRef.current && !isEngineTrap(value)) {
+      onErrorRef.current?.(next, { recoverable: true });
+    } else onErrorRef.current?.(next);
+  }, [asyncHost]);
 
   useEffect(() => {
     if (!proposalsOpen || ProposalsPanel) return;
@@ -988,6 +999,7 @@ export function PptxEditorContent({
     reviewing: canvasReview.reviewing,
     selection: pluginSelection,
     textSelection: selection,
+    caretAtLetter: selection !== null && caretsAtLetter.has(selection),
     pointAt: (frame, clientX, clientY) =>
       (backend ? workerRef.current?.frame(workerRef.current.active)?.displayList === frame :
         modelRef.current?.frame === frame) ? hostPointRef.current(clientX, clientY) : null,
@@ -1181,24 +1193,27 @@ export function PptxEditorContent({
     return () => {
       disposed = true;
       if (pendingReadyRef.current?.handle === handle) pendingReadyRef.current = null;
-      unsubscribeUpdates();
-      if (worker) {
-        const retired = worker;
-        if (retired.owner.state.sequence > 0) setPreviousPresentation({
-          save: () => retired.owner.recoverySave(), name: `previous-${fileName ?? 'presentation.pptx'}`,
-        });
-        worker.dispose();
+      try { asyncHost?.close(); } finally {
+        unsubscribeUpdates();
+        if (worker) {
+          const retired = worker;
+          if (retired.owner.state.sequence > 0) setPreviousPresentation({
+            save: () => retired.owner.recoverySave(), name: `previous-${fileName ?? 'presentation.pptx'}`,
+          });
+          worker.dispose();
+        }
+        else if (publishedReplicaRef.current?.handle !== handle) handle?.dispose();
+        if (workerRef.current === worker) workerRef.current = null;
+        if (handleRef.current === handle) handleRef.current = null;
+        imageCacheRef.current.clear();
+        removeBrowserFonts(browserFaces);
       }
-      else if (publishedReplicaRef.current?.handle !== handle) handle?.dispose();
-      if (workerRef.current === worker) workerRef.current = null;
-      if (handleRef.current === handle) handleRef.current = null;
-      imageCacheRef.current.clear();
-      removeBrowserFonts(browserFaces);
     };
   }, [
     backend,
     afterInput,
     applyBatch,
+    asyncHost,
     beginPluginLoad,
     collaborationClientId,
     collaborationIdentity,
@@ -1812,7 +1827,7 @@ export function PptxEditorContent({
       ) {
         const story = handle.story(hit.storyId);
         const granularity = clickCount >= 3 ? 'paragraph' : 'word';
-        const range = textRangeAt(storyText(story), hit.position, granularity);
+        const range = textRangeAt(storyText(story), hitLocation?.letter ?? hit.position, granularity);
         setSelection({
           shapeId: hit.shapeId,
           storyId: hit.storyId,
@@ -1848,13 +1863,13 @@ export function PptxEditorContent({
       ) {
         handle.story(hit.storyId);
         const anchor = event.shiftKey ? selection.anchor : hit.position;
-        setSelection({
+        setSelection(atLetter({
           shapeId: hit.shapeId,
           storyId: hit.storyId,
           anchor,
           focus: hit.position,
           focusLine: hitLocation?.lineIndex,
-        });
+        }, hitLocation?.behind));
         setShapeSelection(null);
         setDragPreview(null);
         pointerGestureRef.current = {
@@ -1990,16 +2005,16 @@ export function PptxEditorContent({
                 { start: gesture.anchor, end: gesture.focus },
                 textRangeAt(
                   storyText(handle.story(gesture.storyId)),
-                  focus.position,
+                  focus.letter ?? focus.position,
                   gesture.granularity
                 )
               );
-        setSelection({
+        setSelection(atLetter({
           shapeId: gesture.shapeId,
           storyId: gesture.storyId,
           ...range,
           focusLine: focus.lineIndex,
-        });
+        }, focus.behind));
       }
     } else if (gesture.kind === 'shape') {
       gesture.last = point;
@@ -2154,9 +2169,9 @@ export function PptxEditorContent({
     recentClickRef.current = null;
   };
 
-  const commit = (nextSelection: PptxTextSelection | null): PptxTextSelection | null => {
+  const commit = (nextSelection: PptxTextSelection | null, behind = false): PptxTextSelection | null => {
     if (readOnlyRef.current) return selectionRef.current;
-    const committed = nextSelection ? { ...nextSelection, focusLine: undefined } : null;
+    const committed = nextSelection ? atLetter({ ...nextSelection, focusLine: undefined }, behind) : null;
     setSelection(committed);
     setShapeSelection(null);
     recentClickRef.current = null;
@@ -2275,7 +2290,7 @@ export function PptxEditorContent({
     if (!handle || !selectableRef.current || reviewingRef.current) return unhandled;
     const start = Math.min(selection.anchor, selection.focus);
     const end = Math.max(selection.anchor, selection.focus);
-    const edited = (next: PptxTextSelection | null) => ({ handled: true, selection: commit(next) });
+    const edited = (next: PptxTextSelection | null, behind = false) => ({ handled: true, selection: commit(next, behind) });
     const owner = workerRef.current?.owner;
     const version = owner?.state.version;
     try {
@@ -2288,7 +2303,7 @@ export function PptxEditorContent({
           focus: moved.position,
           focusLine: moved.lineIndex,
         };
-        setSelection(next);
+        setSelection(atLetter(next, moved.behind));
         return { handled: true, selection: next };
       }
       if (readOnlyRef.current) return unhandled;
@@ -2319,6 +2334,7 @@ export function PptxEditorContent({
       }
       if (input.key === 'Enter' || isCharacter(input)) {
         const text = input.key === 'Enter' ? '\n' : input.key;
+        const beside = caretLineText(modelRef.current?.frame, selection, start);
         const style = insertionStyle(textStyleRef.current);
         const chosen = colorCaret.current;
         const colorChosen = chosen !== null && chosen === selectionRef.current &&
@@ -2331,7 +2347,7 @@ export function PptxEditorContent({
           else handle.insertText(selection.storyId, start, text, style);
         }
         const next = start + text.length;
-        return edited({ ...selection, anchor: next, focus: next });
+        return edited({ ...selection, anchor: next, focus: next }, staysAtLetter(text, beside));
       }
       return unhandled;
     } catch (value) {
@@ -2384,7 +2400,7 @@ export function PptxEditorContent({
   const caretDestination = (
     input: KeyInput,
     selection: PptxTextSelection
-  ): { position: number; lineIndex?: number } | null => {
+  ): { position: number; lineIndex?: number; behind?: boolean } | null => {
     const handle = handleRef.current;
     if (!handle) return null;
     const story = handle.story(selection.storyId);
@@ -2402,10 +2418,14 @@ export function PptxEditorContent({
       const goal =
         caretGoalRef.current && sameCaretGoalKey(caretGoalRef.current, goalKey)
           ? caretGoalRef.current.goalX
-          : caretGoalX(lines, current);
+          : drawnCaretGoalX(lines, selection) ?? caretGoalX(lines, current);
       const direction = input.key === 'ArrowUp' ? 'up' : 'down';
       const moved = verticalCaretMove(lines, current, direction, goal);
-      const destination = { ...moved, position: clamp(moved.position) };
+      const line = moved.lineIndex === caretLineIndex(lines, current) ? undefined : lines[moved.lineIndex];
+      const on = line && goal !== undefined
+        ? letterPosition(mixedLetters(line) ?? [], goal + caretColumnOffset(lines, moved.lineIndex)) : null;
+      const destination = { lineIndex: moved.lineIndex, position: clamp((on ?? moved).position),
+        behind: on ? on.behind : !line && caretsAtLetter.has(selection) };
       caretGoalRef.current =
         goal === undefined
           ? null
@@ -2561,6 +2581,8 @@ export function PptxEditorContent({
    * then serializes after everything accepted by then.
    */
   const save = (): Promise<PptxSaveOutcome> => {
+    const failed = t('editor.failedToSave' as string as TranslationKey);
+    const saved = () => { setError((shown) => shown === failed ? null : shown); };
     if (backend) {
       const worker = workerRef.current;
       if (!worker) return Promise.resolve('replaced');
@@ -2570,9 +2592,14 @@ export function PptxEditorContent({
         const bytes = await worker.owner.saveAsync();
         worker.require();
         if (onSave) onSave(bytes);
+        saved();
         if (downloadOnSave ?? !onSave) downloadBytes(bytes, fileName ?? 'presentation.pptx', PPTX_MIME);
         return 'saved' as const;
-      })().catch((value) => { reportError(value); return 'failed' as const; });
+      })().catch((value) => {
+        const replaced = workerRef.current !== worker;
+        reportError(value, replaced ? null : worker.owner.failure ? undefined : failed);
+        return replaced ? 'replaced' as const : 'failed' as const;
+      });
     }
     if (pendingSaveRef.current) return pendingSaveRef.current;
     const handle = handleRef.current;
@@ -2588,6 +2615,7 @@ export function PptxEditorContent({
           if (pointerGestureRef.current || resizeRef.current) return 'gesture';
           const bytes = handle.save();
           if (onSave) onSave(bytes);
+          saved();
           if (downloadOnSave ?? !onSave) downloadBytes(bytes, fileName ?? 'presentation.pptx', PPTX_MIME);
           return 'saved';
         });
@@ -2595,7 +2623,7 @@ export function PptxEditorContent({
       .catch((value: unknown): PptxSaveOutcome => {
         if (value instanceof PptxInputFailure) return 'input-failed';
         if (value instanceof PptxInputStale || !current()) return 'replaced';
-        reportError(value);
+        reportError(value, isEngineTrap(value) ? undefined : failed);
         return 'failed';
       })
       .finally(() => {
@@ -2950,6 +2978,8 @@ export function PptxEditorContent({
   const editor = (
     <div dir="ltr" ref={rootRef} className={className} style={{ ...styles.root, ...style }}>
       {toolbarRegion}
+      {collaborationIdentity && collaborationPresence && <ConnectionEnded provider={collaborationPresence}
+        readOnly={readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
       <input
         ref={pictureInputRef}
         type="file"
@@ -3262,6 +3292,7 @@ export function PptxEditorContent({
         <PresentationOverlay
           handle={handleRef.current}
           slideCount={slideCount}
+          hidden={model?.snapshot.slides.map((slide) => slide.hidden === true)}
           startIndex={currentSlide}
           resolveImage={resolveSlideImage}
           counterLabel={(current, total) => t('presentation.slideCounter', { current, total })}
@@ -3583,7 +3614,7 @@ function resolveImages(
 function caretLinesFor(
   frame: SlideDisplayList | null | undefined,
   selection: PptxTextSelection
-): CaretLine[] {
+): TextBoxPrimitive['lines'] {
   const textBox = frame?.primitives.find(
     (primitive): primitive is TextBoxPrimitive =>
       primitive.kind === 'textBox' &&
@@ -3615,13 +3646,17 @@ export function paintSelection(
   ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
   if (start !== end) {
     ctx.fillStyle = 'rgba(59, 130, 246, 0.26)';
-    for (const line of textBox.lines) {
+    const breaks = lineBreakOffsets(textBox.paragraphs);
+    for (const [index, line] of textBox.lines.entries()) {
       const lineStart = Math.max(start, line.start);
-      const lineEnd = Math.min(end, line.end);
+      const lineEnd = Math.min(end, offsetPastLine(line, textBox.lines[index + 1], breaks));
       if (lineStart >= lineEnd) continue;
+      const letters = mixedLetters(line);
       const x1 = caretX(line, lineStart);
       const x2 = caretX(line, lineEnd);
-      ctx.fillRect(Math.min(x1, x2), line.y, Math.max(1, Math.abs(x2 - x1)), line.height);
+      for (const { left, right } of letters ? letterSpans(letters, start, end) : [{ left: Math.min(x1, x2), right: Math.max(x1, x2) }]) {
+        ctx.fillRect(left, line.y, Math.max(1, right - left), line.height);
+      }
     }
   } else if (caretVisible) {
     const line = textBox.lines[
@@ -3631,12 +3666,36 @@ export function paintSelection(
       })
     ];
     if (line) {
-      const x = caretX(line, start);
+      const x = drawnCaretX(line, selection) ?? caretX(line, start);
       ctx.fillStyle = pptxCaretColors(frame, line, start, { x, y: line.y, width: 1.5, height: line.height }).caret;
       ctx.fillRect(x, line.y, 1.5, line.height);
     }
   }
   ctx.restore();
+}
+
+/** Carets that are drawn behind the letter before them, where the writing direction changes. */
+const caretsAtLetter = new WeakSet<PptxTextSelection>();
+
+function atLetter(selection: PptxTextSelection, behind: boolean | undefined): PptxTextSelection {
+  if (behind) caretsAtLetter.add(selection);
+  return selection;
+}
+
+function drawnCaretX(line: TextBoxPrimitive['lines'][number], selection: PptxTextSelection): number | null {
+  return caretAfterLetter(mixedLetters(line), selection.focus, caretsAtLetter.has(selection) ? 'upstream' : 'downstream');
+}
+
+function drawnCaretGoalX(lines: TextBoxPrimitive['lines'], selection: PptxTextSelection): number | undefined {
+  const index = caretLineIndex(lines, { position: selection.focus, lineIndex: selection.focusLine });
+  const x = lines[index] && drawnCaretX(lines[index], selection);
+  return x === null || x === undefined ? undefined : x - caretColumnOffset(lines, index);
+}
+
+/** The text of the line the caret is in, as it is laid out. */
+function caretLineText(frame: SlideDisplayList | null | undefined, selection: PptxTextSelection, position: number): string {
+  const lines = caretLinesFor(frame, selection);
+  return lines[caretLineIndex(lines, { position, lineIndex: selection.focusLine })]?.runs.map(({ text }) => text).join('') ?? '';
 }
 
 function caretX(line: TextBoxPrimitive['lines'][number], position: number): number {

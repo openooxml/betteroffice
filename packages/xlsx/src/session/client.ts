@@ -1,7 +1,8 @@
 import { getFontCdnConfiguration } from '../../../../shared/office-session/fontCdn';
+import { markEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import type { CollaborationPipeChannel } from '../../../../shared/collaboration-pipe/main';
 import type { XlsxPngOptions, XlsxPngTarget } from '../wasm/pngTarget';
-import { pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
+import { REPLICA_RETIRED, pipeOpBuffers, type PipeCommandPayload, type PipeOutputBatch } from '../../../../shared/collaboration-pipe/protocol';
 import { isHostMessage } from '../../../../shared/office-session/protocol';
 import type { AwarenessCursor, AwarenessPeer } from '../collaboration/types';
 import {
@@ -14,6 +15,7 @@ import { PngExportError } from '../../../../shared/office-session/pngExportError
 import { warnSaveWarnings, type SaveResult } from '../../../../shared/office-session/saveWarnings';
 import { wasmAssetUrl } from '../wasm/asset';
 import { engineKind } from '../wasm/engine';
+import type { FormulaLanguageOptions } from '../wasm/formulaLanguage';
 import {
   createWorkbookSnapshotBuilder, initWasm, openWorkbookPeer,
   type OpenWorkbookOptions, type Viewport, type WorkbookCalculationContext, type WorkbookHandle,
@@ -26,6 +28,7 @@ import {
   type WorkbookFrame,
   type WorkbookFrameOptions,
   type WorkbookInitialPaint,
+  type WorkbookPngReply,
   type WorkbookSessionEvents,
   type WorkbookSessionMethods,
   type WorkbookSessionOpenOptions,
@@ -35,6 +38,7 @@ import {
 } from './methods';
 import {
   WORKBOOK_INTERNAL_SESSION_METHODS,
+  stampPictureOp,
   workbookSessionInternals,
   type WorkbookInternalSessionMethods,
   type WorkbookReplayEnvelope,
@@ -50,7 +54,7 @@ import { createWorkbookEditSession, type WorkbookEditSession } from './editSessi
 import { runAfterEditsUntilPosted } from './postedReads';
 import { type AsyncReplicaAdapter } from '../collaboration/asyncReplica';
 import { sampleCalculationContext } from './calculationClock';
-import { createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
+import { copyPicturePayload, createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
 import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import { workbookCollaborationClientLoader } from './collaborationLoader';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
@@ -146,8 +150,13 @@ function decodeWorkbookFrame(frame: WorkbookWireFrame): WorkbookFrame {
   };
 }
 
-async function pngBytes(render: Promise<ArrayBuffer>): Promise<Uint8Array> {
-  try { return new Uint8Array(await render); }
+async function pngBytes(render: Promise<WorkbookPngReply>, onDiagnostic: XlsxPngOptions['onDiagnostic']): Promise<Uint8Array> {
+  try {
+    const reply = await render;
+    if (!('png' in reply)) return new Uint8Array(reply);
+    onDiagnostic?.(reply.diagnostic);
+    return new Uint8Array(reply.png);
+  }
   catch (error) {
     if (error instanceof Error && error.name === 'WorkbookPngUnavailableError') throw new WorkbookPngUnavailableError();
     if (error instanceof Error && error.name === 'PngExportError' && 'code' in error &&
@@ -160,7 +169,7 @@ async function pngBytes(render: Promise<ArrayBuffer>): Promise<Uint8Array> {
 
 function prepareOpen(bytes: Uint8Array | ArrayBuffer, options: OpenWorkbookSessionOptions): {
   document: ArrayBuffer;
-  input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean };
+  input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } & FormulaLanguageOptions;
   transfer: Transferable[];
 } {
   const document = copyBytes(bytes).buffer;
@@ -169,12 +178,14 @@ function prepareOpen(bytes: Uint8Array | ArrayBuffer, options: OpenWorkbookSessi
     ? sampleCalculationContext()
     : undefined);
   const fontCdn = getFontCdnConfiguration();
-  const input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } = {
+  const { formulaLocale }: FormulaLanguageOptions = options;
+  const input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } & FormulaLanguageOptions = {
     ...(fontCdn ? { fontCdn } : {}),
     collaborative: options.collaborative,
     clientId: options.clientId,
     calculation: calculation ? { ...calculation } : undefined,
     recalculate: options.recalculate,
+    ...formulaLocale && { formulaLocale },
     retainPeerHydration: options.retainPeerHydration,
     initialViewport: options.initialViewport ? { ...options.initialViewport } : undefined,
     includeEditState: options.includeEditState,
@@ -431,6 +442,9 @@ export async function createWorkbookSession(
         'Workbook worker did not retain peer calculation state');
     }
   } catch (error) {
+    // Silence while opening, before the worker has shared its engine: the download stalled.
+    if (error instanceof SessionFailure && error.code === 'silence' && engineKind !== 'native' && !options.worker && !peerSource &&
+      !input.wasm && !wasmModules.has(wasmAssetUrl(input.png !== false).href)) markEngineLoadError(error);
     await client.dispose();
     throw error;
   } finally { signal?.removeEventListener('abort', abort); }
@@ -459,7 +473,9 @@ export async function createWorkbookSession(
       const call = client.call[method] as (...args: unknown[]) => Promise<unknown>;
       try {
         if (method === 'renderPng') {
-          args = structuredClone([args[0], args[1] ?? {}]);
+          const { onDiagnostic, ...options } = (args[1] ?? {}) as XlsxPngOptions;
+          args = [...structuredClone([args[0], options])];
+          if (onDiagnostic) args[1] = { ...args[1] as XlsxPngOptions, onDiagnostic };
         } else if (method === 'exportStructured' || method === 'exportMarkdown' || method === 'printDisplayList') {
           args = structuredClone(args);
         }
@@ -469,7 +485,7 @@ export async function createWorkbookSession(
     } });
   }
   const {
-    version, listDefinedNames, readConditionalFormats, readSheetLayout, readCells, findText, validateEdits, applyEdits, frame,
+    version, listDefinedNames, readConditionalFormats, readDataValidations, readSheetLayout, readCells, findText, validateEdits, applyEdits, frame,
     sheetView, cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, saveWithWarnings,
     renderPng, renderPngFonts, exportStructured, exportMarkdown, printDisplayList,
     collaborationStateVector, collaborationStateAsUpdate,
@@ -509,7 +525,7 @@ export async function createWorkbookSession(
   }
   const edits: WorkbookEditSession = createWorkbookEditSession({ identity: commandIdentity,
     onAdmit: recovery ? (input) => recovery.admit(input) : undefined,
-    normalizePayload: recovery ? (payload) => recovery.normalizePayload(payload) : undefined,
+    normalizePayload: recovery?.normalizePayload,
     connection: {
       initial: { session: commandIdentity.session, incarnation: 1, epoch: basis.epoch,
         throughSeq: 0, version: 0, engineVersion: basis.version, outcomes: [],
@@ -519,13 +535,19 @@ export async function createWorkbookSession(
           payload: initialPaint.frame } } : {}) },
       client: {
         call: { edit: async (input) => {
-          const compatibility = input.payload.compatibility;
+          const { compatibility, payload } = input.payload;
+          const picture = input.kind === 'addPicture' ? copyPicturePayload(payload) : undefined;
           if (!compatibility || compatibility.kind === 'applyUpdate' || compatibility.kind === 'collabPipe') {
-            const payload = input.payload.payload;
+            if (picture) {
+              const edit = { ...input, payload: { ...input.payload, payload: picture.payload } };
+              return decodeAck(await client.callWithTransfer('edit', [edit], [picture.buffer]));
+            }
             const transfer = input.kind === 'collabPipe' && 'ops' in payload ? pipeOpBuffers(payload.ops) : [];
             return decodeAck(await client.callWithTransfer('edit', [input], transfer));
           }
-          const reply = await client.call.command(compatibility);
+          const reply = picture ? await client.callWithTransfer('command',
+            [{ ...compatibility, payload: picture.payload } as WorkbookCommand], [picture.buffer])
+            : await client.call.command(compatibility);
           if (!reply.shared) throw new Error('Workbook command omitted shared acknowledgement');
           return decodeAck(reply.shared);
         },
@@ -597,7 +619,7 @@ export async function createWorkbookSession(
     },
     call: {
       decodeFontFace: (bytes, options) => calls.decodeFontFace(bytes as ArrayBuffer, options),
-      version, listDefinedNames, readConditionalFormats, readSheetLayout, readCells, findText, validateEdits, applyEdits, sheetView,
+      version, listDefinedNames, readConditionalFormats, readDataValidations, readSheetLayout, readCells, findText, validateEdits, applyEdits, sheetView,
       cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, command, exportStructured, exportMarkdown,
       save: async () => {
         const { bytes, warnings } = await saveWithWarnings();
@@ -607,13 +629,14 @@ export async function createWorkbookSession(
       saveWithWarnings,
       collaborationStateVector, collaborationStateAsUpdate,
       renderPng: (target, options = {}) => {
-        const { signal, ...wire } = options;
+        const { signal, onDiagnostic, ...wire } = options;
         if (signal?.aborted) return Promise.reject(signal.reason);
-        return pngBytes(renderPng(target, wire)).then((bytes) => { signal?.throwIfAborted(); return bytes; });
+        return pngBytes(renderPng(target, wire), onDiagnostic).then((bytes) => { signal?.throwIfAborted(); return bytes; });
       },
       renderPngFonts: (target, options = {}) => {
         const { fonts: _fonts, ...wire } = options as XlsxPngOptions;
         delete (wire as XlsxPngOptions).signal;
+        delete (wire as XlsxPngOptions).onDiagnostic;
         return renderPngFonts(target, wire);
       },
       printDisplayList: async (...args) => JSON.parse(new TextDecoder().decode(await printDisplayList(...args))),
@@ -633,7 +656,7 @@ export async function createWorkbookSession(
     get failure() { return edits.failure ?? client.failure; },
     dispose: () => {
       if (peerSource) peerSource.disposed = true;
-      losePipes('Collaboration replica is retired');
+      losePipes(REPLICA_RETIRED);
       recovery?.dispose();
       return edits.dispose();
     },
@@ -691,7 +714,7 @@ export async function createWorkbookSession(
         endpoints.set(provider, { receive, lost });
         return {
           async post(ops) {
-            if (!endpoints.has(provider) || session.failure) throw new Error('Collaboration replica is retired');
+            if (!endpoints.has(provider) || session.failure) throw new Error(REPLICA_RETIRED);
             const payload = { provider, ops };
             if (applyRemotePipe) return applyRemotePipe(payload);
             const outcome = await edits.submit('collabPipe', { payload }, { lane: 'collab', fence: true }).ack;
@@ -762,7 +785,10 @@ export async function createWorkbookSession(
       }
       return (await client.call.cellInputs(sheet, `${column}${row + 1}`)).cells[0]?.[0]?.input ?? '';
     } : undefined,
-    preview: source ? async (viewport, sheet, ops) => decodeFrame(await client.call.preview(viewport, sheet, ops)) : undefined,
+    preview: source ? async (viewport, sheet, ops) => {
+      if (ops.some((op) => op.method === 'addPicture')) throw new TypeError('A picture has no preview before it is inserted');
+      return decodeFrame(await client.call.preview(viewport, sheet, ops.map(stampPictureOp)));
+    } : undefined,
     readProposals: () => edits.runAfterEdits(() => client.call.readProposals()),
     get initialCalculation() { return source?.initialCalculation; },
   });

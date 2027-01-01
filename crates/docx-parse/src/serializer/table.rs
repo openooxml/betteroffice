@@ -1,7 +1,8 @@
 //! Table, row, cell, and table-property serializers.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
+use crate::block::BlockContent;
 use crate::borders::Borders;
 use crate::formatting::{
     CellMargins, FloatingTableProperties, TableCellFormatting, TableFormatting, TableLook,
@@ -10,7 +11,7 @@ use crate::formatting::{
 use crate::paragraph::{RawAttribute, TrackedChangeInfo};
 use crate::table::{
     Table, TableCell, TableCellPropertyChange, TablePropertyChange, TableRow,
-    TableRowPropertyChange, TableStructuralChangeInfo,
+    TableRowPropertyChange, TableStructuralChangeInfo, row_grid_span, row_skipped_columns,
 };
 use crate::xml::{ParseError, canonical_namespace};
 
@@ -23,7 +24,7 @@ use super::run::{
     append_generated, nonempty, nonempty_trimmed, normalized_tracked_id, write_shading,
 };
 use super::sdt::serialize_block_content;
-use super::xml_writer::{XmlWriter, int_attr};
+use super::xml_writer::{XmlWriter, escape_xml, int_attr};
 
 pub fn serialize_table(
     table: &Table,
@@ -52,20 +53,52 @@ pub fn serialize_table(
     Ok(writer.finish())
 }
 
+/// Whether a cell holds nothing but empty paragraphs, and no tracked change.
+fn is_blank_cell(cell: &TableCell) -> bool {
+    cell.structural_change.is_none()
+        && cell.property_changes.as_ref().is_none_or(Vec::is_empty)
+        && cell.content.iter().all(|block| {
+            matches!(block, BlockContent::Paragraph(paragraph) if paragraph.content.is_empty()
+                && paragraph.property_changes.as_ref().is_none_or(Vec::is_empty)
+                && paragraph.p_pr_ins.is_none()
+                && paragraph.p_pr_del.is_none())
+        })
+}
+
+/// Whether two cells have the same borders and shading.
+fn same_look(a: &TableCell, b: &TableCell) -> bool {
+    let look = |cell: &'_ TableCell| {
+        (cell.formatting.as_ref()).map_or((None, None), |formatting| {
+            (formatting.borders.clone(), formatting.shading.clone())
+        })
+    };
+    look(a) == look(b)
+}
+
 /// Per row, whether each cell continues a vertical merge restarted above its start column.
 fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
-    let mut active = BTreeSet::new();
+    let mut active = BTreeMap::<usize, (usize, usize)>::new();
+    let columns = table
+        .rows
+        .iter()
+        .map(|row| (row_skipped_columns(row) + row_grid_span(row)) as usize)
+        .chain(table.column_widths.iter().map(Vec::len))
+        .max()
+        .unwrap_or(0);
+    let mut joined = false;
     table
         .rows
         .iter()
-        .map(|row| {
-            let mut column = row
+        .enumerate()
+        .map(|(row_index, row)| {
+            let before = row
                 .formatting
                 .as_ref()
                 .and_then(|formatting| formatting.grid_before)
                 .filter(|value| value.is_finite())
                 .unwrap_or(0.0)
                 .clamp(0.0, f64::from(u16::MAX)) as usize;
+            let mut column = before;
             let cells: Vec<_> = row
                 .cells
                 .iter()
@@ -73,29 +106,49 @@ fn covered_continuations(table: &Table) -> Vec<Vec<bool>> {
                     let start = column;
                     let formatting = cell.formatting.as_ref();
                     let span = formatting.and_then(|formatting| formatting.grid_span);
-                    column = column.saturating_add(span.unwrap_or(1.0) as usize);
+                    let span = span.unwrap_or(1.0) as usize;
+                    column = column.saturating_add(span);
                     let merge = formatting.and_then(|formatting| formatting.v_merge.as_deref());
-                    (start, merge)
+                    (start, span, merge)
                 })
                 .collect();
-            if !cells.is_empty()
-                && cells
-                    .iter()
-                    .all(|(start, merge)| *merge == Some("continue") && active.contains(start))
-            {
-                for (start, _) in &cells {
+            let continues = cells
+                .iter()
+                .all(|(start, _, merge)| *merge == Some("continue") && active.contains_key(start));
+            // Joining leaves the row no cell, so the merges must fill it and hide nothing in it.
+            // They start and end together and share one row change, so no row goes without the rest.
+            let owner = active.get(&0).map(|(row, _)| *row);
+            let joins = continues
+                && before == 0
+                && column == columns
+                && owner.is_some_and(|owner| {
+                    let first = &table.rows[owner];
+                    cells
+                        .iter()
+                        .all(|(start, span, _)| active.get(start) == Some(&(owner, *span)))
+                        && first.structural_change == row.structural_change
+                        && first.structural_deletion == row.structural_deletion
+                        && (row.cells.iter().zip(&first.cells))
+                            .all(|(cell, owner)| is_blank_cell(cell) && same_look(cell, owner))
+                });
+            if joined && !joins {
+                active.clear();
+            }
+            joined = joins;
+            if continues && !joins {
+                for (start, ..) in &cells {
                     active.remove(start);
                 }
                 return vec![false; cells.len()];
             }
             cells
                 .into_iter()
-                .map(|(start, merge)| match merge {
+                .map(|(start, span, merge)| match merge {
                     Some("restart") => {
-                        active.insert(start);
+                        active.insert(start, (row_index, span));
                         false
                     }
-                    Some("continue") => active.contains(&start),
+                    Some("continue") => active.contains_key(&start),
                     _ => {
                         active.remove(&start);
                         false
@@ -176,7 +229,7 @@ pub fn serialize_table_formatting(
             ("w:tblDescription", formatting.description.as_deref()),
         ] {
             if let Some(value) = value {
-                empty_attr(&mut body, name, "w:val", value);
+                write_multiline_attr(&mut body, name, value);
             }
         }
     }
@@ -427,9 +480,7 @@ pub fn serialize_table_cell_formatting(
         }
         write_borders(&mut body, formatting.borders.as_ref(), "w:tcBorders");
         write_shading(&mut body, formatting.shading.as_ref());
-        if formatting.no_wrap == Some(true) {
-            body.start_element("w:noWrap").end_element();
-        }
+        on_off(&mut body, "w:noWrap", formatting.no_wrap);
         write_margins(&mut body, formatting.margins.as_ref(), "w:tcMar");
         if let Some(value) = nonempty(formatting.text_direction.as_deref()) {
             empty_attr(&mut body, "w:textDirection", "w:val", value);
@@ -561,13 +612,21 @@ fn write_borders(writer: &mut XmlWriter, borders: Option<&Borders>, element: &'s
     let Some(borders) = borders else {
         return;
     };
+    // Only `CT_TcBorders` has diagonals.
+    let in_cell = element == "w:tcBorders";
+    let tl2br = borders.tl2br.as_ref().filter(|_| in_cell);
+    let tr2bl = borders.tr2bl.as_ref().filter(|_| in_cell);
     let sides = [
         (borders.top.as_ref(), BorderSide::Top),
+        (borders.start.as_ref(), BorderSide::Start),
         (borders.left.as_ref(), BorderSide::Left),
         (borders.bottom.as_ref(), BorderSide::Bottom),
+        (borders.end.as_ref(), BorderSide::End),
         (borders.right.as_ref(), BorderSide::Right),
         (borders.inside_h.as_ref(), BorderSide::InsideH),
         (borders.inside_v.as_ref(), BorderSide::InsideV),
+        (tl2br, BorderSide::TopLeftToBottomRight),
+        (tr2bl, BorderSide::TopRightToBottomLeft),
     ];
     if !sides.iter().any(|(border, _)| border.is_some()) {
         return;
@@ -675,6 +734,15 @@ fn empty_attr(writer: &mut XmlWriter, element: &'static str, name: &'static str,
         .start_element(element)
         .attribute(name, value)
         .end_element();
+}
+
+/// Writes tabs and line breaks as references, which a reader does not turn into spaces.
+fn write_multiline_attr(writer: &mut XmlWriter, element: &str, value: &str) {
+    let value = escape_xml(value)
+        .replace('\t', "&#9;")
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;");
+    writer.append_serialized(&format!("<{element} w:val=\"{value}\"/>"));
 }
 
 fn wrap_properties(element: &str, body: String) -> String {
@@ -859,6 +927,26 @@ mod tests {
              <w:top w:w=\"10\" w:type=\"dxa\"/><w:left w:w=\"20\" w:type=\"dxa\"/>\
              <w:bottom w:w=\"30\" w:type=\"dxa\"/><w:right w:w=\"40\" w:type=\"dxa\"/>\
              </w:tcMar></w:tcPr><w:p/></w:tc>"
+        );
+    }
+
+    #[test]
+    fn diagonal_cell_borders_follow_the_other_sides() {
+        let cell: TableCell = serde_json::from_value(serde_json::json!({
+            "type": "tableCell",
+            "content": [],
+            "formatting": {"borders": {
+                "tr2bl": {"style": "dashed", "size": 8},
+                "tl2br": {"style": "single", "size": 4},
+                "right": {"style": "single", "size": 4}
+            }}
+        }))
+        .unwrap();
+        assert_eq!(
+            serialize_table_cell(&cell, &mut context()).unwrap(),
+            "<w:tc><w:tcPr><w:tcBorders>\
+             <w:right w:val=\"single\" w:sz=\"4\"/><w:tl2br w:val=\"single\" w:sz=\"4\"/>\
+             <w:tr2bl w:val=\"dashed\" w:sz=\"8\"/></w:tcBorders></w:tcPr><w:p/></w:tc>"
         );
     }
 
@@ -1176,10 +1264,129 @@ mod tests {
     }
 
     #[test]
-    fn a_full_row_of_covered_merge_continuations_conflicts() {
+    fn a_blank_full_row_of_covered_merge_continuations_keeps_the_splice() {
         assert_eq!(
             exempt_cells(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]),
-            [[false], [false]]
+            [[false], [true]]
+        );
+    }
+
+    #[test]
+    fn a_continuation_wider_than_the_merge_above_conflicts() {
+        assert_eq!(
+            exempt_cells(&[&[(1, Some("restart")), (1, None)], &[(2, Some("continue"))]]),
+            vec![vec![false, false], vec![false]]
+        );
+    }
+
+    #[test]
+    fn a_full_row_of_covered_merge_continuations_with_content_stays_apart() {
+        let mut table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        for content in [
+            serde_json::json!({"type": "text", "text": "Kept"}),
+            serde_json::json!({"type": "symbol", "font": "Wingdings", "char": "F0FC"}),
+        ] {
+            table.rows[1].cells[0].content = serde_json::from_value(serde_json::json!([
+                {"type": "paragraph", "content": [{"type": "run", "content": [content]}]}
+            ]))
+            .unwrap();
+            assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        }
+    }
+
+    #[test]
+    fn a_blank_full_row_of_covered_merge_continuations_with_a_tracked_change_stays_apart() {
+        let mut table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        let info = serde_json::json!({"id": 1, "author": "Ann"});
+        for change in [
+            serde_json::json!({"pPrIns": info}),
+            serde_json::json!({"pPrDel": info}),
+            serde_json::json!({"propertyChanges": [{"type": "paragraphPropertyChange", "info": info}]}),
+        ] {
+            let mut paragraph = serde_json::json!({"type": "paragraph", "content": []});
+            paragraph
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            table.rows[1].cells[0].content =
+                serde_json::from_value(serde_json::json!([paragraph])).unwrap();
+            assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        }
+        table.rows[1].cells[0].content = Vec::new();
+        let mut inserted = table.clone();
+        inserted.rows[1].cells[0].structural_change = Some(
+            serde_json::from_value(
+                serde_json::json!({"type": "tableCellInsertion", "info": info.clone()}),
+            )
+            .unwrap(),
+        );
+        let mut changed = table;
+        changed.rows[1].cells[0].property_changes = Some(
+            serde_json::from_value(
+                serde_json::json!([{"type": "tableCellPropertyChange", "info": info}]),
+            )
+            .unwrap(),
+        );
+        for table in [inserted, changed] {
+            assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        }
+    }
+
+    #[test]
+    fn a_full_row_of_covered_merge_continuations_shares_the_row_change_of_its_owner() {
+        let mut table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        let change = |id| {
+            serde_json::from_value(serde_json::json!({
+                "type": "tableRowInsertion", "info": {"id": id, "author": "Ann"}
+            }))
+            .unwrap()
+        };
+        table.rows[0].structural_change = Some(change(1));
+        assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        table.rows[1].structural_change = Some(change(2));
+        assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+        table.rows[1].structural_change = Some(change(1));
+        assert_eq!(super::covered_continuations(&table), [[false], [true]]);
+    }
+
+    #[test]
+    fn a_full_row_of_covered_merge_continuations_shares_the_look_of_its_owner() {
+        let border = serde_json::json!({"borders": {"bottom": {"style": "single", "size": 8}}});
+        let fill = serde_json::json!({"shading": {"pattern": "clear"}});
+        let table = merge_table(&[&[(2, Some("restart"))], &[(2, Some("continue"))]]);
+        for look in [border, fill] {
+            let mut table = table.clone();
+            let styled = |cell: &mut TableCell| {
+                let mut formatting = serde_json::to_value(&cell.formatting).unwrap();
+                (formatting.as_object_mut().unwrap()).extend(look.as_object().unwrap().clone());
+                cell.formatting = serde_json::from_value(formatting).unwrap();
+            };
+            styled(&mut table.rows[1].cells[0]);
+            assert_eq!(super::covered_continuations(&table), [[false], [false]]);
+            styled(&mut table.rows[0].cells[0]);
+            assert_eq!(super::covered_continuations(&table), [[false], [true]]);
+        }
+    }
+
+    #[test]
+    fn merges_that_do_not_start_and_end_together_leave_a_full_row_apart() {
+        let (restart, on) = (Some("restart"), Some("continue"));
+        assert_eq!(
+            exempt_cells(&[
+                &[(1, restart), (1, restart)],
+                &[(1, on), (1, on)],
+                &[(1, on), (1, None)],
+                &[(1, on), (1, None)],
+            ]),
+            [[false, false], [true, true], [false, false], [false, false]]
+        );
+        assert_eq!(
+            exempt_cells(&[
+                &[(1, restart), (1, None)],
+                &[(1, on), (1, restart)],
+                &[(1, on), (1, on)],
+            ]),
+            [[false, false], [true, false], [false, false]]
         );
     }
 
@@ -1289,6 +1496,20 @@ mod tests {
             "<w:trPr><w:gridBefore w:val=\"1\"/><w:gridAfter w:val=\"2\"/>\
              <w:wBefore w:w=\"500\" w:type=\"dxa\"/><w:wAfter w:w=\"10\" w:type=\"pct\"/>\
              <w:cantSplit/></w:trPr>"
+        );
+    }
+
+    #[test]
+    fn line_breaks_and_tabs_in_a_title_and_description_are_written_as_references() {
+        let formatting = TableFormatting {
+            caption: Some("a\tb".to_owned()),
+            description: Some("one & two\nthree\r\nfour".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serialize_table_formatting(Some(&formatting), None),
+            "<w:tblPr><w:tblCaption w:val=\"a&#9;b\"/>\
+             <w:tblDescription w:val=\"one &amp; two&#10;three&#13;&#10;four\"/></w:tblPr>"
         );
     }
 }

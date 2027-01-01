@@ -36,9 +36,34 @@ describe('refusal banner mapping', () => {
     }
   });
 
-  test('an edit that would move a new table names the table', () => {
-    const message = 'table "Sales" covers cells this edit would move, and tables cannot be moved yet';
-    expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'table', message });
+  test('an edit that cannot carry a new data validation is a structural refusal', () => {
+    const message = "a data validation on sheet 'Data' cannot be rewritten for this sheet edit";
+    expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
+  });
+
+  test('an edit that a table cannot follow names the table', () => {
+    for (const message of [
+      'table "Sales" covers cells this edit would move, and tables cannot be moved yet',
+      'Table Sales cannot lose its header or totals row. Edit it in another application.',
+    ]) {
+      expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'table', message });
+    }
+  });
+
+  test('a step from before an unrecorded edit, or that has to stand alone, is declined without a cause', () => {
+    for (const message of [
+      'The workbook was changed outside the undo history since this step, so the step cannot be undone or redone.',
+      'In this workbook, insert or delete rows and columns in a step of their own.',
+    ]) expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
+  });
+
+  test('rows or columns that would leave the sheet are declined without a cause', () => {
+    for (const axis of ['row', 'column']) {
+      for (const what of ['discard content at', 'push a chart anchor past']) {
+        const message = `${axis} insertion would ${what} the sheet boundary`;
+        expect(engineStructuralRefusal(new Error(message), 'applyOps')).toEqual({ cause: 'other', message });
+      }
+    }
   });
 
   test('a fill refusal names the fill message and says nothing changed', () => {
@@ -70,6 +95,15 @@ describe('refusal banner mapping', () => {
       for (const reason of ['invalid-step', 'limit-exceeded', 'missing-target', 'locked-target']) {
         const error = new PeerlessWorkerCommandRefusal(refused(reason), null, null, input);
         expect([reason, error.code, error.cause]).toEqual([reason, 'edit-unsupported', 'other']);
+      }
+    }
+  });
+
+  test('a declined picture says that the edit cannot be applied, never that a cell entry was lost', () => {
+    for (const kind of ['addPicture', 'movePicture', 'resizePicture', 'removePicture']) {
+      for (const reason of ['unsupported', 'limit-exceeded', 'stale-target']) {
+        const error = new PeerlessWorkerCommandRefusal(refused(reason), null, null, { kind, payload: { args: [0] } } as never);
+        expect([kind, reason, error.code, error.cause]).toEqual([kind, reason, 'edit-unsupported', 'other']);
       }
     }
   });

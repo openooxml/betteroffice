@@ -6736,7 +6736,7 @@
   {
     "op": "applyOps",
     "result": {
-      "error": "bad ops: unknown variant `bogus`, expected one of `setCell`, `insertRows`, `deleteRows`, `insertCols`, `deleteCols`, `setColWidth`, `setColVisibility`, `setColsVisibility`, `restoreColDimension`, `setRowHeight`, `setRowVisibility`, `setRowsVisibility`, `restoreRowDimension`, `setFreezePane`, `setHyperlinks`, `setHyperlink`, `removeHyperlink`, `setAutoFilter`, `restoreAutoFilter`, `addConditionalFormat`, `removeConditionalFormat`, `setConditionalFormats`, `restoreColStyles`, `restoreRowStyles`, `restoreArrayFormula`, `clipArrayFormula`, `setCharts`, `setChartAnchor`, `mergeCells`, `unmergeCells`, `patchRangeStyle`, `setRangeNumberFormat`, `applyRangeFormat`, `addSheet`, `removeSheet`, `moveSheet`, `moveCols`, `moveRows`, `renameSheet`, `setDefinedName`, `deleteDefinedName`, `setDefinedNames`, `restoreSheet`, `setTables`, `addTable`, `restoreTable`, `restoreTableColumn` at line 1 column 33"
+      "error": "bad ops: unknown variant `bogus`, expected one of `setCell`, `insertRows`, `deleteRows`, `insertCols`, `deleteCols`, `setColWidth`, `setColVisibility`, `setColsVisibility`, `restoreColDimension`, `setRowHeight`, `setRowVisibility`, `setRowsVisibility`, `restoreRowDimension`, `setFreezePane`, `setHyperlinks`, `setHyperlink`, `removeHyperlink`, `setAutoFilter`, `restoreAutoFilter`, `addConditionalFormat`, `removeConditionalFormat`, `setConditionalFormats`, `addDataValidation`, `removeDataValidation`, `setDataValidations`, `restoreColStyles`, `restoreRowStyles`, `restoreArrayFormula`, `clipArrayFormula`, `setCharts`, `setChartAnchor`, `addPicture`, `setPictureAnchor`, `removePicture`, `mergeCells`, `unmergeCells`, `patchRangeStyle`, `setRangeNumberFormat`, `applyRangeFormat`, `addSheet`, `removeSheet`, `moveSheet`, `moveCols`, `moveRows`, `renameSheet`, `setDefinedName`, `deleteDefinedName`, `setDefinedNames`, `restoreSheet`, `setTables`, `addTable`, `restoreTable`, `restoreTableColumn` at line 1 column 33"
     }
   },
   {
@@ -6836,6 +6836,69 @@
       "byteLength": 9539,
       "sha256": "b8a9e503f1bdfb719d8874850376bdd2aed666d5a3e45a823a2fe5c102121e46",
       "warnings": []
+    }
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "dataValidations",
+    "result": [
+      {
+        "extension": false,
+        "ranges": [
+          "A1:A3",
+          "A6:A9"
+        ],
+        "rule": {
+          "allowBlank": true,
+          "errorStyle": "stop",
+          "inCellDropdown": true,
+          "prompt": "Pick",
+          "showErrorMessage": true,
+          "showInputMessage": true,
+          "type": "list",
+          "values": [
+            "Yes",
+            "No"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "op": "dataValidations",
+    "result": []
+  },
+  {
+    "op": "save",
+    "result": {
+      "byteLength": 9657,
+      "sha256": "6aedc2a7a08b1b43f230752e70489a10dc4c17982d3dfc3fdc1175a390a1ca4d",
+      "warnings": []
+    }
+  },
+  {
+    "op": "undo",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "dataValidations",
+    "result": []
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "error": "restore sheet operations are internal"
     }
   },
   {
@@ -6987,6 +7050,16 @@
         "type": "cellIs"
       }
     ]
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "error": "structural operations are unavailable in collaborative mode"
+    }
+  },
+  {
+    "op": "dataValidations",
+    "result": []
   },
   {
     "op": "applyOps",
@@ -7250,6 +7323,58 @@
     "result": {
       "byteLength": 1585,
       "sha256": "628d0b608d41a5156d079a84c7181819c7299e10fd192212a6fd5cbaaac533cc",
+      "warnings": []
+    }
+  },
+  {
+    "op": "open",
+    "result": null
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "save",
+    "result": {
+      "byteLength": 12268,
+      "sha256": "578e9e0d4152629a76d37827297acab216d4b6445775589c17511c9e0c443925",
+      "warnings": []
+    }
+  },
+  {
+    "op": "applyOps",
+    "result": {
+      "applied": true,
+      "changed": [],
+      "limitedCells": []
+    }
+  },
+  {
+    "op": "save",
+    "result": {
+      "byteLength": 17614,
+      "sha256": "26fbc7378bbd086cbc1ec1395b4ee5f53762303683130602870a9630d5f34d85",
       "warnings": []
     }
   }

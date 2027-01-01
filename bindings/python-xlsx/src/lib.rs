@@ -7,7 +7,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyBytes, PyInt, PyTuple, PyType};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyString, PyTuple, PyType};
 use python_common::{generated_client_id, map_io_error};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -16,9 +16,10 @@ use betteroffice_xlsx::{
     CalculationOptions, CalculationResult, CapturedFormat, CellAddress, CellInput, CellRange,
     CellRef, CellValue, ChartMutation, Error as CoreError, HorizontalAlignment,
     MAX_COLLABORATION_BYTES, MAX_COLLABORATION_CLIENT_ID, MutationResult, NumberFormatMutation, Op,
-    Proposal, ProposalEditInput, ProposalPreview, ProposalRequest, ProtectedSheets, RenderOptions,
-    Sheet, SheetId, StylePatch, Stylesheet, TextWrapping, VerticalAlignment,
-    Workbook as CoreWorkbook, WorkbookModel,
+    PdfOptions, PdfWarning as CorePdfWarning, PdfWarningKind, Proposal, ProposalEditInput,
+    ProposalPreview, ProposalRequest, ProtectedSheets, RenderOptions, Sheet, SheetId, StylePatch,
+    Stylesheet, TextWrapping, VerticalAlignment, Workbook as CoreWorkbook, WorkbookModel,
+    pdf_warning_kind_name,
 };
 use pyo3::types::PyDict;
 
@@ -175,9 +176,22 @@ fn map_error(error: CoreError) -> PyErr {
         CoreError::InvalidScale(_)
         | CoreError::RenderTooLarge { .. }
         | CoreError::RenderAreaTooLarge { .. }
+        | CoreError::Pdf(_)
         | CoreError::Raster(_) => RenderError::new_err(message),
         _ => XlsxError::new_err(message),
     }
+}
+
+fn pdf_limit<T>(name: &str, value: &Bound<'_, PyAny>) -> PyResult<T>
+where
+    T: for<'a, 'py> FromPyObject<'a, 'py>,
+{
+    if value.is_instance_of::<PyBool>() || !value.is_instance_of::<PyInt>() {
+        return Err(PyTypeError::new_err(format!("{name} must be an integer")));
+    }
+    value
+        .extract()
+        .map_err(|_| PyValueError::new_err(format!("{name} must be between 0 and 2**64 - 1")))
 }
 
 /// The `protected_sheets` keyword of a direct write: absent means refuse, and a supplied value
@@ -348,6 +362,10 @@ pub struct PyPng {
     width: u32,
     #[pyo3(get)]
     height: u32,
+    /// Pictures the backend could not draw: bytes missing from the package,
+    /// undecodable, or past its budget.
+    #[pyo3(get)]
+    skipped_images: usize,
 }
 
 #[pymethods]
@@ -372,6 +390,84 @@ impl PyPng {
             self.width,
             self.height,
             self.data.len()
+        )
+    }
+}
+
+#[pyclass(
+    module = "betteroffice_xlsx",
+    name = "PdfWarning",
+    frozen,
+    skip_from_py_object
+)]
+#[derive(Clone)]
+pub struct PyPdfWarning {
+    #[pyo3(get)]
+    page: Option<u32>,
+    #[pyo3(get)]
+    kind: String,
+    #[pyo3(get)]
+    name: Option<String>,
+}
+
+impl PyPdfWarning {
+    fn from_core(warning: CorePdfWarning) -> Self {
+        Self {
+            page: warning.page,
+            kind: pdf_warning_kind_name(&warning.kind).to_owned(),
+            name: match warning.kind {
+                PdfWarningKind::DestinationMissing { name } => Some(name),
+                _ => None,
+            },
+        }
+    }
+}
+
+#[pymethods]
+impl PyPdfWarning {
+    fn __repr__(&self) -> String {
+        format!(
+            "PdfWarning(page={}, kind={:?}, name={})",
+            self.page.map_or_else(|| "None".into(), |p| p.to_string()),
+            self.kind,
+            self.name
+                .as_ref()
+                .map_or_else(|| "None".into(), |s| format!("{s:?}"))
+        )
+    }
+}
+
+#[pyclass(module = "betteroffice_xlsx", name = "PdfExport", frozen)]
+pub struct PyPdfExport {
+    data: Vec<u8>,
+    #[pyo3(get)]
+    warnings: Vec<PyPdfWarning>,
+    #[pyo3(get)]
+    page_sources: Vec<(u32, usize)>,
+}
+
+#[pymethods]
+impl PyPdfExport {
+    #[getter]
+    fn bytes<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.data)
+    }
+
+    fn write(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        py.detach(|| fs::write(&path, &self.data))
+            .map_err(|error| map_io_error(&error, &path))
+    }
+
+    fn __len__(&self) -> usize {
+        self.data.len()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "PdfExport(bytes={}, pages={}, warnings={})",
+            self.data.len(),
+            self.page_sources.len(),
+            self.warnings.len()
         )
     }
 }
@@ -929,6 +1025,76 @@ impl PyWorkbook {
         Ok(PyMutation::from_core(&self.inner, &result))
     }
 
+    #[pyo3(signature = (*, sheets = None, include_hidden = false, title = None, author = None, file_name = None, date = None, time = None, max_bytes = None, max_pages = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn export_pdf(
+        &self,
+        py: Python<'_>,
+        sheets: Option<&Bound<'_, PyAny>>,
+        include_hidden: bool,
+        title: Option<String>,
+        author: Option<String>,
+        file_name: Option<String>,
+        date: Option<String>,
+        time: Option<String>,
+        max_bytes: Option<&Bound<'_, PyAny>>,
+        max_pages: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyPdfExport> {
+        let mut options = PdfOptions::default().include_hidden(include_hidden);
+        if let Some(sheets) = sheets {
+            if sheets.is_instance_of::<PyString>()
+                || sheets.is_instance_of::<PyBytes>()
+                || sheets.is_instance_of::<PyByteArray>()
+            {
+                return Err(PyTypeError::new_err(
+                    "sheets must be a sequence of names or indexes",
+                ));
+            }
+            let ids = sheets
+                .try_iter()?
+                .map(|sheet| self.resolve_sheet(&sheet?))
+                .collect::<PyResult<Vec<_>>>()?;
+            options = options.sheets(ids);
+        }
+        if let Some(title) = title {
+            options = options.title(title);
+        }
+        if let Some(author) = author {
+            options = options.author(author);
+        }
+        if let Some(file_name) = file_name {
+            options = options.file_name(file_name);
+        }
+        if let Some(date) = date {
+            options = options.date(date);
+        }
+        if let Some(time) = time {
+            options = options.time(time);
+        }
+        if let Some(limit) = max_bytes {
+            options = options.max_bytes(pdf_limit("max_bytes", limit)?);
+        }
+        if let Some(limit) = max_pages {
+            options = options.max_pages(pdf_limit("max_pages", limit)?);
+        }
+        let output = py
+            .detach(|| self.inner.export_pdf(&options))
+            .map_err(map_error)?;
+        Ok(PyPdfExport {
+            data: output.bytes,
+            warnings: output
+                .warnings
+                .into_iter()
+                .map(PyPdfWarning::from_core)
+                .collect(),
+            page_sources: output
+                .page_sources
+                .into_iter()
+                .map(|(id, i)| (id.0, i))
+                .collect(),
+        })
+    }
+
     #[pyo3(signature = (target, *, scale = 1.0, max_width = None, max_height = None))]
     fn render_png(
         &self,
@@ -995,6 +1161,7 @@ impl PyWorkbook {
             data: rendered.bytes,
             width: rendered.width,
             height: rendered.height,
+            skipped_images: rendered.skipped_images,
         })
     }
 
@@ -1024,6 +1191,7 @@ impl PyWorkbook {
             data: rendered.bytes,
             width: rendered.width,
             height: rendered.height,
+            skipped_images: rendered.skipped_images,
         })
     }
 
@@ -1423,6 +1591,7 @@ impl PyWorkbook {
             data: rendered.bytes,
             width: rendered.width,
             height: rendered.height,
+            skipped_images: rendered.skipped_images,
         })
     }
 
@@ -1466,6 +1635,18 @@ impl PyWorkbook {
         let sheet = self.resolve_sheet(sheet)?;
         self.inner
             .conditional_formats_json(sheet)
+            .map_err(map_error)
+    }
+
+    #[pyo3(signature = (sheet, range = None))]
+    fn data_validations_json(
+        &self,
+        sheet: &Bound<'_, PyAny>,
+        range: Option<&str>,
+    ) -> PyResult<String> {
+        let sheet = self.resolve_sheet(sheet)?;
+        self.inner
+            .data_validations_json(sheet, range)
             .map_err(map_error)
     }
 
@@ -1727,6 +1908,18 @@ fn export_xlsx_structured_json(py: Python<'_>, data: &[u8], options: &str) -> Py
         .map_err(map_error)
 }
 
+/// An English formula in the language of a BCP-47 tag; unchanged without a table for it.
+#[pyfunction]
+fn localize_formula(formula: &str, locale: &str) -> String {
+    betteroffice_xlsx::localize_formula(formula, locale)
+}
+
+/// The English form of a formula in the language of a BCP-47 tag.
+#[pyfunction]
+fn delocalize_formula(formula: &str, locale: &str) -> String {
+    betteroffice_xlsx::delocalize_formula(formula, locale)
+}
+
 #[pyfunction]
 fn export_xlsx_markdown_json(
     py: Python<'_>,
@@ -1755,6 +1948,8 @@ fn _betteroffice_xlsx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyWorkbook>()?;
     module.add_class::<PyCellError>()?;
     module.add_class::<PyPng>()?;
+    module.add_class::<PyPdfExport>()?;
+    module.add_class::<PyPdfWarning>()?;
     module.add_class::<PyCalculation>()?;
     module.add_class::<PyMutation>()?;
     module.add_class::<PyHistory>()?;
@@ -1784,6 +1979,8 @@ fn _betteroffice_xlsx(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_COLLABORATION_BYTES", MAX_COLLABORATION_BYTES)?;
     module.add_function(wrap_pyfunction!(export_xlsx_structured_json, module)?)?;
     module.add_function(wrap_pyfunction!(export_xlsx_markdown_json, module)?)?;
+    module.add_function(wrap_pyfunction!(localize_formula, module)?)?;
+    module.add_function(wrap_pyfunction!(delocalize_formula, module)?)?;
     module.add_function(wrap_pyfunction!(render_xlsx_markdown_json, module)?)?;
     Ok(())
 }

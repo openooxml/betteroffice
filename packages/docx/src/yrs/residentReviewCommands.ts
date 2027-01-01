@@ -1,6 +1,7 @@
 import { commandSelectionRange } from './residentCommandAnchors';
 import type { DocxCommandIntent, DocxCommentChangeResult, DocxCommentResult, DocxWorkerCommandEngine, DocxWorkerCommandState } from './residentCommandProtocol';
 import type { DocxProposalRequest, DocxProposalStateRequest, DocxProposalWithdrawRequest } from './proposals';
+import { refuseUnseenChange } from './residentReviewLists';
 
 export const reviewCommandKeys = {
   addComment: ['ranges', 'author', 'date', 'body', 'expectVersion', 'parentId'],
@@ -23,7 +24,7 @@ export function grantedHostProposal(command: ReviewCommand): boolean {
 
 export function preflightReviewCommand(engine: DocxWorkerCommandEngine, state: DocxWorkerCommandState, command: ReviewCommand): string | null {
   const payload = command.payload;
-  if (payload.expectVersion !== engine.proposalEngine.version()) return 'stale-version';
+  if (!('revisionId' in payload) && payload.expectVersion !== engine.proposalEngine.version()) return 'stale-version';
   if (command.kind === 'withdrawProposals') {
     if (!state.proposals) return 'review-unavailable';
   }
@@ -45,6 +46,7 @@ export function preflightReviewCommand(engine: DocxWorkerCommandEngine, state: D
     !engine.listComments().some(comment => comment.id === command.payload.parentId)) return 'unknown-comment';
   if ('revisionId' in payload && state.proposals?.snapshot().proposals.some(proposal => proposal.revisionIds.includes(payload.revisionId))) return 'tracked-revision-conflict';
   if ('revisionId' in payload && !engine.geometryReader.listRevisions().some(revision => revision.revisionId === payload.revisionId)) return 'unknown-revision';
+  if ('revisionId' in payload) return refuseUnseenChange(engine, payload.revisionId, payload.expectVersion);
   return null;
 }
 

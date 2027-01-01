@@ -187,14 +187,21 @@ pub fn serialize_text_formatting(formatting: Option<&TextFormatting>) -> String 
 /// Serialize one run, consuming any active rendered-page-break markers.
 pub fn serialize_run(run: &Run, context: &mut SerializerContext) -> Result<String, ParseError> {
     let rendered_page_breaks = context.take_rendered_page_breaks();
-    let raw_run = match run.content.as_slice() {
-        [RunContent::Shape { shape, .. }] => super::smart_art::replay(shape, context, true)?,
-        [RunContent::OpaqueDrawing { kind, xml, .. }] if kind == "drawingRun" => Some(xml.clone()),
-        _ => None,
+    let (raw_run, text_box) = match run.content.as_slice() {
+        [RunContent::Shape { shape, .. }] => {
+            match super::smart_art::replay(shape, context, true)? {
+                Some(xml) => (Some(xml), false),
+                None => (super::text_box::replay_run(shape, context), true),
+            }
+        }
+        [RunContent::OpaqueDrawing { kind, xml, .. }] if kind == "drawingRun" => {
+            (Some(xml.clone()), false)
+        }
+        _ => (None, false),
     };
     if let Some(xml) = raw_run {
         validate_replayed_fragment(&xml)?;
-        let mut output = replay_run_properties(&xml, run, context)?;
+        let mut output = replay_run_properties(&xml, run, text_box, context)?;
         if rendered_page_breaks > 0 {
             let root = super::splice::root_tag(&output)
                 .ok_or_else(|| ParseError::Canonical("drawing run has no root".to_owned()))?;
@@ -242,9 +249,12 @@ pub fn serialize_run(run: &Run, context: &mut SerializerContext) -> Result<Strin
     Ok(output)
 }
 
+/// The source run with the properties the model changed. A run without formatting in the model
+/// keeps that of its source, except around a text box, where the model holds it.
 fn replay_run_properties(
     source: &str,
     run: &Run,
+    text_box: bool,
     context: &mut SerializerContext,
 ) -> Result<String, ParseError> {
     let limits = ParseLimits::default();
@@ -257,7 +267,8 @@ fn replay_run_properties(
         .root()
         .ok_or_else(|| ParseError::Canonical("drawing run has no root".to_owned()))?;
     let baseline = crate::inline::parse_run(root, None, None, None).run;
-    let formatting = run.formatting.as_ref().or(baseline.formatting.as_ref());
+    let held = baseline.formatting.as_ref().filter(|_| !text_box);
+    let formatting = run.formatting.as_ref().or(held);
     if baseline.formatting.as_ref() == formatting
         && baseline.property_changes == run.property_changes
     {
@@ -418,7 +429,7 @@ fn patch_run_properties(
             .push_str(&child.to_raw_inline_xml());
     }
     edits.extend(insertions.into_iter().map(|(at, xml)| (at..at, xml)));
-    edits.sort_by_key(|(span, _)| (span.start, span.end));
+    crate::sort::sort_by_key(&mut edits, &|(span, _)| (span.start, span.end));
     let mut output = source.to_owned();
     for (span, replacement) in edits.into_iter().rev() {
         output.replace_range(span, &replacement);
@@ -640,7 +651,12 @@ fn serialize_run_content(
             writer.start_element("w:noBreakHyphen").end_element();
         }
         RunContent::Drawing { image, .. } => return serialize_drawing_content(image, context),
-        RunContent::Shape { shape, .. } => return serialize_shape_content(shape, context),
+        RunContent::Shape { shape, .. } => {
+            return match super::text_box::replay_wrapper(shape, context) {
+                Some(xml) => Ok(xml),
+                None => serialize_shape_content(shape, context),
+            };
+        }
         RunContent::HorizontalRule { rule } => {
             validate_replayed_fragment(&rule.xml)?;
             return Ok(rule.xml.clone());
@@ -847,8 +863,16 @@ pub fn serialize_shape_content(
             "uri",
             "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
         )
-        .start_element("wps:wsp")
-        .start_element("wps:cNvSpPr");
+        .start_element("wps:wsp");
+    // A shape that no file has held yet can go into a part that declares neither prefix.
+    let new = shape.id.is_none() && shape.name.is_none();
+    if new {
+        graphic.attribute(
+            "xmlns:wps",
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        );
+    }
+    graphic.start_element("wps:cNvSpPr");
     if is_text_box {
         graphic.attribute("txBox", "1");
     }
@@ -928,10 +952,17 @@ pub fn serialize_shape_content(
     let graphic = graphic.finish();
 
     let mut writer = XmlWriter::with_capacity(graphic.len() + 512);
-    writer.start_element("w:drawing");
+    writer
+        .start_element("w:drawing")
+        .start_element(if floating { "wp:anchor" } else { "wp:inline" });
+    if new {
+        writer.attribute(
+            "xmlns:wp",
+            "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+        );
+    }
     if floating {
         let wrap = wrap.expect("floating shapes always have wrap properties");
-        writer.start_element("wp:anchor");
         write_distances(&mut writer, Some(wrap));
         writer
             .attribute("simplePos", "0")
@@ -956,7 +987,6 @@ pub fn serialize_shape_content(
         write_effect_extent(&mut writer, shape.effect_extent.as_ref());
         write_wrap(&mut writer, wrap);
     } else {
-        writer.start_element("wp:inline");
         match wrap {
             Some(wrap) => write_distances(&mut writer, Some(wrap)),
             None => {

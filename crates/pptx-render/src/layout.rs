@@ -18,15 +18,16 @@ use ooxml_text::family_metrics::{
     family_metrics, runs_at_own_widths,
 };
 use ooxml_text::{
-    CompatFlags, FontId, FontStore, ShapeFeature, ShapedGlyph, WORD_SMALL_CAPS_ADVANCE_SCALE,
-    han_script_for_language, paragraph_scripts_with_languages, presentation_break_opportunities,
-    shape, single_line_box, uppercase_for_language,
+    BaseDirection, BidiRun, CompatFlags, FontId, FontStore, ShapeDirection, ShapeFeature,
+    ShapedGlyph, WORD_SMALL_CAPS_ADVANCE_SCALE, bidi_paragraphs, han_script_for_language,
+    level_is_rtl, paragraph_scripts_with_languages, presentation_break_opportunities,
+    shape_with_direction, single_line_box, uppercase_for_language, visual_order_for_levels,
 };
 use pptx_edit::links::{Link, ParagraphLinks, SlideLinks};
 use pptx_edit::paragraph::{
-    ListCounters, ParagraphCascade, SlideParents, field_spans, find_placeholder,
-    normalize_placeholder_type, slide_number_insertions, slide_number_run_texts, source_paragraph,
-    table_style_text_body, table_text_levels,
+    ListCounters, ListMarker, OwnParagraph, OwnParagraphs, ParagraphCascade, SlideParents,
+    field_spans, find_placeholder, normalize_placeholder_type, slide_number_insertions,
+    slide_number_run_texts, source_paragraph, table_style_text_body, table_text_levels,
 };
 use pptx_edit::{
     DeckSnapshot, ShapeKind, ShapeSnapshot, SlideScope, SlideSnapshot, StorySnapshot, TextStyle,
@@ -71,6 +72,8 @@ const DEFAULT_FONT_SIZE_PT: f32 = 18.0;
 const SCRIPT_SIZE_RATIO: f32 = 0.58;
 /// `p:bgRef/@idx` counts `a:bgFillStyleLst` entries from here.
 const BACKGROUND_FILL_BASE: u32 = 1_001;
+/// The `a:fillRef` index that, like 0, names no fill.
+const BACKGROUND_FILL_NONE: u32 = 1_000;
 /// Measured on PowerPoint 16.113 exports: 1.2 em for every face.
 const SINGLE_LINE_PITCH_EM: f32 = 1.2;
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
@@ -658,11 +661,7 @@ impl SlideRenderer {
         self.layout_resolved(
             package,
             deck_slide,
-            &deck
-                .slides
-                .iter()
-                .map(|slide| slide.source_part_path.clone())
-                .collect::<Vec<_>>(),
+            &deck.link_part_paths(package),
             deck.width_emu,
             deck.height_emu,
             slide_index,
@@ -879,6 +878,12 @@ impl SlideRenderer {
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
+            #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
+            #[cfg(feature = "pdf")]
+            diagram_frames: None,
             metafile_budget: MAX_METAFILE_PRIMITIVES,
             metafile_bytes: 32 * 1024 * 1024,
             metafiles: HashMap::new(),
@@ -931,6 +936,11 @@ impl SlideRenderer {
             for (shape, stable_id, part) in inherited_shapes(parsed_slide, layout, master) {
                 builder.render_parsed_shape(shape, &stable_id, root_space, false, part)?;
             }
+            // Only a shape of the slide itself names it.
+            #[cfg(feature = "pdf")]
+            {
+                builder.title = None;
+            }
         }
         for shape in &deck_slide.shapes {
             builder.render_snapshot_shape(shape, root_space)?;
@@ -946,6 +956,10 @@ impl SlideRenderer {
                 title_shape: builder.title_shape,
             },
             font_substitutions: builder.substitutions.entries,
+            #[cfg(feature = "pdf")]
+            title: builder.title,
+            #[cfg(feature = "pdf")]
+            shape_frames: builder.shape_frames,
             hit_regions: builder.hit_regions,
             hit_index: OnceLock::new(),
             table_text: builder.table_text,
@@ -959,7 +973,7 @@ impl SlideRenderer {
         if self.fallback_font().is_none() {
             return session.save();
         }
-        session.save_with_autofit_resolver(|snapshot, baseline| {
+        session.save_with_autofit_of_changes(|snapshot, baseline| {
             let mut autofit = HashMap::new();
             for (index, slide) in snapshot.slides.iter().enumerate() {
                 let base = baseline.slides.iter().find(|base| base.id == slide.id);
@@ -1129,30 +1143,28 @@ fn autofit_edited_shapes(
     baseline: &[ShapeSnapshot],
     parents: &SlideParents<'_>,
 ) -> HashSet<String> {
+    let mut baseline_by_id = HashMap::new();
+    let mut pending: Vec<&ShapeSnapshot> = baseline.iter().rev().collect();
+    while let Some(shape) = pending.pop() {
+        pending.extend(shape.children.iter().rev());
+        baseline_by_id.entry(shape.id.as_str()).or_insert(shape);
+    }
     let mut edited = HashSet::new();
-    collect_autofit_edited_shapes(current, baseline, parents, &mut edited);
+    collect_autofit_edited_shapes(current, &baseline_by_id, parents, &mut edited);
     edited
 }
 
 fn collect_autofit_edited_shapes(
     current: &[ShapeSnapshot],
-    baseline: &[ShapeSnapshot],
+    baseline_by_id: &HashMap<&str, &ShapeSnapshot>,
     parents: &SlideParents<'_>,
     edited: &mut HashSet<String>,
 ) -> bool {
     let mut has_edits = false;
-    let mut baseline_by_id = HashMap::with_capacity(baseline.len());
-    for shape in baseline {
-        baseline_by_id.entry(shape.id.as_str()).or_insert(shape);
-    }
     for shape in current {
         let base = baseline_by_id.get(shape.id.as_str()).copied();
-        let child_edited = collect_autofit_edited_shapes(
-            &shape.children,
-            base.map_or(&[], |base| &base.children),
-            parents,
-            edited,
-        );
+        let child_edited =
+            collect_autofit_edited_shapes(&shape.children, baseline_by_id, parents, edited);
         if child_edited && shape.kind == ShapeKind::Group {
             edited.insert(shape.id.clone());
         }
@@ -1263,8 +1275,71 @@ impl<'a> BackgroundSource<'a> {
     }
 }
 
+#[cfg(feature = "pdf")]
+impl RenderedSlide {
+    /// The links of the slide's whole shapes.
+    pub(crate) fn shape_links(
+        &self,
+        deck: &mut crate::pdf::DeckLinks<'_>,
+    ) -> Vec<crate::pdf::ShapeLink> {
+        use crate::pdf::{PdfWarningKind, ShapeClicks, ShapeLink};
+
+        let (package, slides, clicks) = (deck.package, deck.slides, &mut deck.clicks);
+        let budget = LinkBudget::default();
+        let mut links = Vec::new();
+        for frames in &self.shape_frames {
+            let key = (frames.part.clone(), frames.diagram);
+            let Some(clicks) = clicks.entry(key).or_insert_with(|| {
+                if frames.diagram {
+                    package
+                        .diagram_clicks(&frames.part)
+                        .map(|(part, targets)| ShapeClicks { part, targets })
+                } else {
+                    Some(ShapeClicks {
+                        part: frames.part.clone(),
+                        targets: package.shape_clicks(&frames.part),
+                    })
+                }
+            }) else {
+                links.push(ShapeLink::Warning(PdfWarningKind::OpUnsupported));
+                continue;
+            };
+            let scope = TextLinkScope {
+                package,
+                slides,
+                part: &clicks.part,
+                budget: &budget,
+            };
+            for shape in &frames.shapes {
+                let Some(click) = clicks.targets.get(&shape.id) else {
+                    continue;
+                };
+                let id = click.relationship_id.as_deref();
+                let action = click.action.as_deref();
+                if let Some((target, _)) = scope.resolve(id, action) {
+                    if budget.charge(target.href_bytes()) {
+                        links.push(ShapeLink::Link {
+                            frame: [shape.rect.x, shape.rect.y, shape.rect.w, shape.rect.h],
+                            transform: shape.transform,
+                            target: target.into_owned(),
+                        });
+                    }
+                } else if let Some(kind) = scope.shape_link_warning(id, action) {
+                    links.push(ShapeLink::Warning(kind));
+                }
+            }
+        }
+        links
+    }
+}
+
 pub struct RenderedSlide {
     pub display_list: SurfaceDisplayList,
+    /// The text of the first title that has some, as it was typed.
+    #[cfg(feature = "pdf")]
+    pub(crate) title: Option<String>,
+    #[cfg(feature = "pdf")]
+    shape_frames: Vec<PartFrames>,
     /// Families the slide asked for that no registered face matched.
     pub font_substitutions: Vec<FontSubstitution>,
     hit_regions: Vec<HitRegion>,
@@ -1294,14 +1369,12 @@ impl RenderedSlide {
                     inside_frame || (text.overflow && region.hit_rect.contains(text_x, text_y));
                 if inside_text
                     && let Some(line) = nearest_line(&text.lines, text_x, text_y)
-                    && let Some(caret) = line.caret_stops.iter().min_by(|left, right| {
-                        (left.x - text_x).abs().total_cmp(&(right.x - text_x).abs())
-                    })
+                    && let Some(position) = position_at(line, text_x)
                 {
                     return Some(HitTestResult::Text {
                         shape_id: region.shape_id.clone(),
                         story_id: text.story_id.clone(),
-                        position: caret.position,
+                        position,
                     });
                 }
                 inside_text
@@ -1417,7 +1490,8 @@ fn union_extent(known: [f32; 4], frame: [f32; 4]) -> [f32; 4] {
     [left, top, right - left, bottom - top]
 }
 
-fn line_range(line: &PositionedTextLine, start: u32, end: u32) -> Option<(f32, f32)> {
+/// `past` is the offset behind the line and the break that ends it.
+fn line_range(line: &PositionedTextLine, past: u32, start: u32, end: u32) -> Option<(f32, f32)> {
     let stops = &line.caret_stops;
     let stop_at_or_after =
         |position| stops.get(stops.partition_point(|stop| stop.position < position));
@@ -1430,8 +1504,16 @@ fn line_range(line: &PositionedTextLine, start: u32, end: u32) -> Option<(f32, f
             .contains(&start)
             .then(|| caret(start));
     }
-    if start >= line.end || end <= line.start {
+    if start >= past || end <= line.start {
         return None;
+    }
+    if let Some(letters) = mixed_letters(line) {
+        let inside = letters
+            .iter()
+            .filter(|letter| letter.start < end && letter.end > start)
+            .map(|letter| (letter.left, letter.right))
+            .reduce(|(left, right), (from, to)| (left.min(from), right.max(to)));
+        return Some(inside.unwrap_or_else(|| caret(start.max(line.start))));
     }
     let spans = line.runs.iter().filter_map(|run| {
         let from = start.max(run.start);
@@ -1461,6 +1543,100 @@ fn line_range(line: &PositionedTextLine, start: u32, end: u32) -> Option<(f32, f
             .reduce(|(left, right), (from, to)| (left.min(from), right.max(to)))
             .unwrap_or_else(|| caret(start.max(line.start))),
     )
+}
+
+/// A cluster between its two edges.
+struct LineLetter {
+    start: u32,
+    end: u32,
+    left: f32,
+    right: f32,
+    rtl: bool,
+}
+
+/// The clusters of a line that mixes writing directions, where a stretch of text has no single left
+/// and right edge. `shared/pptxLineLetters.ts` reads a line the same way.
+fn mixed_letters(line: &PositionedTextLine) -> Option<Vec<LineLetter>> {
+    let stops = &line.caret_stops;
+    let follow = |in_order: fn(&f32, &f32) -> bool| {
+        stops
+            .windows(2)
+            .all(|pair| in_order(&pair[0].x, &pair[1].x))
+    };
+    // Where the direction changes two caret places fall together or back.
+    if follow(f32::lt) {
+        return None;
+    }
+    let at = |position| {
+        stops
+            .iter()
+            .find(|stop| stop.position == position)
+            .map_or(0.0, |stop| stop.x)
+    };
+    let written_rtl = |run: &PositionedTextRun| run.text.chars().any(reads_right_to_left);
+    let reads_rtl = |run: &PositionedTextRun| {
+        let first = run.glyphs.iter().min_by_key(|glyph| glyph.cluster);
+        let last = run.glyphs.iter().max_by_key(|glyph| glyph.cluster);
+        match (first, last) {
+            (Some(first), Some(last)) if first.cluster != last.cluster => last.x < first.x,
+            _ => match bidi_paragraphs(&run.text, BaseDirection::Ltr)[..] {
+                [ref text] if text.runs[0].level > 0 => text.runs[0].is_rtl(),
+                _ if run.text.contains(char::is_alphanumeric) => false,
+                _ => at(run.end) < at(run.start),
+            },
+        }
+    };
+    let runs = line.runs.iter().filter(|run| run.start < run.end);
+    let one_way = if follow(f32::le) {
+        !runs.clone().any(written_rtl)
+    } else {
+        follow(f32::ge) && runs.clone().all(reads_rtl)
+    };
+    if one_way {
+        return None;
+    }
+    let mut letters = Vec::new();
+    for run in runs {
+        let rtl = reads_rtl(run);
+        let edges = [run.x, run.x + run.width];
+        let mut from = (run.start, edges[usize::from(rtl)]);
+        let inner = stops
+            .iter()
+            .filter(|stop| stop.position > run.start && stop.position < run.end)
+            .map(|stop| (stop.position, stop.x));
+        for to in inner.chain([(run.end, edges[usize::from(!rtl)])]) {
+            letters.push(LineLetter {
+                start: from.0,
+                end: to.0,
+                left: from.1.min(to.1),
+                right: from.1.max(to.1),
+                rtl,
+            });
+            from = to;
+        }
+    }
+    Some(letters)
+}
+
+/// The text position a point of a line means: before or behind the letter it is on, by its half.
+fn position_at(line: &PositionedTextLine, x: f32) -> Option<u32> {
+    let Some(letters) = mixed_letters(line) else {
+        return line
+            .caret_stops
+            .iter()
+            .min_by(|left, right| (left.x - x).abs().total_cmp(&(right.x - x).abs()))
+            .map(|stop| stop.position);
+    };
+    let away = |letter: &LineLetter| (letter.left - x).max(x - letter.right).max(0.0);
+    let letter = letters
+        .iter()
+        .min_by(|left, right| away(left).total_cmp(&away(right)))?;
+    let left_half = x < (letter.left + letter.right) / 2.0;
+    Some(if left_half == letter.rtl {
+        letter.end
+    } else {
+        letter.start
+    })
 }
 
 /// The axis-aligned extent of `rect` turned by `transform` about its center.
@@ -1982,8 +2158,10 @@ impl FontRequestWalker<'_, '_> {
         let resolved = resolved_transform_value(shape, original, layout, master);
         let rect = space.map_transform(&resolved);
         if shape.kind == ShapeKind::Group {
+            let own = new_group_transform(shape);
             let group = nodes.into_iter().flatten().find_map(node_group_transform);
             let child_space = group
+                .or(own.as_ref())
                 .map(|transform| space.for_group(rect, transform))
                 .unwrap_or(space);
             for child in &shape.children {
@@ -2224,6 +2402,20 @@ fn drawing_space(drawing: &pptx_parse::DiagramDrawing, rect: PxRect, space: Spac
     }
 }
 
+#[cfg(feature = "pdf")]
+struct PartFrames {
+    part: String,
+    diagram: bool,
+    shapes: Vec<ShapeFrame>,
+}
+
+#[cfg(feature = "pdf")]
+struct ShapeFrame {
+    id: u32,
+    rect: PxRect,
+    transform: Transform,
+}
+
 struct LayoutBuilder<'a> {
     marks: &'a SlideLinks,
     renderer: &'a SlideRenderer,
@@ -2251,6 +2443,12 @@ struct LayoutBuilder<'a> {
     line_count: usize,
     chart_budget: usize,
     link_budget: LinkBudget<'a>,
+    #[cfg(feature = "pdf")]
+    title: Option<String>,
+    #[cfg(feature = "pdf")]
+    shape_frames: Vec<PartFrames>,
+    #[cfg(feature = "pdf")]
+    diagram_frames: Option<usize>,
     metafile_budget: usize,
     metafile_bytes: usize,
     metafiles: HashMap<&'a str, Option<Arc<MetafileDrawing>>>,
@@ -2270,6 +2468,36 @@ struct LayoutBuilder<'a> {
 }
 
 impl<'a> LayoutBuilder<'a> {
+    #[cfg(feature = "pdf")]
+    fn note_frame(&mut self, part: &str, id: u32, (rect, transform): (PxRect, Transform)) {
+        let (frames, id) = if let Some(index) = self.diagram_frames {
+            let frames = &mut self.shape_frames[index];
+            let ordinal = frames.shapes.len() as u32;
+            (frames, ordinal)
+        } else {
+            if id == 0 || self.shape_filter.is_some() {
+                return;
+            }
+            if self
+                .shape_frames
+                .last()
+                .is_none_or(|f| f.diagram || f.part != part)
+            {
+                self.shape_frames.push(PartFrames {
+                    part: part.to_owned(),
+                    diagram: false,
+                    shapes: Vec::new(),
+                });
+            }
+            (self.shape_frames.last_mut().unwrap(), id)
+        };
+        frames.shapes.push(ShapeFrame {
+            id,
+            rect,
+            transform,
+        });
+    }
+
     fn link_scope<'b>(&'b self, part: Option<&'b str>) -> Option<TextLinkScope<'a, 'b>> {
         if self.shape_filter.is_some() {
             return None;
@@ -2293,48 +2521,39 @@ impl<'a> LayoutBuilder<'a> {
         }
     }
 
+    /// As in PowerPoint, a node's own value beats its style reference, and both
+    /// beat what the node inherits. A reference to slot 0 names no style.
     fn resolved_effects(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeEffects> {
-        nodes
-            .iter()
-            .flatten()
-            .find_map(|node| node_effects(node))
-            .cloned()
-            .or_else(|| {
-                let reference = nodes
-                    .iter()
-                    .flatten()
-                    .find_map(|node| node_style(node)?.effect.as_ref())?;
-                style_effects(self.format_scheme, reference, self.theme)
-            })
+        nodes.iter().flatten().find_map(|node| {
+            if let Some(direct) = node_effects(node) {
+                return Some(Some(direct.clone()));
+            }
+            let reference = named_style(node_style(node)?.effect.as_ref())?;
+            Some(style_effects(self.format_scheme, reference, self.theme))
+        })?
     }
 
     fn resolved_fill(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeFill> {
-        nodes
-            .iter()
-            .flatten()
-            .find_map(|node| {
-                if node_style(node).is_some_and(|style| style.fill_disabled) {
-                    Some(ShapeFill::named("none"))
-                } else {
-                    node_fill(node).cloned()
-                }
-            })
-            .or_else(|| {
-                let reference = nodes
-                    .iter()
-                    .flatten()
-                    .find_map(|node| node_style(node)?.fill.as_ref())?;
+        nodes.iter().flatten().find_map(|node| {
+            let style = node_style(node);
+            if style.is_some_and(|style| style.fill_disabled) {
+                return Some(ShapeFill::named("none"));
+            }
+            node_fill(node).cloned().or_else(|| {
+                let reference = named_style(style?.fill.as_ref())?;
                 Some(style_fill(self.format_scheme, reference, self.theme))
             })
+        })
     }
 
     fn resolved_outline(&self, nodes: &[Option<&ShapeNode>]) -> Option<ShapeOutline> {
-        let mut outline = nodes.iter().flatten().find_map(|node| {
-            let reference = node_style(node)?.line.as_ref()?;
-            Some(style_outline(self.format_scheme, reference, self.theme).unwrap_or_default())
-        });
+        let mut outline = None;
         for node in nodes.iter().rev().flatten() {
-            if node_style(node).is_some_and(|style| style.line_disabled) {
+            let style = node_style(node);
+            if let Some(reference) = named_style(style.and_then(|style| style.line.as_ref())) {
+                outline = style_outline(self.format_scheme, reference, self.theme);
+            }
+            if style.is_some_and(|style| style.line_disabled) {
                 outline = Some(ShapeOutline::default());
             }
             if let Some(direct) = node_outline(node) {
@@ -2421,12 +2640,7 @@ impl<'a> LayoutBuilder<'a> {
                 .or(source.and_then(|base| base.description.as_deref())),
             shape.decorative || source.is_some_and(|base| base.decorative),
         );
-        let title = shape
-            .placeholder
-            .as_ref()
-            .and_then(|placeholder| placeholder.placeholder_type.as_deref())
-            .is_some_and(|kind| matches!(kind, "title" | "ctrTitle"));
-        if title && self.title_shape.is_none() {
+        if is_title(shape.placeholder.as_ref()) && self.title_shape.is_none() {
             self.title_shape = Some(shape.id.clone());
         }
         let outer = std::mem::replace(&mut self.alt_scope, alt_scope);
@@ -2445,10 +2659,19 @@ impl<'a> LayoutBuilder<'a> {
         let resolved = resolved_transform_value(shape, original, layout_node, master_node);
         let rect = space.map_transform(&resolved);
         if shape.kind == ShapeKind::Group {
+            #[cfg(feature = "pdf")]
+            if self.shape_filter.is_none()
+                && let Some(slide) = self.parsed_slide
+            {
+                let placed = space.place_shape(rect, &resolved);
+                self.note_frame(&slide.part_path, shape.source_id, placed);
+            }
+            let own = new_group_transform(shape);
             let group_transform = original
                 .and_then(node_group_transform)
                 .or_else(|| layout_node.and_then(node_group_transform))
-                .or_else(|| master_node.and_then(node_group_transform));
+                .or_else(|| master_node.and_then(node_group_transform))
+                .or(own.as_ref());
             let child_space = space.for_rendered_group(rect, &resolved, group_transform);
             if self.shape_filter.is_none() {
                 self.groups.insert(
@@ -2487,6 +2710,10 @@ impl<'a> LayoutBuilder<'a> {
         let (rect, transform) = space.place_shape(rect, &resolved);
         let mut bent_connector = None;
         if self.shape_filter.is_none() {
+            #[cfg(feature = "pdf")]
+            if let Some(slide) = self.parsed_slide {
+                self.note_frame(&slide.part_path, shape.source_id, (rect, transform));
+            }
             let inherited = [original, layout_node, master_node];
             let inherited_fill = self.resolved_fill(&inherited);
             let inherited_outline = self.resolved_outline(&inherited);
@@ -2745,6 +2972,8 @@ impl<'a> LayoutBuilder<'a> {
         transform.width = frame.laid_out_width();
         let rect = space.map_transform(&transform);
         let (rect, transform) = space.place_shape(rect, &transform);
+        #[cfg(feature = "pdf")]
+        self.note_frame(source_part, frame.base.id, (rect, transform));
         self.render_graphic_frame(
             frame.base.id,
             stable_id,
@@ -2778,6 +3007,8 @@ impl<'a> LayoutBuilder<'a> {
         if let ShapeNode::Group(group) = shape {
             let frame = &group.base.transform;
             let rect = space.map_transform(frame);
+            #[cfg(feature = "pdf")]
+            self.note_frame(source_part, group.base.id, space.place_shape(rect, frame));
             let child_space = space.for_rendered_group(rect, frame, Some(frame));
             self.groups.insert(
                 stable_id.to_owned(),
@@ -2800,6 +3031,8 @@ impl<'a> LayoutBuilder<'a> {
         let frame = &base.transform;
         let rect = space.map_transform(frame);
         let (rect, transform) = space.place_shape(rect, frame);
+        #[cfg(feature = "pdf")]
+        self.note_frame(source_part, base.id, (rect, transform));
         let mut bent_connector = None;
         match shape {
             ShapeNode::Shape(value) => {
@@ -3461,6 +3694,16 @@ impl<'a> LayoutBuilder<'a> {
         {
             let space = drawing_space(drawing, rect, frame_space)
                 .with_orientation_about(rect, frame_space.orientation);
+            #[cfg(feature = "pdf")]
+            let outer = {
+                let index = self.shape_frames.len();
+                self.shape_frames.push(PartFrames {
+                    part: part_path.clone(),
+                    diagram: true,
+                    shapes: Vec::new(),
+                });
+                self.diagram_frames.replace(index)
+            };
             let mut result = Ok(());
             for (index, shape) in drawing.shapes.iter().enumerate() {
                 result = self.render_parsed_shape(
@@ -3473,6 +3716,10 @@ impl<'a> LayoutBuilder<'a> {
                 if result.is_err() {
                     break;
                 }
+            }
+            #[cfg(feature = "pdf")]
+            {
+                self.diagram_frames = outer;
             }
             self.active_drawings.remove(part_path.as_str());
             return result;
@@ -3712,6 +3959,27 @@ impl<'a> LayoutBuilder<'a> {
             rows.push(bottom);
         }
         let start = self.primitives.len();
+        // `a:tblBg` lies under every cell; cell fills, banding and borders paint
+        // over it.
+        if let Some(reference) = table_style.style.and_then(|style| style.table_bg.as_ref()) {
+            let fill = style_fill(self.format_scheme, reference, self.theme);
+            if let Some(fill) = paint(&fill, self.theme) {
+                let left = columns.first().copied().unwrap_or(rect.x);
+                let right = columns.last().copied().unwrap_or(rect.x + rect.w);
+                let top = rows.first().copied().unwrap_or(rect.y);
+                let foot = rows.last().copied().unwrap_or(rect.y + rect.h);
+                self.primitives.push(cell_fill(
+                    object_id,
+                    PxRect {
+                        x: left,
+                        y: top,
+                        w: right - left,
+                        h: foot - top,
+                    },
+                    Some(fill),
+                ));
+            }
+        }
         for plan in &plans {
             let cell = plan.rect(&columns, &rows);
             let paint = plan
@@ -3898,6 +4166,10 @@ impl<'a> LayoutBuilder<'a> {
         cascade: BodyCascade<'_>,
     ) -> Result<Option<TextHit>, RenderError> {
         self.substitutions.enter_shape(shape_id);
+        #[cfg(feature = "pdf")]
+        if self.title.is_none() && is_title(cascade.placeholder) {
+            self.title = typed_title(self.theme, &content, cascade)?;
+        }
         let mut resolved = resolve_content(
             self.renderer,
             self.theme,
@@ -3949,21 +4221,11 @@ impl<'a> LayoutBuilder<'a> {
             } else {
                 &mut resolved
             };
-            let steps = [
-                (100_000, 0),
-                (100_000, 10_000),
-                (100_000, 20_000),
-                (92_500, 20_000),
-                (85_000, 20_000),
-                (77_500, 20_000),
-                (70_000, 20_000),
-                (62_500, 20_000),
-                (55_000, 20_000),
-                (47_500, 20_000),
-                (40_000, 20_000),
-                (32_500, 20_000),
-                (25_000, 20_000),
-            ];
+            let steps = if is_title(cascade.placeholder) {
+                TITLE_FIT_STEPS
+            } else {
+                TEXT_FIT_STEPS
+            };
             let mut low = 0;
             let mut high = steps.len() - 1;
             while low < high {
@@ -4099,6 +4361,7 @@ impl<'a> LayoutBuilder<'a> {
         });
         let story_id = content.story_id;
         let lines = laid_out.lines;
+        let breaks = line_break_offsets(&display_paragraphs);
         let placeholder_type = cascade.placeholder.map(|placeholder| {
             normalize_placeholder_type(placeholder.placeholder_type.as_deref()).to_owned()
         });
@@ -4127,6 +4390,7 @@ impl<'a> LayoutBuilder<'a> {
             rect: text_rect,
             transform: text_transform,
             lines,
+            breaks,
             table: None,
         }))
     }
@@ -4613,6 +4877,10 @@ impl<'a> BodyCascade<'a> {
         level: u32,
         authored: Option<&Bullet>,
     ) -> ParagraphProperties {
+        self.paragraphs().properties(index, level, authored)
+    }
+
+    fn paragraphs(&self) -> ParagraphCascade<'a> {
         ParagraphCascade {
             primary: self.primary,
             layout: self.layout,
@@ -4623,7 +4891,6 @@ impl<'a> BodyCascade<'a> {
             placeholder: self.placeholder,
             style_color: self.style_color,
         }
-        .properties(index, level, authored)
     }
 }
 
@@ -4643,14 +4910,21 @@ fn cascade_value<T: Copy>(
 struct TextContent {
     story_id: String,
     refit_autofit: bool,
+    /// A slide number is shown with another length than the text holds, so the
+    /// offsets of the lines are not those of the text.
+    renumbered: bool,
     paragraphs: Vec<ContentParagraph>,
 }
 
 #[derive(Clone)]
 struct ContentParagraph {
+    /// Set for a paragraph of a story, whose line may have moved since the file was read.
+    own: Option<OwnParagraph>,
     alignment: Option<String>,
     level: u32,
     bullet: Option<Bullet>,
+    margin_left: Option<i64>,
+    indent: Option<i64>,
     runs: Vec<ContentRun>,
     /// `a:endParaRPr/@lang` of the source paragraph.
     end_language: Option<String>,
@@ -4761,6 +5035,34 @@ struct TextLinkScope<'a, 'b> {
 }
 
 impl<'a> TextLinkScope<'a, '_> {
+    #[cfg(feature = "pdf")]
+    fn shape_link_warning(
+        &self,
+        id: Option<&str>,
+        action: Option<&str>,
+    ) -> Option<crate::pdf::PdfWarningKind> {
+        use crate::pdf::PdfWarningKind;
+
+        if !matches!(action, None | Some("ppaction://hlinksldjump")) {
+            return Some(PdfWarningKind::LinkSchemeRejected);
+        }
+        let relationships = self.package.relationships.get(self.part)?;
+        let parts = self.budget.parts.borrow();
+        let part = parts.get(&(relationships.as_ptr() as usize))?;
+        let relationship = &relationships[*part.by_id.get(id?)?];
+        if relationship.target_mode == TargetMode::Internal
+            && (relationship.has_type("/slide") || action.is_some())
+        {
+            let path = relationship.resolved_target.as_deref()?;
+            if self.budget.charge(path.len()) {
+                return Some(PdfWarningKind::DestinationMissing {
+                    name: path.to_owned(),
+                });
+            }
+        }
+        None
+    }
+
     #[cfg(test)]
     fn target(
         &self,
@@ -5106,7 +5408,7 @@ impl ContentRun {
         // Splitting runs can reorder RTL text or move punctuation when the line is mirrored.
         if !self.paints.is_empty()
             && (matches!(self.paints.as_slice(), [(0, Some(_))])
-                || (!rtl && !self.text.chars().any(|ch| char_direction(ch) == Some(true))))
+                || (!rtl && !self.text.chars().any(reads_right_to_left)))
         {
             let link_color = format!("#{}", get_theme_color(Some(theme), "hlink"));
             let own_color = style.color.clone();
@@ -5169,6 +5471,7 @@ fn content_from_story(
     links: Option<TextLinkScope<'_, '_>>,
     marks: &SlideLinks,
 ) -> TextContent {
+    let renumbered = Cell::new(false);
     TextContent {
         story_id: story.id.clone(),
         refit_autofit: false,
@@ -5185,6 +5488,7 @@ fn content_from_story(
             } else {
                 Vec::new()
             };
+            let mut owns = OwnParagraphs::default();
             story
                 .paragraphs
                 .iter()
@@ -5198,6 +5502,9 @@ fn content_from_story(
                     let insertions = source_para
                         .map(|source| slide_number_insertions(source, &live))
                         .unwrap_or_default();
+                    if source_para.is_some_and(|source| renumbers(source, slide_number)) {
+                        renumbered.set(true);
+                    }
                     let sources: Vec<&pptx_parse::TextParagraph> =
                         if paragraph.source_paragraphs.len() > 1
                             || (source_para.is_none() && !paragraph.source_paragraphs.is_empty())
@@ -5327,6 +5634,7 @@ fn content_from_story(
                         }
                     };
                     ContentParagraph {
+                        own: Some(owns.of(&story.id, paragraph)),
                         links: ranges,
                         mirror_languages,
                         alignment: paragraph.alignment.clone(),
@@ -5335,6 +5643,8 @@ fn content_from_story(
                             .bullet_json
                             .as_deref()
                             .and_then(|json| serde_json::from_str(json).ok()),
+                        margin_left: paragraph.margin_left,
+                        indent: paragraph.indent,
                         runs,
                         end_language: source_para
                             .and_then(|source| source.end_properties.as_ref())
@@ -5343,6 +5653,7 @@ fn content_from_story(
                 })
                 .collect()
         },
+        renumbered: renumbered.get(),
     }
 }
 
@@ -5486,6 +5797,15 @@ fn field_text(run: &pptx_parse::TextRun, slide_number: i64) -> String {
     }
 }
 
+/// Whether a slide number is shown with another length than the text holds.
+fn renumbers(paragraph: &pptx_parse::TextParagraph, slide_number: i64) -> bool {
+    let shown = utf16_len(&slide_number.to_string());
+    paragraph
+        .runs
+        .iter()
+        .any(|run| run.field_type.as_deref() == Some("slidenum") && utf16_len(&run.text) != shown)
+}
+
 fn content_from_body(
     story_id: &str,
     body: &TextBody,
@@ -5496,15 +5816,22 @@ fn content_from_body(
     TextContent {
         story_id: format!("inherited:{story_id}"),
         refit_autofit: false,
+        renumbered: body
+            .paragraphs
+            .iter()
+            .any(|paragraph| renumbers(paragraph, slide_number)),
         paragraphs: body
             .paragraphs
             .iter()
             .map(|paragraph| ContentParagraph {
+                own: None,
                 mirror_languages: source_language_runs(paragraph, slide_number),
                 links: source_links(paragraph, slide_number, links),
                 alignment: paragraph.properties.alignment.clone(),
                 level: paragraph.properties.level,
                 bullet: paragraph.properties.bullet.clone(),
+                margin_left: None,
+                indent: None,
                 runs: paragraph
                     .runs
                     .iter()
@@ -5552,8 +5879,13 @@ struct ResolvedParagraph {
     default_tab_px: f32,
     marker: Option<String>,
     bullet_style: Option<ResolvedStyle>,
+    /// The faces that draw the marker where its own lacks a character, as byte starts in it.
+    marker_faces: Vec<(usize, Option<FontFace>)>,
     /// `a:pPr/@rtl`: margins, indent, bullet and run order mirror.
     rtl: bool,
+    /// A break stays the last place of its line: where a slide number shifts the
+    /// offsets, and right to left, where that place marks the edge of the line.
+    keeps_breaks: bool,
     runs: Vec<ResolvedRun>,
     languages: Vec<TextLanguage>,
     links: Vec<TextLink>,
@@ -5622,17 +5954,23 @@ fn paragraph_sources<'a>(
             "more than {MAX_TEXT_RUNS} text runs"
         )));
     }
+    let paragraphs = cascade.paragraphs();
     Ok(content
         .paragraphs
         .iter()
         .enumerate()
         .map(move |(index, paragraph)| {
-            let properties =
-                cascade.paragraph_properties(index, paragraph.level, paragraph.bullet.as_ref());
-            let end_properties = if paragraph.runs.is_empty() {
-                cascade.end_run_properties(index)
-            } else {
-                None
+            let (level, bullet) = (paragraph.level, paragraph.bullet.as_ref());
+            let mut properties = match &paragraph.own {
+                Some(own) => paragraphs.story_properties(index, level, bullet, own),
+                None => cascade.paragraph_properties(index, level, bullet),
+            };
+            properties.margin_left = paragraph.margin_left.or(properties.margin_left);
+            properties.indent = paragraph.indent.or(properties.indent);
+            let end_properties = match &paragraph.own {
+                _ if !paragraph.runs.is_empty() => None,
+                Some(own) => paragraphs.story_end_properties(index, own),
+                None => cascade.end_run_properties(index),
             };
             ParagraphSource {
                 paragraph,
@@ -5653,7 +5991,11 @@ fn paragraph_marker(
             paragraph.level,
             paragraph.runs.iter().any(|run| !run.text.is_empty()),
         )
-        .map(|marker| marker.text())
+        .map(|marker| match marker {
+            // PowerPoint draws the first character of a longer `buChar`.
+            ListMarker::Character(value) => value.chars().take(1).collect(),
+            number => number.text(),
+        })
 }
 
 fn resolve_content(
@@ -5710,13 +6052,6 @@ fn resolve_content(
                 );
                 story_offset = story_offset.saturating_add(utf16_len(text));
             });
-            if properties.rtl == Some(true) {
-                let mut directed = Vec::new();
-                for run in cased {
-                    split_by_direction(run, &mut directed);
-                }
-                cased = directed;
-            }
             for run in cased {
                 renderer.split_by_coverage(run, &mut runs);
             }
@@ -5771,6 +6106,13 @@ fn resolve_content(
                 Ok::<_, RenderError>(style)
             })
             .transpose()?;
+        let marker_faces = bullet_style
+            .as_ref()
+            .zip(marker.as_deref())
+            .filter(|(style, _)| style.color != TRANSPARENT)
+            .map_or_else(Vec::new, |(style, marker)| {
+                renderer.coverage_pieces(&style.face, marker, style.bold, style.italic)
+            });
         paragraphs.push(ResolvedParagraph {
             links: paragraph.links.clone(),
             languages: resolved_languages(
@@ -5795,8 +6137,10 @@ fn resolve_content(
             ),
             default_tab_px: resolve_default_tab(properties.default_tab_size),
             bullet_style,
+            marker_faces,
             marker,
             rtl: properties.rtl.unwrap_or(false),
+            keeps_breaks: content.renumbered || properties.rtl == Some(true),
             runs,
         });
         story_offset = story_offset.saturating_add(1);
@@ -6175,14 +6519,31 @@ fn chart_text_primitive(
     } else {
         renderer.coverage_pieces(&face, text.text, bold, italic)
     };
+    let levels = ReadingLevels::of(text.text, false);
+    let mut pieces: Vec<_> = pieces
+        .into_iter()
+        .map(|(start, face)| (start, face, levels.at(start)))
+        .collect();
+    for run in &levels.0 {
+        let after = pieces.partition_point(|(start, ..)| *start < run.start);
+        match pieces.get_mut(after) {
+            Some((start, _, level)) if *start == run.start => *level = Some(run.level),
+            _ => {
+                let face = after
+                    .checked_sub(1)
+                    .and_then(|index| pieces[index].1.clone());
+                pieces.insert(after, (run.start, face, Some(run.level)));
+            }
+        }
+    }
     let mut shaped_pieces = Vec::with_capacity(pieces.len());
     let mut cursor = 0.0_f32;
     let mut cluster_advance = 0.0_f32;
     let mut started = false;
-    for (index, (start, piece_face)) in pieces.iter().enumerate() {
+    for (index, (start, piece_face, level)) in pieces.iter().enumerate() {
         let end = pieces
             .get(index + 1)
-            .map_or(text.text.len(), |(next, _)| *next);
+            .map_or(text.text.len(), |(next, ..)| *next);
         let piece_face = piece_face.clone().unwrap_or_else(|| face.clone());
         let shaped = shape_face(
             &renderer.fonts,
@@ -6190,6 +6551,7 @@ fn chart_text_primitive(
             &text.text[*start..end],
             size_px,
             ligature_features(tracking != 0.0),
+            shape_direction(*level),
         )
         .map_err(|error| RenderError::Font(error.to_string()))?;
         let piece_x = cursor;
@@ -6210,6 +6572,21 @@ fn chart_text_primitive(
         shaped_pieces.push((*start, end, piece_face, shaped, offsets, piece_x, cursor));
     }
     let advance = cursor;
+    if !levels.0.is_empty() {
+        let levels: Vec<u8> = pieces
+            .iter()
+            .map(|(.., level)| level.unwrap_or(0))
+            .collect();
+        let mut x = 0.0;
+        for index in visual_order_for_levels(&levels) {
+            let (.., offsets, piece_x, piece_end) = &mut shaped_pieces[index];
+            let shift = x - *piece_x;
+            offsets.iter_mut().for_each(|offset| *offset += shift);
+            *piece_x += shift;
+            *piece_end += shift;
+            x = *piece_end + tracking.max(*piece_x - *piece_end);
+        }
+    }
     let mut utf16_offsets = vec![0; text.text.len() + 1];
     let mut utf16_end = 0;
     for (index, character) in text.text.char_indices() {
@@ -6241,7 +6618,7 @@ fn chart_text_primitive(
                         x: x + offset,
                         advance: glyph.x_advance,
                         x_offset: glyph.x_offset,
-                        y_offset: baseline + glyph.y_offset,
+                        y_offset: baseline - glyph.y_offset,
                     })
                     .collect();
                 PositionedTextRun {
@@ -6440,7 +6817,9 @@ fn text_layout_key(
             default_tab_px,
             marker,
             bullet_style,
+            marker_faces,
             rtl,
+            keeps_breaks,
             runs,
             languages: _,
             links: _,
@@ -6466,6 +6845,7 @@ fn text_layout_key(
         }
         key_f32(&mut key, *default_tab_px);
         key.push(u8::from(*rtl));
+        key.push(u8::from(*keeps_breaks));
         key_opt_str(&mut key, marker);
         match bullet_style {
             Some(style) => {
@@ -6473,6 +6853,13 @@ fn text_layout_key(
                 key_style(&mut key, style);
             }
             None => key.push(0),
+        }
+        for (start, face) in marker_faces {
+            key_u32(&mut key, *start as u32);
+            key_u32(
+                &mut key,
+                face.as_ref().map_or(u32::MAX, |face| face.id.to_u32()),
+            );
         }
         key_u32(&mut key, runs.len() as u32);
         for ResolvedRun { text, start, style } in runs {
@@ -6711,12 +7098,8 @@ fn resolve_tab_stops(stops: Option<&[i64]>, margin_left: i64, indent: i64) -> Ve
     resolved
 }
 
-/// `a:pPr/@indent` as the first line's own offset from the paragraph's left
-/// margin. A marker takes the indent instead — it is drawn there and the text
-/// still starts at the margin — so only an unmarked paragraph moves, and never
-/// past the left edge of the text box.
-fn first_line_indent(paragraph: &ResolvedParagraph) -> f32 {
-    if paragraph.marker.is_some() || !paragraph.indent_px.is_finite() {
+fn clamped_indent(paragraph: &ResolvedParagraph) -> f32 {
+    if !paragraph.indent_px.is_finite() {
         return 0.0;
     }
     paragraph.indent_px.max(-paragraph.margin_left_px.max(0.0))
@@ -6772,7 +7155,7 @@ fn layout_paragraph(
     stacked: bool,
     wraps: bool,
 ) -> Result<Vec<PositionedTextLine>, RenderError> {
-    let mut clusters = shape_paragraph(fonts, paragraph, scale)?;
+    let mut clusters = shape_runs(fonts, &paragraph.runs, paragraph.rtl, scale)?;
     if clusters.is_empty() {
         let style = &paragraph.runs[0].style;
         let line_box = spaced_line_box(
@@ -6796,7 +7179,19 @@ fn layout_paragraph(
             }],
         }]);
     }
-    let ranges = if stacked {
+    let bullet = shape_bullet(fonts, paragraph, scale)?;
+    let offset = clamped_indent(paragraph);
+    let bullet_width = line_advance(&bullet);
+    let (first_indent, marker_slot) = if paragraph.marker.is_none() {
+        (offset, 0.0)
+    } else if paragraph.rtl || (!stacked && clusters[0].text == "\n") {
+        // Right to left it takes no room, and before a leading break it is not drawn.
+        (0.0, 0.0)
+    } else {
+        let slot = offset.abs().max(bullet_width);
+        (offset.min(0.0) + slot, slot)
+    };
+    let mut ranges = if stacked {
         // A hard break shapes to no glyph, so stacking it would leave a blank cell.
         (0..clusters.len())
             .filter(|index| !clusters[*index].glyphs.is_empty())
@@ -6807,22 +7202,31 @@ fn layout_paragraph(
             &mut clusters,
             if wraps { width } else { NO_WRAP_WIDTH_PX },
             paragraph.margin_left_px.max(0.0),
-            first_line_indent(paragraph),
+            first_indent,
             &paragraph.tab_stops,
             paragraph.default_tab_px,
         )
     };
+    if paragraph.keeps_breaks
+        && ranges.len() > 1
+        && ranges[ranges.len() - 1] == ranges[ranges.len() - 2]
+    {
+        ranges.pop();
+    }
     let line_count = ranges.len();
     let mut output = Vec::with_capacity(line_count);
     let mut line_y = y;
     for (line_index, (start, end)) in ranges.into_iter().enumerate() {
         let slice = &clusters[start..end];
         let natural_width = line_advance(aligned_slice(slice));
+        let indent = if line_index == 0 { first_indent } else { 0.0 };
+        let line_room = width - indent;
         let stretchable = paragraph.justify
             && line_index + 1 < line_count
             && !slice.last().is_some_and(|cluster| cluster.mandatory);
         let padding = if stretchable {
-            justification_padding(&justify_clusters(slice), width)
+            let room = if paragraph.rtl { width } else { line_room };
+            justification_padding(&justify_clusters(slice), room)
         } else {
             vec![0.0; slice.len()]
         };
@@ -6849,13 +7253,7 @@ fn layout_paragraph(
             })
             .collect::<Vec<_>>();
         let line_width = advances.iter().sum::<f32>() - trailing_tracking(&slice[..visible]);
-        let indent = if line_index == 0 {
-            first_line_indent(paragraph)
-        } else {
-            0.0
-        };
         let line_start = if paragraph.rtl { x } else { x + indent };
-        let line_room = width - indent;
         let line_x = match paragraph.align {
             TextAlign::Center => line_start + ((line_room - natural_width) / 2.0).max(0.0),
             TextAlign::Right => line_start + (line_room - natural_width).max(0.0),
@@ -6866,25 +7264,41 @@ fn layout_paragraph(
             spaced_line_box(natural, paragraph, line_font_size_px(slice, scale)),
             extents,
         );
+        // A break belongs to no line, as the end of a paragraph does: the caret
+        // stands before it on the line it ends, and behind it on the next one.
+        let broken = slice
+            .last()
+            .filter(|cluster| cluster.text == "\n" && !paragraph.keeps_breaks);
+        let opened = broken.filter(|_| line_index + 1 == line_count);
+        let start = opened.map_or(slice[0].start, |cluster| cluster.end);
+        let held = slice.len() - usize::from(broken.is_some());
+        // The blanks that end a right-to-left line hang out at its left.
+        let line_x = if paragraph.rtl {
+            let seen = aligned_slice(slice);
+            let seen_width = advances[..seen.len()].iter().sum::<f32>() - trailing_tracking(seen);
+            line_x + seen_width - line_width
+        } else {
+            line_x
+        };
+        let order = line_order(slice, &advances, paragraph.rtl, line_x, line_width);
         let mut caret_stops = vec![CaretStop {
-            position: slice[0].start,
-            x: line_x,
+            position: start,
+            x: if held == 0 { line_x } else { order.leading(0) },
         }];
-        let mut cursor_x = line_x;
-        for (cluster, advance) in slice.iter().zip(&advances) {
-            cursor_x += advance;
+        for (index, cluster) in slice[..held].iter().enumerate() {
             caret_stops.push(CaretStop {
                 position: cluster.end,
-                x: cursor_x,
+                x: if index + 1 < held {
+                    order.leading(index + 1)
+                } else {
+                    order.trailing(index)
+                },
             });
         }
         caret_stops.dedup_by(|left, right| {
             left.position == right.position && left.x.to_bits() == right.x.to_bits()
         });
-        let mut runs = positioned_runs(slice, &advances, line_x, line_y + line_box.ascent, scale);
-        if paragraph.rtl {
-            mirror_line(&mut runs, &mut caret_stops, line_x, line_width);
-        }
+        let runs = positioned_runs(slice, &order, line_y + line_box.ascent, scale);
         output.push(PositionedTextLine {
             column_offset: 0.0,
             x: line_x,
@@ -6892,200 +7306,180 @@ fn layout_paragraph(
             width: line_width,
             height: line_box.height(),
             baseline: line_y + line_box.ascent,
-            start: slice[0].start,
-            end: slice
-                .last()
-                .map(|cluster| cluster.end)
-                .unwrap_or(slice[0].start),
+            start,
+            end: slice[..held].last().map_or(start, |cluster| cluster.end),
             runs,
             caret_stops,
         });
         line_y += line_box.height();
     }
-    prepend_bullet(fonts, paragraph, (x, width), &mut output, scale)?;
+    if let Some(first) = output.first_mut()
+        && !bullet.is_empty()
+        && !first.runs.is_empty()
+    {
+        let bullet_x = if paragraph.rtl {
+            // It hangs off the right edge, wherever the line starts.
+            x + width - offset - bullet.iter().map(|cluster| cluster.width).sum::<f32>()
+        } else {
+            first.x - marker_slot
+        };
+        prepend_bullet(first, &bullet, bullet_x, scale);
+    }
     Ok(output)
 }
 
-/// Lays a right-to-left line out from its right edge, in bidi visual order:
-/// the runs reverse, except that a stretch of consecutive left-to-right runs
-/// keeps its own order. A run of spaces or punctuation reads the way its
-/// strong neighbours agree on, else right to left. A right-to-left run mirrors
-/// glyph by glyph so it paints in reading order; a left-to-right run keeps its
-/// glyphs and moves as a block. Each caret stop sits at the leading edge of
-/// the character after it, or at the trailing edge of the line's last run.
-fn mirror_line(
-    runs: &mut [PositionedTextRun],
-    caret_stops: &mut [CaretStop],
+/// The reading levels of a paragraph's bytes; none where all of it reads from left to right.
+struct ReadingLevels(Vec<BidiRun>);
+
+impl ReadingLevels {
+    fn of(text: &str, rtl: bool) -> Self {
+        if !rtl && !text.chars().any(reads_right_to_left) {
+            return Self(Vec::new());
+        }
+        let base = if rtl {
+            BaseDirection::Rtl
+        } else {
+            BaseDirection::Ltr
+        };
+        let paragraphs = bidi_paragraphs(text, base).into_iter();
+        Self(paragraphs.flat_map(|paragraph| paragraph.runs).collect())
+    }
+
+    fn at(&self, byte: usize) -> Option<u8> {
+        let index = self.0.partition_point(|run| run.end <= byte);
+        self.0.get(index).map(|run| run.level)
+    }
+}
+
+fn shape_direction(level: Option<u8>) -> ShapeDirection {
+    match level {
+        None => ShapeDirection::Auto,
+        Some(level) if level_is_rtl(level) => ShapeDirection::Rtl,
+        Some(_) => ShapeDirection::Ltr,
+    }
+}
+
+/// Where the clusters of a line stand. They stay in the order of the text; a cluster moves as a
+/// whole, so a mark stays on its letter.
+struct LineOrder {
+    rtl: bool,
+    levels: Vec<u8>,
+    lefts: Vec<f32>,
+    advances: Vec<f32>,
+}
+
+impl LineOrder {
+    fn is_rtl(&self, index: usize) -> bool {
+        level_is_rtl(self.levels[index])
+    }
+
+    fn right(&self, index: usize) -> f32 {
+        self.lefts[index] + self.advances[index]
+    }
+
+    /// The edge of a cluster that is read first.
+    fn leading(&self, index: usize) -> f32 {
+        if self.is_rtl(index) {
+            self.right(index)
+        } else {
+            self.lefts[index]
+        }
+    }
+
+    fn trailing(&self, index: usize) -> f32 {
+        if self.is_rtl(index) {
+            self.lefts[index]
+        } else {
+            self.right(index)
+        }
+    }
+}
+
+/// Places a line's clusters in reading order, rules L1 and L2 of the Unicode bidirectional
+/// algorithm. A right-to-left line ends at the right edge of `line_width`.
+fn line_order(
+    clusters: &[ShapedCluster],
+    advances: &[f32],
+    rtl: bool,
     line_x: f32,
     line_width: f32,
-) {
-    let mirror = 2.0 * line_x + line_width;
-    let strong: Vec<Option<bool>> = runs.iter().map(|run| direction(&run.text)).collect();
-    let ltr: Vec<bool> = (0..runs.len())
-        .map(|position| match strong[position] {
-            Some(rtl) => !rtl,
-            None => {
-                let before = strong[..position].iter().rev().find_map(|value| *value);
-                let after = strong[position + 1..].iter().find_map(|value| *value);
-                before == Some(false) && after == Some(false)
-            }
-        })
-        .collect();
-    let old: Vec<f32> = runs.iter().map(|run| run.x).collect();
-    let mut placed: Vec<f32> = runs.iter().map(|run| mirror - run.width - run.x).collect();
-    let mut index = 0;
-    while index < runs.len() {
-        if !ltr[index] {
-            index += 1;
-            continue;
+) -> LineOrder {
+    let mut levels: Vec<u8> = clusters.iter().map(|cluster| cluster.level).collect();
+    let mut blank = true;
+    for (level, cluster) in levels.iter_mut().zip(clusters).rev() {
+        blank = cluster.tab || cluster.text == "\n" || (blank && cluster_is_blank(cluster));
+        if blank {
+            *level = u8::from(rtl);
         }
-        let end = (index..runs.len())
-            .find(|position| !ltr[*position])
-            .unwrap_or(runs.len());
-        let mut x = placed[index..end].iter().copied().fold(f32::MAX, f32::min);
-        for position in index..end {
-            placed[position] = x;
-            x += runs[position].width;
-        }
-        index = end;
     }
-    let last = runs.len().checked_sub(1);
-    for stop in caret_stops.iter_mut() {
-        let home = (0..runs.len()).find(|&position| {
-            let run = &runs[position];
-            (run.start..run.end).contains(&stop.position)
-                || Some(position) == last && stop.position == run.end
-        });
-        stop.x = match home {
-            Some(position) if ltr[position] => placed[position] + (stop.x - old[position]),
-            _ => mirror - stop.x,
-        };
-    }
-    for (position, run) in runs.iter_mut().enumerate() {
-        if ltr[position] {
-            for glyph in &mut run.glyphs {
-                glyph.x += placed[position] - old[position];
-            }
-        } else {
-            for glyph in &mut run.glyphs {
-                glyph.x = mirror - glyph.x - glyph.advance;
-            }
+    let mut lefts = vec![0.0; clusters.len()];
+    let mut x = line_x;
+    if levels.iter().all(|level| *level == 0) {
+        for (left, advance) in lefts.iter_mut().zip(advances) {
+            *left = x;
+            x += advance;
         }
-        run.x = placed[position];
+    } else {
+        if rtl {
+            x += line_width - advances.iter().sum::<f32>();
+        }
+        for index in visual_order_for_levels(&levels) {
+            lefts[index] = x;
+            x += advances[index];
+        }
+    }
+    LineOrder {
+        rtl,
+        levels,
+        lefts,
+        advances: advances.to_vec(),
     }
 }
 
-/// The strong direction of `text`: `Some(true)` for right-to-left script,
-/// `Some(false)` for letters and digits of any other, `None` for neither.
-fn direction(text: &str) -> Option<bool> {
-    text.chars().find_map(char_direction)
-}
-
-fn char_direction(character: char) -> Option<bool> {
-    if matches!(
+fn reads_right_to_left(character: char) -> bool {
+    matches!(
         character as u32,
         0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF
-    ) {
-        Some(true)
-    } else if character.is_alphanumeric() {
-        Some(false)
-    } else {
-        None
-    }
+    )
 }
 
-/// Splits a right-to-left paragraph's run where its strong direction turns, so
-/// each part reads one way. Spaces and punctuation stay with the text before.
-fn split_by_direction(run: ResolvedRun, out: &mut Vec<ResolvedRun>) {
-    let mut cuts = vec![0];
-    let mut current = None;
-    for (index, character) in run.text.char_indices() {
-        if let Some(next) = char_direction(character) {
-            if current.is_some_and(|current| current != next) {
-                cuts.push(index);
-            }
-            current = Some(next);
-        }
+fn shape_bullet(
+    fonts: &FontStore,
+    paragraph: &ResolvedParagraph,
+    scale: f32,
+) -> Result<Vec<ShapedCluster>, RenderError> {
+    let (Some(value), Some(style)) = (&paragraph.marker, &paragraph.bullet_style) else {
+        return Ok(Vec::new());
+    };
+    if value.trim().is_empty() {
+        return Ok(Vec::new());
     }
-    if cuts.len() == 1 {
-        out.push(run);
-        return;
+    let marker = ResolvedRun {
+        text: value.clone(),
+        start: paragraph.runs[0].start,
+        style: style.clone(),
+    };
+    let mut pieces = Vec::new();
+    if paragraph.marker_faces.is_empty() {
+        pieces.push(marker);
+    } else {
+        split_coverage_pieces(marker, paragraph.marker_faces.clone(), &mut pieces);
     }
-    let mut offset = run.start;
-    for (position, start) in cuts.iter().enumerate() {
-        let end = cuts.get(position + 1).copied().unwrap_or(run.text.len());
-        let text = &run.text[*start..end];
-        out.push(ResolvedRun {
-            text: text.to_owned(),
-            start: offset,
-            style: run.style.clone(),
-        });
-        offset += utf16_len(text);
-    }
+    shape_runs(fonts, &pieces, false, scale)
 }
 
 /// Prepends a marker outside the story's character space.
 fn prepend_bullet(
-    fonts: &FontStore,
-    paragraph: &ResolvedParagraph,
-    (x, width): (f32, f32),
-    lines: &mut [PositionedTextLine],
+    first: &mut PositionedTextLine,
+    clusters: &[ShapedCluster],
+    bullet_x: f32,
     scale: f32,
-) -> Result<(), RenderError> {
-    let Some(value) = &paragraph.marker else {
-        return Ok(());
-    };
-    let (Some(first), Some(style)) = (lines.first_mut(), paragraph.bullet_style.as_ref()) else {
-        return Ok(());
-    };
-    if value.trim().is_empty() || first.runs.is_empty() {
-        return Ok(());
-    }
-    let bullet_x = (x + paragraph.indent_px).max(x - paragraph.margin_left_px.max(0.0));
-    let marker = ResolvedParagraph {
-        languages: Vec::new(),
-        links: Vec::new(),
-        align: paragraph.align,
-        justify: false,
-        level: paragraph.level,
-        margin_left_px: 0.0,
-        margin_right_px: 0.0,
-        line_spacing: None,
-        space_before: None,
-        space_after: None,
-        line_space_reduction: 0.0,
-        indent_px: 0.0,
-        tab_stops: Vec::new(),
-        default_tab_px: resolve_default_tab(None),
-        marker: None,
-        bullet_style: None,
-        rtl: false,
-        runs: vec![ResolvedRun {
-            text: value.clone(),
-            start: paragraph.runs[0].start,
-            style: style.clone(),
-        }],
-    };
-    let clusters = shape_paragraph(fonts, &marker, scale)?;
-    if clusters.is_empty() {
-        return Ok(());
-    }
-    let advances = clusters
-        .iter()
-        .map(|cluster| cluster.width)
-        .collect::<Vec<_>>();
-    // A right-to-left marker hangs off the right edge the way a left-to-right
-    // one hangs off the left.
-    let bullet_x = if paragraph.rtl {
-        let right =
-            (x + width - paragraph.indent_px).min(x + width + paragraph.margin_left_px.max(0.0));
-        right - advances.iter().sum::<f32>()
-    } else {
-        bullet_x
-    };
-    let mut runs = positioned_runs(&clusters, &advances, bullet_x, first.baseline, scale);
+) {
+    let advances: Vec<f32> = clusters.iter().map(|cluster| cluster.width).collect();
+    let order = line_order(clusters, &advances, false, bullet_x, 0.0);
+    let mut runs = positioned_runs(clusters, &order, first.baseline, scale);
     for run in &mut runs {
-        run.start = paragraph.runs[0].start;
+        run.start = first.start;
         run.end = run.start;
         for glyph in &mut run.glyphs {
             glyph.cluster = run.start;
@@ -7093,7 +7487,6 @@ fn prepend_bullet(
     }
     runs.append(&mut first.runs);
     first.runs = runs;
-    Ok(())
 }
 
 struct ShapedCluster {
@@ -7111,6 +7504,8 @@ struct ShapedCluster {
     mandatory: bool,
     /// A `U+0009` cluster, whose width the tab stops decide per line.
     tab: bool,
+    /// The level it is read at: odd from right to left.
+    level: u8,
 }
 
 struct ClusterGlyph {
@@ -7122,27 +7517,28 @@ struct ClusterGlyph {
     y_offset: f32,
 }
 
-fn shape_paragraph(
+fn shape_runs(
     fonts: &FontStore,
-    paragraph: &ResolvedParagraph,
+    runs: &[ResolvedRun],
+    rtl: bool,
     scale: f32,
 ) -> Result<Vec<ShapedCluster>, RenderError> {
-    let full_text = paragraph
-        .runs
-        .iter()
-        .map(|run| run.text.as_str())
-        .collect::<String>();
+    let full_text = runs.iter().map(|run| run.text.as_str()).collect::<String>();
     let breaks = presentation_break_opportunities(&full_text)
         .into_iter()
         .map(|value| (value.byte_index, value.mandatory))
         .collect::<HashMap<_, _>>();
+    let levels = ReadingLevels::of(&full_text, rtl);
     let mut clusters = Vec::new();
     let mut global_byte = 0_usize;
-    for (run_index, run) in paragraph.runs.iter().enumerate() {
+    for (run_index, run) in runs.iter().enumerate() {
         let mut segment_start = 0_usize;
         let mut source_start = run.start;
+        let mut level = levels.at(global_byte);
         for (byte_index, character) in run.text.char_indices() {
-            if character != '\n' && character != '\t' {
+            let next_level = levels.at(global_byte + byte_index);
+            let control = matches!(character, '\n' | '\t');
+            if !control && next_level == level {
                 continue;
             }
             add_shaped_segment(
@@ -7156,10 +7552,17 @@ fn shape_paragraph(
                     global_run_byte: global_byte,
                     scale,
                     breaks: &breaks,
+                    level,
                 },
                 &mut clusters,
             )?;
             let start = source_start + utf16_len(&run.text[segment_start..byte_index]);
+            level = next_level;
+            if !control {
+                segment_start = byte_index;
+                source_start = start;
+                continue;
+            }
             let hard = character == '\n';
             clusters.push(ShapedCluster {
                 text: character.to_string(),
@@ -7173,6 +7576,7 @@ fn shape_paragraph(
                 break_after: true,
                 mandatory: hard,
                 tab: !hard,
+                level: level.unwrap_or(0),
             });
             segment_start = byte_index + character.len_utf8();
             source_start = start + 1;
@@ -7188,6 +7592,7 @@ fn shape_paragraph(
                 global_run_byte: global_byte,
                 scale,
                 breaks: &breaks,
+                level,
             },
             &mut clusters,
         )?;
@@ -7206,6 +7611,7 @@ struct SegmentShape<'a> {
     global_run_byte: usize,
     scale: f32,
     breaks: &'a HashMap<usize, bool>,
+    level: Option<u8>,
 }
 
 /// The em advance of a character the browser draws for a family without a
@@ -7230,9 +7636,10 @@ fn shape_face(
     text: &str,
     size_px: f32,
     features: &[ShapeFeature],
+    direction: ShapeDirection,
 ) -> Result<Vec<ShapedGlyph>, ooxml_text::FontError> {
     if face.id.to_u32() != BROWSER_FONT_ID {
-        return shape(fonts, face.id, text, size_px, features);
+        return shape_with_direction(fonts, face.id, text, size_px, features, direction);
     }
     let mut glyphs = Vec::new();
     let mut characters = text.char_indices().peekable();
@@ -7284,6 +7691,7 @@ fn add_shaped_segment(
         global_run_byte,
         scale,
         breaks,
+        level,
     } = request;
     if text.is_empty() {
         return Ok(());
@@ -7300,6 +7708,7 @@ fn add_shaped_segment(
             tracking != 0.0 || run.style.face.widths.is_some(),
             kerned(run.style.kern_pt, size_pt),
         ),
+        shape_direction(level),
     )
     .map_err(|error| RenderError::Font(error.to_string()))?;
     let mut glyphs_by_cluster: HashMap<usize, Vec<ShapedGlyph>> = HashMap::new();
@@ -7354,6 +7763,7 @@ fn add_shaped_segment(
             break_after: breaks.contains_key(&global_end),
             mandatory: breaks.get(&global_end).copied().unwrap_or(false),
             tab: false,
+            level: level.unwrap_or(0),
         });
         source_start = source_end;
     }
@@ -7453,38 +7863,44 @@ fn wrap_clusters(
     }
     // A paragraph ending in `a:br` keeps the empty line the break opened, the
     // way PowerPoint does; a centred or bottom-anchored body is half a line
-    // out without it (#797).
+    // out without it (#797). That line is the last range, and holds the break
+    // for its height.
     if clusters.last().is_some_and(|cluster| cluster.text == "\n")
         && let Some(last) = ranges.last_mut()
-        && last.1 - last.0 > 1
     {
-        last.1 -= 1;
+        if last.1 - last.0 > 1 {
+            last.1 -= 1;
+        }
         ranges.push((clusters.len() - 1, clusters.len()));
     }
     ranges
 }
 
+/// The runs of a line, in the order of the text. Each reads in one direction, so the browser draws
+/// its text as one piece.
 fn positioned_runs(
     clusters: &[ShapedCluster],
-    advances: &[f32],
-    line_x: f32,
+    order: &LineOrder,
     baseline: f32,
     scale: f32,
 ) -> Vec<PositionedTextRun> {
     let mut output: Vec<PositionedTextRun> = Vec::new();
-    let mut cursor_x = line_x;
     let mut trailing_tracking = 0.0_f32;
-    let mut run_direction = None;
+    let mut run_level = 0;
+    // The gap after a letter stands on the side the line reads to, in every run.
+    let end_run = |run: &mut PositionedTextRun, tracking: f32| {
+        run.width -= tracking;
+        if order.rtl {
+            run.x += tracking;
+        }
+    };
     for (index, cluster) in clusters.iter().enumerate() {
         if cluster.text == "\n" {
             continue;
         }
         let baseline_offset_px = cluster.style.baseline_shift_px * scale;
-        let turns = matches!(
-            (run_direction, direction(&cluster.text)),
-            (Some(current), Some(next)) if current != next
-        );
-        let append = !turns
+        let level = order.levels[index];
+        let append = run_level == level
             && output.last().is_some_and(|run| {
                 run.end == cluster.start
                     && run.font_id == cluster.style.face.id.to_u32()
@@ -7504,16 +7920,17 @@ fn positioned_runs(
                             autofit_size_pt(cluster.style.font_size_pt, scale),
                         )
             });
+        let left = order.lefts[index];
         if !append {
-            run_direction = None;
             if let Some(previous) = output.last_mut() {
-                previous.width -= trailing_tracking;
+                end_run(previous, trailing_tracking);
             }
+            run_level = level;
             output.push(PositionedTextRun {
                 text: String::new(),
                 start: cluster.start,
                 end: cluster.start,
-                x: cursor_x,
+                x: left,
                 width: 0.0,
                 font_id: cluster.style.face.id.to_u32(),
                 font_family: cluster.style.family.clone(),
@@ -7532,29 +7949,34 @@ fn positioned_runs(
                 glyphs: Vec::new(),
             });
         }
-        run_direction = run_direction.or_else(|| direction(&cluster.text));
         let Some(run) = output.last_mut() else {
             continue;
         };
         run.text.push_str(&cluster.text);
         run.end = cluster.end;
+        run.x = run.x.min(left);
+        let advance = order.advances[index];
+        let glyphs_x = if order.rtl {
+            let glyphs = cluster.glyphs.iter().map(|glyph| glyph.advance);
+            left + (advance - glyphs.sum::<f32>())
+        } else {
+            left
+        };
         for glyph in &cluster.glyphs {
             run.glyphs.push(PositionedGlyph {
                 glyph_id: glyph.glyph_id,
                 cluster: glyph.cluster,
-                x: cursor_x + glyph.x,
+                x: glyphs_x + glyph.x,
                 advance: glyph.advance,
                 x_offset: glyph.x_offset,
-                y_offset: baseline - baseline_offset_px + glyph.y_offset,
+                y_offset: baseline - baseline_offset_px - glyph.y_offset,
             });
         }
-        let advance = advances.get(index).copied().unwrap_or(cluster.width);
         run.width += advance;
-        cursor_x += advance;
         trailing_tracking = cluster.tracking;
     }
     if let Some(last) = output.last_mut() {
-        last.width -= trailing_tracking;
+        end_run(last, trailing_tracking);
     }
     output
 }
@@ -7701,6 +8123,50 @@ fn line_font_size_px(clusters: &[ShapedCluster], scale: f32) -> f32 {
         .iter()
         .map(|cluster| points_to_px(autofit_size_pt(cluster.style.line_font_size_pt, scale)))
         .fold(0.0_f32, f32::max)
+}
+
+/// The font scales and line spacing cuts edited text is fitted with, in thousandths of a percent.
+const TEXT_FIT_STEPS: &[(u32, u32)] = &[
+    (100_000, 0),
+    (100_000, 10_000),
+    (100_000, 20_000),
+    (92_500, 20_000),
+    (85_000, 20_000),
+    (77_500, 20_000),
+    (70_000, 20_000),
+    (62_500, 20_000),
+    (55_000, 20_000),
+    (47_500, 20_000),
+    (40_000, 20_000),
+    (32_500, 20_000),
+    (25_000, 20_000),
+];
+
+/// PowerPoint shrinks a title once, to 90 %, and lets it overflow after that.
+const TITLE_FIT_STEPS: &[(u32, u32)] = &[(100_000, 0), (90_000, 0)];
+
+/// The text of a title as typed, with the letters of a symbol font as the signs they show.
+#[cfg(feature = "pdf")]
+fn typed_title(
+    theme: &Theme,
+    content: &TextContent,
+    cascade: BodyCascade<'_>,
+) -> Result<Option<String>, RenderError> {
+    let sources = paragraph_sources(content, cascade)?;
+    Ok(crate::pdf::bookmark_text(sources.map(|source| {
+        source.paragraph.runs.iter().map(move |run| {
+            let default_run = source.properties.default_run.as_ref();
+            let family = resolve_font_request(theme, &run.style, default_run).family;
+            let symbols = ooxml_text::SymbolFont::named(&family);
+            (symbols, run.text.as_str())
+        })
+    })))
+}
+
+fn is_title(placeholder: Option<&Placeholder>) -> bool {
+    placeholder
+        .and_then(|placeholder| placeholder.placeholder_type.as_deref())
+        .is_some_and(|kind| matches!(kind, "title" | "ctrTitle"))
 }
 
 /// Round normal-autofit sizes to whole points, preserving authored sizes otherwise.
@@ -8150,6 +8616,7 @@ struct TextHit {
     rect: PxRect,
     transform: Transform,
     lines: Vec<PositionedTextLine>,
+    breaks: Vec<u32>,
     table: Option<(PxRect, Transform)>,
 }
 
@@ -8160,26 +8627,34 @@ impl TextHit {
     }
 
     fn range_bounds(&self, start: u32, end: u32) -> impl Iterator<Item = [f32; 4]> + '_ {
-        self.lines.iter().filter_map(move |line| {
-            let (left, right) = line_range(line, start, end)?;
-            let range = PxRect {
-                x: left,
-                y: line.y,
-                w: right - left,
-                h: line.height,
-            };
-            let Some((frame, transform)) = self.table else {
-                return Some(rotated_extent(range, self.rect, self.transform));
-            };
-            let range = if self.overflow {
-                range
-            } else {
-                clip_text_range(range, self.rect)?
-            };
-            let [x, y, w, h] = rotated_extent(range, self.rect, self.transform);
-            let clipped = clip_text_range(PxRect { x, y, w, h }, frame)?;
-            Some(rotated_extent(clipped, frame, transform))
-        })
+        self.lines
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, line)| {
+                // A break that lies between two lines is marked at the end of the first.
+                let next = self.lines.get(index + 1).map(|next| next.start);
+                let broken =
+                    next == Some(line.end + 1) && self.breaks.binary_search(&line.end).is_ok();
+                let past = line.end + u32::from(broken);
+                let (left, right) = line_range(line, past, start, end)?;
+                let range = PxRect {
+                    x: left,
+                    y: line.y,
+                    w: right - left,
+                    h: line.height,
+                };
+                let Some((frame, transform)) = self.table else {
+                    return Some(rotated_extent(range, self.rect, self.transform));
+                };
+                let range = if self.overflow {
+                    range
+                } else {
+                    clip_text_range(range, self.rect)?
+                };
+                let [x, y, w, h] = rotated_extent(range, self.rect, self.transform);
+                let clipped = clip_text_range(PxRect { x, y, w, h }, frame)?;
+                Some(rotated_extent(clipped, frame, transform))
+            })
     }
 }
 
@@ -8219,14 +8694,43 @@ fn local_point(rect: PxRect, transform: Transform, x: f32, y: f32) -> (f32, f32)
     (center_x + local_x, center_y + local_y)
 }
 
+/// Offsets of the line breaks inside paragraphs; paragraphs are one offset apart.
+fn line_break_offsets(paragraphs: &[TextParagraph]) -> Vec<u32> {
+    let mut breaks = Vec::new();
+    let mut offset = 0;
+    for paragraph in paragraphs {
+        for character in paragraph.runs.iter().flat_map(|run| run.text.chars()) {
+            if character == '\n' {
+                breaks.push(offset);
+            }
+            offset += character.len_utf16() as u32;
+        }
+        offset += 1;
+    }
+    breaks
+}
+
 fn nearest_line(lines: &[PositionedTextLine], x: f32, y: f32) -> Option<&PositionedTextLine> {
     let columns = lines
         .windows(2)
         .any(|pair| pair[1].column_offset != pair[0].column_offset);
     let distance = |line: &PositionedTextLine| {
-        let dx = distance_to_interval(x, line.x, line.x + line.width);
         let dy = distance_to_interval(y, line.y, line.y + line.height);
-        if columns { dx * dx + dy * dy } else { dy }
+        if !columns {
+            return dy;
+        }
+        // A list marker stands apart from its words; the blank between them is not the line's.
+        let dx = line
+            .runs
+            .iter()
+            .take_while(|run| run.start == run.end)
+            .filter(|run| run.color != TRANSPARENT)
+            .map(|run| distance_to_interval(x, run.x, run.x + run.width))
+            .fold(
+                distance_to_interval(x, line.x, line.x + line.width),
+                f32::min,
+            );
+        dx * dx + dy * dy
     };
     lines
         .iter()
@@ -8276,6 +8780,10 @@ fn node_fill(node: &ShapeNode) -> Option<&ShapeFill> {
         ShapeNode::Picture(shape) => shape.fill.as_ref(),
         ShapeNode::GraphicFrame(_) | ShapeNode::Group(_) => None,
     }
+}
+
+fn named_style(reference: Option<&StyleReference>) -> Option<&StyleReference> {
+    reference.filter(|reference| !matches!(reference.index, 0 | BACKGROUND_FILL_NONE))
 }
 
 fn node_style(node: &ShapeNode) -> Option<&ShapeStyle> {
@@ -8448,6 +8956,17 @@ fn node_text(node: &ShapeNode) -> Option<&TextBody> {
         ShapeNode::Shape(shape) => shape.text.as_ref(),
         _ => None,
     }
+}
+
+/// The child rectangle of a group made in the session.
+fn new_group_transform(shape: &ShapeSnapshot) -> Option<ShapeTransform> {
+    shape.child_frame.map(|frame| ShapeTransform {
+        child_x: Some(frame.x),
+        child_y: Some(frame.y),
+        child_width: Some(frame.width),
+        child_height: Some(frame.height),
+        ..ShapeTransform::default()
+    })
 }
 
 fn node_group_transform(node: &ShapeNode) -> Option<&ShapeTransform> {
@@ -10756,6 +11275,7 @@ mod tests {
             overflow: true,
             story_id: "story".to_owned(),
             lines: vec![line(80.0, 40.0), line(120.0, 40.0)],
+            breaks: Vec::new(),
             table: None,
         };
         let grown = rect_covering_text(rect, Some(&text));
@@ -10770,6 +11290,7 @@ mod tests {
             overflow: false,
             story_id: "story".to_owned(),
             lines: vec![line(104.0, 12.0)],
+            breaks: Vec::new(),
             table: None,
         };
         let same = rect_covering_text(rect, Some(&fitting));
@@ -10978,6 +11499,55 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_label_stands_in_reading_order() {
+        for (label, expected) in [
+            ("Say שלום now", "Say םולש now"),
+            ("שנת 2027", "2027 תנש"),
+            ("Sales 2027", "Sales 2027"),
+        ] {
+            let primitive = chart_text_primitive(
+                &renderer(),
+                &Theme::default(),
+                "chart:1",
+                ChartText {
+                    object_id: 1,
+                    text: label,
+                    x: 10.0,
+                    baseline_y: 40.0,
+                    width: 200.0,
+                    font: ooxml_drawingml::chart::PlotFont {
+                        weight: 400,
+                        size_px: 14.0,
+                        family: "Arial".to_owned(),
+                        italic: false,
+                        letter_spacing_px: 1.0,
+                    },
+                    color: "#000000",
+                    align: PlotTextAlign::Start,
+                    rotation_deg: 0.0,
+                },
+                &mut SubstitutionLog::default(),
+            )
+            .unwrap();
+            let Primitive::TextBox { lines, .. } = primitive else {
+                panic!("a text box");
+            };
+            let text: Vec<u16> = label.encode_utf16().collect();
+            let mut glyphs: Vec<_> = lines[0].runs.iter().flat_map(|run| &run.glyphs).collect();
+            glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let seen: Vec<u16> = glyphs
+                .iter()
+                .map(|glyph| text[glyph.cluster as usize])
+                .collect();
+            assert_eq!(String::from_utf16(&seen).unwrap(), expected);
+            assert_eq!(glyphs[0].x, 10.0);
+            for pair in glyphs.windows(2) {
+                assert!((pair[1].x - pair[0].x - pair[0].advance - 1.0).abs() < 0.01);
+            }
+        }
+    }
+
+    #[test]
     fn a_chart_label_draws_what_its_face_lacks_in_a_fallback() {
         let arabic: &[u8] =
             include_bytes!("../../../packages/fonts/assets/NotoSansArabic-Regular.ttf");
@@ -11064,6 +11634,106 @@ mod tests {
             .flat_map(|run| run.glyphs.iter())
             .map(|glyph| glyph.x)
             .collect()
+    }
+
+    #[test]
+    fn only_the_part_of_a_number_outside_the_hanging_indent_moves_the_first_line() {
+        let renderer = renderer();
+        let mut item = paragraph(&renderer, "l", "one two three four five");
+        item.marker = Some("10.".to_owned());
+        item.bullet_style = Some(item.runs[0].style.clone());
+        item.margin_left_px = 60.0;
+        let layout = |item: &ResolvedParagraph, scale| {
+            layout_paragraph(&renderer.fonts, item, 60.0, 0.0, 100.0, scale, false, true).unwrap()
+        };
+        let full = layout(&item, 1.0);
+        let width = full[0].runs[0].width;
+        assert!(width > 0.0);
+        assert_eq!(full[0].runs[1].text, "one ");
+        assert_eq!(full[1].x, 60.0);
+        for scale in [0.5, 1.0] {
+            for remaining in [-0.1, 0.0, 0.1, 2.0] {
+                item.indent_px = remaining - width * scale;
+                let lines = layout(&item, scale);
+                let first = &lines[0];
+                assert!((first.x - (60.0 + remaining.max(0.0))).abs() < 0.01);
+                assert!((first.runs[0].x - (60.0 + item.indent_px)).abs() < 0.01);
+                assert!(first.runs[1].text.starts_with("one two "));
+            }
+        }
+    }
+
+    #[test]
+    fn a_centred_marker_keeps_the_authored_gap_as_it_moves_with_the_text() {
+        let renderer = renderer();
+        let mut item = paragraph(&renderer, "ctr", "text");
+        item.marker = Some("•".to_owned());
+        item.bullet_style = Some(item.runs[0].style.clone());
+        for (margin, indent) in [(36.0, -36.0), (0.0, 36.0)] {
+            item.margin_left_px = margin;
+            item.indent_px = indent;
+            let lines = layout_paragraph(
+                &renderer.fonts,
+                &item,
+                margin,
+                0.0,
+                300.0 - margin,
+                1.0,
+                false,
+                true,
+            )
+            .unwrap();
+            let first = &lines[0];
+            let marker = &first.runs[0];
+            assert!((first.x - marker.x - 36.0).abs() < 0.01);
+            assert!((marker.x + first.x + first.width - 300.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_leading_break_leaves_no_room_for_the_marker_it_hides() {
+        let renderer = renderer();
+        for (margin, indent) in [(0.0, 0.0), (20.0, -20.0)] {
+            let mut item = paragraph(&renderer, "l", "\none two");
+            item.margin_left_px = margin;
+            let layout = |item: &ResolvedParagraph| {
+                layout_paragraph(&renderer.fonts, item, 0.0, 0.0, 60.0, 1.0, false, true).unwrap()
+            };
+            let plain = layout(&item);
+            item.indent_px = indent;
+            item.marker = Some("•".to_owned());
+            item.bullet_style = Some(item.runs[0].style.clone());
+            assert_eq!(layout(&item), plain);
+            let stacked =
+                layout_paragraph(&renderer.fonts, &item, 0.0, 0.0, 60.0, 1.0, true, true).unwrap();
+            let (marker, letter) = (&stacked[0].runs[0], &stacked[0].runs[1]);
+            assert!(marker.x + marker.width <= letter.x + 0.01, "stacked");
+        }
+    }
+
+    #[test]
+    fn a_right_to_left_marker_hangs_off_the_edge_and_leaves_the_text_alone() {
+        let renderer = renderer();
+        for alignment in ["r", "l", "ctr", "just"] {
+            for indent in [0.0, -20.0, 20.0] {
+                let mut item = paragraph(&renderer, alignment, "one two three four");
+                item.rtl = true;
+                item.margin_left_px = 20.0;
+                let layout = |item: &ResolvedParagraph| {
+                    layout_paragraph(&renderer.fonts, item, 0.0, 0.0, 60.0, 1.0, false, true)
+                        .unwrap()
+                };
+                let plain = layout(&item);
+                assert!(plain.len() > 1);
+                item.indent_px = indent;
+                item.marker = Some("•".to_owned());
+                item.bullet_style = Some(item.runs[0].style.clone());
+                let mut marked = layout(&item);
+                let marker = marked[0].runs.remove(0);
+                assert!((marker.x + marker.width - (60.0 - indent)).abs() < 0.01);
+                assert_eq!(marked, plain);
+            }
+        }
     }
 
     #[test]
@@ -11386,7 +12056,9 @@ mod tests {
             default_tab_px: resolve_default_tab(None),
             marker: None,
             bullet_style: None,
+            marker_faces: Vec::new(),
             rtl: false,
+            keeps_breaks: false,
             runs: vec![ResolvedRun {
                 text: text.to_owned(),
                 start: 0,
@@ -11474,7 +12146,7 @@ mod tests {
         let renderer = renderer();
         let text = "alpha beta    gamma delta";
         let justified = paragraph(&renderer, "just", text);
-        let clusters = shape_paragraph(&renderer.fonts, &justified, 1.0).unwrap();
+        let clusters = shape_runs(&renderer.fonts, &justified.runs, false, 1.0).unwrap();
         let second_break = clusters
             .iter()
             .enumerate()
@@ -11681,7 +12353,9 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
+                keeps_breaks: false,
                 runs: [style.clone(), changed.clone(), style.clone()]
                     .into_iter()
                     .enumerate()
@@ -11768,7 +12442,9 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
+                keeps_breaks: false,
                 runs: parts
                     .iter()
                     .map(|text| {
@@ -11849,7 +12525,9 @@ mod tests {
                 default_tab_px: resolve_default_tab(None),
                 marker: None,
                 bullet_style: None,
+                marker_faces: Vec::new(),
                 rtl: false,
+                keeps_breaks: false,
                 runs: vec![ResolvedRun {
                     text: text.to_owned(),
                     start: 0,
@@ -13284,6 +13962,10 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
             hit_regions: vec![HitRegion {
                 shape_id: depth.to_string(),
                 rect,
@@ -13315,6 +13997,10 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
             autofit: HashMap::new(),
             hit_index: OnceLock::new(),
             table_text: HashMap::new(),
@@ -13586,6 +14272,10 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
             autofit: HashMap::new(),
             hit_index: OnceLock::new(),
             table_text: HashMap::new(),
@@ -13613,6 +14303,7 @@ mod tests {
                 text: Some(TextHit {
                     fit: [0.0; 3],
                     overflow: false,
+                    breaks: Vec::new(),
                     table: None,
                     story_id: "story".to_owned(),
                     rect: PxRect {
@@ -13686,6 +14377,10 @@ mod tests {
                 title_shape: None,
             },
             font_substitutions: Vec::new(),
+            #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
             autofit: HashMap::new(),
             hit_index: OnceLock::new(),
             table_text: HashMap::new(),
@@ -13699,6 +14394,7 @@ mod tests {
                 text: Some(TextHit {
                     fit: [0.0; 3],
                     overflow: false,
+                    breaks: Vec::new(),
                     table: None,
                     story_id: "story".to_owned(),
                     rect: TextFlow::Vert270.layout_rect(rect),
@@ -14109,6 +14805,177 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_marker_in_columns_finds_its_own_line() {
+        let renderer = renderer();
+        for (rtl, indent, marker) in [
+            (false, 36.0, "•"),
+            (false, 36.0, "10."),
+            (false, 0.0, "•"),
+            (false, 0.0, "10."),
+            (true, 36.0, "•"),
+        ] {
+            let mut marked = paragraph(&renderer, if rtl { "r" } else { "l" }, "abc");
+            marked.rtl = rtl;
+            marked.margin_left_px = indent;
+            marked.indent_px = -indent;
+            marked.marker = Some(marker.to_owned());
+            marked.bullet_style = Some(marked.runs[0].style.clone());
+            let plain = paragraph(&renderer, if rtl { "l" } else { "r" }, "abc");
+            let mut paragraphs = vec![plain, marked];
+            if rtl {
+                paragraphs.reverse();
+            }
+            paragraphs[1].runs[0].start = 4;
+            let content = ResolvedContent {
+                paragraphs,
+                space_first_last_para: false,
+            };
+            let rect = PxRect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 30.0,
+            };
+            let mut text =
+                layout_content(&renderer.fonts, &content, rect, 1.0, false, true).unwrap();
+            flow_text_columns(&mut text, rect, 2, 4.0, false);
+            assert!(text.lines[1].column_offset > 0.0);
+            let line = &text.lines[usize::from(!rtl)];
+            let run = &line.runs[0];
+            assert_eq!(run.text, marker);
+            if !rtl && indent > 0.0 {
+                let mut lines = text.lines.clone();
+                lines[1].runs[0].color = TRANSPARENT.to_owned();
+                lines[0].width = run.x + 1.0 - lines[0].x;
+                lines.reverse();
+                let hit = nearest_line(&lines, run.x + 1.0, line.y + 1.0).unwrap();
+                assert_eq!(hit.start, 0, "an undrawn marker catches no click");
+            }
+            for step in 0..=20 {
+                let x = run.x + run.width * step as f32 / 20.0;
+                let hit = nearest_line(&text.lines, x, line.y + line.height / 2.0).unwrap();
+                assert_eq!(hit.start, line.start, "{rtl} {indent} {marker} {step}");
+            }
+            if !rtl && indent > 0.0 {
+                let blank = (run.x + run.width + line.x) / 2.0;
+                let mut lines = text.lines.clone();
+                lines[0].width = blank + 1.0 - lines[0].x;
+                lines.reverse();
+                let hit = nearest_line(&lines, blank, line.y + line.height / 2.0).unwrap();
+                assert_eq!(
+                    hit.start, 0,
+                    "text that reaches into the blank keeps its clicks"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_break_belongs_to_no_line_and_always_opens_the_next_one() {
+        let renderer = renderer();
+        for align in ["l", "ctr", "r", "just"] {
+            let lines = |text: &str| {
+                let paragraph = paragraph(&renderer, align, text);
+                layout_paragraph(
+                    &renderer.fonts,
+                    &paragraph,
+                    20.0,
+                    30.0,
+                    200.0,
+                    1.0,
+                    false,
+                    true,
+                )
+                .unwrap()
+            };
+            let places = |text: &str| -> Vec<Vec<u32>> {
+                let lines = lines(text);
+                for line in &lines {
+                    assert_eq!(line.start, line.caret_stops[0].position, "{text:?}");
+                    assert_eq!(line.end, line.caret_stops.last().unwrap().position);
+                    assert_eq!(line.height, lines[0].height);
+                }
+                let stops = lines.iter().map(|line| &line.caret_stops);
+                stops
+                    .map(|stops| stops.iter().map(|stop| stop.position).collect())
+                    .collect()
+            };
+            assert_eq!(places("ab\ncd"), [vec![0, 1, 2], vec![3, 4, 5]]);
+            assert_eq!(places("ab\n"), [vec![0, 1, 2], vec![3]]);
+            assert_eq!(places("ab\n\n"), [vec![0, 1, 2], vec![3], vec![4]]);
+            assert_eq!(places("ab\n\ncd"), [vec![0, 1, 2], vec![3], vec![4, 5, 6]]);
+            assert_eq!(places("\n"), [vec![0], vec![1]]);
+            assert_eq!(places("\nab"), [vec![0], vec![1, 2, 3]]);
+            assert_eq!(lines("ab\ncd")[0].width, lines("ab")[0].width);
+        }
+        let mut shifted = paragraph(&renderer, "l", "");
+        shifted.keeps_breaks = true;
+        for (text, expected) in [
+            ("10\n", vec![(0, 2), (2, 3)]),
+            ("10\n\n", vec![(0, 3), (3, 4)]),
+            ("10\ncd", vec![(0, 3), (3, 5)]),
+        ] {
+            shifted.runs[0].text = text.to_owned();
+            let lines =
+                layout_paragraph(&renderer.fonts, &shifted, 0.0, 0.0, 200.0, 1.0, false, true)
+                    .unwrap();
+            let places = lines.iter().map(|line| (line.start, line.end));
+            assert_eq!(
+                places.collect::<Vec<_>>(),
+                expected,
+                "a longer slide number"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_on_an_empty_line_finds_the_place_behind_its_break() {
+        let mut body = text_columns_body();
+        body.num_col = None;
+        body.paragraphs[0].runs[0].text = "i\n\n".to_owned();
+        let rendered = text_columns_slide(body);
+        let lines = text_columns_lines(&rendered);
+        assert_eq!(lines.len(), 3);
+        for (line, expected) in lines.iter().zip([1, 2, 3]) {
+            let hit = rendered.hit_test(line.x + 60.0, line.y + line.height / 2.0);
+            assert!(
+                matches!(hit, Some(HitTestResult::Text { position, .. }) if position == expected),
+                "{hit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_line_break_has_a_place_at_the_end_of_its_line() {
+        let mut body = text_columns_body();
+        body.num_col = None;
+        body.paragraphs[0].runs[0].text = "ab\ncd\n".to_owned();
+        body.paragraphs.push(body.paragraphs[0].clone());
+        let rendered = text_columns_slide(body);
+        let first = &text_columns_lines(&rendered)[0];
+        let story = match rendered.hit_test(first.x, first.y + 1.0) {
+            Some(HitTestResult::Text { story_id, .. }) => story_id,
+            hit => panic!("{hit:?}"),
+        };
+        let places = |start, end| {
+            let bounds = rendered.story_bounds(&story, start, end);
+            bounds
+                .iter()
+                .map(|[_, y, width, _]| (*y, *width == 0.0))
+                .collect::<Vec<_>>()
+        };
+        let rows: Vec<_> = text_columns_lines(&rendered)
+            .iter()
+            .map(|line| line.y)
+            .collect();
+        assert_eq!(places(2, 3), [(rows[0], true)]);
+        assert_eq!(places(5, 6), [(rows[1], true)]);
+        assert_eq!(places(0, 3), [(rows[0], false)]);
+        assert_eq!(places(2, 4), [(rows[0], true), (rows[1], false)]);
+        assert_eq!(places(6, 7), []);
+    }
+
+    #[test]
     fn single_column_hit_testing_keeps_the_row_right_of_a_short_line() {
         let mut body = text_columns_body();
         body.num_col = None;
@@ -14116,7 +14983,7 @@ mod tests {
         let rendered = text_columns_slide(body);
         let lines = text_columns_lines(&rendered);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].end, 2);
+        assert_eq!(lines[0].end, 1);
         let x = lines[0].x + 150.0;
         let y = lines[0].y + lines[0].height / 2.0;
         assert!(matches!(
@@ -14758,10 +15625,10 @@ mod tests {
             )
             .unwrap();
         let mut paragraph = paragraph(&renderer, "l", "fi a\u{301}");
-        let plain = shape_paragraph(&renderer.fonts, &paragraph, 1.0).unwrap();
+        let plain = shape_runs(&renderer.fonts, &paragraph.runs, false, 1.0).unwrap();
         assert!(plain.iter().any(|cluster| cluster.text == "fi"));
         paragraph.runs[0].style.spacing_pt = 3.0;
-        let tracked = shape_paragraph(&renderer.fonts, &paragraph, 1.0).unwrap();
+        let tracked = shape_runs(&renderer.fonts, &paragraph.runs, false, 1.0).unwrap();
         assert_eq!(
             tracked
                 .iter()
@@ -14980,6 +15847,7 @@ mod tests {
             rotation_deg: 0.0,
             flip_h: false,
             flip_v: false,
+            child_frame: None,
             inherited: None,
             hidden: false,
             text_box: false,
@@ -16672,6 +17540,7 @@ mod tests {
             rotation_deg: 0.0,
             flip_h: false,
             flip_v: false,
+            child_frame: None,
             inherited: None,
             hidden: false,
             text_box: false,
@@ -17292,7 +18161,15 @@ mod tests {
                     "{family} {decomposed}"
                 );
                 assert!(!lines[0].caret_stops.iter().any(|stop| stop.position == 1));
-                let glyphs = shape_face(&renderer.fonts, &face, decomposed, 16.0, &[]).unwrap();
+                let glyphs = shape_face(
+                    &renderer.fonts,
+                    &face,
+                    decomposed,
+                    16.0,
+                    &[],
+                    ShapeDirection::Auto,
+                )
+                .unwrap();
                 assert_eq!(glyphs.len(), 2);
                 assert!(glyphs.iter().all(|glyph| glyph.cluster == 0));
                 assert!((glyphs[0].x_advance - expected).abs() < 1e-3);
@@ -17328,7 +18205,15 @@ mod tests {
                 .unwrap();
                 assert_eq!(lines.len(), 1);
                 assert_eq!(lines[0].width, 16.0, "{family} {text}");
-                let glyphs = shape_face(&renderer.fonts, &face, text, 16.0, &[]).unwrap();
+                let glyphs = shape_face(
+                    &renderer.fonts,
+                    &face,
+                    text,
+                    16.0,
+                    &[],
+                    ShapeDirection::Auto,
+                )
+                .unwrap();
                 assert_eq!(glyphs.len(), 2);
                 assert_eq!(glyphs[0].cluster, 0);
                 assert_eq!(glyphs[1].cluster, 3);
@@ -17366,7 +18251,15 @@ mod tests {
                 "あ\u{309b}",
                 "あ\u{309c}",
             ] {
-                let glyphs = shape_face(&renderer.fonts, &face, text, 16.0, &[]).unwrap();
+                let glyphs = shape_face(
+                    &renderer.fonts,
+                    &face,
+                    text,
+                    16.0,
+                    &[],
+                    ShapeDirection::Auto,
+                )
+                .unwrap();
                 assert_eq!(glyphs.len(), text.chars().count(), "{family} {text}");
                 for (glyph, (index, character)) in glyphs.iter().zip(text.char_indices()) {
                     let expected = face
@@ -18118,6 +19011,7 @@ mod tests {
             break_after,
             mandatory: false,
             tab: false,
+            level: 0,
         };
 
         let mut within_epsilon = vec![
@@ -18175,6 +19069,12 @@ mod tests {
             line_count: 0,
             chart_budget: 0,
             link_budget: LinkBudget::default(),
+            #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
+            #[cfg(feature = "pdf")]
+            diagram_frames: None,
             metafile_budget: 0,
             metafile_bytes: 0,
             metafiles: HashMap::new(),
@@ -18347,6 +19247,12 @@ mod tests {
             line_count: 0,
             chart_budget: MAX_CHART_PRIMITIVES,
             link_budget: LinkBudget::default(),
+            #[cfg(feature = "pdf")]
+            title: None,
+            #[cfg(feature = "pdf")]
+            shape_frames: Vec::new(),
+            #[cfg(feature = "pdf")]
+            diagram_frames: None,
             metafile_budget: MAX_METAFILE_PRIMITIVES,
             metafile_bytes: 32 * 1024 * 1024,
             metafiles: HashMap::new(),

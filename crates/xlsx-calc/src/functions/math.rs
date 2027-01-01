@@ -4,7 +4,7 @@
 use xlsx_model::numfmt::fifteen_digits;
 use xlsx_model::{CellValue, ErrorValue};
 
-use crate::eval::{Area, EvalContext, as_area, err, evaluate, num, to_text};
+use crate::eval::{Area, EvalContext, as_area, err, evaluate, num, raised, to_text};
 use crate::fmath;
 use crate::parser::Expr;
 
@@ -21,6 +21,18 @@ pub(crate) fn sum(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 
 /// PRODUCT of every numeric argument; no numbers -> 0 (excel).
 pub(crate) fn product(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    // excel leaves an omitted argument out here, where the others count a zero
+    let given: Vec<Expr>;
+    let args = if args.iter().any(super::omitted) {
+        given = args
+            .iter()
+            .filter(|arg| !super::omitted(arg))
+            .cloned()
+            .collect();
+        &given
+    } else {
+        args
+    };
     match collect_numbers(args, ctx) {
         Ok(nums) => super::stats::product_of(&nums),
         Err(e) => err(e),
@@ -76,11 +88,11 @@ fn sum_matching(
     for i in indices {
         let (r, c) = (i / cols, i % cols);
         match value_area.get_ref(ctx, r, c) {
-            Ok(v) => {
-                if let CellValue::Number { value } = *v {
-                    total += value;
-                }
-            }
+            Ok(v) => match *v {
+                CellValue::Number { value } => total += value,
+                CellValue::Error { value } => return err(value),
+                _ => {}
+            },
             Err(error) => return err(error),
         }
     }
@@ -1401,14 +1413,25 @@ mod streamed {
 /// `rows(array2)` and any non-numeric operand cell is `#VALUE!`. a cell holds
 /// one value, so this is the top-left element excel caches in the anchor.
 pub(crate) fn mmult(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    mmult_read(args, |arg| matrix(arg, ctx))
+}
+
+/// MMULT whose written array constants are read whole.
+pub(crate) fn mmult_over_constants(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    mmult_read(args, |arg| {
+        constant_matrix(arg, ctx).unwrap_or_else(|| matrix(arg, ctx))
+    })
+}
+
+fn mmult_read(args: &[Expr], read: impl Fn(&Expr) -> Result<Matrix, ErrorValue>) -> CellValue {
     if args.len() != 2 {
         return err(ErrorValue::Value);
     }
-    let left = match matrix(&args[0], ctx) {
+    let left = match read(&args[0]) {
         Ok(m) => m,
         Err(e) => return err(e),
     };
-    let right = match matrix(&args[1], ctx) {
+    let right = match read(&args[1]) {
         Ok(m) => m,
         Err(e) => return err(e),
     };
@@ -1427,6 +1450,30 @@ struct Matrix {
     rows: usize,
     cols: usize,
     values: Vec<f64>,
+}
+
+/// the numbers of a written array constant, `None` for any other argument; an
+/// element that is not a number is `#VALUE!`.
+fn constant_matrix(arg: &Expr, ctx: &EvalContext<'_>) -> Option<Result<Matrix, ErrorValue>> {
+    let Expr::ArrayLiteral { cols, values } = arg else {
+        return None;
+    };
+    if !ctx.consume_cells(values.len() as u64) {
+        return Some(Err(ErrorValue::Num));
+    }
+    let mut numbers = Vec::with_capacity(values.len());
+    for value in values {
+        match evaluate(value, ctx) {
+            CellValue::Number { value } => numbers.push(value),
+            CellValue::Error { value } => return Some(Err(value)),
+            _ => return Some(Err(ErrorValue::Value)),
+        }
+    }
+    Some(Ok(Matrix {
+        rows: values.len() / cols,
+        cols: *cols,
+        values: numbers,
+    }))
 }
 
 /// read an argument as a numeric rectangle; a non-reference is 1x1 and any
@@ -1545,7 +1592,7 @@ pub(crate) fn power(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         return err(ErrorValue::Value);
     }
     match (nth_number(args, ctx, 0), nth_number(args, ctx, 1)) {
-        (Ok(x), Ok(y)) => finite(fmath::pow(x, y)),
+        (Ok(x), Ok(y)) => raised(x, y),
         (Err(e), _) | (_, Err(e)) => err(e),
     }
 }
@@ -1569,8 +1616,14 @@ pub(crate) fn mod_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// INT(number): down to a whole number, at fifteen digits as excel takes it.
+/// from 10^14 on those hold no decimals, and the number is cut as it is.
 pub(crate) fn int(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    unary(args, ctx, f64::floor)
+    unary(args, ctx, |x| {
+        let whole = x.abs() >= 1e14;
+        let x = if whole { x } else { at_fifteen_digits(x) };
+        x.floor()
+    })
 }
 
 /// every cell of the arguments as a number, refusing anything that is not one.
@@ -1613,26 +1666,48 @@ pub(crate) fn quotient(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 
 /// SERIESSUM(x, n, m, coefficients): sum of `a_i * x^(n + (i-1) * m)`.
 pub(crate) fn seriessum(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    seriessum_read(args, ctx, |arg| {
+        strict_numbers(std::slice::from_ref(arg), ctx)
+    })
+}
+
+/// SERIESSUM whose written coefficients are read whole.
+pub(crate) fn seriessum_over_constants(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
+    seriessum_read(args, ctx, |arg| match constant_matrix(arg, ctx) {
+        Some(matrix) => matrix.map(|matrix| matrix.values),
+        None => strict_numbers(std::slice::from_ref(arg), ctx),
+    })
+}
+
+fn seriessum_read(
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+    read: impl FnOnce(&Expr) -> Result<Vec<f64>, ErrorValue>,
+) -> CellValue {
     if args.len() != 4 {
         return err(ErrorValue::Value);
     }
-    let (x, n, m) = match (
-        nth_number(args, ctx, 0),
-        nth_number(args, ctx, 1),
-        nth_number(args, ctx, 2),
-    ) {
+    let number = |index: usize| match evaluate(&args[index], ctx) {
+        CellValue::Bool { .. } => Err(ErrorValue::Value),
+        value => super::coerce_number(&value, ctx),
+    };
+    let (x, n, m) = match (number(0), number(1), number(2)) {
         (Ok(x), Ok(n), Ok(m)) => (x, n, m),
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return err(e),
     };
     // a non-numeric coefficient is #VALUE!, not a term to skip: dropping one
     // would shift every later power
-    let coefficients = match strict_numbers(&args[3..], ctx) {
+    let coefficients = match read(&args[3]) {
         Ok(c) => c,
         Err(e) => return err(e),
     };
     let mut total = 0.0;
     for (i, a) in coefficients.iter().enumerate() {
-        total += a * fmath::pow(x, n + (i as f64) * m);
+        let power = n + (i as f64) * m;
+        if x == 0.0 && power == 0.0 {
+            return err(ErrorValue::Num);
+        }
+        total += a * fmath::pow(x, power);
     }
     finite(total)
 }
@@ -1734,12 +1809,51 @@ fn exact_at(value: f64, digits: i64) -> bool {
     n <= 22 && twos >= n && odd % 5u64.pow(n as u32) == 0
 }
 
+/// `value` at fifteen significant digits, half away from zero. a whole number
+/// of so many digits is its own; others are scaled to one. the product is off by
+/// at most half of its last place, so it rounds right unless it ends on a half,
+/// and there what the product lost decides.
+pub(crate) fn fifteen(value: f64) -> f64 {
+    let size = value.abs();
+    if (1e-7..1e15).contains(&size) {
+        if size as i64 as f64 == size {
+            return value;
+        }
+        let twos = (size.to_bits() >> 52) as i32 - 1023;
+        let mut power = POW10[(14 - ((twos * 1233) >> 12)) as usize];
+        let mut scaled = size * power;
+        if scaled >= 1e15 {
+            power /= 10.0;
+            scaled = size * power;
+        }
+        let mut digits = (scaled + 0.5) as i64 as f64;
+        if digits - scaled == 0.5 && product_loss(size, power, scaled) < 0.0 {
+            digits -= 1.0;
+        }
+        return (digits / power).copysign(value);
+    }
+    let (m, e) = fifteen_digits(size);
+    decimal_to_f64(m, e).copysign(value)
+}
+
+/// what `a * b` is above the rounded `product`, exactly.
+fn product_loss(a: f64, b: f64, product: f64) -> f64 {
+    let halves = |x: f64| {
+        let wide = 134_217_729.0 * x;
+        let high = wide - (wide - x);
+        (high, x - high)
+    };
+    let ((ah, al), (bh, bl)) = (halves(a), halves(b));
+    ((ah * bh - product) + ah * bl + al * bh) + al * bl
+}
+
+const POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
 /// `q * 10^p` as the nearest double; `q < 2^53` keeps the short paths exact.
 fn decimal_to_f64(q: u64, p: i64) -> f64 {
-    const POW10: [f64; 23] = [
-        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
-        1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
-    ];
     match p {
         0..=22 => q as f64 * POW10[p as usize],
         -22..=-1 => q as f64 / POW10[(-p) as usize],
@@ -1764,24 +1878,55 @@ pub(crate) fn mround(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 /// CEILING(number, significance): away from zero to a multiple of significance.
 /// positive number with negative significance is #NUM!; significance 0 -> 0.
 pub(crate) fn ceiling(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    round_to_multiple(args, ctx, f64::ceil)
+    round_to_multiple(args, ctx, f64::ceil, num(0.0))
 }
 
 /// FLOOR(number, significance): toward zero to a multiple of significance.
+/// significance 0 is #DIV/0!, unless the number is 0 as well.
 pub(crate) fn floor(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
-    round_to_multiple(args, ctx, f64::floor)
+    round_to_multiple(args, ctx, f64::floor, err(ErrorValue::Div0))
 }
 
-fn round_to_multiple(args: &[Expr], ctx: &EvalContext<'_>, f: fn(f64) -> f64) -> CellValue {
+fn round_to_multiple(
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+    f: fn(f64) -> f64,
+    no_step: CellValue,
+) -> CellValue {
     if args.len() != 2 {
         return err(ErrorValue::Value);
     }
     match (nth_number(args, ctx, 0), nth_number(args, ctx, 1)) {
-        (Ok(_), Ok(0.0)) => num(0.0),
+        (Ok(0.0), Ok(0.0)) => num(0.0),
+        (Ok(_), Ok(0.0)) => no_step,
         (Ok(x), Ok(s)) if x > 0.0 && s < 0.0 => err(ErrorValue::Num),
-        (Ok(x), Ok(s)) => num(f(x / s) * s),
+        (Ok(x), Ok(s)) if x.fract() == 0.0 && s.fract() == 0.0 => finite(f(x / s) * s),
+        (Ok(x), Ok(s)) => finite(f(at_fifteen_digits(x / s)) * s),
         (Err(e), _) | (_, Err(e)) => err(e),
     }
+}
+
+/// the value a rule that picks a whole number has to see: excel takes it at
+/// fifteen significant digits, so 0.07 * 100 = 7.000000000000001 is 7. within
+/// 5e-16 that is always the whole number, beyond 1e-14 the rest stays. from
+/// 10^15 on fifteen digits hold no rest, and the value is kept.
+pub(super) fn at_fifteen_digits(value: f64) -> f64 {
+    let size = value.abs();
+    let whole = size.round();
+    let gap = (size - whole).abs();
+    if !beside_a_whole_number(value) {
+        value
+    } else if gap <= 5e-16 * size {
+        whole.copysign(value)
+    } else {
+        fifteen(value)
+    }
+}
+
+/// whether fifteen digits can make a whole number of `value`.
+fn beside_a_whole_number(value: f64) -> bool {
+    let size = value.abs();
+    size < 1e15 && (size - size.round()).abs() <= 1e-14 * size
 }
 
 fn one_number(args: &[Expr], ctx: &EvalContext<'_>) -> Result<f64, ErrorValue> {
@@ -1798,7 +1943,10 @@ fn unary(args: &[Expr], ctx: &EvalContext<'_>, f: fn(f64) -> f64) -> CellValue {
     }
 }
 
-/// scale by 10^digits, apply a rounding rule, unscale.
+/// scale by 10^digits, apply a rounding rule, unscale. excel takes the number
+/// at fifteen digits before it scales, so 8.94 - 8 is 0.94. a number already
+/// exact at `digits` is kept, one asked for more than fifteen digits keeps
+/// fifteen, and one too small to scale rounds up.
 fn directional(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) -> CellValue {
     if args.is_empty() || args.len() > 2 {
         return err(ErrorValue::Value);
@@ -1809,14 +1957,32 @@ fn directional(args: &[Expr], ctx: &EvalContext<'_>, rule: fn(f64) -> f64) -> Ce
     };
     let digits = if args.len() == 2 {
         match nth_int(args, ctx, 1) {
-            Ok(d) => d as i32,
+            Ok(d) => d,
             Err(e) => return err(e),
         }
     } else {
         0
     };
-    let factor = fmath::powi(10.0, digits);
-    finite(rule(x * factor) / factor)
+    if x == 0.0 || exact_at(x, digits) {
+        return num(x);
+    }
+    let factor = fmath::powi(10.0, digits.clamp(-400, 400) as i32);
+    let scaled = match x * factor {
+        0.0 => f64::MIN_POSITIVE.copysign(x),
+        scaled => scaled,
+    };
+    if digits >= 0 && scaled.abs() >= 1e15 {
+        return num(fifteen(x));
+    }
+    let scaled = if beside_a_whole_number(scaled) {
+        fifteen(x) * factor
+    } else {
+        scaled
+    };
+    match rule(at_fifteen_digits(scaled)) {
+        0.0 => num(0.0),
+        steps => finite(steps / factor),
+    }
 }
 
 pub(crate) fn tanh(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
@@ -1917,31 +2083,38 @@ pub(crate) fn rand(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
 /// 2^53: GCD/LCM refuse an argument or a result at or past it with `#NUM!`.
 const WHOLE_LIMIT: f64 = 9_007_199_254_740_992.0;
 
-/// the arguments of GCD/LCM as truncated whole numbers. a blank reads as 0,
-/// whether a cell, a cell in a range or an omitted argument; references
-/// refuse text or logicals; a negative value or one at or past 2^53 is
-/// `#NUM!`.
+/// the arguments of GCD and LCM as whole numbers. excel leaves out a blank cell
+/// that is an argument of its own and takes one inside a range for 0, reads
+/// numbers and dates written as text, and wants the first argument given.
 fn whole_arguments(args: &[Expr], ctx: &EvalContext<'_>) -> Result<Vec<u64>, ErrorValue> {
-    if args.is_empty() {
-        return Err(ErrorValue::Value);
+    if args.first().is_some_and(super::omitted) {
+        return Err(ErrorValue::NA);
     }
     let mut values = Vec::new();
     for arg in args {
         let (cells, from_sheet) = super::argument_cells(arg, ctx)?;
+        let alone = super::as_area(arg, ctx).map_or(!from_sheet || cells.len() == 1, |area| {
+            area.cell_count() == Some(1)
+        });
         for cell in cells {
             let value = match cell {
                 CellValue::Number { value } => value,
+                CellValue::Empty if alone => continue,
                 CellValue::Empty => 0.0,
                 CellValue::Error { value } => return Err(value),
                 CellValue::Bool { .. } => return Err(ErrorValue::Value),
-                CellValue::Text { .. } if from_sheet => return Err(ErrorValue::Value),
-                text @ CellValue::Text { .. } => super::coerce_number(&text, ctx)?,
+                // a date with a space around it is no date here
+                CellValue::Text { value: ref raw } if raw.trim() != raw => ctx.number(&cell)?,
+                CellValue::Text { .. } => super::coerce_number(&cell, ctx)?,
             };
             if !(0.0..WHOLE_LIMIT).contains(&value) {
                 return Err(ErrorValue::Num);
             }
             values.push(value.trunc() as u64);
         }
+    }
+    if values.is_empty() {
+        return Err(ErrorValue::Value);
     }
     Ok(values)
 }
@@ -1970,7 +2143,7 @@ pub(crate) fn lcm(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         Ok(values) => values,
         Err(e) => return err(e),
     };
-    if values.is_empty() || values.contains(&0) {
+    if values.contains(&0) {
         return num(0.0);
     }
     let mut acc: u128 = 1;
@@ -2125,7 +2298,7 @@ fn unit(name: &str) -> Option<(u8, f64)> {
     let mut chars = name.chars();
     let head = chars.next()?;
     let rest = chars.as_str();
-    let (family, scale) = base_unit(rest)?;
+    let (family, scale) = base_unit(rest).filter(|_| rest != "Picapt")?;
     if !matches!(family, 0..=3) {
         return None;
     }
@@ -2142,7 +2315,8 @@ fn base_unit(name: &str) -> Option<(u8, f64)> {
         "ft" => (0, 0.3048),
         "yd" => (0, 0.9144),
         "ang" => (0, 1e-10),
-        "Pica" | "pica" => (0, 0.0254 / 72.0),
+        "Pica" | "Picapt" => (0, 0.0254 / 72.0),
+        "pica" => (0, 0.0254 / 6.0),
         // 1: mass, in grams
         "g" => (1, 1.0),
         "sg" => (1, 14593.903),
@@ -2308,6 +2482,43 @@ mod round_fifteen_tests {
             self.0 ^= self.0 >> 7;
             self.0 ^= self.0 << 17;
             self.0
+        }
+    }
+
+    /// random numbers of every size, and ones a few bits beside a half in the
+    /// fifteenth digit.
+    #[test]
+    fn fifteen_gives_what_the_written_digits_give() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..200_000 {
+            let digits = 100_000_000_000_000 + next() % 900_000_000_000_000;
+            let half: f64 = format!("{digits}5e{}", next() as i64 % 24 - 2)
+                .parse()
+                .unwrap();
+            let beside = f64::from_bits(half.to_bits() + next() % 7 - 3);
+            let edge: f64 = format!("1e{}", next() as i64 % 24 - 8).parse().unwrap();
+            let edge = f64::from_bits(edge.to_bits() + next() % 7 - 3);
+            let date = 30_000.0 + (next() % 2_600_000_000) as f64 / 86_400.0;
+            let any = f64::from_bits(next() >> 1);
+            for value in [half, beside, edge, date, any]
+                .into_iter()
+                .filter(|v| v.is_normal())
+            {
+                let (m, e) = super::fifteen_digits(value);
+                let written = super::decimal_to_f64(m, e);
+                assert_eq!(
+                    super::fifteen(value).to_bits(),
+                    written.to_bits(),
+                    "{value:e}"
+                );
+                assert_eq!(super::fifteen(-value).to_bits(), (-written).to_bits());
+            }
         }
     }
 

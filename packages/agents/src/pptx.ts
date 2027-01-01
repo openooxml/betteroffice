@@ -3,12 +3,24 @@ import { initializeEngine } from './engine-loader';
 import { bindEngine, boundEngine } from './handle-engine';
 import { imageSize } from 'image-size';
 import { pptxBatchSchema, pptxProposalEditSchema, type PptxAgentBatch, type PptxAgentEdit, type PptxProposalEdit } from './pptx-schema';
+import { slideChanges } from './pptx-changes';
 import { loadPptxFonts, pptxFontFaces, pptxThemeFonts, renderPptxSlide, type PptxThemeFonts } from './pptx-render';
-import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeSnapshot, SlideSnapshot, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
+import type { CommentSnapshot, PptxEditStep, PptxExportOptions, PptxMarkdownOptions, PptxStoryText, PptxStoryTarget, ProposalEdit, Proposal, PresentationHandle, ShapeFill, ShapeSnapshot, SlideSnapshot, SlideTransition, ShapeRect, StorySnapshot, TextStyle } from '@betteroffice/pptx';
 import { DocumentToolError, unknownMatchError, type AcceptResult, type EditReceipt, type EngineChoice, type GrepOptions, type GrepResult, type MarkdownExport, type ProposalList, type ReadResult, type RejectResult, type TextEdit, type RenderedPage } from './types';
 import { initialize, integer, plainText, PrototypeDocument, textWindow, unwrap, type PrototypeOptions, type AgentProposal } from './prototype';
 
-export interface SlideTextChange { ref: string; slide: number; story: string; start: number; oldText: string; newText: string; kind?: 'content' | 'inserted' | 'deleted' | 'moved'; slideId?: string; beforeIndex?: number | null; afterIndex?: number | null }
+/** What a slide proposal changes. The texts are empty where no text changes; `before` and `after` hold only what differs, in the words of `pptx_outline` and `pptx_read_slide`. */
+export interface SlideTextChange { ref: string; slide: number; story: string; start: number; oldText: string; newText: string; kind?: 'content' | 'inserted' | 'deleted' | 'moved' | 'resized' | 'reordered' | 'changed' | 'layout' | 'background' | 'hidden' | 'shown'; before?: SlideChangeState; after?: SlideChangeState; slideId?: string; beforeIndex?: number | null; afterIndex?: number | null }
+interface SlideChangeState {
+  title?: string; layoutId?: string | null; layoutName?: string | null; background?: ShapeFill | null; transition?: SlideTransition | null;
+  placeholders?: { shape: string; layoutPlaceholder: string }[];
+  name?: string; type?: ShapeSnapshot['kind']; geometry?: string | null; position?: { points: Partial<Rectangle> };
+  rotationDeg?: number; flipH?: boolean; flipV?: boolean;
+  fill?: string | ShapeFill | null; outline?: { color?: string | null; widthPt?: number | null } | null;
+  adjustments?: Record<string, number | null> | null; table?: { rows?: number; columns?: number }; childCount?: number; parentId?: string | null;
+  paragraphs?: { id: string; alignment?: string | null; level?: number; bullet?: string | null; runs?: { text: string; formatting: Partial<StorySnapshot['paragraphs'][number]['runs'][number]['style']> }[]; runCount?: number }[];
+  paragraphCount?: number;
+}
 interface Paragraph { ref: string; paragraphId: string; slide: number; story: PptxStoryText; start: number; end: number; editable: boolean }
 interface HeldMatch { ref: string; slide: number; target: PptxStoryTarget; start: number; paragraphStart: number; text: string; version: string }
 
@@ -212,13 +224,22 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
   }
 
   private slideChanges(proposal: Proposal): SlideTextChange[] {
-    const slides = new Map(this.handle.proposalSlideStrip(proposal.id).map(entry =>
+    const numbers = new Map(this.handle.proposalSlideStrip(proposal.id).map(entry =>
       [entry.slideId, (entry.previewIndex ?? entry.liveIndex ?? 0) + 1] as const));
-    return proposal.changes.map(change => ({
-      ref: change.shapeId ?? change.slideId, slide: change.shapeId ? slides.get(change.slideId) ?? 1 : (change.afterIndex ?? change.beforeIndex ?? 0) + 1,
-      story: '', start: 0, oldText: change.oldText, newText: change.newText,
-      kind: change.kind, slideId: change.slideId, beforeIndex: change.beforeIndex, afterIndex: change.afterIndex,
-    }));
+    const layout = (layoutId: string | null) => ({ layoutId, layoutName: this.layouts.find(candidate => candidate.id === layoutId)?.name?.slice(0, 200) ?? null });
+    // a snapshot holds the whole deck
+    const states = (read: () => SlideSnapshot[]) => {
+      let slides: Map<string, SlideSnapshot> | undefined;
+      return (slideId: string) => (slides ??= new Map(read().map(slide => [slide.id, slide]))).get(slideId);
+    };
+    return slideChanges(proposal, {
+      number: slideId => numbers.size ? numbers.get(slideId) : 1,
+      before: states(() => this.snapshot().slides), after: states(() => this.handle.previewProposal(proposal.id).snapshot.slides), layout,
+      state: slide => {
+        const { title } = this.slideSummary(slide, 0);
+        return { ...title && { title }, ...layout(slide.layoutPartPath) };
+      },
+    });
   }
 
   private stageSlideProposal(input: { author: string; note?: string }, edits: ProposalEdit[], version: string): AgentProposal<SlideTextChange> {
@@ -233,7 +254,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     }
     const proposal = this.handle.propose(input.author, input.note ?? null, edits);
     const value: AgentProposal<SlideTextChange> = {
-      id: `slide:${proposal.id}`, author: input.author, note: input.note ?? '', status: 'pending', version,
+      id: `${this.prefix}:proposal${this.nextId++}`, author: input.author, note: input.note ?? '', status: 'pending', version,
       changes: this.slideChanges(proposal), stale: false,
     };
     this.slideProposals.set(value.id, { engineId: proposal.id, value, edits: structuredClone(edits) });
@@ -271,7 +292,7 @@ export class PptxAgentPresentation extends PrototypeDocument<SlideTextChange, Pp
     const result = this.handle.acceptProposal(held.engineId);
     held.value.status = 'accepted';
     return { id, status: 'accepted' as const, receipt: { applied: result.applied, version: this.handle.version(),
-      changedSlides: held.value.changes.length, changedStories: 0 } };
+      changedSlides: new Set(held.value.changes.map(change => change.slideId)).size, changedStories: 0 } };
   }
 
   override reject(id: string): RejectResult<'pptx'> {

@@ -19,6 +19,7 @@ use crate::{DisplayList, Document, Error};
 const PT: f32 = 72.0 / 96.0;
 const TEXT: &str = "Latin text";
 const LINK: &str = "https://example.com/docx";
+const LINES: &str = "mailto:a@example.com?body=1&#10;2";
 
 fn document(with_header_and_link: bool, two_pages: bool) -> Document {
     let run = format!("<w:r><w:t>{TEXT}</w:t></w:r>");
@@ -39,21 +40,43 @@ fn document(with_header_and_link: bool, two_pages: bool) -> Document {
 }
 
 fn document_with_body(body: &str, header: &str) -> Document {
-    let parts = [
+    document_with_parts(body, header, &[])
+}
+
+fn document_with_parts(body: &str, header: &str, extra: &[(&str, &str)]) -> Document {
+    let mut parts = [
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
-        ("word/_rels/document.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{LINK}" TargetMode="External"/><Relationship Id="head" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#)),
+        ("word/_rels/document.xml.rels", format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{LINK}" TargetMode="External"/><Relationship Id="lines" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{LINES}" TargetMode="External"/><Relationship Id="head" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#)),
         ("word/document.xml", format!(r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}<w:sectPr>{header}<w:pgSz w:w="10080" w:h="12960"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr></w:body></w:document>"#)),
         ("word/header1.xml", r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header text</w:t></w:r></w:p></w:hdr>"#.to_owned()),
     ];
-    let parts: Vec<_> = parts
+    for &(part, _) in extra {
+        let path = format!("word/{part}.xml");
+        parts[0].1 = parts[0].1.replace(
+            "</Types>",
+            &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{part}+xml"/></Types>"#),
+        );
+        parts[2].1 = parts[2].1.replace(
+            "</Relationships>",
+            &format!(r#"<Relationship Id="{part}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{part}" Target="{part}.xml"/></Relationships>"#),
+        );
+    }
+    let mut parts: Vec<_> = parts
         .into_iter()
         .map(|(name, xml)| (name.to_owned(), xml.into_bytes()))
         .collect();
+    for &(part, xml) in extra {
+        parts.push((format!("word/{part}.xml"), xml.as_bytes().to_vec()));
+    }
     let bytes = ooxml_opc::rezip_parts(&parts).unwrap();
+    open_document(&bytes)
+}
+
+fn open_document(bytes: &[u8]) -> Document {
     #[cfg(feature = "fonts")]
     let document = Document::open_with_options(
-        &bytes,
+        bytes,
         &crate::OpenOptions {
             font_source: crate::fonts::FontSource::Backstop,
             ..Default::default()
@@ -61,7 +84,7 @@ fn document_with_body(body: &str, header: &str) -> Document {
     )
     .unwrap();
     #[cfg(not(feature = "fonts"))]
-    let document = Document::open(&bytes).unwrap();
+    let document = Document::open(bytes).unwrap();
     #[cfg(feature = "raster")]
     let mut document = document;
     #[cfg(feature = "raster")]
@@ -113,7 +136,7 @@ fn first_line_positions(list: &DisplayList) -> Vec<f64> {
 
 fn pdf_positions(document: &Document) -> Vec<f64> {
     document
-        .with_pdf_display_list(&PdfOptions::default(), |list, _, _| {
+        .with_pdf_display_list(&PdfOptions::default(), |list, _, _, _| {
             Ok(first_line_positions(list))
         })
         .unwrap()
@@ -121,7 +144,7 @@ fn pdf_positions(document: &Document) -> Vec<f64> {
 
 fn saved_positions(document: &Document) -> Vec<f64> {
     document
-        .with_saved_display_list(Default::default(), |list, _, _| {
+        .with_saved_display_list(Default::default(), |list, _, _, _| {
             Ok(first_line_positions(list))
         })
         .unwrap()
@@ -156,9 +179,9 @@ fn negative_run_spacing_keeps_the_pdf_line_at_measured_positions() {
 #[cfg(feature = "raster")]
 fn model(document: &Document, options: &PdfOptions) -> ooxml_pdf::Document {
     document
-        .with_pdf_display_list(options, |list, aliases, report| {
+        .with_pdf_display_list(options, |list, aliases, report, navigation| {
             document
-                .pdf_model(list, options, aliases, report, false)
+                .pdf_model(list, options, aliases, report, navigation, false)
                 .map(|(model, ..)| model)
         })
         .unwrap()
@@ -170,6 +193,420 @@ fn runs(ops: &[Op]) -> impl Iterator<Item = &GlyphRun> {
         Op::GlyphRun(run) => Some(run),
         _ => None,
     })
+}
+
+#[cfg(feature = "raster")]
+mod navigation {
+    use super::*;
+    use crate::PdfWarningKind;
+
+    fn pdf(document: &Document) -> String {
+        let export = document.export_pdf(&PdfOptions::default()).unwrap();
+        String::from_utf8_lossy(&export.bytes).into_owned()
+    }
+
+    fn objects(pdf: &str) -> impl Iterator<Item = (&str, &str)> {
+        pdf.split("\nendobj").filter_map(|part| {
+            let (header, body) = part.split_once(" obj\n")?;
+            Some((header.lines().last()?, body))
+        })
+    }
+
+    fn object<'a>(pdf: &'a str, marker: &str) -> (&'a str, &'a str) {
+        objects(pdf)
+            .find(|(_, body)| body.contains(marker))
+            .unwrap_or_else(|| panic!("missing {marker}"))
+    }
+
+    fn destinations(pdf: &str) -> Vec<(usize, f32)> {
+        let pages: Vec<_> = objects(pdf)
+            .filter(|(_, body)| body.contains("/Type /Page\n"))
+            .map(|(id, _)| id)
+            .collect();
+        objects(pdf)
+            .filter(|(_, body)| body.contains("/S /GoTo"))
+            .map(|(_, action)| {
+                let name = action
+                    .split_once("/D (")
+                    .unwrap()
+                    .1
+                    .split_once(')')
+                    .unwrap()
+                    .0;
+                let marker = format!("({name}) [");
+                let target = pdf.split_once(&marker).unwrap().1;
+                let (page, coordinates) = target.split_once(" R /XYZ ").unwrap();
+                let page = pages.iter().position(|&id| id == page).unwrap();
+                let top = coordinates
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                (page, top)
+            })
+            .collect()
+    }
+
+    fn table(paragraph: &str) -> String {
+        format!(
+            r#"<w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/></w:tblPr>
+            <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>
+            <w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>
+            {paragraph}</w:tc></w:tr></w:tbl>"#
+        )
+    }
+
+    const GO: &str = r#"<w:hyperlink w:anchor="Spot"><w:r><w:t>Go</w:t></w:r></w:hyperlink>"#;
+    const MARK: &str = r#"<w:bookmarkStart w:id="1" w:name="Spot"/>"#;
+    const END: &str = r#"<w:bookmarkEnd w:id="1"/>"#;
+    const BREAK: &str = "<w:pageBreakBefore/>";
+
+    #[test]
+    fn split_paragraph_bookmark_uses_the_second_pages_line_top() {
+        let lines = "<w:r><w:t>Line</w:t><w:br/></w:r>".repeat(29);
+        let document = document_with_body(
+            &format!(
+                r#"<w:p><w:pPr><w:widowControl w:val="0"/>
+                <w:spacing w:before="0" w:after="0" w:line="420" w:lineRule="exact"/>
+                </w:pPr>{lines}{MARK}<w:r><w:t>Target</w:t></w:r>{END}</w:p><w:p>{GO}</w:p>"#
+            ),
+            "",
+        );
+        let targets = destinations(&pdf(&document));
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, 1);
+        assert!((targets[0].1 - 510.0).abs() < 0.1, "{targets:?}");
+    }
+
+    #[test]
+    fn bookmark_behind_a_content_control_is_on_the_page_of_its_text() {
+        let lines = "<w:r><w:t>Line</w:t><w:br/></w:r>".repeat(29);
+        let document = document_with_body(
+            &format!(
+                r#"<w:p><w:pPr><w:widowControl w:val="0"/>
+                <w:spacing w:before="0" w:after="0" w:line="420" w:lineRule="exact"/></w:pPr>
+                <w:sdt><w:sdtContent>{lines}</w:sdtContent></w:sdt>{MARK}
+                <w:r><w:t>Target</w:t></w:r>{END}</w:p><w:p>{GO}</w:p>"#
+            ),
+            "",
+        );
+        let targets = destinations(&pdf(&document));
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, 1);
+        assert!((targets[0].1 - 510.0).abs() < 0.1, "{targets:?}");
+    }
+
+    #[test]
+    fn a_later_bookmark_beside_a_content_control_never_gives_way_to_an_earlier_one() {
+        let control = "<w:sdt><w:sdtContent><w:r><w:t>2026</w:t></w:r></w:sdtContent></w:sdt>";
+        let earlier = r#"<w:p><w:bookmarkStart w:id="9" w:name="Spot"/>
+            <w:r><w:t>Cover</w:t></w:r><w:bookmarkEnd w:id="9"/></w:p>"#;
+        let here = "<w:r><w:t>Here</w:t></w:r>";
+        let text = "<w:r><w:t>Title</w:t></w:r>";
+        let link = format!(r#"<w:hyperlink r:id="link">{MARK}{here}{END}</w:hyperlink>"#);
+        for (later, pages) in [
+            (
+                format!("{MARK}<w:p><w:pPr>{BREAK}</w:pPr>{text}{control}</w:p>{END}"),
+                vec![1],
+            ),
+            (
+                format!("<w:p><w:pPr>{BREAK}</w:pPr>{control}{MARK}{here}{END}</w:p>"),
+                vec![1],
+            ),
+            (
+                format!("<w:p><w:pPr>{BREAK}</w:pPr>{link}{control}</w:p>"),
+                vec![1],
+            ),
+            (
+                format!("<w:p><w:pPr>{BREAK}</w:pPr>{control}{link}</w:p>"),
+                vec![1],
+            ),
+        ] {
+            let body = format!("{earlier}<w:p>{GO}</w:p>{later}");
+            let targets = destinations(&pdf(&document_with_body(&body, "")));
+            let found: Vec<_> = targets.iter().map(|&(page, _)| page).collect();
+            assert_eq!(found, pages, "{later}");
+        }
+    }
+
+    #[test]
+    fn a_bookmark_inside_a_content_control_leads_to_the_control() {
+        let link =
+            format!(r#"<w:hyperlink r:id="link">{MARK}<w:r><w:t>b</w:t></w:r>{END}</w:hyperlink>"#);
+        let target = |before: &str, inside: &str| {
+            let body = format!(
+                r#"<w:p>{GO}</w:p><w:p><w:pPr>{BREAK}</w:pPr>{before}<w:sdt><w:sdtContent>
+                <w:r><w:t>a</w:t></w:r>{inside}<w:r><w:br/></w:r></w:sdtContent></w:sdt>
+                <w:r><w:t>Next</w:t></w:r></w:p>"#
+            );
+            destinations(&pdf(&document_with_body(&body, "")))
+        };
+        let in_front = target(&format!("{MARK}{END}"), "");
+        assert_eq!(in_front.len(), 1);
+        assert_eq!(target("", &link), in_front);
+    }
+
+    #[test]
+    fn a_tab_or_a_break_at_the_end_of_a_line_keeps_the_link() {
+        for end in [
+            "<w:r><w:t>Title</w:t><w:tab/></w:r>",
+            r#"<w:r><w:br w:type="page"/></w:r>"#,
+        ] {
+            let body = format!("<w:p>{GO}</w:p><w:p>{MARK}{end}{END}</w:p>");
+            let targets = destinations(&pdf(&document_with_body(&body, "")));
+            assert_eq!(targets.len(), 1, "{end}");
+        }
+    }
+
+    #[test]
+    fn a_control_that_leaves_no_sure_place_costs_the_link_not_the_file() {
+        let field = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let code = "<w:r><w:instrText> DATE </w:instrText></w:r>";
+        let letter = "<w:r><w:t>a</w:t></w:r>";
+        let empty = "<w:sdt><w:sdtContent/></w:sdt>";
+        let link = |before: &str| {
+            format!(
+                r#"<w:hyperlink r:id="link">{before}{MARK}<w:r><w:t>X</w:t><w:br/><w:t>Y</w:t></w:r>{END}</w:hyperlink>"#
+            )
+        };
+        let crossing = format!(
+            "<w:sdt><w:sdtContent>{letter}{}{code}</w:sdtContent></w:sdt>{}{letter}{}{}",
+            field("begin"),
+            field("separate"),
+            field("end"),
+            link("")
+        );
+        for second in [crossing, link(&empty.repeat(2))] {
+            let body = format!("<w:p>{GO}</w:p><w:p>{second}</w:p>");
+            let targets = destinations(&pdf(&document_with_body(&body, "")));
+            assert!(targets.is_empty(), "{targets:?}");
+        }
+    }
+
+    #[test]
+    fn last_source_paragraph_and_last_offset_win_in_a_cell() {
+        let cell = table(
+            r#"<w:p><w:pPr><w:outlineLvl w:val="0"/>
+            <w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>
+            <w:bookmarkStart w:id="2" w:name="Spot"/><w:r><w:t>First</w:t><w:br/></w:r>
+            <w:bookmarkEnd w:id="2"/><w:bookmarkStart w:id="3" w:name="Spot"/>
+            <w:r><w:t>Second</w:t></w:r><w:bookmarkEnd w:id="3"/></w:p>"#,
+        );
+        let document = document_with_body(
+            &format!(
+                r#"<w:p>{MARK}{GO}{END}</w:p><w:p><w:pPr>{BREAK}
+                <w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>
+                <w:r><w:t>Above</w:t></w:r></w:p>{cell}"#
+            ),
+            "",
+        );
+        let output = pdf(&document);
+        let targets = destinations(&output);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, 1);
+        assert!((targets[0].1 - 554.0).abs() < 1.0, "{targets:?}");
+        assert!(output.contains("/Title (First Second)"));
+    }
+
+    #[test]
+    fn bookmark_inside_a_hyperlink_survives_a_deleted_duplicate() {
+        let body = format!(
+            r#"<w:p>{GO}</w:p><w:p><w:pPr>{BREAK}</w:pPr>
+            <w:hyperlink r:id="link">{MARK}<w:r><w:t>Here</w:t></w:r>{END}</w:hyperlink></w:p>
+            <w:p><w:pPr>{BREAK}</w:pPr><w:del w:id="4" w:author="Editor">
+            <w:hyperlink r:id="link"><w:bookmarkStart w:id="2" w:name="Spot"/>
+            <w:r><w:delText>Deleted</w:delText></w:r><w:bookmarkEnd w:id="2"/></w:hyperlink>
+            </w:del><w:r><w:t>Last</w:t></w:r></w:p>"#
+        );
+        let targets = destinations(&pdf(&document_with_body(&body, "")));
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, 1);
+    }
+
+    #[test]
+    fn contents_titles_and_page_numbers_link_to_three_different_pages() {
+        let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+        let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+        let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        let mut body = format!(
+            r#"<w:p>{begin}<w:r><w:instrText> TOC \h </w:instrText></w:r>{separate}</w:p>"#
+        );
+        for page in 2..=4 {
+            body.push_str(&format!(
+                r#"<w:p><w:hyperlink w:anchor="Part{page}"><w:r><w:t>Part</w:t><w:tab/></w:r>
+                {begin}<w:r><w:instrText> PAGEREF Part{page} \h </w:instrText></w:r>
+                {separate}<w:r><w:t>{page}</w:t></w:r>{end}</w:hyperlink></w:p>"#
+            ));
+        }
+        body.push_str(&format!("<w:p>{end}</w:p>"));
+        for page in 2..=4 {
+            body.push_str(&format!(
+                r#"<w:p><w:pPr>{BREAK}</w:pPr><w:bookmarkStart w:id="{page}" w:name="Part{page}"/>
+                <w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="{page}"/></w:p>"#
+            ));
+        }
+        let targets = destinations(&pdf(&document_with_body(&body, "")));
+        let mut pages: Vec<_> = targets.iter().map(|&(page, _)| page).collect();
+        // A line links in pieces: at least its title and its page number.
+        for page in 1..=3 {
+            assert!(pages.iter().filter(|&&to| to == page).count() >= 2);
+        }
+        pages.dedup();
+        assert_eq!(pages, [1, 2, 3]);
+    }
+
+    #[test]
+    fn only_explicit_local_field_results_link() {
+        let mut body = format!("<w:p>{MARK}<w:r><w:t>Target</w:t></w:r>{END}</w:p>");
+        for instruction in [
+            r"REF Spot \h",
+            r"PAGEREF Spot \h",
+            r"NOTEREF Spot \H",
+            r"HYPERLINK \l &quot;Spot&quot;",
+            "REF Spot",
+            "PAGEREF Spot",
+            "NOTEREF Spot",
+            r"HYPERLINK &quot;https://example.com/&quot; \l Spot",
+        ] {
+            body.push_str(&format!(
+                r#"<w:p><w:fldSimple w:instr="{instruction}"><w:r><w:t>X</w:t></w:r></w:fldSimple></w:p>"#
+            ));
+        }
+        body.push_str(&format!(
+            r#"<w:p><w:fldSimple w:instr="REF Spot {} \h"><w:r><w:t>X</w:t></w:r></w:fldSimple></w:p>"#,
+            " ".repeat(1100)
+        ));
+        let output = pdf(&document_with_body(&body, ""));
+        assert_eq!(destinations(&output).len(), 5);
+        assert_eq!(output.matches(" R /XYZ ").count(), 1);
+    }
+
+    #[test]
+    fn a_heading_with_a_mixed_label_is_listed_with_the_label_of_the_file() {
+        let body = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>
+            <w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Root</w:t></w:r></w:p>"#;
+        for (label, title) in [("אב%1", "אב1 Root"), ("אב\u{200e}%1", "אב\u{200e}1 Root")] {
+            let numbering = format!(
+                r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>
+                <w:numFmt w:val="decimal"/><w:lvlText w:val="{label}"/></w:lvl></w:abstractNum>
+                <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+            );
+            let document = document_with_parts(body, "", &[("numbering", &numbering)]);
+            let hex: String = title
+                .encode_utf16()
+                .map(|unit| format!("{unit:04X}"))
+                .collect();
+            let output = pdf(&document).to_uppercase();
+            assert!(output.contains(&format!("/TITLE <FEFF{hex}>")), "{title:?}");
+        }
+    }
+
+    #[test]
+    fn numbered_levels_skip_blanks_and_promote_children_on_selected_pages() {
+        let numbering = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/>
+            <w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
+        let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:outlineLvl w:val="2"/></w:pPr></w:style>
+            <w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/></w:style></w:styles>"#;
+        let num = r#"<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>"#;
+        let body = format!(
+            r#"<w:p><w:pPr>{num}<w:outlineLvl w:val="0"/></w:pPr>{MARK}<w:r><w:t>Root</w:t></w:r>{END}</w:p>
+            <w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Child"/>{BREAK}{num}</w:pPr><w:r><w:t>Deep</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/>{num}</w:pPr><w:r><w:t>Next</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/><w:outlineLvl w:val="9"/></w:pPr>{GO}{GO}</w:p>"#
+        );
+        let document =
+            document_with_parts(&body, "", &[("numbering", numbering), ("styles", styles)]);
+        let output = pdf(&document);
+        let (root, _) = object(&output, "/Title (1. Root)");
+        for name in ["2. Deep", "3. Next"] {
+            let (_, child) = object(&output, &format!("/Title ({name})"));
+            assert!(child.contains(&format!("/Parent {root} R")));
+        }
+        assert_eq!(output.matches("/Title (").count(), 3);
+        assert!(!destinations(&output).is_empty());
+
+        let selected = document
+            .export_pdf(&PdfOptions::default().pages([1]))
+            .unwrap();
+        let subset = String::from_utf8_lossy(&selected.bytes);
+        let (parent, _) = object(&subset, "/Type /Outlines");
+        for name in ["2. Deep", "3. Next"] {
+            let (_, child) = object(&subset, &format!("/Title ({name})"));
+            assert!(child.contains(&format!("/Parent {parent} R")));
+        }
+        assert!(!subset.contains("/Title (1. Root)"));
+        assert!(!subset.contains("/Subtype /Link"));
+        let missing: Vec<_> = selected
+            .warnings
+            .iter()
+            .filter_map(|warning| match &warning.kind {
+                PdfWarningKind::DestinationMissing { name } => Some((warning.page, name.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing, [(Some(1), "Spot")]);
+    }
+
+    #[test]
+    fn long_heading_is_trimmed_once_across_page_breaks() {
+        let long = "word ".repeat(6400);
+        let document = document_with_body(
+            &format!(
+                r#"<w:p><w:pPr><w:outlineLvl w:val="8"/></w:pPr>
+                <w:r><w:t xml:space="preserve">  A  </w:t><w:br/><w:t>{long}</w:t></w:r></w:p>"#
+            ),
+            "",
+        );
+        let output = pdf(&document);
+        assert_eq!(output.matches("/Title (").count(), 1);
+        let title = output
+            .split_once("/Title (")
+            .unwrap()
+            .1
+            .split_once(')')
+            .unwrap()
+            .0;
+        assert!(title.starts_with("A word word"));
+        assert_eq!(title.len(), 1000);
+    }
+
+    #[test]
+    fn saved_edit_and_reopened_model_agree_without_display_changes() {
+        let mut document = document_with_body(
+            &format!(
+                r#"<w:p><w:r><w:t>Edit</w:t></w:r></w:p><w:p>{GO}</w:p>
+                {MARK}<w:p><w:pPr>{BREAK}<w:outlineLvl w:val="0"/></w:pPr>
+                <w:r><w:t>Title</w:t></w:r>{END}</w:p>"#
+            ),
+            "",
+        );
+        document.replace_paragraph_text_at(0, "Edited").unwrap();
+        assert!(!document.renders_from_model());
+        let saved = pdf(&document);
+        let opened = open_document(&document.save().unwrap());
+        assert!(opened.renders_from_model());
+        opened
+            .with_model_layout(Default::default(), |engine, chains| {
+                let (list, _) = engine
+                    .retained_pages_display_list(chains, &|_| true)
+                    .unwrap();
+                let before = serde_json::to_vec(&list).unwrap();
+                let _navigation = engine.pdf_navigation(&list);
+                assert_eq!(before, serde_json::to_vec(&list).unwrap());
+                Ok(())
+            })
+            .unwrap();
+        let output = pdf(&opened);
+        assert!(output.contains("/Title (Title)") && saved.contains("/Title (Title)"));
+        assert_eq!(destinations(&output).len(), 1);
+        assert_eq!(destinations(&output), destinations(&saved));
+    }
 }
 
 #[cfg(feature = "raster")]
@@ -202,7 +639,7 @@ fn latin_text_preserves_glyph_positions_and_reading_order() {
     let document = document(false, false);
     let options = PdfOptions::default();
     document
-        .with_pdf_display_list(&options, |list, mut aliases, _| {
+        .with_pdf_display_list(&options, |list, mut aliases, _, _| {
             let mut registry = document.fonts.lock().unwrap();
             document.prepare_display_fonts(
                 &mut registry,
@@ -349,6 +786,37 @@ fn hyperlink_has_a_run_box_and_header_has_an_artifact() {
 
 #[cfg(feature = "raster")]
 #[test]
+fn a_link_over_two_lines_stays_text_beside_a_working_one() {
+    let link = |id: &str| {
+        format!(r#"<w:p><w:hyperlink r:id="{id}"><w:r><w:t>{TEXT}</w:t></w:r></w:hyperlink></w:p>"#)
+    };
+    let document = document_with_body(&(link("lines") + &link("link")), "");
+    let export = document.export_pdf(&PdfOptions::default()).unwrap();
+    let pdf = String::from_utf8_lossy(&export.bytes);
+    assert!(pdf.contains(&format!("/URI ({LINK})")));
+    assert!(!pdf.contains("mailto:"));
+    let rejected = |w: &&super::PdfWarning| w.kind == super::PdfWarningKind::LinkSchemeRejected;
+    assert_eq!(export.warnings.iter().filter(rejected).count(), 1);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn export_names_the_language_and_accepts_a_language_code() {
+    for (lang, written) in [("de-CH", true), ("0409", false), ("x-none", false)] {
+        let defaults = format!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="{lang}"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+        );
+        let body = format!("<w:p><w:r><w:t>{TEXT}</w:t></w:r></w:p>");
+        let document = document_with_parts(&body, "", &[("styles", &defaults)]);
+        let export = document.export_pdf(&PdfOptions::default()).unwrap();
+        let pdf = String::from_utf8_lossy(&export.bytes);
+        assert_eq!(pdf.contains(&format!("/Lang ({lang})")), written, "{lang}");
+        assert_eq!(pdf.contains("/Lang "), written, "{lang}");
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
 fn export_writes_pdf_and_can_select_one_page() {
     let document = document(false, true);
     let all = document.export_pdf(&PdfOptions::default()).unwrap();
@@ -363,7 +831,7 @@ fn export_writes_pdf_and_can_select_one_page() {
             .any(|bytes| bytes == b"/Count 1")
     );
     document
-        .with_pdf_display_list(&options, |list, _, _| {
+        .with_pdf_display_list(&options, |list, _, _, _| {
             assert!(list.pages[0].unbuilt);
             assert!(!list.pages[1].unbuilt);
             Ok(())
@@ -403,6 +871,7 @@ fn non_finite_supplied_glyph_is_a_render_error() {
             &PdfOptions::default(),
             Default::default(),
             Vec::new(),
+            Default::default(),
             false,
         ),
         Err(Error::Render(message)) if message.contains("non-finite")
@@ -570,6 +1039,7 @@ fn agreement_text(primitives: Vec<serde_json::Value>) -> String {
             &PdfOptions::default(),
             Default::default(),
             Vec::new(),
+            Default::default(),
             true,
         )
         .unwrap();
@@ -589,6 +1059,7 @@ fn agreement_expected_text_drops_object_replacement_and_soft_hyphen() {
             &PdfOptions::default(),
             Default::default(),
             Vec::new(),
+            Default::default(),
             true,
         )
         .unwrap();
@@ -635,6 +1106,7 @@ fn display_only_font_substitutions_match_the_raster_report() {
             &PdfOptions::default(),
             Default::default(),
             Vec::new(),
+            Default::default(),
             false,
         )
         .unwrap();

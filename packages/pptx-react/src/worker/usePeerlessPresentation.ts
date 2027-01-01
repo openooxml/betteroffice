@@ -13,12 +13,13 @@ import { flushSync } from 'react-dom';
 import { pptxWorkerRenderClients } from '../../../../shared/office-session/render/pptxWorkerRender';
 import type { FontFaceLoading } from '../../../../shared/pptxDefaultFonts';
 import { missingFontPackReporter } from '../../../../shared/pptxMissingFontPack';
+import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import { createWorkerFramePainter, peerlessPrerenders } from './workerFramePainter';
 import { useFontWarning } from '../fontFaces';
 import type { PptxAsyncEditorInternalProps } from '../PptxEditor';
 import type { SlideFit } from '../fitSlideScale';
 import { createPptxPaintFontForwarder, installDefaultFonts, installFonts, useStableFonts } from './peerlessFonts';
-import { peerlessRecoveryFactory } from './peerlessRecoveryJournal';
+import { peerlessRecoveryFactory, recoveryUpdateBatches } from './peerlessRecoveryJournal';
 import { generateCollaborationClientId } from '../collaborationClientId';
 import { createCommandFrameImages, createCommandFramePainter, type CommandFrameImages } from './commandFramePainter';
 import { createLocalEchoPainter } from './localEchoPainter';
@@ -94,6 +95,8 @@ export interface PeerlessPresentation {
   setReadOnly(readOnly: boolean): void;
   setChangeObserver(enabled: boolean): void;
   recover(): Promise<PeerlessRecoveryResult>;
+  /** The last whole file the page holds, without the changes since `at`. Throws once another presentation is open. */
+  readonly lastFile: { bytes: Uint8Array; at: number } | undefined;
 }
 
 /** An edit sent just before the worker failed whose outcome never arrived, so recovery left it out. */
@@ -149,7 +152,7 @@ export function usePeerlessPresentation(
     requestMode.current?.(mode.current);
   }, [props.readOnly]);
 
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     setPresentation(null);
     setPending(null);
     setFailure(null);
@@ -223,6 +226,12 @@ export function usePeerlessPresentation(
     const signal = () => { wake(); changed = new Promise<void>((resolve) => { wake = resolve; }); };
     const currentFile = () => alive && latestFile.current === fileGeneration;
     const current = () => currentFile() && !fatal;
+    const notifyError = (error: Error) => {
+      try {
+        if (current()) callbacks.current.onError?.(error, { recoverable: true });
+        else callbacks.current.onError?.(error);
+      } catch {}
+    };
     const require = () => {
       if (!currentFile()) throw new PptxWorkerEditorDisposedError();
       if (fatal) throw fatal;
@@ -265,7 +274,7 @@ export function usePeerlessPresentation(
       signal(); notifyVisual();
       for (const listener of failureListeners) { try { listener(); } catch {} }
       setFailure(fatal);
-      try { callbacks.current.onError?.(fatal); } catch {}
+      notifyError(fatal);
       void session?.dispose().catch(() => {});
     };
     const fontsReady = installFonts(fonts, installedFonts, current, warnFonts, paintFonts.installed);
@@ -536,7 +545,7 @@ export function usePeerlessPresentation(
           paintEcho: (view) => paintLocal(view),
           restoreLine: (view) => paintLocal(view, true),
           resync: () => framePainter?.resync?.(),
-        }, { onError: (error) => callbacks.current.onError?.(error instanceof PptxCommandRefusedError ? error
+        }, { onError: (error) => notifyError(error instanceof PptxCommandRefusedError ? error
           : new PptxWorkerEditorFailedError(error)) }, allowsSelection);
         const original = base;
         const getSnapshot = original.getSnapshot.bind(original);
@@ -649,6 +658,10 @@ export function usePeerlessPresentation(
             observedChanges = enabled;
             void store.dispatch({ kind: 'setChangeObserver', payload: { enabled, inputTime: performance.now(), undoGroup: 'observer' } }).catch(report);
           },
+          get lastFile() {
+            if (!currentFile()) throw new PptxWorkerEditorDisposedError();
+            return recovery.lastFile;
+          },
           async recover() {
             if (!currentFile()) throw new PptxWorkerEditorDisposedError();
             if (!fatal) await saveCheckpoint(client);
@@ -660,10 +673,8 @@ export function usePeerlessPresentation(
               .map(({ seq, intent }) => ({ seq, kind: intent.kind, reason: 'unknown-outcome' }));
             const reported = <T extends object>(result: T): T & { unrecoveredIntents?: PeerlessUnrecoveredIntent[] } => {
               if (!unrecoveredIntents.length) return result;
-              try {
-                callbacks.current.onError?.(new Error(`Recovery left out ${unrecoveredIntents.length} edit(s) made just before the failure, `
-                  + 'because whether they were applied is unknown'));
-              } catch {}
+              notifyError(new Error(`Recovery left out ${unrecoveredIntents.length} edit(s) made just before the failure, `
+                + 'because whether they were applied is unknown'));
               return { ...result, unrecoveredIntents };
             };
             if (!recovery.hasUncheckpointedUpdates()) {
@@ -686,10 +697,11 @@ export function usePeerlessPresentation(
               if (baseline.kind === 'source' && replay.state.recoveryEngine !== baseline.engine) {
                 throw new Error('Recovery baseline is unavailable');
               }
-              for (const entry of journal.filter((entry) => entry.throughSeq > baseline.throughSeq)) for (const update of entry.updates) {
+              const updates = journal.filter((entry) => entry.throughSeq > baseline.throughSeq).flatMap((entry) => entry.updates);
+              for (const batch of recoveryUpdateBatches(updates)) {
                 if (!currentFile()) throw new PptxWorkerEditorDisposedError();
-                const ack = await replay.dispatch({ kind: 'applyRemoteUpdate', payload: { bytes: update.slice().buffer,
-                  inputTime: 0, undoGroup: 'recovery' } });
+                const ack = await replay.dispatch({ kind: 'applyRemoteUpdate', payload: Object.assign({ bytes: batch,
+                  inputTime: 0, undoGroup: 'recovery' }, { journal: true }) });
                 if (ack.outcomes.some((outcome) => outcome.status === 'refused' || outcome.status === 'cancelled')) {
                   throw new Error('Recovery update refused');
                 }

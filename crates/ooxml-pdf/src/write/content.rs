@@ -557,9 +557,6 @@ impl<'doc> Renderer<'_, '_, 'doc> {
                         let top = f64::from(y) + f64::from(height);
                         let flip = canonical_number(-height);
                         out.emit(format_args!("{width} 0 0 {flip} {x} {top} cm\n"))?;
-                        if let Some([a, b, c, d, e, f]) = reference.transform() {
-                            out.emit(format_args!("{a} {b} {c} {d} {e} {f} cm\n"))?;
-                        }
                         out.emit(format_args!("/Im{} Do\n", reference.object))?;
                     } else {
                         self.bad_images.insert(image.0);
@@ -664,12 +661,17 @@ impl<'doc> Renderer<'_, '_, 'doc> {
             array_elements: 0,
         };
         if run.level & 1 != 0 {
-            out.emit(format_args!("/Span << /ActualText <FEFF"))?;
-            out.actual_text(&run.text)?;
-            out.emit(format_args!("> >> BDC\n"))?;
+            let tagged = !glyphs_name_their_text(run, &codes, self.fonts);
+            if tagged {
+                out.emit(format_args!("/Span << /ActualText <FEFF"))?;
+                out.actual_text(&run.text)?;
+                out.emit(format_args!("> >> BDC\n"))?;
+            }
             text.glyphs(out, 0..run.glyphs.len(), &codes, self.fonts)?;
             text.end_array(out)?;
-            out.emit(format_args!("EMC\n"))?;
+            if tagged {
+                out.emit(format_args!("EMC\n"))?;
+            }
         } else {
             ltr_text(out, &mut text, &codes, self.fonts)?;
             text.end_array(out)?;
@@ -868,6 +870,23 @@ fn ltr_text(
         first = next;
     }
     Ok(())
+}
+
+/// Whether the font's own table gives back all of the run's text, one glyph a
+/// cluster. Viewers put such right-to-left glyphs in reading order themselves,
+/// but copy replacement text letter by letter from the wrong end.
+fn glyphs_name_their_text(run: &GlyphRun, codes: &[u16], fonts: &FontSet<'_>) -> bool {
+    let (leading, gaps) = uncovered_text(run);
+    !run.clusters.is_empty()
+        && leading.is_empty()
+        && gaps.iter().all(|gap| gap.is_empty())
+        && run.clusters.iter().all(|cluster| {
+            let glyph = cluster.glyphs.start as usize;
+            let text = cluster_text(&run.text, cluster);
+            cluster.glyphs.len() == 1
+                && !text.is_empty()
+                && fonts.maps_to(run.font, run.glyphs[glyph].id, codes[glyph], text)
+        })
 }
 
 fn cluster_text<'a>(text: &'a str, cluster: &Cluster) -> &'a str {

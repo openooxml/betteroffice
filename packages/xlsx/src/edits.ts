@@ -15,7 +15,7 @@ import type {
   ValidationSuccess,
 } from '../../../shared/host-contracts/edits';
 import type { XlsxSheetVisibility } from './exports';
-import type { ConditionalFormatRuleInput, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
+import type { ConditionalFormatRuleInput, DataValidationRule, DifferentialFormatInput, NumberFormatMutation, RangeStylePatch } from './wasm/loader';
 
 export type {
   EditSuccess,
@@ -123,6 +123,15 @@ export type XlsxEditOperation =
   | { op: 'applyFormat'; target: XlsxRangeTarget; source: XlsxRangeTarget }
   | { op: 'fillRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
   | { op: 'moveRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
+  | {
+      /**
+       * Copies stored values, shifted formulas, formats and contained merges, once for each time the source
+       * fits into the target. Refuses `history: 'none'`.
+       */
+      op: 'copyRange';
+      source: XlsxRangeTarget;
+      target: XlsxRangeTarget;
+    }
   | { op: 'setColumnWidth'; target: XlsxRangeTarget; width: number | null }
   | { op: 'setRowHeight'; target: XlsxRangeTarget; height: number | null }
   | { op: 'setColumnsHidden'; target: XlsxRangeTarget; hidden: boolean }
@@ -158,6 +167,10 @@ export type XlsxEditOperation =
       rule: ConditionalFormatRuleInput & { format: DifferentialFormatInput };
     }
   | { op: 'removeConditionalFormat'; sheetId: string; ruleId: string }
+  /** Puts `rule` on `target`; a rule already on some of its cells keeps the others. */
+  | { op: 'addDataValidation'; target: XlsxRangeTarget; rule: DataValidationRule }
+  /** Leaves the cells of `target` without a rule. */
+  | { op: 'removeDataValidation'; target: XlsxRangeTarget }
   | { op: 'setDefinedName'; name: string; refersTo: string; scope?: string | null; hidden?: boolean }
   | { op: 'deleteDefinedName'; name: string; scope?: string | null }
   | {
@@ -192,7 +205,13 @@ export type XlsxEditOperation =
   | { op: 'moveSheet'; sheetId: string; index: number }
   | { op: 'renameSheet'; sheetId: string; name: string };
 
-export type XlsxEditStep = XlsxEditOperation & { expect?: { cells: XlsxCellGuard[][] } };
+export type XlsxEditStep = XlsxEditOperation & {
+  expect?: {
+    cells?: XlsxCellGuard[][];
+    /** For `copyRange` alone: the inputs its source must still show, exactly the source's shape. */
+    sourceInputs?: string[][];
+  };
+};
 
 /** Requests above 16 MiB and results above 64 MiB are refused with `limit-exceeded`. */
 export interface XlsxEditRequest {
@@ -254,7 +273,7 @@ export interface XlsxEditReceipt {
   stepIndex: number;
   changed: boolean;
   target: XlsxRangeTarget;
-  /** Row-major. */
+  /** Row-major. Empty for layout steps and `copyRange`. */
   changedCells: XlsxCellAddress[];
   replace?: XlsxReplaceStats;
   sheetId?: string;

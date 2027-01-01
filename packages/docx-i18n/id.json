@@ -340,6 +340,8 @@
       "widthType": "Jenis lebar",
       "widthLabel": "Lebar",
       "alignmentLabel": "Perataan",
+      "cellMargins": "Margin sel",
+      "cellMarginRange": "Masukkan margin sel dari 0 hingga {max} twip.",
       "widthTypes": {
         "auto": "Otomatis",
         "fixed": "Tetap (twip)",
@@ -353,7 +355,39 @@
         "left": "Kiri",
         "center": "Tengah",
         "right": "Kanan"
-      }
+      },
+      "indentFromLeft": "Indentasi dari kiri",
+      "indentRange": "Masukkan inden dari {min} hingga {max} twip.",
+      "altText": {
+        "title": "Judul",
+        "description": "Deskripsi"
+      },
+      "rowHeight": "Tinggi baris",
+      "heightRules": {
+        "atLeast": "Minimal",
+        "exact": "Tepat"
+      },
+      "allowRowBreak": "Izinkan baris terbagi di beberapa halaman",
+      "columnWidth": "Lebar kolom"
+    },
+    "tableSort": {
+      "title": "Urutkan Tabel",
+      "sortBy": "Urutkan menurut",
+      "thenBy": "Kemudian menurut",
+      "none": "(tidak ada)",
+      "column": "Kolom {number}",
+      "type": "Tipe",
+      "types": {
+        "automatic": "Otomatis",
+        "text": "Teks",
+        "number": "Angka",
+        "date": "Tanggal"
+      },
+      "order": "Urutan",
+      "ascending": "Naik",
+      "descending": "Turun",
+      "headerRow": "Baris pertama adalah header",
+      "selectedRows": "Hanya baris yang dipilih"
     },
     "footnoteProperties": {
       "title": "Properti Catatan Kaki & Catatan Akhir",
@@ -571,7 +605,8 @@
     "addComment": "Tambahkan Komentar",
     "resizeImage": "Ubah ukuran gambar",
     "moveImage": "Pindahkan gambar",
-    "columnWidth": "Lebar kolom"
+    "columnWidth": "Lebar kolom",
+    "updatePageNumbers": "Perbarui nomor halaman"
   },
   "documentOutline": {
     "ariaLabel": "Struktur dokumen",
@@ -598,10 +633,12 @@
     "failedToLoad": "Gagal Memuat Dokumen",
     "failedToLoadDescription": "Berkas mungkin rusak, atau menggunakan sesuatu yang belum dapat dibaca editor ini.",
     "recoveryFailedDescription": "Editor berhenti dan tidak dapat memulihkan perubahan terakhir Anda. Berkasnya tidak rusak.",
+    "changesNotRestored": "Editor dimulai ulang. Beberapa perubahan terakhir Anda tidak dapat dipulihkan.",
     "failedToLoadDamaged": "File rusak atau bukan dokumen Word yang lengkap.",
     "failedToLoadUnsupported": "Dokumen ini menggunakan sesuatu yang belum dapat dibaca editor ini.",
     "editorUnavailable": "Editor tidak dapat dimuat",
     "editorUnavailableDescription": "Periksa koneksi Anda, lalu muat ulang halaman.",
+    "browserTooOld": "Versi browser ini terlalu lama untuk editor.",
     "reloadPage": "Muat ulang halaman",
     "unableToParse": "Tidak Dapat Membaca Dokumen",
     "somethingWentWrong": "Terjadi kesalahan",
@@ -633,9 +670,16 @@
     "deleteRow": "Hapus Baris",
     "deleteColumn": "Hapus Kolom",
     "deleteTable": "Hapus Tabel",
+    "selectRow": "Pilih baris",
+    "selectColumn": "Pilih kolom",
     "selectTable": "Pilih seluruh tabel",
     "mergeCells": "Gabungkan Sel",
     "splitCell": "Pisahkan Sel",
+    "sort": {
+      "ascending": "Urutkan Naik",
+      "descending": "Urutkan Turun",
+      "more": "Urutkan..."
+    },
     "editingTools": "Alat Pengeditan Tabel",
     "label": "Tabel:",
     "cellFillColor": "Warna Isian Sel",
@@ -653,6 +697,8 @@
       "bottom": "Batas Bawah",
       "left": "Batas Kiri",
       "right": "Batas Kanan",
+      "diagonalDown": "Batas Diagonal ke Bawah",
+      "diagonalUp": "Batas Diagonal ke Atas",
       "styleAriaLabel": "Gaya Batas",
       "tooltip": "Batas"
     },
@@ -684,6 +730,7 @@
     "toggleNoWrap": "Aktifkan/Nonaktifkan Bungkus Teks",
     "height": "Tinggi",
     "toggleHeaderRow": "Aktifkan/Nonaktifkan Baris Header",
+    "distributeRows": "Sebarkan Baris Secara Merata",
     "distributeColumns": "Sebarkan Kolom Secara Merata",
     "autoFit": "Sesuaikan Otomatis dengan Isi",
     "tableProperties": "Properti Tabel...",
@@ -728,6 +775,12 @@
     "resolvedComment": "Komentar Diselesaikan",
     "comment": "Komentar"
   },
+  "connection": {
+    "ended": "Koneksi terputus.",
+    "notShared": "Orang lain tidak dapat melihat apa yang Anda ketik sekarang.",
+    "saveCopy": "Simpan salinan terlebih dahulu.",
+    "connectAgain": "Hubungkan kembali"
+  },
   "editor": {
     "toggleCommentsSidebar": "Tampilkan/Sembunyikan Panel Komentar",
     "showDocumentOutline": "Tampilkan Struktur Dokumen",
@@ -741,9 +794,11 @@
     "linkRemoved": "Tautan dihapus",
     "linkCopied": "Tautan disalin ke papan klip",
     "pasteFailed": "Tempel tidak dapat diselesaikan. Tidak ada yang diubah.",
+    "tableChangeFailed": "Perubahan tabel tidak dapat diselesaikan. Tidak ada yang diubah.",
     "cutRefused": "Pilihan berisi objek yang tidak dapat dipotong. Tidak ada yang diubah.",
-    "failedToSave": "Gagal menyimpan dokumen",
+    "failedToSave": "Dokumen tidak dapat disimpan. Perubahan Anda masih ada di sini.",
     "documentInput": "Masukan dokumen",
+    "leaveDocument": "Untuk memindahkan fokus ke luar dokumen, tekan lalu lepaskan Esc, kemudian tekan Tab, atau Shift dan Tab bersamaan untuk mundur.",
     "documentPreview": "Pratinjau dokumen",
     "closeNote": "Tutup catatan",
     "recoverableText": "Teks dokumen yang dapat dipulihkan",
@@ -829,8 +884,12 @@
     "removeRepeatingItem": "Hapus item"
   },
   "commands": {
+    "insertFootnote": "Sisipkan catatan kaki",
+    "deleteFootnote": "Hapus catatan kaki",
     "paragraphStyle": "Gaya paragraf",
     "fontFamily": "Font",
+    "insertShape": "Sisipkan bentuk",
+    "setShape": "Ubah bentuk",
     "imageWrap": "Lipat Teks",
     "editingMode": "Mode pengeditan",
     "review": "Tinjau",
@@ -848,6 +907,7 @@
       "documentLoading": "Dokumen masih dimuat.",
       "noDocument": "Tidak ada dokumen yang terbuka.",
       "readOnly": "Dokumen ini hanya dapat dibaca.",
+      "lockedContent": "Bagian dokumen ini terkunci.",
       "viewingMode": "Beralih ke Mengedit atau Menyarankan untuk membuat perubahan.",
       "suggestingUnsupported": "Perubahan ini tidak dapat dicatat sebagai saran.",
       "selectionRequired": "Tempatkan kursor di dalam dokumen terlebih dahulu.",
@@ -862,6 +922,14 @@
       "cannotSplitCell": "Sel ini tidak dapat dipisahkan.",
       "lastRow": "Tabel memerlukan setidaknya satu baris.",
       "lastColumn": "Tabel memerlukan setidaknya satu kolom.",
+      "mergedCells": "Tabel memiliki sel gabungan. Pisahkan terlebih dahulu.",
+      "pendingRevisions": "Tabel memiliki perubahan terlacak. Terima atau tolak terlebih dahulu.",
+      "tooFewRows": "Pengurutan memerlukan setidaknya dua baris selain header.",
+      "rangeAcrossRows": "Sebuah bookmark, komentar, bidang, atau izin pengeditan mencakup beberapa baris.",
+      "notANumber": "Beberapa nilai tidak dapat dibaca sebagai angka.",
+      "ambiguousNumber": "Beberapa angka, seperti 1,250, bisa berarti ribuan atau desimal. Tulis ribuan tanpa pemisah.",
+      "notADate": "Beberapa nilai tidak dapat dibaca sebagai tanggal.",
+      "mixedUnits": "Nilai memiliki satuan atau mata uang yang berbeda.",
       "revisionRequired": "Tempatkan kursor di dalam perubahan terlacak.",
       "revisionNotFound": "Perubahan terlacak tersebut tidak lagi ada.",
       "noRevisions": "Dokumen tidak memiliki perubahan terlacak.",

@@ -29,11 +29,11 @@ const BODY = [
   paragraph(5, run('Edge'), '<w:jc w:val="right"/>'),
 ].join('');
 
-async function docx(): Promise<number[]> {
+async function docx(body: string): Promise<number[]> {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
   zip.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdDoc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
-  zip.file('word/document.xml', `<w:document ${W}><w:body>${BODY}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>`);
+  zip.file('word/document.xml', `<w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>`);
   return [...await zip.generateAsync({ type: 'uint8array' })];
 }
 
@@ -41,11 +41,11 @@ const toolbar = (page: Page) => page.getByRole('toolbar', { name: 'Selection for
 const input = (page: Page) => page.locator('.paged-editor__input');
 const commentButton = (page: Page) => page.getByRole('button', { name: 'Add comment' });
 
-async function open(page: Page, query = '') {
+async function open(page: Page, query = '', body = BODY) {
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto(`/docx-mini-toolbar.html${query}`);
   await expect.poll(() => page.evaluate(() => typeof window.__miniToolbar?.load === 'function')).toBe(true);
-  await pinnedEvaluate(page, (bytes) => window.__miniToolbar.load(bytes), await docx());
+  await pinnedEvaluate(page, (bytes) => window.__miniToolbar.load(bytes), await docx(body));
   await expect(page.locator('canvas[data-page-index="0"]')).toBeVisible({ timeout: 120_000 });
   await expect.poll(() => page.evaluate(() => !!window.__miniToolbar.geometry && !!window.__miniToolbar.editor), { timeout: 60_000 }).toBe(true);
 }
@@ -356,4 +356,27 @@ test('a press on a non-focusable spot of the page while a toolbar button has foc
   await page.waitForTimeout(500);
   await expect(input(page)).not.toBeFocused();
   expect(await focusInToolbar(page)).toBe(false);
+});
+
+test('the formatting bar stays in place when the next change is in a font with a longer name', async ({ page }) => {
+  const long = 'HelveticaNeueLT Pro 55 Roman';
+  const inserted = (id: number, font: string) => `<w:ins w:id="${id}" w:author="Lena" w:date="2026-01-03T12:00:00Z">${
+    run(font, `<w:rFonts w:ascii="${font}" w:hAnsi="${font}"/>`)}</w:ins>`;
+  await page.setViewportSize({ width: 2300, height: 900 });
+  await open(page, '?review=1', [
+    paragraph(1, run('Start')), paragraph(2, inserted(21, 'Georgia')), paragraph(3, inserted(22, long)),
+  ].join(''));
+  const bar = page.getByTestId('formatting-bar');
+  const font = bar.getByRole('combobox', { name: 'Select font family' });
+  const next = bar.getByRole('button', { name: /^Next change/ });
+  const places = () => bar.locator('button').evaluateAll((buttons) =>
+    buttons.map((button) => `${button.getAttribute('aria-label')} ${button.getBoundingClientRect().x}`));
+  await next.click();
+  await expect(font).toHaveText('Georgia');
+  const before = await places();
+  expect(before.some((place) => place.startsWith('Accept change'))).toBe(true);
+  await next.click();
+  await expect(font).toHaveText(long);
+  expect(await places()).toEqual(before);
+  await expect(font).toHaveAttribute('title', long);
 });

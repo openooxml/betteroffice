@@ -139,6 +139,35 @@ describe('toolbar overflow', () => {
     expect(screen().queryByTestId('toolbar-more')).toBeNull();
   });
 
+  test('puts Accept and Reject into the menu when the row is too narrow for them', () => {
+    const previousRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.style.display === 'contents' ? rect(0) : previousRect.call(this);
+    };
+    try {
+      railWidth = 1000;
+      const controller = createDocxCommandController();
+      controller.attach(testBinding().binding);
+      render(
+        <DocxCommandProvider commands={controller.store}>
+          <EditorToolbar>
+            <EditorToolbar.Toolbar>
+              <ToolbarCommandButton id="bold" />
+              <ToolbarCommandButton id="reviewAccept" />
+              <ToolbarCommandButton id="reviewReject" />
+            </EditorToolbar.Toolbar>
+          </EditorToolbar>
+        </DocxCommandProvider>
+      );
+      expect(screen().queryByTestId('toolbar-more')).toBeNull();
+      resize(40);
+      const entries = menuItems(openWithKeyboard()).map((item) => item.textContent ?? '');
+      expect(['Accept change', 'Reject change'].map((name) => entries.some((entry) => entry.includes(name)))).toEqual([true, true]);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = previousRect;
+    }
+  });
+
   test.each([
     ['converges when hidden groups measure narrower', false],
     ['converges when groups measure narrower while More takes row space', true],
@@ -723,6 +752,8 @@ describe('overflow coverage', () => {
       'Insert column right',
       'Merge cells',
       'Split cell',
+      'Select row',
+      'Select column',
       'Select entire table',
       'Delete row',
       'Delete column',
@@ -734,7 +765,11 @@ describe('overflow coverage', () => {
       'Cell Fill Color',
       'Vertical alignment',
       'Table alignment',
+      'Sort ascending',
+      'Sort descending',
+      'Sort...',
       'Toggle header row',
+      'Distribute rows evenly',
       'Distribute columns evenly',
       'Auto-fit to contents',
       'Toggle no-wrap',
@@ -770,6 +805,8 @@ describe('overflow coverage', () => {
     const matrix = generateThemeTintShadeMatrix(null);
     const accent = matrix[1][4];
     const runs: [string[], unknown][] = [
+      [['Table', 'Select row'], 'selectRow'],
+      [['Table', 'Select column'], 'selectColumn'],
       [['Table', 'Borders', 'Top border'], 'borderTop'],
       [['Table', 'Border width', '1.5 pt'], { type: 'borderWidth', size: 12 }],
       [['Table', 'Cell Fill Color', 'Red'], { type: 'cellFillColor', color: 'FF0000' }],
@@ -789,6 +826,17 @@ describe('overflow coverage', () => {
       choose(path);
       await act(async () => {});
       expect(harness.calls.at(-1)?.args).toEqual(args);
+    }
+  });
+
+  test('the table menu selects the row, the column or the whole table', async () => {
+    const harness = mountDefault();
+    resize(10_000);
+    for (const [name, action] of [['Select row', 'selectRow'], ['Select column', 'selectColumn'], ['Select entire table', 'selectTable']]) {
+      fireEvent.click(screen().getByTestId('toolbar-table-more'));
+      fireEvent.click(screen().getByRole('menuitem', { name }));
+      await act(async () => {});
+      expect(harness.calls.at(-1)?.args).toEqual(action);
     }
   });
 

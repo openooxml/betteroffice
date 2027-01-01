@@ -6,6 +6,9 @@
     "failed": "無法編輯。請下載復原的簡報。",
     "disabled": "此編輯模式無法使用此功能。",
     "recovery": "下載復原的簡報",
+    "recoveryFailed": "無法下載復原的簡報。請再試一次。",
+    "recoveryIncomplete": "您最近的變更可能遺漏。",
+    "recoveryOlder": "無法復原最近的變更。您可以下載 {time} 時的簡報。",
     "image": "正在準備圖片"
   },
   "toolbar": {
@@ -112,6 +115,12 @@
     "objectSelected": "已選取 {name}",
     "editingText": "正在編輯 {name}"
   },
+  "connection": {
+    "ended": "連線已中斷。",
+    "notShared": "其他人看不到您現在輸入的內容。",
+    "saveCopy": "請先儲存複本。",
+    "connectAgain": "重新連線"
+  },
   "editor": {
     "appLabel": "簡報投影片編輯器",
     "opening": "正在開啟簡報…",
@@ -125,6 +134,8 @@
     "stoppedErrorDescription": "無法編輯。請下載復原的簡報以保留變更。",
     "loadError": "編輯器無法載入",
     "loadErrorDescription": "請檢查連線，然後重新載入頁面。",
+    "browserTooOld": "此瀏覽器版本過舊，無法使用編輯器。",
+    "failedToSave": "無法儲存簡報。您的變更還在。",
     "reloadPage": "重新載入頁面",
     "showDetails": "顯示詳細資料",
     "placeholders": {
@@ -183,6 +194,9 @@
     "geometryValues": "{before} → {after} pt",
     "layoutChanged": "版面配置已變更",
     "backgroundChanged": "背景已變更",
+    "slideHidden": "已隱藏投影片",
+    "slideShown": "已顯示投影片",
+    "transitionChanged": "轉場已變更",
     "rowInserted": "已插入列",
     "rowDeleted": "已刪除列",
     "columnInserted": "已插入欄",

@@ -15,6 +15,17 @@ test('worker page and section breaks submit their worker intents', async () => {
   }
 });
 
+test('a page break the worker refuses at the end of a section says so, every other refusal stays silent', async () => {
+  const { controller, submit, read } = toolbarFixture();
+  const onSectionEndRefused = mock(() => {});
+  controller.update({ read: read as never, focus() {}, zoom: 1, onSectionEndRefused });
+  for (const [reason, notices] of [['invalid-selection', 0], ['unsupported-section-end', 1]] as const) {
+    submit.mockImplementation((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ status: 'refused', reason }) } })) as never);
+    expect(await controller.commands.store.execute('insertPageBreak', null)).toMatchObject({ ok: false });
+    expect(onSectionEndRefused).toHaveBeenCalledTimes(notices);
+  }
+});
+
 test('worker breaks refuse suggesting and read-only with existing reasons', () => {
   const { controller, read, parity } = toolbarFixture();
   for (const mode of ['suggesting', 'viewing', 'editing'] as const) {
@@ -70,4 +81,20 @@ test('worker picked images preserve the hybrid payload and refuse a moved select
   await controller.commands.store.execute('insertImage', null);
   controller.empty();
   expect(await insert(image)).toMatchObject({ ok: false, failure: { code: 'document-replaced' } });
+});
+
+test('a worker shape submits its description and reports what the engine refuses', async () => {
+  const { controller, submit, parity } = toolbarFixture();
+  const shape = { preset: 'rect', width: 914400, height: 457200 } as const;
+  parity('insertShape', shape);
+  expect(await controller.commands.store.execute('insertShape', shape)).toMatchObject({ ok: true });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'insertShape', payload: { shape } }, { fence: true });
+  parity('setShape', { width: 9525 });
+  expect(await controller.commands.store.execute('setShape', { width: 9525 })).toMatchObject({ ok: true });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'setShape', payload: { change: { width: 9525 } } }, { fence: true });
+  expect(await controller.commands.store.execute('setShape', { id: '4', fill: null })).toMatchObject({ ok: true });
+  expect(submit).toHaveBeenLastCalledWith({ kind: 'setShape', payload: { id: '4', change: { fill: null } } }, { fence: true });
+  const message = 'invalid shape: wrap needs a position';
+  submit.mockImplementationOnce((() => ({ status: 'submitted', ticket: { ack: Promise.resolve({ seq: 2, status: 'refused', reason: message }) } })) as never);
+  expect(await controller.commands.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
 });

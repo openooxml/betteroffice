@@ -4,8 +4,8 @@ import type { DocxHostSearch, DocxSearchState } from '../hooks/useHostSearch';
 import type { createPeerlessShellController } from './shellController';
 import type { DocxEchoRect } from '@betteroffice/docx/worker';
 
-type Hit = { displayFrom: number; range: YrsStoryRange; ordinal: number; match: FindMatch };
-type Run = { query: string; options: FindOptions; token: string; version: number; session: string; hits: Hit[]; all: Hit[]; current: number; starting: boolean; anchor?: YrsStickyPosition | null };
+type Hit = { text: string; anchor?: YrsStickyPosition | null; spelled?: boolean; displayFrom: number; range: YrsStoryRange; ordinal: number; match: FindMatch };
+type Run = { query: string; options: FindOptions; token: string; version: number; session: string; hits: Hit[]; all: Hit[]; current: number; starting: boolean };
 
 export function createWorkerSearch(controller: ReturnType<typeof createPeerlessShellController>, reveal: (rect: DocxEchoRect) => void) {
   let run: Run | null = null;
@@ -29,9 +29,10 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
   const select = (candidate: Run) => {
     const hit = candidate.hits[candidate.current];
     if (!state.isOpen || !hit || !current(candidate)) return;
-    void controller.submit({ kind: 'select', payload: { selection: {
-      anchor: { story: hit.range.story, ...hit.range.start }, focus: { story: hit.range.story, ...hit.range.end },
-    } } }).catch(() => {});
+    const anchor = { story: hit.range.story, ...hit.range.start }, focus = { story: hit.range.story, ...hit.range.end };
+    void controller.submit({ kind: 'select', payload: hit.anchor && hit.spelled
+      ? { selection: { anchor: { ...anchor, sticky: hit.anchor.encoded }, focus }, found: { text: hit.text, version: candidate.token } }
+      : { selection: { anchor, focus } } }).catch(() => {});
   };
   const paragraphs = async (candidate: Run) => {
     const groups = new Map<string, Set<string>>();
@@ -82,31 +83,35 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
       }
     }
   };
+  /** Reads the place of the words shown, and whether the worker finds them there unit by unit, as it does when they have moved. */
   const remember = async (candidate: Run) => {
-    const index = candidate.current;
-    const hit = candidate.hits[index];
-    if (!hit) return;
+    const hit = candidate.hits[candidate.current];
+    if (!hit || hit.anchor) return;
+    const { story, start, end } = hit.range, at = { story, ...start };
     try {
-      const result = await controller.readAt({ kind: 'stickyAnchors', locs: [{ story: hit.range.story, ...hit.range.start }], version: candidate.token }, candidate.token);
-      if (current(candidate) && candidate.current === index) candidate.anchor = result[0] ?? null;
+      const [place, held] = await controller.readAt({ kind: 'stickyAnchors', locs: [at, at], words: [null, hit.text], version: candidate.token }, candidate.token);
+      if (!current(candidate)) return;
+      hit.anchor = place ?? null;
+      hit.spelled = !!held && end.offset - start.offset === hit.text.length;
     } catch {}
   };
   const find = async (query: string, options: FindOptions, carry = false): Promise<DocxSearchState> => {
     const request = ++generation;
     const previous = run;
+    const anchor = carry ? previous?.hits[previous.current]?.anchor : undefined;
     run = null; state = { ...state, highlights: [] }; publish();
     if (!query) return { query, options: { caseSensitive: options.matchCase }, total: 0, current: -1 };
     const token = await controller.ref.readParagraphs({ view: 'accepted', paraIds: [] });
     if (!token.ok) throw new Error('Search version is unavailable');
     const view = controller.getSnapshot().view;
     if (!view) throw new Error('Document was replaced');
-    const result = await controller.readAt({ kind: 'searchText', query, caseSensitive: options.matchCase, carry: carry ? previous?.anchor : undefined }, token.version);
+    const result = await controller.readAt({ kind: 'searchText', query, caseSensitive: options.matchCase, carry: anchor }, token.version);
     if (request !== generation || disposed) throw new Error('Search was superseded');
     const counts = new Map<string, number>();
     const hits = result.matches.map((hit, index): Hit => {
       const key = `${hit.story}\n${hit.paraId}`;
       const ordinal = counts.get(key) ?? 0; counts.set(key, ordinal + 1);
-      return { ordinal, displayFrom: hit.displayFrom, range: { story: hit.story, start: { paraId: hit.paraId, offset: hit.start }, end: { paraId: hit.paraId, offset: hit.start + query.length } },
+      return { ordinal, text: hit.text, displayFrom: hit.displayFrom, range: { story: hit.story, start: { paraId: hit.paraId, offset: hit.start }, end: { paraId: hit.paraId, offset: hit.start + query.length } },
         match: { paragraphIndex: index, contentIndex: 0, startOffset: hit.start, endOffset: hit.start + query.length, text: query } };
     });
     const candidate: Run = { query, options, token: token.version, version: view.version, session: view.identity.session, hits, all: hits, current: hits.length ? 0 : -1, starting: !carry };
@@ -123,7 +128,7 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
     if (request !== generation || disposed) throw new Error('Search was superseded');
     const old = carry ? previous?.hits[previous.current] : undefined;
     const carried = old ? candidate.hits.findIndex(hit => hit.range.story === old.range.story && hit.range.start.paraId === old.range.start.paraId && hit.range.start.offset >= old.range.start.offset) : -1;
-    const anchored = carry && previous?.anchor && result.carried >= 0 ? candidate.hits.indexOf(candidate.all[result.carried]!) : -1;
+    const anchored = anchor && result.carried >= 0 ? candidate.hits.indexOf(candidate.all[result.carried]!) : -1;
     candidate.current = candidate.hits.length ? Math.max(0, anchored >= 0 ? anchored : carried) : -1;
     run = candidate; publish();
     await highlights(candidate, true);
@@ -134,7 +139,6 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
   const goTo = (index: number) => {
     if (!run?.hits.length || !Number.isInteger(index)) return hostState();
     run.current = ((index % run.hits.length) + run.hits.length) % run.hits.length;
-    run.anchor = null;
     state = { ...state, highlights: [] }; publish();
     void remember(run);
     void highlights(run, true).catch(() => {});
@@ -158,7 +162,8 @@ export function createWorkerSearch(controller: ReturnType<typeof createPeerlessS
       void find(previous.query, previous.options, true).catch(() => {});
     } else if (view.geometry !== geometry) {
       geometry = view.geometry; state = { ...state, highlights: [] }; publish();
-      void highlights(run, false).catch(() => {});
+      const shown = run;
+      void highlights(shown, false).then(() => remember(shown)).catch(() => {});
     }
   });
   return {

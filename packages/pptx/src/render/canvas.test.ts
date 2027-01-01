@@ -586,6 +586,13 @@ describe('PPTX canvas replay', () => {
     expect((await paintPositionedRun(run)).calls).toEqual([{ text: 'שלום עולם', x: 40 }]);
   });
 
+  test('sets blanks and signs at the ends of a right-to-left piece where they are read', async () => {
+    const fromTheRight = syntheticPositionedRun('שלום, ', [[0, 90], [1, 80], [2, 70], [3, 60], [4, 50], [5, 40]]);
+    expect((await paintPositionedRun(fromTheRight)).calls).toEqual([{ text: '\u200fשלום, \u200f', x: 40 }]);
+    const fromTheLeft = syntheticPositionedRun('שנת ', [[3, 40], [2, 50], [1, 60], [0, 70]]);
+    expect((await paintPositionedRun(fromTheLeft)).calls).toEqual([{ text: '\u200fשנת \u200f', x: 40 }]);
+  });
+
   test('detects a right-to-left run whose first cluster carries a combining mark', async () => {
     const run = syntheticPositionedRun('\u05d0\u05b8\u05d1', [[0, 60], [0, 60, 0], [2, 50]]);
     expect((await paintPositionedRun(run)).calls).toEqual([{ text: '\u05d0\u05b8\u05d1', x: 50 }]);
@@ -2940,7 +2947,7 @@ describe('font coverage before text paints', () => {
     const canvas = await readFile(new URL('./canvas.ts', import.meta.url), 'utf8');
     const fonts = [...canvas.matchAll(/ctx\.font = ([^;]+);/g)].map((match) => match[1]);
     expect(canvas.includes('?? families(run.fontFamily, run.bold, run.italic);')).toBe(true);
-    expect(fonts).toEqual(['`${style}${weight}${run.fontSizePx}px ${stack}`', "'12px sans-serif'"]);
+    expect(fonts).toEqual(['`${style}${weight}${run.fontSizePx}px ${stack}${fontMark()}`', "'12px sans-serif'"]);
     const chunks = await readFile(new URL('./textChunks.ts', import.meta.url), 'utf8');
     expect(chunks.includes('.font =')).toBe(false);
   });

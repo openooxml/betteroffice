@@ -100,15 +100,17 @@ async function borderWidth(page: Page, label: string) {
   await overflowItem(page, ['Table', 'Border width', label]);
 }
 
-async function openTableProperties(page: Page) {
+async function openTableDialog(page: Page, item: string) {
   const more = page.getByTestId('toolbar-table-more');
   if (await more.isVisible()) {
     await more.click();
-    await page.getByRole('menuitem', { name: 'Table properties...', exact: true }).click();
+    await page.getByRole('menuitem', { name: item, exact: true }).click();
     return;
   }
-  await overflowItem(page, ['Table', 'Table properties...']);
+  await overflowItem(page, ['Table', item]);
 }
+
+const openTableProperties = (page: Page) => openTableDialog(page, 'Table properties...');
 
 async function savedTable(page: Page, info: TestInfo, step: string) {
   const downloading = page.waitForEvent('download');
@@ -133,12 +135,18 @@ async function savedTable(page: Page, info: TestInfo, step: string) {
     const tblStyle = table.getElementsByTagNameNS('*', 'tblStyle')[0];
     const tblW = table.getElementsByTagNameNS('*', 'tblW')[0];
     const jc = table.getElementsByTagNameNS('*', 'jc')[0];
+    const tblInd = table.getElementsByTagNameNS('*', 'tblInd')[0];
+    const text = (name: string) => table.getElementsByTagNameNS('*', name)[0]?.getAttributeNS(w, 'val') ?? null;
     return {
       cells,
       tblBorders: tblBorders ? tblBorders.children.length : 0,
       tblStyle: tblStyle?.getAttributeNS(w, 'val') ?? null,
       tblW: tblW ? `${tblW.getAttributeNS(w, 'w')}/${tblW.getAttributeNS(w, 'type')}` : null,
       jc: jc?.getAttributeNS(w, 'val') ?? null,
+      tblInd: tblInd ? `${tblInd.getAttributeNS(w, 'w')}/${tblInd.getAttributeNS(w, 'type')}` : null,
+      title: text('tblCaption'),
+      description: text('tblDescription'),
+      rows: Array.from(table.getElementsByTagNameNS('*', 'tr')).map((row) => row.textContent),
     };
   }, xml);
 }
@@ -147,7 +155,8 @@ test('worker borders preserve sides and saved shared edges', async ({ page }, in
   const input = await open(page);
   await borderPreset(page, 'No borders');
   let saved = await savedTable(page, info, 'single-none');
-  expect(saved.cells[0]).toEqual({ top: 'none/null/null', bottom: 'none/null/null', left: 'none/null/null', right: 'none/null/null' });
+  const none = 'none/null/null';
+  expect(saved.cells[0]).toEqual({ top: none, bottom: none, left: none, right: none, tl2br: none, tr2bl: none });
   const line = 'single/4/000000';
   expect(saved.cells[1]).toEqual({ top: line, bottom: line, left: 'none/null/null', right: line });
   expect(saved.cells[2]).toEqual({ top: 'none/null/null', bottom: line, left: line, right: line });
@@ -191,7 +200,7 @@ test('worker table properties dialog reads and applies after typing', async ({ p
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('select').first()).toHaveValue('dxa');
   await dialog.locator('select').first().selectOption('pct');
-  await dialog.locator('input[type=number]').fill('2500');
+  await dialog.locator('input[type=number]').first().fill('2500');
   await dialog.locator('select').nth(1).selectOption('center');
   await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -202,9 +211,63 @@ test('worker table properties dialog reads and applies after typing', async ({ p
   await input.focus();
   await openTableProperties(page);
   await expect(dialog).toBeVisible();
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: size.width, height: 400 });
+  await dialog.locator('textarea').scrollIntoViewIfNeeded();
+  for (const shown of [dialog.getByText('Table Properties', { exact: true }), dialog.locator('textarea'), ...['Cancel', 'Apply'].map((name) => dialog.getByRole('button', { name, exact: true }))]) {
+    await expect(shown).toBeInViewport({ ratio: 1 });
+  }
+  await page.setViewportSize(size);
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toBeHidden();
   saved = await savedTable(page, info, 'cancel');
   expect(saved.tblW).toBe('2500/pct');
   expect(saved.jc).toBe('center');
+});
+
+test('worker table properties dialog moves and names the table, and saves decimals as whole twips', async ({ page }, info) => {
+  const input = await open(page);
+  const border = page.locator('.layout-table-resize-handle').first();
+  const left = async () => Math.round((await border.boundingBox())!.x);
+  await expect(border).toBeAttached();
+  const start = await left();
+  const dialog = page.getByRole('dialog', { name: 'Table Properties', exact: true });
+  const type = async (field: ReturnType<Page['locator']>, text: string) => {
+    await field.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type(text);
+  };
+  await openTableProperties(page);
+  await type(dialog.getByLabel('Indent from left', { exact: true }), '719.999');
+  await type(dialog.getByLabel('Title', { exact: true }), 'Orders');
+  await type(dialog.getByLabel('Description', { exact: true }), 'By month');
+  await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect.poll(left).toBe(start + 48);
+  expect(await savedTable(page, info, 'indent')).toMatchObject({ tblInd: '720/dxa', title: 'Orders', description: 'By month', tblW: '4680/dxa' });
+
+  await input.focus();
+  await input.press('ControlOrMeta+z');
+  await expect.poll(left).toBe(start);
+  expect(await savedTable(page, info, 'indent-undone')).toMatchObject({ tblInd: null, title: null, description: null });
+
+  await input.focus();
+  await openTableProperties(page);
+  await type(dialog.locator('input[type=number]').first(), '5000.4');
+  await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await savedTable(page, info, 'decimal')).tblW).toBe('5000/dxa');
+});
+
+test('worker rows sorted through the dialog are saved and undone in one step', async ({ page }, info) => {
+  const input = await open(page);
+  await openTableDialog(page, 'Sort...');
+  const dialog = page.getByRole('dialog', { name: 'Sort Table', exact: true });
+  await dialog.getByLabel('The first row is a header', { exact: true }).setChecked(false);
+  await dialog.getByLabel('Order', { exact: true }).first().selectOption('descending');
+  await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect((await savedTable(page, info, 'sorted')).rows).toEqual(['R1C0R1C1', 'R0C0R0C1']);
+  await input.focus();
+  await input.press('ControlOrMeta+z');
+  await expect.poll(async () => (await savedTable(page, info, 'sort-undone')).rows).toEqual(['R0C0R0C1', 'R1C0R1C1']);
 });

@@ -24,6 +24,7 @@ import {
   type DocxImageInsert,
 } from './useDocxCommands';
 import { useFindReplaceBridge } from './useFindReplaceBridge';
+import { useTableDialogs } from './useTableDialogs';
 import type { DocxPrintJob } from './useFileIO';
 import { usePagedEditorCommandBridge, type PagedEditorCommandBridge } from './usePagedEditorRefApi';
 
@@ -266,6 +267,23 @@ describe('editor command binding', () => {
     }
   });
 
+  test('fitting a table to its contents is refused where no table command does it', async () => {
+    const { session } = await newSession();
+    const apply = mock(() => true);
+    const tables = renderHook(() => useTableDialogs({ pagedEditorRef: { current: null },
+      borderSpecRef: { current: { style: 'single', size: 4, color: { rgb: '000000' } } }, apply, complete: () => {} }));
+    const editor = mount(session, { tableAction: (action) => tables.result.current.handleTableAction(action) });
+    const read = editor.bridge.toolbarSelection;
+    spyOn(editor.bridge, 'toolbarSelection').mockImplementation((map) => ({
+      ...read(map)!, tableContext: { isInTable: true, rowCount: 2, columnCount: 2 },
+    }));
+    expect(await editor.store.execute('tableAction', 'addRowBelow')).toEqual({ ok: true, status: 'executed' });
+    expect(editor.store.getState('tableAction', { type: 'autoFitContents' }))
+      .toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
+    expect(code(await editor.store.execute('tableAction', { type: 'autoFitContents' }))).toBe('unsupported-command');
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
   test('paragraph spacing dialog refuses completion after the target changes', async () => {
     const { session } = await newSession();
     const editor = mount(session);
@@ -351,6 +369,69 @@ describe('editor command binding', () => {
       expect(code(await result)).toBe('viewing-mode');
     }
     expect(listing).not.toHaveBeenCalled();
+  });
+
+  test('revision navigation stops at two changes side by side and decides the one it stopped at', async () => {
+    for (const [id, order] of [['reviewNext', [0, 1]], ['reviewPrevious', [1, 0]]] as const) {
+      const { session, paraId } = await newSession();
+      session.insertText({ story: 'body', paraId, offset: 2 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+      session.insertText({ story: 'body', paraId, offset: 5 }, 'two', { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+      const revisions = session.listRevisions();
+      expect(revisions.map(({ range }) => [range.start.offset, range.end.offset])).toEqual([[2, 5], [5, 8]]);
+      const editor = mount(session, {
+        pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => {
+          const selected = session.selection();
+          const [anchor, head] = selected ? [selected.anchor.offset + 1, selected.head.offset + 1] : [0, 0];
+          return selected && { from: Math.min(anchor, head), to: Math.max(anchor, head) };
+        } } as unknown as PagedEditorRef },
+      });
+      const select = spyOn(editor.bridge, 'select').mockImplementation((anchor, head) => { session.setSelection(anchor, head!); return true; });
+      session.setSelection({ story: 'body', paraId, offset: id === 'reviewNext' ? 0 : 9 }, { story: 'body', paraId, offset: id === 'reviewNext' ? 0 : 9 });
+      for (const at of order) {
+        expect(code(await editor.store.execute(id, null))).toBe('executed');
+        const { range } = revisions[at]!;
+        expect(select).toHaveBeenLastCalledWith({ story: 'body', ...range.start }, { story: 'body', ...range.end });
+      }
+      expect(code(await editor.store.execute('reviewAccept', null))).toBe('executed');
+      expect(session.listRevisions().map(({ revisionId }) => revisionId)).toEqual([revisions[order[0]]!.revisionId]);
+    }
+  });
+
+  test('a program that goes to one of two changes in the same place says which one the toolbar means', async () => {
+    const { session, paraId } = await newSession();
+    const range = { story: 'body', start: { paraId, offset: 1 }, end: { paraId, offset: 4 } };
+    session.insertText({ story: 'body', paraId, offset: 1 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+    session.formatRange(range, { bold: true }, { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+    const ids = session.listRevisions().map(({ revisionId }) => revisionId);
+    expect(ids).toHaveLength(2);
+    const editor = mount(session, { pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => null } as unknown as PagedEditorRef } });
+    const { stopAtRevision, markedRevision } = editor.hook.result.current.commands;
+    session.setSelection({ story: 'body', ...range.start }, { story: 'body', ...range.end });
+    for (const id of [...ids, ids[0]!]) {
+      stopAtRevision(id);
+      expect(markedRevision()).toBe(id);
+    }
+    expect(code(await editor.store.execute('reviewReject', null))).toBe('executed');
+    expect(session.listRevisions().some(({ revisionId }) => revisionId === ids[0])).toBe(false);
+  });
+
+  test('a change the toolbar stopped at is meant until the selection moves, also when it comes back', async () => {
+    const { session, paraId } = await newSession();
+    session.insertText({ story: 'body', paraId, offset: 1 }, 'one', { name: 'Ada', date: '2026-01-01T00:00:00Z' });
+    session.insertText({ story: 'body', paraId, offset: 4 }, 'two', { name: 'Bob', date: '2026-01-02T00:00:00Z' });
+    const [first, second] = session.listRevisions().map(({ revisionId }) => revisionId);
+    const editor = mount(session, { pagedEditorRef: { current: { isWorkerViewer: () => false, syncYrsInputState: () => {}, getSelectionRange: () => null } as unknown as PagedEditorRef } });
+    spyOn(editor.bridge, 'select').mockImplementation((anchor, head) => { session.setSelection(anchor, head!); return true; });
+    const { markedRevision } = editor.hook.result.current.commands;
+    for (const id of [second, first, second]) {
+      expect(code(await editor.store.execute('reviewPrevious', null))).toBe('executed');
+      expect(markedRevision()).toBe(id);
+    }
+    const { anchor, head } = session.selection()!;
+    session.setSelection({ story: 'body', paraId, offset: 0 }, { story: 'body', paraId, offset: 0 });
+    expect(markedRevision()).toBeUndefined();
+    session.setSelection(anchor, head);
+    expect(markedRevision()).toBeUndefined();
   });
 
   test('editor revision navigation remains ordered and selects document revisions', async () => {
@@ -584,6 +665,21 @@ describe('editor command binding', () => {
     expect(inserted).toHaveLength(2);
   });
 
+  test('a shape reports what the engine refuses', async () => {
+    const { session } = await newSession();
+    const editor = mount(session);
+    const commands: unknown[] = [];
+    editor.bridge.command = (command: unknown) => commands.push(command) > 0;
+    const shape = { preset: 'rect', width: 914400, height: 457200 } as const;
+    expect(code(await editor.store.execute('insertShape', shape))).toBe('executed');
+    expect(code(await editor.store.execute('setShape', { id: '4', width: 9525 }))).toBe('executed');
+    expect(commands).toEqual([{ type: 'insertShape', shape }, { type: 'setShape', id: '4', change: { width: 9525 } }]);
+    const message = 'invalid shape: wrap needs a position';
+    editor.bridge.command = () => { throw message; };
+    expect(await editor.store.execute('insertShape', shape)).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+    expect(await editor.store.execute('setShape', { wrap: 'square' })).toEqual({ ok: false, failure: { code: 'invalid-arguments', message } });
+  });
+
   test('replace finds its target again after preceding input and refuses a moved one', async () => {
     const { session, paraId } = await newSession('foo bar foo');
     const editor = mount(session);
@@ -770,6 +866,19 @@ describe('editor command binding', () => {
     expect(session.paragraphs('hf:rId8')[0].text).toBe('Footer');
     const gone = await editor.store.execute('reviewAccept', { revisionId: inHeader.revisionId });
     expect(code(gone)).toBe('revision-not-found');
+  });
+
+  test('accepting everything by id goes on with a change of the file that is listed once the one around it is accepted', async () => {
+    const { session } = await newSession();
+    const revision = (revisionId: string) => ({ revisionId, kind: 'pPrDel', story: 'body' }) as unknown as ReturnType<YrsSession['listRevisions']>[number];
+    let listed = [revision('7')];
+    spyOn(session, 'listRevisions').mockImplementation(() => listed);
+    const accept = spyOn(session, 'acceptChange').mockImplementation(((target: { revisionId: string }) => {
+      listed = (target.revisionId === '7' ? ['8', '77:1'] : ['77:1']).map(revision);
+      return { revisionIds: [target.revisionId] };
+    }) as never);
+    await mount(session).hook.result.current.commands.acceptReviewChanges([7]);
+    expect(accept.mock.calls.map(([target]) => target)).toEqual([{ revisionId: '7' }, { revisionId: '8' }]);
   });
 });
 

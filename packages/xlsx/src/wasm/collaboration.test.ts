@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'bun:test';
 import JSZip from 'jszip';
 import { xlsxClearEdits, xlsxVisibleRowRuns } from '../../../../shared/office-session/xlsxVisibleRowRuns';
 import { numbersWorkbook } from '../session/testHelpers';
+import { testPicture } from '../testPicture';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -71,6 +72,38 @@ describe('wasm collaboration', () => {
     } finally {
       explicit.dispose();
       generated.dispose();
+      standalone.dispose();
+    }
+  });
+
+  it('asks for the saved file where rows have moved a table a formula names', () => {
+    const made = openWorkbook(sampleBytes());
+    made.applyOps([{
+      type: 'addTable', sheet: 0, name: 'Made', header_row: true, totals_row: false,
+      range: { start: { row: 0, col: 23 }, end: { row: 2, col: 23 } },
+    }]);
+    made.editCell(0, 0, 25, '=SUM(Made[Column1])');
+    const bytes = made.save();
+    made.dispose();
+    const standalone = openWorkbook(bytes);
+    const join = () => {
+      const peer = openWorkbook(bytes, { collaborative: true, clientId: 6100 });
+      try {
+        expect(peer.applyUpdate(standalone.encodeStateAsUpdate()).applied).toBe(true);
+      } finally {
+        peer.dispose();
+      }
+    };
+    try {
+      join();
+      standalone.applyOps([{ type: 'insertRows', sheet: 0, at: 0, count: 1 }]);
+      const refused = 'save the file and share the saved file instead';
+      expect(() => standalone.encodeStateAsUpdate()).toThrow(refused);
+      expect(() => standalone.encodeStateAsUpdate(Uint8Array.of(0))).toThrow(refused);
+      expect(standalone.cell(0, 1, 25).input).toBe('=SUM(Made[Column1])');
+      standalone.undo();
+      join();
+    } finally {
       standalone.dispose();
     }
   });
@@ -699,6 +732,16 @@ describe('wasm collaboration', () => {
       left.dispose();
       right.dispose();
     }
+  });
+
+  it('refuses pictures in a shared workbook and leaves it as it was', () => {
+    const handle = collaborativeCharts(6103);
+    try {
+      const before = handle.encodeStateVector();
+      expect(() => handle.addPicture(0, 'B2', testPicture())).toThrow('collaborative');
+      expect(handle.pictures(0)).toEqual([]);
+      expect(handle.encodeStateVector()).toEqual(before);
+    } finally { handle.dispose(); }
   });
 
   it('drags a chart in a collaborative session and converges the peer', () => {

@@ -1,7 +1,7 @@
 {
   "name": "@betteroffice/wopi",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.2.1",
   "type": "module",
   "scripts": {
     "test": "bun test src test web/src",
@@ -21,6 +21,7 @@
     "@betteroffice/pptx-react": "workspace:*",
     "@betteroffice/xlsx": "workspace:*",
     "@betteroffice/xlsx-react": "workspace:*",
+    "hyperfly": "1.1.0",
     "jszip": "3.10.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",

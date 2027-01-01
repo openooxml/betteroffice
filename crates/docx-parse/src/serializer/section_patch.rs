@@ -450,7 +450,7 @@ fn loses_closing_section(
 }
 
 pub(super) fn apply(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
-    edits.sort_by_key(|(range, _)| (range.start, range.end));
+    crate::sort::sort_by_key(&mut edits, &|(range, _)| (range.start, range.end));
     let mut output = String::new();
     let mut cursor = 0;
     for (range, replacement) in edits {

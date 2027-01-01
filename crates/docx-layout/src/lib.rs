@@ -70,6 +70,8 @@ pub mod canonical;
 mod extent_key;
 mod fmath;
 pub mod hooks;
+#[doc(hidden)]
+pub mod label_mark;
 mod line_fit;
 mod mark_style;
 pub mod page_flow;
@@ -82,7 +84,6 @@ pub mod progress;
 pub mod regions;
 pub mod resolve_lines;
 mod revision_colors;
-mod transcode;
 pub mod types;
 mod utf16_index;
 mod whole_number;
@@ -102,6 +103,8 @@ pub mod hf_bands;
 pub mod hit;
 pub mod keep_together;
 pub mod measure_blocks;
+#[cfg(feature = "wasm-query")]
+mod query_wire;
 pub mod section_breaks;
 pub mod sequence_fields;
 pub mod session;
@@ -115,6 +118,7 @@ mod typed_measure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod work_counters;
 
+pub(crate) use ooxml_drawingml::transcode;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 #[cfg(target_arch = "wasm32")]
@@ -237,13 +241,6 @@ pub fn layout_document_json_str(input: &str) -> Result<String, String> {
 #[cfg(target_arch = "wasm32")]
 fn js_error(error: String) -> JsValue {
     JsValue::from_str(&error)
-}
-
-/// wasm wrapper over [`layout_to_json`].
-#[cfg(target_arch = "wasm32")]
-#[cfg_attr(not(feature = "wasm-query"), wasm_bindgen)]
-pub fn layout_document_json(input: &str) -> Result<String, JsValue> {
-    layout_document_json_str(input).map_err(js_error)
 }
 
 /// Builds a display list from a `{ measured, options, layout }` JSON envelope,
@@ -623,7 +620,7 @@ pub fn hit_test_json(
     hit::hit_test_json(display_list, page_index as usize, x, y).map_err(|e| JsValue::from_str(&e))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn vertical_move_json(
     display_list: &str,
@@ -637,7 +634,7 @@ pub fn vertical_move_json(
 
 /// wasm wrapper over [`hit::range_rects_json`]: display-list JSON + document range
 /// in, JSON array of page-local rects out.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn range_rects_json(display_list: &str, from: f64, to: f64) -> Result<String, JsValue> {
     hit::range_rects_json(display_list, from as i64, to as i64).map_err(|e| JsValue::from_str(&e))
@@ -657,7 +654,7 @@ pub fn range_rects_on_pages_json_str(
 }
 
 /// @internal
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn range_rects_on_pages_json(
     display_list: &str,
@@ -674,7 +671,7 @@ pub fn range_rects_on_pages_json(
 /// `part_id` scopes a header/footer to one HF part (empty for body / match-any)
 /// and names the note id for a note region. The `from`/`to` refer to that
 /// region's doc. The plain `range_rects_json` export stays body-only.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn range_rects_region_json(
     display_list: &str,
@@ -691,7 +688,7 @@ pub fn range_rects_region_json(
 /// `{"region":"body"|"header"|"footer"|"footnote"|"endnote","rId"?,"noteId"?,`
 /// `"pos":n|null,"target":"text"|"image"|"none"}` (or `"null"` for an
 /// out-of-range page). The plain `hit_test_json` export stays body-only.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn hit_test_regions_json(
     display_list: &str,
@@ -718,7 +715,7 @@ pub fn hit_test_regions_json(
 /// and return a handle the by-handle query exports reuse (no per-query
 /// re-parse). The caller frees it with [`close_display_list`]. `Err` on
 /// malformed JSON — the caller then stays on the JSON-arg path.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn open_display_list(display_list: &str) -> Result<u32, JsValue> {
     session::open_display_list(display_list).map_err(|e| JsValue::from_str(&e))
@@ -726,7 +723,7 @@ pub fn open_display_list(display_list: &str) -> Result<u32, JsValue> {
 
 /// wasm wrapper over [`session::close_display_list`]: drop a handle so its
 /// parsed display list is freed. Idempotent.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn close_display_list(handle: u32) {
     session::close_display_list(handle);
@@ -736,7 +733,7 @@ pub fn close_display_list(handle: u32) {
 /// update to a stored display list so an incremental rebuild re-parses only
 /// its changed pages. `Err` closes the handle first, so the caller's fallback
 /// (a fresh [`open_display_list`]) can never race a half-updated list.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn update_display_list(handle: u32, update: &str) -> Result<(), JsValue> {
     session::update_display_list(handle, update).map_err(|e| JsValue::from_str(&e))
@@ -745,7 +742,7 @@ pub fn update_display_list(handle: u32, update: &str) -> Result<(), JsValue> {
 /// wasm wrapper over [`session::hit_test_regions_by_handle`]: region-aware hit
 /// test against a stored display list. `Err` on an unknown/closed handle so the
 /// caller can fall back to [`hit_test_regions_json`].
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn hit_test_regions_by_handle(
     handle: u32,
@@ -757,7 +754,7 @@ pub fn hit_test_regions_by_handle(
         .map_err(|e| JsValue::from_str(&e))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn vertical_move_by_handle(
     handle: u32,
@@ -772,7 +769,7 @@ pub fn vertical_move_by_handle(
 /// wasm wrapper over [`session::range_rects_by_handle`]: range rects against a
 /// stored display list. `Err` on an unknown/closed handle so the caller can
 /// fall back to [`range_rects_json`].
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn range_rects_by_handle(handle: u32, from: f64, to: f64) -> Result<String, JsValue> {
     session::range_rects_by_handle(handle, from as i64, to as i64)
@@ -793,7 +790,7 @@ pub fn range_rects_on_pages_by_handle_str(
 }
 
 /// @internal
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn range_rects_on_pages_by_handle(
     handle: u32,
@@ -811,7 +808,7 @@ pub fn range_rects_on_pages_by_handle(
 /// header/footer to one HF part and names the note id for a note region.
 /// `Err` on an unknown/closed handle so the caller can fall back to
 /// [`range_rects_region_json`].
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "wasm-query")))]
 #[wasm_bindgen]
 pub fn range_rects_region_by_handle(
     handle: u32,

@@ -1,5 +1,7 @@
 //! Typed, insertion-preserving OPC relationship parsing.
 
+use std::borrow::Cow;
+
 use base64::Engine as _;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -115,6 +117,21 @@ impl RelationshipPart {
     }
 }
 
+/// The relationship type an ordinary file gives what a Strict one calls `relationship_type`.
+fn ordinary_type(relationship_type: &str) -> Cow<'_, str> {
+    match relationship_type.strip_prefix("http://purl.oclc.org/ooxml/officeDocument/relationships/")
+    {
+        Some("extendedProperties") => relationship_types::EXTENDED_PROPERTIES.into(),
+        Some("customProperties") => relationship_types::CUSTOM_PROPERTIES.into(),
+        Some(kind) => {
+            format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}")
+                .into()
+        }
+        None => relationship_type.into(),
+    }
+}
+
+/// The relationships of `xml` by ID, those of a Strict file with the types of any other file.
 pub fn parse_relationships(
     xml: &[u8],
     part: &str,
@@ -149,7 +166,7 @@ pub fn parse_relationships(
             id.to_owned(),
             Relationship {
                 id: id.to_owned(),
-                relationship_type: relationship_type.to_owned(),
+                relationship_type: ordinary_type(relationship_type).into_owned(),
                 target: target.to_owned(),
                 target_mode,
             },
@@ -182,11 +199,10 @@ pub(crate) fn office_document_target(
         return Ok(None);
     };
     let relationships = parse_relationships(xml, path, budget)?;
-    let Some(relationship) = relationships.values().find(|relationship| {
-        relationship.relationship_type == relationship_types::OFFICE_DOCUMENT
-            || relationship.relationship_type
-                == "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument"
-    }) else {
+    let Some(relationship) = relationships
+        .values()
+        .find(|relationship| relationship.relationship_type == relationship_types::OFFICE_DOCUMENT)
+    else {
         return Ok(None);
     };
     let RelationshipTarget::Internal(target) = resolve_relationship_target(path, relationship)?
@@ -506,6 +522,33 @@ mod tests {
         assert_eq!(hyperlinks(&map).len(), 1);
         assert_eq!(resolve_target(&map, "rId1"), Some("https://example.test/x"));
         assert!(resolve_relationship(&map, "missing").is_none());
+    }
+
+    #[test]
+    fn strict_relationships_have_the_types_of_other_files() {
+        let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
+        let ordinary = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+        for (kind, read) in [
+            ("header", relationship_types::HEADER),
+            ("chart", relationship_types::CHART),
+            ("customXml", relationship_types::CUSTOM_XML),
+            (
+                "extendedProperties",
+                relationship_types::EXTENDED_PROPERTIES,
+            ),
+            ("customProperties", relationship_types::CUSTOM_PROPERTIES),
+        ] {
+            assert_eq!(ordinary_type(&format!("{strict}{kind}")), read);
+            assert_eq!(ordinary_type(read), read);
+        }
+        for other in [
+            relationship_types::CORE_PROPERTIES,
+            relationship_types::COMMENTS_EXTENDED,
+            "urn:custom/no-slash",
+            &ordinary[..20],
+        ] {
+            assert_eq!(ordinary_type(other), other);
+        }
     }
 
     #[test]

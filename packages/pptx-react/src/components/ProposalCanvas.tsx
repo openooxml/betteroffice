@@ -322,6 +322,12 @@ export function ProposalShapeOutlines({ diff, current, frame, scale, onTarget }:
           width: Math.max(1, rect.width * scale),
           height: Math.max(1, rect.height * scale),
         });
+        const name = [
+          `${diff.proposal.agentId}: ${(change.after ?? change.before)!.name}`,
+          (inserted || deleted) && t(deleted ? 'proposals.deletedShape' : 'proposals.insertedShape'),
+          kind === 'reordered' && t('proposals.zOrderChanged'),
+          moved && t('proposals.proposedPosition'),
+        ].filter(Boolean).join(', ');
         return (
           <div key={change.shapeId}>
             {moved && (
@@ -350,7 +356,7 @@ export function ProposalShapeOutlines({ diff, current, frame, scale, onTarget }:
             <button
               type="button"
               data-testid="pptx-proposal-canvas-target"
-              aria-label={`${diff.proposal.agentId}: ${(change.after ?? change.before)!.name}`}
+              aria-label={name}
               data-shape-change={kind ?? change.kind ?? 'changed'}
               onClick={() => onTarget(change.slideId, change.shapeId!)}
               style={{

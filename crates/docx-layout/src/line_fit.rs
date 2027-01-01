@@ -70,6 +70,7 @@ fn eligible_painted_descent(
             tabs: paragraph_tabs,
             num_pr: _,
             list_marker,
+            list_marker_drawn: _,
             list_is_bullet: _,
             list_marker_hidden,
             list_marker_font_family: _,

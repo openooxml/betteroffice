@@ -2,11 +2,13 @@ import type { PipeCommandPayload } from '../../../../shared/collaboration-pipe/p
 import type { AwarenessCursor } from '../collaboration/types';
 import { DEFAULT_MAX_FRAME_BYTES, XLSX_MAX_COLUMNS, XLSX_MAX_ROWS } from '../collaboration/validation';
 import { SessionFailure } from '../../../../shared/office-session/types';
+import { localNowSerial } from './calculationClock';
+import { pasteInput, pastesMergedCell, prepareRangePaste } from '../../../../shared/office-session/xlsxClipboard';
 import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import type { XlsxEditRequest, XlsxEditResult, XlsxEditStep, XlsxRangeAddress, XlsxRangeTarget, XlsxValidationResult } from '../edits';
 import { StaleProposalError, type CapturedFormat, type CellPoint, type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle } from '../wasm/loader';
 import {
-  isConditionalFormatOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
+  isRuleOrNameEdit, validateWorkbookCommandEnvelope, validateWorkbookCommandPayload, WorkbookCommandRefusal,
   type CommandBasis, type CommandIdentity, type CommandStatus, type WorkbookCommand,
   type WorkbookCommandSelection, type WorkbookEditState, type WorkbookFormatTokenResult, type WorkbookWireAck,
 } from './commandProtocol';
@@ -29,7 +31,7 @@ function editSheetId(step: XlsxEditStep | undefined): string | undefined {
 }
 
 function hasRangeSource(step: XlsxEditStep | undefined): step is Extract<XlsxEditStep, { source: XlsxRangeTarget }> {
-  return step?.op === 'applyFormat' || step?.op === 'fillRange' || step?.op === 'moveRange';
+  return step?.op === 'applyFormat' || step?.op === 'fillRange' || step?.op === 'moveRange' || step?.op === 'copyRange';
 }
 
 function editSource(step: XlsxEditStep | undefined) {
@@ -42,7 +44,7 @@ export function hasEngineBatchEdit(steps: unknown): boolean {
     if (!step || typeof step !== 'object') return false;
     const prototype = Object.getPrototypeOf(step);
     return (prototype === null || prototype === Object.prototype) &&
-      (hasRangeSource(step) || step.copyFrom !== undefined || isConditionalFormatOrNameEdit(step));
+      (hasRangeSource(step) || step.copyFrom !== undefined || isRuleOrNameEdit(step));
   });
 }
 
@@ -366,7 +368,8 @@ function resolveReplayOp(handle: WorkbookHandle, state: WorkbookCommandState, co
       captureCommandFormat(handle, source.sheet, source.range)] };
   }
   if (!('args' in payload)) throw new WorkbookCommandRefusal('invalid-command');
-  const op = { method: command.kind, args: [...payload.args], calculation: payload.calculation } as WorkbookReplayOp;
+  const op = { method: command.kind, args: [...payload.args], calculation: payload.calculation,
+    ...('pictureId' in payload ? { pictureId: payload.pictureId } : {}) } as WorkbookReplayOp;
   if (command.kind === 'editCell' && command.payload.formatConventions) op.formatConventions = command.payload.formatConventions;
   const numericSheet = () => {
     if (state.bases.get(command.basis.version) !== state.sheetRevision) {
@@ -425,11 +428,17 @@ function resolveReplayOp(handle: WorkbookHandle, state: WorkbookCommandState, co
       case 'setActiveSheet': op.args[0] = target.sheet; break;
       case 'moveChart':
       case 'resizeChart':
+      case 'addPicture':
+      case 'movePicture':
+      case 'resizePicture':
+      case 'removePicture':
       case 'moveRange':
       case 'fillRange': op.args[0] = target.sheet; break;
       default: throw new WorkbookCommandRefusal('invalid-command');
     }
-  } else if (['editCell', 'editCells', 'patchRangeStyle', 'setNumberFormat', 'applyFormat', 'setActiveSheet', 'moveChart', 'resizeChart', 'moveRange', 'fillRange'].includes(op.method)) numericSheet();
+  } else if (['editCell', 'editCells', 'patchRangeStyle', 'setNumberFormat', 'applyFormat', 'setActiveSheet',
+    'moveChart', 'resizeChart', 'addPicture', 'movePicture', 'resizePicture', 'removePicture',
+    'moveRange', 'fillRange'].includes(op.method)) numericSheet();
   return op;
 }
 
@@ -490,6 +499,10 @@ function preflight(handle: WorkbookHandle, state: WorkbookCommandState, op: Work
     case 'setActiveSheet':
     case 'moveChart':
     case 'resizeChart':
+    case 'addPicture':
+    case 'movePicture':
+    case 'resizePicture':
+    case 'removePicture':
     case 'moveRange': sheetTarget(handle, op.args[0], { kind: 'a1', a1: 'A1' }); break;
     case 'fillRange': {
       const [sheet, source, destination] = op.args;
@@ -520,6 +533,9 @@ export interface WorkbookStructuralRefusalResult {
 
 const CREATED_TABLE_SHIFT = /^table .+ covers cells this edit would move, and tables cannot be moved yet$/;
 
+/** A row or column edit that a table cannot follow. */
+const TABLE_STAYS = /^Table .+\. Edit it in another application\.$/;
+
 const INVALID_TABLE = new RegExp(`^(?:${[
   '.+ is not a built-in table style$',
   '.+ is not a valid table name: ',
@@ -532,6 +548,8 @@ const INVALID_TABLE = new RegExp(`^(?:${[
   'header cell [A-Z]+[1-9]\\d* ',
 ].join('|')})`);
 
+const DATA_VALIDATION_SHIFT = /^a data validation on sheet .+ cannot be rewritten for this sheet edit$/;
+
 function isTableHeaderRefusal(message: string): boolean {
   return message.startsWith('table header edit is unsupported: ');
 }
@@ -542,7 +560,7 @@ export function structuralRefusalCause(message: string): WorkbookStructuralRefus
     message === 'fill cannot safely preserve charts anchored in the filled range') return 'chart';
   if (message === 'range move cannot safely preserve Excel tables' ||
     message === 'fill cannot safely preserve Excel tables' ||
-    CREATED_TABLE_SHIFT.test(message) || isTableHeaderRefusal(message)) return 'table';
+    CREATED_TABLE_SHIFT.test(message) || TABLE_STAYS.test(message) || isTableHeaderRefusal(message)) return 'table';
   if (/^cannot move sheet \d+ tracks: table .+ covers the moved tracks$/.test(message)) return 'table';
   if (message === 'fill cannot safely preserve hyperlinks' ||
     message === 'fill cannot safely preserve comments' ||
@@ -574,7 +592,9 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (/^(?:[A-Z]+[1-9]\d* is locked on protected sheet |sheet [\s\S]+ is protected(?: against [a-z ]+)?$)/.test(error.message)) {
     return new WorkbookCommandRefusal('locked-target', { ok: false, failure: { code: 'locked-target', message: error.message } });
   }
-  if (method === 'applyOps' && (
+  const picture = method === 'addPicture' || method === 'movePicture' ||
+    method === 'resizePicture' || method === 'removePicture';
+  if ((picture || method === 'applyOps') && (
     error.message === 'structural operations are unavailable in collaborative mode' ||
     error.message === 'collaborative sheets can only be added at the end of the workbook'
   )) {
@@ -586,6 +606,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (method === 'undo' && error.message === "undo would remove a sheet that holds collaborators' edits") {
     return new WorkbookCommandRefusal('unsupported');
   }
+  // the engine will not make the step, whatever it says
+  if (method === 'undo' || method === 'redo') return structuralRefusal(error.message);
   if (['applyOps', 'patchRangeStyle', 'setNumberFormat', 'applyFormat', 'propose', 'acceptProposal'].includes(method ?? '') &&
     error.message === 'number format table is full') return new WorkbookCommandRefusal('limit-exceeded');
   if (method === 'applyOps' && (
@@ -595,6 +617,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     return new WorkbookCommandRefusal('limit-exceeded');
   }
   if (method === 'applyOps' && (
+    TABLE_STAYS.test(error.message) ||
+    error.message === 'In this workbook, insert or delete rows and columns in a step of their own.' ||
     /^formula at sheet \d+, [A-Z]+[1-9]\d* cannot be safely rewritten$/.test(error.message) ||
     /^(?:defined name|chart reference in) .+ cannot be safely rewritten$/.test(error.message) ||
     /^.+ references cells this edit would move, and it cannot be rewritten$/.test(error.message) ||
@@ -603,9 +627,40 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     /^chart .+ cannot be resized: a one-cell extent is not written back$/.test(error.message) ||
     /^chart .+ cannot change its anchor kind$/.test(error.message) ||
     /^cannot move sheet \d+ tracks: .+$/.test(error.message) ||
-    CREATED_TABLE_SHIFT.test(error.message)
+    CREATED_TABLE_SHIFT.test(error.message) || DATA_VALIDATION_SHIFT.test(error.message)
   )) return structuralRefusal(error.message);
-  if (method === 'applyOps' && INVALID_TABLE.test(error.message)) return new WorkbookCommandRefusal('invalid-step');
+  if (method === 'applyOps' && (
+    INVALID_TABLE.test(error.message) || error.message.startsWith('invalid data validation: ')
+  )) return new WorkbookCommandRefusal('invalid-step');
+  if (picture && error.message.startsWith('bad picture args: ')) return new WorkbookCommandRefusal('invalid-command');
+  if (method === 'addPicture' && error.message.startsWith('bad picture at: ')) return new WorkbookCommandRefusal('invalid-step');
+  if (picture || method === 'applyOps') {
+    const message = error.message.replace(/^(?:unsupported edit|invalid collaborative workbook state): /, '');
+    if (message.startsWith('invalid picture: ')) return new WorkbookCommandRefusal('invalid-step');
+    switch (message) {
+      case 'The picture is missing or has changed.':
+        return new WorkbookCommandRefusal('stale-target');
+      case "Use a unique, nonempty picture ID without '#'.":
+        return new WorkbookCommandRefusal('invalid-command');
+      case 'The picture is pinned or its anchor type has changed.':
+      case 'The picture must have a positive size and fit on the worksheet.':
+      case 'Use an intact PNG or JPEG with a matching content type.':
+      case 'Use a picture description of at most 32,767 characters without control characters.':
+      case 'A rotated or flipped picture cannot be resized.':
+      case 'Edit rows or columns first, then this picture in a separate step.':
+      case 'The picture position is outside the stacking order.':
+      case 'A new picture needs a one-cell anchor.':
+        return new WorkbookCommandRefusal('invalid-step');
+      case 'The picture exceeds 8 MiB.':
+      case 'The picture must contain between 1 and 16,777,216 pixels.':
+      case 'The workbook has no room for this picture.':
+      case 'This drawing has too many objects.':
+        return new WorkbookCommandRefusal('limit-exceeded');
+      case 'Two sheets share this drawing.':
+      case 'This worksheet drawing is missing, unreadable or uses a strict namespace.':
+        return new WorkbookCommandRefusal('unsupported');
+    }
+  }
   if (method === 'resizeChart' &&
     /^(?:chart .+ is pinned to the sheet and cannot be resized|chart .+ cannot be resized: a one-cell extent is not written back|chart .+ cannot be resized to that size)$/.test(error.message)) {
     return structuralRefusal(error.message);
@@ -613,7 +668,8 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
   if (method === 'moveRange' && (
     /^range move cannot safely preserve .+$/.test(error.message) ||
     /^.+ contains worksheet features a cell move cannot safely preserve$/.test(error.message) ||
-    /^.+ references cells this move would relocate, and it cannot be rewritten$/.test(error.message)
+    /^.+ references cells this move would relocate, and it cannot be rewritten$/.test(error.message) ||
+    error.message === 'Cells with pictures stay where they are.'
   )) return structuralRefusal(error.message);
   if (method === 'fillRange' && /^fill cannot safely preserve .+$/.test(error.message)) {
     return structuralRefusal(error.message);
@@ -640,7 +696,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     /^(?:chart reference exceeds the supported length|chart reference contains a character xml cannot carry|sheet name contains a character xml cannot carry, and the workbook references the sheet)$/.test(error.message) ||
     /^the (?:data validation|extension data validation|extension conditional format|sparkline|extension) formulas on sheet .+ cannot follow the sheet (?:rename|removal)$/.test(error.message)
   )) return new WorkbookCommandRefusal('invalid-step');
-  if ((method === 'applyOps' || method === 'moveChart' || method === 'resizeChart') &&
+  if ((method === 'applyOps' || method === 'moveChart' || method === 'resizeChart' || picture) &&
     /^(?:anchor offset is out of range|anchor extent is not positive|anchor corners are inverted or coincident|anchor cell is outside the worksheet grid|anchor extends beyond the worksheet grid)$/.test(error.message)) {
     return new WorkbookCommandRefusal('invalid-step');
   }
@@ -654,7 +710,7 @@ export function classifyRefusal(error: unknown, method?: WorkbookReplayMethod): 
     (method === 'applyEdits' && /^malformed request: /.test(error.message))) {
     return new WorkbookCommandRefusal('invalid-command');
   }
-  if ((method === 'applyOps' || method === 'moveChart' || method === 'resizeChart' || method === 'moveRange' || method === 'fillRange') && (
+  if ((method === 'applyOps' || method === 'moveChart' || method === 'resizeChart' || picture || method === 'moveRange' || method === 'fillRange') && (
     /^(?:sheet(?: index)?|row|column) \d+ (?:is )?out of range$/.test(error.message) ||
     /^cell row \d+, column \d+ is out of range$/.test(error.message) ||
     /^sheet \d+ is not an editable worksheet$/.test(error.message) ||
@@ -823,6 +879,54 @@ export function translateStructureEditResult(result: XlsxEditResult, beforeSheet
 function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, command: WorkbookCommand,
   applyPipe?: (payload: PipeCommandPayload<AwarenessCursor>) => void): CommandStatus {
   validateWorkbookCommandPayload(command, state.pipeFrameBytes);
+  if (command.kind !== 'applyEdits' || !command.payload.fallbackInputs) {
+    return applyValidatedIntent(handle, state, command, applyPipe);
+  }
+  const { args: [request], fallbackInputs: inputs, fallbackKept, selection, calculation } = command.payload;
+  const [step] = request.steps;
+  if (step.op !== 'copyRange' || step.source.range.kind !== 'rowCol' ||
+    step.target.range.kind !== 'rowCol') throw new WorkbookCommandRefusal('invalid-command');
+  const expectVersion = handle.version();
+  const paste = prepareRangePaste(state, handle, state.sheetIds, step, inputs, request.expectVersion, expectVersion);
+  const nowSerial = calculation?.nowSerial ?? state.calculation?.nowSerial ?? localNowSerial(Date.now());
+  for (const attempt of paste.steps) {
+    try {
+      const status = applyValidatedIntent(handle, state, { ...command, payload: {
+        ...command.payload, args: [{ ...request, expectVersion, steps: [attempt], calculation: { nowSerial } }],
+      } });
+      if (status.status !== 'refused') {
+        paste.committed(handle.version());
+        return status;
+      }
+    } catch (error) {
+      if (!(error instanceof WorkbookCommandRefusal) || handle.version() !== expectVersion) throw error;
+    }
+  }
+  const { start } = step.target.range;
+  const end = pastesMergedCell(step, inputs) ? start : step.target.range.end;
+  const origin = step.source.range.start;
+  const kept = new Set(fallbackKept?.map(({ row, col }) => `${row}:${col}`));
+  const edits = [];
+  for (let row = start.row; row <= end.row; row++) {
+    const dr = (row - start.row) % inputs.length;
+    const line = inputs[dr];
+    for (let col = start.col; col <= end.col; col++) {
+      const dc = (col - start.col) % line.length;
+      const input = line[dc];
+      if (kept.size && kept.has(`${row}:${col}`)) continue;
+      edits.push(input.startsWith('=')
+        ? { row, col, input, copyFrom: { row: origin.row + dr, col: origin.col + dc } }
+        : { row, col, input: pasteInput(input) });
+    }
+  }
+  return applyIntent(handle, state, { ...command, kind: 'editCells', payload: {
+    args: [resolveCommandTarget(handle, step.target, state.sheetIds).sheet, edits],
+    target: step.target, selection, calculation,
+  } });
+}
+
+function applyValidatedIntent(handle: WorkbookHandle, state: WorkbookCommandState, command: WorkbookCommand,
+  applyPipe?: (payload: PipeCommandPayload<AwarenessCursor>) => void): CommandStatus {
   if (command.frame && command.frame.sheet >= handle.sheetCount()) throw new WorkbookCommandRefusal('missing-target');
   if (isWorkbookCalculationContextCommand(command.kind) && 'context' in command.payload) {
     const payload = command.payload;
@@ -1005,9 +1109,12 @@ function applyIntent(handle: WorkbookHandle, state: WorkbookCommandState, comman
     } else if (op.method === 'applyEdits') {
       const batch = result as ReturnType<WorkbookHandle['applyEdits']>;
       const { steps } = op.args[0];
+      if (Array.prototype.some.call(steps, (step: XlsxEditStep) => step.op === 'copyRange')) {
+        state.mergesDirty = true;
+      }
       if (layoutBatch && batch.ok) {
         const layoutChanged = batch.receipts.some((receipt) => receipt.changed && receipt.changedCells.length === 0 &&
-          !isConditionalFormatOrNameEdit(steps[receipt.stepIndex]));
+          steps[receipt.stepIndex].op !== 'copyRange' && !isRuleOrNameEdit(steps[receipt.stepIndex]));
         if (layoutChanged) state.mergesDirty = state.catalogDirty = true;
       }
       if (Array.prototype.some.call(steps, (step: XlsxEditStep) =>

@@ -14,6 +14,12 @@ pub(super) struct GeometryDelta {
     full: bool,
 }
 
+impl GeometryDelta {
+    pub(super) fn sheets(&self) -> impl Iterator<Item = SheetId> + '_ {
+        self.sheets.keys().copied()
+    }
+}
+
 pub(super) struct GeometryState {
     geometry: Arc<GridGeometry>,
     pending: SheetDelta,
@@ -98,10 +104,16 @@ impl Workbook {
                 | Op::AddConditionalFormat { .. }
                 | Op::RemoveConditionalFormat { .. }
                 | Op::SetConditionalFormats { .. }
+                | Op::AddDataValidation { .. }
+                | Op::RemoveDataValidation { .. }
+                | Op::SetDataValidations { .. }
                 | Op::SetAutoFilter { .. }
                 | Op::RestoreAutoFilter { .. }
                 | Op::SetCharts { .. }
                 | Op::SetChartAnchor { .. }
+                | Op::AddPicture { .. }
+                | Op::SetPictureAnchor { .. }
+                | Op::RemovePicture { .. }
                 | Op::SetDefinedName { .. }
                 | Op::DeleteDefinedName { .. }
                 | Op::SetDefinedNames { .. }
@@ -206,7 +218,15 @@ impl Workbook {
         ops: &[Op],
         keeps_results: bool,
     ) -> Result<()> {
-        let mut delta = self.geometry_delta(ops);
+        self.install_model_with_delta(model, self.geometry_delta(ops), keeps_results)
+    }
+
+    pub(super) fn install_model_with_delta(
+        &mut self,
+        model: WorkbookModel,
+        mut delta: GeometryDelta,
+        keeps_results: bool,
+    ) -> Result<()> {
         if self.is_collaborative() {
             delta.full = true;
         }

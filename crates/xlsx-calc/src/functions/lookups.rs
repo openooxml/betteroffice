@@ -1,17 +1,19 @@
 //! lookup and reference functions: VLOOKUP/HLOOKUP/MATCH exact and approximate
-//! modes, INDEX area form, XLOOKUP exact-match subset, OFFSET.
+//! modes, INDEX area form, XLOOKUP over references, OFFSET.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use xlsx_model::{CellRange, CellRef, CellValue, ErrorValue};
+use xlsx_model::{Cell, CellRange, CellRef, CellValue, ErrorValue, Sheet, SheetId, Workbook};
 
+use crate::array::{lifts, lookup_modes, lookup_position};
 use crate::eval::{Area, EvalContext, as_area, cmp_values, err, evaluate, num};
 use crate::graph::formula_source;
 use crate::parser::{Expr, parse_released_definition};
 use crate::reference::{offset_rect, r1c1_rect};
 
-use super::{nth_int, nth_int_lifted, nth_number};
+use super::criteria::{has_wildcard, wildcard_match};
+use super::{nth_int, nth_int_lifted, nth_number, strip_ascii_prefix};
 
 /// VLOOKUP(value, table, col_index, [range_lookup]). range_lookup defaults to
 /// TRUE (approximate match on a first column sorted ascending).
@@ -24,11 +26,113 @@ pub(crate) fn hlookup(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     table_lookup(args, ctx, false)
 }
 
+/// what `lookup` answers when its table is written as a list in braces: the
+/// list stands in the cells of a sheet of its own. only in an ordinary cell and
+/// with one value for every other argument, checked before `takes` sees the
+/// columns and values of the list; `None` leaves any other shape alone, and
+/// charges nothing.
+fn over_written_list(
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+    takes: impl FnOnce(usize, &[Expr]) -> bool,
+    lookup: impl FnOnce(&[Expr], &EvalContext<'_>) -> CellValue,
+) -> Option<CellValue> {
+    let Expr::ArrayLiteral { cols, values } = args.get(1)? else {
+        return None;
+    };
+    let cols = *cols;
+    if ctx.in_array() || cols == 0 || values.is_empty() || !values.len().is_multiple_of(cols) {
+        return None;
+    }
+    let mut others = args.iter().enumerate().filter(|(place, _)| *place != 1);
+    if !others.all(|(_, arg)| one_value(arg)) {
+        return None;
+    }
+    ctx.try_indexed(|| takes(cols, values).then_some(()))?;
+    if !ctx.consume_cells(values.len() as u64) {
+        return Some(err(ErrorValue::Num));
+    }
+    let mut sheet = Sheet::new("List");
+    for (place, value) in values.iter().enumerate() {
+        let at = CellRef::new((place / cols) as u32, (place % cols) as u32);
+        let cell = Cell {
+            value: evaluate(value, ctx),
+            ..Cell::default()
+        };
+        sheet.set_cell(at, cell);
+    }
+    let last = CellRef::new((values.len() / cols) as u32 - 1, cols as u32 - 1);
+    let args: Vec<Expr> = args
+        .iter()
+        .enumerate()
+        .map(|(place, arg)| match place {
+            1 => Expr::Range {
+                sheet: None,
+                range: CellRange::new(CellRef::new(0, 0), last),
+            },
+            _ => Expr::Literal(evaluate(arg, ctx)),
+        })
+        .collect();
+    let book = Workbook {
+        sheets: vec![sheet],
+        ..Workbook::default()
+    };
+    Some(lookup(&args, &EvalContext::new(&book, SheetId(0))))
+}
+
+/// whether `arg` is one value: a constant, one cell, or what operators and
+/// functions make of these value by value.
+pub(crate) fn one_value(arg: &Expr) -> bool {
+    match arg {
+        Expr::Number(_)
+        | Expr::Literal(_)
+        | Expr::Text(_)
+        | Expr::Bool(_)
+        | Expr::Error(_)
+        | Expr::Ref { .. } => true,
+        Expr::Unary { expr, .. } | Expr::Percent(expr) => one_value(expr),
+        Expr::Binary { lhs, rhs, .. } => one_value(lhs) && one_value(rhs),
+        Expr::FuncCall { name, args, .. } => {
+            let name = super::bare_name(name).to_ascii_uppercase();
+            (lifts(&name) || matches!(name.as_str(), "TODAY" | "NOW")) && args.iter().all(one_value)
+        }
+        _ => false,
+    }
+}
+
+/// whether VLOOKUP and HLOOKUP look for the value itself, or by order in a
+/// written list whose keys rise.
+fn searched_in_order(
+    args: &[Expr],
+    ctx: &EvalContext<'_>,
+    vertical: bool,
+    cols: usize,
+    values: &[Expr],
+) -> bool {
+    let exact = args.len() == 4 && matches!(nth_number(args, ctx, 3), Ok(near) if near == 0.0);
+    let step = if vertical { cols } else { 1 };
+    let last = if vertical { values.len() } else { cols };
+    exact || never(Ordering::Greater, values[..last].iter().step_by(step), ctx)
+}
+
+/// whether no two neighbours of a written list stand in the order `wrong`. what
+/// excel's halving search finds in any other list is not known here.
+fn never<'e>(wrong: Ordering, keys: impl Iterator<Item = &'e Expr>, ctx: &EvalContext<'_>) -> bool {
+    let keys: Vec<_> = keys.map(|key| evaluate(key, ctx)).collect();
+    keys.windows(2)
+        .all(|pair| cmp_values(&pair[0], &pair[1]) != wrong)
+}
+
 fn table_lookup(args: &[Expr], ctx: &EvalContext<'_>, vertical: bool) -> CellValue {
     if args.len() < 3 || args.len() > 4 {
         return err(ErrorValue::Value);
     }
-    let target = evaluate(&args[0], ctx);
+    let takes = |cols: usize, list: &[Expr]| searched_in_order(args, ctx, vertical, cols, list);
+    let lookup = |args: &[Expr], ctx: &EvalContext<'_>| table_lookup(args, ctx, vertical);
+    if let Some(answer) = over_written_list(args, ctx, takes, lookup) {
+        return answer;
+    }
+    let target = lookup_key(evaluate(&args[0], ctx));
     if let CellValue::Error { value } = target {
         return err(value);
     }
@@ -62,6 +166,13 @@ fn table_lookup(args: &[Expr], ctx: &EvalContext<'_>, vertical: bool) -> CellVal
     if index as usize > depth {
         return err(ErrorValue::Ref);
     }
+    // excel's VLOOKUP refuses a longer text
+    if vertical
+        && matches!(&target, CellValue::Text { value }
+            if value.len() > 255 && value.encode_utf16().count() > 255)
+    {
+        return err(ErrorValue::Value);
+    }
     let key = |i: usize| {
         if vertical {
             area.get_ref(ctx, i, 0)
@@ -93,6 +204,11 @@ fn table_lookup(args: &[Expr], ctx: &EvalContext<'_>, vertical: bool) -> CellVal
                 _ => hi = mid,
             }
         }
+    } else if let Some(pattern) = lookup_pattern(&target) {
+        found = match pattern_line(&area, lines, vertical, pattern, ctx) {
+            Ok(line) => line,
+            Err(error) => return err(error),
+        };
     } else {
         for i in 0..lines {
             let key = match key(i) {
@@ -129,7 +245,7 @@ pub(crate) fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 2 || args.len() > 3 {
         return err(ErrorValue::Value);
     }
-    let target = evaluate(&args[0], ctx);
+    let target = lookup_key(evaluate(&args[0], ctx));
     if let CellValue::Error { value } = target {
         return err(value);
     }
@@ -141,14 +257,17 @@ pub(crate) fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     } else {
         1
     };
-    let (values, reference) = match block_values(&args[1], ctx) {
+    let (values, reference, line) = match block_values(&args[1], ctx) {
         Ok(values) => values,
         Err(error) => return err(error),
     };
     let pos = match match_type {
-        0 => values
-            .iter()
-            .position(|v| exact_hit(v.as_ref(), &target, reference)),
+        0 => match lookup_pattern(&target).filter(|_| line) {
+            Some(pattern) => values.iter().position(|v| pattern_hit(v.as_ref(), pattern)),
+            None => values
+                .iter()
+                .position(|v| exact_hit(v.as_ref(), &target, reference)),
+        },
         1 => approximate_row(values.len(), &target, |i| values[i].clone()),
         _ => {
             let mut found = None;
@@ -171,33 +290,39 @@ pub(crate) fn match_(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
-/// the cells a lookup argument offers, and whether they come from a reference:
-/// a reference reads through to the sheet, anything else is evaluated as a
-/// block, so `MATCH(k, a:a&b:b, 0)` works.
+/// the cells a lookup argument offers, whether they come from a reference, and
+/// whether they are one row or one column. a reference reads through to the
+/// sheet, anything else is evaluated as a block, so `MATCH(k, a:a&b:b, 0)` works.
 fn block_values<'p>(
     arg: &Expr,
     ctx: &EvalContext<'p>,
-) -> Result<(Vec<Cow<'p, CellValue>>, bool), ErrorValue> {
+) -> Result<(Vec<Cow<'p, CellValue>>, bool, bool), ErrorValue> {
     if let Some(area) = as_area(arg, ctx) {
-        return Ok((area.values_ref(ctx)?, true));
+        let line = area.rows == 1 || area.cols == 1;
+        return Ok((area.values_ref(ctx)?, true, line));
     }
     match crate::array::evaluate_array(arg, ctx) {
         crate::array::Value::Array(array) => {
+            let line = array.is_line();
             let values = array.into_values().into_iter().map(Cow::Owned).collect();
-            Ok((values, false))
+            Ok((values, false, line))
         }
         crate::array::Value::Scalar(CellValue::Error { value }) => Err(value),
-        crate::array::Value::Scalar(value) => Ok((vec![Cow::Owned(value)], false)),
+        crate::array::Value::Scalar(value) => Ok((vec![Cow::Owned(value)], false, true)),
         crate::array::Value::Lambda(_) => Err(ErrorValue::Value),
     }
 }
 
 /// XMATCH(value, array, [match_mode], [search_mode]). match modes: 0 exact,
-/// -1 exact or next smaller, 1 exact or next larger, 2 wildcard (treated as
-/// exact here). a negative search mode scans from the end.
+/// -1 exact or next smaller, 1 exact or next larger, 2 wildcard. a negative
+/// search mode scans from the end.
 pub(crate) fn xmatch(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 2 || args.len() > 4 {
         return err(ErrorValue::Value);
+    }
+    let takes = |cols: usize, list: &[Expr]| line_in_order(args, ctx, cols, list);
+    if let Some(answer) = over_written_list(args, ctx, takes, xmatch) {
+        return answer;
     }
     let target = evaluate(&args[0], ctx);
     if let CellValue::Error { value } = target {
@@ -221,15 +346,28 @@ pub(crate) fn xmatch(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         },
         None => 1,
     };
-    // wildcard mode 2 is not implemented, so it is refused rather than
-    // silently answered as an exact match
-    if !(-1..=1).contains(&mode) || !matches!(search, -2 | -1 | 1 | 2) {
+    // an empty pattern, one in a sorted search and one over several rows and
+    // columns are refused: what excel answers there is not documented
+    let refused = || {
+        !matches!(search, 1 | -1)
+            || (area.rows != 1 && area.cols != 1)
+            || crate::eval::to_text(&target).is_ok_and(|text| text.is_empty())
+    };
+    if !(-1..=2).contains(&mode) || !matches!(search, -2 | -1 | 1 | 2) || (mode == 2 && refused()) {
         return err(ErrorValue::Value);
     }
     let values = match area.values_ref(ctx) {
         Ok(values) => values,
         Err(error) => return err(error),
     };
+    if mode == 2 {
+        let value = |i: usize| Ok(Cow::Borrowed(values[i].as_ref()));
+        return match lookup_position(values.len(), value, &target, 2.0, search as f64, true) {
+            Ok((Some(i), _)) => num(i as f64 + 1.0),
+            Ok((None, _)) => err(ErrorValue::NA),
+            Err(error) => err(error),
+        };
+    }
     let order: Vec<usize> = if search < 0 {
         (0..values.len()).rev().collect()
     } else {
@@ -273,15 +411,30 @@ pub(crate) fn xmatch(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// whether XMATCH takes a written list: one row or one column, which it reads
+/// from one end, or halves when it rises, or falls for a search mode of -2.
+fn line_in_order(args: &[Expr], ctx: &EvalContext<'_>, cols: usize, values: &[Expr]) -> bool {
+    if cols != 1 && cols != values.len() {
+        return false;
+    }
+    let wrong = match args.get(3).map(|_| nth_int(args, ctx, 3)) {
+        Some(Ok(2)) => Ordering::Greater,
+        Some(Ok(-2)) => Ordering::Less,
+        _ => return true,
+    };
+    never(wrong, values.iter(), ctx)
+}
+
 /// INDEX(area, row_num, [col_num]). for a single-row or single-column area the
-/// lone index selects along that axis. 1-based; out of range -> #REF!.
+/// lone index selects along that axis, and the other one may be 0 or left out.
+/// 1-based; out of range -> #REF!, negative -> #VALUE!.
 pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     if args.len() < 2 || args.len() > 3 {
         return err(ErrorValue::Value);
     }
     let area = match crate::eval::required_area(&args[0], ctx) {
         Ok(a) => a,
-        Err(error) => return err(error),
+        Err(error) => return picked_from_a_list(args, ctx).unwrap_or(err(error)),
     };
     let first = match nth_int_lifted(args, ctx, 1) {
         Ok(n) => n,
@@ -301,6 +454,11 @@ pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         None if area.cols == 1 => (first, 1),
         None => return err(ErrorValue::Ref),
     };
+    let lone = |index: i64, lines: usize| if index == 0 && lines == 1 { 1 } else { index };
+    let (row, col) = (lone(row, area.rows), lone(col, area.cols));
+    if row < 0 || col < 0 {
+        return err(ErrorValue::Value);
+    }
     if row < 1 || col < 1 || row as usize > area.rows || col as usize > area.cols {
         return err(ErrorValue::Ref);
     }
@@ -308,6 +466,41 @@ pub(crate) fn index(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         Ok(value) => value,
         Err(error) => err(error),
     }
+}
+
+/// the value `INDEX` picks from a list in braces, whose size the formula tells. only
+/// with indexes that are a number, one cell or an operation on these, and give 1 or
+/// more; `None` for any other.
+fn picked_from_a_list(args: &[Expr], ctx: &EvalContext<'_>) -> Option<CellValue> {
+    let Expr::ArrayLiteral { cols, values } = &args[0] else {
+        return None;
+    };
+    if !args[1..].iter().all(crate::eval::single) {
+        return None;
+    }
+    let index = |arg: &Expr| {
+        let unsupported = ctx.unsupported_checkpoint();
+        match evaluate(arg, ctx) {
+            CellValue::Number { value } if value >= 1.0 => Some(value.trunc()),
+            _ => {
+                ctx.handle_unsupported_since(unsupported);
+                None
+            }
+        }
+    };
+    let (rows, cols) = (values.len().checked_div(*cols)?, *cols);
+    let first = index(&args[1])?;
+    let (row, col) = match args.get(2) {
+        Some(second) => (first, index(second)?),
+        None if rows == 1 => (1.0, first),
+        None if cols == 1 => (first, 1.0),
+        None => return None,
+    };
+    if row > rows as f64 || col > cols as f64 {
+        return Some(err(ErrorValue::Ref));
+    }
+    let picked = values.get((row as usize - 1) * cols + col as usize - 1)?;
+    Some(evaluate(picked, ctx))
 }
 
 /// `INDEX` used where a reference is expected: a zero or omitted index keeps
@@ -564,8 +757,45 @@ pub(crate) fn exact_hit(value: &CellValue, target: &CellValue, reference: bool) 
     !(reference && blank(value)) && cmp_values(value, target) == Ordering::Equal
 }
 
-/// XLOOKUP(value, lookup_array, return_array, [if_not_found], ...): exact-match
-/// subset; a missing value returns `if_not_found` or #N/A. a lookup or return
+/// the key MATCH, VLOOKUP and HLOOKUP look for: a blank one is the number 0,
+/// neither FALSE nor an empty text.
+pub(crate) fn lookup_key(key: CellValue) -> CellValue {
+    if blank(&key) { num(0.0) } else { key }
+}
+
+/// the pattern MATCH, VLOOKUP and HLOOKUP read in a text they look up exactly;
+/// `None` is a plain value.
+pub(crate) fn lookup_pattern(target: &CellValue) -> Option<&str> {
+    match target {
+        CellValue::Text { value } if has_wildcard(value) => Some(value),
+        _ => None,
+    }
+}
+
+/// whether a cell holds a text that fits `pattern`.
+pub(crate) fn pattern_hit(value: &CellValue, pattern: &str) -> bool {
+    matches!(value, CellValue::Text { value } if wildcard_match(pattern, value))
+}
+
+/// the first of `lines` rows or columns whose key fits `pattern`.
+fn pattern_line(
+    area: &Area,
+    lines: usize,
+    vertical: bool,
+    pattern: &str,
+    ctx: &EvalContext<'_>,
+) -> Result<Option<usize>, ErrorValue> {
+    for i in 0..lines {
+        let (row, col) = if vertical { (i, 0) } else { (0, i) };
+        if pattern_hit(area.get_ref(ctx, row, col)?.as_ref(), pattern) {
+            return Ok(Some(i));
+        }
+    }
+    Ok(None)
+}
+
+/// XLOOKUP(value, lookup_array, return_array, [if_not_found], [match_mode],
+/// [search_mode]): a missing value returns `if_not_found` or #N/A. a lookup or return
 /// array the formula computes is an array rather than a reference, so the
 /// array form answers for it, reusing whichever argument did resolve. a
 /// reference argument that fails to resolve is the answer, in argument order.
@@ -596,37 +826,66 @@ pub(crate) fn xlookup(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
         }
         return crate::array::xlookup_beside(args, ctx, target, lookup, data).into_scalar();
     };
-    if lookup.cell_count() != result.cell_count() {
+    // one row or one column, beside a result of the same shape
+    if (lookup.rows, lookup.cols) != (result.rows, result.cols) || lookup.rows.min(lookup.cols) != 1
+    {
         return err(ErrorValue::Value);
     }
-    // past the used area every cell is blank, and an exact lookup never hits one
-    let lookup = crate::eval::bound_area(lookup, ctx);
-    let count = lookup.cell_count().unwrap_or(0);
-    let cols = u64::try_from(lookup.cols).unwrap_or(0);
-    for index in 0..count {
-        let row = match usize::try_from(index / cols) {
-            Ok(row) => row,
-            Err(_) => return err(ErrorValue::Num),
-        };
-        let col = match usize::try_from(index % cols) {
-            Ok(col) => col,
-            Err(_) => return err(ErrorValue::Num),
-        };
-        let key = match lookup.get_ref(ctx, row, col) {
-            Ok(key) => key,
-            Err(error) => return err(error),
-        };
-        if exact_hit(key.as_ref(), &target, true) {
-            return match result.get(ctx, row, col) {
-                Ok(value) => value,
-                Err(error) => err(error),
-            };
+    let mode_or = |index: usize, default: f64| {
+        let given = args.get(index).map(|arg| evaluate(arg, ctx));
+        match given.unwrap_or(CellValue::Empty) {
+            CellValue::Empty => Ok(default),
+            value => ctx.number(&value).map(f64::trunc),
+        }
+    };
+    let modes = mode_or(4, 0.0).and_then(|mode| {
+        let search = mode_or(5, 1.0)?;
+        lookup_modes(mode, search).map(|()| (mode, search))
+    });
+    let (mut mode, mut search) = match modes {
+        Ok(modes) => modes,
+        Err(error) => return err(error),
+    };
+    // a blank key describes no text, and an exact lookup never hits a blank cell
+    if mode == 2.0 && crate::eval::to_text(&target).is_ok_and(|text| text.is_empty()) {
+        mode = 0.0;
+    }
+    // the binary searches expect sorted data and name no end to start from
+    if search != -1.0 {
+        search = 1.0;
+    }
+    // past the used area every cell is blank, and no lookup hits one
+    let whole = lookup.rows >= xlsx_model::MAX_ROWS as usize;
+    let mut lookup = crate::eval::bound_area(lookup, ctx);
+    if search < 0.0 {
+        // the blanks below the data are left out. where they end takes a walk
+        // over the sheet's links and merges, so only a hundred of them ask
+        let floor = lookup.rows.saturating_sub(100).max(1);
+        while lookup.rows > floor && blank(&lookup.get_unmetered_ref(ctx, lookup.rows - 1, 0)) {
+            lookup.rows -= 1;
+        }
+        if lookup.rows == floor && floor > 1 && !whole {
+            let used = ctx.provider.used_rows(lookup.sheet) as usize;
+            if used > 0 {
+                let height = used.saturating_sub(lookup.start.row as usize).max(1);
+                lookup.rows = floor.min(height);
+            }
         }
     }
-    if args.len() >= 4 {
-        evaluate(&args[3], ctx)
-    } else {
-        err(ErrorValue::NA)
+    let Ok(count) = usize::try_from(lookup.cell_count().unwrap_or(0)) else {
+        return err(ErrorValue::Num);
+    };
+    let key = |index: usize| lookup.get_ref(ctx, index / lookup.cols, index % lookup.cols);
+    match lookup_position(count, key, &target, mode, search, true) {
+        Ok((Some(index), _)) => match result.get(ctx, index / lookup.cols, index % lookup.cols) {
+            Ok(value) => value,
+            Err(error) => err(error),
+        },
+        Ok((None, _)) => match args.get(3).filter(|arg| !super::omitted(arg)) {
+            Some(arg) => evaluate(arg, ctx),
+            None => err(ErrorValue::NA),
+        },
+        Err(error) => err(error),
     }
 }
 
@@ -883,6 +1142,46 @@ pub(crate) fn hyperlink(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     }
 }
 
+/// `formula` without the prefixes a file writes before the names of newer
+/// functions and before what `LET` and `LAMBDA` bind. texts, quoted sheet names
+/// and what stands in brackets keep theirs.
+fn without_storage_prefixes(formula: &str) -> String {
+    let mut shown = String::with_capacity(formula.len());
+    let (mut quote, mut brackets, mut inside_name) = (None, 0usize, false);
+    let mut rest = formula;
+    while let Some(ch) = rest.chars().next() {
+        if quote.is_none() && brackets == 0 && !inside_name {
+            let bare = strip_ascii_prefix(rest, "_xlpm.")
+                .unwrap_or_else(|| crate::array::strip_eta_prefixes(rest));
+            let named = bare.starts_with(|ch: char| ch.is_alphabetic() || matches!(ch, '_' | '\\'));
+            if bare.len() < rest.len() && named {
+                rest = bare;
+                inside_name = true;
+                continue;
+            }
+        }
+        shown.push(ch);
+        rest = &rest[ch.len_utf8()..];
+        inside_name = ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\\');
+        match (quote, ch) {
+            (Some(open), _) if open == ch => quote = None,
+            (Some(_), _) => {}
+            // a `'` in brackets takes the next character as it is
+            (None, '\'') if brackets > 0 => {
+                let escaped = rest.chars().next();
+                shown.extend(escaped);
+                rest = &rest[escaped.map_or(0, char::len_utf8)..];
+            }
+            (None, '"') if brackets > 0 => {}
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '[') => brackets += 1,
+            (None, ']') => brackets = brackets.saturating_sub(1),
+            _ => {}
+        }
+    }
+    shown
+}
+
 /// FORMULATEXT(reference): the formula the top-left cell of `reference` holds,
 /// as excel shows it — braced when the cell is an array formula. A cell with
 /// no formula is `#N/A`.
@@ -897,6 +1196,7 @@ pub(crate) fn formulatext(args: &[Expr], ctx: &EvalContext<'_>) -> CellValue {
     let Some(formula) = ctx.provider.formula(area.sheet, at).map(formula_source) else {
         return err(ErrorValue::NA);
     };
+    let formula = without_storage_prefixes(formula);
     let text = match ctx.provider.spill_range(area.sheet, at) {
         Some(_) => format!("{{={formula}}}"),
         None => format!("={formula}"),

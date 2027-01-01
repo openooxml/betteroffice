@@ -1,7 +1,10 @@
+import { ConnectionEnded } from '../../../../shared/ConnectionEnded';
 import { usePluginGestures } from '../../../../shared/plugin-host/usePluginGestures';
 import { useAutosave } from '../../../../shared/autosave/useAutosave';
+import { useEditorRef } from '../../../../shared/editorRef';
+import { isEngineLoadError } from '../../../../shared/office-session/engineLoad';
 import { initialPptxZoom } from '../initialPptxZoom';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, MouseEvent, PointerEvent, RefObject } from 'react';
 import { indexGeometry, transformedRect } from '@betteroffice/pptx/worker';
 import { passedDragThreshold, slidePoint } from '../interactions';
@@ -18,10 +21,12 @@ import { PresentButton } from '../components/PresentButton';
 import { ProposalsButton } from '../components/ProposalsButton';
 import { EditorChromeContext, HiddenToolbarCommandsContext, useHiddenToolbarCommands } from '../components/EditorToolbarContext';
 import { useToolbarButtonRef } from '../components/useToolbarButtonRef';
+import type { TranslationKey } from '@betteroffice/pptx-i18n';
 import { useTranslation } from '../i18n';
 import { pptxCommandController } from '../commands/createPptxCommandStore';
 import { useCommandShortcuts } from '../commands/useCommandShortcuts';
 import { isKeyReleasedFromInput, takeClipboardGesture } from '../../../../shared/keyboard/nativeGesture';
+import { useDocumentLayoutEffect } from '../../../../shared/documentEffect';
 import { inPluginChrome, pluginEventStore } from '../commands/pluginEvents';
 import { PluginDock, useDockArea } from '../plugins/PluginPanels';
 import { PluginOverlays } from '../plugins/PluginOverlays';
@@ -58,6 +63,7 @@ import { usePptxPinchZoom } from '../usePptxPinchZoom';
 import { MAX_ZOOM, MIN_ZOOM } from '../commands/evaluate';
 
 const hasLinks = new WeakMap<SlideDisplayList, boolean>();
+const reloadPage = () => globalThis.location?.reload();
 
 function hasTextLink(primitive: SlidePrimitive): boolean {
   if (primitive.kind === 'textBox') return primitive.paragraphs.some((paragraph) => paragraph.links?.length);
@@ -91,8 +97,11 @@ function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPrese
     setFit(token);
   }, [stage, zoom]);
   const subscribeConfirmed = useCallback((listener: () => void) => run?.store.subscribePresentation(listener) ?? (() => {}), [run]);
-  const confirmedSnapshot = useCallback(() => Boolean(run?.store.getSnapshot().confirmed?.displayList && (run?.client.state.slides.length ?? 0) > 0), [run]);
-  const hasConfirmedSlide = useSyncExternalStore(subscribeConfirmed, confirmedSnapshot, confirmedSnapshot);
+  const confirmedSnapshot = useCallback(() => {
+    const slide = run?.store.getSnapshot().confirmed?.displayList;
+    return slide && run.client.state.slides.length > 0 ? `${slide.width}x${slide.height}` : '';
+  }, [run]);
+  const confirmedSize = useSyncExternalStore(subscribeConfirmed, confirmedSnapshot, confirmedSnapshot);
   useLayoutEffect(() => {
     const element = stage.current;
     if (!element) return;
@@ -105,7 +114,7 @@ function useStageFit(stage: RefObject<HTMLDivElement | null>, run: PeerlessPrese
     window.addEventListener('resize', resize);
     return () => { observer?.disconnect(); window.removeEventListener('resize', resize); };
   }, [stage, measure]);
-  useLayoutEffect(() => { measure(); }, [run, chrome, toolbar, showToolbarShell, measure, hasConfirmedSlide]);
+  useLayoutEffect(() => { measure(); }, [run, chrome, toolbar, showToolbarShell, measure, confirmedSize]);
   const previewFit = useCallback((frame: PeerlessConfirmedFrame, run: PeerlessPresentation): SlideFit | null => {
     const token = measured.current?.run === run ? measured.current.token : run.getVisualSnapshot()?.fit;
     return token ? { ...token, scale: fitSlideScale(128, Number.MAX_VALUE, frame.displayList, 0) } : null;
@@ -276,7 +285,15 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   const zoomAt = usePptxPinchZoom(stage, canvas, fit?.scale ?? null, setZoom, props.file);
   const callbacks = useRef(props);
   callbacks.current = props;
+  /** Where a save goes: the props of the last committed render, asked when the bytes are there. */
+  const committed = useRef(props);
+  useInsertionEffect(() => { committed.current = props; });
+  const reportError = useCallback((error: Error) => {
+    if (presentation?.current) callbacks.current.onError?.(error, { recoverable: true });
+    else callbacks.current.onError?.(error);
+  }, [presentation]);
   const api = useRef<PptxAsyncEditorApi | null>(null);
+  const publish = useEditorRef(props.editorRef, presentation);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const focus = useCallback(() => {
     (inputRef.current ?? stage.current)?.focus();
@@ -311,10 +328,10 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
       const stem = (callbacks.current.fileName ?? 'presentation.pptx').replace(/\.pptx$/i, '');
       const link = document.createElement('a'); link.href = url; link.download = `${stem}-slide-${index + 1}.png`; link.click(); URL.revokeObjectURL(url);
     } catch (error: unknown) {
-      if (presentation.current && !presentation.failure) callbacks.current.onError?.(error instanceof Error ? error : new Error(String(error)));
+      if (presentation.current && !presentation.failure) reportError(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }
-  }, [presentation]);
+  }, [presentation, reportError]);
   const picker = useRef<HTMLInputElement>(null);
   const pictureOrigin = useRef<PeerlessInsertionOrigin | null>(null);
   const openPicture = useCallback(() => {
@@ -323,8 +340,8 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   }, [presentation]);
   const picturePasteOptions = useMemo(() => ({
     blocked: () => reviewRef.current.diff || reviewRef.current.presenting,
-    onError: (error: Error) => callbacks.current.onError?.(error),
-  }), []);
+    onError: reportError,
+  }), [reportError]);
   const capturePicturePaste = useCallback(() => presentation && capturePeerlessPicturePaste(presentation, picturePasteOptions),
     [presentation, picturePasteOptions]);
   const picturePaste = useCallback((event: ClipboardEvent) => presentation
@@ -406,29 +423,41 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     clearMoveCursor();
     return presentation?.store.subscribeEditState(clearMoveCursor);
   }, [presentation, props.readOnly]);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => { setSaveFailed(false); }, [presentation]);
+  useEffect(() => {
+    if (!saveFailed) return;
+    const timer = setTimeout(() => setSaveFailed(false), 10_000);
+    return () => clearTimeout(timer);
+  }, [saveFailed]);
   const save = useCallback(async () => {
+    setSaveFailed(false);
     try {
       const value = api.current;
       if (!value || !presentation?.current) return;
-      const request = callbacks.current.onSaveRequest;
+      const request = committed.current.onSaveRequest;
       if (request && await request() !== true) return;
       const bytes = await value.save();
       if (api.current !== value) return;
-      callbacks.current.onSave?.(bytes);
-      if (!(callbacks.current.downloadOnSave ?? !callbacks.current.onSave)) return;
+      committed.current.onSave?.(bytes);
+      setSaveFailed(false);
+      if (!(committed.current.downloadOnSave ?? !committed.current.onSave)) return;
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], {
         type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       }));
       const link = document.createElement('a');
       link.href = url;
-      link.download = callbacks.current.fileName ?? 'presentation.pptx';
+      link.download = committed.current.fileName ?? 'presentation.pptx';
       link.click();
       URL.revokeObjectURL(url);
     } catch (error: unknown) {
-      if (!presentation?.session.failure) callbacks.current.onError?.(error instanceof Error ? error : new Error(String(error)));
+      if (!presentation?.session.failure) {
+        reportError(error instanceof Error ? error : new Error(String(error)));
+        setSaveFailed(presentation?.current === true);
+      }
       throw error;
     }
-  }, [presentation]);
+  }, [presentation, reportError]);
   const commands = usePeerlessCommandBinding(presentation, { tool: insertion.tool, setTool: insertion.setTool,
     openPicture, capturePicturePaste, save, focus, i18n: props.i18n, zoom, setZoom, review, proposals, setReview, exportPng,
     fontFamilies: props.fontFamilies }, hiddenToolbarCommands);
@@ -447,29 +476,31 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
   useCommandShortcuts({ commands: pptxCommandController(commands)!, containerRef: editor, editorInput: inputRef,
     suspended: () => review.presenting || Boolean(presentation?.store.getSnapshot().composition),
     shortcuts: props.shortcuts, onShortcutIssue: props.onShortcutIssue });
-  useLayoutEffect(() => {
+  useDocumentLayoutEffect(() => {
     api.current = null;
     if (!presentation?.current || !canvas.current) return;
     const value = createPeerlessEditorApi(presentation, canvas.current, focus, allowsSelection, commands);
     api.current = value;
     let current = true;
-    let cleanup: void | (() => void);
+    let cleanup: (() => void) | undefined;
+    const failed = (cause: unknown) => {
+      if (!current || !presentation.current || presentation.failure) return;
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      console.error('[PptxEditor] onReady failed', error);
+      try { reportError(error); } catch {}
+    };
     void (async () => {
       while (current && presentation.current) {
         await presentation.ready;
         if (current && presentation.current && presentation.hydrated) {
-          cleanup = callbacks.current.onReady?.(notifyingSaveApi(value, (bytes) => callbacks.current.onSave?.(bytes)));
+          cleanup = publish(() => notifyingSaveApi(value, (bytes) => committed.current.onSave?.(bytes)), callbacks.current.onReady,
+            () => current && presentation.current && !presentation.failure, failed);
           return;
         }
       }
-    })().catch((cause: unknown) => {
-      if (!current || !presentation.current || presentation.failure) return;
-      const error = cause instanceof Error ? cause : new Error(String(cause));
-      console.error('[PptxEditor] onReady failed', error);
-      try { callbacks.current.onError?.(error); } catch {}
-    });
-    return () => { current = false; api.current = null; if (typeof cleanup === 'function') cleanup(); };
-  }, [presentation, focus, allowsSelection, commands]);
+    })().catch(failed);
+    return () => { current = false; api.current = null; cleanup?.(); };
+  }, [presentation, focus, allowsSelection, commands, reportError, publish]);
   const plugins = usePeerlessPluginHost(presentation, commands, canvas, api, props, review.diff, stage, allowsSelection);
   useEffect(() => {
     const collaboration = props.collaboration;
@@ -479,6 +510,7 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
     return () => { try { collaboration.onReplica?.(null); } finally { retirePeerlessReplica(replica); } };
   }, [presentation, failure, props.collaboration?.onReplica]);
   const insertionScale = presentation?.getVisualSnapshot()?.fit.scale ?? 1;
+  const engineFailed = !presentation && isEngineLoadError(failure);
   return <PptxCommandContext.Provider value={commands}><div dir="ltr" ref={editor} className={props.className} style={{ ...styles.editor, ...props.style }} data-testid="pptx-worker-editor">
     {showToolbarShell && <div style={styles.toolbarShell}><EditorChromeContext.Provider value>
       <HiddenToolbarCommandsContext.Provider value={hiddenToolbarCommands}>
@@ -488,23 +520,26 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         <ProposalsButton buttonRef={setProposalButtonRef} count={proposals.length} />}
       {showPresent && <PresentButton buttonRef={setPresentButtonRef} />}
     </EditorChromeContext.Provider></div>}
+    {props.collaboration?.presence && <ConnectionEnded provider={props.collaboration.presence}
+      readOnly={props.readOnly} t={t} reloadPage={t('editor.reloadPage')} />}
     {!failure && (!props.file || !presentation || empty) && <div role="status" data-testid="pptx-worker-status" style={{ position: 'absolute' }}>
       {!props.file ? t('editor.openPrompt') : empty ? t('editor.noSlides')
         : props.loadingIndicator !== undefined ? props.loadingIndicator : t('worker.preparing')}
     </div>}
-    {failure && <PresentationFailure kind={presentation ? 'stopped' : 'open'} details={failure.message}>
+    {failure && <PresentationFailure kind={presentation ? 'stopped' : engineFailed ? 'load' : 'open'} details={failure.message}
+      onReload={engineFailed ? reloadPage : undefined}>
       {presentation && <PeerlessRecovery run={presentation} fileName={props.fileName} />}
     </PresentationFailure>}
     <div ref={workspace} data-pptx-compact={compact ? '' : undefined}
       style={compact ? styles.compactLayout : styles.workspace}>
-      <PeerlessImagePicker input={picker} origin={pictureOrigin} onError={(error) => callbacks.current.onError?.(error)} />
+      <PeerlessImagePicker input={picker} origin={pictureOrigin} onError={reportError} />
       {(props.showSlidePanel !== false || review.diff && review.selectedId) && chrome && slides && (slides.length > 0 || review.diff && review.selectedId) && <PeerlessSlideStrip run={chrome} commands={commands} onPicturePaste={picturePaste} previewFit={previewFit} current={current}
         onNavigate={navigate} proposalId={review.diff ? review.selectedId : null} previewSlideId={review.slideVersion && review.slideVersion !== chrome.client.state.version ? null : review.slideId}
         onPreviewSlide={previewSlide} orientation={compact ? 'horizontal' : 'vertical'} />}
       <div style={compact ? styles.workspaceRow : styles.contents}>
       {plugins.managed && <PluginDock host={plugins.host} placement="left" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'left')} available={available} />}
       <div ref={stage} role="application" aria-label={t('editor.appLabel')} tabIndex={0}
-        aria-readonly={Boolean(props.readOnly || failure)} style={styles.stage}
+        aria-description={props.readOnly || failure ? t('commands.reasons.readOnly') : undefined} style={styles.stage}
         onScroll={() => clearLinkCursor()}
         onKeyDown={(event) => {
           if (event.target instanceof Element && event.target.closest('[role="menu"], [data-testid="pptx-slide-mirror"]')) return;
@@ -653,26 +688,30 @@ export function PeerlessPptxSurface(props: PptxAsyncEditorInternalProps) {
         {plugins.managed && <PluginOverlays host={plugins.host} activations={plugins.activations} layerRef={plugins.layerRef} claimPointerEvents />}
         {presentation && !failure && props.collaboration?.presence && <PeerlessPresence run={presentation} presence={props.collaboration.presence} />}
         {presentation && !review.diff && <Overlays run={presentation} commands={commands} inputRef={inputRef} canvas={canvas} preview={shapes.preview}
-          insertion={insertion.echo?.rect ?? null} editor={editor} onError={(error) => callbacks.current.onError?.(error)} onPicturePaste={picturePaste} onLinkClick={linkClick} />}
+          insertion={insertion.echo?.rect ?? null} editor={editor} onError={reportError} onPicturePaste={picturePaste} onLinkClick={linkClick} />}
         </div>
       </div>
       {plugins.managed && <PluginDock host={plugins.host} placement="right" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'right')} available={available} />}
       {presentation && <PeerlessReview run={presentation} diffHost={slideFrame} state={review} proposals={proposals} commands={commands}
-        onError={(error) => callbacks.current.onError?.(error)} exit={(focusStage) => {
+        onError={reportError} exit={(focusStage) => {
           setReview((state) => ({ ...state, presenting: false }));
           if (focusStage) stage.current?.focus();
         }} />}
       </div>
     </div>
+    {saveFailed && !failure && <div style={styles.saveFailed}>
+      <div role="alert" data-testid="pptx-save-failed" style={styles.saveFailedText}>{t('editor.failedToSave' as string as TranslationKey)}</div>
+    </div>}
     {plugins.managed && <PluginDock host={plugins.host} placement="bottom" activations={plugins.activations.filter((entry) => entry.plugin.panel?.placement === 'bottom')} available={available} />}
-    {props.showNotes !== false && presentation && <PeerlessNotes run={presentation} onError={(error) => callbacks.current.onError?.(error)} />}
+    {props.showNotes !== false && presentation && <PeerlessNotes run={presentation} onError={reportError} />}
     {contextMenu.element}
-    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} presentation={presentation} api={api} />}
+    {props.autosave !== undefined && !props.collaboration && presentation && <AutosaveBridge props={props} latest={committed} presentation={presentation} api={api} saved={() => setSaveFailed(false)} />}
   </div></PptxCommandContext.Provider>;
 }
 
-function AutosaveBridge({ props, presentation, api }: {
-  props: PptxAsyncEditorInternalProps; presentation: PeerlessPresentation; api: RefObject<PptxAsyncEditorApi | null>;
+function AutosaveBridge({ props, latest, presentation, api, saved }: {
+  props: PptxAsyncEditorInternalProps; latest: { readonly current: PptxAsyncEditorInternalProps }; presentation: PeerlessPresentation; api: RefObject<PptxAsyncEditorApi | null>;
+  saved(): void;
 }) {
   const postponed = useRef(false);
   useAutosave({
@@ -685,8 +724,10 @@ function AutosaveBridge({ props, presentation, api }: {
       postponed.current = !presentation.hydrated;
       if (postponed.current || presentation.store.getSnapshot().editState.readOnly) return null;
       const bytes = await value.save();
-      if (api.current !== value) return null;
-      props.onSave?.(bytes);
+      const { onSave } = latest.current;
+      if (api.current !== value || !onSave) return null;
+      onSave(bytes);
+      saved();
       return bytes.byteLength;
     },
     subscribe: (changed) => {
@@ -714,6 +755,10 @@ const noProposals: Proposal[] = [];
 const styles: Record<string, CSSProperties> = {
   editor: { position: 'relative', display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0,
     color: '#172033', fontFamily: 'ui-sans-serif, system-ui, sans-serif' },
+  saveFailed: { position: 'relative', flex: '0 0 auto', height: 0, zIndex: 3 },
+  saveFailedText: { position: 'absolute', left: '50%', bottom: 14, transform: 'translateX(-50%)', boxSizing: 'border-box',
+    width: 'max-content', maxWidth: 'calc(100% - 32px)', padding: '9px 12px', pointerEvents: 'none',
+    color: '#8b1e2d', background: '#fff0f2', border: '1px solid #efb8c0', borderRadius: 6, fontSize: 12 },
   toolbarShell: { display: 'flex', alignItems: 'center', flex: '0 0 auto' },
   toolbar: { flex: '1 1 auto', minWidth: 0 },
   workspace: { display: 'flex', flex: 1, minHeight: 0 },

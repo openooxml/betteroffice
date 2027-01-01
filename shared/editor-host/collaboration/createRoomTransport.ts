@@ -118,9 +118,7 @@ export function createRoomTransport(
       }
       emit({ type: "message", data: new Uint8Array(event.data) });
     };
-    next.onerror = (error) => {
-      if (socket === next) emit({ type: "error", error });
-    };
+    // A failed attempt fires "error" and then "close". Only "close" counts: providers give up on "error".
     next.onclose = (event) => {
       if (socket !== next) return;
       socket = null;

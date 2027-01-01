@@ -1,7 +1,7 @@
 //! DOCX packaging around the shared DrawingML chart part.
 
 use indexmap::IndexMap;
-use ooxml_drawingml::chart::{ChartXml, parse_chart_space};
+use ooxml_drawingml::chart::{ChartXml, parse_stated_chart_space};
 use ooxml_drawingml::resolve_color_value_to_hex;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,10 @@ impl ChartXml for XmlElement {
 
     fn solid_fill_hex(&self) -> Option<String> {
         resolve_color_value_to_hex(parse_color_element(Some(self)).as_ref())
+    }
+
+    fn knows_theme(&self) -> bool {
+        false
     }
 }
 
@@ -101,7 +105,7 @@ pub fn parse_chart_xml(
     let Some(chart_space) = document.root() else {
         return Ok(None);
     };
-    let Some(space) = parse_chart_space(chart_space) else {
+    let Some(space) = parse_stated_chart_space(chart_space) else {
         return Ok(None);
     };
     Ok(Some(Chart {
@@ -402,6 +406,20 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_is_read_as_its_part_states_it() {
+        let chart = parse(
+            r#"<c:chartSpace xmlns:c="c"><c:chart><c:title><c:overlay val="0"/></c:title><c:plotArea><c:scatterChart><c:ser><c:tx><c:v>Sales</c:v></c:tx><c:xVal><c:strRef><c:strCache><c:pt idx="0"><c:v>North</c:v></c:pt></c:strCache></c:strRef></c:xVal><c:yVal><c:numRef><c:numCache><c:pt idx="0"><c:v>8</c:v></c:pt></c:numCache></c:numRef></c:yVal></c:ser></c:scatterChart></c:plotArea></c:chart></c:chartSpace>"#,
+        );
+        assert_eq!(chart.title, None);
+        let series = &chart.plot_groups[0].series[0];
+        assert_eq!(series.name.as_deref(), Some("Sales"));
+        assert_eq!(series.values, [8.0]);
+        assert_eq!(series.x_values, None);
+        assert!(series.categories.is_empty());
+        assert!(chart.series[0].categories.is_empty());
+    }
+
+    #[test]
     fn parses_combo_chart_with_pinned_explicit_defaults() {
         let chart = parse(
             r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t> Sales </a:t></a:r></a:p></c:rich></c:tx></c:title><c:legend><c:legendPos val="r"/></c:legend><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:tx><c:v>A</c:v></c:tx><c:cat><c:strRef><c:strCache><c:pt><c:v>Q1</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val="1"/></c:barChart><c:lineChart/><c:catAx><c:axId val="1"/><c:scaling/><c:axPos val="b"/><c:delete val="0"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="maxMin"/></c:scaling></c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
@@ -415,6 +433,62 @@ mod tests {
         assert!(!chart.axis_list.as_ref().unwrap()[0].reversed);
         assert!(chart.axis_list.as_ref().unwrap()[1].reversed);
         assert!(!chart.axis_list.as_ref().unwrap()[0].hidden);
+    }
+
+    #[test]
+    fn a_slice_keeps_the_transparency_of_its_outline() {
+        let outline = |alpha: &str| {
+            let chart = parse(&format!(
+                r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:pieChart><c:ser><c:dPt><c:idx val="0"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="112233">{alpha}</a:srgbClr></a:solidFill></a:ln></c:spPr></c:dPt><c:val><c:numRef><c:numCache><c:pt><c:v>2</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#,
+            ));
+            let points = chart.plot_groups[0].series[0].points.clone().unwrap();
+            points[0].line.clone().unwrap().color.unwrap()
+        };
+        assert_eq!(outline(""), "#112233");
+        assert_eq!(outline(r#"<a:alpha val="0"/>"#), "#11223300");
+        assert_eq!(outline(r#"<a:alpha val="50000"/>"#), "#11223380");
+    }
+
+    #[test]
+    fn a_slice_with_an_outline_in_an_unknown_color_keeps_the_thin_line() {
+        let outline = |color: &str| {
+            let chart = parse(&format!(
+                r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:pieChart><c:ser><c:dPt><c:idx val="0"/><c:spPr><a:ln w="28575"><a:solidFill>{color}</a:solidFill></a:ln></c:spPr></c:dPt></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#
+            ));
+            let points = chart.plot_groups[0].series[0].points.clone().unwrap();
+            let line = points[0].line.clone().unwrap();
+            (line.color.unwrap(), line.width_emu)
+        };
+        let named = outline(r#"<a:srgbClr val="90C226"/>"#);
+        assert_eq!(named, ("#90C226".to_owned(), Some(28575.0)));
+        for unknown in [
+            r#"<a:schemeClr val="accent1"/>"#,
+            r#"<a:prstClr val="orange"/>"#,
+        ] {
+            let thin = ("#FFFFFF".to_owned(), Some(9525.0));
+            assert_eq!(outline(unknown), thin, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_hollow_slice_keeps_its_outline_in_a_theme_color() {
+        let chart = parse(
+            r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart><c:plotArea><c:pieChart><c:ser><c:dPt><c:idx val="0"/><c:spPr><a:noFill/><a:ln w="28575"><a:solidFill><a:schemeClr val="accent2"/></a:solidFill></a:ln></c:spPr></c:dPt></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#,
+        );
+        let point = &chart.plot_groups[0].series[0].points.as_ref().unwrap()[0];
+        let line = point.line.as_ref().unwrap();
+        assert_eq!((point.color.as_str(), line.none), ("#FEFFFF00", false));
+        assert_eq!(line.color.as_deref(), Some("#ED7D31"));
+        assert_eq!(line.width_emu, Some(28575.0));
+    }
+
+    #[test]
+    fn a_slice_reads_an_outline_that_names_only_its_color() {
+        let point: ChartPoint =
+            serde_json::from_str(r##"{"color":"#112233","line":{"color":"#FF0000"}}"##).unwrap();
+        let line = point.line.unwrap();
+        assert!(!line.none);
+        assert_eq!(line.color.as_deref(), Some("#FF0000"));
     }
 
     #[test]

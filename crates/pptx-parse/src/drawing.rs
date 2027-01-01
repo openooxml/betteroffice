@@ -88,13 +88,7 @@ pub(crate) fn common_slide_data_with_vml(
         .map(Box::new);
     let background_reference = background_element
         .and_then(|value| value.child("bgRef"))
-        .map(|reference| StyleReference {
-            index: reference
-                .attribute("idx")
-                .and_then(|value| value.parse().ok())
-                .unwrap_or_default(),
-            color: parse_color_container(reference),
-        });
+        .map(parse_style_reference);
     let mut shapes = if let Some(tree) = common.and_then(|value| value.child("spTree")) {
         parse_shape_children(tree, relationships, part, budget, elements, previews, true)?
     } else {
@@ -108,6 +102,148 @@ pub(crate) fn common_slide_data_with_vml(
         background_reference,
         shapes,
     })
+}
+
+fn click(properties: &XmlElement) -> Option<ShapeClick> {
+    let link = properties.child("hlinkClick")?;
+    let action = link.attribute("action").filter(|action| !action.is_empty());
+    if matches!(action, Some("ppaction://media" | "ppaction://noaction")) {
+        return None;
+    }
+    let relationship_id = link
+        .attribute("r:id")
+        .or_else(|| link.attribute_local("id"))
+        .filter(|id| !id.is_empty());
+    (action.is_some() || relationship_id.is_some()).then(|| ShapeClick {
+        relationship_id: relationship_id.map(str::to_owned),
+        action: action.map(str::to_owned),
+    })
+}
+
+/// Click targets of a part's shapes by shape id. Ids that occur twice are left out.
+pub(crate) fn shape_clicks(root: &XmlElement) -> BTreeMap<u32, ShapeClick> {
+    fn collect(
+        parent: &XmlElement,
+        seen: &mut HashSet<u32>,
+        targets: &mut BTreeMap<u32, ShapeClick>,
+    ) {
+        for shape in parent.child_elements() {
+            if shape.local_name() == "AlternateContent" {
+                if let Some(branch) = alternate_content_branch(shape) {
+                    collect(branch, seen, targets);
+                }
+                continue;
+            }
+            if !ShapeElements::WithConnectors.contains(shape.local_name()) {
+                continue;
+            }
+            if shape.local_name() == "grpSp" {
+                collect(shape, seen, targets);
+            }
+            let Some(properties) = shape.child_elements().find_map(|nv| nv.child("cNvPr")) else {
+                continue;
+            };
+            let Some(id) = properties.attribute("id").and_then(|id| id.parse().ok()) else {
+                continue;
+            };
+            if id == 0 || !seen.insert(id) {
+                targets.remove(&id);
+            } else if let Some(target) = click(properties) {
+                targets.insert(id, target);
+            }
+        }
+    }
+
+    let mut targets = BTreeMap::new();
+    if let Some(tree) = root.child("cSld").and_then(|common| common.child("spTree")) {
+        collect(tree, &mut HashSet::new(), &mut targets);
+    }
+    targets
+}
+
+/// Diagram ids can all be zero. Count visible nodes in layout order, including split labels.
+pub(crate) fn diagram_clicks(
+    root: &XmlElement,
+    drawing: &DiagramDrawing,
+    budget: &mut ParseBudget<'_>,
+) -> Option<BTreeMap<u32, ShapeClick>> {
+    fn walk(
+        parent: &XmlElement,
+        nodes: &mut std::slice::Iter<'_, ShapeNode>,
+        ordinal: &mut u32,
+        targets: &mut BTreeMap<u32, ShapeClick>,
+        budget: &mut ParseBudget<'_>,
+    ) -> Option<()> {
+        for child in parent.child_elements() {
+            if child.local_name() == "AlternateContent" {
+                if let Some(branch) = alternate_content_branch(child) {
+                    walk(branch, nodes, ordinal, targets, budget)?;
+                }
+                continue;
+            }
+            if !ShapeElements::WithConnectors.contains(child.local_name()) {
+                continue;
+            }
+            let node = nodes.next()?;
+            let (base, nv, transform) = match (node, child.local_name()) {
+                (ShapeNode::Shape(shape), "sp" | "cxnSp") => (
+                    &shape.base,
+                    child.child("nvSpPr").or_else(|| child.child("nvCxnSpPr")),
+                    child.child("spPr").and_then(|pr| pr.child("xfrm")),
+                ),
+                (ShapeNode::Picture(pic), "pic") => (
+                    &pic.base,
+                    child.child("nvPicPr"),
+                    child.child("spPr").and_then(|pr| pr.child("xfrm")),
+                ),
+                (ShapeNode::GraphicFrame(frame), "graphicFrame") => (
+                    &frame.base,
+                    child.child("nvGraphicFramePr"),
+                    child.child("xfrm"),
+                ),
+                (ShapeNode::Group(group), "grpSp") => (
+                    &group.base,
+                    child.child("nvGrpSpPr"),
+                    child.child("grpSpPr").and_then(|pr| pr.child("xfrm")),
+                ),
+                _ => return None,
+            };
+            if *base != parse_base(nv, transform) {
+                return None;
+            }
+            if !base.hidden {
+                if let Some(target) = nv.and_then(|nv| nv.child("cNvPr")).and_then(click) {
+                    targets.insert(*ordinal, target);
+                }
+                *ordinal += 1;
+            }
+            if let ShapeNode::Group(group) = node {
+                if !base.hidden {
+                    let mut children = group.children.iter();
+                    walk(child, &mut children, ordinal, targets, budget)?;
+                    if !children.as_slice().is_empty() {
+                        return None;
+                    }
+                }
+            } else if matches!(node, ShapeNode::Shape(_)) && child.child("txXfrm").is_some() {
+                let mut shape = parse_shape(child, &[], "", budget, false).ok()?;
+                if let Some(label) = take_diagram_label(child, &mut shape) {
+                    if !matches!(nodes.next()?, ShapeNode::Shape(node) if node.base == label.base) {
+                        return None;
+                    }
+                    *ordinal += u32::from(!base.hidden);
+                }
+            }
+        }
+        Some(())
+    }
+
+    let tree = root.descendants_named("spTree").first().copied()?;
+    let mut nodes = drawing.shapes.iter();
+    let mut targets = BTreeMap::new();
+    let mut ordinal = 0;
+    walk(tree, &mut nodes, &mut ordinal, &mut targets, budget)?;
+    nodes.as_slice().is_empty().then_some(targets)
 }
 
 pub(crate) fn custom_prompt_shape_ids(root: &XmlElement) -> Vec<u32> {
@@ -799,13 +935,17 @@ fn parse_shape_children(
         }
         let shape = match child.local_name() {
             "cxnSp" if elements == ShapeElements::WithoutConnectors => None,
-            "sp" | "cxnSp" => Some(ShapeNode::Shape(parse_shape(
-                child,
-                relationships,
-                part,
-                budget,
-                patterns,
-            )?)),
+            "sp" | "cxnSp" => {
+                let mut shape = parse_shape(child, relationships, part, budget, patterns)?;
+                // Only the drawing of a diagram is parsed without patterns.
+                let label = if patterns {
+                    None
+                } else {
+                    take_diagram_label(child, &mut shape)
+                };
+                shapes.push(ShapeNode::Shape(shape));
+                label.map(ShapeNode::Shape)
+            }
             "pic" => Some(ShapeNode::Picture(parse_picture(
                 child,
                 relationships,
@@ -835,6 +975,56 @@ fn parse_shape_children(
         }
     }
     Ok(shapes)
+}
+
+/// Moves the text of a `dsp:sp` into an unpainted shape at its `dsp:txXfrm`,
+/// whose rotation adds to the shape's own. A vertical flip turns text by 180°.
+fn take_diagram_label(element: &XmlElement, shape: &mut Shape) -> Option<Shape> {
+    let mut transform = parse_transform(Some(element.child("txXfrm")?));
+    if transform.width <= 0 || transform.height <= 0 {
+        return None;
+    }
+    // A label that draws nothing would still cover a link below it.
+    let has_text = |body: &mut TextBody| {
+        let mut runs = body.paragraphs.iter().flat_map(|para| &para.runs);
+        runs.any(|run| !run.text.trim().is_empty())
+    };
+    let text = shape.text.take_if(has_text)?;
+    let own = &shape.base.transform;
+    let flipped = if own.flip_v { 180.0 } else { 0.0 };
+    transform.rotation_deg = (transform.rotation_deg + own.rotation_deg + flipped) % 360.0;
+    Some(Shape {
+        base: ShapeBase {
+            id: shape.base.id,
+            name: shape.base.name.clone(),
+            title: None,
+            description: None,
+            decorative: false,
+            hidden: shape.base.hidden,
+            placeholder: None,
+            transform,
+        },
+        geometry: "rect".to_owned(),
+        has_preset_geometry: true,
+        paths: Vec::new(),
+        style: shape
+            .style
+            .as_ref()
+            .and_then(|style| style.font_color.clone())
+            .map(|color| {
+                Box::new(ShapeStyle {
+                    font_color: Some(color),
+                    ..ShapeStyle::default()
+                })
+            }),
+        adjust_values: BTreeMap::new(),
+        use_bg_fill: false,
+        fill: Some(ShapeFill::named("none")),
+        picture_fill: None,
+        outline: None,
+        effects: None,
+        text: Some(text),
+    })
 }
 
 fn parse_shape(
@@ -1043,7 +1233,10 @@ fn parse_graphic_frame(
         let relationship_ids = ids
             .attributes
             .iter()
-            .filter(|(key, _)| key.starts_with("r:"))
+            .filter(|(key, _)| {
+                let name = key.split_once(':').filter(|(prefix, _)| *prefix != "xmlns");
+                name.is_some_and(|(_, local)| matches!(local, "dm" | "lo" | "qs" | "cs"))
+            })
             .map(|(_, value)| value.clone())
             .collect();
         let data_id = ids
@@ -1584,6 +1777,18 @@ fn parse_background(element: &XmlElement) -> Option<ShapeFill> {
     })
 }
 
+/// Parses an `a:fillRef`, `a:lnRef`, `a:effectRef` or `p:bgRef`: the theme
+/// list index plus the colour that replaces the list entry's placeholder.
+pub(crate) fn parse_style_reference(element: &XmlElement) -> StyleReference {
+    StyleReference {
+        index: element
+            .attribute("idx")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_default(),
+        color: parse_color_container(element),
+    }
+}
+
 /// Parses theme references and explicit fill barriers.
 fn parse_shape_style(
     element: Option<&XmlElement>,
@@ -1593,13 +1798,7 @@ fn parse_shape_style(
     let reference = |name| {
         element
             .and_then(|element| element.child(name))
-            .map(|reference| StyleReference {
-                index: reference
-                    .attribute("idx")
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or_default(),
-                color: parse_color_container(reference),
-            })
+            .map(parse_style_reference)
     };
     let unsupported = |element: Option<&XmlElement>, allowed: &[&str]| {
         element.is_some_and(|element| {
@@ -2101,10 +2300,22 @@ fn parse_text_paragraph(
 }
 
 pub fn text_paragraph_properties(xml: &str) -> Result<ParagraphProperties, PptxError> {
+    Ok(paragraph_without_runs(xml)?.properties)
+}
+
+/// Reads a stored `a:p` without its runs.
+#[doc(hidden)]
+pub fn paragraph_without_runs(xml: &str) -> Result<TextParagraph, PptxError> {
     let limits = crate::xml::ParseLimits::default();
     let mut budget = ParseBudget::new(&limits);
     let paragraph = crate::xml::parse_xml(xml.as_bytes(), "paragraph", &mut budget)?;
-    Ok(parse_paragraph_properties(paragraph.child("pPr")))
+    Ok(TextParagraph {
+        properties: parse_paragraph_properties(paragraph.child("pPr")),
+        runs: Vec::new(),
+        end_properties: paragraph
+            .child("endParaRPr")
+            .map(|value| parse_run_properties(Some(value))),
+    })
 }
 
 pub(crate) fn parse_paragraph_properties(element: Option<&XmlElement>) -> ParagraphProperties {

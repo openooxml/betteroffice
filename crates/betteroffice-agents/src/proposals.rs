@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::handles::names;
 use crate::{DocumentToolError as Error, Result};
 
 pub(crate) const MAX_PROPOSALS: usize = 64;
@@ -20,7 +21,11 @@ pub struct Proposal<C> {
     pub author: String,
     pub note: String,
     pub status: ProposalStatus,
+    /// Of the document it was made for.
+    pub version: String,
     pub changes: Vec<C>,
+    /// Whether a target changed since, so that it cannot be accepted.
+    pub stale: bool,
     pub stale_refs: Vec<String>,
 }
 
@@ -32,15 +37,20 @@ pub struct ProposalSummary {
     pub note: String,
     pub status: ProposalStatus,
     pub changes: usize,
+    pub stale: bool,
     pub stale_refs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcceptResult {
+pub struct AcceptResult<R> {
     pub id: String,
     pub status: ProposalStatus,
     pub changes: usize,
+    pub receipt: R,
+    /// What to know about the comments of `accept_attributed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +58,15 @@ pub struct AcceptResult {
 pub struct RejectResult {
     pub id: String,
     pub status: ProposalStatus,
+}
+
+/// Other text in the place of a match that `grep` gave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatchEdit {
+    #[serde(rename = "match")]
+    pub found: String,
+    pub new_text: String,
 }
 
 impl<C> Proposal<C> {
@@ -63,6 +82,7 @@ impl<C> Proposal<C> {
             note: short.collect(),
             status: self.status,
             changes: self.changes.len(),
+            stale: self.stale,
             stale_refs: self.stale_refs.clone(),
         }
     }
@@ -124,6 +144,7 @@ pub(crate) fn validate(author: &str, note: Option<&str>, count: usize) -> Result
 
 #[derive(Clone)]
 pub(crate) struct Store<C, D = String> {
+    name: String,
     next_id: u64,
     pub held: Vec<Held<C, D>>,
 }
@@ -137,6 +158,7 @@ pub(crate) struct Held<C, D> {
 impl<C, D> Default for Store<C, D> {
     fn default() -> Self {
         Self {
+            name: names("proposal"),
             next_id: 0,
             held: Vec::new(),
         }
@@ -186,6 +208,7 @@ impl<C, D> Store<C, D> {
         evict: Option<usize>,
         author: String,
         note: Option<String>,
+        version: String,
         changes: Vec<C>,
         data: D,
     ) -> Proposal<C>
@@ -197,11 +220,13 @@ impl<C, D> Store<C, D> {
         }
         self.next_id += 1;
         let value = Proposal {
-            id: format!("proposal{}", self.next_id),
+            id: format!("{}{}", self.name, self.next_id),
             author,
             note: note.unwrap_or_default(),
             status: ProposalStatus::Pending,
+            version,
             changes,
+            stale: false,
             stale_refs: Vec::new(),
         };
         self.held.push(Held {
@@ -252,12 +277,12 @@ impl<C, D> Store<C, D> {
 
     /// Closes the held proposal with `value`, its changes as they are now. An `outcome` nobody has
     /// seen is refused once and kept for the next review.
-    pub fn accept<O: PartialEq>(
+    pub fn accept<O: PartialEq, R>(
         &mut self,
         mut value: Proposal<C>,
         outcome: impl Fn(&C) -> O,
-        apply: impl FnOnce(&D) -> Result<()>,
-    ) -> Result<AcceptResult> {
+        apply: impl FnOnce(&D) -> Result<R>,
+    ) -> Result<AcceptResult<R>> {
         let index = self.index(&value.id)?;
         let held = &mut self.held[index];
         let seen = held.value.changes.iter().map(&outcome);
@@ -268,13 +293,15 @@ impl<C, D> Store<C, D> {
                 "The proposal would now change something else. Review it again.",
             ));
         }
-        apply(&held.data)?;
+        let receipt = apply(&held.data)?;
         value.status = ProposalStatus::Accepted;
         held.value = value;
         Ok(AcceptResult {
             id: held.value.id.clone(),
             status: held.value.status,
             changes: held.value.changes.len(),
+            receipt,
+            hint: None,
         })
     }
 }

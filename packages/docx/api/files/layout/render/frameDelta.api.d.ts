@@ -122,6 +122,8 @@ export declare function retainedFramePageById(frame: RetainedFrame, pageId: bigi
  * browser state. Page payloads are typed values, not embedded JSON strings.
  */
 export declare function decodeFrameDelta(input: Uint8Array | ArrayBuffer): DecodedFrameDelta;
+/** @internal The epoch of an encoded frame, read without decoding its pages. */
+export declare function frameDeltaEpoch(frame: Uint8Array): number;
 /** @internal Decode in resumable slices without publishing partial state. */
 export declare function decodeFrameDeltaSteps(input: Uint8Array | ArrayBuffer): Generator<void, DecodedFrameDelta>;
 /** Apply one already-validated frame atomically, rejecting stale generations. */

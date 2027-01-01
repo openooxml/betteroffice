@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { ComponentType, ReactNode } from 'react';
+import type { ComponentType, KeyboardEvent, ReactNode } from 'react';
 import { toast } from 'sonner';
 import type { DocxClipboardSlice } from '@betteroffice/docx/yrs';
 import type { TFunction, TranslationKey } from '@betteroffice/docx-i18n';
@@ -17,6 +17,7 @@ import {
   type DocxPendingCommand,
 } from '../../commands/createDocxCommandStore';
 import { isPluginCommandId } from '../../commands/descriptors';
+import { sortAtCursor, sortRefusal } from '../../commands/tableSort';
 import { storeAriaShortcut, storeShortcutLabel } from '../../commands/shortcuts';
 import {
   useDocxChrome,
@@ -35,6 +36,7 @@ import type {
   DocxTableAction,
 } from '../../commands/types';
 import { useTranslation } from '../../i18n';
+import { tellRefusedReview } from '../reviewNotice';
 import { EditingModeDropdown } from '../DocxEditor/EditingModeDropdown';
 import { parseClipboardHtml } from '../DocxEditor/internals/clipboardHtml';
 import { clipboardFragmentPlainText } from '../DocxEditor/pasteOptions/pasteText';
@@ -184,6 +186,24 @@ function run<K extends DocxCommandId>(
   });
 }
 
+/** A second press this soon after the first is the rest of a double click. */
+const SAME_PRESS_MS = 300;
+
+const decidesReview = (id: string) => id === 'reviewAccept' || id === 'reviewReject';
+
+/**
+ * Tells the person whose press on a review command decided nothing. After Accept or Reject the
+ * editor goes on to the next change, unless `args` name the change to decide.
+ */
+function afterReviewPress(store: DocxCommandStore, t: TFunction, id: string, args: unknown, pressed: Promise<unknown>): void {
+  if (!decidesReview(id) && id !== 'reviewNext' && id !== 'reviewPrevious') return;
+  void pressed.then((answer) => {
+    const result = answer as DocxCommandResult;
+    tellRefusedReview(result, t);
+    if (decidesReview(id) && args == null && result.ok && result.status === 'executed') docxCommandController(store)?.goOnReview();
+  });
+}
+
 /** Binds a command whose arguments a prompt chooses to the document and selection it opened for. */
 function prepare<K extends DocxCommandId>(store: DocxCommandStore, id: K): DocxPendingCommand<K> {
   return (
@@ -212,7 +232,7 @@ function commandItem<K extends DocxCommandId>(
     checked: state.active,
     disabled: !state.enabled,
     description: reasonOf(state),
-    onSelect: () => run(store, id, (args ?? null) as DocxCommandArgs[K]),
+    onSelect: () => afterReviewPress(store, t, id, args, store.execute(id, (args ?? null) as DocxCommandArgs[K])),
   };
 }
 
@@ -471,6 +491,15 @@ const BORDER_ACTIONS: readonly { action: DocxTableAction; labelKey: TranslationK
   { action: 'borderNone', labelKey: 'table.borders.none' },
 ];
 
+const DIAGONAL_BORDERS: readonly {
+  action: DocxTableAction;
+  line: 'down' | 'up';
+  labelKey: TranslationKey;
+}[] = [
+  { action: 'borderDiagonalDown', line: 'down', labelKey: 'table.borders.diagonalDown' },
+  { action: 'borderDiagonalUp', line: 'up', labelKey: 'table.borders.diagonalUp' },
+];
+
 const BORDER_WIDTHS: readonly { size: number; label: string }[] = [
   { size: 4, label: '0.5 pt' },
   { size: 8, label: '1 pt' },
@@ -488,6 +517,8 @@ const TABLE_ACTIONS: readonly ({ action: DocxTableAction; labelKey: TranslationK
   { action: 'mergeCells', labelKey: 'table.mergeCells' },
   { action: 'splitCell', labelKey: 'table.splitCell' },
   null,
+  { action: 'selectRow', labelKey: 'table.selectRow' },
+  { action: 'selectColumn', labelKey: 'table.selectColumn' },
   { action: 'selectTable', labelKey: 'table.selectTable' },
   null,
   { action: 'deleteRow', labelKey: 'table.deleteRow' },
@@ -509,11 +540,19 @@ const TABLE_ALIGNMENTS: readonly { align: 'left' | 'center' | 'right'; labelKey:
 
 const TABLE_OPTIONS: readonly { action: DocxTableAction; labelKey: TranslationKey }[] = [
   { action: { type: 'toggleHeaderRow' }, labelKey: 'tableAdvanced.toggleHeaderRow' },
+  { action: { type: 'distributeRows' }, labelKey: 'tableAdvanced.distributeRows' },
   { action: { type: 'distributeColumns' }, labelKey: 'tableAdvanced.distributeColumns' },
   { action: { type: 'autoFitContents' }, labelKey: 'tableAdvanced.autoFit' },
   { action: { type: 'toggleNoWrap' }, labelKey: 'tableAdvanced.toggleNoWrap' },
   { action: { type: 'openTableProperties' }, labelKey: 'tableAdvanced.tableProperties' },
 ];
+
+/** Runs a table action; a sort that the table cannot take says why. */
+async function runTableAction(store: DocxCommandStore, t: TFunction, action: DocxTableAction) {
+  const result = await store.execute('tableAction', action);
+  if (!result.ok && typeof action === 'object' && action.type === 'sortTable') toast(sortRefusal(result.failure, t));
+  return result;
+}
 
 function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTools): OverflowMenuEntry {
   const state = store.getState('tableAction');
@@ -521,16 +560,16 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
   const description = reasonOf(state as DocxCommandState);
   const key = (action: DocxTableAction) =>
     `tableAction-${typeof action === 'string' ? action : JSON.stringify(action)}`;
-  const item = (action: DocxTableAction, label: string, checked?: boolean): OverflowMenuEntry => {
+  const item = (action: DocxTableAction, label: string, checked?: boolean, radio = true): OverflowMenuEntry => {
     const itemState = store.getState('tableAction', action);
     return {
       kind: 'item',
       id: key(action),
       label,
-      ...(checked === undefined ? {} : { radio: true, checked }),
+      ...(checked === undefined ? {} : { radio, checked }),
       disabled: !itemState.enabled,
       description: reasonOf(itemState as DocxCommandState),
-      onSelect: () => run(store, 'tableAction', action),
+      onSelect: () => void runTableAction(store, t, action),
     };
   };
   const submenu = (id: string, label: string, entries: OverflowMenuEntry[]): OverflowMenuEntry => ({
@@ -542,6 +581,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
     entries,
   });
   const value = state.value ?? null;
+  const diagonals = value?.cellDiagonals;
   const gridlines = store.getState('tableGridlines');
   return {
     kind: 'submenu',
@@ -559,7 +599,14 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
       submenu(
         'borders',
         t('table.borders.tooltip'),
-        BORDER_ACTIONS.map((entry) => item(entry.action, t(entry.labelKey)))
+        [
+          ...BORDER_ACTIONS.map((entry) => item(entry.action, t(entry.labelKey))),
+          ...(diagonals
+            ? DIAGONAL_BORDERS.map((entry) =>
+                item(entry.action, t(entry.labelKey), diagonals[entry.line], false)
+              )
+            : []),
+        ]
       ),
       ...(gridlines.enabled || gridlines.disabledReason.code !== 'unsupported-command'
         ? [commandItem(store, t, 'tableGridlines')]
@@ -601,7 +648,7 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
         'verticalAlignment',
         t('tableAdvanced.verticalAlignment'),
         VERTICAL_ALIGNMENTS.map((entry) =>
-          item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey))
+          item({ type: 'cellVerticalAlign', align: entry.align }, t(entry.labelKey), value?.cellVerticalAlign === entry.align)
         )
       ),
       submenu(
@@ -615,8 +662,16 @@ function tableSubmenu(store: DocxCommandStore, t: TFunction, tools: OverflowTool
           )
         )
       ),
+      { kind: 'separator', id: 'tableAction-separator-sort' },
+      item(sortAtCursor(value, 'ascending'), t('table.sort.ascending')),
+      item(sortAtCursor(value, 'descending'), t('table.sort.descending')),
+      item({ type: 'openTableSort' }, t('table.sort.more')),
       { kind: 'separator', id: 'tableAction-separator-options' },
-      ...TABLE_OPTIONS.map((entry) => item(entry.action, t(entry.labelKey))),
+      ...TABLE_OPTIONS.map((entry) =>
+        typeof entry.action === 'object' && entry.action.type === 'toggleNoWrap'
+          ? item(entry.action, t(entry.labelKey), value?.cellNoWrap === true, false)
+          : item(entry.action, t(entry.labelKey))
+      ),
     ],
   };
 }
@@ -734,10 +789,19 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
 ) {
   const { id, children, label, className } = props;
   const store = useDocxCommands();
+  const { t } = useTranslation();
   const args = (props as { args?: unknown }).args;
   const command = useDocxCommand(id as DocxCommandId, args as never);
   const prepareSave = useEditorChrome()?.prepareSave;
+  const decidedAt = useRef(-SAME_PRESS_MS);
   if (isPluginCommandId(id) && command.descriptor === null) return null;
+  const press = (event?: { detail?: number }) => {
+    // `detail` counts the clicks at one place: a key, or a click after one elsewhere, starts anew.
+    const again = (event?.detail ?? 0) > 1 && performance.now() - decidedAt.current < SAME_PRESS_MS;
+    if (decidesReview(id) && args == null && again) return;
+    decidedAt.current = performance.now();
+    afterReviewPress(store, t, id, args, command.execute());
+  };
   const icon = isPluginCommandId(id) ? undefined : iconFor(id, args);
   const name = label ?? command.label;
   const button = (
@@ -750,13 +814,18 @@ export function ToolbarCommandButton<K extends DocxCommandId | DocxPluginCommand
       shortcut={command.shortcut ?? undefined}
       ariaShortcut={command.ariaShortcut ?? undefined}
       className={cn(!icon && !children && 'w-auto px-2 text-sm', className)}
-      onClick={() => void command.execute()}
+      onClick={press}
       onPointerEnter={id === 'save' ? prepareSave : undefined}
       onFocus={id === 'save' ? prepareSave : undefined}
     >
       {children ?? (icon ? <MaterialSymbol name={icon} size={ICON_SIZE} /> : name)}
     </ToolbarButton>
   );
+  if (decidesReview(id)) {
+    // A key held down is one press.
+    const once = (event: KeyboardEvent) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
+    return <span onKeyDown={once} className="inline-flex flex-shrink-0">{button}</span>;
+  }
   return isPluginCommandId(id) ? (
     <span data-plugin-activation={docxCommandController(store)?.pluginActivation(id)} style={{ display: 'contents' }}>
       {button}
@@ -852,7 +921,7 @@ export function ToolbarCommandSelect<K extends DocxSelectCommandId>({
           onChange={(family) => choose('fontFamily', { family })}
           disabled={disabled}
           description={description}
-          width={60}
+          width={120}
           placeholder="Arial"
         />
       );
@@ -1178,9 +1247,7 @@ function CommandTableControls() {
   const value = state.value;
   const disabled = !state.enabled;
   const onAction = (action: DocxTableAction) =>
-    void store
-      .execute('tableAction', action)
-      .then((result) => restoreFocusAfterPointer(store, result));
+    void runTableAction(store, t, action).then((result) => restoreFocusAfterPointer(store, result));
   return (
     <span
       ref={wrapperRef}
@@ -1191,6 +1258,7 @@ function CommandTableControls() {
       <TableBorderPicker
         onAction={onAction}
         disabled={disabled}
+        diagonals={value?.cellDiagonals}
         gridlines={
           gridlines.enabled
             ? {
@@ -1221,7 +1289,10 @@ function CommandTableControls() {
         disabled={disabled}
         tableContext={{
           isInTable: state.enabled,
+          sort: value,
           table: value?.justification ? { attrs: { justification: value.justification } } : undefined,
+          cellNoWrap: value?.cellNoWrap,
+          cellVerticalAlign: value?.cellVerticalAlign,
         }}
         actionState={(action) => {
           const itemState = store.getState('tableAction', action);

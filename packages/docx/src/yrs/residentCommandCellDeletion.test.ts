@@ -165,7 +165,8 @@ test('multi_cell_delete_keeps_horizontal_and_vertical_spans', async () => {
   caretInText(arm, 'EE', 1);
   selectRect(arm, [0, 0], [1, 1]);
   expect(execute(arm, command(arm, 'deleteBackward', {})).status).toBe('applied');
-  expect(cellTexts(arm)).toEqual(['', 'CC', '', '', 'FF', 'GG', 'HH']);
+  // VM reaches into the third row, so the selection takes in GG beside it.
+  expect(cellTexts(arm)).toEqual(['', 'CC', '', '', 'FF', '', 'HH']);
   const after = anchors(arm);
   expect(after.find(({ row, column }) => row === 0 && column === 0)).toMatchObject({ colspan: 2 });
   expect(after.find(({ row, column }) => row === 1 && column === 0)).toMatchObject({ rowspan: 2 });
@@ -255,15 +256,15 @@ test('a_nested_table_without_a_lock_is_deleted_leaving_one_empty_paragraph', asy
   expect(result.selection?.focus).toMatchObject({ story: hostStory, offset: 0 });
 }, TIMEOUT);
 
-test('deleting_a_table_inside_a_content_locked_block_control_is_a_noop', async () => {
+test('deleting_a_table_inside_a_content_locked_block_control_is_refused', async () => {
   for (const lock of ['sdtContentLocked', 'contentLocked']) {
     const { arm, stories } = await inControlledTable(lock);
-    expect(execute(arm, command(arm, 'deleteBackward', {}))).toMatchObject({ status: 'noop' });
+    expect(execute(arm, command(arm, 'deleteBackward', {}))).toMatchObject({ status: 'refused', reason: 'locked-target' });
     expect(stories.map((story) => arm.engine.paragraphs(story).map((entry) => entry.text).join('')))
       .toEqual(['A', 'B', 'C', 'D']);
     expect(arm.engine.canUndo()).toBe(false);
     expect(arm.version).toBe(0);
-    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 0, column: 0 } });
+    expect(arm.engine.cellSelection()).toMatchObject({ anchor: { row: 0, column: 0 }, head: { row: 1, column: 1 } });
   }
 }, TIMEOUT);
 

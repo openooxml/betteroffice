@@ -1873,6 +1873,16 @@ fn workbook_with_chartsheet() -> Workbook {
 }
 
 #[test]
+fn the_cells_of_a_chartsheet_read_as_empty() {
+    let workbook = workbook_with_chartsheet();
+    let range = CellRange::new(r("A1"), r("A1"));
+    let cells = workbook.range_cells(SheetId(1), range).unwrap();
+    assert_eq!(cells[0][0].input, "");
+    assert!(workbook.range_cells(SheetId(9), range).is_err());
+    assert!(workbook.selection_formatting(SheetId(1), range).is_err());
+}
+
+#[test]
 fn mixed_sheet_batch_refuses_moved_chartsheet_cell_edit() {
     let mut workbook = workbook_with_chartsheet();
     let before = workbook.model.clone();

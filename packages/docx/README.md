@@ -9,6 +9,8 @@ Rust/WebAssembly. Use it for document processing or a custom editor adapter.
 bun add @betteroffice/docx
 ```
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 No peer dependencies. `@betteroffice/fonts` is installed with it as a dependency; the CJK and international font packs are optional.
 
 ## Usage
@@ -147,8 +149,9 @@ for session discovery, version-checked fills, and supported control types.
 
 ## Compare documents
 
-`compareDocx` compares two DOCX files and returns tracked changes to body text and supported
-run formatting, or diagnostics if comparison is refused.
+`compareDocx` tracks whole body paragraphs, text edits and supported run formatting
+changes between two DOCX files. Moves appear as deletions and insertions.
+The redline lists the fonts of both files.
 See [DOCX comparison](https://docs.betteroffice.dev/docs/javascript#compare-docx-files-into-tracked-changes)
 for supported inputs, attribution, and refusal behavior.
 

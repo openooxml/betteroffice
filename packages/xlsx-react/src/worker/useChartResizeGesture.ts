@@ -18,6 +18,8 @@ interface Drag {
 export interface ChartResizeGestureOptions {
   /** CSS pixels per content pixel at the moment the pointer moves. */
   zoom: () => number;
+  /** What a drag of the pointer moves the handle by, in content pixels. */
+  constrain?: (handle: ChartResizeHandle, dx: number, dy: number, free: boolean) => readonly [number, number];
   /** Draw the live frame; `null` clears it. */
   preview: (preview: ChartDragPreview | null) => void;
   /** Called exactly once, on a primary-button release that moved the pointer. */
@@ -58,8 +60,9 @@ export function useChartResizeGesture(options: ChartResizeGestureOptions) {
       const current = drag.current;
       if (!current || event.pointerId !== current.pointerId) return;
       const zoom = optionsRef.current.zoom() || 1;
-      current.dx = (event.clientX - current.startX) / zoom;
-      current.dy = (event.clientY - current.startY) / zoom;
+      const dx = (event.clientX - current.startX) / zoom;
+      const dy = (event.clientY - current.startY) / zoom;
+      [current.dx, current.dy] = optionsRef.current.constrain?.(current.handle, dx, dy, event.shiftKey) ?? [dx, dy];
       optionsRef.current.preview({ kind: 'resize', handle: current.handle, dx: current.dx, dy: current.dy });
       event.preventDefault();
     };
@@ -129,7 +132,8 @@ export function useChartResizeGesture(options: ChartResizeGestureOptions) {
   const nudge = useCallback((handle: ChartResizeHandle, dx: number, dy: number) => {
     if (dx === 0 && dy === 0) return;
     optionsRef.current.preview(null);
-    optionsRef.current.commit(handle, chartResizeEdges(handle, dx, dy));
+    const [x, y] = optionsRef.current.constrain?.(handle, dx, dy, false) ?? [dx, dy];
+    optionsRef.current.commit(handle, chartResizeEdges(handle, x, y));
   }, []);
 
   const active = useCallback(() => drag.current !== null, []);

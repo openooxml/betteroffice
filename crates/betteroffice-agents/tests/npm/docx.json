@@ -1,0 +1,849 @@
+{
+  "file": "crates/betteroffice-agents/tests/npm/demo.docx",
+  "calls": [
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "engine",
+          "limit": 4
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "…1",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 2,
+            "match": "…2",
+            "start": 54,
+            "end": 60,
+            "text": "engine",
+            "context": "A faithful, open .docx editor — running a native Rust engine in your browser",
+            "contextStart": 0
+          },
+          {
+            "ref": "…3",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 4,
+            "match": "…4",
+            "start": 82,
+            "end": 88,
+            "text": "engine",
+            "context": "e page you are reading is not HTML pretending to be a document. A native layout engine measured every line and painted this page onto a canvas — the same way a deskto",
+            "contextStart": 2
+          },
+          {
+            "ref": "…3",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 4,
+            "match": "…5",
+            "start": 261,
+            "end": 267,
+            "text": "engine",
+            "context": "sor would. Try selecting text, changing a heading, or editing a table cell: the engine reflows the page live.",
+            "contextStart": 181
+          },
+          {
+            "ref": "…6",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 5,
+            "match": "…7",
+            "start": 9,
+            "end": 15,
+            "text": "engine",
+            "context": "A native engine, compiled to WebAssembly",
+            "contextStart": 0
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…8"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "engine",
+          "limit": 4,
+          "cursor": {
+            "$": "/0/nextCursor"
+          }
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "…9",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 6,
+            "match": "…10",
+            "start": 113,
+            "end": 119,
+            "text": "engine",
+            "context": "eline in Rust: the parser reads the OOXML into a typed document model, the text engine shapes every run with real font bytes, the paginator breaks lines into pages, a",
+            "contextStart": 33
+          },
+          {
+            "ref": "…11",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 10,
+            "match": "…12",
+            "start": 4,
+            "end": 10,
+            "text": "engine",
+            "context": "The engine owns the document end to end:",
+            "contextStart": 0
+          },
+          {
+            "ref": "…13",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 16,
+            "match": "…14",
+            "start": 33,
+            "end": 39,
+            "text": "engine",
+            "context": "Your input lands in the resident engine as a single WebAssembly call.",
+            "contextStart": 0
+          },
+          {
+            "ref": "…15",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 17,
+            "match": "…16",
+            "start": 4,
+            "end": 10,
+            "text": "engine",
+            "context": "The engine edits the document and re-measures only the dirty paragraphs.",
+            "contextStart": 0
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…8"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Rust",
+          "caseSensitive": true,
+          "story": "body",
+          "limit": 3
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "…1",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 2,
+            "match": "…17",
+            "start": 49,
+            "end": 53,
+            "text": "Rust",
+            "context": "A faithful, open .docx editor — running a native Rust engine in your browser",
+            "contextStart": 0
+          },
+          {
+            "ref": "…18",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 3,
+            "match": "…19",
+            "start": 146,
+            "end": 150,
+            "text": "Rust",
+            "context": "nusual architecture: parsing, editing, text shaping, and page layout all run in Rust, compiled to WebAssembly. Your file never leaves your device — there is no uplo",
+            "contextStart": 66
+          },
+          {
+            "ref": "…9",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 6,
+            "match": "…20",
+            "start": 42,
+            "end": 46,
+            "text": "Rust",
+            "context": "Opening a file runs the whole pipeline in Rust: the parser reads the OOXML into a typed document model, the text engine shapes",
+            "contextStart": 0
+          }
+        ],
+        "nextCursor": "…",
+        "version": "…8"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "no such words"
+        }
+      ],
+      "answer": {
+        "matches": [],
+        "nextCursor": null,
+        "version": "…8"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Rust",
+          "story": "nowhere"
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_STORY",
+        "details": {
+          "story": "nowhere"
+        }
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": ""
+        }
+      ],
+      "answer": {
+        "refused": "INVALID_ARGUMENT"
+      }
+    },
+    {
+      "method": "grep",
+      "with": [
+        {
+          "query": "Canvas + worker"
+        }
+      ],
+      "answer": {
+        "matches": [
+          {
+            "ref": "…21",
+            "revision": 1,
+            "story": "body:t0:r4c2",
+            "paragraph": 1,
+            "match": "…22",
+            "start": 0,
+            "end": 15,
+            "text": "Canvas + worker",
+            "context": "Canvas + worker",
+            "contextStart": 0
+          }
+        ],
+        "nextCursor": null,
+        "version": "…8"
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/0/matches/0/ref"
+        },
+        {}
+      ],
+      "answer": {
+        "ref": "…1",
+        "revision": 1,
+        "story": "body",
+        "paragraph": 2,
+        "text": "A faithful, open .docx editor — running a native Rust engine in your browser",
+        "start": 0,
+        "end": 76,
+        "length": 76,
+        "nextStart": null,
+        "style": "Subtitle",
+        "runs": [
+          {
+            "start": 0,
+            "end": 76,
+            "formatting": {
+              "fontFamily": {
+                "ascii": "Calibri Light",
+                "cs": "Calibri Light",
+                "eastAsia": "Calibri",
+                "hAnsi": "Calibri Light"
+              },
+              "italic": true,
+              "textColor": {
+                "rgb": "595959"
+              },
+              "fontSizePt": 15,
+              "complexScriptFontSizePt": 15
+            },
+            "protected": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/0/matches/1/ref"
+        },
+        {
+          "start": 4,
+          "length": 12
+        }
+      ],
+      "answer": {
+        "ref": "…3",
+        "revision": 1,
+        "story": "body",
+        "paragraph": 4,
+        "text": "page you are",
+        "start": 4,
+        "end": 16,
+        "length": 290,
+        "nextStart": 16,
+        "style": "Normal",
+        "runs": [
+          {
+            "start": 4,
+            "end": 16,
+            "formatting": {
+              "fontFamily": {
+                "ascii": "Calibri",
+                "cs": "Calibri",
+                "eastAsia": "Calibri",
+                "hAnsi": "Calibri"
+              },
+              "fontSizePt": 11,
+              "complexScriptFontSizePt": 11
+            },
+            "protected": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/6/matches/0/ref"
+        }
+      ],
+      "answer": {
+        "ref": "…21",
+        "revision": 1,
+        "story": "body:t0:r4c2",
+        "paragraph": 1,
+        "text": "Canvas + worker",
+        "start": 0,
+        "end": 15,
+        "length": 15,
+        "nextStart": null,
+        "style": null,
+        "runs": [
+          {
+            "start": 0,
+            "end": 15,
+            "formatting": {
+              "fontFamily": {
+                "ascii": "Calibri",
+                "cs": "Calibri",
+                "eastAsia": "Calibri",
+                "hAnsi": "Calibri"
+              },
+              "textColor": {
+                "rgb": "2E7D32"
+              },
+              "fontSizePt": 11,
+              "complexScriptFontSizePt": 11
+            },
+            "protected": false
+          }
+        ],
+        "table": {
+          "story": "body",
+          "index": 1,
+          "row": 5,
+          "column": 3,
+          "rows": 5,
+          "columns": 3
+        }
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/0/matches/0/ref"
+        },
+        {
+          "start": 100000
+        }
+      ],
+      "answer": {
+        "refused": "INVALID_ARGUMENT"
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_REF",
+        "details": {
+          "ref": "nowhere"
+        }
+      }
+    },
+    {
+      "method": "review",
+      "with": [
+        "nowhere"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_PROPOSAL",
+        "details": {
+          "id": "nowhere"
+        }
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "note": "Shorter",
+          "edits": [
+            {
+              "match": {
+                "$": "/0/matches/0/match"
+              },
+              "newText": "editor"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…23",
+        "author": "Ann Lee",
+        "note": "Shorter",
+        "status": "pending",
+        "changes": [
+          {
+            "ref": "…1",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 2,
+            "start": 54,
+            "oldText": "engine",
+            "newText": "editor"
+          }
+        ],
+        "staleRefs": []
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…23",
+          "author": "Ann Lee",
+          "note": "Shorter",
+          "status": "pending",
+          "changes": 1
+        }
+      ]
+    },
+    {
+      "method": "review",
+      "with": [
+        {
+          "$": "/13/id"
+        }
+      ],
+      "answer": {
+        "id": "…23",
+        "author": "Ann Lee",
+        "note": "Shorter",
+        "status": "pending",
+        "changes": [
+          {
+            "ref": "…1",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 2,
+            "start": 54,
+            "oldText": "engine",
+            "newText": "editor"
+          }
+        ],
+        "staleRefs": []
+      }
+    },
+    {
+      "method": "accept",
+      "with": [
+        {
+          "$": "/13/id"
+        }
+      ],
+      "answer": {
+        "id": "…23",
+        "status": "accepted",
+        "tracked": false,
+        "changes": 1
+      }
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": [
+        {
+          "id": "…23",
+          "author": "Ann Lee",
+          "note": "Shorter",
+          "status": "accepted",
+          "changes": 1
+        }
+      ]
+    },
+    {
+      "method": "reject",
+      "with": [
+        {
+          "$": "/13/id"
+        }
+      ],
+      "answer": {
+        "refused": "PROPOSAL_CLOSED"
+      }
+    },
+    {
+      "method": "discard",
+      "with": [
+        {
+          "$": "/13/id"
+        }
+      ],
+      "answer": null
+    },
+    {
+      "method": "listProposals",
+      "with": [],
+      "answer": []
+    },
+    {
+      "method": "read",
+      "with": [
+        {
+          "$": "/0/matches/0/ref"
+        },
+        {
+          "length": 1
+        }
+      ],
+      "answer": {
+        "ref": "…1",
+        "revision": 2,
+        "story": "body",
+        "paragraph": 2,
+        "text": "A",
+        "start": 0,
+        "end": 1,
+        "length": 76,
+        "nextStart": 1,
+        "style": "Subtitle",
+        "runs": [
+          {
+            "start": 0,
+            "end": 1,
+            "formatting": {
+              "fontFamily": {
+                "ascii": "Calibri Light",
+                "cs": "Calibri Light",
+                "eastAsia": "Calibri",
+                "hAnsi": "Calibri Light"
+              },
+              "italic": true,
+              "textColor": {
+                "rgb": "595959"
+              },
+              "fontSizePt": 15,
+              "complexScriptFontSizePt": 15
+            },
+            "protected": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/0/matches/0/match"
+              },
+              "newText": "motor"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "STALE_TARGET",
+        "details": {
+          "refs": [
+            "…1"
+          ]
+        }
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": "nowhere",
+              "newText": "motor"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "UNKNOWN_MATCH"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "ref": {
+                "$": "/6/matches/0/ref"
+              },
+              "revision": {
+                "$": "/6/matches/0/revision"
+              },
+              "oldText": "worker",
+              "newText": "helper"
+            },
+            {
+              "match": {
+                "$": "/0/matches/1/match"
+              },
+              "newText": "motor"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "id": "…24",
+        "author": "Ann Lee",
+        "note": "",
+        "status": "pending",
+        "changes": [
+          {
+            "ref": "…21",
+            "revision": 1,
+            "story": "body:t0:r4c2",
+            "paragraph": 1,
+            "start": 9,
+            "oldText": "worker",
+            "newText": "helper"
+          },
+          {
+            "ref": "…3",
+            "revision": 1,
+            "story": "body",
+            "paragraph": 4,
+            "start": 82,
+            "oldText": "engine",
+            "newText": "motor"
+          }
+        ],
+        "staleRefs": []
+      }
+    },
+    {
+      "method": "reject",
+      "with": [
+        {
+          "$": "/24/id"
+        }
+      ],
+      "answer": {
+        "id": "…24",
+        "status": "rejected"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "ref": {
+                "$": "/6/matches/0/ref"
+              },
+              "revision": {
+                "$": "/6/matches/0/revision"
+              },
+              "oldText": "nowhere",
+              "newText": "helper"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "TEXT_MISMATCH",
+        "details": {
+          "ref": "…21"
+        }
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "ref": {
+                "$": "/6/matches/0/ref"
+              },
+              "revision": {
+                "$": "/6/matches/0/revision"
+              },
+              "oldText": "a",
+              "newText": "helper"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "AMBIGUOUS_TEXT",
+        "details": {
+          "ref": "…21"
+        }
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/6/matches/0/match"
+              },
+              "newText": "Canvas + worker"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "NO_CHANGE"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/6/matches/0/match"
+              },
+              "newText": "a\nb"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "INVALID_ARGUMENT"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "match": {
+                "$": "/6/matches/0/match"
+              },
+              "newText": "a"
+            },
+            {
+              "match": {
+                "$": "/6/matches/0/match"
+              },
+              "newText": "b"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "OVERLAPPING_EDITS"
+      }
+    },
+    {
+      "method": "propose",
+      "with": [
+        {
+          "author": "Ann Lee",
+          "edits": [
+            {
+              "paragraph": {
+                "$": "/6/matches/0/ref"
+              },
+              "revision": {
+                "$": "/6/matches/0/revision"
+              },
+              "newText": "a"
+            }
+          ]
+        }
+      ],
+      "answer": {
+        "refused": "TEXT_MISMATCH",
+        "details": {
+          "ref": "…21"
+        }
+      }
+    },
+    {
+      "method": "read",
+      "with": [
+        "…7"
+      ],
+      "answer": {
+        "refused": "UNKNOWN_REF",
+        "details": {
+          "ref": "……7"
+        }
+      }
+    }
+  ]
+}

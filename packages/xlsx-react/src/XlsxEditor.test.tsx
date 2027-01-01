@@ -844,6 +844,49 @@ describe('XlsxEditor grid pointer handling', () => {
     });
   }
 
+  it('shows the failure when the engine is gone before a header menu edit', async () => {
+    const view = await mountWithHeaders();
+    const label = view.surface.closest('[data-testid="xlsx-grid"]')!
+      .querySelector('[data-testid="xlsx-row-headers"] [data-row="0"]')!;
+    fireEvent.contextMenu(label, { button: 2, clientX: 20, clientY: 5 });
+    const menu = await waitFor(() => view.view.getByTestId('xlsx-row-header-menu'));
+    const version = spyOn(view.workbook(), 'version').mockImplementation(() => {
+      throw new WebAssembly.RuntimeError('unreachable');
+    });
+    try {
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete rows' }));
+      await waitFor(() => expect(view.view.getByText("Couldn't open this workbook")).toBeTruthy(), MOUNTED);
+    } finally {
+      version.mockRestore();
+    }
+  });
+
+  it('declines a header menu edit that a table cannot follow', async () => {
+    const book = openWorkbook(plain.bytes.slice());
+    let bytes: Uint8Array;
+    try {
+      const catalog = book.readCells({ ranges: [] });
+      if (!catalog.ok) throw new Error(catalog.failure.message);
+      const target = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1' as const, a1: 'Z1:Z3' } };
+      expect(book.applyEdits({ expectVersion: book.version(), steps: [
+        { op: 'setCellInputs', target, inputs: [['Amt'], ['1'], ['2']] },
+        { op: 'addTable', target, name: 'Amounts' },
+      ] })).toMatchObject({ ok: true });
+      bytes = book.save();
+    } finally { book.dispose(); }
+    const view = await mountWithHeaders({ ...plain, bytes });
+    const before = view.workbook().save();
+    const label = view.surface.closest('[data-testid="xlsx-grid"]')!
+      .querySelector('[data-testid="xlsx-row-headers"] [data-row="0"]')!;
+    fireEvent.contextMenu(label, { button: 2, clientX: 20, clientY: 5 });
+    const menu = await waitFor(() => view.view.getByTestId('xlsx-row-header-menu'));
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Delete rows' }));
+    await waitFor(() => expect(view.view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe("This edit can't be applied: a table uses cells it would move. The workbook is unchanged."), MOUNTED);
+    expect(view.view.queryByText("Couldn't open this workbook")).toBeNull();
+    expect(view.workbook().save()).toEqual(before);
+  });
+
   it('freezes the columns left of the header the menu opened on', async () => {
     const view = await mountWithHeaders();
     const band = view.surface.closest('[data-testid="xlsx-grid"]')!
@@ -1078,6 +1121,12 @@ describe('XlsxEditor fill handle', () => {
     expect(fill).toHaveBeenCalledTimes(1);
     expect(view.error()).toBeNull();
     expect(workbook.save()).toEqual(before);
+
+    const notice = view.view.getByTestId('xlsx-input-refusal');
+    const save = spyOn(workbook, 'save');
+    await act(async () => { fireEvent.keyDown(view.view.getByTestId('xlsx-scroll'), { key: 's', ctrlKey: true }); });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(notice.isConnected).toBe(true);
   });
 
   it('does not render the handle by default', async () => {
@@ -1703,6 +1752,22 @@ describe('XlsxEditor chart objects', () => {
     await settle();
     expect(view.canUndo()).toBe(false);
     expect(view.outlineAt().x).toBe(Math.round(chart.rect.x));
+  });
+
+  it('keeps the workbook in view after a failed save and says that the changes are still there', async () => {
+    let fails = true;
+    const view = await mountEditor(charted, () => { if (fails) throw new Error('raw text'); });
+    const save = () => act(async () => { fireEvent.keyDown(view.surface, { key: 's', ctrlKey: true }); });
+
+    await save();
+    const shown = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent;
+    expect(shown('xlsx-input-refusal')).toBe('The workbook could not be saved. Your changes are still here.');
+    expect(shown('xlsx-error')).toBeUndefined();
+    expect(document.body.textContent).not.toContain('raw text');
+
+    fails = false;
+    await save();
+    expect(shown('xlsx-input-refusal')).toBeUndefined();
   });
 
   it('lands a pending burst before a save reads the workbook', async () => {
@@ -2422,7 +2487,7 @@ describe('XlsxEditor host integration', () => {
       [true, 'same sheet'], [true, 'Text format'],
     ] as const) {
       const action = cut ? 'unmarked cut keeps negative numbers as text'
-        : target === 'Text format' ? 'marked copy respects Text format' : 'marked copy preserves negative numbers';
+        : target === 'Text format' ? 'marked copy replaces Text format' : 'marked copy preserves value types';
       it(`${action} and undo restores the target (${target})`, async () => {
         const { api, workbook, surface } = await mountEditor(await clipboardBook());
         const clipboard = gatedClipboard();
@@ -2455,9 +2520,9 @@ describe('XlsxEditor host integration', () => {
             api().selectCells(sheet, { anchor: { row: 0, col }, focus: { row: last, col: col + columns.length - 1 } });
           });
           await act(async () => { fireEvent.keyDown(surface, { key: 'v', ctrlKey: true }); });
-          const expected = source.map((value, i) => {
+          const expected = !cut ? source : source.map((value, i) => {
             if (value.kind === 'empty') return value;
-            if (target === 'Text format' || value.kind === 'error' || (cut && value.kind === 'number' && value.value < 0)) {
+            if (target === 'Text format' || (value.kind === 'number' && value.value < 0)) {
               return text(inputs[i].replace(/^'/, ''));
             }
             return value;
@@ -2876,6 +2941,7 @@ describe('async XLSX structure commands', () => {
       await mounted.ready();
       return {
         view: within(view.container),
+        api: api!,
         commands: api!.commands,
         setReadOnly: (readOnly: boolean) => view.rerender(element(readOnly)),
         async execute<K extends XlsxCommandId>(id: K, args: XlsxCommandArgs[K]) {
@@ -3173,6 +3239,42 @@ describe('async XLSX structure commands', () => {
     expect(editor.view.queryByTestId('xlsx-sheet-rename')).toBeNull();
     await editor.active('Review');
     expect((await editor.snapshot()).names).toEqual(initial.names);
+  }, twoMountTimeout);
+
+  it.each(['undo', 'redo'] as const)('declines the %s of a row edit from before an unrecorded header rename on both routes', async (id) => {
+    const book = openWorkbook(await hostProposalWorkbook(sheets));
+    let file: Uint8Array;
+    try {
+      const catalog = book.readCells({ ranges: [] });
+      if (!catalog.ok) throw new Error(catalog.failure.message);
+      const target = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1' as const, a1: 'C1:C3' } };
+      expect(book.applyEdits({ expectVersion: book.version(), steps: [
+        { op: 'setCellInputs', target, inputs: [['Amt'], ['1'], ['2']] },
+        { op: 'addTable', target, name: 'Amounts' },
+      ] })).toMatchObject({ ok: true });
+      file = book.save();
+    } finally { book.dispose(); }
+    const inThread = await mountStructure(file);
+    const worker = await mountStructure(file, true);
+    for (const editor of [worker, inThread]) {
+      expect(await editor.execute('insertRows', { position: 'above' })).toMatchObject({ ok: true });
+      if (id === 'redo') expect(await editor.execute('undo', null)).toMatchObject({ ok: true });
+      const header = id === 'undo' ? 'C2' : 'C1';
+      const catalog = await editor.api.readCells({ ranges: [] });
+      if (!catalog.ok) throw new Error(catalog.failure.message);
+      const target = { sheetId: catalog.sheets[0].sheetId, range: { kind: 'a1' as const, a1: header } };
+      await act(async () => {
+        expect(await editor.api.applyEdits({ expectVersion: catalog.version, history: 'none',
+          steps: [{ op: 'setCellInputs', target, inputs: [['Quiet']] }] })).toMatchObject({ ok: true, applied: true });
+      });
+      const renamed = await editor.snapshot();
+      expect(renamed.cells).toContain(`Review!${header}=Quiet`);
+      expect(await editor.execute(id, null)).toMatchObject({ ok: false, failure: { code: 'edit-unsupported' } });
+      await waitFor(() => expect(editor.view.getByTestId('xlsx-input-refusal').textContent)
+        .toBe("This edit can't be applied here. The workbook is unchanged."), MOUNTED);
+      expect(editor.view.queryByText("Couldn't open this workbook")).toBeNull();
+      expect(await editor.snapshot()).toEqual(renamed);
+    }
   }, twoMountTimeout);
 
   it('shows the specific engine refusal after inline rename on both routes', async () => {
@@ -4052,6 +4154,27 @@ describe('XlsxEditor commands', () => {
     });
   }
 
+  it('exports a PNG with no font of its own to load when configureFonts turns font downloads off', async () => {
+    const { configureFonts, resetFontOptionsForTests } = await import('@betteroffice/fonts/options');
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = () => {};
+    configureFonts({ fontSource: 'backstop' });
+    try {
+      const editor = await mountCommands();
+      const handle = editor.api().handle;
+      const renderPng = handle.renderPng;
+      const fonts: unknown[] = [];
+      handle.renderPng = async (_target, options) => { fonts.push(options?.fonts); return Uint8Array.of(137, 80, 78, 71); };
+      try {
+        expect(await editor.execute('exportPng', null)).toEqual({ ok: true, status: 'executed' });
+      } finally { handle.renderPng = renderPng; }
+      expect(fonts).toEqual([[]]);
+    } finally {
+      resetFontOptionsForTests();
+      HTMLAnchorElement.prototype.click = click;
+    }
+  });
+
   it('captures a paint format, applies it to the next selection and resets on read-only or reopen', async () => {
     const editor = await mountCommands();
     await editor.execute('bold', null);
@@ -4424,7 +4547,7 @@ describe('XlsxEditor commands', () => {
 
   it('allows host proposal review in a read-only editor only when opted in', async () => {
     const editor = await mountCommands({ file: await hostProposalWorkbook(), readOnly: true, allowHostProposals: true });
-    expect(editor.view.getByTestId('xlsx-proposals-button')).toBeDefined();
+    expect(editor.view.getByTestId('xlsx-proposals-button').getAttribute('aria-label')).toBe('Agent proposals');
     const api = editor.api();
     let result!: Awaited<ReturnType<NonNullable<XlsxEditorApi['proposeChanges']>>>;
     await act(async () => {
@@ -4461,6 +4584,7 @@ describe('XlsxEditor commands', () => {
     };
     const first = await stage('12');
     expect(editor.api().commands.getState('proposalsPanel').value).toBe(1);
+    expect(editor.view.getByTestId('xlsx-proposals-button').getAttribute('aria-label')).toBe('Agent proposals: 1');
     expect(await editor.execute('proposalAccept', { proposalId: first })).toEqual({
       ok: true,
       status: 'executed',
@@ -5029,23 +5153,45 @@ describe('XlsxEditor host controls', () => {
     try { expect(reopened.cell(0, 0, 0).input).toBe('Host-owned save'); } finally { reopened.dispose(); }
   });
 
-  it('allows another save after the host callback rejects', async () => {
-    let api!: XlsxEditorApi;
-    const mounted = readySignal<XlsxEditorApi>();
+  it('closes the in-thread workbook when onReady throws', async () => {
+    const failure = new Error('Host ready failed');
+    const onError = mock((_error: Error) => {});
+    const view = render(<XlsxEditor experimentalWorkerOpen={false} file={plain.bytes.slice()}
+      onReady={() => { throw failure; }} onError={onError} />);
+    await waitFor(() => expect(onError).toHaveBeenCalledTimes(1), MOUNTED);
+    expect(onError.mock.calls[0]).toHaveLength(1);
+    expect(onError.mock.calls[0]![0]).toBe(failure);
+    expect(view.getByTestId('xlsx-error').getAttribute('data-failure')).toBe('open');
+  });
+
+  it.each([true, false])('allows another save after the host callback rejects (legacySyncApi: %p)', async (legacy) => {
+    const mounted = readySignal<XlsxEditorApi | XlsxAsyncEditorApi>();
     let requests = 0;
     const saved: Uint8Array[] = [];
-    render(<XlsxEditor legacySyncApi experimentalWorkerOpen={false} file={plain.bytes.slice()}
-      onReady={(ready) => { api = ready; mounted.onReady(ready); }}
-      onSave={(bytes) => saved.push(bytes)} onSaveRequest={async () => {
-        if (++requests === 1) throw new Error('Host save failed');
+    const failure = new Error('Host save failed');
+    const onError = mock((_error: Error, _info?: { recoverable: boolean }) => {});
+    const props = { file: plain.bytes.slice(), onReady: mounted.onReady, onError,
+      onSave: (bytes: Uint8Array) => saved.push(bytes), onSaveRequest: async () => {
+        if (++requests === 1) throw failure;
         return true;
-      }} />);
-    await mounted.ready();
+      } };
+    const view = render(legacy ? <XlsxEditor legacySyncApi experimentalWorkerOpen={false} {...props} />
+      : <XlsxEditor experimentalWorkerOpen={false} {...props} />);
+    const api = await mounted.ready();
     await act(async () => {
       const failed = await api.commands.execute('save', null);
       expect(failed).toMatchObject({ ok: false, failure: { code: 'command-failed' } });
+    });
+    expect(view.getByTestId('xlsx-input-refusal').textContent)
+      .toBe('The workbook could not be saved. Your changes are still here.');
+    expect(view.queryByTestId('xlsx-error')).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]).toHaveLength(legacy ? 1 : 2);
+    expect(onError.mock.calls[0]).toEqual(legacy ? [failure] : [failure, { recoverable: true }]);
+    await act(async () => {
       expect(await api.commands.execute('save', null)).toEqual({ ok: true, status: 'executed' });
     });
+    expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
     expect(saved).toHaveLength(1);
     expect(requests).toBe(2);
   });
@@ -7065,6 +7211,35 @@ describe('async editor host props', () => {
       }
     }, 20_000);
 
+    it(`adds, reads and removes a data validation through the ${route} host`, async () => {
+      const bytes = await layoutTestWorkbook();
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
+        createTestWorkbookSession(source instanceof Uint8Array ? source : new Uint8Array(source), undefined, options)) : null;
+      let api!: XlsxAsyncEditorApi;
+      const props = { file: bytes, showToolbar: false, defaultFonts: false, onReady: (ready: XlsxAsyncEditorApi) => { api = ready; } };
+      const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" />
+        : <XlsxEditor {...props} experimentalWorkerOpen={false} />);
+      try {
+        await waitFor(() => expect(api).toBeDefined(), MOUNTED);
+        const catalog = await api.readCells({ ranges: [] });
+        if (!catalog.ok) throw new Error(catalog.failure.message);
+        const { sheetId } = catalog.sheets[0];
+        const target = { sheetId, range: { kind: 'a1' as const, a1: 'K1:K4' } };
+        const rule = { type: 'list' as const, values: ['Yes', 'No'] };
+        const apply = async (step: XlsxEditStep) =>
+          expect(await api.applyEdits({ expectVersion: await api.version(), steps: [step] })).toMatchObject({ ok: true, applied: true });
+        await apply({ op: 'addDataValidation', target, rule });
+        expect(await api.readDataValidations({ sheetId, range: 'K2' }))
+          .toMatchObject({ ok: true, version: await api.version(), rules: [{ ranges: ['K1:K4'], rule }] });
+        await apply({ op: 'removeDataValidation', target });
+        expect((await api.readDataValidations({ sheetId })).rules).toEqual([]);
+        expect(await api.readDataValidations({ sheetId: 'missing' })).toMatchObject({ ok: false, rules: [] });
+      } finally {
+        view.unmount();
+        open?.mockRestore();
+      }
+    }, 20_000);
+
     it(`applies format and name batches through the ${route} host`, async () => {
       const bytes = await layoutTestWorkbook();
       const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation((source, options) =>
@@ -7480,6 +7655,45 @@ describe('async editor host props', () => {
     await waitFor(() => expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('80,5'));
   });
 
+  it('uses formulaLocale for typing and showing formulas in the in-thread editor', async () => {
+    let api!: XlsxAsyncEditorApi;
+    const mounted = readySignal<XlsxAsyncEditorApi>();
+    const view = render(<XlsxEditor experimentalWorkerOpen={false} formulaLocale="nl" file={plain.bytes}
+      onReady={(value) => { api = value; mounted.onReady(value); }} />);
+    await mounted.ready();
+    fireEvent.keyDown(view.getByTestId('xlsx-scroll'), { key: 'F2' });
+    const editor = await waitFor(() => view.getByTestId('xlsx-cell-editor') as HTMLInputElement);
+    fireEvent.change(editor, { target: { value: '=SOM(1,5;2)' } });
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    await waitFor(async () => {
+      const result = await api.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A1' } }] });
+      expect(result).toMatchObject({ ok: true,
+        ranges: [{ cells: [[{ value: { kind: 'number', value: 3.5 }, formula: 'SUM(1.5,2)' }]] }] });
+    });
+    const nameBox = view.getByTestId('xlsx-name-box');
+    fireEvent.change(nameBox, { target: { value: 'A1' } });
+    fireEvent.keyDown(nameBox, { key: 'Enter' });
+    await waitFor(() => expect((view.getByTestId('xlsx-formula-input') as HTMLInputElement).value).toBe('=SOM(1,5;2)'));
+  });
+
+  it('reads conditions in formulaLocale from opening on in the in-thread editor', async () => {
+    const book = openWorkbook(plain.bytes.slice());
+    book.editCell(0, 19, 0, '2');
+    book.editCell(0, 19, 1, '=COUNTIF(A20,">0,5")');
+    const bytes = book.save();
+    book.dispose();
+    for (const [formulaLocale, displayText] of [['nl', '1'], [undefined, '0']] as const) {
+      let api!: XlsxAsyncEditorApi;
+      const mounted = readySignal<XlsxAsyncEditorApi>();
+      const view = render(<XlsxEditor experimentalWorkerOpen={false} formulaLocale={formulaLocale} file={bytes}
+        onReady={(value) => { api = value; mounted.onReady(value); }} />);
+      await mounted.ready();
+      expect(await api.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'B20' } }] }))
+        .toMatchObject({ ok: true, ranges: [{ cells: [[{ displayText }]] }] });
+      view.unmount();
+    }
+  });
+
   it('reports remote document changes to onChange and onDocumentChange once, like the worker route', async () => {
     type Api = import('./worker/createAsyncEditorApi').XlsxAsyncEditorApi;
     let source!: Api;
@@ -7733,7 +7947,7 @@ describe('selection actions across hidden rows', () => {
   const empty = ['', '', ''];
   const actions = ['deleteRows', 'Delete', 'Backspace'] as const;
   type ClipboardAction = 'copy' | 'cut' | 'copy and paste';
-  type Action = typeof actions[number] | ClipboardAction | 'bold' | 'fill' | 'hidden only' | 'switch';
+  type Action = typeof actions[number] | ClipboardAction | 'paste elsewhere' | 'bold' | 'fill' | 'hidden only' | 'switch';
   type Mode = 'sheet' | 'table' | 'manual' | 'visible' | 'outside' | 'hand inside';
 
   async function workbook(mode: Mode, secondSheet = false) {
@@ -7797,6 +8011,7 @@ describe('selection actions across hidden rows', () => {
     const clipboard = gatedClipboard();
     const capture = spyOn(CellClipboard.prototype, 'capture');
     const editCells = spyOn(handle, 'editCells');
+    const applyEdits = spyOn(handle, 'applyEdits');
     const source = [pen, ink, pad];
     const before = handle.rangeCells(0, 'A2:C4');
     try {
@@ -7839,21 +8054,41 @@ describe('selection actions across hidden rows', () => {
       if (action === 'copy and paste') {
         if (worker) pasteCells(fireEvent, grid, text, html);
         else fireEvent.keyDown(grid, { key: 'v', ctrlKey: true });
-        await waitFor(() => expect(editCells).toHaveBeenCalledTimes(1), MOUNTED);
-        const pasted = source.flatMap((row, i) => row.map((input, col) => ({ row: i + 1, col, input })));
-        expect(editCells.mock.calls).toEqual([[0, pasted]]);
+        await waitFor(() => expect(applyEdits).toHaveBeenCalledTimes(1), MOUNTED);
+        const area = { sheetId: handle.sheetInfo().sheetIds[0],
+          range: { kind: 'rowCol' as const, start: { row: 1, col: 0 }, end: { row: 3, col: 2 } } };
+        expect(applyEdits.mock.calls[0][0].steps).toEqual([{ op: 'copyRange', source: area, target: area }]);
+        expect(editCells).not.toHaveBeenCalled();
       }
       expect(handle.rangeCells(0, 'A2:C4')).toEqual(before);
       expect(values(handle)).toEqual(original);
     } finally {
+      applyEdits.mockRestore();
       editCells.mockRestore();
       capture.mockRestore();
       clipboard.restore();
     }
   }
 
-  async function exercise(worker: boolean, mode: Mode, action: Action, gate = false) {
-    const file = await workbook(mode, action === 'switch');
+  async function exercise(worker: boolean, mode: Mode, action: Action, gate = false,
+    change?: 'text' | 'format' | 'plugin' | 'clock' | 'pinned clock' | 'plain') {
+    let file = await workbook(mode, action === 'switch');
+    if (action === 'paste elsewhere') {
+      const source = openWorkbook(file);
+      try {
+        if (change !== 'format') source.patchRangeStyle(0, 'A2', { bold: true });
+        if (change === 'pinned clock') source.editCell(0, 3, 0, '=TODAY()');
+        if (change === 'clock') {
+          source.editCell(0, 3, 0, '=TODAY()');
+          source.applyOps([{ type: 'addConditionalFormat', sheet: 0, kind: 'expression',
+            range: { start: { row: 0, col: 0 }, end: { row: 0, col: 0 } },
+            formulas: ['TODAY()>0'], format: { fill: '#26AB4C' } }]);
+        }
+        if (mode !== 'table') source.applyOps([{ type: 'mergeCells', sheet: 0,
+          range: { start: { row: 1, col: 1 }, end: { row: 1, col: 2 } } }]);
+        file = source.save();
+      } finally { source.dispose(); }
+    }
     const filtered = mode === 'sheet' || mode === 'table' || mode === 'hand inside';
     const deleting = action === 'deleteRows';
     const clearing = action === 'Delete' || action === 'Backspace';
@@ -7891,7 +8126,11 @@ describe('selection actions across hidden rows', () => {
     const plugins = gate ? [defineXlsxPlugin({
       id: 'selection', createState: () => null,
       onEvent(_context, event) { if (event.type === 'load') loaded = true; },
-      beforeCellCommit(_context, { row, col }) { commits.push({ row, col }); return { action: 'accept' }; },
+      beforeCellCommit(_context, { row, col }) {
+        commits.push({ row, col });
+        if (change === 'plugin' && row === 5 && col === 0) return { action: 'replace', input: 'replaced' };
+        return { action: 'accept' };
+      },
     })] : undefined;
     const props = { file, plugins, defaultFonts: false, showSheetHeaders: false, fillHandle: true };
     const ready = readySignal<XlsxEditorApi | XlsxAsyncEditorApi>();
@@ -7937,6 +8176,80 @@ describe('selection actions across hidden rows', () => {
       }
       if (action === 'copy' || action === 'cut' || action === 'copy and paste') {
         await checkClipboard(grid, handle, action, worker, gate ? commits : undefined);
+        return;
+      }
+      if (action === 'paste elsewhere') {
+        const clipboard = gatedClipboard();
+        const capture = spyOn(CellClipboard.prototype, 'capture');
+        const batch = spyOn(handle, 'applyEdits');
+        try {
+          clipboard.release();
+          if (change === 'pinned clock') {
+            const context = { nowSerial: 45_000.75, randSeed: 42 };
+            await act(async () => {
+              if ('setCalculationContext' in api) await api.setCalculationContext(context);
+              else handle.setCalculationContext(context);
+            });
+          }
+          fireEvent.keyDown(grid, { key: 'c', ctrlKey: true });
+          await waitFor(() => expect(capture).toHaveBeenCalledTimes(1), MOUNTED);
+          // formats and merged cells leave the text other programs get as it is
+          const covered = handle.cell(0, 1, 2).input && "'-5";
+          const first = handle.cell(0, 3, 0).input;
+          expect(await navigator.clipboard.readText()).toBe(`pen\tX\t${covered}\r\nink\tY\t2\r\n${first}\tX\t8`);
+          if (change === 'format' || change === 'text') {
+            const target = { sheetId: handle.sheetInfo().sheetIds[0], range: { kind: 'a1' as const, a1: 'A2' } };
+            await act(async () => {
+              expect(await api.applyEdits({ expectVersion: handle.version(), steps: [change === 'format'
+                ? { op: 'patchStyle', target, patch: { bold: true } }
+                : { op: 'setCellInputs', target, inputs: [['changed']] }] })).toMatchObject({ ok: true, applied: true });
+            });
+            batch.mockClear();
+          }
+          const depth = handle.historyState().undoDepth;
+          const name = view.getByTestId('xlsx-name-box') as HTMLInputElement;
+          fireEvent.change(name, { target: { value: 'A6' } });
+          fireEvent.keyDown(name, { key: 'Enter' });
+          await waitFor(() => expect(worker ? session.selection?.activeCell?.row : name.value).toBe(worker ? 5 : 'A6'), MOUNTED);
+          const html = await (await clipboard.state.items[0].getType('text/html')).text();
+          if (change === 'plain') fireEvent.keyDown(grid, { key: 'v', ctrlKey: true, shiftKey: true });
+          else if (worker) pasteCells(fireEvent, grid, await navigator.clipboard.readText(), html);
+          else fireEvent.keyDown(grid, { key: 'v', ctrlKey: true });
+          await waitFor(() => expect(handle.cell(0, 5, 0).input).toBe(change === 'plugin' ? 'replaced' : 'pen'), MOUNTED);
+          expect(handle.rangeCells(0, 'A7:C7')[0].map((cell) => cell.input)).toEqual(ink);
+          if (change === 'plugin' || change === 'plain') expect(batch).not.toHaveBeenCalled();
+          else {
+            const step = batch.mock.calls[0][0].steps[0];
+            expect(step.op).toBe('copyRange');
+            if (change === 'format' || change === 'text') expect(step).toHaveProperty('expect.sourceInputs');
+            else expect(step).not.toHaveProperty('expect');
+          }
+          if (change === 'pinned clock') {
+            const read = handle.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A8' } }] });
+            if (!read.ok) throw new Error(read.failure.message);
+            expect(read.ranges[0].cells[0][0].value).toEqual({ kind: 'number', value: 45_000 });
+          }
+          if (change === 'clock') {
+            const read = handle.readCells({ ranges: [{ sheetId: 'sheet:0', range: { kind: 'a1', a1: 'A8' } }] });
+            if (!read.ok) throw new Error(read.failure.message);
+            expect(read.ranges[0].cells[0][0].value.kind).toBe('number');
+            expect(handle.displayList({ x: 0, y: 0, ...VIEWPORT }).commands.some(
+              (cmd) => cmd.op === 'fillRect' && cmd.color.toUpperCase() === '#26AB4C')).toBe(true);
+          }
+          expect(commits.filter(({ row, col }) => row === 5 && col === 0)).toHaveLength(1);
+          const formatted = mode !== 'table' && change !== 'text' && change !== 'plugin' && change !== 'plain';
+          expect(handle.selectionFormatting(0, 'A6').bold).toBe(formatted);
+          expect(handle.mergedRanges(0, 'B6:C6')).toHaveLength(formatted ? 1 : 0);
+          expect(handle.historyState().undoDepth).toBe(depth + 1);
+          await act(async () => { await api.commands.execute('undo', null); });
+          expect(handle.cell(0, 5, 0).input).toBe('');
+          expect(handle.selectionFormatting(0, 'A6').bold).toBe(false);
+          expect(handle.mergedRanges(0, 'B6:C6')).toHaveLength(0);
+        } finally {
+          batch.mockRestore();
+          capture.mockRestore();
+          clipboard.restore();
+        }
         return;
       }
       const applyOps = spyOn(handle, 'applyOps');
@@ -8055,6 +8368,223 @@ describe('selection actions across hidden rows', () => {
     }
   }, 20_000);
 
+  for (const worker of [false, true]) for (const change of ['none', 'merged after the copy', 'read-only neighbour', 'refused neighbour', 'filled neighbour', 'whole column',
+    ...worker ? [] : ['another sheet under its name', 'another sheet in its place', 'its sheet replaced', 'no sheet list'] as const,
+  ] as const) {
+    const column = change === 'whole column';
+    const asText = change === 'its sheet replaced' || change === 'no sheet list';
+    const whole = change === 'none' || change === 'another sheet under its name' || change === 'another sheet in its place';
+    it(`${worker ? 'worker' : 'in-thread'} copies a selected merged cell with its merge (${change})`, async () => {
+      const top = column ? 0 : 9;
+      const block = [{ type: 'mergeCells' as const, sheet: 0,
+        range: { start: { row: top, col: 5 }, end: { row: column ? top : top + 1, col: 6 } } }];
+      const source = openWorkbook(await hostProposalWorkbook());
+      for (const sheet of [0, 1]) {
+        source.editCell(sheet, top, 5, 'Title');
+        source.patchRangeStyle(sheet, `F${top + 1}`, { bold: true });
+      }
+      if (column) for (const [row, col] of [[2, 1], [99, 0]]) source.editCell(0, row, col, '');
+      if (change !== 'merged after the copy') source.applyOps(block);
+      if (change === 'filled neighbour') source.editCell(0, 20, 6, 'Keep');
+      const file = source.save();
+      source.dispose();
+      const create = workbookLoader.openWorkbook;
+      let handle!: WorkbookHandle;
+      const opening = spyOn(workbookLoader, 'openWorkbook').mockImplementation((...args) => {
+        handle = create(...args);
+        return handle;
+      });
+      let session!: Awaited<ReturnType<typeof createTestWorkbookSession>>;
+      const open = worker ? spyOn(editableWorkbookSessionBackend, 'open').mockImplementation(async (bytes, options) => {
+        session = await createTestWorkbookSession(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), undefined, options);
+        return session;
+      }) : null;
+      const capture = spyOn(CellClipboard.prototype, 'capture');
+      const clipboard = gatedClipboard();
+      const ready = readySignal<XlsxEditorApi | XlsxAsyncEditorApi>();
+      let loaded = false;
+      const free = ({ row, col }: { row: number; col: number }) => row !== 20 || col !== 6;
+      const commits: string[] = [];
+      const plugins = change.endsWith('neighbour') ? [defineXlsxPlugin({ id: 'neighbour', createState: () => null,
+        onEvent(_context, event) { if (event.type === 'load') loaded = true; },
+        ...(change === 'read-only neighbour' ? { cellEditable: (_context, ref) => free(ref) }
+          : { beforeCellCommit: (_context, commit) => {
+            commits.push(`${commit.row}:${commit.col}`);
+            return free(commit) || change === 'filled neighbour' ? { action: 'accept' } : { action: 'refuse', message: 'Taken' };
+          } }),
+      })] : undefined;
+      const props = { file, plugins, defaultFonts: false, showSheetHeaders: column };
+      const view = render(worker ? <XlsxWorkerEditor {...props} backend="peerless" onReady={ready.onReady} />
+        : <XlsxEditor {...props} legacySyncApi experimentalWorkerOpen={false} onReady={ready.onReady} />);
+      try {
+        const api = await ready.ready();
+        if (plugins) await waitFor(() => expect(loaded).toBe(true), MOUNTED);
+        clipboard.release();
+        const grid = view.getByTestId('xlsx-scroll');
+        const name = view.getByTestId('xlsx-name-box') as HTMLInputElement;
+        const select = async (a1: string, row: number) => {
+          fireEvent.change(name, { target: { value: a1 } });
+          fireEvent.keyDown(name, { key: 'Enter' });
+          await waitFor(() => expect(worker ? session.selection?.activeCell?.row : name.value).toBe(worker ? row : a1), MOUNTED);
+        };
+        if (column) {
+          fireEvent.mouseDown(view.getByTestId('xlsx-column-headers').querySelector('[data-col="5"]')!);
+          await waitFor(() => expect(api.commands.getState('merge').value).toMatchObject({ rows: 1_048_576 }), MOUNTED);
+        } else await select('F10', 9);
+        fireEvent.keyDown(grid, { key: 'c', ctrlKey: true });
+        await waitFor(() => expect(capture).toHaveBeenCalledTimes(1), MOUNTED);
+        const text = await navigator.clipboard.readText();
+        expect(text).toBe('Title');
+        if (change === 'another sheet under its name') {
+          for (const [index, sheetName] of ['Archive', 'Review'].entries()) await act(async () => {
+            expect(await api.applyEdits({ expectVersion: handle.version(), steps: [{ op: 'renameSheet',
+              sheetId: handle.sheetInfo().sheetIds[index], name: sheetName }] })).toMatchObject({ ok: true, applied: true });
+          });
+        }
+        if (change === 'another sheet in its place' || change === 'its sheet replaced') {
+          const [sheetId] = handle.sheetInfo().sheetIds, [sheetName] = handle.sheetInfo().sheetNames;
+          const apply = (step: XlsxEditStep) => act(async () => {
+            expect(await api.applyEdits({ expectVersion: handle.version(), steps: [step] })).toMatchObject({ ok: true, applied: true });
+          });
+          await apply(change === 'its sheet replaced' ? { op: 'removeSheet', sheetId } : { op: 'renameSheet', sheetId, name: 'Archive' });
+          await apply({ op: 'addSheet', name: sheetName, index: 0 });
+          expect(handle.sheetInfo().sheetNames[0]).toBe(sheetName);
+          const target = (a1: string) => ({ sheetId: handle.sheetInfo().sheetIds[0], range: { kind: 'a1' as const, a1 } });
+          await apply({ op: 'setCellInputs', target: target('F10'), inputs: [['Title']] });
+          await apply({ op: 'patchStyle', target: target('F10'), patch: change === 'its sheet replaced' ? { bold: true } : { italic: true } });
+          await apply({ op: 'mergeCells', target: target('F10:G11') });
+        }
+        if (change === 'merged after the copy') await act(async () => {
+          const target = { sheetId: 'sheet:0', range: { kind: 'a1' as const, a1: 'F10:G11' } };
+          expect(await api.applyEdits({ expectVersion: handle.version(), steps: [{ op: 'mergeCells', target }] }))
+            .toMatchObject({ ok: true, applied: true });
+        });
+        await select('F20', 19);
+        const depth = handle.historyState().undoDepth;
+        const html = await (await clipboard.state.items[0].getType('text/html')).text();
+        const shown = handle.sheetInfo().activeSheet;
+        const pasting = change === 'no sheet list'
+          ? spyOn(handle, 'sheetInfo').mockImplementation(() => { throw new Error('No sheet list'); }) : null;
+        if (worker) pasteCells(fireEvent, grid, text, html);
+        else fireEvent.keyDown(grid, { key: 'v', ctrlKey: true });
+        await waitFor(() => expect(handle.cell(shown, 19, 5).input).toBe('Title'), MOUNTED);
+        pasting?.mockRestore();
+        expect(handle.mergedRanges(shown, 'F20')).toEqual(whole ? [{ start: { row: 19, col: 5 }, end: { row: 20, col: 6 } }] : []);
+        expect(handle.selectionFormatting(shown, 'F20').bold).toBe(!asText);
+        expect(handle.selectionFormatting(shown, 'F20').italic).toBe(false);
+        expect(view.queryByTestId('xlsx-input-refusal')).toBeNull();
+        if (change === 'filled neighbour') {
+          expect(commits).toEqual(['19:5']);
+          expect(handle.cell(shown, 20, 6).input).toBe('Keep');
+        }
+        expect(handle.historyState().undoDepth).toBe(depth + 1);
+      } finally {
+        view.unmount();
+        clipboard.restore();
+        capture.mockRestore();
+        opening.mockRestore();
+        open?.mockRestore();
+      }
+    }, 20_000);
+  }
+
+  it('worker pastes the copied text when a sheet is inserted in front during copy', async () => {
+    const file = await hostProposalWorkbook();
+    const session = await createTestWorkbookSession(file, undefined, { includeEditState: true });
+    const open = spyOn(editableWorkbookSessionBackend, 'open').mockResolvedValue(session);
+    const clipboard = gatedClipboard();
+    const ready = readySignal<XlsxAsyncEditorApi>();
+    const view = render(<XlsxWorkerEditor backend="peerless" file={file} defaultFonts={false} onReady={ready.onReady} />);
+    try {
+      const api = await ready.ready();
+      const grid = view.getByTestId('xlsx-scroll');
+      const read = session.call.cellInputs;
+      let resume!: () => void;
+      const pending = new Promise<void>((resolve) => { resume = resolve; });
+      const copying = spyOn(session.call, 'cellInputs').mockImplementation(async (sheet, range, conventions) => {
+        if (range === 'A1:A1') await pending;
+        return read(sheet, range, conventions);
+      });
+      const list = session.call.sheets;
+      const listing = spyOn(session.call, 'sheets').mockImplementationOnce(() => list())
+        .mockImplementationOnce(async () => { await pending; return list(); });
+      fireEvent.keyDown(grid, { key: 'c', ctrlKey: true });
+      await waitFor(() => expect(copying).toHaveBeenCalledWith(0, 'A1:A1'), MOUNTED);
+      expect(listing).toHaveBeenCalledTimes(2);
+      copying.mockRestore();
+      listing.mockRestore();
+      await act(async () => {
+        const added = await api.applyEdits({ expectVersion: await api.version(),
+          steps: [{ op: 'addSheet', name: 'Front', index: 0 }] });
+        if (!added.ok || !added.receipts[0].sheetId) throw new Error('Expected an inserted sheet');
+        const target = { sheetId: added.receipts[0].sheetId, range: { kind: 'a1' as const, a1: 'A1' } };
+        expect(await api.applyEdits({ expectVersion: added.version,
+          steps: [{ op: 'setCellInputs', target, inputs: [['front']] }] })).toMatchObject({ ok: true, applied: true });
+        resume();
+      });
+      clipboard.release();
+      await waitFor(() => expect(clipboard.state.items).toHaveLength(1), MOUNTED);
+      const text = await navigator.clipboard.readText();
+      expect(text).toBe('front');
+      const html = await (await clipboard.state.items[0].getType('text/html')).text();
+      const name = view.getByTestId('xlsx-name-box');
+      fireEvent.change(name, { target: { value: 'B5' } });
+      fireEvent.keyDown(name, { key: 'Enter' });
+      await waitFor(() => expect(session.selection?.activeCell).toMatchObject({ row: 4, col: 1 }), MOUNTED);
+      pasteCells(fireEvent, grid, text, html);
+      await waitFor(async () => {
+        const pasted = await read(session.editState.activeSheet!, 'B5');
+        expect(pasted.cells[0][0].input).toBe(text);
+      }, MOUNTED);
+    } finally {
+      view.unmount();
+      clipboard.restore();
+      open.mockRestore();
+    }
+  }, 20_000);
+
+  for (const step of [
+    { op: 'addSheet', name: 'Front', index: 0 },
+    { op: 'moveSheet', sheetId: 'sheet:0', index: 1 },
+    { op: 'removeSheet', sheetId: 'sheet:0' },
+    { op: 'renameSheet', sheetId: 'sheet:0', name: 'Renamed' },
+  ] satisfies XlsxEditStep[]) {
+    it(`in-thread paste takes formats only from the copied sheet after ${step.op}`, async () => {
+      const source = openWorkbook(await hostProposalWorkbook());
+      source.patchRangeStyle(0, 'B3', { bold: true });
+      source.editCell(1, 2, 1, '100');
+      source.patchRangeStyle(1, 'B3', { italic: true });
+      const file = source.save();
+      source.dispose();
+      const clipboard = gatedClipboard();
+      const capture = spyOn(CellClipboard.prototype, 'capture');
+      const ready = readySignal<XlsxEditorApi>();
+      const view = render(<XlsxEditor file={file} legacySyncApi experimentalWorkerOpen={false}
+        defaultFonts={false} onReady={ready.onReady} />);
+      try {
+        const api = await ready.ready();
+        const grid = view.getByTestId('xlsx-scroll');
+        clipboard.release();
+        await act(async () => { expect(api.selectCells(0, selectionAt({ row: 2, col: 1 }))).toBe(true); });
+        fireEvent.keyDown(grid, { key: 'c', ctrlKey: true });
+        await waitFor(() => expect(capture).toHaveBeenCalledTimes(1), MOUNTED);
+        await act(async () => {
+          expect(await api.applyEdits({ expectVersion: api.handle.version(), steps: [step] })).toMatchObject({ ok: true, applied: true });
+        });
+        const other = api.handle.sheetInfo().sheetNames.indexOf('Other');
+        await act(async () => { expect(api.selectCells(other, selectionAt({ row: 4, col: 1 }))).toBe(true); });
+        fireEvent.keyDown(grid, { key: 'v', ctrlKey: true });
+        await waitFor(() => expect(api.handle.cell(other, 4, 1).input).toBe('100'), MOUNTED);
+        expect(api.handle.selectionFormatting(other, 'B5').bold).toBe(step.op !== 'removeSheet');
+        expect(api.handle.selectionFormatting(other, 'B5').italic).toBe(false);
+      } finally {
+        capture.mockRestore();
+        clipboard.restore();
+        view.unmount();
+      }
+    }, 20_000);
+  }
+
   for (const worker of [false, true]) {
     const route = worker ? 'worker' : 'in-thread';
     for (const action of actions) {
@@ -8071,6 +8601,15 @@ describe('selection actions across hidden rows', () => {
     it(`${route} cut captures and clears A2:C4 including hidden row 3`, () => exercise(worker, 'sheet', 'cut'), 20_000);
     it(`${route} cut gates all nine cells in A2:C4`, () => exercise(worker, 'sheet', 'cut', true), 20_000);
     it(`${route} copy and paste onto A2:C4 preserves every cell`, () => exercise(worker, 'sheet', 'copy and paste'), 20_000);
+    it(`${route} pastes styles and merges in one undo`, () => exercise(worker, 'sheet', 'paste elsewhere', true), 20_000);
+    it(`${route} falls back to inputs for a table copy`, () => exercise(worker, 'table', 'paste elsewhere', true), 20_000);
+    it(`${route} pastes TODAY with a working conditional format clock`, () => exercise(worker, 'sheet', 'paste elsewhere', true, 'clock'), 20_000);
+    it(`${route} pastes TODAY with the clock the host pinned`, () => exercise(worker, 'sheet', 'paste elsewhere', true, 'pinned clock'), 20_000);
+    it(`${route} plain paste skips formatting and merges`, () => exercise(worker, 'sheet', 'paste elsewhere', true, 'plain'), 20_000);
+    for (const change of ['text', 'format', 'plugin'] as const) {
+      it(`${route} respects a ${change} change after copying`,
+        () => exercise(worker, 'sheet', 'paste elsewhere', true, change), 20_000);
+    }
     it(`${route} leaves the workbook untouched for a fully filtered selection`,
       () => exercise(worker, 'sheet', 'hidden only'), 20_000);
     it(`${route} ignores the previous sheet's hidden rows before the next paint`,

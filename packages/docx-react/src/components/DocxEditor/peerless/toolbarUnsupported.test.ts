@@ -77,11 +77,39 @@ test('worker table formatting gates match hybrid', () => {
     'borderLeft', 'borderRight'] as const) {
     expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
   }
+  for (const action of [{ type: 'rowHeight', height: 400 }, { type: 'rowCantSplit', cantSplit: true },
+    { type: 'distributeRows' }, { type: 'columnWidth', width: 1500 }, { type: 'distributeColumns' }] as const) {
+    expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
+  }
   for (const action of [{ type: 'cellVerticalAlign', align: 'center' }, { type: 'cellMargins', margins: { top: 100 } },
-    { type: 'cellTextDirection', direction: 'btLr' }, { type: 'toggleNoWrap' }, { type: 'rowHeight', height: 400 },
-    { type: 'toggleHeaderRow' }, { type: 'distributeColumns' }, { type: 'autoFitContents' }] as const) {
-    expect(controller.commands.store.getState('tableAction', action as never))
-      .toMatchObject({ enabled: false, disabledReason: { code: 'unsupported-command' } });
+    { type: 'toggleNoWrap' }, { type: 'autoFitContents' }] as const) {
+    expect(controller.commands.store.getState('tableAction', action)).toMatchObject({ enabled: true });
+  }
+});
+
+test('diagonal borders are offered where the table context reports them', () => {
+  const { controller, viewStore, selection } = toolbarFixture();
+  for (const cellDiagonals of [undefined, { down: true, up: false }]) {
+    const state = viewStore.getSnapshot();
+    viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection,
+      editState: { ...state.editState!, tableContext: { story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0,
+        rowCount: 2, columnCount: 2, hasMultiCellSelection: false, canSplitCell: true, cellDiagonals } } });
+    expect(controller.commands.store.getState('tableAction').value?.cellDiagonals).toEqual(cellDiagonals);
+    for (const action of ['borderDiagonalDown', 'borderDiagonalUp'] as const) {
+      expect(controller.commands.store.getState('tableAction', action)).toMatchObject(cellDiagonals
+        ? { enabled: true } : { enabled: false, disabledReason: { code: 'unsupported-command' } });
+    }
+  }
+});
+
+test('the public table state tells how the text of the cell runs', () => {
+  const { controller, viewStore, selection } = toolbarFixture();
+  for (const cellTextDirection of [undefined, 'btLr', 'tbRlV']) {
+    const state = viewStore.getSnapshot();
+    viewStore.acceptWorkerState(state.identity, { ...state, epoch: 1, selection,
+      editState: { ...state.editState!, tableContext: { story: 'body', tableIndex: 0, rowIndex: 0, columnIndex: 0,
+        rowCount: 2, columnCount: 2, hasMultiCellSelection: false, canSplitCell: true, cellTextDirection } } });
+    expect(controller.commands.store.getState('tableAction').value?.cellTextDirection).toBe(cellTextDirection);
   }
 });
 

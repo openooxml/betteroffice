@@ -834,6 +834,34 @@
     { "op": "historyState", "args": {} },
     { "op": "save", "args": {} },
     {
+      "op": "applyOps",
+      "args": {
+        "ops": [
+          {
+            "type": "addDataValidation",
+            "sheet": 0,
+            "range": { "start": { "row": 0, "col": 0 }, "end": { "row": 8, "col": 0 } },
+            "rule": { "type": "list", "values": ["Yes", "No"], "prompt": "Pick" }
+          },
+          {
+            "type": "removeDataValidation",
+            "sheet": 0,
+            "range": { "start": { "row": 3, "col": 0 }, "end": { "row": 4, "col": 0 } }
+          }
+        ]
+      }
+    },
+    { "op": "dataValidations", "args": { "sheet": 0 } },
+    { "op": "dataValidations", "args": { "sheet": 0, "range": "A4" } },
+    { "op": "save", "args": {} },
+    { "op": "undo", "args": {} },
+    { "op": "dataValidations", "args": { "sheet": 0 } },
+    {
+      "op": "applyOps",
+      "args": { "ops": [{ "type": "setDataValidations", "sheet": 0, "from": 0, "edits": [] }] },
+      "expectError": true
+    },
+    {
       "op": "openCollaborative",
       "args": { "fixture": "packages/xlsx/test-fixtures/sample.xlsx", "clientId": 7 }
     },
@@ -906,6 +934,21 @@
     { "op": "conditionalFormats", "args": { "sheet": 0 } },
     {
       "op": "applyOps",
+      "args": {
+        "ops": [
+          {
+            "type": "addDataValidation",
+            "sheet": 0,
+            "range": { "start": { "row": 0, "col": 0 }, "end": { "row": 8, "col": 0 } },
+            "rule": { "type": "list", "values": ["Yes", "No"] }
+          }
+        ]
+      },
+      "expectError": true
+    },
+    { "op": "dataValidations", "args": { "sheet": 0 } },
+    {
+      "op": "applyOps",
       "args": { "ops": [{ "type": "setAutoFilter", "sheet": 0, "range": "A1:C5" }] }
     },
     { "op": "sheetInfo", "args": {} },
@@ -944,6 +987,31 @@
       "op": "readCells",
       "args": { "ranges": [{ "sheetId": "sheet:0", "range": { "kind": "a1", "a1": "A1:G1" } }] }
     },
+    { "op": "save", "args": {} },
+    { "op": "open", "args": { "fixture": "packages/xlsx/test-fixtures/sample.xlsx" } },
+    { "op": "applyOps", "args": { "ops": [{
+      "type": "addPicture", "sheet": 0, "picture": "parity-picture", "contentType": "image/png", "altText": "Pixel",
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "anchor": {"kind": "oneCell", "from": {"col": 1, "colOff": 0, "row": 1, "rowOff": 0}, "extent": {"cx": 457200, "cy": 457200}}
+    }] } },
+    { "op": "applyOps", "args": { "ops": [{
+      "type": "setPictureAnchor", "sheet": 0, "picture": "parity-picture",
+      "part": "xl/media/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+      "from": {"kind": "oneCell", "from": {"col": 1, "colOff": 0, "row": 1, "rowOff": 0}, "extent": {"cx": 457200, "cy": 457200}},
+      "to": {"kind": "oneCell", "from": {"col": 2, "colOff": 0, "row": 1, "rowOff": 0}, "extent": {"cx": 457200, "cy": 457200}}
+    }] } },
+    { "op": "applyOps", "args": { "ops": [{
+      "type": "setPictureAnchor", "sheet": 0, "picture": "parity-picture",
+      "part": "xl/media/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+      "from": {"kind": "oneCell", "from": {"col": 2, "colOff": 0, "row": 1, "rowOff": 0}, "extent": {"cx": 457200, "cy": 457200}},
+      "to": {"kind": "oneCell", "from": {"col": 2, "colOff": 0, "row": 1, "rowOff": 0}, "extent": {"cx": 762000, "cy": 457200}}
+    }] } },
+    { "op": "save", "args": {} },
+    { "op": "applyOps", "args": { "ops": [{
+      "type": "removePicture", "sheet": 0, "picture": "parity-picture",
+      "part": "xl/media/431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460.png",
+      "from": {"kind": "oneCell", "from": {"col": 2, "colOff": 0, "row": 1, "rowOff": 0}, "extent": {"cx": 762000, "cy": 457200}}
+    }] } },
     { "op": "save", "args": {} }
   ]
 }

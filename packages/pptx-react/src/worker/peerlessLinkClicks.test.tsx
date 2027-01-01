@@ -487,6 +487,12 @@ test('link hits follow rotation, partial runs and covering shapes', () => {
   expect(slideLinkAt({ ...list, primitives: [...list.primitives, cover] }, { x: 210, y: 50 })).toBeNull();
 });
 
+test.each(['layout:ppt/slideLayouts/slideLayout1.xml:0', 'slide:0:256:shape:1:0'])('inherited text keeps its links in %s', (id) => {
+  const list = rotatedLink();
+  Object.assign(list.primitives[0], { shapeId: id, storyId: `inherited:${id}` });
+  expect(links.slideLinkAt(list, { x: 210, y: 50 })).toEqual({ kind: 'url', href });
+});
+
 test('slide-sized anonymous artwork drawn after a link covers it', () => {
   const list = rotatedLink();
   const cover = { kind: 'image', objectId: 2, name: '', x: 0, y: 0, w: list.width, h: list.height } as const;
@@ -510,4 +516,17 @@ test('partial links require increasing caret stops', () => {
   expect(links.slideLinkAt(list, { x: 210, y: 50 })).toBeNull();
   for (const stop of stops) stop.x = 160 - stop.position * 10;
   expect(links.slideLinkAt(list, { x: 210, y: 50 })).toBeNull();
+});
+
+test('Hebrew letters keep a link each', () => {
+  const list = rotatedLink();
+  const [box] = list.primitives;
+  delete box.transform;
+  const urls = ['a', 'b', 'c'].map((name) => ({ kind: 'url' as const, href: `https://example.test/${name}` }));
+  box.paragraphs[0].links = urls.map((target, start) => ({ start, end: start + 1, target }));
+  const [line] = box.lines;
+  Object.assign(line, { width: 30, end: 3, caretStops: [130, 120, 110, 100].map((x, position) => ({ position, x })) });
+  Object.assign(line.runs[0], { text: 'אאא', end: 3, width: 30,
+    glyphs: [120, 110, 100].map((x, cluster) => ({ glyphId: 1, cluster, x, advance: 10, xOffset: 0, yOffset: 0 })) });
+  expect([125, 115, 105].map((x) => links.slideLinkAt(list, { x, y: 110 }))).toEqual(urls);
 });

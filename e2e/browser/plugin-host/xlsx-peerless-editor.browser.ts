@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { test, expect, type Page } from 'playwright/test';
 import { pinnedEvaluate } from '../pinned-evaluate';
 import type {} from './xlsx-worker-editor-probe';
@@ -416,6 +417,64 @@ test('peer-less recovery replays edits in a new worker after termination', async
   await edit(page, 'after recovery');
   await expect.poll(() => cells(page)).toEqual([['after recovery']]);
   expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toHaveLength(1);
+});
+
+test('a long session comes back from its checkpoint and the edits since', async ({ page }) => {
+  await open(page);
+  const checkpoint = () => pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.checkpoint());
+  const values = Array.from({ length: 70 }, (_, row) => `edit ${row + 1}`);
+  await page.getByTestId('xlsx-scroll').focus();
+  for (const value of values) {
+    await page.keyboard.type(value);
+    await page.keyboard.press('Enter');
+  }
+  await expect.poll(() => cells(page, 'A1:A70')).toEqual(values.map((value) => [value]));
+  await expect.poll(async () => (await checkpoint()).throughSeq).toBeGreaterThanOrEqual(64);
+  await page.keyboard.type('since');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => cells(page, 'A71')).toEqual([['since']]);
+  expect((await checkpoint()).retainedCommands).toBeGreaterThan(0);
+  await page.evaluate(() => window.__xlsxWorkerEditor.fail());
+  await expect(page.getByTestId('xlsx-error')).toBeVisible();
+  expect(await pinnedEvaluate(page, () => window.__xlsxWorkerEditor.peerless!.recoverAndReopen())).toBeGreaterThan(0);
+  expect(await cells(page, 'A1:A71')).toEqual([...values, 'since'].map((value) => [value]));
+  await edit(page, 'after recovery');
+  await expect.poll(() => cells(page)).toEqual([['after recovery']]);
+});
+
+test('a stopped workbook is downloaded with its edits and the text not entered yet', async ({ page }, info) => {
+  await open(page);
+  await edit(page, 'kept');
+  await expect.poll(() => cells(page)).toEqual([['kept']]);
+  await selection(page, 1, 0);
+  await page.getByTestId('xlsx-scroll').focus();
+  await page.keyboard.type('left open');
+  await expect(page.getByTestId('xlsx-cell-editor')).toHaveValue('left open');
+  await page.evaluate(() => window.__xlsxWorkerEditor.fail());
+  const banner = page.getByTestId('xlsx-error');
+  await expect(banner).toContainText('Download the recovered workbook to keep your changes.');
+  const downloading = page.waitForEvent('download');
+  await banner.getByRole('button', { name: 'Download recovered workbook', exact: true }).click();
+  const recovered = info.outputPath('recovered.xlsx');
+  await (await downloading).saveAs(recovered);
+  const { default: JSZip } = await import('jszip');
+  const zip = await JSZip.loadAsync(await readFile(recovered));
+  const texts = (await Promise.all(Object.values(zip.files).filter(({ name }) => name.endsWith('.xml'))
+    .map((entry) => entry.async('string')))).join('\n');
+  expect(texts).toContain('kept');
+  expect(texts).toContain('left open');
+  await expect(banner).not.toContainText('may be missing');
+  expect(await page.evaluate(() => window.__xlsxWorkerEditor.errors)).toHaveLength(1);
+});
+
+test('a workbook nobody edited stops without a download', async ({ page }) => {
+  await open(page);
+  await page.getByTestId('xlsx-scroll').focus();
+  await page.keyboard.press('ArrowDown');
+  await selection(page, 1, 0);
+  await page.evaluate(() => window.__xlsxWorkerEditor.fail());
+  await expect(page.getByTestId('xlsx-error')).toContainText('Reopen the workbook to keep editing.');
+  await expect(page.getByTestId('xlsx-error').getByRole('button')).toHaveCount(0);
 });
 
 test('autosave retries an undelivered workbook when the host restores onSave', async ({ page }) => {

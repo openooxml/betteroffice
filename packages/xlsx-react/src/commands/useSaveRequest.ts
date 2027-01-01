@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useInsertionEffect, useRef } from 'react';
 import type { XlsxEditorProps } from '../XlsxEditor';
 import { XlsxCommandAdmissionError } from './createXlsxCommandStore';
 import type { XlsxCommandResult, XlsxPluginCommandResult } from './types';
@@ -6,10 +6,11 @@ import type { XlsxCommandResult, XlsxPluginCommandResult } from './types';
 export function useSaveRequest(options: {
   document(): object | null;
   onSaveRequest?: XlsxEditorProps['onSaveRequest'];
-  fail(error: unknown): void;
+  /** Reports the error and may answer with the text for the person at the page. */
+  fail(error: unknown): string | void;
 }) {
   const latest = useRef(options);
-  latest.current = options;
+  useInsertionEffect(() => { latest.current = options; });
   const pending = useRef<{ document: object; promise: Promise<XlsxPluginCommandResult> } | null>(null);
   return useCallback((save: () => Promise<XlsxPluginCommandResult>): Promise<XlsxPluginCommandResult> => {
     const current = latest.current;
@@ -28,8 +29,8 @@ export function useSaveRequest(options: {
     }).catch((error: unknown): XlsxCommandResult => {
       if (latest.current.document() !== document) return replaced();
       if (error instanceof XlsxCommandAdmissionError) throw error;
-      latest.current.fail(error);
-      return { ok: false, failure: { code: 'command-failed', message: error instanceof Error ? error.message : String(error) } };
+      const message = latest.current.fail(error) ?? (error instanceof Error ? error.message : String(error));
+      return { ok: false, failure: { code: 'command-failed', message } };
     }).finally(() => {
       if (pending.current?.promise === promise) pending.current = null;
     });

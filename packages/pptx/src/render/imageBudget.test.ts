@@ -47,7 +47,7 @@ function rasterHeaders(): [string, Uint8Array, number, number][] {
   return [
     ['JPEG', jpeg, 4096, 2048], ['GIF', gif, 4096, 2048],
     ['BMP', bmp, 4096, 2048], ['WebP', webp, 4096, 2048],
-    ['rotated JPEG', rotated, 2048, 4096],
+    ['tagged JPEG', rotated, 4096, 2048],
   ];
 }
 

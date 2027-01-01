@@ -11,6 +11,8 @@ The substitutes share the advance widths of Calibri, Cambria, Arial, Times New R
 New, so line breaks and pagination match Word. Across 813 real-world documents, configuring this
 package raised exact page-count agreement with Word from 46.5% to 61.9%.
 
+Browsers: Safari 16.4, Chrome or Edge 101, Firefox 125 or newer.
+
 ## Install
 
 ```bash
@@ -170,7 +172,7 @@ sources and other consumers:
 | `resolveMetricCompatFamily`, `resolveMetricCompatFace` | Map a Word family (and style) to its bundled substitute. |
 | `resolveBundledFamilyFace` | Bundled face for a family and style, or `undefined`; missing italics use browser synthesis. |
 | `resolveScriptFallbackFace` | Coverage face for a script bucket such as `cjk-sc` or `arabic`. |
-| `resolveGlyphFallbackFace`, `createFontProvider().resolveGlyphFallback` | Coverage metadata and lazy bytes for characters absent from Selawik; optional `office` defaults to `powerpoint`, with `word` selecting Word's fallback. |
+| `resolveGlyphFallbackFace`, `createFontProvider().resolveGlyphFallback` | Coverage metadata and lazy bytes for characters absent from Selawik, and with `word` from the substitute for Aptos Narrow; optional `office` defaults to `powerpoint`, with `word` selecting Word's fallback. |
 | `resolveLastResortFace` | The always-available fallback face. |
 | `resolveDigitAdvance`, `maxDigitWidth` | Widest digit advance, recorded or measured. |
 | `loadBundledFontBytes(face, { baseUrl? })` | Fetches a face's bytes, cached per face and base URL. |

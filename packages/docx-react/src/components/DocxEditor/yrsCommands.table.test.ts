@@ -3,14 +3,21 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { preloadEditWasm } from '@betteroffice/docx/wasm/edit';
 import { createYrsSession, type YrsSession } from '@betteroffice/docx/yrs';
+import { makeDocx } from '../../../../docx/src/yrs/__fixtures__/structureKeptDocx';
 import {
   currentYrsSplitCellConfig,
   currentYrsTableContext,
   currentYrsTableProperties,
+  setYrsCellTextDirection,
+  toggledHeaderRows,
   yrsCellLocFromStory,
   yrsCellStory,
   yrsTableSelectionStories,
 } from './yrsCommands';
+
+const textDirection = (session: YrsSession, story: string, cell = 0) =>
+  (session.tablePayload(story, 0) as unknown as { rows: Array<{ cells: Array<{ tcPr?: { textDirection?: string } }> }> })
+    .rows[0]!.cells[cell]!.tcPr?.textDirection;
 
 const sessions: YrsSession[] = [];
 
@@ -85,6 +92,61 @@ test('table state reads its own table, not the whole story', async () => {
     story,
   ]);
   expect(wholeStoryReads).toBe(0);
+});
+
+test('the header row toggle covers every row of a merged cell, whichever column holds it', async () => {
+  const session = await createYrsSession();
+  sessions.push(session);
+  const { paraId } = session.createStory('body', 'before');
+  const { table } = session.insertTable({ story: 'body', paraId, offset: 0 }, 5, 3);
+  const at = (row: number, column: number) => ({ ...table, row, column });
+  session.mergeCells({ anchor: at(0, 0), head: at(1, 0) });
+  session.mergeCells({ anchor: at(1, 1), head: at(2, 1) });
+  const select = (anchor: ReturnType<typeof at>, head = anchor) => {
+    const story = yrsCellStory(session, head)!;
+    session.setSelection({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 });
+    session.setCellSelection({ anchor, head });
+    return currentYrsTableContext(session)!;
+  };
+  // The merged cells of the first two columns hold rows one to three together.
+  for (const column of [0, 1, 2]) expect(toggledHeaderRows(select(at(0, column)))).toBe(3);
+  expect(toggledHeaderRows(select(at(3, 2)))).toBe(4);
+  expect(select(at(0, 1), at(0, 2)).selectedRows).toEqual({ first: 0, last: 2 });
+  expect(select(at(0, 0), at(0, 1)).selectedRows).toEqual({ first: 0, last: 2 });
+  expect(select(at(2, 2)).selectedRows).toEqual({ first: 0, last: 2 });
+  expect(select(at(2, 2), at(4, 2)).selectedRows).toEqual({ first: 0, last: 4 });
+  session.setTableHeaderRows(table, 4);
+  for (const count of [2 ** 32, 6, -1, 0.5, NaN]) expect(() => session.setTableHeaderRows(table, count)).toThrow();
+  for (const [row, column] of [[0, 0], [1, 2], [2, 2]] as const) expect(toggledHeaderRows(select(at(row, column)))).toBe(0);
+  expect(toggledHeaderRows(select(at(3, 0)))).toBe(3);
+});
+
+test('cell text turns up and down and back, but not in a control that locks its contents', async () => {
+  const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell('A')}${cell('B')}</w:tr></w:tbl>`;
+  const after = '<w:p><w:r><w:t>After</w:t></w:r></w:p>';
+  const held = (lock: string) =>
+    `<w:sdt><w:sdtPr><w:id w:val="9"/><w:lock w:val="${lock}"/></w:sdtPr><w:sdtContent>${table}</w:sdtContent></w:sdt>`;
+  for (const [name, body, turns] of [
+    ['a table of its own', table, true],
+    ['sdtLocked', held('sdtLocked'), true],
+    ['contentLocked', held('contentLocked'), false],
+    ['sdtContentLocked', held('sdtContentLocked'), false],
+  ] as const) {
+    const session = await createYrsSession();
+    sessions.push(session);
+    session.seedFromDocx(new Uint8Array(makeDocx(body + after)));
+    const story = session.storyIds().find((id) => session.paragraphs(id)[0]?.text === 'B')!;
+    session.setSelection({ story, paraId: session.paragraphs(story)[0]!.paraId, offset: 0 });
+    const holder = yrsCellLocFromStory(story)!.story;
+    const before = session.encodeStateVector();
+    for (const direction of ['btLr', 'tbRl', null] as const) {
+      expect(setYrsCellTextDirection(session, direction), name).toBe(turns);
+      expect(textDirection(session, holder, 1) ?? null, name).toBe(turns ? direction : null);
+      expect(textDirection(session, holder, 0), name).toBeUndefined();
+    }
+    if (!turns) expect(session.encodeStateVector(), name).toEqual(before);
+  }
 });
 
 test('cell locations read the cells an edit created', () => {

@@ -52,10 +52,11 @@ ooxml-opc = { package = "betteroffice-opc", path = "../../crates/ooxml-opc", def
 ooxml-text = { package = "betteroffice-ooxml-text", path = "../../crates/ooxml-text", optional = true }
 pollster = "=0.4.0"
 pptx-render = { package = "betteroffice-pptx-render", path = "../../crates/pptx-render", optional = true }
-rustybuzz = "=0.20.1"
+harfrust = "=0.16.2"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.10.9"
+skrifa = "=0.50.0"
 tokio = { version = "=1.54.1", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 url = "=2.5.9"
@@ -71,4 +72,4 @@ objc2 = "=0.5.2"
 objc2-foundation = { version = "=0.2.2", features = ["NSArray", "NSURL"] }
 
 [patch.crates-io]
-yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "5349f4e11ec46a5ad842f08415b315cb6d5c53af" }
+yrs = { git = "https://github.com/openooxml/y-crdt.git", rev = "98179f6230f7e887dbd574611cf9de2826caa1e3" }

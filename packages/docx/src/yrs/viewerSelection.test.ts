@@ -9,6 +9,9 @@ import { createYrsSession, type YrsSession } from './index';
 import { resolveYrsPointPosition } from './pointPosition';
 import { createResidentEngineSession, type ResidentEngineSession } from './residentEngineSession';
 import { createProposalRegistry } from './proposals';
+import { resolveAnchorTarget } from './proposalGeometry';
+import { readReviewTarget } from './residentReview';
+import { readAdjacentRevision, readSidebar } from './sidebarReads';
 import {
   resolveBookmarkPosition,
   resolveCommentTarget,
@@ -273,6 +276,24 @@ describe('viewer selection reads', () => {
     expect(resolveSelectionInfo(index, 'body', anchor, head, `${version}-stale`)).toBeNull();
   });
 
+  test('cells a merged cell brings into the range read with it', async () => {
+    const wide = `<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>${p('00000013', r('A2B2'))}</w:tc>`;
+    const row = (...cells: string[]) => `<w:tr>${cells.join('')}</w:tr>`;
+    await withDocument(
+      `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>` +
+      row(cell(p('00000011', r('A1'))), cell(p('00000012', r('B1')))) + row(wide) +
+      row(cell(p('00000014', r('A3'))), cell(p('00000015', r('B3')))) + `</w:tbl>${p('00000016', r('End'))}`,
+      (reader, positions) => {
+        const { geometryReader } = reader;
+        const position = (paraId: string) => {
+          const story = geometryReader.storyIds().find((id) => geometryReader.paragraphs(id).some((paragraph) => paragraph.paraId === paraId))!;
+          return positions.positionOf({ story, paraId, offset: 1 }, 'body')!;
+        };
+        expect(resolveSelectionText(positions, 'body', position('00000012'), position('00000015'), geometryReader.version())?.text)
+          .toBe('A1\tB1\nA2B2\t\nA3\tB3');
+      });
+  });
+
   test('selection info preserves cross-story text and rejects unresolved display ranges', () => {
     const version = resident.geometryReader.version();
     const anchor = at('00000001', 1);
@@ -334,6 +355,27 @@ describe('viewer selection reads', () => {
       expect(resolveRevisionTarget(index, otherStory, revision.revisionId, version)).toBeNull();
       expect(resolveRevisionTarget(index, 'missing', revision.revisionId, version)).toBeNull();
       expect(resolveRevisionTarget(index, 'body', revision.revisionId, `${version}-stale`)).toBeNull();
+    });
+  });
+
+  test('the row of a table alone in a content control is found at its first paragraph', async () => {
+    const row = (paraId: string, marks = '') => `<w:tr>${marks}${cell(p(paraId, r('Cell')))}</w:tr>`;
+    const deleted = '<w:trPr><w:del w:id="9" w:author="A" w:date="2026-10-01T00:00:00Z"/></w:trPr>';
+    const body = p('00000001', r('Before')) + '<w:sdt><w:sdtContent><w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>' +
+      `${row('00000002')}${row('00000003', deleted)}</w:tbl></w:sdtContent></w:sdt>` + p('00000004', r('After'));
+    await withDocument(body, (resident, index) => {
+      const reader = resident.geometryReader;
+      const version = reader.version();
+      const [revision] = reader.listRevisions();
+      const { revisionId } = revision!;
+      const { anchor } = resolveParagraphTarget(index, 'body', '00000003', version)!;
+      const story = reader.storyIds().find((id) => reader.paragraphs(id).some(({ paraId }) => paraId === '00000003'))!;
+      const start = { paraId: '00000003', offset: 0 };
+      expect(resolveRevisionTarget(index, 'body', revisionId, version)).toEqual({ anchor, head: anchor });
+      expect(readReviewTarget(resident, { kind: 'revision', revisionId })).toEqual({ id: revisionId, ranges: [{ story, start, end: start }] });
+      expect(resolveAnchorTarget(reader, { kind: 'revision', revisionId }, version)).toMatchObject({ ok: true, ranges: [{ start: { story, ...start } }] });
+      expect(readAdjacentRevision(reader, null, 'next', new Set())).toEqual({ revisionId });
+      expect(readSidebar(reader, [], version)!.revisions).toMatchObject([{ start: { position: anchor } }]);
     });
   });
 
